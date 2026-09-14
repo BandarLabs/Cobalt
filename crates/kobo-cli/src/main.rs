@@ -25,6 +25,7 @@ mod clip;
 mod clip_delivery;
 mod clip_host;
 mod clip_install;
+mod clippings;
 mod connect;
 mod console;
 mod deck;
@@ -1652,6 +1653,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "readers" => readers::command(&arguments[1..]),
         "dict" => dict::command(&arguments[1..]),
         "vault" => vault::command(&arguments[1..]),
+        "clippings" => clippings::command(&arguments[1..]),
         "sync" => sync::command(&arguments[1..]),
         "sidekick" => sidekick::command(&arguments[1..]),
         "export" => exports::command(&arguments[1..]),
@@ -10339,6 +10341,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
                          Check and install a reader update or change automatic updates
   timezone status | set ZONE | clear | list  The reader's time zone
   vault find | init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
+  clippings push DIR     Web Clipper notes and read state for Clippings
   flashcards --help      Import Anki decks and stage them for Flashcards
   fieldbook --help       Field packs in, eBird checklists out
   panels push COMIC.cbz  A comic for Panels
