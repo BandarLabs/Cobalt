@@ -98,6 +98,7 @@ const categories = {
   browser: "Reading",
   "calibre-web": "Reading",
   chat: "Developer",
+  clippings: "Reading",
   crossword: "Games",
   deck: "Devices",
   draft: "Productivity",
