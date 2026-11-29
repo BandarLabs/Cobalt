@@ -134,6 +134,7 @@ const categories = {
   todo: "Productivity",
   vault: "Reference",
   verses: "Reading",
+  webbites: "Reading",
   "zotero-reader": "Reading"
 };
 const categoryFor = app => {
