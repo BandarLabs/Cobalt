@@ -97,6 +97,7 @@ members = [
     "apps/tailscale",
     "apps/vault",
     "apps/verses",
+    "apps/webbites",
     "apps/zotero-reader",
     "tools/icon-import",
 ]

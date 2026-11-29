@@ -12,6 +12,7 @@ pub fn may_set(app: &str, name: &str) -> bool {
         || (app == "readlater" && name == "wallabag")
         || (app == "readeck" && name == "readeck")
         || (app == "post" && name == "hermes-post")
+        || (app == "webbites" && name == "webbites")
 }
 
 pub(crate) fn path(root: &Path, app: &str, name: &str) -> Option<PathBuf> {
@@ -141,6 +142,7 @@ mod tests {
             ("rss-miniflux", "miniflux"),
             ("readlater", "wallabag"),
             ("readeck", "readeck"),
+            ("webbites", "webbites"),
         ] {
             assert!(may_set(app, name), "{app}/{name}");
             assert!(!may_set(app, "other"), "{app} set an undeclared name");
