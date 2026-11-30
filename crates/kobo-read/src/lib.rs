@@ -681,6 +681,13 @@ pub struct Reader {
     /// The words a search has just taken the reader to, as a block and the
     /// bytes of it they cover, marked on the page until it is turned.
     found: Option<(Locator, u32, u32)>,
+    /// How far an entry of a list stands in from the edge, in hundredths of
+    /// an em of the reading face at the size the book is set in.
+    ///
+    /// Worked out when the book is laid out, because that is where the panel
+    /// and the face are known, and used when a list entry that holds a link
+    /// is drawn as a paragraph and has to stand where the others stand.
+    list_indent_em: u16,
     /// The room kept at the foot of every page for the line that says where
     /// the reader is, and nothing when the page has the whole panel.
     foot: i32,
@@ -721,6 +728,7 @@ impl Reader {
             foot_width: 0,
             chapter_starts: Vec::new(),
             go_to: goto::GoTo::default(),
+            list_indent_em: 0,
             offers_copy: false,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
@@ -791,6 +799,16 @@ impl Reader {
             )
         });
         decorate_annotation_ranges(&self.document, &self.memory.annotations, &mut pages);
+        // Rounded down. An entry drawn a pixel further out than it was
+        // measured has a pixel more room and can never wrap to a line the
+        // page was not charged for; a pixel further in could.
+        self.list_indent_em = kobo_ui::with_reading_scale(self.memory.scale, || {
+            let (offset, _) = quote_offsets(&metrics, area.width, Kind::Item.depth());
+            let em = kobo_ui::measure_text_in("M", FontSize::Body, area.face)
+                .0
+                .max(1);
+            u16::try_from(offset.saturating_mul(100) / em).unwrap_or(0)
+        });
         self.pages = pages;
         self.chapter_starts = self.chapter_pages();
         self.cut = capped || self.document.truncated;
@@ -1943,9 +1961,8 @@ impl Reader {
             }
             screen = match piece.kind {
                 Kind::Heading(level) => screen.heading_at_level(level, piece.text.clone()),
-                Kind::Marked | Kind::Quote | Kind::Item => {
-                    screen.quote(HIGHLIGHT_DEPTH, piece.text.clone())
-                }
+                Kind::Marked | Kind::Quote => screen.quote(HIGHLIGHT_DEPTH, piece.text.clone()),
+                Kind::Item => self.item(screen, piece),
                 Kind::Caption => screen.secondary(piece.text.clone()),
                 Kind::Picture => {
                     // The handle is the application's to supply, because
@@ -3013,6 +3030,36 @@ impl Reader {
     #[must_use]
     pub fn picture_named(&self, name: &str) -> Option<kobo_ui::TilePicture> {
         self.pictures.get(name).copied()
+    }
+
+    /// One entry of a list.
+    ///
+    /// An entry with a link in it is set as a paragraph, because a paragraph
+    /// is the one thing on a page whose words can be pressed. A contents page
+    /// that a book sets into its own text is a list of nothing but links, and
+    /// drawn as every other list is it was a column of titles that went
+    /// nowhere: the words were all there and not one of them answered a
+    /// finger. It stands in as far as the other entries do, and keeps the
+    /// line spacing it was measured with and nothing else of a paragraph's,
+    /// since the margins a paragraph asks for were never charged to an entry.
+    ///
+    /// An entry with no link keeps the rule beside it that lists have always
+    /// been drawn with.
+    fn item(&self, screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
+        let links = self.links_in(piece);
+        if links.is_empty() {
+            return screen.quote(HIGHLIGHT_DEPTH, piece.text.clone());
+        }
+        screen.rich_text_linking(
+            piece.text.clone(),
+            piece.spans.clone(),
+            kobo_ui::ParagraphPresentation {
+                line_height_percent: piece.presentation.line_height_percent,
+                start_indent_em: self.list_indent_em,
+                ..kobo_ui::ParagraphPresentation::PLAIN
+            },
+            links,
+        )
     }
 
     /// One paragraph of the book, with whatever is set into it.
@@ -4913,6 +4960,163 @@ mod tests {
         // thing a hit target over a whole paragraph would have taken away.
         let elsewhere = layout.hit_test(layout.content.x + layout.content.width - 4, run.rect.y);
         assert_eq!(elsewhere, Some(kobo_sdk::action_id(action::FORWARD)));
+    }
+
+    /// A contents page a book sets into its own text is a list, every entry
+    /// of it a link, and a list was drawn with no targets at all: the titles
+    /// were on the page and none of them answered a finger.
+    #[test]
+    fn a_tap_on_an_entry_of_a_contents_list_goes_to_what_it_names() {
+        let entry = |text: &str| Block::Item {
+            ordered: true,
+            text: text.into(),
+        };
+        let document = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    text: "Contents".into(),
+                },
+                entry("The Wealth of Nations"),
+                entry("Book II: capital"),
+                Block::Break,
+                Block::Paragraph("Smith asks why some nations are rich.".into()),
+                Block::Paragraph("Stock and capital.".into()),
+            ],
+            anchors: [
+                ("OEBPS/book001.xhtml".to_owned(), 4usize),
+                ("OEBPS/book001.xhtml#s4".to_owned(), 5usize),
+            ]
+            .into_iter()
+            .collect(),
+            links: vec![
+                kobo_doc::Link {
+                    block: 1,
+                    text: "The Wealth of Nations".into(),
+                    target: "OEBPS/book001.xhtml".into(),
+                },
+                kobo_doc::Link {
+                    block: 2,
+                    text: "Book II: capital".into(),
+                    target: "OEBPS/book001.xhtml#s4".into(),
+                },
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        let layout = reader
+            .screen("A Book")
+            .layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let runs: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.kind, kobo_ui::LayoutKind::InlineLink(_)))
+            .collect();
+        assert_eq!(runs.len(), 2, "each entry is somewhere to press");
+        for (run, block) in runs.iter().zip([4, 5]) {
+            let touched = layout
+                .hit_test(
+                    run.rect.x + run.rect.width / 2,
+                    run.rect.y + run.rect.height / 2,
+                )
+                .expect("the tap fell through to the page turn underneath");
+            assert_eq!(
+                touched,
+                kobo_sdk::action_id(&format!("{}{block}", action::LINK))
+            );
+        }
+        // An entry stands in from the edge as a list's entries do, and not
+        // out at the margin with the paragraphs.
+        assert!(
+            runs[0].rect.x > layout.content.x,
+            "the entry was set at the margin: {:?} in {:?}",
+            runs[0].rect,
+            layout.content
+        );
+    }
+
+    #[test]
+    fn a_list_entry_with_no_link_in_it_is_drawn_as_lists_always_were() {
+        let document = Document {
+            blocks: vec![
+                Block::Item {
+                    ordered: false,
+                    text: "Bread".into(),
+                },
+                Block::Item {
+                    ordered: false,
+                    text: "Salt".into(),
+                },
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        let screen = reader.screen("A Book");
+        let quotes = screen
+            .nodes
+            .iter()
+            .filter(|node| matches!(node, kobo_ui::Node::Quote { .. }))
+            .count();
+        assert_eq!(quotes, 2);
+    }
+
+    /// A list of links must take exactly the room it was measured to take.
+    /// It is measured as a list and drawn as paragraphs, and a page drawn a
+    /// line taller than it was measured loses its last line.
+    #[test]
+    fn a_page_of_linked_entries_is_drawn_in_the_room_it_was_measured_for() {
+        let titles: Vec<String> = (1..=60)
+            .map(|n| {
+                format!("Chapter {n}: a title long enough to run on to a second line of the page")
+            })
+            .collect();
+        let mut blocks: Vec<Block> = titles
+            .iter()
+            .map(|title| Block::Item {
+                ordered: true,
+                text: title.clone(),
+            })
+            .collect();
+        blocks.push(Block::Break);
+        blocks.push(Block::Paragraph("The first chapter.".into()));
+        let target = blocks.len() - 1;
+        let document = Document {
+            links: titles
+                .iter()
+                .enumerate()
+                .map(|(block, title)| kobo_doc::Link {
+                    block,
+                    text: title.clone(),
+                    target: "chapter".into(),
+                })
+                .collect(),
+            anchors: [("chapter".to_owned(), target)].into_iter().collect(),
+            blocks,
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        assert!(reader.page_count() > 2, "the list runs over several pages");
+        let layout = reader
+            .screen("A Book")
+            .layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let foot = layout.content.y + layout.content.height;
+        for node in &layout.nodes {
+            if matches!(node.kind, kobo_ui::LayoutKind::InlineLink(_)) {
+                assert!(
+                    node.rect.y + node.rect.height <= foot,
+                    "a line of the list was set below the page: {:?} past {foot}",
+                    node.rect
+                );
+            }
+        }
+        let on_page = reader.page().len();
+        let drawn = reader
+            .screen("A Book")
+            .nodes
+            .iter()
+            .filter(|node| matches!(node, kobo_ui::Node::RichText { .. }))
+            .count();
+        assert_eq!(drawn, on_page, "every entry on the page was drawn");
     }
 
     #[test]
