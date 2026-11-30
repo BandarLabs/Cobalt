@@ -224,7 +224,7 @@ impl Reader {
         let notch = self.notch();
         // Marked when pressing it would turn the page. On the page already
         // open, and on a number the book does not have, it is drawn plain.
-        let live = matches!(aim, Aim::Page(page) if page != self.page);
+        let turns = matches!(aim, Aim::Page(page) if page != self.page);
         let key = |digit: u8| {
             (
                 format!("{}{digit}", action::GO_TO_DIGIT),
@@ -235,7 +235,7 @@ impl Reader {
         let mut keys: Vec<(String, String, bool)> = (1..=9).map(key).collect();
         keys.push((action::GO_TO_DELETE.to_owned(), "Delete".to_owned(), false));
         keys.push(key(0));
-        keys.push((action::GO_TO_GO.to_owned(), "Go".to_owned(), live));
+        keys.push((action::GO_TO_GO.to_owned(), "Go".to_owned(), turns));
         ScreenBuilder::new("reader-go-to")
             .top_bar(kobo_ui::drawable_in(title, Face::Text))
             .heading("Go to page")
