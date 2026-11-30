@@ -139,6 +139,25 @@ pub fn valid_subnet(subnet: &str) -> bool {
 /// happen to finish.
 #[must_use]
 pub fn sweep(subnet: &str, timeout: Duration) -> Vec<Ipv4Addr> {
+    sweep_by(subnet, move |address| answers(address, timeout))
+}
+
+/// [`sweep`] with one look at each address and no second.
+///
+/// The second look is what finds a reader whose radio is dozing, and it is
+/// also most of what a sweep costs: every empty address waits it out. A
+/// command with somebody waiting on it for a yes or no, where "no" only
+/// means the thing is kept for later, would rather be told in two seconds
+/// that nothing is plainly awake than in twelve that nothing is there at all.
+#[must_use]
+pub fn sweep_once(subnet: &str, timeout: Duration) -> Vec<Ipv4Addr> {
+    sweep_by(subnet, move |address| attempt(address, timeout).is_ok())
+}
+
+fn sweep_by(
+    subnet: &str,
+    answers: impl Fn(Ipv4Addr) -> bool + Copy + Send + 'static,
+) -> Vec<Ipv4Addr> {
     let mut found = Vec::new();
     let hosts: Vec<u8> = (1..=254).collect();
     for chunk in hosts.chunks(PROBE_CONCURRENCY) {
@@ -150,7 +169,7 @@ pub fn sweep(subnet: &str, timeout: Duration) -> Vec<Ipv4Addr> {
             };
             let sender = sender.clone();
             workers.push(thread::spawn(move || {
-                if answers(address, timeout) {
+                if answers(address) {
                     let _ = sender.send(address);
                 }
             }));
@@ -163,6 +182,24 @@ pub fn sweep(subnet: &str, timeout: Duration) -> Vec<Ipv4Addr> {
     }
     found.sort_unstable();
     found
+}
+
+/// Which of `hosts` accept a connection on [`SSH_PORT`], all asked at once.
+///
+/// A saved reader has a handful of addresses and is at one of them at most.
+/// Asked one after another, each silent one costs its whole wait; asked
+/// together they cost one.
+#[must_use]
+pub fn knock_all(hosts: &[String], timeout: Duration) -> Vec<String> {
+    let workers: Vec<_> = hosts
+        .iter()
+        .cloned()
+        .map(|host| thread::spawn(move || knock(&host, timeout).then_some(host)))
+        .collect();
+    workers
+        .into_iter()
+        .filter_map(|worker| worker.join().ok().flatten())
+        .collect()
 }
 
 /// True when `address` completes a TCP handshake on [`SSH_PORT`] within
