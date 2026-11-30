@@ -1,0 +1,23 @@
+# sweep: --seed-root examples/books/fixtures/links
+# A Year on the Cut sets its contents into its own first page, as a list in
+# which every entry is a link. An entry that names a whole chapter goes to
+# the chapter, one that names a section goes to the section, and Back
+# returns to the list each time.
+wait-for A Year on the Cut
+tap A Year on the Cut
+wait-for Contents
+expect Low water
+shot books-links-contents
+tap Summer
+wait-for By July the pound
+expect-missing Contents
+shot books-links-chapter
+tap-id 4294967295
+wait-for Contents
+tap The last hire boats
+wait-for The last hire boats, paragraph 1.
+expect-missing Leaves in the gates, paragraph 1.
+shot books-links-section
+tap-id 4294967295
+wait-for Contents
+expect Spring
