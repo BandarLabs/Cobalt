@@ -34,7 +34,7 @@ use crate::apps::usb;
 use crate::clip_delivery as delivery;
 use crate::clip_install::{self, Browser, Os, Registration};
 use crate::detect::{self, Companion};
-use crate::{console, readers, setup};
+use crate::{console, queue, readers, setup};
 
 /// Which shape of answers this is.
 ///
@@ -190,6 +190,16 @@ pub const ROUTES: &[Route] = &[
         handle: send_waiting,
     },
     Route {
+        method: "POST",
+        path: "/api/send/forget",
+        handle: forget_waiting,
+    },
+    Route {
+        method: "POST",
+        path: "/api/send/background",
+        handle: set_background,
+    },
+    Route {
         method: "GET",
         path: "/api/job",
         handle: job,
@@ -258,6 +268,8 @@ pub struct Machine {
     /// The companion's own folder: saved readers, the clip queue, the
     /// extension.
     pub config: PathBuf,
+    /// The service that sends what is waiting with no window open.
+    pub agent: queue::Agent,
     /// Files received and not yet sent.
     pub uploads: Mutex<Uploads>,
     /// Held while a file is arriving, so that one arrives at a time. Without
@@ -355,6 +367,7 @@ impl Machine {
             network: Box::new(|| crate::connect::local_subnet().is_some()),
             home: kobo_abi::home_directory().unwrap_or_default(),
             config: delivery::config_root(),
+            agent: queue::Agent::here(),
             uploads: Mutex::default(),
             receiving: Mutex::default(),
             store: Mutex::default(),
@@ -1338,22 +1351,80 @@ fn forget_browser(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     clip_command(shared, request, "uninstall")
 }
 
+/// Where the things that wait for a reader are kept.
+fn queue_of(machine: &Machine) -> PathBuf {
+    machine.config.join("clip").join("queue")
+}
+
+/// Where a send can go, what is waiting to, and whether it goes by itself.
+///
+/// What is waiting is the answer `kobo queue list --json` gives, made by
+/// the function that makes it there, with the saved readers beside it.
+fn send_answer(machine: &Machine) -> Value {
+    let saved = readers::Store::load(&machine.config.join("readers")).unwrap_or_default();
+    let mut answer = queue::listing(
+        &delivery::waiting(&queue_of(machine)),
+        &saved,
+        &machine.agent,
+        &machine.config,
+    );
+    answer["readers"] = saved
+        .readers
+        .iter()
+        .map(|reader| json!({ "name": reader.nickname, "paired": reader.paired }))
+        .collect();
+    answer
+}
+
 /// `GET /api/send`: where a send can go and what is waiting to.
 fn sending(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    Response::ok(&send_answer(&shared.machine))
+}
+
+/// `POST /api/send/forget`: takes one waiting thing out of the queue
+/// without sending it, as `kobo queue remove` does.
+///
+/// The thing is named by the id the listing gave, and only an id that is in
+/// the queue now is acted on, so what arrives from the page is never a path.
+fn forget_waiting(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
     let machine = &shared.machine;
-    let saved = readers::Store::load(&machine.config.join("readers")).unwrap_or_default();
-    let waiting = delivery::waiting(&machine.config.join("clip").join("queue"));
-    Response::ok(&json!({
-        "readers": saved
-            .readers
-            .iter()
-            .map(|reader| json!({ "name": reader.nickname, "paired": reader.paired }))
-            .collect::<Vec<_>>(),
-        "waiting": waiting
-            .iter()
-            .map(|article| json!({ "title": article.title, "site": article.site }))
-            .collect::<Vec<_>>(),
-    }))
+    let queue = queue_of(machine);
+    let Some(id) = text(&body, "id") else {
+        return bad("Name what to remove.");
+    };
+    if !delivery::waiting(&queue).iter().any(|entry| entry.id == id) {
+        // Sent or removed since the list was drawn. The list is what was
+        // asked for, and the fresh one shows it gone.
+        return Response::ok(&send_answer(machine));
+    }
+    match delivery::remove(&queue, id) {
+        Ok(_) => Response::ok(&send_answer(machine)),
+        Err(why) => conflict("busy", &why),
+    }
+}
+
+/// `POST /api/send/background`: turns sending with no window open on or
+/// off, as `kobo queue background on` and `off` do.
+fn set_background(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let Some(on) = body.get("on").and_then(Value::as_bool) else {
+        return bad("Say whether background sending is to be on.");
+    };
+    let machine = &shared.machine;
+    if let queue::Background::Unsupported(why) = machine.agent.state() {
+        return Response::refusal(422, "Unprocessable Content", "unsupported", &why);
+    }
+    match machine.agent.set(on) {
+        Ok(_) => Response::ok(&send_answer(machine)),
+        Err(why) => failed(&why),
+    }
 }
 
 /// A file name that is safe to create in a folder and to pass to a command.
@@ -1595,13 +1666,13 @@ fn send_address(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     )
 }
 
-/// `POST /api/send/queue`: sends what is waiting with `kobo clip sync`.
+/// `POST /api/send/queue`: sends what is waiting with `kobo queue send`.
 fn send_waiting(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let body = match request.json() {
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
-    let mut arguments = vec!["clip".to_owned(), "sync".to_owned()];
+    let mut arguments = vec!["queue".to_owned(), "send".to_owned()];
     match reader_flags(&shared.machine, &body) {
         Ok(flags) => arguments.extend(flags),
         Err(refusal) => return refusal,
@@ -1609,7 +1680,7 @@ fn send_waiting(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     start_command(
         shared,
         Kind::Send,
-        "Sending waiting articles",
+        "Sending what is waiting",
         None,
         arguments,
         None,

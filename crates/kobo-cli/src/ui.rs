@@ -51,7 +51,9 @@
 //! [`server`], and each has a test that sees it refuse.
 
 mod api;
-mod arrival;
+// The saved readers are renamed and forgotten by the same functions from
+// `kobo readers` as from the window, so the two cannot come to differ.
+pub(crate) mod arrival;
 mod guard;
 mod http;
 mod jobs;
@@ -173,6 +175,12 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     )?;
     let session = &server.shared.session;
     let handed = handoff(session.port, session.app_token());
+    // While the window is open it does what `kobo queue watch` does: a book
+    // dropped on it for a reader that is asleep goes when the reader wakes,
+    // with nothing more to press. It says nothing, because standard output
+    // belongs to the app that started this, and it stands aside for the
+    // background service when that is already looking.
+    std::thread::spawn(|| crate::queue::watch_until(|| false, |_| {}, false));
 
     if options.showing == Showing::ForApp {
         // The one line the app is waiting for, and nothing else on this
