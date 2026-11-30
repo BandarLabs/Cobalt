@@ -1498,16 +1498,18 @@ mod tests {
         let queue = scratch("kept-queue");
         let card = scratch("kept-card");
         let inbox = card.join("inbox");
-        let novel = file_in(&desk, "Why? A \"life\".epub", b"a whole novel");
+        // A name every file system this is tested on can hold. What the card
+        // makes of the ones it cannot is held to its own example above.
+        let novel = file_in(&desk, "Tides at dusk.epub", b"a whole novel");
         send(&novel, &nobody_home(None), &queue).expect("kept");
         let report = delivery::sync_with(&queue, Duration::from_secs(60), |parcel, _| {
             let book = Book::named(&parcel.file_name, parcel.bytes.clone()).expect("a book");
             shelve_in_folders(&card, &inbox, &book).map_err(Missed::Refused)
         });
-        assert_eq!(report.delivered, ["Why A life"]);
+        assert_eq!(report.delivered, ["Tides at dusk"]);
         assert_eq!(report.books, 1);
         assert_eq!(
-            fs::read(card.join("Books").join("Why A life.epub")).expect("shelved"),
+            fs::read(card.join("Books").join("Tides at dusk.epub")).expect("shelved"),
             b"a whole novel"
         );
         assert_eq!(records(&inbox).len(), 1, "announced once");
