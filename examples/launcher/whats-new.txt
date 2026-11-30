@@ -8,6 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.47
-Books while asleep: a book sent from your computer waits, and arrives when the reader wakes.
-Waiting articles: they arrive by themselves while Cobalt is open on your computer.
+0.3.48
+Contents links: tap an entry on a book's own contents page to open that chapter.
+Lists in books: bullets and numbers are shown, and a list inside a list is indented.
+Subheads and boxes: a book's smaller headings are bold, and its boxed notes are set apart.
+Sections stay together: a short section no longer starts a page of its own.
+Go to page: enter the page number on a pad of digits.
