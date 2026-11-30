@@ -208,10 +208,9 @@ pub enum Chrome {
     Find,
     /// Where those words are in the book, each place a way to it.
     Found,
-    /// The stepper through the book, for going somewhere far from here.
+    /// The stepper through the book and the digits of a page, for going
+    /// somewhere far from here.
     GoTo,
-    /// The field a page number is typed into.
-    GoToPage,
 }
 
 /// One piece of one block, as it lands on a page.
@@ -618,10 +617,12 @@ pub mod action {
     pub const GO_TO_LESS: &str = "reader-go-to-less";
     /// Moves the place to go to a tenth of the book on.
     pub const GO_TO_MORE: &str = "reader-go-to-more";
-    /// Goes to the page the stepper names.
+    /// Goes to the page the go-to screen names.
     pub const GO_TO_GO: &str = "reader-go-to-go";
-    /// Opens the field a page number is typed into.
-    pub const GO_TO_TYPE: &str = "reader-go-to-type";
+    /// One per digit of a page number, suffixed with the digit.
+    pub const GO_TO_DIGIT: &str = "reader-go-to-digit-";
+    /// Takes the last pressed digit off.
+    pub const GO_TO_DELETE: &str = "reader-go-to-delete";
     /// Asks for a copy of everything kept in this book, to be received on a
     /// computer. The reader only offers it; whatever owns the store makes it.
     pub const SAVE_COPY: &str = "reader-save-copy";
@@ -1696,7 +1697,8 @@ impl Reader {
             | action::GO_TO_LESS
             | action::GO_TO_MORE
             | action::GO_TO_GO
-            | action::GO_TO_TYPE => self.go_to_action(name, panel),
+            | action::GO_TO_DELETE => self.go_to_action(name, panel),
+            _ if name.starts_with(action::GO_TO_DIGIT) => self.go_to_action(name, panel),
             action::RETURN => {
                 if self.return_from_link(panel) {
                     Outcome::Save
@@ -1762,9 +1764,6 @@ impl Reader {
         if let Some(outcome) = self.find_typed(action, panel) {
             return outcome;
         }
-        if let Some(outcome) = self.go_to_typed(action, panel) {
-            return outcome;
-        }
         // A tap off an open panel arrives as Back from the scrim, and puts
         // the panel away. Passed on, it closed the book under the reader.
         // Back from anything else drawn over the page does the same: a
@@ -1809,8 +1808,11 @@ impl Reader {
             action::GO_TO_LESS.into(),
             action::GO_TO_MORE.into(),
             action::GO_TO_GO.into(),
-            action::GO_TO_TYPE.into(),
+            action::GO_TO_DELETE.into(),
         ];
+        if self.chrome == Chrome::GoTo {
+            names.extend(Self::go_to_keys());
+        }
         if self.chrome == Chrome::Found {
             for index in 0..self.find.count() {
                 names.push(format!("{}{index}", action::FOUND));
@@ -1872,7 +1874,6 @@ impl Reader {
             Chrome::Note => return self.note_screen(title),
             Chrome::Find => return self.find_screen(title),
             Chrome::GoTo => return self.go_to_screen(title),
-            Chrome::GoToPage => return self.go_to_page_screen(title),
             Chrome::Found if self.is_searching() => return self.searching_screen(title),
             _ => {}
         }
@@ -1897,8 +1898,7 @@ impl Reader {
             | Chrome::Note
             | Chrome::Find
             | Chrome::Found
-            | Chrome::GoTo
-            | Chrome::GoToPage => None,
+            | Chrome::GoTo => None,
         }
     }
 
@@ -3488,8 +3488,16 @@ fn chapter_starts_of(document: &Document) -> BTreeSet<usize> {
 /// section within a chapter does not: the contents of a manual or of
 /// Moby-Dick's Etymology point at a paragraph or a minor heading partway
 /// down a page, and breaking there scattered one page of reading over
-/// several. A top-level entry is a chapter, and so is one at a first or
-/// second level heading, which is where a reader would say one starts.
+/// several. A top-level entry is a chapter, and so is one at a first level
+/// heading, which is the book's own word for where something starts.
+///
+/// A second level heading under a deeper entry was counted as one too, and
+/// it is the level most books set their sections at. A book of summaries
+/// that lists every section of every chapter, 1,489 of them with a third of
+/// a page each, was given a page for each: a title and a byline alone on
+/// one, then three quarters of a page, then white. A book that wants a page
+/// before its second level headings says so in its stylesheet, and that is
+/// still honoured.
 fn chapters_inside_files(document: &Document) -> BTreeSet<usize> {
     document
         .contents
@@ -3499,7 +3507,7 @@ fn chapters_inside_files(document: &Document) -> BTreeSet<usize> {
                 || document
                     .blocks
                     .get(entry.block)
-                    .is_some_and(|block| matches!(block, Block::Heading { level: 1 | 2, .. }))
+                    .is_some_and(|block| matches!(block, Block::Heading { level: 1, .. }))
         })
         .map(|entry| entry.block)
         .collect()
@@ -5687,6 +5695,88 @@ mod tests {
         };
         let reader = Reader::open(document, Memory::default(), &panel());
         assert_eq!(reader.page_count(), 1);
+    }
+
+    #[test]
+    fn a_section_the_contents_list_under_a_chapter_shares_the_chapters_page() {
+        // A book of summaries lists every section of a chapter under it, and
+        // sets each at the second level. The chapter's title and byline were
+        // left alone on a page, and every section after them started another.
+        let document = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    text: "The Wealth of Nations".into(),
+                },
+                Block::Paragraph("Adam Smith, 1776.".into()),
+                Block::Heading {
+                    level: 2,
+                    text: "What the book is about".into(),
+                },
+                Block::Paragraph("Why some nations are rich and others poor.".into()),
+                Block::Heading {
+                    level: 2,
+                    text: "Book II: capital".into(),
+                },
+                Block::Paragraph("Capital is the stock a country has saved.".into()),
+            ],
+            contents: vec![
+                kobo_doc::Contents {
+                    title: "The Wealth of Nations".into(),
+                    block: 0,
+                    depth: 1,
+                },
+                kobo_doc::Contents {
+                    title: "What the book is about".into(),
+                    block: 2,
+                    depth: 2,
+                },
+                kobo_doc::Contents {
+                    title: "Book II: capital".into(),
+                    block: 4,
+                    depth: 2,
+                },
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(reader.page_count(), 1, "each section took a page");
+    }
+
+    #[test]
+    fn a_first_level_heading_the_contents_list_under_a_part_starts_a_page() {
+        // A part that keeps its chapters in one file names each under itself,
+        // and a chapter set at the first level is one wherever it is listed.
+        let document = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    text: "Part One".into(),
+                },
+                Block::Paragraph("The last line of chapter one.".into()),
+                Block::Heading {
+                    level: 1,
+                    text: "Chapter Two".into(),
+                },
+                Block::Paragraph("Chapter two starts here.".into()),
+            ],
+            contents: vec![
+                kobo_doc::Contents {
+                    title: "Part One".into(),
+                    block: 0,
+                    depth: 0,
+                },
+                kobo_doc::Contents {
+                    title: "Chapter Two".into(),
+                    block: 2,
+                    depth: 1,
+                },
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(reader.page_count(), 2);
+        assert_eq!(first_words_of_page(&reader, 1), "Chapter Two");
     }
 
     #[test]
