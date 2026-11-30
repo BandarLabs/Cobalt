@@ -761,10 +761,18 @@ fn books_destination(
                     }));
             };
             let serial = saved.serial.clone();
+            // At a terminal there is somebody to press the reader's power
+            // button, and they are given the minute every command gives
+            // them. A window or a script has nobody, and is told at once.
             let reader = if later {
                 Err(String::new())
             } else {
-                targets::resolve_nickname(name)
+                let found = if targets::somebody_is_there() {
+                    targets::resolve_nickname(name)
+                } else {
+                    targets::resolve_nickname_now(name)
+                };
+                found
                     .map(Reader::Device)
                     .map_err(|_| clip_delivery::AWAY.to_owned())
             };
