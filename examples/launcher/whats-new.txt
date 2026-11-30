@@ -8,8 +8,6 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.46
-Line spacing: books and pages that set their own now read at normal spacing.
-App updates: a Cobalt update no longer asks every app to update.
-Backgammon dice: Roll works on a reader again.
-Audiobook titles: a book made from a topic is listed by its name.
+0.3.47
+Books while asleep: a book sent from your computer waits, and arrives when the reader wakes.
+Waiting articles: they arrive by themselves while Cobalt is open on your computer.
