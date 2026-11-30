@@ -102,6 +102,11 @@ public struct SendDesk: Equatable, Sendable {
     public var jobFor: SendPart?
     public var addressProblem = ""
     public var queueProblem = ""
+    /// The waiting thing being removed, so its row cannot be pressed twice.
+    public var removing: String?
+    /// Why background sending could not be turned on or off.
+    public var backgroundProblem = ""
+    public var settingBackground = false
 }
 
 /// The window's record of what it knows and what the owner is in the
@@ -747,8 +752,34 @@ public final class Companion: ObservableObject {
     }
 
     public func sendQueue() async {
-        await startSend(.queue, title: "Sending waiting articles") { client in
+        await startSend(.queue, title: "Sending what is waiting") { client in
             try await client.sendQueue(reader: self.send.reader)
+        }
+    }
+
+    /// Takes one waiting thing out of the queue without sending it.
+    public func forget(waiting item: WaitingItem) async {
+        guard let client, send.removing == nil, item.removable else { return }
+        send.removing = item.id
+        defer { send.removing = nil }
+        do {
+            send.info = try await client.forgetWaiting(item.id)
+            send.queueProblem = ""
+        } catch {
+            send.queueProblem = heard(error).sentence
+        }
+    }
+
+    /// Turns sending with the window closed on or off.
+    public func setBackgroundSending(_ on: Bool) async {
+        guard let client, !send.settingBackground else { return }
+        send.settingBackground = true
+        defer { send.settingBackground = false }
+        do {
+            send.info = try await client.setBackgroundSending(on)
+            send.backgroundProblem = ""
+        } catch {
+            send.backgroundProblem = heard(error).sentence
         }
     }
 
@@ -906,7 +937,7 @@ public final class Companion: ObservableObject {
             if running.title.contains("app") { apps.job = job } else { reader.job = job }
         }
         if let running = Advice.runningJob(jobs, kind: .send) {
-            send.jobFor = running.title.contains("article") ? (running.title.contains("waiting") ? .queue : .address) : .file
+            send.jobFor = running.title.contains("waiting") ? .queue : running.title.contains("article") ? .address : .file
             send.job = FollowedJob(id: running.id, kind: .send, title: running.title, volume: nil, began: now())
         }
     }

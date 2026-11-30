@@ -473,14 +473,37 @@ enum Scenarios {
         ["id": id, "title": title, "set_up": setUp, "step": step]
     }
 
-    private static var sendReady: StandIn.Reply {
-        ok([
-            "readers": [["name": "kobo", "paired": true] as [String: Any]],
-            "waiting": [
-                ["title": "The Tides of the Severn Estuary", "site": "example.org"],
-                ["title": "How a Lighthouse Lens Is Ground", "site": "journal.example.net"],
-            ] as [[String: Any]],
-        ])
+    /// One thing waiting, as the server lists it. `ago` is how long before
+    /// the render's noon it began to wait.
+    private static func waiting(_ id: String, _ title: String, kind: String = "article", file: String? = nil, bytes: Int = 412_000, site: String? = nil, reader: String? = nil, ago: TimeInterval) -> [String: Any] {
+        var item: [String: Any] = ["id": id, "title": title, "kind": kind, "bytes": bytes, "since": Int(noon.timeIntervalSince1970 - ago)]
+        if let file { item["file"] = file }
+        if let site { item["site"] = site }
+        if let reader { item["reader"] = reader }
+        return item
+    }
+
+    private static var threeWaiting: [[String: Any]] {
+        [
+            waiting("a1", "The Tides of the Severn Estuary", site: "example.org", ago: 3 * 3600),
+            waiting("b1", "Middlemarch", kind: "book", file: "Middlemarch.epub", bytes: 1_240_000, ago: 26 * 3600),
+            waiting("b2", "Field Guide to Estuary Birds", kind: "book", file: "Field Guide to Estuary Birds.pdf", bytes: 38_600_000, ago: 26 * 3600),
+        ]
+    }
+
+    private static func sendAnswer(readers: [String] = ["kobo"], waiting: [[String: Any]], background: Bool? = false, reached: (String, TimeInterval)? = ("kobo", 2 * 86_400)) -> [String: Any] {
+        var answer: [String: Any] = [
+            "readers": readers.map { ["name": $0, "paired": true] as [String: Any] },
+            "waiting": waiting,
+        ]
+        if let background { answer["background"] = ["supported": true, "on": background] as [String: Any] }
+        if let reached { answer["reached"] = ["reader": reached.0, "at": Int(noon.timeIntervalSince1970 - reached.1)] as [String: Any] }
+        return answer
+    }
+
+    private static var sendReady: StandIn.Reply { ok(sendAnswer(waiting: threeWaiting)) }
+    private static var sendIdle: [String: StandIn.Reply] {
+        ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(waiting: []))]
     }
     private static var sendBase: [String: StandIn.Reply] { ["GET /api/state": withCobalt, "GET /api/send": sendReady] }
 
@@ -699,9 +722,34 @@ enum Scenarios {
                 await store.loadBrowsers()
                 if let chrome = store.browser.list?.first { await store.change(browser: chrome, setUp: true) }
             }),
-            Scenario(name: "send-empty", place: .send, routes: ["GET /api/state": withCobalt, "GET /api/send": ok(["readers": [] as [Any], "waiting": [] as [Any]])], act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-empty", place: .send, routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: [], waiting: [], reached: nil))], act: { store, _ in await store.loadSend() }),
             Scenario(name: "send-ready", place: .send, routes: sendBase, act: { store, _ in await store.loadSend() }),
-            Scenario(name: "send-two-readers", place: .send, routes: with(sendBase, ["GET /api/send": ok(["readers": [["name": "kobo"], ["name": "libra"]], "waiting": [] as [Any]])]), act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-dropping", place: .send, routes: sendBase, act: { store, desk in
+                await store.loadSend()
+                desk.dropping = true
+            }),
+            Scenario(name: "send-nothing-waiting", place: .send, routes: sendIdle, act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-background-on", place: .send, routes: with(sendBase, ["GET /api/send": ok(sendAnswer(waiting: threeWaiting, background: true))]), act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-background-refused", place: .send, routes: with(sendBase, ["POST /api/send/background": refuse(500, "failed", "The system would not start background sending (launchctl bootstrap failed). Keep kobo queue watch running instead, or leave the Cobalt window open.")]), act: { store, _ in
+                await store.loadSend()
+                await store.setBackgroundSending(true)
+            }),
+            Scenario(name: "send-removed", place: .send, routes: with(sendBase, ["POST /api/send/forget": ok(sendAnswer(waiting: Array(threeWaiting.dropLast())))]), act: { store, _ in
+                await store.loadSend()
+                if let last = store.send.info?.waiting.last { await store.forget(waiting: last) }
+            }),
+            Scenario(name: "send-remove-busy", place: .send, routes: with(sendBase, ["POST /api/send/forget": refuse(409, "busy", "A delivery to your Kobo is under way. Remove it when that has finished.")]), act: { store, _ in
+                await store.loadSend()
+                if let last = store.send.info?.waiting.last { await store.forget(waiting: last) }
+            }),
+            // A kobo command from before books could wait: nothing says how
+            // to remove a thing or send in the background, so neither is
+            // offered.
+            Scenario(name: "send-older-command", place: .send, routes: with(sendBase, ["GET /api/send": ok(["readers": [["name": "kobo", "paired": true] as [String: Any]], "waiting": [["title": "The Tides of the Severn Estuary", "site": "example.org"], ["title": "How a Lighthouse Lens Is Ground", "site": "journal.example.net"]] as [[String: Any]]])]), act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-two-readers", place: .send, routes: with(sendBase, ["GET /api/send": ok(sendAnswer(readers: ["kobo", "libra"], waiting: [
+                waiting("a1", "The Tides of the Severn Estuary", site: "example.org", ago: 3 * 3600),
+                waiting("b1", "Middlemarch", kind: "book", file: "Middlemarch.epub", bytes: 1_240_000, reader: "libra", ago: 26 * 3600),
+            ], reached: ("libra", 5 * 3600)))]), act: { store, _ in await store.loadSend() }),
             Scenario(name: "send-uploading", place: .send, routes: with(sendBase, ["POST /api/send/file": .silence]), act: { store, _ in
                 await store.loadSend()
                 await midway { await store.offer(file: file("Winter.cbz", bytes: 48_300_000)) }
@@ -732,15 +780,45 @@ enum Scenarios {
                 await store.loadSend()
                 await store.send(address: "example.org/tides")
             }),
-            Scenario(name: "send-article-waits", place: .send, routes: with(sendBase, ["POST /api/send/address": ok(["job": 9]), "GET /api/job": job(9, "Sending an article", running: false, ok: true, text: "Waiting for your Kobo: The Tides of the Severn Estuary. Your Kobo did not answer. It may be asleep or away from Wi-Fi. It goes over with kobo clip sync, with Sync on the reader's Articles shelf, or with the next clip that finds the reader awake.\n", kind: "send", volume: nil)]), act: { store, _ in
+            Scenario(name: "send-article-waits", place: .send, routes: with(sendBase, ["POST /api/send/address": ok(["job": 9]), "GET /api/job": job(9, "Sending an article", running: false, ok: true, text: "Waiting for your Kobo: The Tides of the Severn Estuary. Your Kobo did not answer. It may be asleep or away from Wi-Fi. \(goesLater)\n", kind: "send", volume: nil)]), act: { store, _ in
                 await store.loadSend()
                 await store.send(address: "https://example.org/tides")
             }),
-            Scenario(name: "send-queue-still-waiting", place: .send, routes: with(sendBase, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending waiting articles", running: false, ok: false, text: "kobo: 2 articles still waiting for kobo. Your Kobo did not answer. It may be asleep or away from Wi-Fi.\n", kind: "send", volume: nil)]), act: { store, _ in
+            Scenario(name: "send-article-landed", place: .send, routes: with(sendIdle, ["POST /api/send/address": ok(["job": 9]), "GET /api/job": job(9, "Sending an article", running: false, ok: true, text: "Fetching https://example.org/tides\nLanded on your Kobo: The Tides of the Severn Estuary (4 pictures, 412 KB). 2 more that had been waiting went with it.\n", kind: "send", volume: nil)]), act: { store, _ in
+                await store.loadSend()
+                await store.send(address: "https://example.org/tides")
+            }),
+            book("send-book-waits", text: "preparing Middlemarch.epub for Books\nWaiting for your Kobo: Middlemarch.epub (1.2 MB). Your Kobo did not answer. It may be asleep or away from Wi-Fi. \(goesLater)\n"),
+            book("send-book-already-waiting", text: "preparing Middlemarch.epub for Books\nMiddlemarch.epub is already waiting for your Kobo. \(goesLater)\n"),
+            book("send-book-sent", routes: sendIdle, text: "preparing Middlemarch.epub for Books\nSent Middlemarch.epub to Books on \"kobo\".\n"),
+            Scenario(name: "send-queue-sending", place: .send, routes: with(sendBase, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending what is waiting", running: true, text: "", kind: "send", volume: nil)]), act: { store, _ in
+                await store.loadSend()
+                await store.sendQueue()
+            }),
+            Scenario(name: "send-queue-still-waiting", place: .send, routes: with(sendBase, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending what is waiting", running: false, ok: false, text: "kobo: Still waiting for your Kobo: 1 article and 2 books. Your Kobo did not answer. It may be asleep or away from Wi-Fi.\n", kind: "send", volume: nil)]), act: { store, _ in
+                await store.loadSend()
+                await store.sendQueue()
+            }),
+            Scenario(name: "send-queue-landed", place: .send, routes: with(sendIdle, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending what is waiting", running: false, ok: true, text: "Landed on \"kobo\": 1 article and 2 books.\n  The Tides of the Severn Estuary\n  Middlemarch\n  Field Guide to Estuary Birds\n", kind: "send", volume: nil)]), act: { store, _ in
                 await store.loadSend()
                 await store.sendQueue()
             }),
         ]
+    }
+
+    /// The sentence the kobo command ends with when a thing is kept.
+    private static let goesLater = "It goes over when the reader is next on Wi-Fi, if background sending is on or Cobalt is open, and at once with kobo queue send."
+
+    /// A book dropped on the window, and what `kobo send` said of it.
+    private static func book(_ name: String, routes: [String: StandIn.Reply]? = nil, text: String) -> Scenario {
+        Scenario(name: name, place: .send, routes: with(routes ?? sendBase, [
+            "POST /api/send/file": ok(["upload": 7, "name": "Middlemarch.epub", "bytes": 1_240_000, "app": ["name": "books", "title": "Books", "purpose": "books and documents to read"]]),
+            "POST /api/send/start": ok(["job": 8]),
+            "GET /api/job": job(8, "Sending Middlemarch.epub", running: false, ok: true, text: text, kind: "send", volume: nil),
+        ]), act: { store, _ in
+            await store.loadSend()
+            await store.offer(file: file("Middlemarch.epub", bytes: 1_240_000))
+        })
     }
 
     private static func sending(_ name: String, running: Bool, ok succeeded: Bool? = nil, text: String, reason: String? = nil) -> Scenario {

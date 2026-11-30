@@ -359,21 +359,81 @@ public struct SavedReader: Decodable, Equatable, Sendable, Identifiable {
     public var id: String { name }
 }
 
-public struct WaitingArticle: Decodable, Equatable, Sendable {
+/// What a thing waiting for the reader is.
+public enum WaitingKind: String, Sendable {
+    case article, book
+}
+
+/// One thing kept on this computer for a reader that was not there to
+/// take it.
+public struct WaitingItem: Decodable, Equatable, Sendable, Identifiable {
+    /// The name the server removes it by. A server from before things could
+    /// be removed sends none, and the title stands in so a list can still
+    /// be drawn.
+    public var id: String
     public var title: String
+    /// The name a book asks for on the card.
+    public var file: String?
+    public var kind: WaitingKind
+    public var bytes: Int64?
     public var site: String?
+    /// The saved reader it was sent to, when one was named.
+    public var reader: String?
+    /// When it began to wait, in seconds since 1970.
+    public var since: Int?
+    /// Whether the server said how to remove it.
+    public var removable: Bool
+
+    enum CodingKeys: String, CodingKey { case id, title, file, kind, bytes, site, reader, since }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decode(String.self, forKey: .title)
+        let named = try container.decodeIfPresent(String.self, forKey: .id)
+        id = named ?? title
+        removable = named != nil
+        file = try container.decodeIfPresent(String.self, forKey: .file)
+        // Everything that waited before books could was an article, and a
+        // kind this app has not heard of is drawn as one rather than not
+        // drawn.
+        kind = try container.decodeIfPresent(String.self, forKey: .kind).flatMap(WaitingKind.init(rawValue:)) ?? .article
+        bytes = try container.decodeIfPresent(Int64.self, forKey: .bytes)
+        site = try container.decodeIfPresent(String.self, forKey: .site)
+        reader = try container.decodeIfPresent(String.self, forKey: .reader)
+        since = try container.decodeIfPresent(Int.self, forKey: .since)
+    }
+}
+
+/// Whether what is waiting is sent with the window closed.
+public struct BackgroundSending: Decodable, Equatable, Sendable {
+    /// False where this system has no service the command knows how to
+    /// set up, and then `why` says what to do instead.
+    public var supported: Bool
+    public var on: Bool
+    public var why: String?
+}
+
+/// The last time a reader took something that had been waiting.
+public struct Reached: Decodable, Equatable, Sendable {
+    public var reader: String?
+    public var at: Int
 }
 
 public struct SendInfo: Decodable, Equatable, Sendable {
     public var readers: [SavedReader]
-    public var waiting: [WaitingArticle]
+    public var waiting: [WaitingItem]
+    /// Absent from a server that cannot send in the background at all.
+    public var background: BackgroundSending?
+    public var reached: Reached?
 
-    enum CodingKeys: String, CodingKey { case readers, waiting }
+    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         readers = try container.decodeIfPresent([SavedReader].self, forKey: .readers) ?? []
-        waiting = try container.decodeIfPresent([WaitingArticle].self, forKey: .waiting) ?? []
+        waiting = try container.decodeIfPresent([WaitingItem].self, forKey: .waiting) ?? []
+        background = try container.decodeIfPresent(BackgroundSending.self, forKey: .background)
+        reached = try container.decodeIfPresent(Reached.self, forKey: .reached)
     }
 }
 

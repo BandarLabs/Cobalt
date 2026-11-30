@@ -280,6 +280,69 @@ struct SendingTests {
         }
     }
 
+    @Test("How long a thing has waited is said in the roughest words that are still true, as the kobo command says it")
+    func ages() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func ago(_ seconds: Int) -> String { Advice.age(since: 1_000_000 - seconds, now: now) }
+        #expect(ago(20) == "just now")
+        #expect(ago(120) == "2 minutes ago")
+        #expect(ago(59 * 60) == "59 minutes ago")
+        #expect(ago(3_600) == "1 hour ago")
+        #expect(ago(3 * 3_600) == "3 hours ago")
+        #expect(ago(23 * 3_600) == "23 hours ago")
+        #expect(ago(26 * 3_600) == "1 day ago")
+        #expect(ago(3 * 86_400) == "3 days ago")
+        // A clock that was set back, and a server that gave no time at all.
+        #expect(Advice.age(since: 1_000_050, now: now) == "just now")
+        #expect(Advice.age(since: nil, now: now) == "")
+    }
+
+    @Test("Under a waiting thing are the facts that tell it from the next one, and only the ones that are known")
+    func waitingFacts() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let article: WaitingItem = decoded(#"{"id": "a", "title": "Tides", "kind": "article", "bytes": 412000, "site": "example.org", "since": 989200}"#)
+        #expect(Advice.waitingFacts(article, readers: 1, now: now) == "Article · example.org · 3 hours ago")
+        let book: WaitingItem = decoded(#"{"id": "b", "title": "Middlemarch", "file": "Middlemarch.epub", "kind": "book", "bytes": 1240000, "reader": "study", "since": 913600}"#)
+        #expect(Advice.waitingFacts(book, readers: 1, now: now) == "EPUB · 1.2 MB · 1 day ago")
+        // The reader is named only where there is more than one to tell apart.
+        #expect(Advice.waitingFacts(book, readers: 2, now: now) == "EPUB · 1.2 MB · for “study” · 1 day ago")
+        let notes: WaitingItem = decoded(#"{"id": "c", "title": "Notes", "file": "Notes.md", "kind": "book", "bytes": 900}"#)
+        #expect(Advice.waitingFacts(notes, readers: 1, now: now) == "Document · 900 bytes")
+        // A list from before things had kinds or sizes still reads.
+        let old: WaitingItem = decoded(#"{"title": "Tides", "site": "example.org"}"#)
+        #expect(Advice.waitingFacts(old, readers: 1, now: now) == "Article · example.org")
+        #expect(old.id == "Tides")
+        // A kind this app has not heard of is drawn, as an article, and not left out.
+        let newer: WaitingItem = decoded(#"{"id": "d", "title": "A recording", "kind": "audiobook"}"#)
+        #expect(newer.kind == .article)
+    }
+
+    @Test("When the reader was last reached names the reader only when there is more than one")
+    func lastReached() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let reached: Reached = decoded(#"{"reader": "libra", "at": 982000}"#)
+        #expect(Advice.lastReached(reached, readers: 1, now: now) == "Last reached 5 hours ago")
+        #expect(Advice.lastReached(reached, readers: 2, now: now) == "“libra” last reached 5 hours ago")
+    }
+
+    @Test("A send that ended with the thing kept says what waits and why, without the terminal's advice")
+    func keptWaiting() {
+        let goes = "It goes over when the reader is next on Wi-Fi, if background sending is on or Cobalt is open, and at once with kobo queue send."
+        let away = "Your Kobo did not answer. It may be asleep or away from Wi-Fi."
+        #expect(Advice.keptWaiting("preparing Middlemarch.epub for Books\nWaiting for your Kobo: Middlemarch.epub (1.2 MB). \(away) \(goes)\n")
+            == "The reader did not answer, so Middlemarch.epub (1.2 MB) is waiting for it.")
+        #expect(Advice.keptWaiting("Waiting for your Kobo: Mr. Fox and the U.S. Mail. \(away) \(goes)\n")
+            == "The reader did not answer, so Mr. Fox and the U.S. Mail is waiting for it.")
+        #expect(Advice.keptWaiting("Waiting for your Kobo: Tides.epub (1 KB). \(goes)\n") == "Tides.epub (1 KB) is waiting for the reader.")
+        #expect(Advice.keptWaiting("Waiting for your Kobo: Tides. No reader is saved on this computer yet. Run kobo setup with the reader plugged in. \(goes)\n")
+            == "No reader is saved on this computer yet, so Tides is waiting for one.")
+        #expect(Advice.keptWaiting("Tides.epub is already waiting for your Kobo. \(goes)\n") == "Tides.epub was already waiting for the reader.")
+        // Anything that went is not a thing that waits.
+        #expect(Advice.keptWaiting("Sent Tides.epub to Books on \"kobo\".\n") == nil)
+        #expect(Advice.keptWaiting("Landed on your Kobo: Tides (2 pictures, 412 KB).\n") == nil)
+        #expect(Advice.keptWaiting("") == nil)
+    }
+
     @Test("A window that opens mid-job picks up the one still running in a place and nothing that has finished")
     func runningJobs() {
         let jobs: [JobSummary] = decoded("""
