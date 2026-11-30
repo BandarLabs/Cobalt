@@ -8,6 +8,7 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.47
+0.3.48
 Books while asleep: a book sent from your computer waits, and arrives when the reader wakes.
 Waiting articles: they arrive by themselves while Cobalt is open on your computer.
+Asleep, said sooner: your computer now says the reader is asleep in seconds.
