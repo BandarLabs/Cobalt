@@ -202,6 +202,15 @@ public final class Client: Sendable {
         return try await (change("/api/send/queue", body) as JobStarted).job
     }
 
+    /// Takes one waiting thing out of the queue without sending it.
+    public func forgetWaiting(_ id: String) async throws -> SendInfo {
+        try await change("/api/send/forget", ["id": .text(id)])
+    }
+
+    public func setBackgroundSending(_ on: Bool) async throws -> SendInfo {
+        try await change("/api/send/background", ["on": .flag(on)])
+    }
+
     public func job(_ id: Int, from offset: Int) async throws -> JobReport {
         try await ask("/api/job", ["id": String(id), "from": String(offset)])
     }

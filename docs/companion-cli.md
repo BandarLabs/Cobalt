@@ -55,8 +55,12 @@ type them. See [The companion window](#the-companion-window).
   read with no reader plugged in.
 - **Browser** sets up Send to Kobo for each browser found on this computer
   and shows the one step left to take in the browser itself.
-- **Send** sends a file or a web article to the saved reader and lists the
-  articles waiting for it.
+- **Send** sends a file or a web article to the saved reader. A book or an
+  article sent while the reader is asleep waits and is listed there, with
+  what it is, its size and how long it has waited, and can be removed. What
+  waits goes by itself when the reader is next on Wi-Fi, for as long as the
+  window is open, and with the window closed once Keep sending when Cobalt is
+  closed is switched on.
 
 These are the four places in the Mac app, and an app's page, with sample
 data:
@@ -101,8 +105,26 @@ when the window is closed or you press Ctrl-C. The page loads nothing from
 any other site; the pictures reach it through `kobo ui`. A job that is running is finished first, so closing the window
 during an install does not interrupt it.
 
-Every task in the window is also a command: `kobo setup`, `kobo apps`,
-`kobo clip` and `kobo send`.
+Every task in the window is also a command, and the window does each by
+running that command:
+
+| In the window | In a terminal |
+| --- | --- |
+| Install, update or remove Cobalt on a plugged-in reader | `kobo setup`, `kobo setup --undo` |
+| Find the reader on Wi-Fi after installing | `kobo pair` |
+| List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
+| Eject the reader | `kobo readers eject` |
+| See, install, update and remove apps over the cable | `kobo apps installed`, `available`, `install APP...`, `remove APP` |
+| Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |
+| Set up Send to Kobo in a browser, or take it out | `kobo clip install --browser NAME`, `kobo clip uninstall` |
+| Send a file | `kobo send FILE` |
+| Send a web article | `kobo clip URL` |
+| See what is waiting for the reader | `kobo queue` |
+| Send Now | `kobo queue send` |
+| Remove a waiting book or article | `kobo queue remove NUMBER` |
+| Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
+
+`kobo COMMAND --help` describes each one, and `kobo help` lists them all.
 
 ## Apps on a reader over USB
 
@@ -224,6 +246,14 @@ EPUB, and the Kobo's own reader opens those. A file larger than Books opens
 is sent all the same, and the command says so; `kobo send --preview FILE`
 says it before anything is sent. One send copies a file of up to 512 MB.
 
+The reader does not have to be awake. When it does not answer, the book is
+kept on this computer and the command says `Waiting for your Kobo`; it goes
+the next time the reader is on Wi-Fi, as described under
+[What is waiting for the reader](#what-is-waiting-for-the-reader).
+`kobo send novel.epub --later` keeps it without trying now. Only Books takes
+a file this way: the other apps talk to the reader as they send, so a photo
+for Frame or a comic for Panels needs the reader awake.
+
 A book never replaces another. A different file with the same name is saved
 beside it as `novel (2).epub`, and a book the reader already has in its
 `Books` folder, under any name, is recognised and not copied again. The card
@@ -260,11 +290,11 @@ The article goes to the reader `kobo setup` saved, or to `--reader NAME`,
 `--device IP` or `--sim`, over the connection `kobo send` uses, into the
 card's `Articles` folder, and the reader shows a notice for it. The command
 says `Landed on your Kobo`. A reader that is asleep or away keeps nobody
-waiting: the article stays on this computer, in
-`~/.config/kobo/clip/queue`, and goes with `kobo clip sync`, with Sync on the
-reader, or with the next clip that finds the reader awake. `--later` keeps it
-without trying now. `--out FILE.epub` or `--out FOLDER` saves the book on
-this computer instead and sends nothing.
+waiting: the article stays on this computer and goes the next time the
+reader is on Wi-Fi, as described under
+[What is waiting for the reader](#what-is-waiting-for-the-reader). `--later`
+keeps it without trying now. `--out FILE.epub` or `--out FOLDER` saves the
+book on this computer instead and sends nothing.
 
 In Books, articles have a shelf of their own, unread first, with the site
 and the day each arrived. An article read to its end counts as read, and
@@ -273,7 +303,7 @@ each one's menu marks it, archives it or deletes it.
 Sync on that shelf asks this computer for anything waiting. It reaches the
 Sidekick helper over the pairing `kobo sidekick init` writes onto the
 reader, so run that once and keep `kobo sidekick run` going; the helper then
-sends the waiting articles back to the address the reader asked from. Books
+sends what is waiting back to the address the reader asked from. Books
 also asks, without a word unless something arrives, each time it opens.
 
 ### From the browser
@@ -303,9 +333,65 @@ extension to `~/.config/kobo/clip/extension`, then says the one step left:
   pages you are signed in to, and says how it went in a notification.
 
 `kobo clip uninstall` takes all of it away again, or `--browser NAME` for
-one. Articles still waiting stay in the queue. The extension has no network
+one. What is still waiting stays in the queue. The extension has no network
 access of its own and keeps no record of what it sent; see
 `extensions/clip/README.md`.
+
+## What is waiting for the reader
+
+A book sent with `kobo send` and an article sent with `kobo clip`, from a
+terminal, the window or a browser, wait in one queue when the reader was
+asleep or away. The queue is a folder on this computer,
+`~/.config/kobo/clip/queue`, and holds a copy of each file, so the original
+can be moved or deleted once the send has answered. At most 2 GB waits at
+once; past that, a send says to wake the reader or use a cable.
+
+```sh
+kobo queue                    # what is waiting, numbered, oldest first
+kobo queue send               # send it now; the reader has to be awake
+kobo queue remove 2           # take number 2 out without sending it
+kobo queue remove --all       # empty the queue
+kobo queue background on      # send by itself from now on
+kobo queue background status
+kobo queue watch              # the same, in this terminal, until Ctrl-C
+```
+
+What waits gets to the reader in any of these ways:
+
+- **By itself, with the Cobalt window open.** The window looks for the
+  reader for as long as it is open.
+- **By itself, with nothing open.** `kobo queue background on`, or Keep
+  sending when Cobalt is closed in the window, starts a watcher when you log
+  in: a launch agent on a Mac, a user service under systemd on Linux.
+  `kobo queue background off` stops it and takes it out again. On Windows,
+  leave `kobo queue watch` running or the window open.
+- **When you ask.** `kobo queue send`, Send Now in the window, or
+  `kobo clip sync`.
+- **From the reader.** Sync on the Articles shelf in Books, through the
+  Sidekick helper.
+
+A watcher looks every half minute and only while something is waiting; with
+an empty queue it uses no network. It knocks on the addresses the reader was
+last seen at, which is a connection opened and closed with nothing sent, and
+logs in only to an address that has just answered. When the reader has moved
+to a new address it looks across the local network, at most every two
+minutes, and only on a network the reader has been seen on before. A machine
+that answers and is not the reader is left alone for an hour. A book is
+never delivered on the strength of an address: the reader has to give its
+own serial.
+
+A book sent to a named reader, with `--reader NAME`, goes only to that
+reader. An article goes to the reader a command with no target goes to: the
+one saved reader, or the one `KOBO_READER` names. With several saved and no
+`KOBO_READER`, `kobo queue send --reader NAME` says where.
+
+Articles go before books and each kind goes oldest first, so a large book
+does not hold up something clipped to read tonight. A sync with a short
+limit, such as the reader's own Sync, leaves a book that could not finish in
+time for one that has the time.
+
+On a Mac the first delivery by the background watcher may ask whether `kobo`
+may find devices on your local network. It has to, to reach the reader.
 
 ## Companion commands by app
 

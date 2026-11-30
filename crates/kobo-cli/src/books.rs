@@ -15,6 +15,12 @@
 //! asked for room before anything is copied, the copy is checked against the
 //! file's own hash when it lands, and the book travels in slices, so that
 //! neither this computer nor the reader's shell ever holds all of it at once.
+//!
+//! A reader that does not answer is not a failed send. The book is kept in
+//! the queue articles wait in and goes when the reader is next awake, which
+//! is what somebody dropping a novel on a window at their desk expects: the
+//! reader is in another room, asleep, and nobody should have to fetch it to
+//! be allowed to send it a book.
 
 use std::fs;
 use std::io::Write;
@@ -22,7 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::clip_delivery::{self as delivery, Missed, Reader, Saved, BOOKS};
+use super::clip_delivery::{
+    self as delivery, Kept, KeptBook, Missed, Parcel, Reader, Saved, BOOKS,
+};
 use super::console;
 use kobo_policy::library::Kind;
 
@@ -136,13 +144,19 @@ impl Book {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let Some((stem, suffix, kind)) = named(&name, &bytes) else {
-            return Err(console::unsupported(format!(
+        Self::named(&name, bytes).ok_or_else(|| {
+            console::unsupported(format!(
                 "{shown} is not a file Books lists. Books lists EPUB, PDF, text, HTML and \
                  Markdown files."
-            )));
-        };
-        Ok(Self {
+            ))
+        })
+    }
+
+    /// The book `bytes` are when the file is called `name`, or nothing when
+    /// Books lists no such file.
+    fn named(name: &str, bytes: Vec<u8>) -> Option<Self> {
+        let (stem, suffix, kind) = named(name, &bytes)?;
+        Some(Self {
             stem: card_stem(stem),
             suffix,
             kind,
@@ -224,23 +238,65 @@ struct Landed {
     bytes: u64,
 }
 
+/// One file kept for a reader that was not there to take it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Held {
+    wanted: String,
+    bytes: u64,
+    /// The same file was waiting for the same reader before this send.
+    already: bool,
+}
+
 /// What a send to Books did, for the lines that end it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Outcome {
     /// Whether a folder was sent, which changes how the result is counted.
     folder: bool,
     landed: Vec<Landed>,
+    /// Files kept on this computer for the reader, oldest first.
+    held: Vec<Held>,
+    /// Why they were kept and not sent, in a sentence, when there is more to
+    /// say than that the owner asked for it.
+    why: String,
+    /// What the connection said when the reader did not answer.
+    detail: Option<String>,
     /// Files in a folder that were not tried, each with the reason.
     left_out: Vec<String>,
 }
 
+/// How a thing that is waiting gets to the reader, said after every send
+/// and every clip that ends with one waiting.
+///
+/// One sentence for both, because it is one queue: whoever reads it after a
+/// book should not have to wonder whether an article waits by other rules.
+pub const GOES_LATER: &str = "It goes over when the reader is next on Wi-Fi, if background \
+                              sending is on or Cobalt is open, and at once with kobo queue send.";
+
 impl Outcome {
+    /// Whether every file that was sent is on the reader now. A send that
+    /// left anything waiting has not earned the receipt that would make the
+    /// next send of the same file answer "nothing to send".
+    #[must_use]
+    pub fn all_landed(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// What the connection said, when the reader did not answer.
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+
     /// The lines that end a send: what went, what the reader already had,
-    /// and anything the owner should know about reading it there.
+    /// what is waiting for it, and anything the owner should know about
+    /// reading it there.
     #[must_use]
     pub fn said(&self, file: &str, reader: &str) -> String {
         if self.folder {
             return self.said_of_a_folder(file, reader);
+        }
+        if let Some(held) = self.held.first() {
+            return self.said_of_one_waiting(file, held);
         }
         let Some(landed) = self.landed.first() else {
             return format!("Nothing in {file} was sent.");
@@ -273,6 +329,47 @@ impl Outcome {
         }
     }
 
+    fn said_of_one_waiting(&self, file: &str, held: &Held) -> String {
+        if held.already {
+            return format!("{file} is already waiting for your Kobo. {GOES_LATER}");
+        }
+        format!(
+            "Waiting for your Kobo: {file} ({}). {}{}{GOES_LATER}",
+            size_words(held.bytes),
+            self.why,
+            if self.why.is_empty() { "" } else { " " }
+        )
+    }
+
+    /// The lines about what a folder send left waiting, when it left any.
+    fn said_of_those_waiting(&self) -> Vec<String> {
+        let new = self.held.iter().filter(|held| !held.already).count();
+        let mut lines = Vec::new();
+        if new > 0 {
+            let bytes = self
+                .held
+                .iter()
+                .filter(|held| !held.already)
+                .map(|held| held.bytes)
+                .sum();
+            lines.push(format!(
+                "Waiting for your Kobo: {} ({}). {}{}{GOES_LATER}",
+                files_word(new),
+                size_words(bytes),
+                self.why,
+                if self.why.is_empty() { "" } else { " " }
+            ));
+        }
+        match self.held.len() - new {
+            0 => {}
+            1 => lines.push("1 was already waiting and is not kept twice.".to_owned()),
+            several => lines.push(format!(
+                "{several} were already waiting and are not kept twice."
+            )),
+        }
+        lines
+    }
+
     fn said_of_a_folder(&self, file: &str, reader: &str) -> String {
         let new: Vec<&Landed> = self
             .landed
@@ -281,7 +378,10 @@ impl Outcome {
             .collect();
         let already = self.landed.len() - new.len();
         let mut lines = Vec::new();
-        if new.is_empty() {
+        if self.landed.is_empty() {
+            // Nothing was tried, or the reader was gone before the first
+            // file: what is waiting is the whole of the answer.
+        } else if new.is_empty() {
             lines.push(format!(
                 "Everything Books lists in {file} is already in the Books folder on {reader}, \
                  so nothing was sent."
@@ -325,6 +425,7 @@ impl Outcome {
                     .to_owned(),
             );
         }
+        lines.extend(self.said_of_those_waiting());
         if !self.left_out.is_empty() {
             lines.push("Not sent:".to_owned());
             lines.extend(self.left_out.iter().map(|why| format!("  {why}")));
@@ -417,16 +518,33 @@ pub fn preview(file: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Sends a book, or every file Books lists in a folder, to `reader`.
+/// Where a send to Books goes: the reader, and what is known of it without
+/// asking it anything.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Destination {
+    /// The reader to copy to now, or why nothing is tried now. The reason is
+    /// a sentence for the owner, and empty when they asked for the book to
+    /// wait.
+    pub reader: Result<Reader, String>,
+    /// The serial of the saved reader this is, which a waiting book is kept
+    /// for. Nothing when the reader was named by address and never answered.
+    pub serial: Option<String>,
+}
+
+/// Sends a book, or every file Books lists in a folder, to a reader, and
+/// keeps in `queue` whatever the reader was not there to take.
 ///
 /// A folder goes one file at a time, each as a single book would, and all
 /// into the one `Books` folder: Books shows a flat shelf, so the folders a
 /// collection was kept in on this computer would only be depth for its walk
-/// to spend. A reader that stops answering ends the send there, with what
-/// already went said first, and the next send resumes it, because the reader
-/// recognises every book it was given.
-pub fn send(path: &Path, reader: &Reader) -> Result<Outcome, String> {
-    if let Reader::Device(host) = reader {
+/// to spend. A reader that stops answering is not asked again: the file it
+/// missed and every one after it wait, and what already went is said first.
+///
+/// A refusal is different. A card with no room, or a file Books does not
+/// list, will be refused tomorrow as well, so it ends the send with the
+/// reason and nothing is kept to be refused again.
+pub fn send(path: &Path, to: &Destination, queue: &Path) -> Result<Outcome, String> {
+    if let Ok(Reader::Device(host)) = &to.reader {
         if !super::valid_device_host(host) {
             return Err(console::usage(format!(
                 "{host:?} is not an address this can reach"
@@ -441,9 +559,14 @@ pub fn send(path: &Path, reader: &Reader) -> Result<Outcome, String> {
     };
     let mut outcome = Outcome {
         folder,
-        landed: Vec::new(),
         left_out,
+        ..Outcome::default()
     };
+    // The reader to try, until it stops answering.
+    let mut awake = to.reader.as_ref().ok();
+    if let Err(why) = &to.reader {
+        outcome.why.clone_from(why);
+    }
     let total = files.len();
     for file in files {
         let book = match Book::read(&file) {
@@ -454,41 +577,62 @@ pub fn send(path: &Path, reader: &Reader) -> Result<Outcome, String> {
             }
             Err(why) => return Err(why),
         };
-        if folder || book.len() >= WORTH_A_LINE {
-            console::Console::progress(&format!(
-                "sending {} ({})",
-                book.wanted(),
-                size_words(book.len())
-            ));
-        }
-        let saved = deliver(reader, &book).map_err(|missed| {
-            let sent = outcome.landed.len();
-            let so_far = if folder && sent > 0 {
-                format!(" {sent} of {total} went before it.")
-            } else {
-                String::new()
-            };
-            match missed {
-                Missed::Away(detail) => console::Console::with_details(
-                    console::target(format!(
-                        "{} did not answer, so {} was not sent. It may be asleep or away \
-                         from Wi-Fi.{so_far}",
-                        capitalised(&reader.label()),
-                        file.display()
-                    )),
-                    &detail,
-                ),
-                Missed::Refused(why) => format!("{why}{so_far}"),
+        if let Some(reader) = awake {
+            if folder || book.len() >= WORTH_A_LINE {
+                console::Console::progress(&format!(
+                    "sending {} ({})",
+                    book.wanted(),
+                    size_words(book.len())
+                ));
             }
-        })?;
-        outcome.landed.push(Landed {
-            wanted: book.wanted(),
-            saved,
-            kind: book.kind,
-            bytes: book.len(),
-        });
+            match deliver(reader, &book, patience_for(book.len())) {
+                Ok(saved) => {
+                    outcome.landed.push(Landed {
+                        wanted: book.wanted(),
+                        saved,
+                        kind: book.kind,
+                        bytes: book.len(),
+                    });
+                    continue;
+                }
+                Err(Missed::Refused(why)) => {
+                    let sent = outcome.landed.len();
+                    return Err(if folder && sent > 0 {
+                        format!("{why} {sent} of {total} went before it.")
+                    } else {
+                        why
+                    });
+                }
+                Err(Missed::Away(detail)) => {
+                    awake = None;
+                    delivery::AWAY.clone_into(&mut outcome.why);
+                    outcome.detail = Some(detail);
+                }
+            }
+        }
+        let wanted = book.wanted();
+        let kept = delivery::enqueue_book(
+            queue,
+            KeptBook {
+                source: &file,
+                title: &book.stem,
+                file_name: &wanted,
+                bytes: book.len(),
+                digest: &book.digest,
+                reader: to.serial.as_deref(),
+            },
+        );
+        match kept {
+            Ok(kept) => outcome.held.push(Held {
+                already: matches!(kept, Kept::Already(_)),
+                bytes: book.len(),
+                wanted,
+            }),
+            Err(why) if folder => outcome.left_out.push(console::display(&why).to_owned()),
+            Err(why) => return Err(why),
+        }
     }
-    if outcome.landed.is_empty() {
+    if outcome.landed.is_empty() && outcome.held.is_empty() {
         return Err(format!(
             "Nothing in {} could be sent:\n  {}",
             path.display(),
@@ -498,12 +642,33 @@ pub fn send(path: &Path, reader: &Reader) -> Result<Outcome, String> {
     Ok(outcome)
 }
 
-/// A label that begins a sentence: "the simulator" as "The simulator".
-fn capitalised(label: &str) -> String {
-    let mut letters = label.chars();
-    letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
+/// Copies a book that was waiting in the queue to `reader`.
+///
+/// The queue kept the file and the name it asks for, and everything else
+/// about a book is worked out from those two again, exactly as it was when
+/// the book was first sent: the reader is asked for room, recognises a copy
+/// it already holds, and checks the one that arrives.
+pub(crate) fn deliver_kept(
+    reader: &Reader,
+    parcel: &Parcel,
+    patience: Duration,
+) -> Result<Saved, Missed> {
+    let Some(book) = Book::named(&parcel.file_name, parcel.bytes.clone()) else {
+        return Err(Missed::Refused(format!(
+            "{} is not a file Books lists, so it was not sent.",
+            parcel.file_name
+        )));
+    };
+    deliver(reader, &book, patience.min(patience_for(book.len())))
+}
+
+/// How long a book of `bytes` is expected to need at the slowest speed worth
+/// waiting for, with a little to connect in.
+///
+/// What a sync with a deadline asks before it starts a book: one that could
+/// not finish is left for a sync that has the time.
+pub(crate) fn copy_time(bytes: u64) -> Duration {
+    Duration::from_secs(10 + bytes / SLOWEST_COPY)
 }
 
 /// The files Books lists under `folder`, in name order, and those passed
@@ -554,7 +719,7 @@ fn gather(folder: &Path) -> Result<(Vec<PathBuf>, Vec<String>), String> {
     Ok((found, left_out))
 }
 
-fn deliver(reader: &Reader, book: &Book) -> Result<Saved, Missed> {
+fn deliver(reader: &Reader, book: &Book, patience: Duration) -> Result<Saved, Missed> {
     match reader {
         Reader::Simulator => shelve_in_folders(
             &kobo_sim::simulated_library_root(),
@@ -562,7 +727,7 @@ fn deliver(reader: &Reader, book: &Book) -> Result<Saved, Missed> {
             book,
         )
         .map_err(Missed::Refused),
-        Reader::Device(host) => shelve_on_device(host, book),
+        Reader::Device(host) => shelve_on_device(host, book, patience),
     }
 }
 
@@ -629,13 +794,13 @@ fn no_room(name: &str, bytes: u64, free: u64, reader: &str) -> String {
     )
 }
 
-fn shelve_on_device(host: &str, book: &Book) -> Result<Saved, Missed> {
+fn shelve_on_device(host: &str, book: &Book, patience: Duration) -> Result<Saved, Missed> {
     let (head, tail) = device_script(book, needed(book.len()).div_ceil(1024));
     let bytes = Arc::clone(&book.bytes);
     let output = super::run_remote_shell_fed(
         &format!("root@{host}"),
         move |shell| write_script(shell, &head, &bytes, &tail),
-        patience_for(book.len()),
+        patience,
     )
     .map_err(Missed::Away)?;
     if let Some(refusal) = refusal_in(&output.stdout, book, &format!("the reader at {host}")) {
@@ -1140,7 +1305,7 @@ mod tests {
                 kind: Kind::Epub,
                 bytes: 1_000,
             }],
-            left_out: Vec::new(),
+            ..Outcome::default()
         };
         assert_eq!(
             landed(Saved::New("Tides.epub".to_owned())).said("Tides.epub", "\"desk\""),
@@ -1214,7 +1379,7 @@ mod tests {
                     bytes: 1_000,
                 },
             ],
-            left_out: Vec::new(),
+            ..Outcome::default()
         };
         assert_eq!(
             outcome.said("shelf", "\"desk\""),
@@ -1222,6 +1387,134 @@ mod tests {
              1 was already there and not sent again.\n\
              Two.epub was saved as Two (2).epub, because a different Two.epub was already there."
         );
+    }
+
+    /// A file on this computer for a send to read.
+    fn file_in(folder: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = folder.join(name);
+        fs::write(&path, bytes).expect("a file to send");
+        path
+    }
+
+    fn nobody_home(serial: Option<&str>) -> Destination {
+        Destination {
+            reader: Err(delivery::AWAY.to_owned()),
+            serial: serial.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_book_for_a_reader_that_does_not_answer_waits_for_it_and_says_so() {
+        let desk = scratch("waits-desk");
+        let queue = scratch("waits-queue");
+        let novel = file_in(&desk, "Tides.epub", b"a whole novel");
+        let outcome = send(&novel, &nobody_home(Some("N111")), &queue).expect("kept");
+        assert!(
+            !outcome.all_landed(),
+            "a book that waits has earned no receipt"
+        );
+        assert_eq!(
+            outcome.said("Tides.epub", "\"desk\""),
+            format!(
+                "Waiting for your Kobo: Tides.epub (1 KB). Your Kobo did not answer. It may \
+                 be asleep or away from Wi-Fi. {GOES_LATER}"
+            )
+        );
+        let waiting = delivery::waiting(&queue);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].held, delivery::Held::Book);
+        assert_eq!(waiting[0].file_name, "Tides.epub");
+        assert_eq!(waiting[0].title, "Tides");
+        assert_eq!(waiting[0].reader.as_deref(), Some("N111"));
+        // The original is the owner's to move or delete once the send has
+        // answered, so the queue holds its own copy.
+        fs::remove_file(&novel).expect("the original goes");
+        assert_eq!(waiting[0].bytes, 13);
+        let _ = fs::remove_dir_all(&desk);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn the_same_book_sent_twice_while_the_reader_is_away_waits_once() {
+        let desk = scratch("twice-desk");
+        let queue = scratch("twice-queue");
+        let novel = file_in(&desk, "Tides.epub", b"a whole novel");
+        send(&novel, &nobody_home(Some("N111")), &queue).expect("kept");
+        let again = send(&novel, &nobody_home(Some("N111")), &queue).expect("found");
+        assert_eq!(delivery::waiting(&queue).len(), 1);
+        assert!(again
+            .said("Tides.epub", "\"desk\"")
+            .starts_with("Tides.epub is already waiting for your Kobo."));
+        // For another reader it is another errand.
+        send(&novel, &nobody_home(Some("N222")), &queue).expect("kept");
+        assert_eq!(delivery::waiting(&queue).len(), 2);
+        let _ = fs::remove_dir_all(&desk);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_book_asked_to_wait_is_kept_without_a_reason_to_give() {
+        let desk = scratch("later-desk");
+        let queue = scratch("later-queue");
+        let novel = file_in(&desk, "Tides.epub", b"a whole novel");
+        let later = Destination {
+            reader: Err(String::new()),
+            serial: None,
+        };
+        let outcome = send(&novel, &later, &queue).expect("kept");
+        assert_eq!(
+            outcome.said("Tides.epub", "\"desk\""),
+            format!("Waiting for your Kobo: Tides.epub (1 KB). {GOES_LATER}")
+        );
+        let _ = fs::remove_dir_all(&desk);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_folder_sent_to_a_reader_that_is_away_keeps_every_file_books_lists() {
+        let shelf = scratch("folder-waits");
+        let queue = scratch("folder-waits-queue");
+        file_in(&shelf, "One.epub", b"one");
+        file_in(&shelf, "Two.pdf", b"%PDF-two");
+        file_in(&shelf, "notes.xyz", b"not a book");
+        let outcome = send(&shelf, &nobody_home(None), &queue).expect("kept");
+        let said = outcome.said("shelf", "\"desk\"");
+        assert!(
+            said.starts_with("Waiting for your Kobo: 2 files (1 KB). Your Kobo did not answer."),
+            "{said}"
+        );
+        let names: Vec<_> = delivery::waiting(&queue)
+            .into_iter()
+            .map(|waiting| waiting.file_name)
+            .collect();
+        assert_eq!(names, ["One.epub", "Two.pdf"]);
+        let _ = fs::remove_dir_all(&shelf);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_book_that_waited_is_shelved_exactly_as_one_sent_at_once() {
+        let desk = scratch("kept-desk");
+        let queue = scratch("kept-queue");
+        let card = scratch("kept-card");
+        let inbox = card.join("inbox");
+        let novel = file_in(&desk, "Why? A \"life\".epub", b"a whole novel");
+        send(&novel, &nobody_home(None), &queue).expect("kept");
+        let report = delivery::sync_with(&queue, Duration::from_secs(60), |parcel, _| {
+            let book = Book::named(&parcel.file_name, parcel.bytes.clone()).expect("a book");
+            shelve_in_folders(&card, &inbox, &book).map_err(Missed::Refused)
+        });
+        assert_eq!(report.delivered, ["Why A life"]);
+        assert_eq!(report.books, 1);
+        assert_eq!(
+            fs::read(card.join("Books").join("Why A life.epub")).expect("shelved"),
+            b"a whole novel"
+        );
+        assert_eq!(records(&inbox).len(), 1, "announced once");
+        assert!(delivery::waiting(&queue).is_empty());
+        let _ = fs::remove_dir_all(&desk);
+        let _ = fs::remove_dir_all(&queue);
+        let _ = fs::remove_dir_all(&card);
     }
 
     #[test]

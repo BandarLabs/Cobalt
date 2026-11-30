@@ -22,6 +22,9 @@ struct Pane<Content: View>: View {
             // Every column starts at the same left edge whatever its width,
             // so nothing moves sideways when the owner changes place.
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Every button in a place is drawn in ink. The toolbar's are
+            // outside this and stay the system's, as the toolbar is.
+            .buttonStyle(InkButtonStyle())
         }
         .background(Paper.ground)
     }
@@ -108,34 +111,28 @@ struct Note<Action: View>: View {
         self.action = action()
     }
 
-    private var symbol: String {
-        switch kind {
-        case .plain: return "info.circle"
-        case .caution: return "exclamationmark.triangle"
-        case .done: return "checkmark.circle"
-        }
-    }
-
+    /// A note is set as a note is in a book: in the margin's rule, not in a
+    /// box. The rule is ink when the note is about something that went
+    /// wrong, and the words are heavier, which is all the emphasis a page
+    /// has and all this needs. Nothing here is coloured, so a caution reads
+    /// the same on a grey screen and to an eye that cannot tell red.
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: symbol)
-                .font(.body.weight(.medium))
-                .foregroundStyle(kind == .caution ? .primary : .secondary)
-                .frame(width: 18)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
-                Prose(text, font: kind == .caution ? .body.weight(.medium) : .body)
-                if !detail.isEmpty {
-                    Prose(detail)
-                        .foregroundStyle(.secondary)
-                }
-                action
+        VStack(alignment: .leading, spacing: 6) {
+            Prose(text, font: Paper.serif(15, kind == .caution ? .semibold : .regular))
+            if !detail.isEmpty {
+                Prose(detail)
+                    .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
+            action
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(Paper.inset, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.leading, 14)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(Paper.ink.opacity(kind == .caution ? 1 : 0.3))
+                .frame(width: 2)
+        }
         .accessibilityElement(children: .combine)
     }
 }
@@ -257,8 +254,25 @@ struct Heading: View {
 
     var body: some View {
         Text(text)
-            .font(.headline)
+            .font(Paper.serif(17, .semibold))
             .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The quiet words over a part of a form, in the size and grey the reader
+/// labels its own screens in. Not a heading: it names the field under it
+/// and nothing is ever found by it.
+struct Caption: View {
+    var text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.callout)
+            .foregroundStyle(.secondary)
     }
 }
 
@@ -280,6 +294,9 @@ struct ReaderDrawing: View {
     var model: String
     var screen: Screen
     var present = true
+    /// Whether the cable is drawn. A reader that things are sent to over
+    /// Wi-Fi is drawn without one, so the picture does not say to plug it in.
+    var cabled = true
     var scale: CGFloat = 1
 
     /// The readers with page-turn buttons have a wide grip down one side
@@ -312,9 +329,11 @@ struct ReaderDrawing: View {
             }
             .frame(width: width, height: height)
             // The cable is only there when the reader is.
-            Rectangle()
-                .frame(width: 1.25, height: cable)
-                .opacity(present ? 1 : 0)
+            if cabled {
+                Rectangle()
+                    .frame(width: 1.25, height: cable)
+                    .opacity(present ? 1 : 0)
+            }
         }
         .foregroundStyle(.primary.opacity(present ? 0.85 : 0.4))
         .accessibilityHidden(true)
@@ -382,9 +401,8 @@ struct Pointer: View {
 }
 
 extension View {
-    /// The one filled button in a place.
+    /// The one solid button in a place.
     func leading() -> some View {
-        buttonStyle(.borderedProminent)
-            .tint(Paper.accent)
+        buttonStyle(InkButtonStyle(solid: true))
     }
 }

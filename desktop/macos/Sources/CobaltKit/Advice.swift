@@ -222,6 +222,83 @@ public enum Advice {
         return BrowserStep(instruction: instruction, paths: paths, notes: notes)
     }
 
+    /// How long ago something happened, in the roughest words that are
+    /// still true. The kobo command lists the queue in the same words.
+    public static func age(since: Int?, now: Date) -> String {
+        guard let since else { return "" }
+        let seconds = max(0, Int(now.timeIntervalSince1970) - since)
+        let (count, unit): (Int, String)
+        switch seconds {
+        case ..<90: return "just now"
+        case ..<3_570: (count, unit) = ((seconds + 30) / 60, "minute")
+        case ..<84_600: (count, unit) = ((seconds + 1_800) / 3_600, "hour")
+        default: (count, unit) = ((seconds + 43_200) / 86_400, "day")
+        }
+        return "\(count) \(unit)\(count == 1 ? "" : "s") ago"
+    }
+
+    /// When a reader last took something that had been waiting, as the one
+    /// line under the reader's name. With several readers saved it says
+    /// which, because the line stands under whichever is chosen.
+    public static func lastReached(_ reached: Reached, readers: Int, now: Date) -> String {
+        let when = age(since: reached.at, now: now)
+        if readers > 1, let reader = reached.reader, !reader.isEmpty {
+            return "“\(reader)” last reached \(when)"
+        }
+        return "Last reached \(when)"
+    }
+
+    /// The facts under a waiting thing's name: what it is, how large, where
+    /// it came from, which reader it is for when that is not the only one,
+    /// and how long it has waited. Only what is known is said.
+    public static func waitingFacts(_ item: WaitingItem, readers: Int, now: Date) -> String {
+        var facts: [String] = []
+        switch item.kind {
+        case .article:
+            facts.append("Article")
+            if let site = item.site, !site.isEmpty { facts.append(site) }
+        case .book:
+            let suffix = (item.file ?? "").split(separator: ".").last.map { $0.uppercased() } ?? ""
+            facts.append(["EPUB", "PDF"].contains(suffix) ? suffix : "Document")
+            if let bytes = item.bytes, bytes > 0 { facts.append(fileSize(bytes)) }
+        }
+        if readers > 1, let reader = item.reader, !reader.isEmpty { facts.append("for “\(reader)”") }
+        let age = age(since: item.since, now: now)
+        if !age.isEmpty { facts.append(age) }
+        return facts.joined(separator: " · ")
+    }
+
+    /// What a finished send says when it ended with the thing kept and not
+    /// gone, or nothing when it ended any other way.
+    ///
+    /// The command ends with how to send the queue from a terminal, which is
+    /// no use to somebody looking at a button that does it. What is kept of
+    /// its words is what waits and why.
+    public static func keptWaiting(_ said: String) -> String? {
+        let opening = "Waiting for your Kobo: "
+        let already = " is already waiting for your Kobo."
+        for line in said.split(separator: "\n").map(String.init) {
+            if let end = line.range(of: already) {
+                return "\(line[..<end.lowerBound]) was already waiting for the reader."
+            }
+            guard line.hasPrefix(opening) else { continue }
+            let rest = line.dropFirst(opening.count)
+            // What waits is everything up to the first sentence the command
+            // adds after it, whichever that is.
+            let endings: [(String, String)] = [
+                (". Your Kobo did not answer.", "The reader did not answer, so %@ is waiting for it."),
+                (". No reader is saved", "No reader is saved on this computer yet, so %@ is waiting for one."),
+                (". It goes over", "%@ is waiting for the reader."),
+            ]
+            let found = endings
+                .compactMap { ending in rest.range(of: ending.0).map { ($0.lowerBound, ending.1) } }
+                .min { $0.0 < $1.0 }
+            guard let (end, sentence) = found else { return String(rest) }
+            return sentence.replacingOccurrences(of: "%@", with: String(rest[..<end]))
+        }
+        return nil
+    }
+
     /// The job to show in a place when the window opens: the one of that
     /// kind still running, or failing that nothing. A finished job is not
     /// brought back, since what it did is already reflected in everything

@@ -15,6 +15,9 @@ func value(after flag: String) -> String? {
 }
 
 let application = NSApplication.shared
+// Asked for before any view is made, so the first one drawn is already in
+// the reader's face.
+_ = Faces.literata
 
 if let directory = value(after: "--render-states") {
     // An accessory takes no Dock icon and never comes to the front, which

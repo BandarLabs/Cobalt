@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::super::server::Limits;
 use super::super::testing::{
-    make_desk, picture, picture_address, query_value, quick, Desk, Running, CLARA_BW,
+    make_desk, picture, picture_address, query_value, quick, Desk, Page, Reply, Running, CLARA_BW,
     CLARA_HD_NEWER, FIRMWARE_FIVE,
 };
 use super::*;
@@ -1352,8 +1352,15 @@ fn a_web_address_is_sent_with_clip_and_anything_that_is_not_one_is_refused() {
     assert_eq!(desk.commands(), ["clip https://example.org/a?b=c&d=e#f"]);
 
     let reply = page.post("/api/send/queue", "{}");
-    page.finished(reply.json()["job"].as_u64().expect("a job"));
-    assert_eq!(desk.commands().last().expect("a run"), "clip sync");
+    assert_eq!(report_title(&page, &reply), "Sending what is waiting");
+    assert_eq!(desk.commands().last().expect("a run"), "queue send");
+}
+
+fn report_title(page: &Page<'_>, reply: &Reply) -> String {
+    page.finished(reply.json()["job"].as_u64().expect("a job"))["title"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 #[test]
@@ -1387,8 +1394,123 @@ fn the_send_place_lists_the_saved_readers_and_what_is_waiting_for_one() {
     );
     assert_eq!(
         listed["waiting"],
-        json!([{ "title": "On Paper", "site": "example.org" }])
+        json!([{
+            "number": 1,
+            "id": "1-1-1",
+            "title": "On Paper",
+            "file": "on-paper.epub",
+            "kind": "article",
+            "bytes": 4,
+            "site": "example.org",
+            "reader": null,
+            "since": 0,
+        }])
     );
+    assert_eq!(listed["reached"], json!(null));
+}
+
+/// A book in the queue for the reader with `serial`, as `kobo send` leaves
+/// one, and the id it waits under.
+fn keep_a_book(desk: &Desk, id: &str, name: &str, serial: &str) {
+    let queue = desk.root.join("config/clip/queue");
+    std::fs::create_dir_all(&queue).expect("queue");
+    std::fs::write(queue.join(format!("{id}.book")), b"a whole novel").expect("book");
+    std::fs::write(
+        queue.join(format!("{id}.json")),
+        json!({ "title": name, "file_name": format!("{name}.epub"), "kind": "book", "reader": serial })
+            .to_string(),
+    )
+    .expect("record");
+}
+
+#[test]
+fn a_waiting_book_is_listed_with_the_name_of_the_reader_it_is_for_and_never_its_serial() {
+    let (running, desk) = running("waiting-book");
+    let page = running.open();
+    std::fs::write(
+        desk.root.join("config/readers"),
+        "reader = study\nserial = N365410043013\naddress = 192.168.1.20\npaired = yes\n",
+    )
+    .expect("saved readers");
+    keep_a_book(&desk, "1700000000000-1-0", "Middlemarch", "N365410043013");
+    std::fs::create_dir_all(desk.root.join("config/clip")).expect("clip");
+    std::fs::write(
+        desk.root.join("config/clip/watch"),
+        "pid = 7\nlooked = 1700000100\nreached = 1700000050\nreader = study\n",
+    )
+    .expect("what the watcher saw");
+    let reply = page.get("/api/send");
+    assert!(!reply.body.contains("N365410043013"));
+    let listed = reply.json();
+    assert_eq!(
+        listed["waiting"],
+        json!([{
+            "number": 1,
+            "id": "1700000000000-1-0",
+            "title": "Middlemarch",
+            "file": "Middlemarch.epub",
+            "kind": "book",
+            "bytes": 13,
+            "site": null,
+            "reader": "study",
+            "since": 1_700_000_000,
+        }])
+    );
+    assert_eq!(
+        listed["reached"],
+        json!({ "reader": "study", "at": 1_700_000_050 })
+    );
+}
+
+#[test]
+fn one_waiting_thing_is_removed_by_the_id_the_list_gave_and_nothing_else_is_touched() {
+    let (running, desk) = running("forget-waiting");
+    let page = running.open();
+    keep_a_book(&desk, "1-1-0", "Kept", "N1");
+    keep_a_book(&desk, "2-1-0", "Sent by mistake", "N1");
+    for body in ["{}", r#"{"id": 7}"#] {
+        assert_eq!(page.post("/api/send/forget", body).status, 400, "{body}");
+    }
+    // A name that is not in the queue is not a file to go looking for.
+    for id in ["../readers", "2-1-0.json", "nothing"] {
+        let reply = page.post("/api/send/forget", &json!({ "id": id }).to_string());
+        assert_eq!(reply.status, 200, "{id}");
+        assert_eq!(reply.json()["waiting"].as_array().map(Vec::len), Some(2));
+    }
+
+    let reply = page.post("/api/send/forget", &json!({ "id": "2-1-0" }).to_string());
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let left = reply.json();
+    assert_eq!(left["waiting"].as_array().map(Vec::len), Some(1));
+    assert_eq!(left["waiting"][0]["title"], "Kept");
+    let queue = desk.root.join("config/clip/queue");
+    assert!(!queue.join("2-1-0.book").exists());
+    assert!(queue.join("1-1-0.book").exists());
+    assert!(desk.commands().is_empty(), "removing sends nothing");
+}
+
+#[test]
+fn background_sending_is_turned_on_and_off_and_the_answer_says_which() {
+    let (running, _desk) = running("background");
+    let page = running.open();
+    let before = page.get("/api/send").json();
+    assert_eq!(
+        before["background"],
+        json!({ "supported": true, "on": false, "why": null })
+    );
+    for body in ["{}", r#"{"on": "yes"}"#] {
+        assert_eq!(
+            page.post("/api/send/background", body).status,
+            400,
+            "{body}"
+        );
+    }
+    let on = page.post("/api/send/background", r#"{"on": true}"#);
+    assert_eq!(on.status, 200, "{}", on.body);
+    assert_eq!(on.json()["background"]["on"], true);
+    assert_eq!(page.get("/api/send").json()["background"]["on"], true);
+    let off = page.post("/api/send/background", r#"{"on": false}"#);
+    assert_eq!(off.json()["background"]["on"], false);
 }
 
 #[test]

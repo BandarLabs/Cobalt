@@ -297,6 +297,7 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
         network: Box::new(|| true),
         home: root.join("home"),
         config: root.join("config"),
+        agent: crate::queue::Agent::pretend(&root.join("home")),
         uploads: Mutex::default(),
         receiving: Mutex::default(),
         store: Mutex::default(),

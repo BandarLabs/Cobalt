@@ -183,6 +183,38 @@ fn answers(address: Ipv4Addr, timeout: Duration) -> bool {
     }
 }
 
+/// True when the reader at `host` accepts a connection on [`SSH_PORT`].
+///
+/// The cheapest question there is to ask a reader: a handshake, dropped
+/// before a byte is sent. `host` is an address or a name, because a reader
+/// on a tailnet is saved under its name there, and a name that does not
+/// resolve is a reader that is not answering. For something that asks every
+/// half minute for as long as a book is waiting, where a login would be an
+/// SSH session every half minute against whatever now holds the address.
+#[must_use]
+pub fn knock(host: &str, timeout: Duration) -> bool {
+    use std::net::ToSocketAddrs as _;
+    let Ok(mut addresses) = (host, SSH_PORT).to_socket_addrs() else {
+        return false;
+    };
+    addresses.any(|address| {
+        let knocked = |timeout| {
+            TcpStream::connect_timeout(&address, timeout).map(|stream| {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            })
+        };
+        match knocked(timeout) {
+            Ok(()) => true,
+            // Silence may be a radio dozing in power save; see
+            // [`PROBE_RETRY_TIMEOUT`].
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                knocked(PROBE_RETRY_TIMEOUT).is_ok()
+            }
+            Err(_) => false,
+        }
+    })
+}
+
 /// One connection attempt on [`SSH_PORT`], dropped as soon as it completes.
 fn attempt(address: Ipv4Addr, timeout: Duration) -> std::io::Result<()> {
     let stream = TcpStream::connect_timeout(&SocketAddr::from((address, SSH_PORT)), timeout)?;
