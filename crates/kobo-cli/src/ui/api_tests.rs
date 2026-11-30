@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::super::server::Limits;
 use super::super::testing::{
-    make_desk, picture, picture_address, query_value, quick, Desk, Page, Reply, Running, CLARA_BW,
+    make_desk, picture, picture_address, query_value, quick, Desk, Running, CLARA_BW,
     CLARA_HD_NEWER, FIRMWARE_FIVE,
 };
 use super::*;
@@ -1352,15 +1352,9 @@ fn a_web_address_is_sent_with_clip_and_anything_that_is_not_one_is_refused() {
     assert_eq!(desk.commands(), ["clip https://example.org/a?b=c&d=e#f"]);
 
     let reply = page.post("/api/send/queue", "{}");
-    assert_eq!(report_title(&page, &reply), "Sending what is waiting");
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Sending what is waiting");
     assert_eq!(desk.commands().last().expect("a run"), "queue send");
-}
-
-fn report_title(page: &Page<'_>, reply: &Reply) -> String {
-    page.finished(reply.json()["job"].as_u64().expect("a job"))["title"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned()
 }
 
 #[test]
