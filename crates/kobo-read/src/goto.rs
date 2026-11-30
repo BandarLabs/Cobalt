@@ -7,9 +7,19 @@
 //! a few times a second at best, so the page cannot follow, and a thumb moved
 //! across it lands a chapter away from where it was meant to. What works on it
 //! is a tap that moves a known amount and says where that is: a tenth of the
-//! book at a time, with the page it comes to written beside it, and one more
-//! tap to go there once it reads right. A reader who knows the page they want
-//! types it, on the digits.
+//! book at a time, with the page it comes to written beside it. A reader who
+//! knows the page they want presses it, on ten digits.
+//!
+//! # Why the digits are on the screen
+//!
+//! A page number used to be typed on a second screen, on the keyboard every
+//! field uses: four rows of keys of which ten were wanted, the digits in a
+//! strip along the top and the brackets and the ampersand under them. It was
+//! two taps away from the stepper and looked like filling in a form. A page
+//! number is at most four digits, so the ten keys it can be made of stand
+//! under the stepper, laid out as a telephone lays them, and the stepper's own
+//! line says the number as it is pressed. There is one screen, one line that
+//! says where the reader would go, and two ways to change it.
 //!
 //! # Why a page is all that is asked for
 //!
@@ -19,8 +29,7 @@
 //! same number typed after the type has been made larger is a different
 //! block, which is correct: it is the page the reader can see the count of.
 
-use kobo_sdk::keyboard::{TextEntry, Typing};
-use kobo_sdk::{BannerLevel, Screen, ScreenBuilder};
+use kobo_sdk::{Screen, ScreenBuilder};
 use kobo_ui::{DisplayMetrics, Face, Glyph};
 
 use crate::{action, Chrome, Outcome, Reader};
@@ -29,41 +38,36 @@ use crate::{action, Chrome, Outcome, Reader};
 ///
 /// A tenth. Finer than that is more taps than a reader will make on a panel
 /// that flashes at each one, and what is left to do after the nearest tenth
-/// is a few page turns or a typed number.
+/// is a few page turns or a pressed number.
 const NOTCH: usize = 10;
 
 /// Where a reader is thinking of going, before they have gone.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct GoTo {
     /// How far through the book the stepper stands, out of a hundred. `None`
     /// until it has been moved, when it stands wherever the reader is.
     notch: Option<usize>,
-    /// The field a page number is typed into, opened on the digits.
-    entry: TextEntry,
-    /// Whether what was last typed was not a page of this book.
-    refused: bool,
-}
-
-impl Default for GoTo {
-    fn default() -> Self {
-        Self {
-            notch: None,
-            entry: TextEntry::new().numeric(),
-            refused: false,
-        }
-    }
+    /// The digits pressed so far, first pressed first. Empty when the place
+    /// to go is the stepper's.
+    typed: String,
 }
 
 impl GoTo {
-    /// Closes the field if it is open and forgets where the stepper stood,
-    /// so the next time it is opened it starts from where the reader is.
+    /// Forgets the digits and where the stepper stood, so the next time the
+    /// screen is opened it starts from where the reader is.
     pub(crate) fn put_away(&mut self) {
-        if self.entry.is_open() {
-            self.entry.close();
-        }
         self.notch = None;
-        self.refused = false;
+        self.typed.clear();
     }
+}
+
+/// Where the screen would take the reader.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Aim {
+    /// A page of the book, counted from zero.
+    Page(usize),
+    /// The digits pressed are not a page this book has.
+    Nowhere,
 }
 
 impl Reader {
@@ -86,22 +90,40 @@ impl Reader {
         (percent.min(100) * self.last_page() + 50) / 100
     }
 
-    /// How far through the book the stepper stands.
-    fn notch(&self) -> usize {
-        self.go_to
-            .notch
-            .unwrap_or_else(|| self.percent_at(self.page))
+    /// Where the pressed digits and the stepper between them point.
+    ///
+    /// The digits when any have been pressed, because pressing one is the
+    /// later and the more exact thing to have said. Otherwise the stepper's
+    /// page, which is the page the reader is on until it is moved, rather
+    /// than the page its percentage rounds to, so opening this screen and
+    /// going nowhere is never offered as somewhere to go.
+    fn aim(&self) -> Aim {
+        if !self.go_to.typed.is_empty() {
+            return match self.go_to.typed.parse::<usize>() {
+                Ok(page) if (1..=self.pages.len()).contains(&page) => Aim::Page(page - 1),
+                _ => Aim::Nowhere,
+            };
+        }
+        Aim::Page(
+            self.go_to
+                .notch
+                .map_or(self.page, |notch| self.page_at(notch)),
+        )
     }
 
-    /// The page the stepper would go to, counted from zero.
-    ///
-    /// The page the reader is on until the stepper is moved, rather than the
-    /// page its percentage rounds to, so opening this screen and going
-    /// nowhere is never offered as somewhere to go.
-    fn target(&self) -> usize {
-        self.go_to
-            .notch
-            .map_or(self.page, |notch| self.page_at(notch))
+    /// How far through the book the place to go is, which is where the
+    /// stepper's track stands and where its next tap moves from.
+    fn notch(&self) -> usize {
+        match (self.aim(), self.go_to.notch) {
+            (Aim::Page(page), _) if !self.go_to.typed.is_empty() => self.percent_at(page),
+            (_, Some(notch)) => notch,
+            _ => self.percent_at(self.page),
+        }
+    }
+
+    /// The most digits a page number of this book has.
+    fn digits(&self) -> usize {
+        self.pages.len().max(1).to_string().len()
     }
 
     /// Applies one of the go-to screen's own actions.
@@ -114,6 +136,8 @@ impl Reader {
             action::GO_TO_LESS | action::GO_TO_MORE => {
                 // From a place between two notches the first tap goes to the
                 // nearer one in that direction, not a whole tenth past it.
+                // From a pressed number it moves on from that page, and the
+                // digits give way to the stepper.
                 let at = self.notch();
                 let next = if name == action::GO_TO_MORE {
                     (at / NOTCH + 1) * NOTCH
@@ -121,21 +145,46 @@ impl Reader {
                     at.saturating_sub(1) / NOTCH * NOTCH
                 };
                 self.go_to.notch = Some(next.min(100));
-                self.go_to.refused = false;
+                self.go_to.typed.clear();
                 Outcome::Repaint
             }
-            action::GO_TO_GO => {
-                let page = self.target();
-                self.go_to_page(page, panel)
-            }
-            action::GO_TO_TYPE => {
-                self.go_to.refused = false;
-                self.go_to.entry.open();
-                self.set_chrome(Chrome::GoToPage, panel);
+            action::GO_TO_DELETE => {
+                self.go_to.typed.pop();
                 Outcome::Repaint
             }
-            _ => Outcome::Elsewhere,
+            action::GO_TO_GO => match self.aim() {
+                Aim::Page(page) => self.go_to_page(page, panel),
+                // The line above the keys already says what the pages are.
+                Aim::Nowhere => Outcome::Repaint,
+            },
+            _ => match name
+                .strip_prefix(action::GO_TO_DIGIT)
+                .and_then(|digit| digit.parse::<u8>().ok())
+                .filter(|digit| *digit <= 9)
+            {
+                Some(digit) => {
+                    self.press(digit);
+                    Outcome::Repaint
+                }
+                None => Outcome::Elsewhere,
+            },
         }
+    }
+
+    /// Takes one pressed digit.
+    ///
+    /// No page begins with a nought, so one pressed first is not kept. A
+    /// digit past the length of the book's last page starts the number
+    /// again, since a reader who has pressed three digits of a three-digit
+    /// book and presses a fourth is pressing a new number, not a longer one.
+    fn press(&mut self, digit: u8) {
+        if self.go_to.typed.len() >= self.digits() {
+            self.go_to.typed.clear();
+        }
+        if digit == 0 && self.go_to.typed.is_empty() {
+            return;
+        }
+        self.go_to.typed.push(char::from(b'0' + digit));
     }
 
     /// Turns to a page counted from zero, leaving a way back to this one.
@@ -151,97 +200,59 @@ impl Reader {
         Outcome::Save
     }
 
-    /// Offers `action` to the page number field while it is open.
-    pub(crate) fn go_to_typed(
-        &mut self,
-        action: kobo_ui::ActionId,
-        panel: &DisplayMetrics,
-    ) -> Option<Outcome> {
-        if self.chrome != Chrome::GoToPage {
-            return None;
-        }
-        match self.go_to.entry.handle(action)? {
-            Typing::Changed => Some(Outcome::Repaint),
-            Typing::Submitted(typed) => {
-                let wanted = typed
-                    .trim()
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|page| (1..=self.pages.len()).contains(page));
-                Some(match wanted {
-                    Some(page) => self.go_to_page(page - 1, panel),
-                    // Back to the screen the field was opened from, which
-                    // says what a page of this book is, rather than to the
-                    // page with nothing said about why it did not move.
-                    None => {
-                        self.go_to.refused = true;
-                        self.chrome = Chrome::GoTo;
-                        Outcome::Repaint
-                    }
-                })
-            }
-            _ => {
-                self.chrome = Chrome::GoTo;
-                Some(Outcome::Repaint)
-            }
-        }
+    /// The names of the digit keys, for whatever turns a tap back into one.
+    pub(crate) fn go_to_keys() -> impl Iterator<Item = String> {
+        (0..=9).map(|digit| format!("{}{digit}", action::GO_TO_DIGIT))
     }
 
-    /// The field a page number is typed into.
-    pub(crate) fn go_to_page_screen(&self, title: &str) -> Screen {
-        ScreenBuilder::new("reader-go-to-page")
-            .top_bar(kobo_ui::drawable_in(title, Face::Text))
-            .text_entry_with_hint(
-                &self.go_to.entry,
-                "Page",
-                &format!("A number from 1 to {}.", self.pages.len()),
-                "Go",
-            )
-            .build()
-    }
-
-    /// The stepper through the book, and the ways off it.
+    /// The place to go, the two ways to change it, and the way there.
     pub(crate) fn go_to_screen(&self, title: &str) -> Screen {
         let pages = self.pages.len();
+        let aim = self.aim();
+        // One line under the heading, and it never moves: where the reader
+        // is, or, when the digits pressed are no page of this book, what the
+        // pages are. A notice that appeared over the keys would push every
+        // one of them down under the finger that was pressing them.
+        let standing = match aim {
+            Aim::Page(_) => format!("You are on page {} of {pages}.", self.page + 1),
+            Aim::Nowhere => format!("The pages run from 1 to {pages}."),
+        };
+        let line = match aim {
+            Aim::Page(page) => format!("Page {} of {pages}", page + 1),
+            Aim::Nowhere => format!("Page {}", self.go_to.typed),
+        };
         let notch = self.notch();
-        let target = self.target();
-        let mut screen = ScreenBuilder::new("reader-go-to")
+        // Marked when pressing it would turn the page. On the page already
+        // open, and on a number the book does not have, it is drawn plain.
+        let turns = matches!(aim, Aim::Page(page) if page != self.page);
+        let key = |digit: u8| {
+            (
+                format!("{}{digit}", action::GO_TO_DIGIT),
+                digit.to_string(),
+                false,
+            )
+        };
+        let mut keys: Vec<(String, String, bool)> = (1..=9).map(key).collect();
+        keys.push((action::GO_TO_DELETE.to_owned(), "Delete".to_owned(), false));
+        keys.push(key(0));
+        keys.push((action::GO_TO_GO.to_owned(), "Go".to_owned(), turns));
+        ScreenBuilder::new("reader-go-to")
             .top_bar(kobo_ui::drawable_in(title, Face::Text))
-            .heading("Go to")
-            .secondary(format!("You are on page {} of {pages}.", self.page + 1));
-        if self.go_to.refused {
-            screen = screen.banner(
-                BannerLevel::Attention,
-                format!("The pages run from 1 to {pages}. Type one of those."),
-            );
-        }
-        let go = format!("Go to page {}", target + 1);
-        screen = screen
+            .heading("Go to page")
+            .secondary(standing)
             .stepper(
-                format!("{notch}% \u{b7} Page {}", target + 1),
+                line,
                 action::GO_TO_LESS,
                 Glyph::Minus,
                 action::GO_TO_MORE,
                 Glyph::Plus,
             )
             .stepper_ends(notch > 0, notch < 100)
-            .stepper_track(u8::try_from(notch).unwrap_or(100));
-        // Live only once the stepper names another page. A control that goes
-        // to the page already open would answer a tap by closing this screen
-        // and changing nothing, which reads as the tap having missed. It is
-        // drawn either way, at the same size, so nothing under the stepper
-        // moves when the first tap wakes it.
-        let state = if target == self.page {
-            kobo_ui::ControlState::Disabled
-        } else {
-            kobo_ui::ControlState::Enabled
-        };
-        screen
-            .primary_button_with_state(action::GO_TO_GO, go, state)
-            .action_bar([
-                (action::BOOK, "Back to the book"),
-                (action::GO_TO_TYPE, "Type a page"),
-            ])
+            .stepper_track(u8::try_from(notch).unwrap_or(100))
+            .grid_with_selection(3, false, keys)
+            // One way off the screen that goes nowhere, pinned where a bar
+            // would be so the keys above it can never push it off the panel.
+            .bottom_action(action::BOOK, "Back to the book")
             .build()
     }
 }
@@ -251,7 +262,7 @@ mod tests {
     use super::*;
     use crate::Memory;
     use kobo_doc::{Block, Document};
-    use kobo_ui::{ControlState, Node};
+    use kobo_ui::Node;
 
     fn panel() -> DisplayMetrics {
         DisplayMetrics::default()
@@ -272,7 +283,7 @@ mod tests {
         Reader::open(document, Memory::default(), &panel())
     }
 
-    /// What the stepper reads, and whether the control under it is live.
+    /// What the stepper's line reads, and whether Go is marked as live.
     fn stepper(reader: &Reader) -> (String, bool) {
         let screen = reader.screen("A Letter");
         let label = screen
@@ -283,16 +294,37 @@ mod tests {
                 _ => None,
             })
             .expect("the go-to screen has a stepper");
-        let live = screen.nodes.iter().any(|node| {
-            matches!(
-                node,
-                Node::Button {
-                    state: ControlState::Enabled,
-                    ..
-                }
-            )
+        let live = screen.nodes.iter().any(|node| match node {
+            Node::Grid { cells, .. } => {
+                cells.iter().any(|cell| cell.label == "Go" && cell.selected)
+            }
+            _ => false,
         });
         (label, live)
+    }
+
+    /// The line under the heading.
+    fn standing(reader: &Reader) -> String {
+        reader
+            .screen("A Letter")
+            .nodes
+            .iter()
+            .find_map(|node| match node {
+                Node::Secondary { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the go-to screen says where the reader is")
+    }
+
+    fn press(reader: &mut Reader, digits: &str) {
+        for digit in digits.chars() {
+            let name = format!("{}{digit}", action::GO_TO_DIGIT);
+            assert_eq!(
+                reader.act_on(kobo_sdk::action_id(&name), &panel()),
+                Outcome::Repaint,
+                "the {digit} key did not answer"
+            );
+        }
     }
 
     #[test]
@@ -307,25 +339,24 @@ mod tests {
     }
 
     #[test]
-    fn the_stepper_starts_where_the_reader_is_and_offers_nowhere_until_it_is_moved() {
+    fn the_screen_opens_on_the_page_being_read_and_offers_nowhere_until_something_is_changed() {
         let mut reader = book();
+        let pages = reader.page_count();
         for _ in 0..3 {
             reader.act(action::FORWARD, &panel());
         }
         reader.act(action::GO_TO, &panel());
         let (label, live) = stepper(&reader);
-        assert!(
-            label.ends_with("\u{b7} Page 4"),
-            "the stepper opened on {label}"
-        );
+        assert_eq!(label, format!("Page 4 of {pages}"));
         assert!(
             !live,
             "the page already open was offered as somewhere to go"
         );
+        assert_eq!(standing(&reader), format!("You are on page 4 of {pages}."));
     }
 
     #[test]
-    fn each_tap_moves_to_the_next_tenth_and_names_the_page_it_falls_on() {
+    fn each_tap_of_the_stepper_moves_to_the_next_tenth_and_names_the_page_it_falls_on() {
         let mut reader = book();
         let pages = reader.page_count();
         reader.act(action::FORWARD, &panel());
@@ -338,14 +369,14 @@ mod tests {
         reader.act(action::GO_TO_MORE, &panel());
         let (label, live) = stepper(&reader);
         let tenth = (10 * (pages - 1) + 50) / 100 + 1;
-        assert_eq!(label, format!("10% \u{b7} Page {tenth}"));
+        assert_eq!(label, format!("Page {tenth} of {pages}"));
         assert!(live);
         reader.act(action::GO_TO_LESS, &panel());
-        assert_eq!(stepper(&reader).0, "0% \u{b7} Page 1");
+        assert_eq!(stepper(&reader).0, format!("Page 1 of {pages}"));
         reader.act(action::GO_TO_LESS, &panel());
         assert_eq!(
             stepper(&reader).0,
-            "0% \u{b7} Page 1",
+            format!("Page 1 of {pages}"),
             "it stops at the start"
         );
         for _ in 0..12 {
@@ -353,7 +384,7 @@ mod tests {
         }
         assert_eq!(
             stepper(&reader).0,
-            format!("100% \u{b7} Page {pages}"),
+            format!("Page {pages} of {pages}"),
             "and at the end"
         );
     }
@@ -373,7 +404,7 @@ mod tests {
             Outcome::Save
         );
         assert_eq!(reader.chrome(), Chrome::Hidden);
-        assert!(label.ends_with(&format!("Page {}", reader.page_number())));
+        assert!(label.starts_with(&format!("Page {} of", reader.page_number())));
         assert_ne!(reader.page_number(), left);
         assert_eq!(
             reader.act_on(kobo_ui::ActionId::BACK, &panel()),
@@ -383,45 +414,95 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_opens_afresh_each_time_rather_than_where_the_stepper_was_left() {
-        let mut reader = book();
-        reader.act(action::GO_TO, &panel());
-        reader.act(action::GO_TO_MORE, &panel());
-        reader.act(action::BOOK, &panel());
-        reader.act(action::GO_TO, &panel());
-        assert_eq!(stepper(&reader).0, "0% \u{b7} Page 1");
-    }
-
-    #[test]
-    fn a_typed_page_is_gone_to_and_one_the_book_does_not_have_is_said_not_to_be_one() {
+    fn the_screen_opens_afresh_each_time_rather_than_where_it_was_left() {
         let mut reader = book();
         let pages = reader.page_count();
         reader.act(action::GO_TO, &panel());
+        reader.act(action::GO_TO_MORE, &panel());
+        press(&mut reader, "7");
+        reader.act(action::BOOK, &panel());
+        reader.act(action::GO_TO, &panel());
+        assert_eq!(stepper(&reader).0, format!("Page 1 of {pages}"));
+    }
+
+    #[test]
+    fn a_page_pressed_on_the_digits_is_named_as_it_is_pressed_and_gone_to() {
+        let mut reader = book();
+        let pages = reader.page_count();
+        assert!(pages >= 12, "the book is too short to press two digits");
+        reader.act(action::GO_TO, &panel());
+        press(&mut reader, "1");
+        // One digit is already a page, and the line says which.
+        assert_eq!(stepper(&reader), (format!("Page 1 of {pages}"), false));
+        press(&mut reader, "2");
+        assert_eq!(stepper(&reader), (format!("Page 12 of {pages}"), true));
         assert_eq!(
-            reader.act_on(kobo_sdk::action_id(action::GO_TO_TYPE), &panel()),
+            reader.act_on(kobo_sdk::action_id(action::GO_TO_GO), &panel()),
+            Outcome::Save
+        );
+        assert_eq!(reader.page_number(), 12);
+        assert_eq!(reader.chrome(), Chrome::Hidden);
+    }
+
+    #[test]
+    fn a_number_the_book_does_not_have_is_said_not_to_be_a_page_and_goes_nowhere() {
+        let mut reader = book();
+        let pages = reader.page_count();
+        assert!((10..99).contains(&pages), "the test wants a two-digit book");
+        reader.act(action::GO_TO, &panel());
+        press(&mut reader, "99");
+        assert_eq!(stepper(&reader), ("Page 99".to_owned(), false));
+        assert_eq!(
+            standing(&reader),
+            format!("The pages run from 1 to {pages}.")
+        );
+        assert_eq!(
+            reader.act_on(kobo_sdk::action_id(action::GO_TO_GO), &panel()),
             Outcome::Repaint
         );
-        assert_eq!(reader.chrome(), Chrome::GoToPage);
-        let field = reader.screen("A Letter");
-        assert!(matches!(
-            field.nodes.get(1),
-            Some(Node::Secondary { text, .. }) if *text == format!("A number from 1 to {pages}.")
-        ));
+        assert_eq!(reader.chrome(), Chrome::GoTo, "it stayed to be put right");
+        assert_eq!(reader.page_number(), 1);
+        // Delete takes the last digit off, and what is left is a page again.
+        reader.act(action::GO_TO_DELETE, &panel());
+        assert_eq!(stepper(&reader), (format!("Page 9 of {pages}"), true));
+        assert_eq!(standing(&reader), format!("You are on page 1 of {pages}."));
+    }
 
-        // The runtime's answer is stood in for here: the field is the
-        // runtime's, and what it hands back is the typed text.
-        reader.go_to.entry.close();
-        reader.go_to.refused = true;
-        reader.chrome = Chrome::GoTo;
-        let refused = reader.screen("A Letter");
-        assert!(refused.nodes.iter().any(|node| matches!(
-            node,
-            Node::Banner { text, .. } if *text == format!("The pages run from 1 to {pages}. Type one of those.")
-        )));
-        assert!(crate::shows_whole(&refused, &panel()));
+    #[test]
+    fn a_nought_pressed_first_is_no_digit_and_a_digit_too_many_starts_the_number_again() {
+        let mut reader = book();
+        let pages = reader.page_count();
+        assert!((10..99).contains(&pages), "the test wants a two-digit book");
+        reader.act(action::GO_TO, &panel());
+        press(&mut reader, "0");
+        assert_eq!(
+            stepper(&reader).0,
+            format!("Page 1 of {pages}"),
+            "still here"
+        );
+        press(&mut reader, "10");
+        assert_eq!(stepper(&reader).0, format!("Page 10 of {pages}"));
+        press(&mut reader, "3");
+        assert_eq!(stepper(&reader).0, format!("Page 3 of {pages}"));
+    }
 
-        assert_eq!(reader.go_to_page(pages + 40, &panel()), Outcome::Save);
-        assert_eq!(reader.page_number(), pages, "past the end is the end");
+    #[test]
+    fn the_stepper_moves_on_from_a_pressed_page_and_the_digits_give_way_to_it() {
+        let mut reader = book();
+        let pages = reader.page_count();
+        reader.act(action::GO_TO, &panel());
+        press(&mut reader, "9");
+        let from = reader.percent_at(8);
+        reader.act(action::GO_TO_MORE, &panel());
+        let next = (from / NOTCH + 1) * NOTCH;
+        assert_eq!(
+            stepper(&reader).0,
+            format!("Page {} of {pages}", reader.page_at(next) + 1)
+        );
+        // And a digit after that is a new number, not one added to the page
+        // the stepper named.
+        press(&mut reader, "2");
+        assert_eq!(stepper(&reader).0, format!("Page 2 of {pages}"));
     }
 
     #[test]
@@ -440,12 +521,16 @@ mod tests {
                 "the go-to screen ran off the panel at {}%",
                 scale.percent()
             );
+            let keys: Vec<String> = Reader::go_to_keys().collect();
             for name in [
                 action::GO_TO_LESS,
                 action::GO_TO_MORE,
                 action::GO_TO_GO,
-                action::GO_TO_TYPE,
-            ] {
+                action::GO_TO_DELETE,
+            ]
+            .into_iter()
+            .chain(keys.iter().map(String::as_str))
+            {
                 assert_ne!(
                     reader.clone().act_on(kobo_sdk::action_id(name), &metrics),
                     Outcome::Elsewhere,

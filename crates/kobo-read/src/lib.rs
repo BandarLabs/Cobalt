@@ -208,10 +208,9 @@ pub enum Chrome {
     Find,
     /// Where those words are in the book, each place a way to it.
     Found,
-    /// The stepper through the book, for going somewhere far from here.
+    /// The stepper through the book and the digits of a page, for going
+    /// somewhere far from here.
     GoTo,
-    /// The field a page number is typed into.
-    GoToPage,
 }
 
 /// One piece of one block, as it lands on a page.
@@ -618,10 +617,12 @@ pub mod action {
     pub const GO_TO_LESS: &str = "reader-go-to-less";
     /// Moves the place to go to a tenth of the book on.
     pub const GO_TO_MORE: &str = "reader-go-to-more";
-    /// Goes to the page the stepper names.
+    /// Goes to the page the go-to screen names.
     pub const GO_TO_GO: &str = "reader-go-to-go";
-    /// Opens the field a page number is typed into.
-    pub const GO_TO_TYPE: &str = "reader-go-to-type";
+    /// One per digit of a page number, suffixed with the digit.
+    pub const GO_TO_DIGIT: &str = "reader-go-to-digit-";
+    /// Takes the last pressed digit off.
+    pub const GO_TO_DELETE: &str = "reader-go-to-delete";
     /// Asks for a copy of everything kept in this book, to be received on a
     /// computer. The reader only offers it; whatever owns the store makes it.
     pub const SAVE_COPY: &str = "reader-save-copy";
@@ -1696,7 +1697,8 @@ impl Reader {
             | action::GO_TO_LESS
             | action::GO_TO_MORE
             | action::GO_TO_GO
-            | action::GO_TO_TYPE => self.go_to_action(name, panel),
+            | action::GO_TO_DELETE => self.go_to_action(name, panel),
+            _ if name.starts_with(action::GO_TO_DIGIT) => self.go_to_action(name, panel),
             action::RETURN => {
                 if self.return_from_link(panel) {
                     Outcome::Save
@@ -1762,9 +1764,6 @@ impl Reader {
         if let Some(outcome) = self.find_typed(action, panel) {
             return outcome;
         }
-        if let Some(outcome) = self.go_to_typed(action, panel) {
-            return outcome;
-        }
         // A tap off an open panel arrives as Back from the scrim, and puts
         // the panel away. Passed on, it closed the book under the reader.
         // Back from anything else drawn over the page does the same: a
@@ -1809,8 +1808,11 @@ impl Reader {
             action::GO_TO_LESS.into(),
             action::GO_TO_MORE.into(),
             action::GO_TO_GO.into(),
-            action::GO_TO_TYPE.into(),
+            action::GO_TO_DELETE.into(),
         ];
+        if self.chrome == Chrome::GoTo {
+            names.extend(Self::go_to_keys());
+        }
         if self.chrome == Chrome::Found {
             for index in 0..self.find.count() {
                 names.push(format!("{}{index}", action::FOUND));
@@ -1872,7 +1874,6 @@ impl Reader {
             Chrome::Note => return self.note_screen(title),
             Chrome::Find => return self.find_screen(title),
             Chrome::GoTo => return self.go_to_screen(title),
-            Chrome::GoToPage => return self.go_to_page_screen(title),
             Chrome::Found if self.is_searching() => return self.searching_screen(title),
             _ => {}
         }
@@ -1897,8 +1898,7 @@ impl Reader {
             | Chrome::Note
             | Chrome::Find
             | Chrome::Found
-            | Chrome::GoTo
-            | Chrome::GoToPage => None,
+            | Chrome::GoTo => None,
         }
     }
 
