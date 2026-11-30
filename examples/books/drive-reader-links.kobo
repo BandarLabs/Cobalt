@@ -2,7 +2,9 @@
 # A Year on the Cut sets its contents into its own first page, as a list in
 # which every entry is a link. An entry that names a whole chapter goes to
 # the chapter, one that names a section goes to the section, and Back
-# returns to the list each time.
+# returns to the list each time. Its last chapter is a numbered list with a
+# list inside it, a list of bullets under a third-level heading, and a
+# warning the stylesheet rules off.
 wait-for A Year on the Cut
 tap A Year on the Cut
 wait-for Contents
@@ -21,3 +23,11 @@ shot books-links-section
 tap-id 4294967295
 wait-for Contents
 expect Spring
+tap Working the lock
+wait-for What the keeper did for every boat
+# Each list counts for itself, and the one inside the first step is bullets.
+expect 1. See the boat into the chamber
+expect 2. Draw the top paddles
+expect 3. Open the top gates
+expect What he kept by the door
+shot books-lists
