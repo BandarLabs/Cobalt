@@ -20,7 +20,7 @@
 
 use crate::gpio::bitmap_has;
 use crate::touch::InputEvent32;
-use kobo_abi::input::EV_KEY;
+use kobo_abi::input::{self, EV_KEY, EV_SYN, SYN_DROPPED, SYN_REPORT};
 use kobo_protocol::{Key, KeyModifiers, KeyPress};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -188,6 +188,22 @@ pub struct Decoder {
     left_command: bool,
     right_command: bool,
     caps_lock: bool,
+    lost: Lost,
+}
+
+/// Whether the kernel has said it threw events away, and how far the
+/// recovery from that has got.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Lost {
+    /// Nothing is missing.
+    #[default]
+    Nothing,
+    /// Events were dropped, and what follows up to the end of the report is
+    /// the tail of something whose start was not seen.
+    Dropping,
+    /// The report has ended. What is held is not known until it is asked
+    /// for, and nothing is typed until it has been.
+    Unknown,
 }
 
 impl Decoder {
@@ -197,7 +213,19 @@ impl Decoder {
     /// produces nothing itself. A release produces nothing either. A key the
     /// layout has no meaning for is dropped rather than guessed at.
     pub fn push(&mut self, event: InputEvent32) -> Option<KeyPress> {
-        if event.kind != EV_KEY {
+        // The kernel keeps a queue for each reader and says so when it has
+        // had to throw some of it away. A release lost that way would leave
+        // shift or control held for ever, so nothing is believed from there
+        // until the caller has asked what is really held.
+        if (event.kind, event.code) == (EV_SYN, SYN_DROPPED) {
+            self.lost = Lost::Dropping;
+            return None;
+        }
+        if (event.kind, event.code) == (EV_SYN, SYN_REPORT) && self.lost == Lost::Dropping {
+            self.lost = Lost::Unknown;
+            return None;
+        }
+        if self.lost != Lost::Nothing || event.kind != EV_KEY {
             return None;
         }
         let down = event.value != 0;
@@ -256,6 +284,31 @@ impl Decoder {
             modifiers,
             repeat,
         })
+    }
+
+    /// Whether events were lost and what is held has to be asked for before
+    /// anything more is typed. See [`Self::resynchronize`].
+    #[must_use]
+    pub fn needs_resynchronization(&self) -> bool {
+        self.lost == Lost::Unknown
+    }
+
+    /// Takes what is held from the keyboard itself, after events were lost.
+    ///
+    /// `held` answers for one key code. Caps lock is a state and not a key
+    /// that is held, so it is left as it was: a press of it lost in the
+    /// gap is a capital the writer will see and undo, where a shift stuck
+    /// down is every letter capital with nothing on the keyboard to say why.
+    pub fn resynchronize(&mut self, held: impl Fn(u16) -> bool) {
+        self.left_shift = held(KEY_LEFT_SHIFT);
+        self.right_shift = held(KEY_RIGHT_SHIFT);
+        self.left_control = held(KEY_LEFT_CONTROL);
+        self.right_control = held(KEY_RIGHT_CONTROL);
+        self.left_alt = held(KEY_LEFT_ALT);
+        self.right_alt = held(KEY_RIGHT_ALT);
+        self.left_command = held(KEY_LEFT_COMMAND);
+        self.right_command = held(KEY_RIGHT_COMMAND);
+        self.lost = Lost::Nothing;
     }
 
     /// Forgets everything held.
@@ -430,8 +483,15 @@ fn read_keyboard(path: &Path, sender: &Sender<KeyPress>, open: &Arc<Mutex<BTreeS
         // or by another that is given the same number.
         while let Ok(read @ 1..) = device.read(&mut buffer) {
             for chunk in buffer[..read].chunks_exact(EVENT_BYTES) {
-                let Some(press) = InputEvent32::decode(chunk).and_then(|event| decoder.push(event))
-                else {
+                let press = InputEvent32::decode(chunk).and_then(|event| decoder.push(event));
+                if decoder.needs_resynchronization() {
+                    // A keyboard that cannot be asked is taken to have
+                    // nothing held, which is what it has almost always.
+                    decoder.resynchronize(|code| {
+                        input::key_is_pressed(&device, code).unwrap_or(false)
+                    });
+                }
+                let Some(press) = press else {
                     continue;
                 };
                 if sender.send(press).is_err() {
@@ -625,6 +685,41 @@ mod tests {
         decoder.push(key(KEY_LEFT_SHIFT, 1));
         decoder.reset();
         assert_eq!(decoder.push(key(KEY_A, 1)), Some(KeyPress::character('a')));
+    }
+
+    #[test]
+    fn a_release_lost_with_dropped_events_does_not_leave_shift_held() {
+        let syn = |code| InputEvent32 {
+            kind: EV_SYN,
+            code,
+            value: 0,
+        };
+        let mut decoder = Decoder::default();
+        decoder.push(key(KEY_LEFT_SHIFT, 1));
+        // The queue overflows. The release of shift is among what was lost,
+        // and the tail of the report that follows is not to be believed.
+        assert_eq!(decoder.push(syn(SYN_DROPPED)), None);
+        assert_eq!(decoder.push(key(KEY_A, 1)), None);
+        assert!(!decoder.needs_resynchronization());
+        assert_eq!(decoder.push(syn(SYN_REPORT)), None);
+        assert!(decoder.needs_resynchronization());
+        // Nothing is typed until the keyboard has been asked.
+        assert_eq!(decoder.push(key(KEY_A, 1)), None);
+        decoder.resynchronize(|_| false);
+        assert!(!decoder.needs_resynchronization());
+        assert_eq!(decoder.push(key(KEY_A, 1)), Some(KeyPress::character('a')));
+
+        // And a shift that really is still held is still held.
+        decoder.push(syn(SYN_DROPPED));
+        decoder.push(syn(SYN_REPORT));
+        decoder.resynchronize(|code| code == KEY_RIGHT_SHIFT);
+        assert_eq!(
+            decoder.push(key(KEY_A, 1)).map(|press| press.key),
+            Some(Key::Character('A'))
+        );
+        // An ordinary end of report, with nothing dropped, changes nothing.
+        decoder.push(syn(SYN_REPORT));
+        assert!(!decoder.needs_resynchronization());
     }
 
     #[test]
