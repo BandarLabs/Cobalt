@@ -640,6 +640,9 @@ enum Scenarios {
             dictionaries("dictionaries-two", shelved([priberam, webster])),
             dictionaries("dictionaries-none", shelved([])),
             dictionaries("dictionaries-past-the-limits", shelved([priberam, webster, oversized])),
+            // A kobo command from before dictionaries could be listed: the
+            // place is as it was, with no section and no complaint.
+            dictionaries("dictionaries-older-command", refuse(404, "not_found", "Not Found")),
             dictionaries("dictionaries-unreadable", refuse(500, "failed", "The reader’s dictionaries could not be read.")),
             dictionaries("dictionaries-installing", shelved([priberam]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: true)], act: { store in
                 await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))

@@ -311,7 +311,9 @@ public enum Advice {
     /// large it is, and whether the reader will load all of it.
     public static func dictionaryFacts(_ dictionary: ReaderDictionary, locale: Locale = .current) -> String {
         var parts: [String] = []
-        if !dictionary.language.isEmpty {
+        // "und" is what the command writes for a dictionary that does not
+        // say which language it is for, and it is not a word to show.
+        if !dictionary.language.isEmpty, dictionary.language != "und" {
             let code = dictionary.language
             parts.append(locale.localizedString(forIdentifier: code) ?? code)
         }

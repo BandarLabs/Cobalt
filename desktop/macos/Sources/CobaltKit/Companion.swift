@@ -621,7 +621,15 @@ public final class Companion: ObservableObject {
             dictionary.problem = nil
         } catch {
             let failure = heard(error)
-            if dictionary.key == key { dictionary.problem = failure }
+            guard dictionary.key == key else { return }
+            // An address the server does not have is an older command, and
+            // not something wrong with this reader. A reader that has gone
+            // is answered as gone, which is another kind.
+            if failure.kind == .notFound {
+                dictionary.unknownToServer = true
+            } else {
+                dictionary.problem = failure
+            }
         }
     }
 

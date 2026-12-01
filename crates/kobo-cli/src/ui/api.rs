@@ -2051,10 +2051,10 @@ fn report(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
     Response::ok(&json!({ "text": (shared.machine.report)() }))
 }
 
-/// The longest token or password taken from the page. Several times the
-/// longest any of these services issues, and far below what a child's
-/// standard input can be handed in one write.
-const MOST_TOKEN: usize = 8192;
+/// The longest token or password taken from the page: the longest the
+/// command will read. One it would refuse is refused here, where the form
+/// can say so, and not after it has been handed over.
+const MOST_TOKEN: usize = kobo_protocol::MAX_APP_SECRET_BYTES;
 
 /// `POST /api/apps/connect`: connects an account app with `kobo connect`,
 /// which checks the token against its server before anything reaches the
@@ -2099,15 +2099,20 @@ fn connect_account(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response 
         arguments.push("--username".to_owned());
         arguments.push(username.to_owned());
     }
-    let Some(token) = text(&body, "token").map(str::trim).filter(|token| {
-        !token.is_empty() && token.len() <= MOST_TOKEN && !token.chars().any(char::is_control)
-    }) else {
-        return bad(if form.asks_username {
-            "Enter the password."
-        } else {
-            "Enter the token."
-        });
+    let what = if form.asks_username {
+        "password"
+    } else {
+        "token"
     };
+    let token = text(&body, "token").map(str::trim).unwrap_or_default();
+    if token.len() > MOST_TOKEN {
+        return bad(&format!(
+            "The {what} must be {MOST_TOKEN} characters or fewer."
+        ));
+    }
+    if token.is_empty() || token.chars().any(char::is_control) {
+        return bad(&format!("Enter the {what}."));
+    }
     arguments.push("--stdin".to_owned());
     match reader_flags(&shared.machine, &body) {
         Ok(flags) => arguments.extend(flags),

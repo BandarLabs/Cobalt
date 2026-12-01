@@ -1622,6 +1622,7 @@ fn an_account_is_connected_with_its_token_on_standard_input_and_never_on_the_com
         json!({ "app": "homepanel", "server": "ha.example?x=1", "token": token }),
         json!({ "app": "homepanel", "server": "https://ha.example", "token": "" }),
         json!({ "app": "homepanel", "server": "https://ha.example", "token": "a\nb" }),
+        json!({ "app": "homepanel", "server": "https://ha.example", "token": "x".repeat(kobo_protocol::MAX_APP_SECRET_BYTES + 1) }),
         json!({ "app": "homepanel", "server": "https://ha.example", "token": token, "reader": "attic" }),
         json!({ "app": "calibre-web", "server": "https://books.example", "token": "secret" }),
         json!({ "app": "calibre-web", "server": "https://books.example", "username": "a:b", "token": "secret" }),

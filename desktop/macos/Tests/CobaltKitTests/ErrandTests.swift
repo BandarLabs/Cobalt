@@ -392,6 +392,28 @@ struct DictionaryTests {
         #expect(store.dictionary.key == "/Volumes/KOBOeReader 1")
     }
 
+    @Test("A kobo command from before dictionaries were listed is not complained about, and a reader that cannot be read is")
+    func olderCommand() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37"))),
+            "GET /api/dictionaries": .json(404, #"{"error": "Not Found", "kind": "not_found"}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.loadDictionaries()
+        #expect(store.dictionary.unknownToServer)
+        #expect(store.dictionary.problem == nil)
+
+        board["GET /api/dictionaries"] = .json(500, #"{"error": "The card could not be read.", "kind": "failed"}"#)
+        let other = companion(StandIn.stage(board.script))
+        await other.start()
+        await other.loadDictionaries()
+        #expect(!other.dictionary.unknownToServer)
+        #expect(other.dictionary.problem?.sentence == "The card could not be read.")
+    }
+
     @Test("What is said under a dictionary's name is its language in words, its size, and what the reader will not load")
     func facts() throws {
         let english = Locale(identifier: "en_GB")
@@ -402,6 +424,8 @@ struct DictionaryTests {
         #expect(try facts(Self.priberam) == "Portuguese (Brazil) · 6.1 MB")
         #expect(try facts(#"{"name": "Wiktionary", "language": "en", "files": 9, "bytes": 61000000, "unloaded": 5}"#) == "English · 9 files · 61.0 MB · 5 of its files not loaded, past the reader’s limits")
         #expect(try facts(#"{"name": "Huge", "language": "", "files": 1, "bytes": 9000000, "unloaded": 1}"#) == "9.0 MB · not loaded, past the reader’s limits")
+        // A dictionary that names no language is listed without one.
+        #expect(try facts(#"{"name": "My Words", "language": "und", "files": 1, "bytes": 1200, "unloaded": 0}"#) == "1.2 KB")
     }
 
     @Test("A dictionary is handed over, installed as a job, and the list is read again when the job ends")

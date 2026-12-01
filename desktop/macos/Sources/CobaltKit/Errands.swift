@@ -49,6 +49,9 @@ public struct DictionaryDesk: Equatable, Sendable {
     public var held: Dictionaries?
     /// Why the list could not be read.
     public var problem: Failure?
+    /// The kobo command behind the window is from before it could list
+    /// dictionaries, so there is nothing to show and nothing is offered.
+    public var unknownToServer = false
     /// Why a dictionary was not added or removed.
     public var refusal = ""
     /// The file being handed over, before the install has started.
