@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-draft"
-version = "0.3.48"
+version = "0.3.49"
 dependencies = [
  "kobo-json",
  "kobo-sdk",
