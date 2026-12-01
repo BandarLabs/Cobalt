@@ -558,10 +558,10 @@ enum Scenarios {
     /// What `kobo update` printed when it found a newer release.
     private static let updated = "\nUpdate kobo to 0.3.38 (stable)\n  Platform: macos-arm64\n  Host command: /Users/owner/.local/bin/kobo\n  Mac app: Cobalt.app, opened with 'kobo ui'\n  Source commit: 5927419b03898dc5fff8a03ba4c3a6bea0bbaee0\nUpdated kobo to 0.3.38 (stable) at /Users/owner/.local/bin/kobo.\n"
 
-    /// What `kobo doctor` printed for a Clara BW that is in order.
-    private static let doctored = "Kobo doctor 0.1.0\nmode: read-only (query ioctls and hwconfig only)\nprofile: clara-bw-391 (Kobo Clara BW)\ndevice-tree compatible: kobo,spabw, mediatek,mt8113\ndevice-tree model: Kobo Clara BW\ntouch: cyttsp5_mt at /dev/input/event1 X=0..1071 Y=0..1447\nresult: ready\n"
+    /// What `kobo wait` printed for a reader that answered at once.
+    private static let answered = "device 192.168.1.23 reachable after 0s and 1 probe(s)\n"
 
-    private static let asleep = "kobo: ssh: connect to host 192.168.1.23 port 22: Operation timed out\n\nThe device did not answer. In order of how often each one is the cause:\n\n  1. The reader is asleep, so its Wi-Fi is off. Press the power button, wait\n     for the home screen, and try again. Nothing on a Kobo keeps Wi-Fi up\n     through sleep by default.\n  2. Wi-Fi is off while awake. On the reader: the top bar, then the Wi-Fi\n     icon, then join the network.\n"
+    private static let asleep = "waiting up to 20s for 192.168.1.23; probing every 5s\nkobo: device 192.168.1.23 did not answer within 20s; wake it and try again\n\nThe device did not answer. In order of how often each one is the cause:\n\n  1. The reader is asleep, so its Wi-Fi is off. Press the power button, wait\n     for the home screen, and try again. Nothing on a Kobo keeps Wi-Fi up\n     through sleep by default.\n  2. Wi-Fi is off while awake. On the reader: the top bar, then the Wi-Fi\n     icon, then join the network.\n"
 
     private static func errand(_ name: String, _ errand: Errand, state answer: StandIn.Reply, send: [String: Any]? = nil, job report: StandIn.Reply? = nil, after seconds: TimeInterval = 0) -> Scenario {
         var routes: [String: StandIn.Reply] = ["GET /api/state": answer, "GET /api/send": ok(send ?? sendAnswer(waiting: []))]
@@ -635,7 +635,7 @@ enum Scenarios {
             errand("check-ask-two-saved", .check, state: withCobalt, send: sendAnswer(readers: ["kobo", "study"], waiting: [])),
             errand("check-none-saved", .check, state: withCobalt, send: sendAnswer(readers: [], waiting: [], reached: nil)),
             errand("check-running", .check, state: withCobalt, job: job(12, "Checking the reader", running: true, kind: "send", volume: nil), after: 6),
-            errand("check-answered", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: true, text: doctored, kind: "send", volume: nil)),
+            errand("check-answered", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: true, text: answered, kind: "send", volume: nil)),
             errand("check-asleep", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: false, text: asleep, kind: "send", volume: nil, reason: "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer.")),
             dictionaries("dictionaries-two", shelved([priberam, webster])),
             dictionaries("dictionaries-none", shelved([])),

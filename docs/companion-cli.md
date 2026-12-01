@@ -126,7 +126,7 @@ running that command:
 | List, add and remove a plugged-in reader's dictionaries (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` |
 | Connect an app's account, such as Home Panel's (Mac app) | `kobo connect APP` |
 | Update Cobalt on this computer (Mac app) | `kobo update` |
-| Check a saved reader over Wi-Fi (Mac app) | `kobo doctor --reader NAME` |
+| Check that a saved reader answers over Wi-Fi (Mac app) | `kobo wait --reader NAME --timeout 20` |
 | Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
 
 The five marked Mac app are in the Mac app's menus, its Reader place and its app pages.

@@ -1988,12 +1988,20 @@ fn update(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     )
 }
 
-/// `POST /api/reader/check`: reads a saved reader's diagnostics over Wi-Fi
-/// with `kobo doctor`, which writes nothing to it.
+/// How long a check waits for the reader to answer. Long enough for a
+/// reader that was woken a moment ago to rejoin Wi-Fi, and short enough
+/// that an owner watching a bar is told before they have given up on it.
+const CHECK_SECONDS: u32 = 20;
+
+/// `POST /api/reader/check`: asks a saved reader to answer over Wi-Fi with
+/// `kobo wait`, which opens a shell on it and writes nothing.
 ///
-/// With one reader saved the request need not name it. `kobo doctor` given
-/// no reader would examine this computer instead, so a name is always put
-/// on the line, and it is always one from the store.
+/// It is the one question an owner has when nothing they send arrives, and
+/// the command that answers it needs nothing but ssh. `kobo doctor` reads
+/// far more, and builds what it uploads from a source checkout, which a
+/// copy put here by the installer does not have. With one reader saved the
+/// request need not name it; the name on the line is always one from the
+/// store.
 fn check_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let body = match request.json() {
         Ok(body) => body,
@@ -2021,7 +2029,13 @@ fn check_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Kind::Send,
         "Checking the reader",
         None,
-        vec!["doctor".to_owned(), "--reader".to_owned(), name],
+        vec![
+            "wait".to_owned(),
+            "--reader".to_owned(),
+            name,
+            "--timeout".to_owned(),
+            CHECK_SECONDS.to_string(),
+        ],
         None,
         || {},
     )

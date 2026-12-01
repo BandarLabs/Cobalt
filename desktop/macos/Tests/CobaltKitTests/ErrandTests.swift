@@ -114,6 +114,26 @@ struct ErrandTests {
         #expect(stage.asked.filter { $0.route == "POST /api/update" }.count == 2)
     }
 
+    @Test("An errand whose request is still out is not closed or replaced, so its job finds the desk it was started from")
+    func requestOut() async {
+        let board = Board([
+            "GET /api/state": .json(200, installedJSON()),
+            "POST /api/update": .silence,
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        store.open(errand: .update)
+        let asking = Task { await store.startErrand() }
+        while !store.errand.starting { await Task.yield() }
+        store.closeErrand()
+        store.open(errand: .check)
+        #expect(store.errand.open == .update)
+        #expect(store.errand.starting)
+        asking.cancel()
+    }
+
     @Test("An update the server will not start says why and stays on the question")
     func updateRefused() async {
         let board = Board([
@@ -131,14 +151,13 @@ struct ErrandTests {
         #expect(ErrandScene.scene(for: store.errand, computer: store.computer, now: Date()).phase == .asking)
     }
 
-    @Test("A reader is checked by the name chosen for sends, and what it found is led by the model and the result")
+    @Test("A reader is checked by the name chosen for sends, and one that answers is said to have answered")
     func checkAnswers() async {
-        let report = "Kobo doctor 0.1.0\nmode: read-only (query ioctls and hwconfig only)\nprofile: clara-bw-391 (Kobo Clara BW)\ndevice-tree model: Kobo Clara BW\nresult: ready\n"
         let board = Board([
             "GET /api/state": .json(200, stateJSON()),
             "GET /api/send": .json(200, saved(["kobo", "study"])),
             "POST /api/reader/check": .json(200, #"{"job": 14}"#),
-            "GET /api/job": .json(200, jobJSON(id: 14, title: "Checking the reader", running: false, ok: "true", text: report, next: 140, kind: "send", volume: nil)),
+            "GET /api/job": .json(200, jobJSON(id: 14, title: "Checking the reader", running: false, ok: "true", text: "device 192.168.1.23 reachable after 0s and 1 probe(s)\n", next: 54, kind: "send", volume: nil)),
         ])
         let stage = StandIn.stage(board.script)
         defer { stage.close() }
@@ -152,15 +171,37 @@ struct ErrandTests {
         let scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: Date())
         #expect(scene.phase == .done)
         #expect(scene.heading == "The reader answered.")
-        #expect(scene.outcome == [.fact(name: "Model", value: "Kobo Clara BW"), .fact(name: "Result", value: "Ready")])
-        #expect(scene.said.count > 2)
+        #expect(scene.said == [.paragraph("device 192.168.1.23 reachable after 0s and 1 probe(s)")])
     }
 
-    @Test("A report the window cannot pick an answer out of is shown whole and not summarised")
-    func checkUnrecognised() {
-        #expect(ErrandScene.checked("profile: unsupported\nresult: rejected\n") == [.fact(name: "Model", value: "Not one Cobalt runs on"), .fact(name: "Result", value: "Rejected")])
-        #expect(ErrandScene.checked("identity: clara-bw-391\noutcome: ready\n").isEmpty)
-        #expect(ErrandScene.checked("result: ready\n").isEmpty)
+    @Test("A reader that stays silent is said to be silent, and a retry the server refuses says why beside it")
+    func checkSilent() async {
+        let silent = jobJSON(id: 14, title: "Checking the reader", running: false, ok: "false", text: "kobo: device 192.168.1.23 did not answer within 20s; wake it and try again\n", next: 80, kind: "send", volume: nil)
+            .replacingOccurrences(of: #""code": 1"#, with: #""code": 1, "reason": "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer.""#)
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON()),
+            "GET /api/send": .json(200, saved(["kobo"])),
+            "POST /api/reader/check": .json(200, #"{"job": 14}"#),
+            "GET /api/job": .json(200, silent),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        store.open(errand: .check)
+        await store.startErrand()
+        // With one reader saved none is named: the server means the one.
+        #expect(body(stage.asked.last { $0.route == "POST /api/reader/check" }).isEmpty)
+        var scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: Date())
+        #expect(scene.phase == .failed)
+        #expect(scene.heading == "The reader was not reached.")
+        #expect(scene.reason.hasPrefix("The reader did not answer. Wake it"))
+
+        board["POST /api/reader/check"] = .json(409, #"{"error": "Sending Winter.cbz has not finished yet. Wait for it, then try again.", "kind": "busy"}"#)
+        await store.startErrand()
+        scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: Date())
+        #expect(scene.phase == .failed)
+        #expect(store.errand.problem.hasPrefix("Sending Winter.cbz has not finished yet."))
     }
 
     @Test("A check or an update found running when the window opens is followed, and an account being connected is left to finish")
@@ -260,6 +301,28 @@ struct ConnectTests {
         #expect(store.connecting?.job?.ok == true)
         store.closeConnect()
         #expect(store.connecting == nil)
+    }
+
+    @Test("A form whose request is still out stays, whether Cancel is pressed or the page is left")
+    func requestOut() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON()),
+            "GET /api/store": .json(200, Self.store),
+            "POST /api/apps/connect": .silence,
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage, place: .apps)
+        await store.start()
+        await store.loadStore()
+        store.open(app: "homepanel")
+        store.openConnect(app: "homepanel")
+        let asking = Task { await store.connect(server: "https://ha.example", username: "", token: "secret") }
+        while store.connecting?.starting != true { await Task.yield() }
+        store.closeConnect()
+        store.closeApp()
+        #expect(store.connecting?.app == "homepanel")
+        asking.cancel()
     }
 
     @Test("A token the service refuses leaves the form open with the command's sentence")

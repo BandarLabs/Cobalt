@@ -675,12 +675,15 @@ public final class Companion: ObservableObject {
     /// is already running keeps the place it has.
     public func open(errand wanted: Errand) {
         place = .reader
-        guard errand.job?.running != true else { return }
+        // One that is running keeps its place, and so does one whose
+        // request is out: the answer is a job, and it has to find the desk
+        // it was started from and not another errand's.
+        guard errand.job?.running != true, !errand.starting else { return }
         errand = ErrandDesk(open: wanted)
     }
 
     public func closeErrand() {
-        guard errand.job?.running != true else { return }
+        guard errand.job?.running != true, !errand.starting else { return }
         errand = ErrandDesk()
     }
 
@@ -719,12 +722,15 @@ public final class Companion: ObservableObject {
     // Connecting an account, from an app's page.
 
     public func openConnect(app id: String) {
-        guard connecting?.job?.running != true else { return }
+        guard connecting?.job?.running != true, connecting?.starting != true else { return }
         connecting = ConnectDesk(app: id)
     }
 
+    /// Puts the form away. Not while its request is out or its job is
+    /// running: the command goes on either way, and a form that had gone
+    /// would leave it with no progress, no outcome and no question on quit.
     public func closeConnect() {
-        guard connecting?.job?.running != true else { return }
+        guard connecting?.job?.running != true, connecting?.starting != true else { return }
         connecting = nil
     }
 

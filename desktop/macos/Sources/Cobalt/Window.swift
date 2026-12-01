@@ -53,11 +53,11 @@ struct RootView: View {
                 place.safeAreaInset(edge: .top, spacing: 0) {
                     if let trouble = store.versionTrouble {
                         Banner(text: trouble.detail) {}
-                    } else if let newer = store.newerInstalled, store.errand.open != .update {
+                    } else if let newer = store.newerInstalled, !updateIsSayingSo {
                         // An update has finished under this window, here or
                         // in a terminal. It is said in every place because
-                        // it is true in every place, and not in the one
-                        // place that is already saying it.
+                        // it is true in every place, and left out only
+                        // where the finished update is on screen saying it.
                         Banner(text: "Cobalt \(newer.installed) is installed on this computer. This window is still \(store.computer?.kobo ?? "the release before it").") {
                             if newer.app != nil {
                                 Button("Open Cobalt \(newer.installed)") { Relaunch.open(newer) }
@@ -69,6 +69,13 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    /// Whether the Reader place is showing an update that has finished
+    /// well, with its own button to open what it installed.
+    private var updateIsSayingSo: Bool {
+        guard store.place == .reader, store.errand.open == .update, let job = store.errand.job else { return false }
+        return !job.running && job.ok == true
     }
 
     @ViewBuilder

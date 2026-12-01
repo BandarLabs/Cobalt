@@ -1,9 +1,9 @@
 import Foundation
 
 /// Work that is not about the reader on the cable: bringing the Cobalt on
-/// this computer up to date, and reading a saved reader's diagnostics over
-/// Wi-Fi. Each was a command to type until the window could start it.
-public enum Errand: Equatable, Sendable {
+/// this computer up to date, and asking a saved reader whether it answers
+/// over Wi-Fi. Each was a command to type until the window could start it.
+public enum Errand: Equatable, Hashable, Sendable {
     case update
     case check
 }
@@ -78,9 +78,6 @@ public struct ErrandScene: Equatable, Sendable {
     public var elapsed = ""
     /// Everything the command said.
     public var said: [Block] = []
-    /// The two lines of a check that answer what an owner asked: which
-    /// reader this is, and whether it is in order.
-    public var outcome: [Block] = []
     /// A release that is installed and is not the one this window is, which
     /// is how an update that found something ends.
     public var newer: HostUpdate?
@@ -100,7 +97,7 @@ public struct ErrandScene: Equatable, Sendable {
                 return ErrandScene(
                     phase: .asking,
                     heading: "Check the reader",
-                    points: ["The reader has to be awake and on Wi-Fi.", "Nothing on it is changed."],
+                    points: ["It is asked to answer over Wi-Fi, for up to 20 seconds.", "Nothing on it is changed."],
                     verb: "Check"
                 )
             }
@@ -113,14 +110,13 @@ public struct ErrandScene: Equatable, Sendable {
             return scene
         }
         if job.failed {
-            var scene = ErrandScene(phase: .failed, heading: errand == .update ? "The update did not finish." : "The reader was not checked.")
+            var scene = ErrandScene(phase: .failed, heading: errand == .update ? "The update did not finish." : "The reader was not reached.")
             scene.reason = job.whyFailed
             scene.said = said
             return scene
         }
         var scene = ErrandScene(phase: .done, heading: "The reader answered.")
         scene.said = said
-        scene.outcome = errand == .check ? checked(job.text) : []
         if errand == .update {
             // Read from what is installed now and not from what the updater
             // printed: its sentences are its own to reword, and whether a
@@ -135,33 +131,5 @@ public struct ErrandScene: Equatable, Sendable {
             }
         }
         return scene
-    }
-
-    /// What `kobo doctor` found, out of everything it printed.
-    ///
-    /// Its report is written for whoever is porting Cobalt to a reader and
-    /// is mostly the panel's geometry. Two of its lines are for an owner:
-    /// the profile it matched, which names the model, and the result. They
-    /// are read by the names the command gives them, so a release that
-    /// rewords either leaves this empty and the whole report shown instead.
-    static func checked(_ text: String) -> [Block] {
-        var blocks: [Block] = []
-        for line in text.split(separator: "\n").map(String.init) {
-            if let profile = value(of: "profile", in: line) {
-                // "clara-bw-391 (Kobo Clara BW)": the name in brackets is
-                // the one on the box.
-                let model = profile.split(separator: "(").last.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ") ")) }
-                blocks.append(.fact(name: "Model", value: profile == "unsupported" ? "Not one Cobalt runs on" : model ?? profile))
-            } else if let result = value(of: "result", in: line) {
-                blocks.append(.fact(name: "Result", value: result.prefix(1).uppercased() + result.dropFirst()))
-            }
-        }
-        return blocks.count == 2 ? blocks : []
-    }
-
-    private static func value(of name: String, in line: String) -> String? {
-        guard line.hasPrefix("\(name): ") else { return nil }
-        let value = line.dropFirst(name.count + 2).trimmingCharacters(in: .whitespaces)
-        return value.isEmpty ? nil : value
     }
 }

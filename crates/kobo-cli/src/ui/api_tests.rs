@@ -1573,7 +1573,7 @@ fn a_saved_reader_is_checked_by_its_name_and_a_computer_with_none_saved_checks_n
     let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
     assert_eq!(report["title"], "Checking the reader");
     assert_eq!(report["kind"], "send");
-    assert_eq!(desk.commands(), ["doctor --reader kobo"]);
+    assert_eq!(desk.commands(), ["wait --reader kobo --timeout 20"]);
 
     // With two saved there is no one reader to mean, and a name that is not
     // in the store never reaches the command line.
@@ -1590,7 +1590,7 @@ fn a_saved_reader_is_checked_by_its_name_and_a_computer_with_none_saved_checks_n
     page.finished(reply.json()["job"].as_u64().expect("a job"));
     assert_eq!(
         desk.commands().last().expect("a run"),
-        "doctor --reader study"
+        "wait --reader study --timeout 20"
     );
     assert_eq!(desk.commands().len(), 2);
 }

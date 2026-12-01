@@ -33,8 +33,9 @@ struct ErrandPane: View {
             }
         }
         // Which readers are saved is the Send place's to know, and a check
-        // is addressed the way a send is.
-        .task { if errand == .check { await store.loadSend() } }
+        // is addressed the way a send is. Keyed to the errand, because the
+        // pane is the same pane when one errand is opened over another.
+        .task(id: errand) { if errand == .check { await store.loadSend() } }
     }
 
     @ViewBuilder
@@ -110,12 +111,7 @@ struct ErrandPane: View {
                 Button("Not Now") { store.closeErrand() }
             }
         } else {
-            if errand == .check, scene.outcome.isEmpty {
-                // A report this window cannot pick the answer out of is the
-                // answer, all of it, and is not folded away behind a word.
-                SaidView(blocks: scene.said)
-            } else if !scene.said.isEmpty {
-                if !scene.outcome.isEmpty { SaidView(blocks: scene.outcome) }
+            if !scene.said.isEmpty {
                 Folded(title: "Details") { SaidView(blocks: scene.said) }
             }
             Button("Done") { store.closeErrand() }
@@ -127,6 +123,10 @@ struct ErrandPane: View {
     @ViewBuilder
     private func failed(_ scene: ErrandScene) -> some View {
         Note(scene.reason, kind: .caution)
+        if !store.errand.problem.isEmpty {
+            // Trying again was itself refused, and that is the newer news.
+            Note(store.errand.problem, kind: .caution)
+        }
         if !scene.said.isEmpty {
             Folded(title: "Details") { SaidView(blocks: scene.said) }
         }
