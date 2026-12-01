@@ -3916,7 +3916,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_typed_into_go_to_is_turned_to_and_kept_and_back_returns_from_it() {
+    fn a_page_pressed_on_go_to_is_turned_to_and_kept_and_back_returns_from_it() {
         let mut runner = started_with(None, None);
         runner.action(action_id("book-0"));
         let pages = runner
@@ -3932,12 +3932,21 @@ mod tests {
         assert!(words(&screen).contains(&format!("You are on page 1 of {pages}.")));
         assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
 
-        runner.action(action_id(kobo_read::action::GO_TO_TYPE));
-        let refused = shown(runner.type_text(&format!("{}", pages + 1)));
+        // As many nines as the last page has digits: the largest number the
+        // keys will take, and past the end of a letter this long.
+        let past_the_end = "9".repeat(pages.to_string().len());
+        assert!(past_the_end.parse::<usize>().is_ok_and(|page| page > pages));
+        let digit = |digit: char| action_id(&format!("{}{digit}", kobo_read::action::GO_TO_DIGIT));
+        let mut refused = None;
+        for pressed in past_the_end.chars() {
+            refused = Some(shown(runner.action(digit(pressed))));
+        }
+        let refused = refused.expect("a digit was pressed");
         assert!(
             words(&refused).contains(&format!("The pages run from 1 to {pages}.")),
             "a page the book does not have was not said to be one"
         );
+        runner.action(action_id(kobo_read::action::GO_TO_GO));
         assert_eq!(
             runner
                 .app()
@@ -3947,8 +3956,11 @@ mod tests {
             Some(1)
         );
 
-        runner.action(action_id(kobo_read::action::GO_TO_TYPE));
-        let kept = runner.type_text("5");
+        for _ in past_the_end.chars() {
+            runner.action(action_id(kobo_read::action::GO_TO_DELETE));
+        }
+        runner.action(digit('5'));
+        let kept = runner.action(action_id(kobo_read::action::GO_TO_GO));
         assert_eq!(
             runner
                 .app()

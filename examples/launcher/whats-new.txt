@@ -8,8 +8,7 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.46
-Line spacing: books and pages that set their own now read at normal spacing.
-App updates: a Cobalt update no longer asks every app to update.
-Backgammon dice: Roll works on a reader again.
-Audiobook titles: a book made from a topic is listed by its name.
+0.3.50
+Bluetooth keyboards: a keyboard connected to the reader types into every text field.
+Draft: a new app in the Store for writing with a keyboard or the keys on the panel.
+Sideways writing: Draft turns its page with a reader that can tell which way up it is.

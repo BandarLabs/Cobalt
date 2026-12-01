@@ -544,6 +544,72 @@ export function webAddress(typed) {
   return { address, problem: "" };
 }
 
+// How long ago something happened, in the roughest words that are still
+// true. The kobo command lists the queue in the same words.
+export function age(since, now) {
+  if (!Number.isFinite(since)) return "";
+  const seconds = Math.max(0, Math.floor(now / 1000) - since);
+  if (seconds < 90) return "just now";
+  const [count, unit] = seconds < 3570 ? [Math.floor((seconds + 30) / 60), "minute"]
+    : seconds < 84600 ? [Math.floor((seconds + 1800) / 3600), "hour"]
+    : [Math.floor((seconds + 43200) / 86400), "day"];
+  return `${count} ${unit}${count === 1 ? "" : "s"} ago`;
+}
+
+// The facts under a waiting thing's name: what it is, how large, where it
+// came from, which reader it is for when that is not the only one, and how
+// long it has waited. Only what is known is said.
+export function waitingFacts(item, readers, now) {
+  const facts = [];
+  if (item.kind === "book") {
+    const suffix = String(item.file ?? "").split(".").pop().toUpperCase();
+    facts.push(["EPUB", "PDF"].includes(suffix) ? suffix : "Document");
+    if (item.bytes > 0) facts.push(fileSize(item.bytes));
+  } else {
+    // Everything that waited before books could was an article, and a kind
+    // this page has not heard of is drawn as one rather than not drawn.
+    facts.push("Article");
+    if (item.site) facts.push(item.site);
+  }
+  if (readers > 1 && item.reader) facts.push(`for “${item.reader}”`);
+  const waited = age(item.since, now);
+  if (waited) facts.push(waited);
+  return facts.join(" · ");
+}
+
+// When a reader last took something that had been waiting, naming the
+// reader only when there is more than one saved.
+export function lastReached(reached, readers, now) {
+  const when = age(reached.at, now);
+  return readers > 1 && reached.reader ? `“${reached.reader}” last reached ${when}` : `Last reached ${when}`;
+}
+
+// What a finished send says when it ended with the thing kept and not gone,
+// or nothing when it ended any other way. The command ends with how to send
+// the queue from a terminal, which is no use to somebody looking at a
+// button that does it. What is kept of its words is what waits and why.
+export function keptWaiting(said) {
+  const opening = "Waiting for your Kobo: ";
+  const already = " is already waiting for your Kobo.";
+  for (const line of String(said ?? "").split("\n")) {
+    const held = line.indexOf(already);
+    if (held >= 0) return `${line.slice(0, held)} was already waiting for the reader.`;
+    if (!line.startsWith(opening)) continue;
+    const rest = line.slice(opening.length);
+    // What waits is everything up to the first sentence the command adds
+    // after it, whichever that is.
+    const endings = [
+      [". Your Kobo did not answer.", what => `The reader did not answer, so ${what} is waiting for it.`],
+      [". No reader is saved", what => `No reader is saved on this computer yet, so ${what} is waiting for one.`],
+      [". It goes over", what => `${what} is waiting for the reader.`],
+    ].map(([mark, say]) => [rest.indexOf(mark), say]).filter(([at]) => at >= 0).sort((a, b) => a[0] - b[0]);
+    if (endings.length === 0) return rest;
+    const [at, say] = endings[0];
+    return say(rest.slice(0, at));
+  }
+  return null;
+}
+
 // The job to show in a place when the page is opened or reloaded: the one
 // of that kind still running, or failing that nothing. A finished job is
 // not brought back, since what it did is already reflected in everything

@@ -10,6 +10,8 @@ public struct StoreEntry: Equatable, Sendable, Identifiable {
     public var needs: [String]
     public var access: [String]
     public var setup: [SetupStep]
+    /// What connecting its account asks for, when it has one to connect.
+    public var account: AccountForm?
     public var shots: [Shot]
     public var releaseNotes: String
     /// The version on offer: the catalog's where there is one, since the
@@ -81,6 +83,7 @@ public struct Storefront: Equatable, Sendable {
                 needs: known?.needs ?? [],
                 access: known?.access ?? app?.capabilities ?? [],
                 setup: known?.setup ?? [],
+                account: known?.account,
                 shots: known?.shots ?? [],
                 releaseNotes: known?.releaseNotes ?? "",
                 version: [app?.version, known?.version].compactMap { $0 }.first { !$0.isEmpty } ?? "",

@@ -63,6 +63,9 @@ pub struct Desk {
     pub attached: Arc<Mutex<Option<usize>>>,
     /// The pictures the site publishes, by address, to add to or take from.
     pub pictures: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    /// The host the installer has selected. None until a test installs one,
+    /// which is a computer whose kobo command was built from source.
+    pub host: Arc<Mutex<Option<crate::InstalledHost>>>,
 }
 
 impl Drop for Desk {
@@ -176,13 +179,18 @@ pub const LISTING: &str = r#"{
 
 /// Writes the stand-in for the kobo command under `root`: a script that
 /// says how it was run, where, and what was beside it, then exits with the
-/// status the file beside it asks for.
+/// status the file beside it asks for. Anything it was handed on standard
+/// input is kept in a file of its own, apart from the record of its
+/// arguments, so a test can hold a secret to having arrived the one way
+/// and not the other.
 fn stand_in_command(root: &Path) -> PathBuf {
     let program = root.join("kobo");
     fs::write(
         &program,
         "#!/bin/sh\n\
          echo \"$*\" >> \"$0.log\"\n\
+         input=$(cat)\n\
+         [ -z \"$input\" ] || printf '%s' \"$input\" > \"$0.input\"\n\
          echo \"ran: $*\"\n\
          echo \"beside: $(ls | tr '\\n' ' ')\"\n\
          echo 'kobo: said on the error stream' >&2\n\
@@ -214,6 +222,13 @@ fn picture_site(
         let published = pictures.lock().expect("pictures");
         published.get(url).cloned().ok_or(DeviceError::NotFound)
     })
+}
+
+/// The host a desk's test has selected, read as the server reads it: afresh
+/// each time, so a test can install a release under a running server.
+fn selected(host: &Arc<Mutex<Option<crate::InstalledHost>>>) -> super::api::Host {
+    let host = Arc::clone(host);
+    Box::new(move || host.lock().expect("host").clone())
 }
 
 /// A computer made of folders: no readers until one is plugged in, a
@@ -258,6 +273,7 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
         (picture_address("almanac.png"), picture(1072, 1448, 1)),
         (picture_address("almanac/moon.png"), picture(1072, 1448, 2)),
     ])));
+    let host: Arc<Mutex<Option<crate::InstalledHost>>> = Arc::default();
     let shopfront = Shopfront::from(MANIFESTS, LISTING).expect("fixture store");
     let kept = Pictures::open(root.join("cache"), shopfront.pictures());
     let machine = Machine {
@@ -297,6 +313,9 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
         network: Box::new(|| true),
         home: root.join("home"),
         config: root.join("config"),
+        agent: crate::queue::Agent::pretend(&root.join("home")),
+        host: selected(&host),
+        report: Box::new(|| "a report with no paths in it\n".to_owned()),
         uploads: Mutex::default(),
         receiving: Mutex::default(),
         store: Mutex::default(),
@@ -314,6 +333,7 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
             blocked,
             attached,
             pictures,
+            host,
         },
     )
 }

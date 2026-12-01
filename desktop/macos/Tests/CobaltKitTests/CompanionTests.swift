@@ -822,7 +822,7 @@ struct SendPlaceTests {
     func addresses() async {
         var routes = base
         routes["POST /api/send/address"] = .json(200, #"{"job": 9}"#)
-        routes["GET /api/job"] = .json(200, jobJSON(id: 9, title: "Sending an article", running: false, ok: "true", text: "Waiting for your Kobo: Tides. Your Kobo did not answer. It may be asleep or away from Wi-Fi. It goes over with kobo clip sync, with Sync on the reader's Articles shelf, or with the next clip that finds the reader awake.\n", next: 200, kind: "send", volume: nil))
+        routes["GET /api/job"] = .json(200, jobJSON(id: 9, title: "Sending an article", running: false, ok: "true", text: "Waiting for your Kobo: Tides. Your Kobo did not answer. It may be asleep or away from Wi-Fi. It goes over when the reader is next on Wi-Fi, if background sending is on or Cobalt is open, and at once with kobo queue send.\n", next: 200, kind: "send", volume: nil))
         let stage = StandIn.stage(StandIn.routes(routes))
         defer { stage.close() }
         let store = companion(stage, place: .send)
@@ -842,7 +842,7 @@ struct SendPlaceTests {
     func queue() async {
         var routes = base
         routes["POST /api/send/queue"] = .json(200, #"{"job": 10}"#)
-        routes["GET /api/job"] = .json(200, jobJSON(id: 10, title: "Sending waiting articles", running: false, ok: "false", text: "kobo: 1 article still waiting for kobo. Your Kobo did not answer. It may be asleep or away from Wi-Fi.\n", next: 99, kind: "send", volume: nil))
+        routes["GET /api/job"] = .json(200, jobJSON(id: 10, title: "Sending what is waiting", running: false, ok: "false", text: "kobo: Still waiting for your Kobo: 1 article. Your Kobo did not answer. It may be asleep or away from Wi-Fi.\n", next: 99, kind: "send", volume: nil))
         let stage = StandIn.stage(StandIn.routes(routes))
         defer { stage.close() }
         let store = companion(stage, place: .send)
@@ -852,12 +852,101 @@ struct SendPlaceTests {
         await store.sendQueue()
         #expect(store.send.jobFor == .queue)
         #expect(store.send.job?.failed == true)
-        #expect(Said.failure(store.send.job!.text).hasPrefix("1 article still waiting for kobo."))
+        #expect(Said.failure(store.send.job!.text).hasPrefix("Still waiting for your Kobo: 1 article."))
+    }
+
+    /// What the server lists when a book and an article are waiting.
+    static let twoWaiting = #"""
+    {"readers": [{"name": "kobo", "paired": true}],
+     "waiting": [{"number": 1, "id": "a1", "title": "Tides", "file": "Tides.epub", "kind": "article", "bytes": 412000, "site": "example.org", "reader": null, "since": 1795165200},
+                 {"number": 2, "id": "b1", "title": "Middlemarch", "file": "Middlemarch.epub", "kind": "book", "bytes": 1240000, "site": null, "reader": "kobo", "since": 1795082400}],
+     "background": {"supported": true, "on": false, "why": null},
+     "reached": {"reader": "kobo", "at": 1795003200}}
+    """#
+
+    @Test("A waiting book is taken out of the queue by the name the server gave it, and the list is the server's answer")
+    func removing() async throws {
+        var routes = base
+        routes["GET /api/send"] = .json(200, Self.twoWaiting)
+        routes["POST /api/send/forget"] = .json(200, #"{"readers": [{"name": "kobo", "paired": true}], "waiting": [{"id": "a1", "title": "Tides", "kind": "article"}], "background": {"supported": true, "on": false}}"#)
+        let stage = StandIn.stage(StandIn.routes(routes))
+        defer { stage.close() }
+        let store = companion(stage, place: .send)
+        await store.start()
+        await store.loadSend()
+        let book = try #require(store.send.info?.waiting.last)
+        #expect(book.kind == .book)
+        #expect(book.reader == "kobo")
+        await store.forget(waiting: book)
+        let asked = try #require(stage.asked.first { $0.path == "/api/send/forget" })
+        #expect(try JSONSerialization.jsonObject(with: asked.body) as? [String: String] == ["id": "b1"])
+        #expect(store.send.info?.waiting.map(\.id) == ["a1"])
+        #expect(store.send.removing == nil)
+        #expect(store.send.queueProblem == "")
+    }
+
+    @Test("A thing half way to the reader is not removed, and the server's reason is said under the list")
+    func removingMidDelivery() async throws {
+        var routes = base
+        routes["GET /api/send"] = .json(200, Self.twoWaiting)
+        routes["POST /api/send/forget"] = .json(409, #"{"error": "A delivery to your Kobo is under way. Remove it when that has finished.", "kind": "busy"}"#)
+        let stage = StandIn.stage(StandIn.routes(routes))
+        defer { stage.close() }
+        let store = companion(stage, place: .send)
+        await store.start()
+        await store.loadSend()
+        await store.forget(waiting: try #require(store.send.info?.waiting.last))
+        #expect(store.send.info?.waiting.count == 2)
+        #expect(store.send.queueProblem == "A delivery to your Kobo is under way. Remove it when that has finished.")
+    }
+
+    @Test("A list from a kobo command that cannot remove things offers no removing")
+    func olderCommand() async throws {
+        let stage = StandIn.stage(StandIn.routes(base))
+        defer { stage.close() }
+        let store = companion(stage, place: .send)
+        await store.start()
+        await store.loadSend()
+        let article = try #require(store.send.info?.waiting.first)
+        #expect(!article.removable)
+        #expect(article.kind == .article)
+        #expect(store.send.info?.background == nil)
+        await store.forget(waiting: article)
+        #expect(!stage.asked.contains { $0.method == "POST" })
+    }
+
+    @Test("Background sending is turned on by asking, shows what the server then says, and a refusal leaves it as it was")
+    func background() async throws {
+        var routes = base
+        routes["GET /api/send"] = .json(200, Self.twoWaiting)
+        routes["POST /api/send/background"] = .json(200, #"{"readers": [{"name": "kobo"}], "waiting": [], "background": {"supported": true, "on": true}}"#)
+        let stage = StandIn.stage(StandIn.routes(routes))
+        defer { stage.close() }
+        let store = companion(stage, place: .send)
+        await store.start()
+        await store.loadSend()
+        #expect(store.send.info?.background?.on == false)
+        await store.setBackgroundSending(true)
+        let asked = try #require(stage.asked.first { $0.path == "/api/send/background" })
+        #expect(try JSONSerialization.jsonObject(with: asked.body) as? [String: Bool] == ["on": true])
+        #expect(store.send.info?.background?.on == true)
+        #expect(store.send.backgroundProblem == "")
+
+        routes["POST /api/send/background"] = .json(500, #"{"error": "The system would not start background sending (launchctl bootstrap failed).", "kind": "failed"}"#)
+        let refusing = StandIn.stage(StandIn.routes(routes))
+        defer { refusing.close() }
+        let second = companion(refusing, place: .send)
+        await second.start()
+        await second.loadSend()
+        await second.setBackgroundSending(true)
+        #expect(second.send.info?.background?.on == false)
+        #expect(second.send.backgroundProblem.hasPrefix("The system would not start background sending"))
+        #expect(!second.send.settingBackground)
     }
 
     @Test("A window opened while things are being sent picks each up in the part of the place it belongs to")
     func resumes() async {
-        let titles: [(String, SendPart)] = [("Sending Winter.cbz", .file), ("Sending an article", .address), ("Sending waiting articles", .queue)]
+        let titles: [(String, SendPart)] = [("Sending Winter.cbz", .file), ("Sending an article", .address), ("Sending what is waiting", .queue), ("Sending waiting articles", .queue)]
         for (title, part) in titles {
             let stage = StandIn.stage(StandIn.routes([
                 "GET /api/state": .json(200, stateJSON(jobs: #"{"id": 2, "kind": "send", "title": "\#(title)", "running": true, "ok": null}, {"id": 3, "kind": "reader", "title": "Installing apps", "running": true, "ok": null, "volume": "/Volumes/KOBOeReader"}"#)),

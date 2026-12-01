@@ -14,7 +14,7 @@
 //! outcome.
 
 use std::collections::VecDeque;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -48,6 +48,9 @@ pub enum Kind {
     Reader,
     /// Sends something to a reader over Wi-Fi, or to the queue.
     Send,
+    /// Changes the kobo command on this computer, which no reader is part
+    /// of, so it may run beside either of the others.
+    Computer,
 }
 
 impl Kind {
@@ -55,6 +58,7 @@ impl Kind {
         match self {
             Self::Reader => "reader",
             Self::Send => "send",
+            Self::Computer => "computer",
         }
     }
 }
@@ -302,10 +306,32 @@ pub fn run_child(
     directory: Option<&Path>,
     job: &Job,
 ) -> Finish {
+    run_child_given(program, arguments, directory, None, job)
+}
+
+/// Runs a program as [`run_child`] does, with `input` on its standard input.
+///
+/// This is how a token reaches `kobo connect --stdin`. An argument is
+/// readable by every process on the computer for as long as the child runs,
+/// and a file would have to be written and then reliably deleted; a pipe is
+/// seen by the child alone. The input is written on a thread of its own and
+/// the pipe closed after it, so a child that exits without reading cannot
+/// leave this waiting on a pipe nobody is draining.
+pub fn run_child_given(
+    program: &Path,
+    arguments: &[String],
+    directory: Option<&Path>,
+    input: Option<&str>,
+    job: &Job,
+) -> Finish {
     let mut command = Command::new(program);
     command
         .args(arguments)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(directory) = directory {
@@ -322,6 +348,11 @@ pub fn run_child(
         }
     };
     std::thread::scope(|scope| {
+        if let Some((mut pipe, input)) = child.stdin.take().zip(input) {
+            scope.spawn(move || {
+                let _ = pipe.write_all(input.as_bytes());
+            });
+        }
         if let Some(output) = child.stdout.take() {
             scope.spawn(|| relay(output, job));
         }

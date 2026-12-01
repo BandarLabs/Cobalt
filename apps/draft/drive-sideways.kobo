@@ -1,0 +1,54 @@
+# The reader on its side, as it sits in a stand behind a keyboard. Taps are
+# given in the panel's own coordinates, so the top of the turned page is the
+# panel's right edge.
+wait-for Touch the top of the page for the menu.
+keys The harbour was already awake when she came down the hill, the first boats nosing out past the breakwater with their lamps still lit.
+key enter
+keys She had meant to leave a note. Instead she stood at the rail and watched the light come up over the water, grey and then pearl and then, all at once, gold.
+key enter
+keys Nobody on the quay looked
+tap-at 500,40
+tap-id page-more
+tap Turn sideways
+expect-state /device#/orientation "landscape"
+expect Nobody on the quay looked
+clean
+shot sideways
+# The page has a size of its own, for reading from a keyboard's length away.
+tap-at 1030,700
+tap-id page-more
+wait-for Turn upright
+tap Larger text
+tap Larger text
+tap Back
+expect Nobody on the quay looked
+clean
+shot sideways-larger
+# The keys fit the turned page too.
+tap-at 1030,700
+tap Show keys
+wait-for space
+tap-id kb.space
+type up
+expect Nobody on the quay looked up
+clean
+shot sideways-keys
+# The list and the keyboard screen are turned with the page.
+tap-at 1030,700
+tap Back
+wait-for Drafts
+clean
+shot sideways-drafts
+tap-id list-more
+wait-for Turn upright
+tap Bluetooth keyboard
+wait-for Turn on to find a keyboard
+clean
+tap Back
+# The choice is kept: the application opens turned the same way.
+restart
+wait-for Drafts
+expect-state /device#/orientation "landscape"
+tap-id list-more
+tap Turn upright
+expect-state /device#/orientation "portrait"

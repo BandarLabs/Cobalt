@@ -65,6 +65,8 @@ enum Inside {
     Code,
     Item {
         ordered: bool,
+        /// How many lists the item sits inside, from one.
+        depth: u8,
     },
     /// A row of a table, which becomes one line of prose.
     Row,
@@ -84,7 +86,11 @@ struct State {
     /// inner one must not end the outer.
     quoted: usize,
     /// Whether each open list is numbered, innermost last.
-    lists: Vec<bool>,
+    /// The number the next item of each open list takes, innermost last, and
+    /// nothing for a list of bullets.
+    lists: Vec<Option<u64>>,
+    /// The item being read and the mark it has not been given yet.
+    owed: Option<(Inside, String)>,
     /// Cells of the table row being read.
     cells: Vec<String>,
     /// Words that belong at the front of the next block rather than in one of
@@ -111,6 +117,7 @@ impl State {
             text: String::new(),
             quoted: 0,
             lists: Vec::new(),
+            owed: None,
             cells: Vec::new(),
             prefix: String::new(),
             seen_metadata: false,
@@ -157,7 +164,13 @@ impl State {
 
     fn start(&mut self, tag: Tag<'_>) {
         match tag {
-            Tag::Paragraph => self.open(Inside::Paragraph),
+            // The first paragraph of an item is the item. A loose list
+            // wraps every item's words in one, and read as an ordinary
+            // paragraph it lost both its mark and its place in the list.
+            Tag::Paragraph => match self.owed {
+                Some((item, _)) => self.open(item),
+                None => self.open(Inside::Paragraph),
+            },
             Tag::Heading { level, .. } => self.open(Inside::Heading(number(level))),
             Tag::BlockQuote(_) => {
                 self.flush();
@@ -168,11 +181,28 @@ impl State {
             }
             Tag::List(first) => {
                 self.flush();
-                self.lists.push(first.is_some());
+                self.lists.push(first);
             }
             Tag::Item => {
-                let ordered = self.lists.last().copied().unwrap_or(false);
-                self.open(Inside::Item { ordered });
+                let depth = u8::try_from(self.lists.len()).unwrap_or(u8::MAX).max(1);
+                // The mark is written where the item's words will follow it:
+                // its number, counted from wherever the list said it starts,
+                // or a bullet.
+                let mark = match self.lists.last_mut() {
+                    Some(Some(number)) => {
+                        let mark = format!("{number}. ");
+                        *number = number.saturating_add(1);
+                        mark
+                    }
+                    _ => "\u{2022} ".to_owned(),
+                };
+                let ordered = matches!(self.lists.last(), Some(Some(_)));
+                let item = Inside::Item { ordered, depth };
+                self.open(item);
+                // Owed, and not written yet: an item whose words are wrapped
+                // in a paragraph has none of its own, and a mark written here
+                // would be set as an item that says nothing but its bullet.
+                self.owed = Some((item, mark));
             }
             Tag::TableHead | Tag::TableRow => {
                 self.flush();
@@ -231,10 +261,15 @@ impl State {
                 // be picked up by whatever paragraph comes next.
                 self.prefix.clear();
             }
+            TagEnd::Item => {
+                self.flush();
+                // An item that said nothing took no mark, and the next block
+                // must not be handed it.
+                self.owed = None;
+            }
             TagEnd::Paragraph
             | TagEnd::Heading(_)
             | TagEnd::CodeBlock
-            | TagEnd::Item
             | TagEnd::MetadataBlock(_) => self.flush(),
             TagEnd::Image => {
                 if let Some((name, alt)) = self.image.take() {
@@ -306,7 +341,21 @@ impl State {
                 self.builder.push(Block::Heading { level, text });
             }
             Inside::Code => self.builder.push(Block::Preformatted(text)),
-            Inside::Item { ordered } => self.builder.push(Block::Item { ordered, text }),
+            Inside::Item { ordered, depth } => {
+                // An item that brought a mark of its own, a task's box, is
+                // not given a bullet as well.
+                let text = match self.owed.take() {
+                    Some((_, mark)) if crate::item_mark_len(&text) == 0 => {
+                        format!("{mark}{text}")
+                    }
+                    _ => text,
+                };
+                self.builder.push(Block::Item {
+                    ordered,
+                    text,
+                    depth,
+                });
+            }
             Inside::Paragraph | Inside::Row => {
                 if self.quoted > 0 {
                     self.builder.push(Block::Quote(text));
@@ -482,25 +531,40 @@ mod tests {
     #[test]
     fn a_list_item_is_an_item_and_knows_whether_it_is_numbered() {
         let document = parse("- one\n- two\n\n1. first\n2. second\n");
+        let item = |ordered: bool, text: &str| Block::Item {
+            ordered,
+            text: text.to_owned(),
+            depth: 1,
+        };
         assert_eq!(
             document.blocks,
             vec![
-                Block::Item {
-                    ordered: false,
-                    text: "one".to_owned()
-                },
-                Block::Item {
-                    ordered: false,
-                    text: "two".to_owned()
-                },
-                Block::Item {
-                    ordered: true,
-                    text: "first".to_owned()
-                },
-                Block::Item {
-                    ordered: true,
-                    text: "second".to_owned()
-                },
+                item(false, "\u{2022} one"),
+                item(false, "\u{2022} two"),
+                item(true, "1. first"),
+                item(true, "2. second"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_inside_a_list_is_a_level_deeper_and_keeps_its_own_count() {
+        let document = parse("7. seventh\n   - under it\n   - and again\n8. eighth\n");
+        let told: Vec<(u8, &str)> = document
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Item { depth, text, .. } => Some((*depth, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (1, "7. seventh"),
+                (2, "\u{2022} under it"),
+                (2, "\u{2022} and again"),
+                (1, "8. eighth"),
             ]
         );
     }
@@ -511,7 +575,12 @@ mod tests {
         // closing the item first, the two runs of text are concatenated.
         let document = parse("- one\n\n- two\n");
         assert_eq!(document.blocks.len(), 2);
-        assert_eq!(document.blocks[0].text(), Some("one"));
+        assert_eq!(document.blocks[0].text(), Some("\u{2022} one"));
+        assert!(
+            matches!(document.blocks[1], Block::Item { depth: 1, .. }),
+            "a loose item is still an item: {:?}",
+            document.blocks[1]
+        );
     }
 
     #[test]

@@ -1,0 +1,123 @@
+# A first run opens on a blank page with the keys drawn, because a page with
+# no keys and no keyboard would be a dead end.
+wait-for Touch the top of the page for the menu.
+clean
+shot blank
+# The keys on the panel write on the page. Enter ends a paragraph.
+type the
+expect the
+tap-id kb.backspace
+tap-id kb.backspace
+tap-id kb.backspace
+# The first key from a connected keyboard puts the drawn keys away.
+keys The harbour was already awake when she came down the hill, the first boats nosing out past the breakwater with their lamps still lit.
+expect-missing space
+key enter
+keys She had meant to leave a note. Instead she stood at the rail and watched the light come up over the water, grey and then pearl and then, all at once, gold.
+key enter
+keys Nobody on the quay looked up. The gulls had the morning to themselves, and the nets lay where the night had left them, stiff with salt.
+key enter
+# The count moves when a paragraph ends, not under the sentence being typed.
+expect 82 words
+keys She counted the boats out, as her mother had
+expect 82 words
+clean
+shot page
+# A word is taken back whole with Control and the key that rubs out.
+key ctrl+backspace
+expect as her mother
+expect-missing mother had
+keys had, and her mother before that.
+# The bar is not on the page until the top of it is touched.
+expect-missing Hide keys
+tap-at 500,40
+wait-for Show keys
+clean
+shot bar
+tap-id page-more
+wait-for Turn sideways
+expect Larger text
+expect Bluetooth keyboard
+expect Copy to computer
+expect Delete draft
+clean
+shot menu
+# Finding a keyboard is two taps from the page.
+tap Bluetooth keyboard
+wait-for Turn on to find a keyboard
+tap-id bluetooth
+wait-for Simulated keyboard
+expect Available · Tap to pair
+expect-missing Simulated headphones
+clean
+shot keyboard-found
+tap Simulated keyboard
+wait-for Connected · Tap to disconnect
+expect Connected to Simulated keyboard
+clean
+shot keyboard-connected
+tap Back
+wait-for She counted the boats out
+# A copy for the computer is offered only once it is saved and checked.
+tap-at 500,40
+tap-id page-more
+tap Copy to computer
+wait-for Save a copy
+expect Keep a copy to receive on your computer.
+clean
+shot copy
+tap Save copy
+wait-for Ready for your computer.
+clean
+shot copy-ready
+tap Back
+wait-for She counted the boats out
+# The keys come back when asked for, and the page gives them room.
+tap-at 500,40
+tap Show keys
+wait-for space
+clean
+shot keys
+tap-at 500,40
+tap Hide keys
+expect-missing space
+# Back leaves the page for the list, where the draft goes by its first words.
+key escape
+wait-for Drafts
+expect The harbour was already awake
+expect 96 words
+clean
+shot drafts
+tap New
+wait-for Touch the top of the page for the menu.
+keys Second thoughts.
+key escape
+wait-for Second thoughts.
+expect 2 words
+tap-id menu-1
+wait-for Copy to computer
+clean
+shot draft-menu
+tap Delete
+wait-for Delete this draft?
+clean
+shot delete
+tap Keep
+expect Second thoughts.
+tap-id menu-1
+tap Delete
+tap Delete
+expect-missing Second thoughts.
+# A page nothing was written on is not kept as a draft.
+tap New
+wait-for Touch the top of the page for the menu.
+tap-at 500,40
+tap Back
+wait-for Drafts
+expect-missing Untitled
+# Closing and opening again comes back to the sentence that was being written.
+tap The harbour was already awake
+wait-for She counted the boats out
+restart
+wait-for She counted the boats out
+expect mother before that.

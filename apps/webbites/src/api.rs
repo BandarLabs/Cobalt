@@ -128,7 +128,8 @@ pub fn parse_device_start(bytes: &[u8]) -> Result<Pairing, ParseError> {
         .filter(|code| (4..=16).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or(ParseError::Malformed)?;
     let verification = text("verificationUrl")
-        .filter(|url| url.starts_with("https://") && url.len() <= 180)
+        // Only the website itself may say where the QR code points.
+        .filter(|url| url.starts_with("https://webbites.io/") && url.len() <= 180)
         .filter(|url| !url.bytes().any(|b| !b.is_ascii_graphic()) && !url.contains('#'))
         .ok_or(ParseError::Malformed)?;
     let url = format!(
@@ -510,6 +511,10 @@ mod tests {
             &br#"{"deviceCode":"x3k9Qm2vT8nLp0aZ","userCode":"BCDF-GHJK","verificationUrl":"http://webbites.io/cli"}"#[..],
             br#"{"deviceCode":"x","userCode":"BCDF-GHJK","verificationUrl":"https://webbites.io/cli"}"#,
             br#"{"userCode":"BCDF-GHJK","verificationUrl":"https://webbites.io/cli"}"#,
+            br#"{"deviceCode":"x3k9Qm2vT8nLp0aZ","userCode":"BCDF-GHJK","verificationUrl":"https://example.com/cli"}"#,
+            br#"{"deviceCode":"x3k9Qm2vT8nLp0aZ","userCode":"BCDF-GHJK","verificationUrl":"https://webbites.io.example.com/cli"}"#,
+            br#"{"deviceCode":"x3k9Qm2vT8nLp0aZ","userCode":"BCDF-GHJK","verificationUrl":"https://webbites.io@example.com/cli"}"#,
+            br#"{"deviceCode":"x3k9Qm2vT8nLp0aZ","userCode":"BCDF-GHJK","verificationUrl":"https://webbites.io"}"#,
             br"[]",
             b"nonsense",
         ] {

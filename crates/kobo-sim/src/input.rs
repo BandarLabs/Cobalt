@@ -1,14 +1,21 @@
 //! Bounded synthetic evdev replay through Cobalt's real HAL decoders.
 use kobo_abi::input as ev;
-use kobo_hal::{gesture::HoldTracker, gpio, InputEvent32, TouchDecoder, TouchEvent};
+use kobo_hal::{gesture::HoldTracker, gpio, keys, InputEvent32, TouchDecoder, TouchEvent};
 use kobo_profile::PanelPose;
+use kobo_protocol::{Key, KeyModifiers, KeyPress};
 use std::io;
 
 #[derive(Clone, Debug)]
 pub struct Replay {
     decoder: TouchDecoder,
     holds: HoldTracker,
+    /// The one simulated keyboard, so a shift replayed in one step is still
+    /// down in the next, as it is on a keyboard somebody is holding.
+    keyboard: keys::Decoder,
     forward_is_194: bool,
+    /// Upright or on its side, once an orientation event has been replayed.
+    /// Nothing until then, as on a reader whose sensor has not spoken.
+    way_up: Option<kobo_ui::Orientation>,
     raw_events: u64,
 }
 impl Replay {
@@ -16,6 +23,8 @@ impl Replay {
         Self {
             decoder: TouchDecoder::default(),
             holds: HoldTracker::default(),
+            keyboard: keys::Decoder::default(),
+            way_up: None,
             forward_is_194: pose.rotation() % 4 == pose.profile().reference_rotation % 4,
             raw_events: 0,
         }
@@ -49,12 +58,64 @@ impl Replay {
         *self = next;
         Ok(decoded)
     }
+    /// Replays raw keyboard events through the decoder the reader uses, and
+    /// returns what they typed.
+    pub fn keys(&mut self, source: &str) -> io::Result<Vec<KeyPress>> {
+        let events = parse(source)?;
+        let mut next = self.clone();
+        let presses = events
+            .iter()
+            .filter_map(|event| {
+                next.raw_events = next.raw_events.saturating_add(1);
+                let press = next.keyboard.push(*event);
+                // The simulated keyboard has nothing to ask, so after a
+                // replayed overflow it is taken to have nothing held.
+                if next.keyboard.needs_resynchronization() {
+                    next.keyboard.resynchronize(|_| false);
+                }
+                press
+            })
+            .collect();
+        *self = next;
+        Ok(presses)
+    }
+    /// Types `text` on the simulated keyboard, a key at a time: the events
+    /// an American keyboard sends for each character, through the same
+    /// decoder. A character that layout has no key for is refused, and
+    /// nothing before it is typed.
+    pub fn type_keys(&mut self, text: &str) -> io::Result<Vec<KeyPress>> {
+        if text.is_empty() || text.chars().count() > 256 {
+            return Err(io::Error::other("keys takes 1 to 256 characters"));
+        }
+        let mut next = self.clone();
+        let mut presses = Vec::new();
+        for character in text.chars() {
+            let events = keys::events_for(Key::Character(character)).ok_or_else(|| {
+                io::Error::other(format!(
+                    "no key of the simulated keyboard types {character:?}"
+                ))
+            })?;
+            for (code, value) in events {
+                next.raw_events = next.raw_events.saturating_add(1);
+                presses.extend(next.keyboard.push(InputEvent32 {
+                    kind: ev::EV_KEY,
+                    code,
+                    value,
+                }));
+            }
+        }
+        *self = next;
+        Ok(presses)
+    }
     pub fn gpio(&mut self, source: &str) -> io::Result<Option<bool>> {
         let events = parse(source)?;
         if events.len() != 1 {
             return Err(io::Error::other("one GPIO event per step"));
         }
         self.raw_events = self.raw_events.saturating_add(1);
+        if let Some(gpio::GpioEvent::Orientation(way)) = gpio::decode(events[0]) {
+            self.way_up = kobod::navigation::held(way).or(self.way_up);
+        }
         Ok(match gpio::decode(events[0]) {
             Some(gpio::GpioEvent::Button {
                 button: button @ (gpio::Button::Page193 | gpio::Button::Page194),
@@ -70,6 +131,10 @@ impl Replay {
             }
             _ => None,
         })
+    }
+    /// How the simulated reader is held, as its replayed events have said.
+    pub const fn way_up(&self) -> Option<kobo_ui::Orientation> {
+        self.way_up
     }
     pub fn resynchronize(&mut self, state: &str) -> io::Result<()> {
         let snapshot = match state {
@@ -147,6 +212,65 @@ impl Replay {
             )
             .build()
     }
+}
+/// Reads one key press written by name, such as `a`, `enter` or
+/// `ctrl+backspace`.
+///
+/// For the browser, whose own keyboard has already applied its layout, so
+/// there are no raw events to replay: `shift+a` is not accepted for `A`,
+/// because the browser reports the character that was typed.
+pub fn parse_press(spec: &str) -> io::Result<KeyPress> {
+    let refused = || {
+        io::Error::other(
+            "press expects a character or a key name (enter, backspace, delete, tab, escape, \
+             space, left, right, up, down, home, end, pageup, pagedown), after any of ctrl+, \
+             alt+, cmd+, shift+ and repeat+",
+        )
+    };
+    let mut modifiers = KeyModifiers::NONE;
+    let mut repeat = false;
+    let mut rest = spec;
+    // A lone `+` is the plus key, so a prefix is only taken when something
+    // follows it.
+    while let Some((name, after)) = rest.split_once('+').filter(|(_, after)| !after.is_empty()) {
+        match name {
+            "shift" => modifiers.shift = true,
+            "ctrl" => modifiers.control = true,
+            "alt" => modifiers.alt = true,
+            "cmd" => modifiers.command = true,
+            // A key the browser says is being held, so an application
+            // that treats a held key differently is shown one.
+            "repeat" => repeat = true,
+            _ => return Err(refused()),
+        }
+        rest = after;
+    }
+    let mut characters = rest.chars();
+    let key = match (characters.next(), characters.next()) {
+        (Some(character), None) if !character.is_control() => Key::Character(character),
+        _ => match rest {
+            "space" => Key::Character(' '),
+            "enter" => Key::Enter,
+            "backspace" => Key::Backspace,
+            "delete" => Key::Delete,
+            "tab" => Key::Tab,
+            "escape" => Key::Escape,
+            "left" => Key::Left,
+            "right" => Key::Right,
+            "up" => Key::Up,
+            "down" => Key::Down,
+            "home" => Key::Home,
+            "end" => Key::End,
+            "pageup" => Key::PageUp,
+            "pagedown" => Key::PageDown,
+            _ => return Err(refused()),
+        },
+    };
+    Ok(KeyPress {
+        key,
+        modifiers,
+        repeat,
+    })
 }
 fn parse(source: &str) -> io::Result<Vec<InputEvent32>> {
     if source.len() > 4096 {
@@ -229,6 +353,67 @@ mod tests {
         replay.touch("0 0 0", pose, 1000).unwrap();
         replay.resynchronize("released").unwrap();
         assert_eq!(replay.tap(100, 200, pose, 1000).unwrap().len(), 2);
+    }
+    #[test]
+    fn replayed_keys_are_typed_by_the_readers_own_decoder_and_shift_holds_across_steps() {
+        let mut replay = Replay::new(&super::super::POSE);
+        // Shift goes down in one step and the letter arrives in the next.
+        assert!(replay.keys("1 42 1").unwrap().is_empty());
+        let typed = replay.keys("1 30 1;1 30 0;1 42 0;1 30 1;1 30 0").unwrap();
+        assert_eq!(
+            typed.iter().map(|press| press.key).collect::<Vec<_>>(),
+            vec![Key::Character('A'), Key::Character('a')]
+        );
+        assert!(typed[0].modifiers.shift);
+        let before = replay.json();
+        assert!(replay.keys("1 30 1;invalid").is_err());
+        assert_eq!(replay.json(), before);
+    }
+    #[test]
+    fn a_sentence_is_typed_a_key_at_a_time_and_an_untypeable_one_types_nothing() {
+        let mut replay = Replay::new(&super::super::POSE);
+        let typed = replay.type_keys("Tea, 2 cups?").unwrap();
+        let text = typed.iter().filter_map(KeyPress::typed).collect::<String>();
+        assert_eq!(text, "Tea, 2 cups?");
+        let before = replay.json();
+        assert!(replay.type_keys("caf\u{e9}").is_err());
+        assert!(replay.type_keys("").is_err());
+        assert_eq!(replay.json(), before);
+    }
+    #[test]
+    fn the_reader_is_held_the_way_its_last_orientation_event_said() {
+        let mut replay = Replay::new(&super::super::POSE);
+        assert_eq!(replay.way_up(), None, "a sensor that has not spoken");
+        replay.gpio("4 3 25").unwrap(); // On its side.
+        assert_eq!(replay.way_up(), Some(kobo_ui::Orientation::Landscape));
+        replay.gpio("4 3 28").unwrap(); // Put down face up: no change.
+        assert_eq!(replay.way_up(), Some(kobo_ui::Orientation::Landscape));
+        replay.gpio("4 3 24").unwrap(); // Upright.
+        assert_eq!(replay.way_up(), Some(kobo_ui::Orientation::Portrait));
+        // A page key is not an orientation.
+        replay.gpio("1 194 1").unwrap();
+        assert_eq!(replay.way_up(), Some(kobo_ui::Orientation::Portrait));
+    }
+    #[test]
+    fn a_press_written_by_name_is_the_key_it_names() {
+        assert_eq!(parse_press("a").unwrap(), KeyPress::character('a'));
+        assert_eq!(parse_press("+").unwrap(), KeyPress::character('+'));
+        assert_eq!(parse_press("é").unwrap(), KeyPress::character('é'));
+        assert_eq!(parse_press("space").unwrap(), KeyPress::character(' '));
+        assert_eq!(parse_press("enter").unwrap(), KeyPress::plain(Key::Enter));
+        let word_back = parse_press("ctrl+backspace").unwrap();
+        assert_eq!(word_back.key, Key::Backspace);
+        assert!(word_back.modifiers.control && !word_back.modifiers.shift);
+        let plus = parse_press("cmd+shift++").unwrap();
+        assert_eq!(plus.key, Key::Character('+'));
+        assert!(plus.modifiers.command && plus.modifiers.shift);
+        let held = parse_press("repeat+shift+M").unwrap();
+        assert!(held.repeat && held.modifiers.shift);
+        assert_eq!(held.key, Key::Character('M'));
+        assert!(!parse_press("m").unwrap().repeat);
+        for refused in ["", "enterr", "hyper+a", "ctrl+", "\n"] {
+            assert!(parse_press(refused).is_err(), "{refused:?}");
+        }
     }
     #[test]
     fn page_keys_use_hal_edges_and_portrait_mapping_and_bad_records_do_not_mutate() {

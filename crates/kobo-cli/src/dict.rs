@@ -1060,6 +1060,49 @@ fn shelves(held: &[Held]) -> Vec<(String, Vec<&Held>)> {
     shelves
 }
 
+/// One dictionary on a reader, as a window lists it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Shelved {
+    pub name: String,
+    pub language: String,
+    pub files: usize,
+    pub bytes: u64,
+    /// How many of its files the reader will not load, being past the
+    /// limits on how many it loads and how large they may be.
+    pub unloaded: usize,
+}
+
+/// The dictionaries on the reader mounted at `volume`, by name.
+///
+/// What `kobo dict list --volume` prints, as values, read from the card
+/// alone: a reader on the cable is not running Cobalt and cannot be asked.
+///
+/// # Errors
+///
+/// When `volume` is not a Kobo's card.
+pub(crate) fn on_volume(volume: &Path) -> Result<Vec<Shelved>, String> {
+    let held = held(&mounted(volume)?)?;
+    let loads = loaded(
+        &held
+            .iter()
+            .map(|held| (held.file.clone(), held.bytes))
+            .collect::<Vec<_>>(),
+    );
+    Ok(shelves(&held)
+        .into_iter()
+        .map(|(name, files)| Shelved {
+            name,
+            language: files[0].language.clone(),
+            files: files.len(),
+            bytes: files.iter().map(|file| file.bytes).sum(),
+            unloaded: files
+                .iter()
+                .filter(|file| !loads.contains(&file.file))
+                .count(),
+        })
+        .collect())
+}
+
 fn list(place: &Place) -> Result<(), String> {
     let held = held(place)?;
     if held.is_empty() {

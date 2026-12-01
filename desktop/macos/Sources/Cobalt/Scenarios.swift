@@ -32,6 +32,19 @@ enum Scenarios {
         /// The sheet this state is, when it is a question and not a place.
         var question: (@MainActor (Companion) -> NSAlert?)?
 
+        /// The same state with one route answering otherwise, and the
+        /// errand it was opened on started against that answer.
+        func refusing(_ route: String, _ reply: StandIn.Reply) -> Scenario {
+            var changed = self
+            changed.routes[route] = reply
+            let before = act
+            changed.act = { store, desk in
+                await before?(store, desk)
+                await store.startErrand()
+            }
+            return changed
+        }
+
         func stage(rendering: Bool = true) async -> Staged {
             let answers = StandIn.routes(routes)
             let shots = shots
@@ -159,7 +172,8 @@ enum Scenarios {
         kobo: String = "0.3.37",
         saved: [[String: Any]]? = nil,
         awaiting: Bool = false,
-        ejects: Bool = true
+        ejects: Bool = true,
+        update: [String: Any]? = nil
     ) -> StandIn.Reply {
         var answer: [String: Any] = ["awaiting": awaiting]
         // A server that keeps no list of linked readers sends none, and
@@ -170,6 +184,7 @@ enum Scenarios {
             "computer": [
                 "kobo": kobo, "os": "macos", "release": release ?? NSNull(),
                 "release_problem": release == nil ? noRelease : NSNull(), "ejects": ejects, "upload_limit": 536_870_912, "network": true,
+                "update": update ?? NSNull(),
             ] as [String: Any],
             "attached": attached ?? readers.count, "blocked": blocked, "readers": readers, "jobs": jobs,
         ]) { old, _ in old })
@@ -306,10 +321,11 @@ enum Scenarios {
     /// One app as the store describes it. The names of the pictures are the
     /// ones the project's site publishes, so a render given that folder
     /// shows the real screens.
-    private static func known(_ id: String, _ title: String, _ summary: String, _ version: String = "1.0.0", shots: [(String, String)] = [], description: String? = nil, access: [String] = [], notes: String = "", setup: [[String: Any]] = []) -> [String: Any] {
+    private static func known(_ id: String, _ title: String, _ summary: String, _ version: String = "1.0.0", shots: [(String, String)] = [], description: String? = nil, access: [String] = [], notes: String = "", setup: [[String: Any]] = [], account: [String: Any]? = nil) -> [String: Any] {
         [
             "id": id, "title": title, "summary": summary, "description": description ?? summary,
             "version": version, "release_notes": notes.isEmpty ? NSNull() : notes, "access": access, "setup": setup,
+            "account": account ?? NSNull(),
             "shots": shots.map { ["name": $0.0, "caption": $0.1, "width": 1072, "height": 1448] as [String: Any] },
         ]
     }
@@ -368,7 +384,10 @@ enum Scenarios {
                 "atlas": known("atlas", "Atlas", summaries["atlas"]!, "0.8.0"),
                 "homepanel": known("homepanel", "Home Panel", summaries["homepanel"]!, shots: [("homepanel.png", "The lights and the heating in one room")], access: ["Connects to services on your network", "Can keep the reader awake while in use"], setup: [
                     ["text": "Set up the reader once over USB.", "command": "kobo setup", "link": NSNull()],
-                    ["text": "Give the reader the address of your server and a token for it.", "command": "kobo secret set homepanel", "link": ["label": "Home Panel README", "url": "https://bandarlabs.github.io/Cobalt/apps/homepanel/"]],
+                    ["text": "Connect Home Panel to your Home Assistant server. You will be asked for its address and a long-lived access token.", "command": "kobo connect homepanel", "link": ["label": "Home Panel README", "url": "https://bandarlabs.github.io/Cobalt/apps/homepanel/"]],
+                ], account: [
+                    "service": "Home Assistant", "asks_server": true, "server_example": "https://homeassistant.example:8123",
+                    "asks_username": false, "hint": "Create a long-lived access token on your Home Assistant profile page.",
                 ]),
                 "syncthing": known("syncthing", "Syncthing", summaries["syncthing"]!, shots: [("syncthing.png", "A folder in step, and when it last changed")], access: ["Connects to services on your network", "Reads and writes the reader's library"]),
                 "terminal": known("terminal", "Terminal", summaries["terminal"]!, shots: [("terminal.png", "A shell on the reader")]),
@@ -473,14 +492,37 @@ enum Scenarios {
         ["id": id, "title": title, "set_up": setUp, "step": step]
     }
 
-    private static var sendReady: StandIn.Reply {
-        ok([
-            "readers": [["name": "kobo", "paired": true] as [String: Any]],
-            "waiting": [
-                ["title": "The Tides of the Severn Estuary", "site": "example.org"],
-                ["title": "How a Lighthouse Lens Is Ground", "site": "journal.example.net"],
-            ] as [[String: Any]],
-        ])
+    /// One thing waiting, as the server lists it. `ago` is how long before
+    /// the render's noon it began to wait.
+    private static func waiting(_ id: String, _ title: String, kind: String = "article", file: String? = nil, bytes: Int = 412_000, site: String? = nil, reader: String? = nil, ago: TimeInterval) -> [String: Any] {
+        var item: [String: Any] = ["id": id, "title": title, "kind": kind, "bytes": bytes, "since": Int(noon.timeIntervalSince1970 - ago)]
+        if let file { item["file"] = file }
+        if let site { item["site"] = site }
+        if let reader { item["reader"] = reader }
+        return item
+    }
+
+    private static var threeWaiting: [[String: Any]] {
+        [
+            waiting("a1", "The Tides of the Severn Estuary", site: "example.org", ago: 3 * 3600),
+            waiting("b1", "Middlemarch", kind: "book", file: "Middlemarch.epub", bytes: 1_240_000, ago: 26 * 3600),
+            waiting("b2", "Field Guide to Estuary Birds", kind: "book", file: "Field Guide to Estuary Birds.pdf", bytes: 38_600_000, ago: 26 * 3600),
+        ]
+    }
+
+    private static func sendAnswer(readers: [String] = ["kobo"], waiting: [[String: Any]], background: Bool? = false, reached: (String, TimeInterval)? = ("kobo", 2 * 86_400)) -> [String: Any] {
+        var answer: [String: Any] = [
+            "readers": readers.map { ["name": $0, "paired": true] as [String: Any] },
+            "waiting": waiting,
+        ]
+        if let background { answer["background"] = ["supported": true, "on": background] as [String: Any] }
+        if let reached { answer["reached"] = ["reader": reached.0, "at": Int(noon.timeIntervalSince1970 - reached.1)] as [String: Any] }
+        return answer
+    }
+
+    private static var sendReady: StandIn.Reply { ok(sendAnswer(waiting: threeWaiting)) }
+    private static var sendIdle: [String: StandIn.Reply] {
+        ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(waiting: []))]
     }
     private static var sendBase: [String: StandIn.Reply] { ["GET /api/state": withCobalt, "GET /api/send": sendReady] }
 
@@ -504,7 +546,126 @@ enum Scenarios {
 
     // The states.
 
-    static var all: [Scenario] { reader + work + firstRun + apps + browserAndSend + window }
+    static var all: [Scenario] { reader + work + firstRun + apps + browserAndSend + errands + window }
+
+    /// The installation an update would replace, as the server reports it:
+    /// selected and running, or selected by an update that has just
+    /// finished under a window of the release before.
+    private static func installed(_ version: String = "0.3.37", running: Bool = true) -> [String: Any] {
+        ["channel": "stable", "installed": version, "app": "/Users/owner/.local/share/kobo/hosts/\(version)-stable-macos-arm64/Cobalt.app", "running": running]
+    }
+
+    /// What `kobo update` printed when it found a newer release.
+    private static let updated = "\nUpdate kobo to 0.3.38 (stable)\n  Platform: macos-arm64\n  Host command: /Users/owner/.local/bin/kobo\n  Mac app: Cobalt.app, opened with 'kobo ui'\n  Source commit: 5927419b03898dc5fff8a03ba4c3a6bea0bbaee0\nUpdated kobo to 0.3.38 (stable) at /Users/owner/.local/bin/kobo.\n"
+
+    /// What `kobo wait` printed for a reader that answered at once.
+    private static let answered = "device 192.168.1.23 reachable after 0s and 1 probe(s)\n"
+
+    private static let asleep = "waiting up to 20s for 192.168.1.23; probing every 5s\nkobo: device 192.168.1.23 did not answer within 20s; wake it and try again\n\nThe device did not answer. In order of how often each one is the cause:\n\n  1. The reader is asleep, so its Wi-Fi is off. Press the power button, wait\n     for the home screen, and try again. Nothing on a Kobo keeps Wi-Fi up\n     through sleep by default.\n  2. Wi-Fi is off while awake. On the reader: the top bar, then the Wi-Fi\n     icon, then join the network.\n"
+
+    private static func errand(_ name: String, _ errand: Errand, state answer: StandIn.Reply, send: [String: Any]? = nil, job report: StandIn.Reply? = nil, after seconds: TimeInterval = 0) -> Scenario {
+        var routes: [String: StandIn.Reply] = ["GET /api/state": answer, "GET /api/send": ok(send ?? sendAnswer(waiting: []))]
+        if let report {
+            routes["POST /api/update"] = ok(["job": 12])
+            routes["POST /api/reader/check"] = ok(["job": 12])
+            routes["GET /api/job"] = report
+        }
+        return Scenario(name: name, routes: routes, act: { store, _ in
+            await store.loadSend()
+            store.open(errand: errand)
+            if report != nil { await store.startErrand() }
+            drift = seconds
+        })
+    }
+
+    private static func connecting(_ name: String, job report: StandIn.Reply? = nil, refusal: StandIn.Reply? = nil, send: [String: Any]? = nil, after seconds: TimeInterval = 0) -> Scenario {
+        var routes = with(appsBase, ["GET /api/send": ok(send ?? sendAnswer(waiting: []))])
+        if let report {
+            routes["POST /api/apps/connect"] = ok(["job": 13])
+            routes["GET /api/job"] = report
+        }
+        if let refusal { routes["POST /api/apps/connect"] = refusal }
+        return Scenario(name: name, place: .apps, routes: routes, act: page("homepanel") { store in
+            await store.loadSend()
+            store.openConnect(app: "homepanel")
+            if report != nil || refusal != nil {
+                await store.connect(server: "https://homeassistant.example:8123", username: "", token: "a long-lived token")
+            }
+            drift = seconds
+        })
+    }
+
+    private static func shelved(_ dictionaries: [[String: Any]]) -> StandIn.Reply {
+        ok([
+            "dictionaries": dictionaries,
+            "files": dictionaries.reduce(0) { $0 + ($1["files"] as? Int ?? 0) },
+            "bytes": dictionaries.reduce(0) { $0 + ($1["bytes"] as? Int ?? 0) },
+            "most_files": 32, "most_bytes": 67_108_864,
+        ])
+    }
+
+    private static let webster: [String: Any] = ["name": "Webster’s 1913", "language": "en", "files": 4, "bytes": 27_400_000, "unloaded": 0]
+    private static let priberam: [String: Any] = ["name": "Priberam", "language": "pt-BR", "files": 1, "bytes": 6_120_000, "unloaded": 0]
+    private static let oversized: [String: Any] = ["name": "Wiktionary", "language": "en", "files": 9, "bytes": 61_000_000, "unloaded": 5]
+
+    private static func dictionaries(_ name: String, _ held: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
+        Scenario(
+            name: name,
+            routes: with(["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: [["name": "kobo", "volume": clara]]), "GET /api/dictionaries": held], more),
+            act: { store, _ in
+                await store.loadDictionaries()
+                await act?(store)
+            }
+        )
+    }
+
+    private static var errands: [Scenario] {
+        let current = state([reader(standing: "current", cobalt: "0.3.37")], update: installed())
+        let superseded = state([reader(standing: "current", cobalt: "0.3.37")], update: installed("0.3.38", running: false))
+        return [
+            errand("update-ask", .update, state: current),
+            errand("update-running", .update, state: current, job: job(12, "Updating Cobalt on this computer", running: true, text: "\nUpdate kobo to 0.3.38 (stable)\n  Platform: macos-arm64\n", kind: "computer", volume: nil), after: 14),
+            errand("update-current", .update, state: current, job: job(12, "Updating Cobalt on this computer", running: false, ok: true, text: "kobo 0.3.37 is already current on the stable channel.\n", kind: "computer", volume: nil)),
+            errand("update-installed", .update, state: superseded, job: job(12, "Updating Cobalt on this computer", running: false, ok: true, text: updated, kind: "computer", volume: nil)),
+            errand("update-failed", .update, state: current, job: job(12, "Updating Cobalt on this computer", running: false, ok: false, text: "curl: (6) Could not resolve host: github.com\nkobo installer: cannot download the release manifest\nkobo: host update exited with exit status: 1\n", kind: "computer", volume: nil, reason: "The update could not be downloaded. Check this computer's internet connection and try again.")),
+            errand("update-refused", .update, state: current, job: nil).refusing("POST /api/update", refuse(409, "busy", "Updating Cobalt on this computer has not finished yet. Wait for it, then try again.")),
+            Scenario(name: "update-installed-elsewhere", place: .apps, routes: with(appsBase, ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", free: 310_000_000)], update: installed("0.3.38", running: false))]), act: loaded()),
+            Scenario(name: "reader-ahead-can-update", routes: ["GET /api/state": state([reader(standing: "ahead", cobalt: "0.4.0")], update: installed())]),
+            errand("check-ask", .check, state: withCobalt),
+            errand("check-ask-two-saved", .check, state: withCobalt, send: sendAnswer(readers: ["kobo", "study"], waiting: [])),
+            errand("check-none-saved", .check, state: withCobalt, send: sendAnswer(readers: [], waiting: [], reached: nil)),
+            errand("check-running", .check, state: withCobalt, job: job(12, "Checking the reader", running: true, kind: "send", volume: nil), after: 6),
+            errand("check-answered", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: true, text: answered, kind: "send", volume: nil)),
+            errand("check-asleep", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: false, text: asleep, kind: "send", volume: nil, reason: "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer.")),
+            dictionaries("dictionaries-two", shelved([priberam, webster])),
+            dictionaries("dictionaries-none", shelved([])),
+            dictionaries("dictionaries-past-the-limits", shelved([priberam, webster, oversized])),
+            // A kobo command from before dictionaries could be listed: the
+            // place is as it was, with no section and no complaint.
+            dictionaries("dictionaries-older-command", refuse(404, "not_found", "Not Found")),
+            dictionaries("dictionaries-unreadable", refuse(500, "failed", "The reader’s dictionaries could not be read.")),
+            dictionaries("dictionaries-installing", shelved([priberam]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: true)], act: { store in
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+            }),
+            dictionaries("dictionaries-installed", shelved([priberam, webster]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: false, ok: true, text: "Installed Webster’s 1913 on the reader mounted at /Volumes/KOBOeReader: 109562 entries in 4 files, 27.4 MB.\n")], act: { store in
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+            }),
+            dictionaries("dictionaries-no-room", shelved([priberam, oversized]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: false, ok: false, text: "kobo: Webster’s 1913 is 27.4 MB in 4 files, and the reader mounted at /Volumes/KOBOeReader already holds 67.1 MB in 10 files. The reader loads at most 32 dictionary files and 64.0 MB in all, so it would not load all of both. Remove one first: kobo dict list, then kobo dict remove NAME.\n", reason: "The reader would not load all of it beside the dictionaries it already has. Remove one here, then add it again.")], act: { store in
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+            }),
+            dictionaries("dictionaries-not-a-dictionary", shelved([priberam]), more: ["POST /api/dictionaries/file": refuse(422, "unsupported_file", "A StarDict dictionary is several files that belong together. Put its .ifo, .idx and .dict files in one .zip and choose the zip.")], act: { store in
+                await store.addDictionary(file: file("websters-1913.ifo", bytes: 420))
+            }),
+            Scenario(name: "ask-remove-dictionary", routes: ["GET /api/state": withCobalt], question: { _ in Questions.removal(ofDictionary: "Webster’s 1913") }),
+            connecting("connect-form"),
+            connecting("connect-form-two-saved", send: sendAnswer(readers: ["kobo", "study"], waiting: [])),
+            connecting("connect-none-saved", send: sendAnswer(readers: [], waiting: [], reached: nil)),
+            connecting("connect-running", job: job(13, "Connecting Home Panel", running: true, kind: "send", volume: nil), after: 4),
+            connecting("connect-refused-token", job: job(13, "Connecting Home Panel", running: false, ok: false, text: "kobo: Home Assistant at https://homeassistant.example:8123 did not accept the token. It may be mistyped, expired or revoked. Create a long-lived access token on your Home Assistant profile page. Nothing was installed.\n", kind: "send", volume: nil)),
+            connecting("connect-bad-address", refusal: refuse(400, "bad_request", "homeassistant.example?x is not an address Cobalt can use. Use an HTTPS address such as https://homeassistant.example:8123, without a username, password, query or fragment.")),
+            connecting("connect-done", job: job(13, "Connecting Home Panel", running: false, ok: true, text: "Connected Home Panel to Home Assistant at https://homeassistant.example:8123 on 192.168.1.23. Open Home Panel on the reader, or tap Check again if it is already open.\n", kind: "send", volume: nil)),
+        ]
+    }
 
     private static let linked: [[String: Any]] = [["name": "kobo", "volume": clara], ["name": "study", "volume": NSNull()]]
 
@@ -699,9 +860,34 @@ enum Scenarios {
                 await store.loadBrowsers()
                 if let chrome = store.browser.list?.first { await store.change(browser: chrome, setUp: true) }
             }),
-            Scenario(name: "send-empty", place: .send, routes: ["GET /api/state": withCobalt, "GET /api/send": ok(["readers": [] as [Any], "waiting": [] as [Any]])], act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-empty", place: .send, routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: [], waiting: [], reached: nil))], act: { store, _ in await store.loadSend() }),
             Scenario(name: "send-ready", place: .send, routes: sendBase, act: { store, _ in await store.loadSend() }),
-            Scenario(name: "send-two-readers", place: .send, routes: with(sendBase, ["GET /api/send": ok(["readers": [["name": "kobo"], ["name": "libra"]], "waiting": [] as [Any]])]), act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-dropping", place: .send, routes: sendBase, act: { store, desk in
+                await store.loadSend()
+                desk.dropping = true
+            }),
+            Scenario(name: "send-nothing-waiting", place: .send, routes: sendIdle, act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-background-on", place: .send, routes: with(sendBase, ["GET /api/send": ok(sendAnswer(waiting: threeWaiting, background: true))]), act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-background-refused", place: .send, routes: with(sendBase, ["POST /api/send/background": refuse(500, "failed", "The system would not start background sending (launchctl bootstrap failed). Keep kobo queue watch running instead, or leave the Cobalt window open.")]), act: { store, _ in
+                await store.loadSend()
+                await store.setBackgroundSending(true)
+            }),
+            Scenario(name: "send-removed", place: .send, routes: with(sendBase, ["POST /api/send/forget": ok(sendAnswer(waiting: Array(threeWaiting.dropLast())))]), act: { store, _ in
+                await store.loadSend()
+                if let last = store.send.info?.waiting.last { await store.forget(waiting: last) }
+            }),
+            Scenario(name: "send-remove-busy", place: .send, routes: with(sendBase, ["POST /api/send/forget": refuse(409, "busy", "A delivery to your Kobo is under way. Remove it when that has finished.")]), act: { store, _ in
+                await store.loadSend()
+                if let last = store.send.info?.waiting.last { await store.forget(waiting: last) }
+            }),
+            // A kobo command from before books could wait: nothing says how
+            // to remove a thing or send in the background, so neither is
+            // offered.
+            Scenario(name: "send-older-command", place: .send, routes: with(sendBase, ["GET /api/send": ok(["readers": [["name": "kobo", "paired": true] as [String: Any]], "waiting": [["title": "The Tides of the Severn Estuary", "site": "example.org"], ["title": "How a Lighthouse Lens Is Ground", "site": "journal.example.net"]] as [[String: Any]]])]), act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-two-readers", place: .send, routes: with(sendBase, ["GET /api/send": ok(sendAnswer(readers: ["kobo", "libra"], waiting: [
+                waiting("a1", "The Tides of the Severn Estuary", site: "example.org", ago: 3 * 3600),
+                waiting("b1", "Middlemarch", kind: "book", file: "Middlemarch.epub", bytes: 1_240_000, reader: "libra", ago: 26 * 3600),
+            ], reached: ("libra", 5 * 3600)))]), act: { store, _ in await store.loadSend() }),
             Scenario(name: "send-uploading", place: .send, routes: with(sendBase, ["POST /api/send/file": .silence]), act: { store, _ in
                 await store.loadSend()
                 await midway { await store.offer(file: file("Winter.cbz", bytes: 48_300_000)) }
@@ -732,15 +918,45 @@ enum Scenarios {
                 await store.loadSend()
                 await store.send(address: "example.org/tides")
             }),
-            Scenario(name: "send-article-waits", place: .send, routes: with(sendBase, ["POST /api/send/address": ok(["job": 9]), "GET /api/job": job(9, "Sending an article", running: false, ok: true, text: "Waiting for your Kobo: The Tides of the Severn Estuary. Your Kobo did not answer. It may be asleep or away from Wi-Fi. It goes over with kobo clip sync, with Sync on the reader's Articles shelf, or with the next clip that finds the reader awake.\n", kind: "send", volume: nil)]), act: { store, _ in
+            Scenario(name: "send-article-waits", place: .send, routes: with(sendBase, ["POST /api/send/address": ok(["job": 9]), "GET /api/job": job(9, "Sending an article", running: false, ok: true, text: "Waiting for your Kobo: The Tides of the Severn Estuary. Your Kobo did not answer. It may be asleep or away from Wi-Fi. \(goesLater)\n", kind: "send", volume: nil)]), act: { store, _ in
                 await store.loadSend()
                 await store.send(address: "https://example.org/tides")
             }),
-            Scenario(name: "send-queue-still-waiting", place: .send, routes: with(sendBase, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending waiting articles", running: false, ok: false, text: "kobo: 2 articles still waiting for kobo. Your Kobo did not answer. It may be asleep or away from Wi-Fi.\n", kind: "send", volume: nil)]), act: { store, _ in
+            Scenario(name: "send-article-landed", place: .send, routes: with(sendIdle, ["POST /api/send/address": ok(["job": 9]), "GET /api/job": job(9, "Sending an article", running: false, ok: true, text: "Fetching https://example.org/tides\nLanded on your Kobo: The Tides of the Severn Estuary (4 pictures, 412 KB). 2 more that had been waiting went with it.\n", kind: "send", volume: nil)]), act: { store, _ in
+                await store.loadSend()
+                await store.send(address: "https://example.org/tides")
+            }),
+            book("send-book-waits", text: "preparing Middlemarch.epub for Books\nWaiting for your Kobo: Middlemarch.epub (1.2 MB). Your Kobo did not answer. It may be asleep or away from Wi-Fi. \(goesLater)\n"),
+            book("send-book-already-waiting", text: "preparing Middlemarch.epub for Books\nMiddlemarch.epub is already waiting for your Kobo. \(goesLater)\n"),
+            book("send-book-sent", routes: sendIdle, text: "preparing Middlemarch.epub for Books\nSent Middlemarch.epub to Books on \"kobo\".\n"),
+            Scenario(name: "send-queue-sending", place: .send, routes: with(sendBase, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending what is waiting", running: true, text: "", kind: "send", volume: nil)]), act: { store, _ in
+                await store.loadSend()
+                await store.sendQueue()
+            }),
+            Scenario(name: "send-queue-still-waiting", place: .send, routes: with(sendBase, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending what is waiting", running: false, ok: false, text: "kobo: Still waiting for your Kobo: 1 article and 2 books. Your Kobo did not answer. It may be asleep or away from Wi-Fi.\n", kind: "send", volume: nil)]), act: { store, _ in
+                await store.loadSend()
+                await store.sendQueue()
+            }),
+            Scenario(name: "send-queue-landed", place: .send, routes: with(sendIdle, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending what is waiting", running: false, ok: true, text: "Landed on \"kobo\": 1 article and 2 books.\n  The Tides of the Severn Estuary\n  Middlemarch\n  Field Guide to Estuary Birds\n", kind: "send", volume: nil)]), act: { store, _ in
                 await store.loadSend()
                 await store.sendQueue()
             }),
         ]
+    }
+
+    /// The sentence the kobo command ends with when a thing is kept.
+    private static let goesLater = "It goes over when the reader is next on Wi-Fi, if background sending is on or Cobalt is open, and at once with kobo queue send."
+
+    /// A book dropped on the window, and what `kobo send` said of it.
+    private static func book(_ name: String, routes: [String: StandIn.Reply]? = nil, text: String) -> Scenario {
+        Scenario(name: name, place: .send, routes: with(routes ?? sendBase, [
+            "POST /api/send/file": ok(["upload": 7, "name": "Middlemarch.epub", "bytes": 1_240_000, "app": ["name": "books", "title": "Books", "purpose": "books and documents to read"]]),
+            "POST /api/send/start": ok(["job": 8]),
+            "GET /api/job": job(8, "Sending Middlemarch.epub", running: false, ok: true, text: text, kind: "send", volume: nil),
+        ]), act: { store, _ in
+            await store.loadSend()
+            await store.offer(file: file("Middlemarch.epub", bytes: 1_240_000))
+        })
     }
 
     private static func sending(_ name: String, running: Bool, ok succeeded: Bool? = nil, text: String, reason: String? = nil) -> Scenario {

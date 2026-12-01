@@ -413,6 +413,21 @@ struct State {
     pre: usize,
     /// Whether each open list is numbered, innermost last.
     lists: Vec<bool>,
+    /// How many items each open list has had, which is the number the next
+    /// one of a numbered list takes.
+    counts: Vec<u32>,
+    /// Whether each open list draws no marks: one the stylesheet says has
+    /// none, a definition list, and every list of a navigation document,
+    /// which a reader never numbers.
+    bare: Vec<bool>,
+    /// How many `<nav>` elements deep the scan is.
+    nav: usize,
+    /// The mark the item being read is owed, and how deep it sits, until its
+    /// first words are set.
+    owed: Option<(String, u8)>,
+    /// The element that opened a box, a block the stylesheet rules or shades,
+    /// and how many more of the same element are open inside it.
+    boxed: Option<(String, usize)>,
     heading: Option<u8>,
     item: bool,
     caption: bool,
@@ -536,6 +551,11 @@ impl State {
             quoted: 0,
             pre: 0,
             lists: Vec::new(),
+            counts: Vec::new(),
+            bare: Vec::new(),
+            nav: 0,
+            owed: None,
+            boxed: None,
             heading: None,
             item: false,
             caption: false,
@@ -628,6 +648,22 @@ impl State {
         self.push_span(text);
     }
 
+    /// Ends the line being read, where a line can end.
+    ///
+    /// Only prose keeps the break. A heading or a title is also a line in the
+    /// contents and a name on the shelf, a cell is measured as one line of
+    /// its column, and a footnote or a link's words are matched against the
+    /// text again later, so in those it is the space it always was.
+    fn end_line(&mut self) {
+        let one_line = self.heading.is_some()
+            || self.titling
+            || self.note.is_some()
+            || self.link.is_some()
+            || self.equation.is_some()
+            || self.row.as_ref().is_some_and(|row| row.open);
+        self.synthetic(if one_line { " " } else { LINE_BREAK });
+    }
+
     #[allow(clippy::too_many_lines)]
     fn open(&mut self, name: &str, inside: &str) {
         // Inside a `<pre>`, nothing but its own end tag changes anything. A
@@ -665,6 +701,9 @@ impl State {
                 spans_from: self.spans.len(),
                 keep: is_a_note_body(inside),
             });
+        }
+        if name == "nav" {
+            self.nav += 1;
         }
         if name == "img" {
             // Emitted where it stands, so a picture keeps its place among the
@@ -708,6 +747,13 @@ impl State {
             }
             let declarations = self.stylesheet.declarations_for(name, inside);
             apply_inline_style(&mut self.inline, Some(&declarations));
+            // A run the stylesheet sets as a block starts a line of its own.
+            // A caption's credit is written this way, as a span under the
+            // caption's words, and read as the run it is spelled as it was
+            // set against the full stop before it with no space between.
+            if is_set_as_a_block(&declarations) && !self.text.trim().is_empty() {
+                self.end_line();
+            }
             return;
         }
         match name {
@@ -718,15 +764,7 @@ impl State {
             // on the shelf, a cell is measured as one line of its column, and
             // a footnote or a link's words are matched against the text again
             // later, so in those it is still the space it always was.
-            "br" => {
-                let one_line = self.heading.is_some()
-                    || self.titling
-                    || self.note.is_some()
-                    || self.link.is_some()
-                    || self.equation.is_some()
-                    || self.row.as_ref().is_some_and(|row| row.open);
-                self.synthetic(if one_line { " " } else { LINE_BREAK });
-            }
+            "br" => self.end_line(),
             // A picture cannot be drawn inside a run of text, so what it was
             // described as is the only part that can survive. An `<img>` with
             // no description says nothing, and brackets around nothing would
@@ -756,17 +794,36 @@ impl State {
                 self.flush();
                 self.pre += 1;
             }
-            "ul" | "menu" | "dl" => {
+            "ul" | "menu" | "dl" | "ol" => {
                 self.flush();
-                self.lists.push(false);
-            }
-            "ol" => {
-                self.flush();
-                self.lists.push(true);
+                let declarations = self.stylesheet.declarations_for(name, inside);
+                self.lists.push(name == "ol");
+                // A list that says where its count starts is counted from
+                // there: a procedure continued after a figure opens at six.
+                self.counts.push(
+                    attribute(inside, "start")
+                        .and_then(|start| start.trim().parse::<u32>().ok())
+                        .map_or(0, |start| start.saturating_sub(1)),
+                );
+                self.bare
+                    .push(self.nav > 0 || name == "dl" || has_no_list_marks(&declarations));
             }
             "li" | "dd" => {
                 self.flush();
                 self.item = true;
+                let number = self.counts.last_mut().map_or(1, |count| {
+                    *count = count.saturating_add(1);
+                    *count
+                });
+                let depth = u8::try_from(self.lists.len()).unwrap_or(u8::MAX).max(1);
+                let mark = if self.bare.last().copied().unwrap_or(false) {
+                    String::new()
+                } else if self.lists.last().copied().unwrap_or(false) {
+                    format!("{number}. ")
+                } else {
+                    "\u{2022} ".to_owned()
+                };
+                self.owed = Some((mark, depth));
             }
             "figcaption" => {
                 self.flush();
@@ -846,6 +903,23 @@ impl State {
                 } else if breaks_a_block(name) {
                     self.flush();
                     let declarations = self.stylesheet.declarations_for(name, inside);
+                    // A block the stylesheet rules off or shades is a thing
+                    // set apart from the text: a warning, a summary, a note
+                    // to the reader. A page of flat blocks has no box to draw
+                    // round one, and has always had a way to set words apart,
+                    // which is the rule a quotation stands beside. Read as
+                    // ordinary paragraphs, a book's every caveat ran straight
+                    // on from the claim it qualified.
+                    match &mut self.boxed {
+                        Some((tag, deeper)) if tag == name => *deeper += 1,
+                        None if is_a_box(name) && sets_a_box(&declarations) => {
+                            self.boxed = Some((name.to_owned(), 0));
+                            self.quoted += 1;
+                        }
+                        // A box inside a box is the same box, and anything
+                        // else leaves things as they are.
+                        _ => {}
+                    }
                     let parent = self.block_style.clone();
                     self.block_stack.push((name.to_owned(), parent.clone()));
                     self.block_style = block_style_inheriting(&parent, &declarations);
@@ -871,6 +945,21 @@ impl State {
                     note.depth -= 1;
                 }
             }
+        }
+        if name == "nav" {
+            self.nav = self.nav.saturating_sub(1);
+        }
+        // Before the stacks are unwound, for the reason a footnote is: the
+        // element that closes a box is an ordinary block and that branch
+        // returns. Flushed first, so the box's last paragraph is still in it.
+        match &mut self.boxed {
+            Some((tag, 0)) if tag == name => {
+                self.flush();
+                self.boxed = None;
+                self.quoted = self.quoted.saturating_sub(1);
+            }
+            Some((tag, deeper)) if tag == name => *deeper -= 1,
+            _ => {}
         }
         if name == "a" {
             if let Some((target, from)) = self.link.take() {
@@ -905,6 +994,9 @@ impl State {
             "ul" | "ol" | "menu" | "dl" => {
                 self.flush();
                 self.lists.pop();
+                self.counts.pop();
+                self.bare.pop();
+                self.owed = None;
             }
             "title" => self.flush(),
             "td" | "th" if self.equation.is_some() => {}
@@ -1280,8 +1372,41 @@ impl State {
                 .push_rich(Block::Caption(text), RichBlock { spans, style });
         } else if item {
             let ordered = self.lists.last().copied().unwrap_or(false);
-            self.builder
-                .push_rich(Block::Item { ordered, text }, RichBlock { spans, style });
+            let (mark, depth) = self.owed.take().unwrap_or_default();
+            // A mark the book's own generator wrote stays, and is not given a
+            // second one beside it.
+            let (text, spans) = if mark.is_empty() || crate::item_mark_len(&text) > 0 {
+                (text, spans)
+            } else {
+                // Part of the run it leads when that run is plain, so the
+                // mark and the words after it are set as one run and not as
+                // two that happen to touch.
+                let mut marked = spans;
+                match marked.first_mut() {
+                    Some(first)
+                        if first.style == InlineStyle::default() && first.formula.is_none() =>
+                    {
+                        first.text.insert_str(0, &mark);
+                    }
+                    _ => marked.insert(
+                        0,
+                        InlineSpan {
+                            text: mark.clone(),
+                            style: InlineStyle::default(),
+                            formula: None,
+                        },
+                    ),
+                }
+                (format!("{mark}{text}"), marked)
+            };
+            self.builder.push_rich(
+                Block::Item {
+                    ordered,
+                    text,
+                    depth: depth.max(1),
+                },
+                RichBlock { spans, style },
+            );
         } else if self.quoted > 0 {
             self.builder
                 .push_rich(Block::Quote(text), RichBlock { spans, style });
@@ -1669,6 +1794,74 @@ fn declarations(style: Option<&str>) -> impl Iterator<Item = (&str, &str)> {
             let (name, value) = declaration.split_once(':')?;
             Some((name.trim(), value.trim()))
         })
+    })
+}
+
+/// Whether a list's own declarations say it draws no marks.
+fn has_no_list_marks(source: &str) -> bool {
+    declarations(Some(source)).any(|(name, value)| {
+        matches!(
+            name.to_ascii_lowercase().as_str(),
+            "list-style" | "list-style-type"
+        ) && value
+            .split_whitespace()
+            .any(|word| word.eq_ignore_ascii_case("none"))
+    })
+}
+
+/// Whether a run's declarations set it as a block of its own.
+fn is_set_as_a_block(source: &str) -> bool {
+    declarations(Some(source))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("display"))
+        .last()
+        .is_some_and(|(_, value)| value.eq_ignore_ascii_case("block"))
+}
+
+/// The elements a book makes a box of. Not the page itself: a stylesheet
+/// that gives `body` a paper colour has shaded nothing in particular.
+fn is_a_box(name: &str) -> bool {
+    matches!(name, "div" | "aside" | "section" | "p")
+}
+
+/// Whether a block's declarations rule it off or shade it.
+///
+/// A border on any side, or a background that is a colour. Not a border
+/// that is spelled out as none or nothing wide, and not a background that is
+/// the page's own white, both of which stylesheets write to undo a rule
+/// further up and neither of which draws anything.
+fn sets_a_box(source: &str) -> bool {
+    let draws = |value: &str| {
+        let value = value.to_ascii_lowercase();
+        let nothing = [
+            "none",
+            "0",
+            "0px",
+            "transparent",
+            "inherit",
+            "initial",
+            "white",
+            "#fff",
+            "#ffffff",
+        ];
+        !value.is_empty()
+            && !value
+                .split_whitespace()
+                .any(|word| nothing.contains(&word.trim_end_matches("!important")))
+    };
+    declarations(Some(source)).any(|(name, value)| {
+        let name = name.to_ascii_lowercase();
+        let border = matches!(
+            name.as_str(),
+            "border"
+                | "border-left"
+                | "border-right"
+                | "border-top"
+                | "border-bottom"
+                | "border-inline-start"
+                | "border-style"
+        );
+        let shade = matches!(name.as_str(), "background" | "background-color");
+        (border || shade) && draws(value)
     })
 }
 
@@ -2643,15 +2836,18 @@ mod tests {
             vec![
                 Block::Item {
                     ordered: true,
-                    text: "first".to_owned()
+                    text: "1. first".to_owned(),
+                    depth: 1,
                 },
                 Block::Item {
                     ordered: true,
-                    text: "second".to_owned()
+                    text: "2. second".to_owned(),
+                    depth: 1,
                 },
                 Block::Item {
                     ordered: false,
-                    text: "a".to_owned()
+                    text: "\u{2022} a".to_owned(),
+                    depth: 1,
                 },
             ]
         );
@@ -2927,11 +3123,13 @@ mod tests {
             vec![
                 Block::Item {
                     ordered: false,
-                    text: "First.".into()
+                    text: "\u{2022} First.".into(),
+                    depth: 1,
                 },
                 Block::Item {
                     ordered: false,
-                    text: "Second.".into()
+                    text: "\u{2022} Second.".into(),
+                    depth: 1,
                 },
             ]
         );
@@ -2951,18 +3149,20 @@ mod tests {
             vec![
                 Block::Item {
                     ordered: true,
-                    text: "1) Beam search.".into()
+                    text: "1) Beam search.".into(),
+                    depth: 1,
                 },
                 Block::Item {
                     ordered: true,
-                    text: "2) Lookahead search.".into()
+                    text: "2) Lookahead search.".into(),
+                    depth: 1,
                 },
             ]
         );
     }
 
     #[test]
-    fn a_bullet_the_generator_drew_is_left_out() {
+    fn a_bullet_the_generator_drew_gives_way_to_the_lists_own() {
         let document = parse(concat!(
             r#"<ul><li><span class="ltx_tag ltx_tag_item">•</span>"#,
             "<p>An item.</p></li></ul>",
@@ -2972,8 +3172,170 @@ mod tests {
             document.blocks,
             vec![Block::Item {
                 ordered: false,
-                text: "An item.".into()
+                text: "\u{2022} An item.".into(),
+                depth: 1,
             }]
+        );
+    }
+
+    /// What each item of a document says and how deep it sits.
+    fn items_of(document: &Document) -> Vec<(u8, &str)> {
+        document
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Item { depth, text, .. } => Some((*depth, text.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_list_inside_a_list_is_a_level_deeper_and_each_keeps_its_own_count() {
+        let document = parse(concat!(
+            "<ol><li>Measure<ul><li>twice</li><li>and again</li></ul></li>",
+            "<li>Cut<ol><li>once</li></ol></li><li>Sand</li></ol>",
+        ));
+        assert_eq!(
+            items_of(&document),
+            [
+                (1, "1. Measure"),
+                (2, "\u{2022} twice"),
+                (2, "\u{2022} and again"),
+                (1, "2. Cut"),
+                (2, "1. once"),
+                (1, "3. Sand"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_numbered_list_starts_where_it_says_it_starts() {
+        let document = parse(r#"<ol start="6"><li>Rinse</li><li>Dry</li></ol>"#);
+        assert_eq!(items_of(&document), [(1, "6. Rinse"), (1, "7. Dry")]);
+    }
+
+    #[test]
+    fn a_contents_list_keeps_its_levels_and_is_given_no_marks() {
+        // A navigation document's lists are numbered lists in the markup and
+        // are never numbered on a page; what they carry is their nesting.
+        let document = parse(concat!(
+            r#"<nav epub:type="toc"><h1>Contents</h1><ol><li><a href="p1.xhtml">Part One</a>"#,
+            r#"<ol><li><a href="c1.xhtml">Chapter One</a><ol><li><a href="c1.xhtml#s1">A section</a></li></ol></li></ol>"#,
+            r#"</li><li><a href="p2.xhtml">Part Two</a></li></ol></nav>"#,
+            "<ol><li>After the contents, a list is a list.</li></ol>",
+        ));
+        assert_eq!(
+            items_of(&document),
+            [
+                (1, "Part One"),
+                (2, "Chapter One"),
+                (3, "A section"),
+                (1, "Part Two"),
+                (1, "1. After the contents, a list is a list."),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_the_stylesheet_gives_no_marks_is_given_none() {
+        let document = parse_within(
+            r#"<ul class="plain"><li>Bread</li></ul><ul><li>Salt</li></ul>"#,
+            "ul.plain { list-style: none; padding: 0 }",
+            Allowance::whole(),
+        );
+        assert_eq!(items_of(&document), [(1, "Bread"), (1, "\u{2022} Salt")]);
+    }
+
+    #[test]
+    fn a_mark_is_part_of_the_item_and_keeps_the_items_emphasis_in_step() {
+        let document = parse("<ul><li>Use <em>fresh</em> yeast</li></ul>");
+        let rich = document.rich.get(&0).expect("the item kept its styling");
+        let whole: String = rich.spans.iter().map(|span| span.text.as_str()).collect();
+        assert_eq!(whole, "\u{2022} Use fresh yeast");
+        let emphasised: Vec<&str> = rich
+            .spans
+            .iter()
+            .filter(|span| span.style.emphasis)
+            .map(|span| span.text.trim())
+            .collect();
+        assert_eq!(emphasised, ["fresh"]);
+    }
+
+    #[test]
+    fn the_mark_of_an_item_is_found_whoever_wrote_it() {
+        assert_eq!(crate::item_mark_len("\u{2022} Salt"), "\u{2022} ".len());
+        assert_eq!(crate::item_mark_len("12. Rinse"), 4);
+        assert_eq!(crate::item_mark_len("1) Beam search."), 3);
+        assert_eq!(crate::item_mark_len("[x] done"), 4);
+        // Words that only begin like a mark are words.
+        assert_eq!(crate::item_mark_len("1984 was a year"), 0);
+        assert_eq!(crate::item_mark_len("3.5 litres"), 0);
+        assert_eq!(crate::item_mark_len("Part One"), 0);
+        assert_eq!(crate::item_mark_len(""), 0);
+    }
+
+    #[test]
+    fn a_block_the_stylesheet_rules_off_is_set_apart_from_the_text() {
+        let css = ".caveat { border-left: 4px solid #b36b00; background: #fff6e5 } \
+                   .plain { border: none; background: #fff }";
+        let document = parse_within(
+            concat!(
+                "<p>The claim.</p>",
+                r#"<div class="caveat"><h2>Caveats</h2><p>It is contested.</p><div><p>And thin.</p></div></div>"#,
+                r#"<div class="plain"><p>Ordinary again.</p></div>"#,
+                "<p>And after.</p>",
+            ),
+            css,
+            Allowance::whole(),
+        );
+        assert_eq!(
+            document.blocks,
+            vec![
+                Block::Paragraph("The claim.".into()),
+                Block::Heading {
+                    level: 2,
+                    text: "Caveats".into()
+                },
+                Block::Quote("It is contested.".into()),
+                Block::Quote("And thin.".into()),
+                Block::Paragraph("Ordinary again.".into()),
+                Block::Paragraph("And after.".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paper_colour_on_the_page_itself_boxes_nothing() {
+        let document = parse_within(
+            "<body><p>Prose.</p></body>",
+            "body { background: #fdf6e3; border: 1px solid #ccc }",
+            Allowance::whole(),
+        );
+        assert_eq!(document.blocks, vec![Block::Paragraph("Prose.".into())]);
+    }
+
+    #[test]
+    fn a_caption_credit_set_as_a_block_starts_a_line_of_its_own() {
+        let document = parse_within(
+            concat!(
+                r#"<figure><img src="a.jpg" alt="A lock."/><figcaption><strong>A lock on the cut.</strong>"#,
+                r#"<span class="credit">Image: Lock.jpg. Licence: public domain.</span></figcaption></figure>"#,
+            ),
+            ".credit { display: block; font-size: 0.8em }",
+            Allowance::whole(),
+        );
+        let caption = document
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Caption(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .expect("a caption");
+        assert_eq!(
+            caption,
+            "A lock on the cut.\nImage: Lock.jpg. Licence: public domain."
         );
     }
 

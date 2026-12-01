@@ -110,8 +110,12 @@ public struct Computer: Decodable, Equatable, Sendable {
     public var uploadLimit: Int64?
     /// Whether this computer is on a network a reader could be found on.
     public var network: Bool?
+    /// The installation an update would replace. Absent where the kobo
+    /// command was not put there by the installer, and from a command too
+    /// old to say.
+    public var update: HostUpdate?
 
-    enum CodingKeys: String, CodingKey { case kobo, os, release, releaseProblem, ejects, uploadLimit, network }
+    enum CodingKeys: String, CodingKey { case kobo, os, release, releaseProblem, ejects, uploadLimit, network, update }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -122,7 +126,22 @@ public struct Computer: Decodable, Equatable, Sendable {
         ejects = try container.decodeIfPresent(Bool.self, forKey: .ejects) ?? false
         uploadLimit = try container.decodeIfPresent(Int64.self, forKey: .uploadLimit)
         network = try container.decodeIfPresent(Bool.self, forKey: .network)
+        update = (try? container.decodeIfPresent(HostUpdate.self, forKey: .update)) ?? nil
     }
+}
+
+/// The Cobalt installed on this computer, as the installer left it.
+public struct HostUpdate: Decodable, Equatable, Sendable {
+    /// The channel it follows, which an update from here keeps to.
+    public var channel: String
+    /// The release that is selected, which is the one a newly opened
+    /// window would be.
+    public var installed: String
+    /// Where the Mac app of that release is, when it has one.
+    public var app: String?
+    /// Whether the command that is answering is that release. It stops
+    /// being so when an update finishes under a window that is still open.
+    public var running: Bool
 }
 
 /// How the Cobalt on a reader compares with the release this computer has.
@@ -187,9 +206,9 @@ public struct Reader: Decodable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// The two queues the server runs work in. One job of each kind at a time.
+/// The queues the server runs work in. One job of each kind at a time.
 public enum JobKind: String, Sendable {
-    case reader, send, other
+    case reader, send, computer, other
 
     init(named: String?) {
         self = JobKind(rawValue: named ?? "") ?? .other
@@ -272,6 +291,34 @@ public struct Plan: Decodable, Equatable, Sendable {
 
 public struct JobStarted: Decodable, Equatable, Sendable {
     public var job: Int
+}
+
+/// One dictionary on a reader, under the name it is listed and removed by.
+public struct ReaderDictionary: Decodable, Equatable, Sendable, Identifiable {
+    public var name: String
+    /// The language it answers for, as a code: en, pt-BR.
+    public var language: String
+    public var files: Int
+    public var bytes: Int64
+    /// How many of its files the reader will not load, being past its
+    /// limits.
+    public var unloaded: Int
+
+    public var id: String { name }
+}
+
+/// A reader's dictionaries, and how much of what the reader loads they
+/// take.
+public struct Dictionaries: Decodable, Equatable, Sendable {
+    public var dictionaries: [ReaderDictionary]
+    public var files: Int
+    public var bytes: Int64
+    public var mostFiles: Int
+    public var mostBytes: Int64
+}
+
+public struct ReportAnswer: Decodable, Equatable, Sendable {
+    public var text: String
 }
 
 public struct Ejected: Decodable, Equatable, Sendable {
@@ -359,21 +406,81 @@ public struct SavedReader: Decodable, Equatable, Sendable, Identifiable {
     public var id: String { name }
 }
 
-public struct WaitingArticle: Decodable, Equatable, Sendable {
+/// What a thing waiting for the reader is.
+public enum WaitingKind: String, Sendable {
+    case article, book
+}
+
+/// One thing kept on this computer for a reader that was not there to
+/// take it.
+public struct WaitingItem: Decodable, Equatable, Sendable, Identifiable {
+    /// The name the server removes it by. A server from before things could
+    /// be removed sends none, and the title stands in so a list can still
+    /// be drawn.
+    public var id: String
     public var title: String
+    /// The name a book asks for on the card.
+    public var file: String?
+    public var kind: WaitingKind
+    public var bytes: Int64?
     public var site: String?
+    /// The saved reader it was sent to, when one was named.
+    public var reader: String?
+    /// When it began to wait, in seconds since 1970.
+    public var since: Int?
+    /// Whether the server said how to remove it.
+    public var removable: Bool
+
+    enum CodingKeys: String, CodingKey { case id, title, file, kind, bytes, site, reader, since }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decode(String.self, forKey: .title)
+        let named = try container.decodeIfPresent(String.self, forKey: .id)
+        id = named ?? title
+        removable = named != nil
+        file = try container.decodeIfPresent(String.self, forKey: .file)
+        // Everything that waited before books could was an article, and a
+        // kind this app has not heard of is drawn as one rather than not
+        // drawn.
+        kind = try container.decodeIfPresent(String.self, forKey: .kind).flatMap(WaitingKind.init(rawValue:)) ?? .article
+        bytes = try container.decodeIfPresent(Int64.self, forKey: .bytes)
+        site = try container.decodeIfPresent(String.self, forKey: .site)
+        reader = try container.decodeIfPresent(String.self, forKey: .reader)
+        since = try container.decodeIfPresent(Int.self, forKey: .since)
+    }
+}
+
+/// Whether what is waiting is sent with the window closed.
+public struct BackgroundSending: Decodable, Equatable, Sendable {
+    /// False where this system has no service the command knows how to
+    /// set up, and then `why` says what to do instead.
+    public var supported: Bool
+    public var on: Bool
+    public var why: String?
+}
+
+/// The last time a reader took something that had been waiting.
+public struct Reached: Decodable, Equatable, Sendable {
+    public var reader: String?
+    public var at: Int
 }
 
 public struct SendInfo: Decodable, Equatable, Sendable {
     public var readers: [SavedReader]
-    public var waiting: [WaitingArticle]
+    public var waiting: [WaitingItem]
+    /// Absent from a server that cannot send in the background at all.
+    public var background: BackgroundSending?
+    public var reached: Reached?
 
-    enum CodingKeys: String, CodingKey { case readers, waiting }
+    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         readers = try container.decodeIfPresent([SavedReader].self, forKey: .readers) ?? []
-        waiting = try container.decodeIfPresent([WaitingArticle].self, forKey: .waiting) ?? []
+        waiting = try container.decodeIfPresent([WaitingItem].self, forKey: .waiting) ?? []
+        background = try container.decodeIfPresent(BackgroundSending.self, forKey: .background)
+        reached = try container.decodeIfPresent(Reached.self, forKey: .reached)
     }
 }
 
@@ -426,6 +533,20 @@ public struct StoreLink: Decodable, Equatable, Sendable {
     public var url: String
 }
 
+/// What `kobo connect` asks for to connect an app's account, so that the
+/// window can ask the same things in a form.
+public struct AccountForm: Decodable, Equatable, Sendable {
+    /// The service the account is with: Home Assistant, Miniflux.
+    public var service: String
+    /// False for a service with one address, which nobody is asked for.
+    public var asksServer: Bool
+    public var serverExample: String
+    /// True where the account is a name and a password and not a token.
+    public var asksUsername: Bool
+    /// Where the owner finds the token.
+    public var hint: String
+}
+
 /// One thing to do before an app is of use, as `kobo apps setup` puts it.
 public struct SetupStep: Decodable, Equatable, Sendable {
     public var text: String
@@ -446,10 +567,12 @@ public struct StoreApp: Decodable, Equatable, Sendable, Identifiable {
     public var minimumCobaltVersion: String?
     public var access: [String]
     public var setup: [SetupStep]
+    /// Present for an app whose account can be connected from here.
+    public var account: AccountForm?
     public var shots: [Shot]
 
     enum CodingKeys: String, CodingKey {
-        case id, title, summary, needs, description, version, releaseNotes, minimumCobaltVersion, access, setup, shots
+        case id, title, summary, needs, description, version, releaseNotes, minimumCobaltVersion, access, setup, account, shots
     }
 
     public init(from decoder: Decoder) throws {
@@ -464,6 +587,7 @@ public struct StoreApp: Decodable, Equatable, Sendable, Identifiable {
         minimumCobaltVersion = try container.decodeIfPresent(String.self, forKey: .minimumCobaltVersion)
         access = try container.decodeIfPresent([String].self, forKey: .access) ?? []
         setup = try container.decodeIfPresent([SetupStep].self, forKey: .setup) ?? []
+        account = (try? container.decodeIfPresent(AccountForm.self, forKey: .account)) ?? nil
         shots = try container.decodeIfPresent([Shot].self, forKey: .shots) ?? []
     }
 }

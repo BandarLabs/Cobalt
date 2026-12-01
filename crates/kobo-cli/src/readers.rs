@@ -234,6 +234,24 @@ fn is_home_lease(address: &str) -> bool {
 }
 
 impl SavedReader {
+    /// Whether this reader has ever answered from the network whose first
+    /// three octets are `subnet`.
+    ///
+    /// What something that looks for the reader unasked goes by before it
+    /// sweeps: at home the reader may have taken a new address, and looking
+    /// for it is the point; in a cafe it was never there, and knocking on
+    /// every door of somebody else's network to make sure is not this
+    /// program's business.
+    #[must_use]
+    pub fn seen_on(&self, subnet: &str) -> bool {
+        self.addresses.iter().any(|address| {
+            address
+                .strip_prefix(subnet)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .is_some_and(|host| host.parse::<u8>().is_ok())
+        })
+    }
+
     fn empty() -> Self {
         Self {
             nickname: String::new(),
@@ -242,6 +260,180 @@ impl SavedReader {
             paired: false,
         }
     }
+}
+
+const USAGE: &str = "\
+usage: kobo readers [list] [--json]
+       kobo readers rename NAME NEW_NAME
+       kobo readers forget NAME
+       kobo readers eject [--volume PATH]
+
+The readers saved on this computer, which commands reach by name with
+--reader NAME, and by themselves when only one is saved.
+
+  list     The saved readers, with the address each last answered from. This
+           is what kobo readers prints with nothing after it. --json prints
+           it for a program.
+  rename   Give a saved reader another name. Nothing on the reader changes,
+           and it does not have to be awake.
+  forget   Take a reader out of the ones saved here. The reader keeps Cobalt
+           and still accepts this computer's key; kobo pair saves it again.
+  eject    Eject a reader plugged in over USB, so it can be unplugged. With
+           more than one plugged in, --volume says which.
+
+kobo setup saves the reader it sets up, and kobo pair saves one that is
+already on Wi-Fi.";
+
+/// `kobo readers`: the saved readers, from a terminal.
+///
+/// The window has always listed them, renamed them, forgotten them and
+/// ejected the one plugged in, and a terminal could do none of the four: a
+/// reader saved under the wrong name could only be renamed by waking it and
+/// pairing again, and one given away stayed in the store until somebody
+/// edited the file. These are the same functions the window calls.
+pub fn command(arguments: &[String]) -> Result<(), String> {
+    use crate::console;
+    use crate::ui::arrival;
+    if arguments
+        .iter()
+        .any(|argument| argument == "--help" || argument == "-h" || argument == "help")
+    {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let config = crate::clip_delivery::config_root();
+    let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        [] | ["list"] => {
+            list(false);
+            Ok(())
+        }
+        ["--json"] | ["list", "--json"] => {
+            list(true);
+            Ok(())
+        }
+        ["rename", name, to] => {
+            if let Some(problem) = arrival::name_problem(to) {
+                return Err(console::usage(problem));
+            }
+            arrival::rename(&config, name, to).map_err(|why| not_saved(name, why))?;
+            println!("\"{name}\" is now \"{to}\".");
+            Ok(())
+        }
+        ["forget", name] => {
+            arrival::forget(&config, name).map_err(|why| not_saved(name, why))?;
+            println!("Forgot \"{name}\". Nothing on the reader changed; kobo pair saves it again.");
+            Ok(())
+        }
+        ["eject"] => eject(None),
+        ["eject", "--volume", volume] => eject(Some(Path::new(volume))),
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
+/// The error for a name that is not saved, or the reason a change to one
+/// that is saved could not be made.
+fn not_saved(name: &str, why: Option<String>) -> String {
+    why.unwrap_or_else(|| {
+        let store = Store::load(&store_path()).unwrap_or_default();
+        let known: Vec<&str> = store
+            .readers
+            .iter()
+            .map(|reader| reader.nickname.as_str())
+            .collect();
+        crate::console::target(if known.is_empty() {
+            format!(
+                "No reader is saved as \"{name}\". {}",
+                crate::targets::SAVE_A_READER
+            )
+        } else {
+            format!(
+                "No reader is saved as \"{name}\". Saved readers: {}.",
+                known.join(", ")
+            )
+        })
+    })
+}
+
+fn list(as_json: bool) {
+    let store = Store::load(&store_path()).unwrap_or_default();
+    let default = match crate::targets::configured_default() {
+        Some(crate::targets::DefaultReader::Nickname(name)) => Some(name),
+        _ => None,
+    };
+    if as_json {
+        // Names and addresses, and never a serial: the same answer the
+        // window is given.
+        let readers: Vec<serde_json::Value> = store
+            .readers
+            .iter()
+            .map(|reader| {
+                serde_json::json!({
+                    "name": reader.nickname,
+                    "address": reader.addresses.first(),
+                    "paired": reader.paired,
+                    "default": default.as_deref() == Some(reader.nickname.as_str()),
+                })
+            })
+            .collect();
+        crate::console::Console::print_json("readers", &serde_json::json!({ "readers": readers }));
+        return;
+    }
+    if store.readers.is_empty() {
+        println!("No reader is saved. {}", crate::targets::SAVE_A_READER);
+        return;
+    }
+    let width = store
+        .readers
+        .iter()
+        .map(|reader| reader.nickname.chars().count())
+        .max()
+        .unwrap_or(0);
+    for reader in &store.readers {
+        let address = reader
+            .addresses
+            .first()
+            .map_or("no address yet", String::as_str);
+        let chosen = if default.as_deref() == Some(reader.nickname.as_str()) {
+            "  commands go here when no reader is named"
+        } else {
+            ""
+        };
+        println!("{:<width$}  {address}{chosen}", reader.nickname);
+    }
+}
+
+/// Ejects the reader plugged in over USB, or the one at `volume`.
+fn eject(volume: Option<&Path>) -> Result<(), String> {
+    let mounted = crate::setup::mounted_readers();
+    let chosen = match (volume, mounted.as_slice()) {
+        (Some(volume), _) => mounted
+            .iter()
+            .find(|reader| reader.volume == volume)
+            .ok_or_else(|| {
+                crate::console::target(format!("No reader is mounted at {}.", volume.display()))
+            })?,
+        (None, [only]) => only,
+        (None, []) => {
+            return Err(crate::console::target(
+                "No reader is plugged in and connected, so there is nothing to eject.",
+            ))
+        }
+        (None, several) => {
+            return Err(crate::console::usage(format!(
+                "{} readers are plugged in. Say which with --volume: {}.",
+                several.len(),
+                several
+                    .iter()
+                    .map(|reader| reader.volume.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )))
+        }
+    };
+    crate::setup::eject(&chosen.volume)?;
+    println!("Ejected {}. It can be unplugged.", chosen.volume.display());
+    Ok(())
 }
 
 /// Where the store lives: `$KOBO_CONFIG_DIR/readers`, else
@@ -331,6 +523,69 @@ pub fn resolve_saved(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(input: &[&str]) -> Vec<String> {
+        input.iter().map(|&word| word.to_owned()).collect()
+    }
+
+    #[test]
+    fn a_readers_line_that_is_not_one_of_its_four_verbs_is_a_usage_mistake() {
+        for line in [
+            &["rename", "kobo"][..],
+            &["forget"],
+            &["forget", "kobo", "study"],
+            &["eject", "--volume"],
+            &["list", "--all"],
+            &["delete", "kobo"],
+        ] {
+            let error = command(&words(line)).expect_err("a mistake");
+            assert_eq!(
+                crate::console::category_of(&error),
+                crate::console::EXIT_USAGE,
+                "{line:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_could_be_read_as_an_option_or_an_address_is_refused_before_anything_is_changed()
+    {
+        for name in ["-x", "a=b", "192.168.1.20", ""] {
+            let error = command(&words(&["rename", "kobo", name])).expect_err("refused");
+            assert_eq!(
+                crate::console::category_of(&error),
+                crate::console::EXIT_USAGE,
+                "{name:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_verb_in_the_usage_is_explained() {
+        for verb in ["list", "rename", "forget", "eject"] {
+            assert!(
+                USAGE.contains(&format!("\n  {verb} ")),
+                "{verb} is in the usage and never explained"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reader_is_known_to_have_been_on_a_network_only_by_an_address_inside_it() {
+        let reader = SavedReader {
+            nickname: "kobo".to_owned(),
+            serial: "N111".to_owned(),
+            addresses: vec!["192.168.1.20".to_owned(), "kobo.tailnet.ts.net".to_owned()],
+            paired: true,
+        };
+        assert!(reader.seen_on("192.168.1"));
+        assert!(
+            !reader.seen_on("192.168.10"),
+            "a longer number is another network"
+        );
+        assert!(!reader.seen_on("192.168"));
+        assert!(!reader.seen_on("10.0.0"));
+    }
 
     fn store() -> Store {
         Store::parse(

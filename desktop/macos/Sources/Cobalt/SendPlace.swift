@@ -120,8 +120,14 @@ private struct BrowserRow: View {
     }
 }
 
-/// The Send place: a file, a web article, and what is waiting for the
-/// reader to wake.
+/// The Send place: the reader things go to, a tray to put them in, and what
+/// is waiting for the reader to wake.
+///
+/// Sending is the one thing here that an owner does without the reader in
+/// their hand, so the place is arranged around the reader not being there.
+/// What is put in the tray goes at once when the reader answers and waits
+/// when it does not, and what waits is listed under it with nothing to do
+/// but leave it: it goes by itself when the reader is next on Wi-Fi.
 struct SendPlace: View {
     @EnvironmentObject private var store: Companion
     @EnvironmentObject private var desk: Desk
@@ -133,35 +139,34 @@ struct SendPlace: View {
     var body: some View {
         Pane {
             destination
-            VStack(alignment: .leading, spacing: 10) {
-                Heading("A file")
-                FilePart()
-            }
-            Divider().overlay(Paper.rule)
-            VStack(alignment: .leading, spacing: 10) {
-                Heading("A web article")
-                HStack(spacing: 8) {
-                    TextField("The page’s address", text: $address, prompt: Text("https://"))
-                        .textFieldStyle(.roundedBorder)
-                        .focused($addressFocused)
-                        .onSubmit(sendAddress)
-                        .accessibilityLabel("The page’s address")
-                    Button("Send", action: sendAddress)
-                        .disabled(busy || address.trimmingCharacters(in: .whitespaces).isEmpty)
-                        .accessibilityLabel("Send the article")
+            Tray {
+                VStack(alignment: .leading, spacing: 10) {
+                    Caption("A book or a file")
+                    FilePart()
                 }
-                if !store.send.addressProblem.isEmpty {
-                    Note(store.send.addressProblem, kind: .caution)
-                }
-                if store.send.jobFor == .address, let job = store.send.job {
-                    SendStatus(job: job)
+            } second: {
+                VStack(alignment: .leading, spacing: 10) {
+                    Caption("A web article")
+                    HStack(spacing: 8) {
+                        TextField("The page’s address", text: $address, prompt: Text("https://"))
+                            .textFieldStyle(.roundedBorder)
+                            .focused($addressFocused)
+                            .onSubmit(sendAddress)
+                            .accessibilityLabel("The page’s address")
+                        Button("Send", action: sendAddress)
+                            .disabled(busy || address.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .accessibilityLabel("Send the article")
+                    }
+                    if !store.send.addressProblem.isEmpty {
+                        Note(store.send.addressProblem, kind: .caution)
+                    }
+                    if store.send.jobFor == .address, let job = store.send.job {
+                        SendStatus(job: job)
+                    }
                 }
             }
-            Divider().overlay(Paper.rule)
-            VStack(alignment: .leading, spacing: 10) {
-                Heading("Waiting for the reader")
-                queue
-            }
+            WaitingList()
+                .padding(.top, 8)
         }
         .task { await store.loadSend() }
         .onChange(of: desk.addressFocus) { _ in addressFocused = true }
@@ -178,26 +183,50 @@ struct SendPlace: View {
         }
     }
 
+    /// The reader things are sent to, drawn and named, with when it last
+    /// took something if this computer has seen that happen.
     @ViewBuilder
     private var destination: some View {
         if let info = store.send.info {
-            if info.readers.isEmpty {
-                Note("No reader is saved on this computer yet, so a file cannot be sent and an article waits. Installing Cobalt from Reader saves one.")
-            } else if info.readers.count == 1 {
-                Text("To “\(info.readers[0].name)”, over Wi-Fi.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                HStack(spacing: 8) {
-                    Text("Send to")
-                    Picker("Send to", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
-                        ForEach(info.readers) { reader in
-                            Text(reader.name).tag(reader.name)
+            HStack(alignment: .center, spacing: 16) {
+                ReaderDrawing(
+                    model: store.chosen.reader?.model ?? "",
+                    screen: info.readers.isEmpty ? .blank : .page,
+                    present: !info.readers.isEmpty,
+                    cabled: false,
+                    scale: 0.62
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    if info.readers.isEmpty {
+                        Text("No reader saved")
+                            .font(Paper.serif(24))
+                    } else if info.readers.count == 1 {
+                        Text("To “\(info.readers[0].name)”")
+                            .font(Paper.serif(24))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("To")
+                                .font(Paper.serif(24))
+                            Picker("Send to", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
+                                ForEach(info.readers) { reader in
+                                    Text(reader.name).tag(reader.name)
+                                }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
                         }
                     }
-                    .labelsHidden()
-                    .fixedSize()
+                    if let reached = info.reached, !info.readers.isEmpty {
+                        Text(Advice.lastReached(reached, readers: info.readers.count, now: store.clock))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+            }
+            .accessibilityElement(children: .combine)
+            if info.readers.isEmpty {
+                Note("A file cannot be sent until a reader is saved, and an article waits for one. Installing Cobalt from Reader saves it.")
             }
         } else if let problem = store.send.infoProblem {
             Note(problem.sentence, kind: .caution) {
@@ -211,46 +240,126 @@ struct SendPlace: View {
         }
     }
 
-    @ViewBuilder
-    private var queue: some View {
-        let waiting = store.send.info?.waiting ?? []
-        if waiting.isEmpty {
-            Text("Nothing is waiting.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(waiting.enumerated()), id: \.offset) { _, article in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(article.title)
-                            .font(Paper.serif(17))
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let site = article.site, !site.isEmpty {
-                            Text(site)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                    .accessibilityElement(children: .combine)
-                }
-            }
-            Button(waiting.count == 1 ? "Send It Now" : "Send Them Now") { Task { await store.sendQueue() } }
-                .disabled(busy)
-        }
-        if !store.send.queueProblem.isEmpty {
-            Note(store.send.queueProblem, kind: .caution)
-        }
-        if store.send.jobFor == .queue, let job = store.send.job {
-            SendStatus(job: job)
-        }
-    }
-
     private func sendAddress() {
         let typed = address
         Task {
             if await store.send(address: typed) { address = "" }
         }
+    }
+}
+
+/// Where things to send are put: one sheet with a part for a file and a
+/// part for a web address, ruled between like a form.
+private struct Tray<First: View, Second: View>: View {
+    @ViewBuilder var first: First
+    @ViewBuilder var second: Second
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            first
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Rectangle().fill(Paper.rule).frame(height: 1)
+            second
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Paper.sheet, in: shape)
+        .overlay(shape.strokeBorder(Paper.rule, lineWidth: 1))
+    }
+}
+
+/// What is waiting for the reader, each with what it is and a way to take
+/// it back, and whether it goes with the window closed.
+private struct WaitingList: View {
+    @EnvironmentObject private var store: Companion
+
+    private var busy: Bool { store.send.job?.running == true }
+
+    var body: some View {
+        let info = store.send.info
+        let waiting = info?.waiting ?? []
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Heading("Waiting for the reader")
+                Spacer(minLength: 8)
+                if !waiting.isEmpty {
+                    Button("Send Now") { Task { await store.sendQueue() } }
+                        .leading()
+                        .disabled(busy)
+                        .help("Send what is waiting. The reader has to be awake and on Wi-Fi.")
+                }
+            }
+            if waiting.isEmpty {
+                Text("Nothing is waiting.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(waiting) { item in
+                        Divider().overlay(Paper.rule)
+                        row(item, readers: info?.readers.count ?? 0)
+                    }
+                    Divider().overlay(Paper.rule)
+                }
+            }
+            if !store.send.queueProblem.isEmpty {
+                Note(store.send.queueProblem, kind: .caution)
+            }
+            if store.send.jobFor == .queue, let job = store.send.job {
+                SendStatus(job: job)
+            }
+            if let background = info?.background, background.supported {
+                // The list's last rule is this row's first. With no list
+                // there is none, so the row brings its own.
+                if waiting.isEmpty { Divider().overlay(Paper.rule).padding(.top, 6) }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("Keep sending when Cobalt is closed")
+                    Spacer(minLength: 8)
+                    if store.send.settingBackground {
+                        ProgressView().controlSize(.small)
+                    }
+                    Toggle("Keep sending when Cobalt is closed", isOn: Binding(
+                        get: { background.on },
+                        set: { on in Task { await store.setBackgroundSending(on) } }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .tint(Paper.accent)
+                    .disabled(store.send.settingBackground)
+                }
+                .padding(.top, 2)
+                if !store.send.backgroundProblem.isEmpty {
+                    Note(store.send.backgroundProblem, kind: .caution)
+                }
+            }
+        }
+    }
+
+    private func row(_ item: WaitingItem, readers: Int) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(Paper.serif(17))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(Advice.waitingFacts(item, readers: readers, now: store.clock))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            if item.removable {
+                Button("Remove") { Task { await store.forget(waiting: item) } }
+                    .controlSize(.small)
+                    .disabled(busy || store.send.removing != nil)
+                    .help("Take it out of the queue. It is not sent.")
+                    .accessibilityLabel("Remove \(item.title) from the queue")
+            }
+        }
+        .padding(.vertical, 9)
     }
 }
 
@@ -262,8 +371,10 @@ private struct FilePart: View {
 
     var body: some View {
         if store.send.jobFor == .file, let job = store.send.job {
-            Text(job.running ? job.title : job.ok == true ? "Sent." : "\(job.title) did not finish.")
-                .font(Paper.serif(17))
+            if !(job.ok == true && Advice.keptWaiting(job.text) != nil) {
+                Text(job.running ? job.title : job.ok == true ? "Sent." : "\(job.title) did not finish.")
+                    .font(Paper.serif(17))
+            }
             SendStatus(job: job)
             if !job.running {
                 Button("Send Another File") { store.cancelFile() }
@@ -277,7 +388,7 @@ private struct FilePart: View {
                 HStack(spacing: 10) {
                     Button("Choose a File…") { Questions.chooseFile(store: store) }
                         .disabled(busy)
-                    Text("or drag one onto this window.")
+                    Text("or drop one anywhere on this window.")
                         .foregroundStyle(.secondary)
                 }
             case .uploading(let name, let size, let sent):
@@ -345,6 +456,10 @@ private struct SendStatus: View {
                 .progressViewStyle(.linear)
                 .accessibilityLabel(job.title)
             SaidView(blocks: Said.reflow(job.text))
+        } else if job.ok == true, let kept = Advice.keptWaiting(job.text) {
+            // Kept and not gone. The command's own last sentence is how to
+            // send the queue from a terminal; here that is the list below.
+            Prose(kept, font: Paper.serif(15))
         } else if job.ok == true {
             SaidView(blocks: Said.reflow(job.text))
         } else {

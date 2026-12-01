@@ -19,6 +19,8 @@ import {
   fileSize,
   galleryStep,
   installingNeeds,
+  keptWaiting,
+  lastReached,
   linked,
   pictureDue,
   planStep,
@@ -31,6 +33,7 @@ import {
   storeShelves,
   tileStanding,
   uploadRefusal,
+  waitingFacts,
   webAddress,
   whyFailed,
 } from "/logic.mjs";
@@ -65,7 +68,10 @@ const view = {
   reader: { plan: null, job: null, error: "", notice: "", adding: false, renaming: null, forgetting: null, corner: null, sought: false, unconnectedSince: null, unplugSince: null },
   apps: { key: "", installed: null, catalog: null, problem: "", loading: false, query: "", job: null, removing: null, said: "", changed: false },
   browser: { list: null, problem: "", busy: "", said: {} },
-  send: { info: null, reader: "", job: null, jobFor: "", file: { stage: "idle" }, address: { problem: "", said: "" }, queue: { said: "" } },
+  send: {
+    info: null, reader: "", job: null, jobFor: "", file: { stage: "idle" }, address: { problem: "", said: "" }, queue: { said: "" },
+    removing: false, queueProblem: "", settingBackground: false, backgroundProblem: "",
+  },
 };
 
 // Talking to the server.
@@ -1099,6 +1105,7 @@ function drawSend() {
     !local.info && h("p", { class: "quiet" }, "Looking for saved readers."),
     local.info && saved.length === 0 && note("No reader is saved on this computer yet; set one up in Reader first."),
     saved.length === 1 && h("p", { class: "quiet" }, `To “${saved[0].name}”, over Wi-Fi.`),
+    saved.length > 0 && local.info?.reached && h("p", { class: "quiet" }, lastReached(local.info.reached, saved.length, Date.now())),
     saved.length > 1 && h("p", null,
       h("label", { class: "over", htmlFor: "send-to" }, "Send to"),
       h("select", { class: "field", id: "send-to", onchange: event => { local.reader = event.target.value; } },
@@ -1111,19 +1118,64 @@ function drawSend() {
   addressSaid.replaceChildren(...[note(local.address.problem, true), sendStatus(mine("address"))].filter(Boolean));
 
   const waiting = local.info?.waiting ?? [];
+  const background = local.info?.background;
   queueArea.replaceChildren(...[
     waiting.length === 0 && h("p", { class: "quiet" }, "Nothing is waiting."),
-    waiting.length > 0 && h("ul", { class: "entries" }, waiting.map(article =>
-      h("li", null, h("div", null, h("span", { class: "name" }, article.title)), article.site && h("p", { class: "about" }, article.site)))),
-    waiting.length > 0 && h("div", { class: "actions" }, button("Send them now", () => startSend("queue", "/api/send/queue", {}), { disabled: busy })),
+    waiting.length > 0 && h("ul", { class: "entries" }, waiting.map(item =>
+      h("li", null,
+        h("div", null, h("span", { class: "name" }, item.title)),
+        h("p", { class: "about" }, waitingFacts(item, saved.length, Date.now())),
+        // A kobo command from before things could be removed gives them no
+        // name to remove them by, and then nothing is offered.
+        item.id && h("div", { class: "does" }, button("Remove", () => forgetWaiting(item), { disabled: busy || local.removing, "aria-label": `Remove ${item.title} from the queue` }))))),
+    waiting.length > 0 && h("div", { class: "actions" }, primary("Send now", () => startSend("queue", "/api/send/queue", {}), { disabled: busy })),
+    note(local.queueProblem, true),
     sendStatus(mine("queue")),
+    background?.supported && h("p", null, h("label", null,
+      h("input", { type: "checkbox", checked: background.on, disabled: local.settingBackground, onchange: event => setBackground(event.target.checked) }),
+      " Keep sending when this page is closed")),
+    note(local.backgroundProblem, true),
   ].filter(Boolean));
+}
+
+// Takes one waiting thing out of the queue without sending it.
+async function forgetWaiting(item) {
+  const local = view.send;
+  if (local.removing) return;
+  local.removing = true;
+  drawSend();
+  try {
+    local.info = await change("/api/send/forget", { id: item.id });
+    local.queueProblem = "";
+  } catch (error) {
+    local.queueProblem = error.message;
+  }
+  local.removing = false;
+  drawSend();
+}
+
+// Turns sending with the page closed on or off.
+async function setBackground(on) {
+  const local = view.send;
+  local.settingBackground = true;
+  drawSend();
+  try {
+    local.info = await change("/api/send/background", { on });
+    local.backgroundProblem = "";
+  } catch (error) {
+    local.backgroundProblem = error.message;
+  }
+  local.settingBackground = false;
+  drawSend();
 }
 
 // How a send is going, or how it went, under the form that started it.
 function sendStatus(job) {
   if (!job) return null;
   if (job.running) return h("div", null, h("div", { class: "working", role: "progressbar", "aria-label": job.title }), said(job.text));
+  // Kept and not gone. The command's own last sentence is how to send the
+  // queue from a terminal; here that is the list below.
+  if (job.ok && keptWaiting(job.text)) return h("p", { class: "reading" }, keptWaiting(job.text));
   if (job.ok) return said(job.text);
   return h("div", null, note(whyFailed(job) || "The command stopped without saying why.", true),
     h("details", { class: "whole" }, h("summary", null, "Details"), said(job.text)));
@@ -1131,7 +1183,7 @@ function sendStatus(job) {
 
 function fileView(file, job, busy) {
   const again = () => { view.send.file = { stage: "idle" }; if (!view.send.job?.running) { view.send.job = null; } drawSend(); };
-  if (job) return [h("p", null, h("strong", null, job.running ? job.title : job.ok ? "Sent." : `${job.title} did not finish.`)), sendStatus(job), !job.running && h("div", { class: "actions" }, button("Send another file", again))];
+  if (job) return [!(job.ok && keptWaiting(job.text)) && h("p", null, h("strong", null, job.running ? job.title : job.ok ? "Sent." : `${job.title} did not finish.`)), sendStatus(job), !job.running && h("div", { class: "actions" }, button("Send another file", again))];
   if (file.stage === "uploading") {
     return [h("p", null, `Handing over ${file.name}, ${fileSize(file.size)}.`), h("progress", { max: file.size, value: file.sent })];
   }
@@ -1199,7 +1251,7 @@ async function startSend(part, path, body) {
   } catch (error) {
     if (part === "address") local.address.problem = error.message;
     else if (part === "file") local.file = { stage: "idle", problem: error.message };
-    else { local.jobFor = "queue"; local.job = { title: "Sending waiting articles", running: false, ok: false, text: `kobo: ${error.message}\n` }; }
+    else { local.jobFor = "queue"; local.job = { title: "Sending what is waiting", running: false, ok: false, text: `kobo: ${error.message}\n` }; }
     drawSend();
     return false;
   }
@@ -1284,7 +1336,7 @@ function resume(jobs) {
   }
   const sending = runningJob(jobs, "send");
   if (sending) {
-    view.send.jobFor = /article/.test(sending.title) ? (/waiting/.test(sending.title) ? "queue" : "address") : "file";
+    view.send.jobFor = /waiting/.test(sending.title) ? "queue" : /article/.test(sending.title) ? "address" : "file";
     view.send.job = follow(sending.id, drawSend, loadSend);
   }
 }

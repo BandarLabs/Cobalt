@@ -2,6 +2,7 @@ import AppKit
 import CobaltKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Finding a server for the window, in whichever direction it was started.
 @MainActor
@@ -285,6 +286,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         store.chooseAnother()
     }
 
+    @objc func updateComputer(_ sender: Any?) {
+        store.open(errand: .update)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func checkReader(_ sender: Any?) {
+        store.open(errand: .check)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Asks where to keep the report and writes it there. The text is read
+    /// before the panel opens, so a server that cannot be asked is said
+    /// before the owner has gone to the trouble of choosing a folder.
+    @objc func saveReport(_ sender: Any?) {
+        Task {
+            switch await store.report() {
+            case .success(let text):
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = "cobalt-report.txt"
+                panel.allowedContentTypes = [.plainText]
+                panel.message = "Versions, counts and kinds. No file contents, keys, full serial numbers or paths."
+                panel.prompt = "Save"
+                panel.beginSheetModal(for: window) { [weak self] response in
+                    guard response == .OK, let url = panel.url else { return }
+                    do {
+                        try text.write(to: url, atomically: true, encoding: .utf8)
+                    } catch {
+                        self?.say("The report could not be saved.", error.localizedDescription)
+                    }
+                }
+            case .failure(let failure):
+                say("The report could not be made.", failure.sentence)
+            }
+        }
+    }
+
+    private func say(_ title: String, _ detail: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "OK")
+        alert.beginSheetModal(for: window)
+    }
+
     @objc func openHelp(_ sender: Any?) {
         if let url = URL(string: "https://bandarlabs.github.io/Cobalt/") { NSWorkspace.shared.open(url) }
     }
@@ -313,6 +359,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return working && !readerBusy && reader?.writable != false && advice?.removable == true
         case #selector(ejectReader(_:)):
             return working && reader != nil && store.computer?.ejects == true && !store.running.contains { $0.kind == .reader }
+        case #selector(updateComputer(_:)):
+            // Offered only where an update has something to replace: a
+            // command the installer put there, which is still the one
+            // that is selected.
+            return working && store.computer?.update?.running == true && store.errand.job?.running != true
+        case #selector(checkReader(_:)):
+            return working && store.errand.job?.running != true
+        case #selector(saveReport(_:)):
+            return working
         case #selector(chooseAnotherReader(_:)):
             if case .one(_, let among) = store.chosen { return working && !among.isEmpty && !readerBusy }
             return false
@@ -332,6 +387,7 @@ enum Menus {
 
         let app = menu("Cobalt", in: bar)
         app.addItem(withTitle: "About Cobalt", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(item("Update This Computer…", #selector(AppDelegate.updateComputer(_:)), "", target: delegate))
         app.addItem(.separator())
         let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
         services.submenu = NSMenu(title: "Services")
@@ -380,6 +436,8 @@ enum Menus {
         reader.addItem(.separator())
         reader.addItem(item("Eject", #selector(AppDelegate.ejectReader(_:)), "e", target: delegate))
         reader.addItem(item("Choose Another Reader", #selector(AppDelegate.chooseAnotherReader(_:)), "", target: delegate))
+        reader.addItem(.separator())
+        reader.addItem(item("Check a Saved Reader…", #selector(AppDelegate.checkReader(_:)), "", target: delegate))
 
         let window = menu("Window", in: bar)
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -390,6 +448,7 @@ enum Menus {
 
         let help = menu("Help", in: bar)
         help.addItem(item("Cobalt on the Web", #selector(AppDelegate.openHelp(_:)), "", target: delegate))
+        help.addItem(item("Save a Report…", #selector(AppDelegate.saveReport(_:)), "", target: delegate))
         NSApp.helpMenu = help
 
         return bar

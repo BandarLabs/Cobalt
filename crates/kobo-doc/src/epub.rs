@@ -239,6 +239,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
         return Err(Fault::NotABook);
     }
     builder.set_contents(contents_of(&archive, &package, &base, &starts, &anchors));
+    name_the_files(&mut anchors, &mut links, &starts);
     builder.set_anchors(anchors);
     builder.set_links(links);
     builder.set_images(images_of(&archive, &builder));
@@ -428,6 +429,39 @@ const MAX_CONTENTS: usize = 2_048;
 /// Three is a part, a chapter and a section, which is as much structure as a
 /// screen this size can indent and still leave room for the words.
 const MAX_CONTENTS_DEPTH: u8 = 3;
+
+/// Lets a link to a whole file go somewhere: the file's first words.
+///
+/// A link was only followed when it named a place inside a file, because a
+/// place is what a footnote points at. A contents page set into the book
+/// points at files: "The Wealth of Nations" goes to `book001.xhtml` and names
+/// nothing in it, and so did 284 of the links in the book this was found
+/// with, every one of which was words on a page that went nowhere. Each file
+/// in the reading order is now a place of its own, under its archive name.
+///
+/// A link that names a place its file does not have goes to the file as
+/// well. The file is where the book meant, and the top of the right chapter
+/// is a better answer than no answer, which is what the contents has always
+/// done with the same href.
+fn name_the_files(
+    anchors: &mut BTreeMap<String, usize>,
+    links: &mut [crate::Link],
+    starts: &[(String, usize)],
+) {
+    for (name, start) in starts {
+        anchors.entry(name.clone()).or_insert(*start);
+    }
+    for link in links {
+        if anchors.contains_key(&link.target) {
+            continue;
+        }
+        if let Some((file, _)) = link.target.split_once('#') {
+            if anchors.contains_key(file) {
+                link.target = file.to_owned();
+            }
+        }
+    }
+}
 
 /// Reads the book's own table of contents, if it published one this can use.
 ///
@@ -2198,6 +2232,60 @@ mod tests {
             .copied()
             .expect("the anchor survived the strip");
         assert_eq!(document.blocks[at].text(), Some("Chapter One"));
+    }
+
+    #[test]
+    fn a_link_to_a_whole_file_goes_to_the_first_words_of_that_file() {
+        // A contents page set into the book's own text points at files:
+        // "Chapter Two" goes to two.xhtml and names nothing inside it. Only
+        // links with a fragment were followed, so those went nowhere.
+        let package = opf(
+            r#"<itemref idref="list"/><itemref idref="one"/><itemref idref="two"/>"#,
+            r#"<item id="list" href="list.xhtml" media-type="application/xhtml+xml"/>
+               <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+               <item id="two" href="text/two.xhtml" media-type="application/xhtml+xml"/>"#,
+        );
+        let list = r#"<h1>In this book</h1><ol>
+            <li><a href="one.xhtml">Chapter One</a></li>
+            <li><a href="text/two.xhtml">Chapter Two</a></li>
+            <li><a href="text/two.xhtml#storm">The storm</a></li>
+            <li><a href="one.xhtml#gone">A section since removed</a></li>
+            <li><a href="missing.xhtml">A file the book does not hold</a></li>
+            <li><a href="https://example.org/">The publisher</a></li></ol>"#;
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            ("OEBPS/list.xhtml", list.as_bytes()),
+            (
+                "OEBPS/one.xhtml",
+                b"<h1>Chapter One</h1><p>The river rose.</p>",
+            ),
+            (
+                "OEBPS/text/two.xhtml",
+                br#"<h1>Chapter Two</h1><p>It fell.</p><h2 id="storm">The storm</h2><p>Rain.</p>"#,
+            ),
+        ]);
+        let document = parse(&bytes).expect("a readable book");
+        let lands_on = |words: &str| {
+            let link = document
+                .links
+                .iter()
+                .find(|link| link.text == words)
+                .unwrap_or_else(|| panic!("no link reads {words:?}"));
+            document
+                .destination(link)
+                .and_then(|block| document.blocks[block].text())
+        };
+        assert_eq!(lands_on("Chapter One"), Some("Chapter One"));
+        assert_eq!(lands_on("Chapter Two"), Some("Chapter Two"));
+        // A place inside the file is still the finer answer.
+        assert_eq!(lands_on("The storm"), Some("The storm"));
+        // A place the file no longer has goes to the file, as the contents
+        // has always done with the same href.
+        assert_eq!(lands_on("A section since removed"), Some("Chapter One"));
+        // What the book cannot reach is still not somewhere to go.
+        assert_eq!(lands_on("A file the book does not hold"), None);
+        assert_eq!(lands_on("The publisher"), None);
     }
 
     #[test]

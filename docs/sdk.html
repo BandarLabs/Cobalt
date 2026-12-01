@@ -122,6 +122,8 @@
             <tr><td><code>on_start</code></td><td>The application session starts. Draw the first screen and request initial data.</td></tr>
             <tr><td><code>on_action</code></td><td>A named button, row, tile, key, navigation item or Back action was activated.</td></tr>
             <tr><td><code>on_page_turn</code></td><td>A physical page-turn key was pressed, already resolved to forward or back for how the reader is held.</td></tr>
+            <tr><td><code>on_key</code></td><td>A key was pressed on a connected keyboard, already resolved to the character it types. Sent only after <code>listen_for_keys(true)</code>.</td></tr>
+            <tr><td><code>on_held</code></td><td>The reader was turned upright or on its side, or cannot say. Sent only after <code>watch_orientation(true)</code>.</td></tr>
             <tr><td><code>on_text_hold</code></td><td>A selectable rich-text word was held, with stable text coordinates.</td></tr>
             <tr><td><code>on_task</code></td><td>An asynchronous fetch, post, file read or sleep completed, failed or was cancelled.</td></tr>
             <tr><td><code>on_device_result</code></td><td>A device, radio, audio, dictionary, update or app-catalog request answered.</td></tr>

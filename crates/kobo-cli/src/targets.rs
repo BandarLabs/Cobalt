@@ -144,11 +144,9 @@ pub fn not_answering(name: Option<&str>, waited: bool) -> String {
 /// run `kobo stream init` with no reader on the network, and a minute spent
 /// waiting for a button nobody will press is a minute their timeout kills.
 pub fn wake_pause(name: Option<&str>) -> impl FnMut() -> bool + '_ {
-    use std::io::IsTerminal as _;
-    let present = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     wake_pause_when(
         name,
-        present,
+        somebody_is_there(),
         |line| eprintln!("{line}"),
         std::thread::sleep,
     )
@@ -250,7 +248,7 @@ pub fn resolve_nickname(name: &str) -> Result<String, String> {
     let address = crate::readers::resolve_saved(
         &mut store,
         name,
-        probe_serial,
+        probe_if_answering,
         sweep_serials,
         wake_pause(Some(name)),
     )?;
@@ -260,17 +258,79 @@ pub fn resolve_nickname(name: &str) -> Result<String, String> {
     Ok(address)
 }
 
-/// [`resolve_nickname`] without waiting for the reader to be woken.
+/// [`resolve_nickname`] for when nobody is there to wake the reader and
+/// somebody is waiting to hear whether it is awake.
 ///
-/// For a clip sent from a browser, where nobody is at a terminal to wake the
-/// reader and the answer that it is asleep is the article waiting for later.
+/// A clip sent from a browser and a book dropped on the window both end the
+/// same way when the reader is asleep: the thing is kept and goes later. So
+/// the question is not whether the reader can be found if it is given time,
+/// but whether it is plainly awake now, and that is asked the quick way. Its
+/// saved addresses are knocked on together, the network it was last on is
+/// looked across once with no second look at what is silent, and nothing is
+/// waited for. A reader dozing through that is taken for asleep, which costs
+/// it a wait until the next look by whatever is watching the queue, where
+/// the slow way cost every send to a sleeping reader half a minute.
 pub fn resolve_nickname_now(name: &str) -> Result<String, String> {
+    use crate::connect::{knock_all, local_subnet, sweep_once, PROBE_TIMEOUT};
     let path = crate::readers::store_path();
     let mut store = crate::readers::Store::load(&path)?;
-    let address =
-        crate::readers::resolve_saved(&mut store, name, probe_serial, sweep_serials, || false)?;
+    let saved = store.find(name).cloned();
+    let answering = saved.as_ref().map_or_else(Vec::new, |reader| {
+        knock_all(&reader.addresses, PROBE_TIMEOUT)
+    });
+    let address = crate::readers::resolve_saved(
+        &mut store,
+        name,
+        |address| {
+            answering
+                .iter()
+                .any(|awake| awake == address)
+                .then(|| probe_serial(address))
+                .flatten()
+        },
+        || {
+            let Some(subnet) = local_subnet() else {
+                return Vec::new();
+            };
+            // Only a network the reader has been on. Anywhere else it was
+            // never there to have moved, and the answer is the same without
+            // knocking on a stranger's every door.
+            if !saved.as_ref().is_some_and(|reader| reader.seen_on(&subnet)) {
+                return Vec::new();
+            }
+            sweep_once(&subnet, PROBE_TIMEOUT)
+                .iter()
+                .map(ToString::to_string)
+                .filter(|host| !answering.contains(host))
+                .filter_map(|host| probe_serial(&host).map(|serial| (host, serial)))
+                .collect()
+        },
+        || false,
+    )?;
     let _ = store.save(&path);
     Ok(address)
+}
+
+/// Whether somebody is at a terminal to be asked to wake a reader: both
+/// what they would read and what they would type are one.
+#[must_use]
+pub fn somebody_is_there() -> bool {
+    use std::io::IsTerminal as _;
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// The serial at a saved address, asked for only if the address answers a
+/// knock.
+///
+/// Asking is a login, and a login at a silent address waits out its whole
+/// connection timeout before it gives up. A reader that is asleep has two or
+/// three such addresses saved, so every command to a sleeping reader spent
+/// the best part of half a minute finding out what a handshake says in three
+/// seconds.
+fn probe_if_answering(address: &str) -> Option<String> {
+    crate::connect::knock(address, crate::connect::PROBE_TIMEOUT)
+        .then(|| probe_serial(address))
+        .flatten()
 }
 
 /// The serial answering at one address, when a Kobo answers at all.

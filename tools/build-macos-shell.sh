@@ -64,6 +64,20 @@ iconutil --convert icns --output "$app/Contents/Resources/Cobalt.icns" "$iconset
     exit 1
 }
 
+# The reader's book face, the same three files the reader carries, copied
+# from the one place the project keeps them so the two cannot drift apart.
+# Info.plist names the folder, and the system loads what is in it before the
+# app draws anything. The licence travels with the files it covers.
+fonts="$root/crates/kobo-text/fonts"
+mkdir -p "$app/Contents/Resources/Fonts"
+for face in Literata-Regular.ttf Literata-SemiBold.ttf Literata-Italic.ttf LICENSE-Literata.txt; do
+    [ -s "$fonts/$face" ] || {
+        echo "$fonts/$face is missing, and the app is set in it" >&2
+        exit 1
+    }
+    cp "$fonts/$face" "$app/Contents/Resources/Fonts/$face"
+done
+
 # Signed ad hoc, and only once the bundle is whole. Apple silicon refuses to
 # run code with no signature at all. Signing the assembled bundle rather
 # than the bare executable seals Info.plist into the signature and makes the
@@ -75,12 +89,17 @@ iconutil --convert icns --output "$app/Contents/Resources/Cobalt.icns" "$iconset
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
-# The bundle is an executable, a list, an icon and the signature over them.
-# Anything else in it arrived by accident and would ship.
+# The bundle is an executable, a list, an icon, the reader's book face and
+# the signature over them. Anything else in it arrived by accident and would
+# ship.
 extra=$(cd "$app" && find . ! -type d \
     ! -path ./Contents/MacOS/Cobalt \
     ! -path ./Contents/Info.plist \
     ! -path ./Contents/Resources/Cobalt.icns \
+    ! -path ./Contents/Resources/Fonts/Literata-Regular.ttf \
+    ! -path ./Contents/Resources/Fonts/Literata-SemiBold.ttf \
+    ! -path ./Contents/Resources/Fonts/Literata-Italic.ttf \
+    ! -path ./Contents/Resources/Fonts/LICENSE-Literata.txt \
     ! -path ./Contents/_CodeSignature/CodeResources)
 [ -z "$extra" ] || {
     echo "unexpected files in $app:" >&2

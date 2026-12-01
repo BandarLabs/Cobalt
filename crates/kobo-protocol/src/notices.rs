@@ -112,6 +112,13 @@ pub(super) fn push_list(
     Ok(())
 }
 
+/// How many bytes `list` takes on the wire, or why it cannot be sent.
+pub(super) fn encoded_len(list: &NoticeList, version: u8) -> Result<usize, ProtocolError> {
+    let mut encoded = Vec::new();
+    push_list(&mut encoded, list, version)?;
+    Ok(encoded.len())
+}
+
 fn flag(reader: &mut Reader<'_>, what: &'static str) -> Result<bool, ProtocolError> {
     match reader.u8()? {
         0 => Ok(false),

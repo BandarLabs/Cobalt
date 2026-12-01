@@ -8,13 +8,8 @@ This is an unofficial companion app for the WebBites service.
 
 ## Requirements
 
-Cobalt needs to know about this app's account. Cobalt keeps a fixed list of
-which app may store which server-bound credential and where it may be sent
-(`crates/kobo-policy`), and WebBites is not on that list in a stock Cobalt
-release. Until the policy is part of Cobalt itself, build Cobalt from source
-with the policy beside this app (`policy/` in the package this came in, or
-`install.sh`). An app run on a Cobalt without it says so on the first screen
-rather than failing quietly.
+A WebBites account and Wi-Fi on the Kobo. Install it from the Cobalt App Store
+like any other app.
 
 ## Sign in
 

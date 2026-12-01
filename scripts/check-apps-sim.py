@@ -396,6 +396,12 @@ def run_app(app, kobo, out, environment, timeout, bare=False, route_override=Non
             # Real dice come from the operating system, so a route that says
             # what was rolled needs the fixture source rather than chance.
             env['KOBO_BACKGAMMON_SEED'] = '7'
+        if app == 'draft':
+            # The simulator models no Bluetooth unless asked, and puts no
+            # keyboard within its reach unless asked for that too.
+            env['KOBO_SIM_BACKENDS'] = ('network,battery-read,frontlight-control,wifi-control,'
+                                        'cover-sensor,library,bluetooth-control')
+            env['KOBO_SIM_KEYBOARD'] = '1'
         if app == 'audiobook':
             # The simulator models no audio or Bluetooth unless asked, and a
             # player with neither is a banner saying so.

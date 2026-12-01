@@ -352,6 +352,24 @@ impl Keyboard {
         Some(Pressed::Edited)
     }
 
+    /// Types `character` as a connected keyboard does: straight into the
+    /// text, whatever layer the keys on the panel are showing.
+    ///
+    /// The shift on the panel is left as it is. It belongs to the next key
+    /// tapped there, and a capital typed on a real keyboard arrived already
+    /// capital.
+    pub fn type_character(&mut self, character: char) -> Pressed {
+        self.push(character);
+        Pressed::Edited
+    }
+
+    /// Removes the last character, as the backspace of a connected keyboard
+    /// does and as [`BACKSPACE`] does on the panel.
+    pub fn erase(&mut self) -> Pressed {
+        self.text.pop();
+        Pressed::Edited
+    }
+
     /// The character this key would type right now, without typing it.
     ///
     /// A terminal needs this: a keystroke there is sent to a program the
@@ -507,6 +525,23 @@ mod tests {
 
     fn tap(keyboard: &mut Keyboard, name: &str) -> Option<Pressed> {
         keyboard.press(ActionId::from_name(name))
+    }
+
+    #[test]
+    fn a_connected_keyboard_types_past_the_layer_and_leaves_the_shift_alone() {
+        let mut keyboard = Keyboard::new();
+        tap(&mut keyboard, "kb.shift");
+        assert_eq!(keyboard.type_character('%'), Pressed::Edited);
+        assert_eq!(keyboard.type_character('é'), Pressed::Edited);
+        assert_eq!(keyboard.text(), "%é");
+        assert!(keyboard.is_shifted());
+        assert_eq!(keyboard.layer(), Layer::Letters);
+        assert_eq!(keyboard.erase(), Pressed::Edited);
+        assert_eq!(keyboard.text(), "%");
+        for _ in 0..MAX_TEXT + 8 {
+            keyboard.type_character('x');
+        }
+        assert_eq!(keyboard.count(), MAX_TEXT);
     }
 
     #[test]

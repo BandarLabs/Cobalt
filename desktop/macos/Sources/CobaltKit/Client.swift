@@ -169,7 +169,17 @@ public final class Client: Sendable {
     /// - Parameter progressed: called with the bytes gone and the bytes in
     ///   all, on no particular thread.
     public func upload(file: URL, named name: String, progressed: @escaping @Sendable (Int64, Int64) -> Void) async throws -> Upload {
-        var request = try request("/api/send/file", ["name": name], method: "POST", within: patience.uploadSilence)
+        try await upload(file: file, named: name, to: "/api/send/file", progressed: progressed)
+    }
+
+    /// Hands over a dictionary to install, which the server takes only as
+    /// one of the two kinds that are whole in one file.
+    public func uploadDictionary(file: URL, named name: String) async throws -> Upload {
+        try await upload(file: file, named: name, to: "/api/dictionaries/file") { _, _ in }
+    }
+
+    private func upload(file: URL, named name: String, to path: String, progressed: @escaping @Sendable (Int64, Int64) -> Void) async throws -> Upload {
+        var request = try request(path, ["name": name], method: "POST", within: patience.uploadSilence)
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let watcher = UploadWatcher(progressed)
         do {
@@ -200,6 +210,55 @@ public final class Client: Sendable {
         var body: [String: Field] = [:]
         if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
         return try await (change("/api/send/queue", body) as JobStarted).job
+    }
+
+    /// Takes one waiting thing out of the queue without sending it.
+    public func forgetWaiting(_ id: String) async throws -> SendInfo {
+        try await change("/api/send/forget", ["id": .text(id)])
+    }
+
+    public func setBackgroundSending(_ on: Bool) async throws -> SendInfo {
+        try await change("/api/send/background", ["on": .flag(on)])
+    }
+
+    /// The dictionaries on a reader on the cable, read from its card.
+    public func dictionaries(volume: String) async throws -> Dictionaries {
+        try await ask("/api/dictionaries", ["volume": volume])
+    }
+
+    public func installDictionary(volume: String, upload: Int) async throws -> Int {
+        try await (change("/api/dictionaries/install", ["volume": .text(volume), "upload": .number(upload)]) as JobStarted).job
+    }
+
+    public func removeDictionary(volume: String, name: String) async throws -> Dictionaries {
+        try await change("/api/dictionaries/remove", ["volume": .text(volume), "name": .text(name)])
+    }
+
+    /// Starts `kobo update` on the channel this computer was installed from.
+    public func update() async throws -> Int {
+        try await (change("/api/update", [:]) as JobStarted).job
+    }
+
+    /// Starts `kobo doctor` against a saved reader, over Wi-Fi.
+    public func checkReader(_ reader: String?) async throws -> Int {
+        var body: [String: Field] = [:]
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await (change("/api/reader/check", body) as JobStarted).job
+    }
+
+    /// What `kobo report` writes, as text.
+    public func report() async throws -> String {
+        try await (ask("/api/report") as ReportAnswer).text
+    }
+
+    /// Starts `kobo connect` for an account app. The token is in the body
+    /// of the one request and is handed to the command on its input.
+    public func connect(app: String, server: String, username: String, token: String, reader: String?) async throws -> Int {
+        var body: [String: Field] = ["app": .text(app), "token": .text(token)]
+        if !server.isEmpty { body["server"] = .text(server) }
+        if !username.isEmpty { body["username"] = .text(username) }
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await (change("/api/apps/connect", body) as JobStarted).job
     }
 
     public func job(_ id: Int, from offset: Int) async throws -> JobReport {
