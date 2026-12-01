@@ -87,6 +87,9 @@ The draft stays on the reader.
   about four million characters of drafts; past that, **New** asks you to
   copy some to your computer and delete them.
 - Text is plain. There is no bold, italic or heading.
+- A run of letters with no space or hyphen in it that is longer than a line,
+  such as a long web address, is cut off at the edge of the page. It is whole
+  in the draft and in the copy for your computer.
 
 ## Permissions
 

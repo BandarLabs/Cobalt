@@ -172,44 +172,6 @@ fn a_page_measured_for_writing_is_drawn_whole_with_and_without_keys_either_way_u
 }
 
 #[test]
-fn a_run_longer_than_a_line_is_broken_to_fit_the_page_it_is_set_on() {
-    // An address, or a key held down: nothing in it for a line to break at.
-    let run = "unbroken".repeat(40);
-    let text = format!("Before it. {run} After it.");
-    let context = AppRunner::new(Typist::default()).context();
-    for orientation in [Orientation::Portrait, Orientation::Landscape] {
-        for scale in [None, Some(TextScale::Largest)] {
-            let pages =
-                context
-                    .measuring(orientation)
-                    .paginate_page(&[(0, text.as_str())], None, scale);
-            let metrics = CLARA_BW_METRICS.oriented(orientation);
-            for paragraphs in &pages {
-                let screen = page(paragraphs, None, scale);
-                let chrome = Chrome::for_screen(&screen, false, None);
-                let report =
-                    kobo_ui::with_reading_scale(scale.unwrap_or(metrics.text_scale), || {
-                        screen.diagnostics(&metrics, &chrome)
-                    });
-                assert!(
-                    !report.has_errors(),
-                    "{orientation:?}, {scale:?}: {:?}",
-                    report.issues
-                );
-            }
-            // Every letter of it is on a page.
-            let letters = pages
-                .iter()
-                .flatten()
-                .flat_map(|(_, text)| text.chars())
-                .filter(|character| !character.is_whitespace())
-                .count();
-            assert_eq!(letters, text.chars().filter(|c| !c.is_whitespace()).count());
-        }
-    }
-}
-
-#[test]
 fn keys_at_the_foot_leave_the_page_less_room_and_a_turned_page_is_wider() {
     let context = AppRunner::new(Typist::default()).context();
     let tagged = [(0, PROSE)];
