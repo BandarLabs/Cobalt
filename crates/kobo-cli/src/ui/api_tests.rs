@@ -1507,6 +1507,300 @@ fn background_sending_is_turned_on_and_off_and_the_answer_says_which() {
     assert_eq!(off.json()["background"]["on"], false);
 }
 
+fn installed(version: &str, channel: &str, running: bool) -> crate::InstalledHost {
+    crate::InstalledHost {
+        channel: channel.to_owned(),
+        version: version.to_owned(),
+        app: Some(PathBuf::from("/hosts/selected/Cobalt.app")),
+        running,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn this_computer_is_updated_on_the_channel_it_was_installed_from_and_only_by_the_selected_command()
+{
+    let (running, desk) = running("update");
+    let page = running.open();
+    // Built from source: there is no installation for an update to replace.
+    assert!(page.get("/api/state").json()["computer"]["update"].is_null());
+    let reply = page.post("/api/update", "{}");
+    assert_eq!((reply.status, reply.kind().as_str()), (409, "refused"));
+    assert!(desk.commands().is_empty());
+
+    *desk.host.lock().expect("host") = Some(installed("0.3.48", "beta", true));
+    let update = page.get("/api/state").json()["computer"]["update"].clone();
+    assert_eq!(update["channel"], "beta");
+    assert_eq!(update["installed"], "0.3.48");
+    assert_eq!(update["running"], true);
+    // A channel named by the page changes nothing: the installation's own
+    // is the one the command is given.
+    let reply = page.post("/api/update", &json!({ "channel": "stable" }).to_string());
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Updating Cobalt on this computer");
+    assert_eq!(report["kind"], "computer");
+    assert_eq!(desk.commands(), ["update --channel beta"]);
+
+    // The update has selected another host, and this server is now the old
+    // one. Running the updater from it again would be refused by the
+    // command, so the window is told what is true before it tries.
+    *desk.host.lock().expect("host") = Some(installed("0.3.49", "beta", false));
+    let state = page.get("/api/state").json();
+    assert_eq!(state["computer"]["update"]["installed"], "0.3.49");
+    assert_eq!(state["computer"]["update"]["running"], false);
+    assert_eq!(
+        state["computer"]["update"]["app"],
+        "/hosts/selected/Cobalt.app"
+    );
+    let reply = page.post("/api/update", "{}");
+    assert_eq!((reply.status, reply.kind().as_str()), (409, "refused"));
+    assert!(reply.error().contains("0.3.49"), "{}", reply.error());
+    assert_eq!(desk.commands().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_saved_reader_is_checked_by_its_name_and_a_computer_with_none_saved_checks_nothing() {
+    let (running, desk) = running("check");
+    let page = running.open();
+    let reply = page.post("/api/reader/check", "{}");
+    assert_eq!((reply.status, reply.kind().as_str()), (409, "refused"));
+
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let reply = page.post("/api/reader/check", "{}");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Checking the reader");
+    assert_eq!(report["kind"], "send");
+    assert_eq!(desk.commands(), ["wait --reader kobo --timeout 20"]);
+
+    // With two saved there is no one reader to mean, and a name that is not
+    // in the store never reaches the command line.
+    save(&desk, "N365Z9Y8X7W6V", "study");
+    assert_eq!(page.post("/api/reader/check", "{}").status, 400);
+    for name in ["attic", "--device", "kobo; sync"] {
+        let reply = page.post("/api/reader/check", &json!({ "reader": name }).to_string());
+        assert_eq!(reply.status, 400, "{name:?}");
+    }
+    let reply = page.post(
+        "/api/reader/check",
+        &json!({ "reader": "study" }).to_string(),
+    );
+    page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(
+        desk.commands().last().expect("a run"),
+        "wait --reader study --timeout 20"
+    );
+    assert_eq!(desk.commands().len(), 2);
+}
+
+#[test]
+fn the_report_is_the_one_the_command_writes_and_asking_for_it_starts_nothing() {
+    let (running, desk) = running("report");
+    let page = running.open();
+    let reply = page.get("/api/report");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["text"], "a report with no paths in it\n");
+    assert!(desk.commands().is_empty());
+    assert!(page.get("/api/state").json()["jobs"]
+        .as_array()
+        .expect("jobs")
+        .is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_account_is_connected_with_its_token_on_standard_input_and_never_on_the_command_line() {
+    let (running, desk) = running("connect");
+    let page = running.open();
+    let connect = |body: serde_json::Value| page.post("/api/apps/connect", &body.to_string());
+    let token = "eyJ0eXAiOiJKV1QifQ.long-lived";
+    for refused in [
+        json!({ "app": "almanac", "server": "https://ha.example", "token": token }),
+        json!({ "app": "Home Panel", "server": "https://ha.example", "token": token }),
+        json!({ "app": "homepanel", "server": "ha.example?x=1", "token": token }),
+        json!({ "app": "homepanel", "server": "https://ha.example", "token": "" }),
+        json!({ "app": "homepanel", "server": "https://ha.example", "token": "a\nb" }),
+        json!({ "app": "homepanel", "server": "https://ha.example", "token": "x".repeat(kobo_protocol::MAX_APP_SECRET_BYTES + 1) }),
+        json!({ "app": "homepanel", "server": "https://ha.example", "token": token, "reader": "attic" }),
+        json!({ "app": "calibre-web", "server": "https://books.example", "token": "secret" }),
+        json!({ "app": "calibre-web", "server": "https://books.example", "username": "a:b", "token": "secret" }),
+    ] {
+        let reply = connect(refused.clone());
+        assert_eq!(reply.status, 400, "{refused}");
+    }
+    assert!(desk.commands().is_empty());
+
+    let reply =
+        connect(json!({ "app": "homepanel", "server": " ha.example:8123/ ", "token": token }));
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Connecting Home Panel");
+    assert_eq!(report["kind"], "send");
+    assert_eq!(
+        desk.commands(),
+        ["connect homepanel --server https://ha.example:8123 --stdin"]
+    );
+    let handed = fs::read_to_string(desk.root.join("kobo.input")).expect("the token arrived");
+    assert_eq!(handed, token);
+    assert!(!report["text"].as_str().expect("text").contains(token));
+
+    // A service with one address is not asked for it, and one that signs in
+    // with a name and a password is given the name as its own word.
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let reply = connect(
+        json!({ "app": "zotero-reader", "server": "https://elsewhere.example", "token": "key", "reader": "kobo" }),
+    );
+    page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(
+        desk.commands().last().expect("a run"),
+        "connect zotero-reader --stdin --reader kobo"
+    );
+    let reply = connect(
+        json!({ "app": "calibre-web", "server": "https://books.example", "username": "ada", "token": "secret" }),
+    );
+    page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(
+        desk.commands().last().expect("a run"),
+        "connect calibre-web --server https://books.example/opds --username ada --stdin"
+    );
+}
+
+/// Puts a Cobalt dictionary of one entry on a plugged-in reader's card.
+fn shelve(volume: &Path, file: &str) -> u64 {
+    let folder = volume.join(".adds/cobalt/dictionaries");
+    fs::create_dir_all(&folder).expect("dictionaries folder");
+    let text = "apple\ta fruit that grows on a tree\n";
+    fs::write(folder.join(file), text).expect("dictionary");
+    text.len() as u64
+}
+
+#[cfg(unix)]
+#[test]
+fn a_readers_dictionaries_are_listed_from_its_card_and_removed_only_by_a_name_it_lists() {
+    let (running, desk) = running("dictionaries");
+    let page = running.open();
+    let reader = desk.plug("reader", CLARA_BW, Some("0.3.37"));
+    let listing = format!(
+        "/api/dictionaries?volume={}",
+        query_value(&reader.to_string_lossy())
+    );
+    let empty = page.get(&listing).json();
+    assert_eq!(empty["dictionaries"], json!([]));
+    assert_eq!(empty["most_files"], kobo_dict::MAX_DICTIONARIES);
+    assert_eq!(empty["most_bytes"], kobo_dict::MAX_TOTAL_BYTES);
+
+    let bytes = shelve(&reader, "webster.tsv");
+    let answer = page.get(&listing).json();
+    let listed = answer["dictionaries"].as_array().expect("dictionaries");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["files"], 1);
+    assert_eq!(listed[0]["bytes"], bytes);
+    assert_eq!(listed[0]["unloaded"], 0);
+    assert_eq!(answer["files"], 1);
+    assert_eq!(answer["bytes"], bytes);
+    let name = listed[0]["name"].as_str().expect("a name").to_owned();
+    // Nothing was run to find any of that out.
+    assert!(desk.commands().is_empty());
+
+    // A reader this server did not find for itself has no dictionaries to
+    // list, wherever the page says it is.
+    assert_eq!(page.get("/api/dictionaries?volume=%2Ftmp").status, 404);
+
+    let remove = |name: &str| {
+        page.post(
+            "/api/dictionaries/remove",
+            &json!({ "volume": reader.to_string_lossy(), "name": name }).to_string(),
+        )
+    };
+    for unlisted in ["Oxford", "--volume", "../webster", ""] {
+        assert_eq!(remove(unlisted).status, 404, "{unlisted:?}");
+    }
+    assert!(desk.commands().is_empty());
+    let reply = remove(&name);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["removed"], name.as_str());
+    assert_eq!(
+        desk.commands(),
+        [format!("dict remove {name} --volume {}", reader.display())]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dictionary_is_received_whole_in_one_file_and_installed_from_a_folder_of_its_own() {
+    let (running, desk) = running("dictionary-install");
+    let page = running.open();
+    let reader = desk.plug("reader", CLARA_BW, Some("0.3.37"));
+    // A StarDict dictionary is three files, and one of them alone is told
+    // what to do about it before a byte of it is kept.
+    let alone = page.post_bytes(
+        "/api/dictionaries/file?name=oxford.ifo",
+        b"StarDict's dict ifo file",
+    );
+    assert_eq!(
+        (alone.status, alone.kind().as_str()),
+        (422, "unsupported_file")
+    );
+    assert!(alone.error().contains(".zip"), "{}", alone.error());
+    let other = page.post_bytes("/api/dictionaries/file?name=notes.md", b"# notes");
+    assert_eq!(
+        (other.status, other.kind().as_str()),
+        (422, "unsupported_file")
+    );
+    assert!(Desk::listing(&desk.root.join("scratch")).is_empty());
+
+    let received = page
+        .post_bytes(
+            "/api/dictionaries/file?name=..%2F-Webster.TSV",
+            b"apple\ta fruit\n",
+        )
+        .json();
+    assert_eq!(received["name"], "Webster.TSV");
+    assert_eq!(received["bytes"], 14);
+    let install = |upload: &serde_json::Value| {
+        page.post(
+            "/api/dictionaries/install",
+            &json!({ "volume": reader.to_string_lossy(), "upload": upload }).to_string(),
+        )
+    };
+    let reply = install(&received["upload"]);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Installing a dictionary");
+    assert_eq!(report["kind"], "reader");
+    assert_eq!(report["volume"], reader.to_string_lossy().as_ref());
+    assert_eq!(
+        desk.commands(),
+        [format!(
+            "dict install Webster.TSV --volume {}",
+            reader.display()
+        )]
+    );
+    // The command ran beside the file and nothing else, and the file is
+    // gone now that it has.
+    assert!(report["text"]
+        .as_str()
+        .expect("text")
+        .contains("beside: Webster.TSV \n"));
+    assert!(Desk::listing(&desk.root.join("scratch")).is_empty());
+    // A received file is installed once.
+    assert_eq!(install(&received["upload"]).status, 404);
+
+    // Nothing is received for a card that will not take it.
+    desk.room.lock().expect("room").writable = Some(false);
+    let again = page
+        .post_bytes("/api/dictionaries/file?name=webster.zip", b"PK")
+        .json();
+    let refused = install(&again["upload"]);
+    assert_eq!(
+        (refused.status, refused.kind().as_str()),
+        (409, "read_only")
+    );
+    assert_eq!(desk.commands().len(), 1);
+}
+
 #[test]
 fn a_job_that_is_not_remembered_is_not_found() {
     let (running, _desk) = running("job-missing");

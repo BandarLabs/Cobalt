@@ -73,7 +73,7 @@ data:
 
 ![The Browser place: Chrome and Safari set up for Send to Kobo, Firefox not yet](media/desktop/mac-browser.png)
 
-![The Send place: a comic on its way to the reader, a field for a web article, and two articles waiting](media/desktop/mac-send.png)
+![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send.png)
 
 The window says what it finds when things are not as expected: a reader that
 is plugged in but has not been told to connect, a drive macOS will not let
@@ -123,6 +123,14 @@ running that command:
 | Send Now | `kobo queue send` |
 | Remove a waiting book or article | `kobo queue remove NUMBER` |
 | Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
+| List, add and remove a plugged-in reader's dictionaries (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` |
+| Connect an app's account, such as Home Panel's (Mac app) | `kobo connect APP` |
+| Update Cobalt on this computer (Mac app) | `kobo update` |
+| Check that a saved reader answers over Wi-Fi (Mac app) | `kobo wait --reader NAME --timeout 20` |
+| Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
+
+The five marked Mac app are in the Mac app's menus, its Reader place and its app pages.
+The page a browser shows does not have them yet.
 
 `kobo COMMAND --help` describes each one, and `kobo help` lists them all.
 
