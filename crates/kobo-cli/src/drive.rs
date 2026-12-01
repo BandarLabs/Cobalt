@@ -257,6 +257,10 @@ impl Driver {
             "restart" => self.post_and_settle("/restart", rest),
             "companion" => run_companion(rest),
             "page" => self.post_and_settle("/input", &format!("page {rest}")),
+            // A keyboard connected to the reader: a run of text typed a key
+            // at a time, or one key by name, such as `key ctrl+backspace`.
+            "keys" => self.post_and_settle("/input", &format!("keys {rest}")),
+            "key" => self.post_and_settle("/input", &format!("press {rest}")),
             "scenario" => self.post("/scenario", rest),
             // An article arriving, through the same inbox a companion writes.
             "notice" => self.post_and_settle("/notice", rest),
@@ -293,6 +297,8 @@ impl Driver {
                 | "tap-paged"
                 | "tap-at"
                 | "type"
+                | "keys"
+                | "key"
                 | "wait-for"
                 | "wait-for-id"
                 | "wait-idle"

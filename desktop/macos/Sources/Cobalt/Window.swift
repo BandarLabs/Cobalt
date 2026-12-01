@@ -8,7 +8,6 @@ import UniformTypeIdentifiers
 struct RootView: View {
     @EnvironmentObject private var store: Companion
     @EnvironmentObject private var desk: Desk
-    @State private var dropping = false
 
     var body: some View {
         NavigationSplitView {
@@ -21,14 +20,13 @@ struct RootView: View {
         // The whole window takes a dropped file or link, wherever in it the
         // owner lets go, because nobody aims at a box when the window is
         // the obvious target.
-        .onDrop(of: [.fileURL, .url], isTargeted: $dropping) { providers in
+        .onDrop(of: [.fileURL, .url], isTargeted: $desk.dropping) { providers in
             Drops.take(providers, into: store)
         }
         .overlay {
-            if dropping {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Paper.accent, lineWidth: 3)
-                    .padding(3)
+            if desk.dropping {
+                DropSheet(reader: store.send.info?.readers.count == 1 ? store.send.info?.readers.first?.name : nil, model: store.chosen.reader?.model ?? "")
+                    .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
         }
@@ -54,11 +52,30 @@ struct RootView: View {
                 // way every other pane does and scrolls beneath the banner.
                 place.safeAreaInset(edge: .top, spacing: 0) {
                     if let trouble = store.versionTrouble {
-                        VersionBanner(trouble: trouble)
+                        Banner(text: trouble.detail) {}
+                    } else if let newer = store.newerInstalled, !updateIsSayingSo {
+                        // An update has finished under this window, here or
+                        // in a terminal. It is said in every place because
+                        // it is true in every place, and left out only
+                        // where the finished update is on screen saying it.
+                        Banner(text: "Cobalt \(newer.installed) is installed on this computer. This window is still \(store.computer?.kobo ?? "the release before it").") {
+                            if newer.app != nil {
+                                Button("Open Cobalt \(newer.installed)") { Relaunch.open(newer) }
+                                    .buttonStyle(InkButtonStyle())
+                                    .fixedSize()
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// Whether the Reader place is showing an update that has finished
+    /// well, with its own button to open what it installed.
+    private var updateIsSayingSo: Bool {
+        guard store.place == .reader, store.errand.open == .update, let job = store.errand.job else { return false }
+        return !job.running && job.ok == true
     }
 
     @ViewBuilder
@@ -81,10 +98,42 @@ struct RootView: View {
     }
 }
 
-/// The app and the kobo command being of different releases, said across
-/// the top of whichever place is open, because it is true of all of them.
-private struct VersionBanner: View {
-    var trouble: VersionTrouble
+/// What the window becomes while something is held over it: a sheet of
+/// paper with a dashed edge, the reader, and where the thing will go.
+///
+/// The whole window is the target, so the whole window says so. A coloured
+/// line round the edge was easy to miss against the sidebar's own glass,
+/// and said nothing about what letting go would do.
+private struct DropSheet: View {
+    /// The one saved reader, when there is exactly one to name.
+    var reader: String?
+    var model: String
+
+    var body: some View {
+        ZStack {
+            Paper.ground.opacity(0.96)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Paper.ink.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [7, 5]))
+                .padding(14)
+            VStack(spacing: 18) {
+                ReaderDrawing(model: model, screen: .page, cabled: false, scale: 1.25)
+                Text(reader.map { "Let go to send it to “\($0)”" } ?? "Let go to send it to the reader")
+                    .font(Paper.serif(24))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(40)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Something that is true of every place, said across the top of whichever
+/// one is open: the app and the kobo command being of different releases,
+/// or a newer release having been installed under the window.
+private struct Banner<Action: View>: View {
+    var text: String
+    @ViewBuilder var action: Action
 
     var body: some View {
         // The sentence is left to wrap as the width allows and is not
@@ -95,10 +144,11 @@ private struct VersionBanner: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(.body.weight(.medium))
                 .accessibilityHidden(true)
-            Text(trouble.detail)
+            Text(text)
                 .font(.callout)
                 .lineLimit(4)
             Spacer(minLength: 0)
+            action
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)

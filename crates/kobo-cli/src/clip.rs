@@ -33,10 +33,14 @@ web page, and of the abstract with a note where it does not.
 
 The book goes to your Kobo's Articles shelf, the saved reader unless a
 target is named. A reader that is asleep or away gets it later: it waits on
-this computer until kobo clip sync, Sync on the reader's Articles shelf, or
-the next clip that finds the reader awake. --later keeps it waiting without
-trying now. --out saves it to a file or folder on this computer instead and
-sends nothing.
+this computer and goes over the next time the reader is on Wi-Fi, if
+background sending is on (kobo queue background on) or Cobalt is open. Sync
+on the reader's Articles shelf fetches it too, and so does the next clip that
+finds the reader awake. --later keeps it waiting without trying now. --out
+saves it to a file or folder on this computer instead and sends nothing.
+
+kobo clip sync sends what is waiting now, books kept by kobo send among it.
+kobo queue lists what is waiting and removes what was sent by mistake.
 
 install adds Send to Kobo to a browser's toolbar and right-click menu, and
 uninstall takes it away again.";
@@ -167,17 +171,15 @@ fn clip(arguments: &[String]) -> Result<String, String> {
                     )
                 };
                 if also > 0 {
-                    said.push_str(&format!(
-                        " {} that had been waiting went with it.",
-                        delivery::articles_word(also)
-                    ));
+                    said.push_str(&format!(" {also} more that had been waiting went with it."));
                 }
                 said
             }
             delivery::Landing::Waiting { why } => format!(
-                "Waiting for your Kobo: {}. {why}{}It goes over with kobo clip sync, with Sync on the reader's Articles shelf, or with the next clip that finds the reader awake.",
+                "Waiting for your Kobo: {}. {why}{}{}",
                 clipping.title,
-                if why.is_empty() { "" } else { " " }
+                if why.is_empty() { "" } else { " " },
+                super::books::GOES_LATER
             ),
         }
     };
@@ -331,7 +333,30 @@ fn sync(arguments: &[String]) -> Result<(), String> {
             delivery::Reader::Device(super::targets::resolve_nickname(&name)?)
         }
     };
-    let report = delivery::sync(&delivery::queue_folder(), &reader, SYNC_PATIENCE);
+    let queue = delivery::queue_folder();
+    // A book kept for one reader must not land on another. The reader is
+    // asked who it is only when something waiting is particular about that,
+    // so a queue of articles, which go to whichever reader is named, costs
+    // the same one connection it always has.
+    let serial = match &reader {
+        delivery::Reader::Device(host)
+            if delivery::waiting(&queue)
+                .iter()
+                .any(|entry| entry.reader.is_some()) =>
+        {
+            super::targets::probe_serial(host)
+        }
+        _ => None,
+    };
+    let report = delivery::sync_for(
+        &queue,
+        &reader,
+        SYNC_PATIENCE,
+        delivery::Addressed {
+            serial: serial.as_deref(),
+            unnamed: true,
+        },
+    );
     if json {
         println!("{}", report.to_json());
         return Ok(());
@@ -339,28 +364,26 @@ fn sync(arguments: &[String]) -> Result<(), String> {
     if let Some(detail) = &report.detail {
         eprintln!("{detail}");
     }
-    if report.delivered.is_empty() && report.waiting == 0 {
-        println!("Nothing is waiting to go to your Kobo.");
+    let owed = report.waiting.saturating_sub(report.elsewhere);
+    if report.delivered.is_empty() && owed == 0 {
+        println!("Nothing is waiting to go to {}.", reader.label());
         return Ok(());
     }
     if !report.delivered.is_empty() {
-        println!(
-            "Landed on your Kobo: {}.",
-            delivery::articles_word(report.delivered.len())
-        );
+        println!("Landed on your Kobo: {}.", report.landed_words());
         for title in &report.delivered {
             println!("  {title}");
         }
     }
-    if report.waiting > 0 {
-        let reason = report.problem.as_deref().unwrap_or("");
+    if owed > 0 {
+        let reason = report.problem.as_deref().unwrap_or(
+            "There was not the time for the larger books in one sync; kobo queue send takes \
+             as long as they need.",
+        );
         return Err(format!(
-            "{} still waiting for {}. {reason}",
-            delivery::articles_word(report.waiting),
+            "{owed} still waiting for {}. {reason}",
             reader.label()
-        )
-        .trim_end()
-        .to_owned());
+        ));
     }
     Ok(())
 }

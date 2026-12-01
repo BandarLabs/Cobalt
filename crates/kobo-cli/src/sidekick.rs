@@ -51,7 +51,22 @@ const DEVICE_TRUST: &str = "/mnt/onboard/.adds/cobalt/trust";
 const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
 const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet]\n\
-                     \x20      kobo sidekick setup [AGENT] | run [--foreground] | status | stop | sample | test";
+                     \x20      kobo sidekick setup [AGENT] | run [--foreground] | status | stop | sample | test\n\
+                     \n\
+                     The helper on this computer that the reader's Sidekick and Deck apps talk to: a\n\
+                     coding agent's questions are answered from the reader, and Deck's pads run here.\n\
+                     \n\
+                     \x20 init     Pair Sidekick, Deck, Books and Paperterm on the reader with this\n\
+                     \x20          computer. kobo sidekick init --help says how the address is chosen.\n\
+                     \x20 setup    Add the helper's hook to an agent, claude when none is named.\n\
+                     \x20 run      Start the helper in the background. --foreground keeps it in this\n\
+                     \x20          terminal and shows what it says.\n\
+                     \x20 status   Whether the helper is running and whether a reader is watching.\n\
+                     \x20 stop     Stop the helper this command started.\n\
+                     \x20 sample   Run the helper with made-up questions, to see the reader's side\n\
+                     \x20          with no agent set up.\n\
+                     \x20 test     Send the running helper one harmless question and print the answer\n\
+                     \x20          the reader gives.";
 
 /// What `kobo sidekick init --help` prints: the usage, and what each way of
 /// choosing this computer's address means for where the pairing works.

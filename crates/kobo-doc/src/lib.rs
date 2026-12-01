@@ -186,11 +186,24 @@ pub enum Block {
     /// Something whose line breaks and spaces are the point: a poem, a
     /// listing, an address. Never re-wrapped.
     Preformatted(String),
-    /// One item of a list. `ordered` decides whether the marker is a number or
-    /// a bullet; the number itself is the item's position, worked out when it
-    /// is drawn, so that inserting an item cannot leave the list numbered
-    /// wrongly.
-    Item { ordered: bool, text: String },
+    /// One item of a list.
+    ///
+    /// Its mark, a bullet or its number, leads the text, written there by
+    /// whatever read the list. A mark was once left to be worked out when the
+    /// item was drawn, and nothing ever drew one: every list in every book
+    /// came out as bare lines, and a numbered procedure lost its numbers. In
+    /// the text it is found by a search, copied with the item and counted in
+    /// its length like any other character, and [`item_mark_len`] says where
+    /// it ends for whoever sets the words after it in line with each other.
+    ///
+    /// `depth` is how many lists the item sits inside, from one. A contents
+    /// page is three lists deep and reads as nothing but a column of titles
+    /// with the nesting thrown away.
+    Item {
+        ordered: bool,
+        text: String,
+        depth: u8,
+    },
     /// Text belonging to the illustration immediately before it.
     Caption(String),
     /// A picture the book set into its text.
@@ -245,6 +258,44 @@ pub enum Block {
     /// asks for the next chapter means the next file, even when the author
     /// never wrote a heading at the top of it.
     Break,
+}
+
+/// The deepest a list item is set. A list nested further than this is drawn
+/// at this depth: every level costs a column of the page, and a sixth level
+/// on a six-inch panel leaves its words a few characters to a line.
+pub const MAX_LIST_DEPTH: u8 = 5;
+
+/// How many bytes at the start of a list item's text are its mark: a bullet
+/// or a number, and the space after it. Zero for an item with none.
+///
+/// What is asked by whatever hangs an item's mark out to the left of its
+/// words. A number written by the book's own generator, `1)` or `iv.`-less
+/// `12.`, counts as much as one written here, because it reads as one.
+#[must_use]
+pub fn item_mark_len(text: &str) -> usize {
+    // A task's box is its mark: "[x] done" has no bullet beside it.
+    if text.starts_with("[x] ") || text.starts_with("[ ] ") {
+        return 4;
+    }
+    let mut characters = text.char_indices();
+    let Some((_, first)) = characters.next() else {
+        return 0;
+    };
+    let after_mark = if matches!(first, '\u{2022}' | '\u{25e6}' | '\u{2013}') {
+        first.len_utf8()
+    } else if first.is_ascii_digit() {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        match text.as_bytes().get(digits) {
+            Some(b'.' | b')') if digits <= 4 => digits + 1,
+            _ => return 0,
+        }
+    } else {
+        return 0;
+    };
+    match text.as_bytes().get(after_mark) {
+        Some(b' ') => after_mark + 1,
+        _ => 0,
+    }
 }
 
 /// Inline emphasis retained from HTML/XHTML instead of flattened away.
@@ -822,7 +873,11 @@ impl Builder {
                     },
                     Block::Paragraph(_) => Block::Paragraph(text),
                     Block::Quote(_) => Block::Quote(text),
-                    Block::Item { ordered, .. } => Block::Item { ordered, text },
+                    Block::Item { ordered, depth, .. } => Block::Item {
+                        ordered,
+                        text,
+                        depth: depth.clamp(1, MAX_LIST_DEPTH),
+                    },
                     Block::Caption(_) => Block::Caption(text),
                     Block::Preformatted(_)
                     | Block::Picture { .. }

@@ -42,6 +42,7 @@
       "id": "everyday",
       "title": "Everyday tools",
       "apps": [
+        "draft",
         "fieldbook",
         "flashcards",
         "grimoire",
@@ -256,6 +257,50 @@
       {
         "name": "deck/run-finished.png",
         "caption": "Run finished",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "draft": [
+      {
+        "name": "draft.png",
+        "caption": "The paragraph being written is in full ink",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "draft/keys.png",
+        "caption": "The keys on the panel, when there is no keyboard",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "draft/sideways.png",
+        "caption": "Sideways, for a reader standing behind a keyboard",
+        "width": 1448,
+        "height": 1072
+      },
+      {
+        "name": "draft/menu.png",
+        "caption": "The menu, under the bar at the top of the page",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "draft/keyboard-connected.png",
+        "caption": "A Bluetooth keyboard, paired and connected from the app",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "draft/drafts.png",
+        "caption": "Drafts, named by their first words",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "draft/copy-ready.png",
+        "caption": "A copy ready for your computer",
         "width": 1072,
         "height": 1448
       }

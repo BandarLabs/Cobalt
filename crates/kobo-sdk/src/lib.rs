@@ -15,6 +15,8 @@ mod controls_fit_tests;
 #[cfg(test)]
 mod kept_input_tests;
 #[cfg(test)]
+mod key_tests;
+#[cfg(test)]
 mod load_result_tests;
 #[cfg(test)]
 mod segmented_tests;
@@ -36,12 +38,17 @@ pub use kobo_protocol::{
     MAX_RADIO_NAME, MAX_SHELF_CHUNK, MAX_SHELL_CHUNK, MAX_STORE_KEYS, MAX_STORE_VALUE,
     MAX_TASK_BYTES, MAX_URL_LEN,
 };
+/// A key pressed on a connected keyboard, as [`KoboApp::on_key`] hears it.
+pub use kobo_protocol::{Key, KeyModifiers, KeyPress, HOLD_VERSION, KEYBOARD_VERSION};
 /// The runtime's notices, as the launcher shows them.
 pub use kobo_protocol::{Notice, NoticeList, NoticeTarget, MAX_NOTICES, NOTICES_VERSION};
 pub use kobo_protocol::{SecretTarget, TextOutcome, TEXT_ENTRY_VERSION};
 /// The three marks a word game prints on a tile and on its key.
 pub use kobo_ui::CellTone;
 pub use kobo_ui::QuoteRole;
+/// The steps a page of prose can be set at, for a screen that gives its
+/// words a size of their own with `Screen::with_text_scale`.
+pub use kobo_ui::TextScale;
 pub use kobo_ui::{
     document_preview, stamp_format_badge, terminal_grid, terminal_grid_for, typographic_cover,
     Accent, ActionId, BandAlign, BandSlot, BannerLevel, BarAction, BarStyle, BottomAction, Caret,
@@ -530,6 +537,10 @@ pub enum Command {
     SetScreen(Screen),
     /// Requests a logical viewport direction for this app session.
     SetOrientation(Orientation),
+    /// Asks for, or stops asking for, the keys of a connected keyboard.
+    ListenForKeys(bool),
+    /// Asks to be told, or stops asking to be told, how the reader is held.
+    WatchOrientation(bool),
     SuspendReady {
         generation: u64,
         ready: bool,
@@ -597,6 +608,62 @@ impl Context {
     /// [`DisplayMetrics::oriented`] for the direction they request.
     pub fn set_orientation(&mut self, orientation: Orientation) {
         self.commands.push(Command::SetOrientation(orientation));
+    }
+
+    /// A context that measures for the panel held `orientation`, and does
+    /// nothing else.
+    ///
+    /// Everything that paginates measures against this context's panel, which
+    /// is the panel as the runtime first described it: upright. An
+    /// application that asked for [`Orientation::Landscape`] draws on a panel
+    /// that is wider than it is tall, so its lists and its pages have to be
+    /// measured that way too, every one of them and not only its prose, which
+    /// is all [`Self::paginate_oriented`] covers.
+    ///
+    /// Only for measuring. What is asked of the context this returns goes
+    /// nowhere: a screen set on it is never drawn and a request made of it is
+    /// never sent.
+    #[must_use]
+    pub fn measuring(&self, orientation: Orientation) -> Self {
+        Self {
+            metrics: self.metrics.oriented(orientation),
+            ..Self::default()
+        }
+    }
+
+    /// Asks the runtime for the keys of a keyboard connected to the reader,
+    /// or stops asking.
+    ///
+    /// Not listening is the default. While an application listens and is in
+    /// front, every key pressed arrives at [`KoboApp::on_key`]; nothing
+    /// arrives while it is behind another application or while the runtime's
+    /// own text field is open, which the keys type into instead. There is no
+    /// answer, because a keyboard can be connected or put away at any moment
+    /// and the first key is the only report of it worth having.
+    ///
+    /// Ask once, in `on_start`. A runtime from before keyboards ends the
+    /// session of an application that asks, so a Store application that calls
+    /// this names the first release with keyboards as its minimum.
+    pub fn listen_for_keys(&mut self, listening: bool) {
+        self.commands.push(Command::ListenForKeys(listening));
+    }
+
+    /// Asks the runtime to say how the reader is held, upright or on its
+    /// side, or stops asking.
+    ///
+    /// For an application that turns its page with the reader. The answer
+    /// arrives at [`KoboApp::on_held`], once straight away and again each
+    /// time the reader is turned. The first answer is `None` on a reader
+    /// that has not yet said which way up it is, and a reader with no sensor
+    /// never does, so an application keeps a switch of its own on offer
+    /// until an answer with an orientation in it arrives.
+    ///
+    /// Being told is all this does. The panel turns when the application
+    /// asks with [`Self::set_orientation`], so an application decides for
+    /// itself whether to follow. The same caution about older runtimes
+    /// applies as for [`Self::listen_for_keys`].
+    pub fn watch_orientation(&mut self, watching: bool) {
+        self.commands.push(Command::WatchOrientation(watching));
     }
 
     /// The panel this application is drawing to.
@@ -706,6 +773,77 @@ impl Context {
         kobo_ui::with_text_scale(self.metrics.text_scale, || {
             kobo_ui::with_reading_scale(self.metrics.text_scale, || {
                 kobo_ui::paginate(text, self.paged_area_in(nav_bar, kobo_ui::Face::Reading))
+            })
+        })
+    }
+
+    /// Breaks prose into pages for a screen that is nothing but the page
+    /// and what stands at its foot: set in the reading face, its top bar
+    /// hidden until the reader asks for it, and sharing the panel with
+    /// whatever `foot` draws under the words, such as a row of keys.
+    ///
+    /// For a page that is being written rather than read. Such a page has
+    /// the whole panel, so it is taller than [`Self::paginate_reading`]
+    /// allows for, and then gives up exactly the room its foot takes, which
+    /// only the layout engine can say. `foot` is that part of the screen
+    /// built on its own; a fill in it is ignored, since the fill is the page.
+    /// Pass `None` for a page with nothing under it.
+    ///
+    /// Each paragraph carries a number of the application's choosing, handed
+    /// back on every piece it ends up in, so a paragraph split across two
+    /// pages can be traced to where it came from.
+    ///
+    /// `scale` is the size the words are set at, when the page has a size of
+    /// its own; `None` is the reader's. Only the words move: the foot is
+    /// interface and keeps the reader's size, as the bars of a book do.
+    ///
+    /// Pair with a screen built `with_reading(true)`,
+    /// `with_auto_hidden_top_bar(true)` and `with_text_scale(scale)`, and
+    /// draw each piece with [`ScreenBuilder::rich_text`], as a book's prose
+    /// is drawn. For a reader held sideways, ask [`Self::measuring`] for the
+    /// page.
+    #[must_use]
+    pub fn paginate_page(
+        &self,
+        paragraphs: &[(u32, &str)],
+        foot: Option<&Screen>,
+        scale: Option<kobo_ui::TextScale>,
+    ) -> Vec<Vec<(u32, String)>> {
+        let metrics = self.metrics;
+        let tagged = paragraphs
+            .iter()
+            .map(|(tag, text)| (*tag, 0, QuoteRole::Body, *text))
+            .collect::<Vec<_>>();
+        kobo_ui::with_text_scale(metrics.text_scale, || {
+            kobo_ui::with_reading_scale(scale.unwrap_or(metrics.text_scale), || {
+                let mut area = metrics.prose_area_in(false, false, kobo_ui::Face::Reading);
+                if let Some(foot) = foot {
+                    // Measured as part of the page it will be drawn on: a
+                    // reading screen with no bar, whatever the screen it
+                    // was built as says.
+                    let mut foot = foot
+                        .clone()
+                        .with_reading(true)
+                        .with_auto_hidden_top_bar(true);
+                    foot.top_bar = None;
+                    foot.nodes.retain(|node| !matches!(node, Node::Flex { .. }));
+                    // With no chrome, because none is drawn on such a page,
+                    // and separated from the last paragraph by the gap
+                    // between any two nodes.
+                    let taken = foot
+                        .layout_with(&metrics, &Chrome::default())
+                        .content_used()
+                        .saturating_add(area.gap);
+                    area.height = area.height.saturating_sub(taken).max(1);
+                }
+                kobo_ui::paginate_tagged(&tagged, &metrics, area)
+                    .into_iter()
+                    .map(|page| {
+                        page.into_iter()
+                            .map(|(tag, _, _, text)| (tag, text))
+                            .collect()
+                    })
+                    .collect()
             })
         })
     }
@@ -3141,6 +3279,23 @@ pub trait KoboApp {
     /// fallback for an application that ignores its buttons.
     fn on_page_turn(&mut self, _context: &mut Context, _forward: bool) {}
 
+    /// Receives one key pressed on a keyboard connected to the reader.
+    ///
+    /// Only an application that asked with [`Context::listen_for_keys`] is
+    /// sent any. The runtime owns the raw codes and the layout, so a
+    /// character arrives as the character, with shift already applied;
+    /// [`KeyPress::typed`] is that character for a press that types one and
+    /// nothing for a named key or a shortcut.
+    fn on_key(&mut self, _context: &mut Context, _press: KeyPress) {}
+
+    /// Receives how the reader is being held: upright, on its side, or
+    /// `None` when the reader has not been able to say.
+    ///
+    /// Only an application that asked with [`Context::watch_orientation`]
+    /// is told. Lying flat is not a way up and is never reported, so a
+    /// reader put down on a table stays as it was.
+    fn on_held(&mut self, _context: &mut Context, _orientation: Option<Orientation>) {}
+
     /// Receives the runtime's notices, newest first: when the application
     /// starts and whenever they change. Sent only to the launcher.
     fn on_notices(&mut self, _context: &mut Context, _notices: NoticeList) {}
@@ -3417,6 +3572,36 @@ impl<A: KoboApp> AppRunner<A> {
     /// reader pressed a button.
     pub fn page_turn(&mut self, forward: bool) -> Vec<Command> {
         self.dispatch(|app, context| app.on_page_turn(context, forward))
+    }
+
+    /// Delivers one key pressed on a connected keyboard.
+    ///
+    /// Unsolicited, like [`Self::page_turn`]. A test types a word with
+    /// [`Self::type_keys`].
+    pub fn key(&mut self, press: KeyPress) -> Vec<Command> {
+        self.dispatch(|app, context| app.on_key(context, press))
+    }
+
+    /// Tells the application how the reader is held, or with `None` that
+    /// the reader cannot say.
+    pub fn held(&mut self, orientation: Option<Orientation>) -> Vec<Command> {
+        self.dispatch(|app, context| app.on_held(context, orientation))
+    }
+
+    /// Presses the key for each character of `text` in turn, as somebody
+    /// typing it on a connected keyboard would, and returns everything the
+    /// application asked for along the way, in order. A line break is Enter.
+    pub fn type_keys(&mut self, text: &str) -> Vec<Command> {
+        let mut commands = Vec::new();
+        for character in text.chars() {
+            let key = match character {
+                '\n' => Key::Enter,
+                '\t' => Key::Tab,
+                character => Key::Character(character),
+            };
+            commands.extend(self.key(KeyPress::plain(key)));
+        }
+        commands
     }
 
     /// Delivers the runtime's notices. Unsolicited, like [`Self::cover_changed`].
@@ -3755,6 +3940,11 @@ pub enum ClientEvent {
     CoverChanged(bool),
     /// A physical page-turn key was pressed. Unsolicited; `true` is forward.
     PageTurn(bool),
+    /// A key was pressed on a connected keyboard. Unsolicited, and only to
+    /// an application that asked to listen.
+    Key(KeyPress),
+    /// How the reader is held, to an application that asked to be told.
+    Held(Option<Orientation>),
     /// The runtime's notices. Unsolicited, and only ever to the launcher.
     Notices(NoticeList),
     /// Open this library document. Unsolicited, and only ever to Books.
@@ -3939,6 +4129,8 @@ impl Client {
                     Message::SetScreen(decided_for(self.app_accent, screen))
                 }
                 Command::SetOrientation(orientation) => Message::SetOrientation(orientation),
+                Command::ListenForKeys(listening) => Message::ListenForKeys { listening },
+                Command::WatchOrientation(watching) => Message::WatchOrientation { watching },
                 Command::SuspendReady { generation, ready } => {
                     Message::SuspendReady { generation, ready }
                 }
@@ -4011,6 +4203,8 @@ impl Client {
                 Ok(ClientEvent::CoverChanged(magnet_present))
             }
             Message::PageTurn { forward } => Ok(ClientEvent::PageTurn(forward)),
+            Message::Key(press) => Ok(ClientEvent::Key(press)),
+            Message::Held { orientation } => Ok(ClientEvent::Held(orientation)),
             Message::Notices(list) => Ok(ClientEvent::Notices(list)),
             Message::OpenDocument { id } => Ok(ClientEvent::OpenDocument(id)),
             Message::Exit => Ok(ClientEvent::Exit),
@@ -5791,6 +5985,12 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
                 ClientEvent::PageTurn(forward) => {
                     client.send_commands(runner.page_turn(forward))?;
                 }
+                ClientEvent::Key(press) => {
+                    client.send_commands(runner.key(press))?;
+                }
+                ClientEvent::Held(orientation) => {
+                    client.send_commands(runner.held(orientation))?;
+                }
                 ClientEvent::Notices(list) => {
                     client.send_commands(runner.notices(list))?;
                 }
@@ -5820,6 +6020,8 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
             ClientEvent::Shell(event) => runner.shell_event(event),
             ClientEvent::CoverChanged(present) => runner.cover_changed(present),
             ClientEvent::PageTurn(forward) => runner.page_turn(forward),
+            ClientEvent::Key(press) => runner.key(press),
+            ClientEvent::Held(orientation) => runner.held(orientation),
             ClientEvent::Notices(list) => runner.notices(list),
             ClientEvent::OpenDocument(id) => runner.open_document(id),
             ClientEvent::Exit => {
