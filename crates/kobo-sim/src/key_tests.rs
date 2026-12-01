@@ -171,6 +171,16 @@ fn a_connected_keyboard_types_into_the_runtime_field_of_an_application_that_neve
         drawn(session) && format!("{:?}", session.screen()).contains("New item")
     });
     session.replay_input("keys Milk, 2 pints").expect("typed");
+    // What was typed is on the panel and not in the log, whichever way it
+    // was typed: the next field may be a password.
+    session.replay_input("press x").expect("pressed");
+    session.replay_input("key 1 30 1;1 30 0").expect("raw");
+    session.replay_input("press backspace").expect("pressed");
+    session.replay_input("press backspace").expect("pressed");
+    let log = session.state.lock().expect("state").logs.join("\n");
+    assert!(log.contains("input: keys, 13 keys"), "{log}");
+    assert!(!log.contains("Milk") && !log.contains("press x"), "{log}");
+    assert!(!log.contains("1 30 1"), "{log}");
     assert!(
         format!("{:?}", session.screen()).contains("Milk, 2 pints"),
         "the field shows what the keyboard typed"

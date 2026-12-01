@@ -2170,7 +2170,7 @@ impl AppSession {
                     ))
                 }
             }
-            state.record(format!("input: {command}"));
+            state.record(input_record(kind, command, messages.len()));
             if state.lifecycle == Lifecycle::Background {
                 messages.clear();
             }
@@ -2985,6 +2985,20 @@ impl AppSession {
 /// `page next` and `page back` press whichever key turns that way as the
 /// reader is held, so a route does not have to know that the forward key
 /// changes with the orientation. `gpio` takes the raw event, as before.
+/// The line the simulator's log keeps for one input command.
+///
+/// What is typed on a keyboard may be going into a field that hides it, a
+/// password or a token, and the log is read by whoever is debugging, kept in
+/// captures and attached to reports. So a keyboard command is recorded as
+/// how many keys it pressed and nothing of which, whether they were named,
+/// spelt out or given as raw events the text could be worked back from.
+fn input_record(kind: &str, command: &str, keys: usize) -> String {
+    match kind {
+        "key" | "keys" | "press" => format!("input: {kind}, {keys} keys"),
+        _ => format!("input: {command}"),
+    }
+}
+
 /// What a keyboard command types, as the messages a connected keyboard
 /// would send.
 ///

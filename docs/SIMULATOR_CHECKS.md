@@ -130,10 +130,12 @@ Beyond taps and typing, a route can do what an owner does around the app:
 - `keys TEXT` types on a keyboard connected to the reader, a key at a time,
   and `key NAME` presses one key of it: a character or `enter`, `backspace`,
   `delete`, `tab`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`,
-  `end`, `pageup` or `pagedown`, after any of `ctrl+`, `alt+`, `cmd+` and
-  `shift+`. `input key 1 30 1;1 30 0` replays raw key events instead. An app
+  `end`, `pageup` or `pagedown`, after any of `ctrl+`, `alt+`, `cmd+`,
+  `shift+` and `repeat+`, which marks the press as a held key repeating. `input key 1 30 1;1 30 0` replays raw key events instead. An app
   hears a key only if it listens for keys; a text field the runtime draws
-  takes them either way.
+  takes them either way. The simulator's log records how many keys a
+  step pressed and never which, because the field they went into may be one
+  that hides them.
 
 ## How the reader is held
 

@@ -67,7 +67,13 @@ impl Replay {
             .iter()
             .filter_map(|event| {
                 next.raw_events = next.raw_events.saturating_add(1);
-                next.keyboard.push(*event)
+                let press = next.keyboard.push(*event);
+                // The simulated keyboard has nothing to ask, so after a
+                // replayed overflow it is taken to have nothing held.
+                if next.keyboard.needs_resynchronization() {
+                    next.keyboard.resynchronize(|_| false);
+                }
+                press
             })
             .collect();
         *self = next;
@@ -218,10 +224,11 @@ pub fn parse_press(spec: &str) -> io::Result<KeyPress> {
         io::Error::other(
             "press expects a character or a key name (enter, backspace, delete, tab, escape, \
              space, left, right, up, down, home, end, pageup, pagedown), after any of ctrl+, \
-             alt+, cmd+ and shift+",
+             alt+, cmd+, shift+ and repeat+",
         )
     };
     let mut modifiers = KeyModifiers::NONE;
+    let mut repeat = false;
     let mut rest = spec;
     // A lone `+` is the plus key, so a prefix is only taken when something
     // follows it.
@@ -231,6 +238,9 @@ pub fn parse_press(spec: &str) -> io::Result<KeyPress> {
             "ctrl" => modifiers.control = true,
             "alt" => modifiers.alt = true,
             "cmd" => modifiers.command = true,
+            // A key the browser says is being held, so an application
+            // that treats a held key differently is shown one.
+            "repeat" => repeat = true,
             _ => return Err(refused()),
         }
         rest = after;
@@ -259,7 +269,7 @@ pub fn parse_press(spec: &str) -> io::Result<KeyPress> {
     Ok(KeyPress {
         key,
         modifiers,
-        repeat: false,
+        repeat,
     })
 }
 fn parse(source: &str) -> io::Result<Vec<InputEvent32>> {
@@ -397,6 +407,10 @@ mod tests {
         let plus = parse_press("cmd+shift++").unwrap();
         assert_eq!(plus.key, Key::Character('+'));
         assert!(plus.modifiers.command && plus.modifiers.shift);
+        let held = parse_press("repeat+shift+M").unwrap();
+        assert!(held.repeat && held.modifiers.shift);
+        assert_eq!(held.key, Key::Character('M'));
+        assert!(!parse_press("m").unwrap().repeat);
         for refused in ["", "enterr", "hyper+a", "ctrl+", "\n"] {
             assert!(parse_press(refused).is_err(), "{refused:?}");
         }
