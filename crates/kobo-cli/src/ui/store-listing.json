@@ -11,6 +11,7 @@
         "fanshelf",
         "gutenbird",
         "hn",
+        "linkwarden",
         "panels",
         "readeck",
         "readlater",
@@ -569,6 +570,20 @@
       {
         "name": "lichess/candidate.png",
         "caption": "A rated rapid game found and ready to open",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "linkwarden": [
+      {
+        "name": "linkwarden/inbox.png",
+        "caption": "Linkwarden inbox on a Kobo listing saved articles with their site, collection and tags.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "linkwarden/reader.png",
+        "caption": "Reader",
         "width": 1072,
         "height": 1448
       }

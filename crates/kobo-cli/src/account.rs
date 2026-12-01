@@ -26,7 +26,7 @@ const USAGE: &str = "usage: kobo connect APP [--server URL] [--token-file PATH |
                      reader and saves the server in the app, so nothing is typed on the reader.\n\
                      Run it again to replace a token that expired.\n\
                      \n\
-                     Apps: readeck, calibre-web (Library), rss-miniflux (Digest), readlater\n\
+                     Apps: readeck, linkwarden, calibre-web (Library), rss-miniflux (Digest), readlater\n\
                      (Read Later), kitchencard (Kitchen Card), homepanel (Home Panel),\n\
                      zotero-reader (Stacks), post.\n\
                      \n\
@@ -90,6 +90,19 @@ pub(crate) const ACCOUNTS: &[Account] = &[
         probe: "/api/profile",
         token_hint: "Create one in Readeck under Settings, API tokens.",
         server_example: "https://readeck.example",
+    },
+    Account {
+        app: "linkwarden",
+        title: "Linkwarden",
+        service: "Linkwarden",
+        aliases: &[],
+        secret: "linkwarden",
+        holding: Holding::Bound,
+        auth: Auth::Bearer,
+        fixed_server: None,
+        probe: "/api/v1/search?sort=0",
+        token_hint: "Create one in Linkwarden under Settings, Access Tokens.",
+        server_example: "https://linkwarden.example",
     },
     Account {
         app: "calibre-web",
@@ -263,7 +276,7 @@ impl Account {
         answer: &[u8],
     ) -> Result<Vec<(&'static str, String)>, String> {
         Ok(match self.app {
-            "readeck" => vec![("server", server.to_owned())],
+            "readeck" | "linkwarden" => vec![("server", server.to_owned())],
             "calibre-web" => vec![("catalog", format!("{server}|{}", self.secret))],
             "rss-miniflux" | "kitchencard" => {
                 vec![("config", format!("{server}\n{}", self.secret))]
