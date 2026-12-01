@@ -1,7 +1,7 @@
 //! The device host's half of a runtime text field: taps resolved against the
 //! field it drew, and exactly one answer on the application's socket.
 
-use super::{open_text_field, type_into, visible, Hosted, Tap, TextField};
+use super::{key_into, open_text_field, type_into, visible, Hosted, Tap, TextField};
 use kobo_hal::touch::TouchEvent;
 use kobo_policy::TaskRunner;
 use kobo_protocol::{DenyReason, DeviceRequest, DeviceResult, Message, SecretTarget, TextOutcome};
@@ -51,6 +51,7 @@ fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, PathBuf) {
         started: std::time::Instant::now(),
         used: std::time::Instant::now(),
         typing: None,
+        listening: false,
     };
     (hosted, client, root)
 }
@@ -131,6 +132,64 @@ fn the_runtime_types_into_its_own_field_and_answers_the_application_once() {
         matches!(app.typing, Some(TextField::Answered(_))),
         "the field stays drawn until the application draws what comes next"
     );
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_connected_keyboard_types_into_the_same_field_and_enter_answers_it() {
+    use kobo_protocol::{Key, KeyPress};
+    let (mut app, mut client, root) = hosted("todo");
+    open_text_field(&mut app, 5, &ask(FieldKind::Text)).unwrap();
+    // A key drawn on the panel, then keys from the keyboard: one field.
+    assert_eq!(tap(&mut app, ActionId::from_name("kb.r0c0")), Tap::Redraw);
+    for character in "uay, 7 %".chars() {
+        assert_eq!(
+            key_into(&mut app, KeyPress::character(character)).unwrap(),
+            Tap::Redraw,
+            "{character:?}"
+        );
+    }
+    assert_eq!(
+        key_into(&mut app, KeyPress::plain(Key::Backspace)).unwrap(),
+        Tap::Redraw
+    );
+    assert!(
+        format!("{:?}", visible(&app)).contains("quay, 7 "),
+        "the field shows what was typed"
+    );
+    // An arrow means nothing to one line of text, and changes nothing.
+    assert_eq!(
+        key_into(&mut app, KeyPress::plain(Key::Left)).unwrap(),
+        Tap::Handled
+    );
+    assert_eq!(
+        key_into(&mut app, KeyPress::plain(Key::Enter)).unwrap(),
+        Tap::Handled
+    );
+    assert_eq!(
+        answer(&mut client, 5),
+        TextOutcome::Typed("quay, 7 ".into())
+    );
+    // The field is answered. The next key asks for the application's own
+    // screen back, as a tap would, and is not typed anywhere.
+    assert_eq!(
+        key_into(&mut app, KeyPress::character('x')).unwrap(),
+        Tap::Redraw
+    );
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn escape_on_a_connected_keyboard_cancels_the_field() {
+    use kobo_protocol::{Key, KeyPress};
+    let (mut app, mut client, root) = hosted("todo");
+    open_text_field(&mut app, 6, &ask(FieldKind::Text)).unwrap();
+    key_into(&mut app, KeyPress::character('x')).unwrap();
+    assert_eq!(
+        key_into(&mut app, KeyPress::plain(Key::Escape)).unwrap(),
+        Tap::Handled
+    );
+    assert_eq!(answer(&mut client, 6), TextOutcome::Cancelled);
     std::fs::remove_dir_all(root).ok();
 }
 

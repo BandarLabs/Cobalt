@@ -970,6 +970,9 @@ fn serve_application(
                 )?;
                 preview.remember(screen, chrome);
             }
+            // Accepted and never answered with a key: a host socket has no
+            // keyboard of the reader's to listen to.
+            Message::ListenForKeys { .. } => {}
             Message::SetOrientation(requested) => {
                 apply_preview_orientation(
                     &mut preview,
@@ -1122,6 +1125,7 @@ fn serve_application(
             | Message::ScheduledWake { .. }
             | Message::CoverChanged { .. }
             | Message::PageTurn { .. }
+            | Message::Key(_)
             | Message::Notices(_)
             | Message::OpenDocument { .. }
             | Message::ShellEvent(_) => {
