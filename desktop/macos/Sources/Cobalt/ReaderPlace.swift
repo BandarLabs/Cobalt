@@ -10,7 +10,9 @@ struct ReaderPlace: View {
 
     var body: some View {
         Group {
-            if let job = store.reader.job {
+            if let errand = store.errand.open {
+                ErrandPane(errand: errand)
+            } else if let job = store.reader.job {
                 JobPane(job: job)
             } else if desk.addingReader, store.state != nil {
                 AddReader()
@@ -228,6 +230,11 @@ private struct OneReader: View {
                 if advice.repair, !linking {
                     Button("Install Again…") { plan(false) }
                         .disabled(locked)
+                }
+                if reader.standing == .ahead, store.computer?.update?.running == true {
+                    Button("Update This Computer…") { store.open(errand: .update) }
+                        .leading()
+                        .keyboardShortcut(.defaultAction)
                 }
                 if advice.removable {
                     Button("Remove Cobalt…") { plan(true) }

@@ -100,7 +100,10 @@ public enum Advice {
             return ReaderAdvice(reason: refused, primary: refused.isEmpty ? .update : nil, repair: false, removable: true)
         case .ahead:
             return ReaderAdvice(
-                reason: "The Cobalt on this reader is newer than the \(release ?? "") on this computer. Run kobo update in a terminal before changing it from here.",
+                // Where the window can do the updating, it is not sent to
+                // a terminal for it: the button is under the sentence.
+                reason: "The Cobalt on this reader is newer than the \(release ?? "") on this computer. "
+                    + (computer?.update?.running == true ? "Update this computer before changing it from here." : "Run kobo update in a terminal before changing it from here."),
                 primary: nil,
                 repair: false,
                 removable: true

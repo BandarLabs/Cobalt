@@ -211,6 +211,33 @@ public final class Client: Sendable {
         try await change("/api/send/background", ["on": .flag(on)])
     }
 
+    /// Starts `kobo update` on the channel this computer was installed from.
+    public func update() async throws -> Int {
+        try await (change("/api/update", [:]) as JobStarted).job
+    }
+
+    /// Starts `kobo doctor` against a saved reader, over Wi-Fi.
+    public func checkReader(_ reader: String?) async throws -> Int {
+        var body: [String: Field] = [:]
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await (change("/api/reader/check", body) as JobStarted).job
+    }
+
+    /// What `kobo report` writes, as text.
+    public func report() async throws -> String {
+        try await (ask("/api/report") as ReportAnswer).text
+    }
+
+    /// Starts `kobo connect` for an account app. The token is in the body
+    /// of the one request and is handed to the command on its input.
+    public func connect(app: String, server: String, username: String, token: String, reader: String?) async throws -> Int {
+        var body: [String: Field] = ["app": .text(app), "token": .text(token)]
+        if !server.isEmpty { body["server"] = .text(server) }
+        if !username.isEmpty { body["username"] = .text(username) }
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await (change("/api/apps/connect", body) as JobStarted).job
+    }
+
     public func job(_ id: Int, from offset: Int) async throws -> JobReport {
         try await ask("/api/job", ["id": String(id), "from": String(offset)])
     }

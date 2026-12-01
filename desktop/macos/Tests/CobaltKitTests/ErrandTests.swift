@@ -1,0 +1,285 @@
+import Foundation
+import Testing
+@testable import CobaltKit
+
+/// The state of a computer whose Cobalt the installer put there.
+private func installedJSON(_ version: String = "0.3.37", running: Bool = true, readers: String = "", jobs: String = "") -> String {
+    stateJSON(readers: readers, jobs: jobs)
+        .replacingOccurrences(of: #""upload_limit": 536870912"#, with: #""upload_limit": 536870912, "update": {"channel": "stable", "installed": "\#(version)", "app": "/hosts/\#(version)/Cobalt.app", "running": \#(running)}"#)
+}
+
+private func saved(_ names: [String]) -> String {
+    #"{"readers": [\#(names.map { #"{"name": "\#($0)", "paired": true}"# }.joined(separator: ", "))], "waiting": []}"#
+}
+
+private func body(_ asked: StandIn.Asked?) -> [String: String] {
+    (try? JSONSerialization.jsonObject(with: asked?.body ?? Data()) as? [String: String]) ?? [:]
+}
+
+@MainActor
+@Suite("Updating this computer and checking a saved reader")
+struct ErrandTests {
+    @Test("An update is asked for before it is run, and one that finds nothing newer says the release is current")
+    func updateFindsNothing() async {
+        let board = Board([
+            "GET /api/state": .json(200, installedJSON()),
+            "POST /api/update": .json(200, #"{"job": 12}"#),
+            "GET /api/job": .json(200, jobJSON(id: 12, title: "Updating Cobalt on this computer", running: false, ok: "true", text: "kobo 0.3.37 is already current on the stable channel.\n", next: 54, kind: "computer", volume: nil)),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage, place: .send)
+        await store.start()
+        store.open(errand: .update)
+        // Opening it goes to the place it is shown in and starts nothing.
+        #expect(store.place == .reader)
+        #expect(!stage.asked.contains { $0.method == "POST" })
+        var scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: Date())
+        #expect(scene.phase == .asking)
+        #expect(scene.verb == "Update")
+
+        await store.startErrand()
+        #expect(store.errand.job?.kind == .computer)
+        scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: Date())
+        #expect(scene.phase == .done)
+        #expect(scene.heading == "Cobalt 0.3.37 is current on the stable channel.")
+        #expect(scene.newer == nil)
+        #expect(store.newerInstalled == nil)
+        store.closeErrand()
+        #expect(store.errand.open == nil)
+    }
+
+    @Test("An update that installed a newer release offers to open it, in the errand and then in every place")
+    func updateInstallsNewer() async {
+        let board = Board([
+            "GET /api/state": .json(200, installedJSON()),
+            "POST /api/update": .json(200, #"{"job": 12}"#),
+        ])
+        board.inTurn("GET /api/job", [
+            .json(200, jobJSON(id: 12, title: "Updating Cobalt on this computer", running: true, text: "Update kobo to 0.3.38 (stable)\n", next: 31, kind: "computer", volume: nil)),
+            .json(200, jobJSON(id: 12, title: "Updating Cobalt on this computer", running: false, ok: "true", text: "Updated kobo to 0.3.38 (stable) at /Users/owner/.local/bin/kobo.\n", next: 96, kind: "computer", volume: nil)),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let clock = Clock()
+        let store = companion(stage, clock: clock)
+        await store.start()
+        store.open(errand: .update)
+        await store.startErrand()
+        clock.pass(9)
+        var scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: clock.now)
+        #expect(scene.phase == .running)
+        #expect(scene.elapsed == "9 s")
+        #expect(store.running.map(\.id) == [12])
+        // An errand in hand is not closed, or replaced by another, under
+        // the owner.
+        store.closeErrand()
+        store.open(errand: .check)
+        #expect(store.errand.open == .update)
+        #expect(store.quitQuestion?.title == "Updating Cobalt on this computer is still running.")
+
+        // The installer has selected the new release by the time the job
+        // ends, and the state read as it ends is what says so.
+        board["GET /api/state"] = .json(200, installedJSON("0.3.38", running: false))
+        await store.tick()
+        scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: clock.now)
+        #expect(scene.phase == .done)
+        #expect(scene.heading == "Cobalt 0.3.38 is installed.")
+        #expect(scene.newer?.app == "/hosts/0.3.38/Cobalt.app")
+        store.closeErrand()
+        #expect(store.newerInstalled?.installed == "0.3.38")
+    }
+
+    @Test("An update that fails gives the server's reason, keeps what was said, and can be run again")
+    func updateFails() async {
+        let failed = jobJSON(id: 12, title: "Updating Cobalt on this computer", running: false, ok: "false", text: "kobo installer: cannot download the release manifest\nkobo: host update exited with exit status: 1\n", next: 99, kind: "computer", volume: nil)
+            .replacingOccurrences(of: #""code": 1"#, with: #""code": 1, "reason": "The update could not be downloaded. Check this computer's internet connection and try again.""#)
+        let board = Board([
+            "GET /api/state": .json(200, installedJSON()),
+            "POST /api/update": .json(200, #"{"job": 12}"#),
+            "GET /api/job": .json(200, failed),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        store.open(errand: .update)
+        await store.startErrand()
+        let scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: Date())
+        #expect(scene.phase == .failed)
+        #expect(scene.heading == "The update did not finish.")
+        #expect(scene.reason.hasPrefix("The update could not be downloaded."))
+        #expect(!scene.said.isEmpty)
+        await store.startErrand()
+        #expect(stage.asked.filter { $0.route == "POST /api/update" }.count == 2)
+    }
+
+    @Test("An update the server will not start says why and stays on the question")
+    func updateRefused() async {
+        let board = Board([
+            "GET /api/state": .json(200, installedJSON()),
+            "POST /api/update": .json(409, #"{"error": "Cobalt 0.3.38 is already installed on this computer. Close this window and open Cobalt again to use it.", "kind": "refused"}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        store.open(errand: .update)
+        await store.startErrand()
+        #expect(store.errand.job == nil)
+        #expect(store.errand.problem.hasPrefix("Cobalt 0.3.38 is already installed"))
+        #expect(ErrandScene.scene(for: store.errand, computer: store.computer, now: Date()).phase == .asking)
+    }
+
+    @Test("A reader is checked by the name chosen for sends, and what it found is led by the model and the result")
+    func checkAnswers() async {
+        let report = "Kobo doctor 0.1.0\nmode: read-only (query ioctls and hwconfig only)\nprofile: clara-bw-391 (Kobo Clara BW)\ndevice-tree model: Kobo Clara BW\nresult: ready\n"
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON()),
+            "GET /api/send": .json(200, saved(["kobo", "study"])),
+            "POST /api/reader/check": .json(200, #"{"job": 14}"#),
+            "GET /api/job": .json(200, jobJSON(id: 14, title: "Checking the reader", running: false, ok: "true", text: report, next: 140, kind: "send", volume: nil)),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.loadSend()
+        store.sendTo(reader: "study")
+        store.open(errand: .check)
+        await store.startErrand()
+        #expect(body(stage.asked.last { $0.route == "POST /api/reader/check" }) == ["reader": "study"])
+        let scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: Date())
+        #expect(scene.phase == .done)
+        #expect(scene.heading == "The reader answered.")
+        #expect(scene.outcome == [.fact(name: "Model", value: "Kobo Clara BW"), .fact(name: "Result", value: "Ready")])
+        #expect(scene.said.count > 2)
+    }
+
+    @Test("A report the window cannot pick an answer out of is shown whole and not summarised")
+    func checkUnrecognised() {
+        #expect(ErrandScene.checked("profile: unsupported\nresult: rejected\n") == [.fact(name: "Model", value: "Not one Cobalt runs on"), .fact(name: "Result", value: "Rejected")])
+        #expect(ErrandScene.checked("identity: clara-bw-391\noutcome: ready\n").isEmpty)
+        #expect(ErrandScene.checked("result: ready\n").isEmpty)
+    }
+
+    @Test("A check or an update found running when the window opens is followed, and an account being connected is left to finish")
+    func resumed() async {
+        func summary(_ id: Int, _ title: String, _ kind: String) -> String {
+            #"{"id": \#(id), "kind": "\#(kind)", "title": "\#(title)", "running": true, "ok": null, "volume": null}"#
+        }
+        for (jobs, expected) in [
+            (summary(4, "Checking the reader", "send"), Errand.check),
+            (summary(5, "Updating Cobalt on this computer", "computer"), Errand.update),
+        ] {
+            let stage = StandIn.stage(Board(["GET /api/state": .json(200, stateJSON(jobs: jobs))]).script)
+            defer { stage.close() }
+            let store = companion(stage)
+            await store.start()
+            #expect(store.errand.open == expected)
+            #expect(store.errand.job?.running == true)
+            #expect(store.send.job == nil)
+        }
+        let stage = StandIn.stage(Board(["GET /api/state": .json(200, stateJSON(jobs: summary(6, "Connecting Home Panel", "send")))]).script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        #expect(store.errand.open == nil)
+        #expect(store.send.job == nil)
+        #expect(store.connecting == nil)
+    }
+
+    @Test("A reader that is ahead of this computer is pointed at the update only where the window can run it")
+    func aheadReader() async throws {
+        let ahead = readerJSON(standing: "ahead", cobalt: "0.4.0")
+        for (state, expected) in [
+            (installedJSON(readers: ahead), "Update this computer before changing it from here."),
+            (stateJSON(readers: ahead), "Run kobo update in a terminal before changing it from here."),
+            (installedJSON("0.3.38", running: false, readers: ahead), "Run kobo update in a terminal before changing it from here."),
+        ] {
+            let decoded = try Wire.decode(ServerState.self, from: Data(state.utf8))
+            let advice = Advice.standing(of: decoded.readers[0], on: decoded.computer)
+            #expect(advice.reason.hasSuffix(expected))
+            #expect(advice.primary == nil)
+        }
+    }
+}
+
+@MainActor
+@Suite("Connecting an account from an app's page")
+struct ConnectTests {
+    private static let store = #"{"groups": [{"id": "home", "title": "Home", "apps": ["homepanel"]}], "apps": {"homepanel": {"id": "homepanel", "title": "Home Panel", "summary": "See and switch the things in your home.", "version": "1.0.0", "setup": [{"text": "Connect it.", "command": "kobo connect homepanel", "link": null}], "account": {"service": "Home Assistant", "asks_server": true, "server_example": "https://homeassistant.example:8123", "asks_username": false, "hint": "Create a long-lived access token on your Home Assistant profile page."}, "shots": []}}}"#
+
+    @Test("The store says what an account app's form asks for, and an app without an account has no form")
+    func form() async {
+        let stage = StandIn.stage(Board(["GET /api/state": .json(200, stateJSON()), "GET /api/store": .json(200, Self.store)]).script)
+        defer { stage.close() }
+        let store = companion(stage, place: .apps)
+        await store.start()
+        await store.loadStore()
+        let entry = store.storefront.entry("homepanel")
+        #expect(entry?.account?.service == "Home Assistant")
+        #expect(entry?.account?.asksServer == true)
+        #expect(entry?.account?.asksUsername == false)
+        #expect(entry?.account?.serverExample == "https://homeassistant.example:8123")
+    }
+
+    @Test("What is typed goes to the server trimmed, in one request, and the form is not followed until the server takes it")
+    func connects() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON()),
+            "GET /api/store": .json(200, Self.store),
+            "POST /api/apps/connect": .json(400, #"{"error": "ha.example?x is not an address Cobalt can use.", "kind": "bad_request"}"#),
+        ])
+        board.inTurn("GET /api/job", [
+            .json(200, jobJSON(id: 13, title: "Connecting Home Panel", running: true, next: 0, kind: "send", volume: nil)),
+            .json(200, jobJSON(id: 13, title: "Connecting Home Panel", running: false, ok: "true", text: "Connected Home Panel to Home Assistant at https://ha.example on 192.168.1.23.\n", next: 78, kind: "send", volume: nil)),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage, place: .apps)
+        await store.start()
+        await store.loadStore()
+        store.open(app: "homepanel")
+        store.openConnect(app: "homepanel")
+        await store.connect(server: "ha.example?x", username: "", token: "secret")
+        #expect(store.connecting?.job == nil)
+        #expect(store.connecting?.problem == "ha.example?x is not an address Cobalt can use.")
+
+        board["POST /api/apps/connect"] = .json(200, #"{"job": 13}"#)
+        await store.connect(server: "  https://ha.example \n", username: "", token: " secret ")
+        #expect(body(stage.asked.last { $0.route == "POST /api/apps/connect" }) == ["app": "homepanel", "server": "https://ha.example", "token": "secret"])
+        #expect(store.connecting?.problem == "")
+        #expect(store.connecting?.job?.title == "Connecting Home Panel")
+        #expect(store.connecting?.job?.running == true)
+        // A page left while its account is being connected still shows
+        // how that went when it is opened again.
+        store.closeApp()
+        #expect(store.connecting != nil)
+        await store.tick()
+        #expect(store.connecting?.job?.ok == true)
+        store.closeConnect()
+        #expect(store.connecting == nil)
+    }
+
+    @Test("A token the service refuses leaves the form open with the command's sentence")
+    func refusedByTheService() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON()),
+            "GET /api/store": .json(200, Self.store),
+            "POST /api/apps/connect": .json(200, #"{"job": 13}"#),
+            "GET /api/job": .json(200, jobJSON(id: 13, title: "Connecting Home Panel", running: false, ok: "false", text: "kobo: Home Assistant at https://ha.example did not accept the token. It may be mistyped, expired or revoked. Nothing was installed.\n", next: 130, kind: "send", volume: nil)),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage, place: .apps)
+        await store.start()
+        await store.loadStore()
+        store.openConnect(app: "homepanel")
+        await store.connect(server: "https://ha.example", username: "", token: "wrong")
+        #expect(store.connecting?.job?.failed == true)
+        #expect(store.connecting?.job?.whyFailed == "Home Assistant at https://ha.example did not accept the token. It may be mistyped, expired or revoked. Nothing was installed.")
+        // Nothing the record keeps holds what was typed into the form.
+        #expect(!String(describing: store.connecting).contains("wrong"))
+    }
+}

@@ -123,6 +123,13 @@ running that command:
 | Send Now | `kobo queue send` |
 | Remove a waiting book or article | `kobo queue remove NUMBER` |
 | Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
+| Connect an app's account, such as Home Panel's (Mac app) | `kobo connect APP` |
+| Update Cobalt on this computer (Mac app) | `kobo update` |
+| Check a saved reader over Wi-Fi (Mac app) | `kobo doctor --reader NAME` |
+| Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
+
+The four marked Mac app are in the Mac app's menus and on its app pages.
+The page a browser shows does not have them yet.
 
 `kobo COMMAND --help` describes each one, and `kobo help` lists them all.
 

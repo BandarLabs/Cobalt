@@ -32,6 +32,19 @@ enum Scenarios {
         /// The sheet this state is, when it is a question and not a place.
         var question: (@MainActor (Companion) -> NSAlert?)?
 
+        /// The same state with one route answering otherwise, and the
+        /// errand it was opened on started against that answer.
+        func refusing(_ route: String, _ reply: StandIn.Reply) -> Scenario {
+            var changed = self
+            changed.routes[route] = reply
+            let before = act
+            changed.act = { store, desk in
+                await before?(store, desk)
+                await store.startErrand()
+            }
+            return changed
+        }
+
         func stage(rendering: Bool = true) async -> Staged {
             let answers = StandIn.routes(routes)
             let shots = shots
@@ -159,7 +172,8 @@ enum Scenarios {
         kobo: String = "0.3.37",
         saved: [[String: Any]]? = nil,
         awaiting: Bool = false,
-        ejects: Bool = true
+        ejects: Bool = true,
+        update: [String: Any]? = nil
     ) -> StandIn.Reply {
         var answer: [String: Any] = ["awaiting": awaiting]
         // A server that keeps no list of linked readers sends none, and
@@ -170,6 +184,7 @@ enum Scenarios {
             "computer": [
                 "kobo": kobo, "os": "macos", "release": release ?? NSNull(),
                 "release_problem": release == nil ? noRelease : NSNull(), "ejects": ejects, "upload_limit": 536_870_912, "network": true,
+                "update": update ?? NSNull(),
             ] as [String: Any],
             "attached": attached ?? readers.count, "blocked": blocked, "readers": readers, "jobs": jobs,
         ]) { old, _ in old })
@@ -306,10 +321,11 @@ enum Scenarios {
     /// One app as the store describes it. The names of the pictures are the
     /// ones the project's site publishes, so a render given that folder
     /// shows the real screens.
-    private static func known(_ id: String, _ title: String, _ summary: String, _ version: String = "1.0.0", shots: [(String, String)] = [], description: String? = nil, access: [String] = [], notes: String = "", setup: [[String: Any]] = []) -> [String: Any] {
+    private static func known(_ id: String, _ title: String, _ summary: String, _ version: String = "1.0.0", shots: [(String, String)] = [], description: String? = nil, access: [String] = [], notes: String = "", setup: [[String: Any]] = [], account: [String: Any]? = nil) -> [String: Any] {
         [
             "id": id, "title": title, "summary": summary, "description": description ?? summary,
             "version": version, "release_notes": notes.isEmpty ? NSNull() : notes, "access": access, "setup": setup,
+            "account": account ?? NSNull(),
             "shots": shots.map { ["name": $0.0, "caption": $0.1, "width": 1072, "height": 1448] as [String: Any] },
         ]
     }
@@ -368,7 +384,10 @@ enum Scenarios {
                 "atlas": known("atlas", "Atlas", summaries["atlas"]!, "0.8.0"),
                 "homepanel": known("homepanel", "Home Panel", summaries["homepanel"]!, shots: [("homepanel.png", "The lights and the heating in one room")], access: ["Connects to services on your network", "Can keep the reader awake while in use"], setup: [
                     ["text": "Set up the reader once over USB.", "command": "kobo setup", "link": NSNull()],
-                    ["text": "Give the reader the address of your server and a token for it.", "command": "kobo secret set homepanel", "link": ["label": "Home Panel README", "url": "https://bandarlabs.github.io/Cobalt/apps/homepanel/"]],
+                    ["text": "Connect Home Panel to your Home Assistant server. You will be asked for its address and a long-lived access token.", "command": "kobo connect homepanel", "link": ["label": "Home Panel README", "url": "https://bandarlabs.github.io/Cobalt/apps/homepanel/"]],
+                ], account: [
+                    "service": "Home Assistant", "asks_server": true, "server_example": "https://homeassistant.example:8123",
+                    "asks_username": false, "hint": "Create a long-lived access token on your Home Assistant profile page.",
                 ]),
                 "syncthing": known("syncthing", "Syncthing", summaries["syncthing"]!, shots: [("syncthing.png", "A folder in step, and when it last changed")], access: ["Connects to services on your network", "Reads and writes the reader's library"]),
                 "terminal": known("terminal", "Terminal", summaries["terminal"]!, shots: [("terminal.png", "A shell on the reader")]),
@@ -527,7 +546,82 @@ enum Scenarios {
 
     // The states.
 
-    static var all: [Scenario] { reader + work + firstRun + apps + browserAndSend + window }
+    static var all: [Scenario] { reader + work + firstRun + apps + browserAndSend + errands + window }
+
+    /// The installation an update would replace, as the server reports it:
+    /// selected and running, or selected by an update that has just
+    /// finished under a window of the release before.
+    private static func installed(_ version: String = "0.3.37", running: Bool = true) -> [String: Any] {
+        ["channel": "stable", "installed": version, "app": "/Users/owner/.local/share/kobo/hosts/\(version)-stable-macos-arm64/Cobalt.app", "running": running]
+    }
+
+    /// What `kobo update` printed when it found a newer release.
+    private static let updated = "\nUpdate kobo to 0.3.38 (stable)\n  Platform: macos-arm64\n  Host command: /Users/owner/.local/bin/kobo\n  Mac app: Cobalt.app, opened with 'kobo ui'\n  Source commit: 5927419b03898dc5fff8a03ba4c3a6bea0bbaee0\nUpdated kobo to 0.3.38 (stable) at /Users/owner/.local/bin/kobo.\n"
+
+    /// What `kobo doctor` printed for a Clara BW that is in order.
+    private static let doctored = "Kobo doctor 0.1.0\nmode: read-only (query ioctls and hwconfig only)\nprofile: clara-bw-391 (Kobo Clara BW)\ndevice-tree compatible: kobo,spabw, mediatek,mt8113\ndevice-tree model: Kobo Clara BW\ntouch: cyttsp5_mt at /dev/input/event1 X=0..1071 Y=0..1447\nresult: ready\n"
+
+    private static let asleep = "kobo: ssh: connect to host 192.168.1.23 port 22: Operation timed out\n\nThe device did not answer. In order of how often each one is the cause:\n\n  1. The reader is asleep, so its Wi-Fi is off. Press the power button, wait\n     for the home screen, and try again. Nothing on a Kobo keeps Wi-Fi up\n     through sleep by default.\n  2. Wi-Fi is off while awake. On the reader: the top bar, then the Wi-Fi\n     icon, then join the network.\n"
+
+    private static func errand(_ name: String, _ errand: Errand, state answer: StandIn.Reply, send: [String: Any]? = nil, job report: StandIn.Reply? = nil, after seconds: TimeInterval = 0) -> Scenario {
+        var routes: [String: StandIn.Reply] = ["GET /api/state": answer, "GET /api/send": ok(send ?? sendAnswer(waiting: []))]
+        if let report {
+            routes["POST /api/update"] = ok(["job": 12])
+            routes["POST /api/reader/check"] = ok(["job": 12])
+            routes["GET /api/job"] = report
+        }
+        return Scenario(name: name, routes: routes, act: { store, _ in
+            await store.loadSend()
+            store.open(errand: errand)
+            if report != nil { await store.startErrand() }
+            drift = seconds
+        })
+    }
+
+    private static func connecting(_ name: String, job report: StandIn.Reply? = nil, refusal: StandIn.Reply? = nil, send: [String: Any]? = nil, after seconds: TimeInterval = 0) -> Scenario {
+        var routes = with(appsBase, ["GET /api/send": ok(send ?? sendAnswer(waiting: []))])
+        if let report {
+            routes["POST /api/apps/connect"] = ok(["job": 13])
+            routes["GET /api/job"] = report
+        }
+        if let refusal { routes["POST /api/apps/connect"] = refusal }
+        return Scenario(name: name, place: .apps, routes: routes, act: page("homepanel") { store in
+            await store.loadSend()
+            store.openConnect(app: "homepanel")
+            if report != nil || refusal != nil {
+                await store.connect(server: "https://homeassistant.example:8123", username: "", token: "a long-lived token")
+            }
+            drift = seconds
+        })
+    }
+
+    private static var errands: [Scenario] {
+        let current = state([reader(standing: "current", cobalt: "0.3.37")], update: installed())
+        let superseded = state([reader(standing: "current", cobalt: "0.3.37")], update: installed("0.3.38", running: false))
+        return [
+            errand("update-ask", .update, state: current),
+            errand("update-running", .update, state: current, job: job(12, "Updating Cobalt on this computer", running: true, text: "\nUpdate kobo to 0.3.38 (stable)\n  Platform: macos-arm64\n", kind: "computer", volume: nil), after: 14),
+            errand("update-current", .update, state: current, job: job(12, "Updating Cobalt on this computer", running: false, ok: true, text: "kobo 0.3.37 is already current on the stable channel.\n", kind: "computer", volume: nil)),
+            errand("update-installed", .update, state: superseded, job: job(12, "Updating Cobalt on this computer", running: false, ok: true, text: updated, kind: "computer", volume: nil)),
+            errand("update-failed", .update, state: current, job: job(12, "Updating Cobalt on this computer", running: false, ok: false, text: "curl: (6) Could not resolve host: github.com\nkobo installer: cannot download the release manifest\nkobo: host update exited with exit status: 1\n", kind: "computer", volume: nil, reason: "The update could not be downloaded. Check this computer's internet connection and try again.")),
+            errand("update-refused", .update, state: current, job: nil).refusing("POST /api/update", refuse(409, "busy", "Updating Cobalt on this computer has not finished yet. Wait for it, then try again.")),
+            Scenario(name: "update-installed-elsewhere", place: .apps, routes: with(appsBase, ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", free: 310_000_000)], update: installed("0.3.38", running: false))]), act: loaded()),
+            Scenario(name: "reader-ahead-can-update", routes: ["GET /api/state": state([reader(standing: "ahead", cobalt: "0.4.0")], update: installed())]),
+            errand("check-ask", .check, state: withCobalt),
+            errand("check-ask-two-saved", .check, state: withCobalt, send: sendAnswer(readers: ["kobo", "study"], waiting: [])),
+            errand("check-none-saved", .check, state: withCobalt, send: sendAnswer(readers: [], waiting: [], reached: nil)),
+            errand("check-running", .check, state: withCobalt, job: job(12, "Checking the reader", running: true, kind: "send", volume: nil), after: 6),
+            errand("check-answered", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: true, text: doctored, kind: "send", volume: nil)),
+            errand("check-asleep", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: false, text: asleep, kind: "send", volume: nil, reason: "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer.")),
+            connecting("connect-form"),
+            connecting("connect-form-two-saved", send: sendAnswer(readers: ["kobo", "study"], waiting: [])),
+            connecting("connect-none-saved", send: sendAnswer(readers: [], waiting: [], reached: nil)),
+            connecting("connect-running", job: job(13, "Connecting Home Panel", running: true, kind: "send", volume: nil), after: 4),
+            connecting("connect-refused-token", job: job(13, "Connecting Home Panel", running: false, ok: false, text: "kobo: Home Assistant at https://homeassistant.example:8123 did not accept the token. It may be mistyped, expired or revoked. Create a long-lived access token on your Home Assistant profile page. Nothing was installed.\n", kind: "send", volume: nil)),
+            connecting("connect-bad-address", refusal: refuse(400, "bad_request", "homeassistant.example?x is not an address Cobalt can use. Use an HTTPS address such as https://homeassistant.example:8123, without a username, password, query or fragment.")),
+            connecting("connect-done", job: job(13, "Connecting Home Panel", running: false, ok: true, text: "Connected Home Panel to Home Assistant at https://homeassistant.example:8123 on 192.168.1.23. Open Home Panel on the reader, or tap Check again if it is already open.\n", kind: "send", volume: nil)),
+        ]
+    }
 
     private static let linked: [[String: Any]] = [["name": "kobo", "volume": clara], ["name": "study", "volume": NSNull()]]
 

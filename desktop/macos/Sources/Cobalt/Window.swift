@@ -52,7 +52,19 @@ struct RootView: View {
                 // way every other pane does and scrolls beneath the banner.
                 place.safeAreaInset(edge: .top, spacing: 0) {
                     if let trouble = store.versionTrouble {
-                        VersionBanner(trouble: trouble)
+                        Banner(text: trouble.detail) {}
+                    } else if let newer = store.newerInstalled, store.errand.open != .update {
+                        // An update has finished under this window, here or
+                        // in a terminal. It is said in every place because
+                        // it is true in every place, and not in the one
+                        // place that is already saying it.
+                        Banner(text: "Cobalt \(newer.installed) is installed on this computer. This window is still \(store.computer?.kobo ?? "the release before it").") {
+                            if newer.app != nil {
+                                Button("Open Cobalt \(newer.installed)") { Relaunch.open(newer) }
+                                    .buttonStyle(InkButtonStyle())
+                                    .fixedSize()
+                            }
+                        }
                     }
                 }
             }
@@ -109,10 +121,12 @@ private struct DropSheet: View {
     }
 }
 
-/// The app and the kobo command being of different releases, said across
-/// the top of whichever place is open, because it is true of all of them.
-private struct VersionBanner: View {
-    var trouble: VersionTrouble
+/// Something that is true of every place, said across the top of whichever
+/// one is open: the app and the kobo command being of different releases,
+/// or a newer release having been installed under the window.
+private struct Banner<Action: View>: View {
+    var text: String
+    @ViewBuilder var action: Action
 
     var body: some View {
         // The sentence is left to wrap as the width allows and is not
@@ -123,10 +137,11 @@ private struct VersionBanner: View {
             Image(systemName: "exclamationmark.triangle")
                 .font(.body.weight(.medium))
                 .accessibilityHidden(true)
-            Text(trouble.detail)
+            Text(text)
                 .font(.callout)
                 .lineLimit(4)
             Spacer(minLength: 0)
+            action
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
