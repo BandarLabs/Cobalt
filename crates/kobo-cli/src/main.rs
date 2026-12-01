@@ -2417,13 +2417,30 @@ fn parse_host_update(arguments: &[String]) -> Result<HostUpdateChannel, String> 
         [flag, channel] if flag == "--channel" => match channel.as_str() {
             "stable" => Ok(HostUpdateChannel::Stable),
             "beta" => Ok(HostUpdateChannel::Beta),
-            _ => Err("usage: kobo update [--channel stable|beta]".to_owned()),
+            _ => Err(console::usage(UPDATE_USAGE)),
         },
-        _ => Err("usage: kobo update [--channel stable|beta]".to_owned()),
+        _ => Err(console::usage(UPDATE_USAGE)),
     }
 }
 
+const UPDATE_USAGE: &str = "usage: kobo update [--channel stable|beta]\n\
+     \n\
+     Updates this kobo command to the newest release, and on a Mac the Cobalt\n\
+     app installed beside it. Every download is checked against the release's\n\
+     signature before it replaces anything. No reader is changed: Cobalt on a\n\
+     reader is updated with kobo setup, or from Cobalt Settings on the reader.\n\
+     \n\
+     --channel beta follows beta releases. Without it the update is to the\n\
+     newest stable release. The Cobalt window's own update stays on the\n\
+     channel this computer was installed from.\n\
+     \n\
+     It works for a command Cobalt's installer put here. One built from\n\
+     source is updated with git and cargo.";
+
 fn update_host(arguments: &[String]) -> Result<(), String> {
+    if wants_help(arguments) {
+        return print_command_help(UPDATE_USAGE);
+    }
     let channel = parse_host_update(arguments)?;
     let home = kobo_abi::home_directory().ok_or("HOME is not set")?;
     let data = env::var_os("XDG_DATA_HOME")
@@ -2479,6 +2496,55 @@ fn update_host(arguments: &[String]) -> Result<(), String> {
     } else {
         Err(format!("host update exited with {status}"))
     }
+}
+
+/// The installed host this computer has selected, as the window shows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct InstalledHost {
+    /// The channel `kobo update` follows when it is given none: the one the
+    /// selected host came from, so a beta installation is not quietly moved
+    /// to stable by a button.
+    pub channel: String,
+    pub version: String,
+    /// The Mac app beside the selected command, where the release has one.
+    pub app: Option<PathBuf>,
+    /// Whether the selected command is the one running. It stops being so
+    /// the moment an update finishes under a window that is still open, and
+    /// that is how the window knows to offer the new one.
+    pub running: bool,
+}
+
+/// Reads which host the installer has selected, for a command it installed.
+///
+/// A source checkout, or a copy put somewhere by hand, answers nothing:
+/// `kobo update` refuses to run from one, and a window that offered it
+/// would be offering a button that can only fail.
+pub(crate) fn installed_host() -> Option<InstalledHost> {
+    let home = kobo_abi::home_directory()?;
+    let data = env::var_os("XDG_DATA_HOME")
+        .map_or_else(|| Path::new(&home).join(".local/share"), PathBuf::from);
+    let root = data.join("kobo");
+    let hosts = root.join("hosts").canonicalize().ok()?;
+    let current = env::current_exe().ok()?.canonicalize().ok()?;
+    if !current.starts_with(&hosts) {
+        return None;
+    }
+    let selected = managed_host_directory(&root).ok()?;
+    let read = |name: &str| {
+        fs::read_to_string(selected.join(name))
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    };
+    let app = selected.join("Cobalt.app");
+    Some(InstalledHost {
+        channel: read("CHANNEL")
+            .filter(|channel| channel == "beta")
+            .unwrap_or_else(|| "stable".to_owned()),
+        version: read("VERSION")?,
+        app: app.is_dir().then_some(app),
+        running: selected.join("kobo").canonicalize().ok().as_ref() == Some(&current),
+    })
 }
 
 fn managed_host_directory(root: &Path) -> Result<PathBuf, String> {
@@ -9267,6 +9333,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "apps",
     "birds",
     "clip",
+    "connect",
     "deck",
     "dict",
     "export",
@@ -9294,6 +9361,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "sync",
     "trust",
     "ui",
+    "update",
     "vault",
 ];
 

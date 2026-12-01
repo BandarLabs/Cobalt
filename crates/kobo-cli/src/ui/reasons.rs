@@ -21,13 +21,27 @@ use super::jobs::Kind;
 
 /// The owner's reason for a failed job, from everything the job said.
 pub fn reason(kind: Kind, volume: Option<&str>, said: &str) -> Option<String> {
+    if kind == Kind::Computer {
+        return updating(said);
+    }
     let stopped_on = stopped_on(said)?;
     match kind {
         Kind::Reader if reader_went(&stopped_on, volume) => {
             Some("The reader was disconnected before this finished.")
         }
         Kind::Reader => writing_to_the_reader(&stopped_on),
-        Kind::Send => sending(&stopped_on),
+        // A command that reaches a reader over SSH stops on what ssh said
+        // and prints the checklist for a silent reader under it. The
+        // checklist's first line is the part that is the same every time.
+        Kind::Send => sending(&stopped_on).or_else(|| {
+            said.lines()
+                .any(|line| {
+                    line
+                        == "The device did not answer. In order of how often each one is the cause:"
+                })
+                .then_some(SILENT)
+        }),
+        Kind::Computer => None,
     }
     .map(str::to_owned)
 }
@@ -185,6 +199,41 @@ fn writing_to_the_reader(stopped_on: &str) -> Option<&'static str> {
 }
 
 /// Failures of a job that sends something to a reader over Wi-Fi.
+/// What is said of a reader that stayed silent, however the command put it.
+const SILENT: &str =
+    "The reader did not answer. Wake it with its power button and check that it is \
+                      on the same Wi-Fi as this computer.";
+
+/// Why an update of this computer stopped.
+///
+/// `kobo update` hands the work to the installed updater, and when that
+/// fails it stops on a sentence that gives the updater's exit status and
+/// nothing else. The reason is the updater's own last line, which it writes
+/// under its own name. A download that failed is said as the one thing an
+/// owner can do about it, because that is the failure of an update that is
+/// theirs to put right; anything else is passed on as the updater said it.
+fn updating(said: &str) -> Option<String> {
+    let line = said
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("kobo installer: "))?
+        .trim();
+    if line.starts_with("cannot download ") || line.starts_with("curl or wget ") {
+        return Some(
+            "The update could not be downloaded. Check this computer's internet connection \
+             and try again."
+                .to_owned(),
+        );
+    }
+    let mut letters = line.chars();
+    let first = letters.next()?;
+    let mut sentence: String = first.to_uppercase().chain(letters).collect();
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    Some(sentence)
+}
+
 fn sending(stopped_on: &str) -> Option<&'static str> {
     if stopped_on.starts_with("No reader saved.") {
         return Some(
@@ -199,10 +248,7 @@ fn sending(stopped_on: &str) -> Option<&'static str> {
         || stopped_on.starts_with("No reader answered within ")
         || stopped_on.starts_with("No reader is answering.")
     {
-        return Some(
-            "The reader did not answer. Wake it with its power button and check that it is on \
-             the same Wi-Fi as this computer.",
-        );
+        return Some(SILENT);
     }
     None
 }
@@ -389,6 +435,47 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn an_update_that_failed_is_explained_by_the_updater_and_not_by_its_exit_status() {
+        let offline = "curl: (6) Could not resolve host: github.com\n\
+                       kobo installer: cannot download the release manifest\n\
+                       kobo: host update exited with exit status: 1\n";
+        let why = reason_of(Kind::Computer, offline);
+        assert!(why.starts_with("The update could not be downloaded."));
+        assert!(!why.contains("exit status") && !why.contains("curl"));
+
+        // Anything else the updater stopped on is passed on as a sentence,
+        // with its own name taken off the front.
+        let altered = "kobo installer: signed manifest has an invalid version\n\
+                       kobo: host update exited with exit status: 1\n";
+        assert_eq!(
+            reason_of(Kind::Computer, altered),
+            "Signed manifest has an invalid version."
+        );
+        // An update that never got as far as the updater has nothing of
+        // the updater's to quote, and is left to the command's sentence.
+        let unmanaged = ended_on("kobo update requires a managed host installation");
+        assert_eq!(reason(Kind::Computer, None, &unmanaged), None);
+    }
+
+    fn reason_of(kind: Kind, said: &str) -> String {
+        reason(kind, None, said).expect("a reason")
+    }
+
+    #[test]
+    fn a_reader_that_ssh_could_not_reach_is_said_to_be_silent_without_what_ssh_said() {
+        let said = format!(
+            "kobo: ssh: connect to host 192.168.1.23 port 22: Operation timed out\n\n{}\n",
+            crate::connect::OFFLINE_HELP
+        );
+        let why = reason_of(Kind::Send, &said);
+        assert!(why.starts_with("The reader did not answer."));
+        assert!(!why.contains("ssh") && !why.contains("192.168"));
+        // The same words from a job that writes over USB mean nothing of
+        // the kind, and are left alone.
+        assert_eq!(reason(Kind::Reader, None, &said), None);
     }
 
     #[test]

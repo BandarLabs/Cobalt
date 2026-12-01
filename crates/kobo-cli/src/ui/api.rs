@@ -200,6 +200,26 @@ pub const ROUTES: &[Route] = &[
         handle: set_background,
     },
     Route {
+        method: "POST",
+        path: "/api/update",
+        handle: update,
+    },
+    Route {
+        method: "POST",
+        path: "/api/reader/check",
+        handle: check_reader,
+    },
+    Route {
+        method: "GET",
+        path: "/api/report",
+        handle: report,
+    },
+    Route {
+        method: "POST",
+        path: "/api/apps/connect",
+        handle: connect_account,
+    },
+    Route {
         method: "GET",
         path: "/api/job",
         handle: job,
@@ -232,6 +252,12 @@ pub type Attached = Box<dyn Fn() -> Option<usize> + Send + Sync>;
 /// How it is told whether this computer is on a network a reader could be
 /// looked for on.
 pub type Network = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// How the installed host that is selected now is read.
+pub type Host = Box<dyn Fn() -> Option<crate::InstalledHost> + Send + Sync>;
+
+/// How the diagnostic snapshot is written.
+pub type Report = Box<dyn Fn() -> String + Send + Sync>;
 
 /// What the handlers know about the computer they are running on.
 ///
@@ -270,6 +296,12 @@ pub struct Machine {
     pub config: PathBuf,
     /// The service that sends what is waiting with no window open.
     pub agent: queue::Agent,
+    /// The host the installer has selected. Asked each time and never
+    /// kept, because an update selects another one under a server that is
+    /// still running, and that change is the thing a window is waiting for.
+    pub host: Host,
+    /// What `kobo report` writes, without paths.
+    pub report: Report,
     /// Files received and not yet sent.
     pub uploads: Mutex<Uploads>,
     /// Held while a file is arriving, so that one arrives at a time. Without
@@ -368,6 +400,8 @@ impl Machine {
             home: kobo_abi::home_directory().unwrap_or_default(),
             config: delivery::config_root(),
             agent: queue::Agent::here(),
+            host: Box::new(crate::installed_host),
+            report: Box::new(|| crate::report::build(false)),
             uploads: Mutex::default(),
             receiving: Mutex::default(),
             store: Mutex::default(),
@@ -702,6 +736,12 @@ fn state(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
             "ejects": cfg!(target_os = "macos"),
             "upload_limit": shared.limits.upload,
             "network": (machine.network)(),
+            "update": (machine.host)().map(|host| json!({
+                "channel": host.channel,
+                "installed": host.version,
+                "app": host.app.map(|app| app.to_string_lossy().into_owned()),
+                "running": host.running,
+            })),
         },
         "saved": arrival::saved(&saved, &mounted),
         "awaiting": arrival::awaiting(&machine.config).is_some(),
@@ -1686,6 +1726,175 @@ fn send_waiting(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         None,
         || {},
     )
+}
+
+/// What the job that updates this computer is called.
+const UPDATING: &str = "Updating Cobalt on this computer";
+
+/// `POST /api/update`: updates the kobo command, and the Mac app installed
+/// beside it, with `kobo update`.
+///
+/// The channel is the one the selected host came from and is never taken
+/// from the page: a window has no business moving an installation from
+/// beta to stable, or back, as a side effect of a button that says Update.
+/// The command that is running keeps running afterwards. The installer
+/// selects the new host beside it, and the state says so from then on.
+fn update(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    if let Err(refusal) = request.json() {
+        return refusal;
+    }
+    let Some(host) = (shared.machine.host)() else {
+        return conflict(
+            "refused",
+            "This copy of the kobo command was not put here by Cobalt's installer, so an \
+             update has nothing to replace. Install Cobalt from \
+             https://bandarlabs.github.io/Cobalt/ and it is kept up to date from here.",
+        );
+    };
+    if !host.running {
+        return conflict(
+            "refused",
+            &format!(
+                "Cobalt {} is already installed on this computer. Close this window and open \
+                 Cobalt again to use it.",
+                host.version
+            ),
+        );
+    }
+    start_command(
+        shared,
+        Kind::Computer,
+        UPDATING,
+        None,
+        vec!["update".to_owned(), "--channel".to_owned(), host.channel],
+        None,
+        || {},
+    )
+}
+
+/// `POST /api/reader/check`: reads a saved reader's diagnostics over Wi-Fi
+/// with `kobo doctor`, which writes nothing to it.
+///
+/// With one reader saved the request need not name it. `kobo doctor` given
+/// no reader would examine this computer instead, so a name is always put
+/// on the line, and it is always one from the store.
+fn check_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let saved = saved_readers(&shared.machine);
+    let named = text(&body, "reader").filter(|name| !name.is_empty());
+    let name = match (named, saved.readers.as_slice()) {
+        (Some(name), _) => match saved.find(name) {
+            Some(reader) => reader.nickname.clone(),
+            None => return bad("No reader is saved under that name."),
+        },
+        (None, [only]) => only.nickname.clone(),
+        (None, []) => {
+            return conflict(
+                "refused",
+                "No reader is saved on this computer, so there is none to check. Installing \
+                 Cobalt from Reader saves one.",
+            )
+        }
+        (None, _) => return bad("Name the reader to check."),
+    };
+    start_command(
+        shared,
+        Kind::Send,
+        "Checking the reader",
+        None,
+        vec!["doctor".to_owned(), "--reader".to_owned(), name],
+        None,
+        || {},
+    )
+}
+
+/// `GET /api/report`: the snapshot `kobo report` writes for a helper, as
+/// text for the front end to save wherever the owner says.
+///
+/// Without paths, which is the command's own default: the report is made
+/// to be sent to somebody else, and a file name can say more about its
+/// owner than a version number ever does.
+fn report(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    Response::ok(&json!({ "text": (shared.machine.report)() }))
+}
+
+/// The longest token or password taken from the page. Several times the
+/// longest any of these services issues, and far below what a child's
+/// standard input can be handed in one write.
+const MOST_TOKEN: usize = 8192;
+
+/// `POST /api/apps/connect`: connects an account app with `kobo connect`,
+/// which checks the token against its server before anything reaches the
+/// reader.
+///
+/// The token goes to the command on its standard input and nowhere else.
+/// It is not put on the command line, where every process on the computer
+/// could read it, and nothing the job says repeats it. The app is one from
+/// the command's own table, the server has been through the rule the
+/// command applies to a typed address, and the reader is one from the store.
+fn connect_account(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let Some(account) = text(&body, "app").and_then(|app| {
+        crate::account::ACCOUNTS
+            .iter()
+            .find(|account| account.app == app)
+    }) else {
+        return bad("That app has no account to connect from here.");
+    };
+    let form = account.form();
+    let mut arguments = vec!["connect".to_owned(), account.app.to_owned()];
+    if form.asks_server {
+        match account.server(text(&body, "server").unwrap_or_default()) {
+            Ok(server) => {
+                arguments.push("--server".to_owned());
+                arguments.push(server);
+            }
+            Err(why) => return bad(&why),
+        }
+    }
+    if form.asks_username {
+        let Some(username) = text(&body, "username").map(str::trim).filter(|username| {
+            !username.is_empty()
+                && !username.contains(':')
+                && !username.chars().any(char::is_control)
+        }) else {
+            return bad("Enter the username, without a colon.");
+        };
+        arguments.push("--username".to_owned());
+        arguments.push(username.to_owned());
+    }
+    let Some(token) = text(&body, "token").map(str::trim).filter(|token| {
+        !token.is_empty() && token.len() <= MOST_TOKEN && !token.chars().any(char::is_control)
+    }) else {
+        return bad(if form.asks_username {
+            "Enter the password."
+        } else {
+            "Enter the token."
+        });
+    };
+    arguments.push("--stdin".to_owned());
+    match reader_flags(&shared.machine, &body) {
+        Ok(flags) => arguments.extend(flags),
+        Err(refusal) => return refusal,
+    }
+    let (program, input) = (shared.machine.program.clone(), token.to_owned());
+    let started = shared.jobs.start(
+        Kind::Send,
+        &format!("Connecting {}", account.title),
+        None,
+        move |job| jobs::run_child_given(&program, &arguments, None, Some(&input), job),
+        || {},
+    );
+    match started {
+        Ok(id) => Response::ok(&json!({ "job": id })),
+        Err(title) => busy(&title),
+    }
 }
 
 /// `GET /api/job`: how a job is going and what it has said since `from`.
