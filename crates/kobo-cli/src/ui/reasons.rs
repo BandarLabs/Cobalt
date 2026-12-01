@@ -29,7 +29,7 @@ pub fn reason(kind: Kind, volume: Option<&str>, said: &str) -> Option<String> {
         Kind::Reader if reader_went(&stopped_on, volume) => {
             Some("The reader was disconnected before this finished.")
         }
-        Kind::Reader => writing_to_the_reader(&stopped_on),
+        Kind::Reader => writing_to_the_reader(&stopped_on).or_else(|| dictionary(&stopped_on)),
         // A command that reaches a reader over SSH stops on what ssh said
         // and prints the checklist for a silent reader under it. The
         // checklist's first line is the part that is the same every time.
@@ -199,6 +199,21 @@ fn writing_to_the_reader(stopped_on: &str) -> Option<&'static str> {
 }
 
 /// Failures of a job that sends something to a reader over Wi-Fi.
+/// Why a dictionary was not installed, when the reason is the dictionary.
+///
+/// The command's sentence for one that does not fit names the folder the
+/// reader is mounted at and two commands to type. In the window the
+/// dictionaries are listed above the sentence with a button beside each,
+/// so it says what is wrong and points at those.
+fn dictionary(stopped_on: &str) -> Option<&'static str> {
+    stopped_on
+        .contains("so it would not load all of both")
+        .then_some(
+            "The reader would not load all of it beside the dictionaries it already has. \
+             Remove one here, then add it again.",
+        )
+}
+
 /// What is said of a reader that stayed silent, however the command put it.
 const SILENT: &str =
     "The reader did not answer. Wake it with its power button and check that it is \
@@ -458,6 +473,19 @@ mod tests {
         // the updater's to quote, and is left to the command's sentence.
         let unmanaged = ended_on("kobo update requires a managed host installation");
         assert_eq!(reason(Kind::Computer, None, &unmanaged), None);
+    }
+
+    #[test]
+    fn a_dictionary_that_does_not_fit_is_said_without_the_mount_point_or_a_command() {
+        let said = ended_on(
+            "Webster's 1913 is 27.4 MB in 4 files, and the reader mounted at /Volumes/KOBOeReader \
+             already holds 61.0 MB in 9 files. The reader loads at most 32 dictionary files and \
+             64.0 MB in all, so it would not load all of both. Remove one first: kobo dict list, \
+             then kobo dict remove NAME.",
+        );
+        let why = reason_of(Kind::Reader, &said);
+        assert!(why.starts_with("The reader would not load all of it"));
+        assert!(!why.contains("/Volumes") && !why.contains("kobo dict"));
     }
 
     fn reason_of(kind: Kind, said: &str) -> String {

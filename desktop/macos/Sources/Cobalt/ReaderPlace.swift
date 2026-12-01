@@ -249,6 +249,7 @@ private struct OneReader: View {
             .disabled(store.reader.planning)
             if reader.cobalt != nil {
                 Pointer(title: "Show the apps on this reader") { store.place = .apps }
+                DictionariesSection(reader: reader)
             }
             SavedReaders()
         }

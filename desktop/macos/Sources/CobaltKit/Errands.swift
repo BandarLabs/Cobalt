@@ -41,6 +41,27 @@ public struct ConnectDesk: Equatable, Sendable {
     }
 }
 
+/// The dictionaries on the reader that is plugged in.
+public struct DictionaryDesk: Equatable, Sendable {
+    /// The reader the list is of. When another is chosen the list is of
+    /// something else and is dropped.
+    public var key = ""
+    public var held: Dictionaries?
+    /// Why the list could not be read.
+    public var problem: Failure?
+    /// Why a dictionary was not added or removed.
+    public var refusal = ""
+    /// The file being handed over, before the install has started.
+    public var adding: String?
+    public var job: FollowedJob?
+    /// The dictionary being removed at this moment.
+    public var removing: String?
+
+    public init(key: String = "") {
+        self.key = key
+    }
+}
+
 /// An errand as the Reader place shows it: the question before it starts,
 /// the wait, and how it came out.
 public struct ErrandScene: Equatable, Sendable {

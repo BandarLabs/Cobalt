@@ -200,6 +200,26 @@ pub const ROUTES: &[Route] = &[
         handle: set_background,
     },
     Route {
+        method: "GET",
+        path: "/api/dictionaries",
+        handle: dictionaries,
+    },
+    Route {
+        method: "POST",
+        path: "/api/dictionaries/file",
+        handle: receive_dictionary,
+    },
+    Route {
+        method: "POST",
+        path: "/api/dictionaries/install",
+        handle: install_dictionary,
+    },
+    Route {
+        method: "POST",
+        path: "/api/dictionaries/remove",
+        handle: remove_dictionary,
+    },
+    Route {
         method: "POST",
         path: "/api/update",
         handle: update,
@@ -1523,38 +1543,21 @@ fn companion_json(companion: Companion) -> Value {
 /// replace, when the app keeps one thing at a time.
 fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let machine = &shared.machine;
-    let name = safe_name(&request.head.query("name").unwrap_or_default());
     let Ok(_receiving) = machine.receiving.lock() else {
         return failed("another file is still arriving");
     };
-    let id = {
-        let Ok(mut uploads) = machine.uploads.lock() else {
-            return failed("the received files could not be listed");
-        };
-        uploads.given += 1;
-        uploads.given
+    let (upload, bytes) = match receive(machine, request) {
+        Ok(received) => received,
+        Err(refusal) => return refusal,
     };
-    let folder = machine.scratch.join(format!("file-{id}"));
-    let path = folder.join(&name);
-    let received = fs::create_dir_all(&folder)
-        .and_then(|()| fs::File::create(&path))
-        .map_err(|_| Malformed::Incomplete)
-        .and_then(|mut file| request.save(&mut file));
-    let bytes = match received {
-        Ok(bytes) => bytes,
-        Err(why) => {
-            let _ = fs::remove_dir_all(&folder);
-            return Response::malformed(why);
-        }
-    };
-    let mut answer = json!({ "upload": id, "name": name, "bytes": bytes });
-    match detect::choose(&detect::candidates(&path), None) {
+    let mut answer = json!({ "upload": upload.id, "name": upload.name, "bytes": bytes });
+    match detect::choose(&detect::candidates(&upload.folder.join(&upload.name)), None) {
         Ok(companion) => answer["app"] = companion_json(companion),
         Err(detect::ChooseError::Ambiguous(offered)) => {
             answer["choices"] = offered.into_iter().map(companion_json).collect();
         }
         Err(detect::ChooseError::Message(why)) => {
-            let _ = fs::remove_dir_all(&folder);
+            let _ = fs::remove_dir_all(&upload.folder);
             return Response::refusal(
                 422,
                 "Unprocessable Content",
@@ -1563,17 +1566,74 @@ fn receive_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
             );
         }
     }
+    keep(machine, upload);
+    Response::ok(&answer)
+}
+
+/// Writes the body of a request to a file in a folder of its own, under the
+/// name the page gave once that has been made safe, and says how large it
+/// was. The caller holds `receiving`, so one file arrives at a time.
+fn receive(machine: &Machine, request: &mut Request<'_>) -> Result<(Upload, u64), Response> {
+    let name = safe_name(&request.head.query("name").unwrap_or_default());
+    let id = {
+        let Ok(mut uploads) = machine.uploads.lock() else {
+            return Err(failed("the received files could not be listed"));
+        };
+        uploads.given += 1;
+        uploads.given
+    };
+    let folder = machine.scratch.join(format!("file-{id}"));
+    let received = fs::create_dir_all(&folder)
+        .and_then(|()| fs::File::create(folder.join(&name)))
+        .map_err(|_| Malformed::Incomplete)
+        .and_then(|mut file| request.save(&mut file));
+    match received {
+        Ok(bytes) => Ok((Upload { id, folder, name }, bytes)),
+        Err(why) => {
+            let _ = fs::remove_dir_all(&folder);
+            Err(Response::malformed(why))
+        }
+    }
+}
+
+/// Keeps a received file until it is asked for by its number.
+///
+/// Only now, with the new file whole and wanted, does an old one make way
+/// for it. A file that was refused must not cost the owner one they were
+/// about to send.
+fn keep(machine: &Machine, upload: Upload) {
     if let Ok(mut uploads) = machine.uploads.lock() {
-        uploads.waiting.push(Upload { id, folder, name });
-        // Only now, with the new file whole and wanted, does an old one make
-        // way for it. A file that was refused must not cost the owner one
-        // they were about to send.
+        uploads.waiting.push(upload);
         while uploads.waiting.len() > MOST_UPLOADS {
             let oldest = uploads.waiting.remove(0);
             let _ = fs::remove_dir_all(oldest.folder);
         }
     }
-    Response::ok(&answer)
+}
+
+/// Takes the received file a request names by its number, so that it is
+/// used once and by one job.
+fn take(machine: &Machine, body: &Value) -> Result<Upload, Response> {
+    let wanted = body.get("upload").and_then(Value::as_u64);
+    machine
+        .uploads
+        .lock()
+        .ok()
+        .and_then(|mut uploads| {
+            let position = uploads
+                .waiting
+                .iter()
+                .position(|upload| Some(upload.id) == wanted)?;
+            Some(uploads.waiting.remove(position))
+        })
+        .ok_or_else(|| {
+            Response::refusal(
+                404,
+                "Not Found",
+                "not_found",
+                "That file is no longer here. Choose it again.",
+            )
+        })
 }
 
 /// The saved reader a request names, as the flags that send to it.
@@ -1625,21 +1685,9 @@ fn send_file(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     if let Some(title) = shared.jobs.busy(Kind::Send) {
         return busy(&title);
     }
-    let wanted = body.get("upload").and_then(Value::as_u64);
-    let upload = machine.uploads.lock().ok().and_then(|mut uploads| {
-        let position = uploads
-            .waiting
-            .iter()
-            .position(|upload| Some(upload.id) == wanted)?;
-        Some(uploads.waiting.remove(position))
-    });
-    let Some(upload) = upload else {
-        return Response::refusal(
-            404,
-            "Not Found",
-            "not_found",
-            "That file is no longer here. Choose it again.",
-        );
+    let upload = match take(machine, &body) {
+        Ok(upload) => upload,
+        Err(refusal) => return refusal,
     };
     // The name lost any leading dash when the file was received, so it
     // cannot be read as an option wherever on the line it stands.
@@ -1726,6 +1774,174 @@ fn send_waiting(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         None,
         || {},
     )
+}
+
+/// The dictionaries on a mounted reader and how much of what the reader
+/// loads they take, as a front end lists them.
+fn dictionaries_json(reader: &setup::Mounted) -> Result<Value, Response> {
+    let shelved = crate::dict::on_volume(&reader.volume).map_err(|why| failed(&why))?;
+    Ok(json!({
+        "dictionaries": shelved
+            .iter()
+            .map(|shelf| json!({
+                "name": shelf.name,
+                "language": shelf.language,
+                "files": shelf.files,
+                "bytes": shelf.bytes,
+                "unloaded": shelf.unloaded,
+            }))
+            .collect::<Vec<_>>(),
+        "files": shelved.iter().map(|shelf| shelf.files).sum::<usize>(),
+        "bytes": shelved.iter().map(|shelf| shelf.bytes).sum::<u64>(),
+        "most_files": kobo_dict::MAX_DICTIONARIES,
+        "most_bytes": kobo_dict::MAX_TOTAL_BYTES,
+    }))
+}
+
+/// `GET /api/dictionaries`: the dictionaries on a reader on the cable, as
+/// `kobo dict list --volume` reads them. It asks nothing of Cobalt, which
+/// is not running on a reader that is mounted, only of the card.
+fn dictionaries(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let volume = request.head.query("volume");
+    match named_reader(shared, volume.as_deref()).and_then(|reader| dictionaries_json(&reader)) {
+        Ok(answer) => Response::ok(&answer),
+        Err(refusal) => refusal,
+    }
+}
+
+/// `POST /api/dictionaries/file`: receives a dictionary to install.
+///
+/// One file is what a page can hand over, so it is one of the two kinds
+/// that are whole in one file: a Cobalt dictionary, or a zipped one in the
+/// `StarDict` format. An `.ifo` alone is refused here with what to do
+/// about it, because the command would look for the two files that belong
+/// beside it and find a folder with nothing else in it.
+fn receive_dictionary(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let machine = &shared.machine;
+    let offered = safe_name(&request.head.query("name").unwrap_or_default());
+    let kind = Path::new(&offered)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(kind.as_str(), "tsv" | "zip") {
+        let why = if matches!(kind.as_str(), "ifo" | "idx" | "dict" | "dz") {
+            "A StarDict dictionary is several files that belong together. Put its .ifo, .idx \
+             and .dict files in one .zip and choose the zip."
+        } else {
+            "That is not a dictionary Cobalt can install. Choose a .tsv file, or a StarDict \
+             dictionary in a .zip."
+        };
+        return Response::refusal(422, "Unprocessable Content", "unsupported_file", why);
+    }
+    let Ok(_receiving) = machine.receiving.lock() else {
+        return failed("another file is still arriving");
+    };
+    match receive(machine, request) {
+        Ok((upload, bytes)) => {
+            let answer = json!({ "upload": upload.id, "name": upload.name, "bytes": bytes });
+            keep(machine, upload);
+            Response::ok(&answer)
+        }
+        Err(refusal) => refusal,
+    }
+}
+
+/// `POST /api/dictionaries/install`: installs a received dictionary on a
+/// mounted reader with `kobo dict install --volume`, which converts it,
+/// reads the result back, and refuses one that would not fit beside what
+/// is there before it writes anything.
+fn install_dictionary(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let reader = match named_reader(shared, text(&body, "volume")) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
+    if let Err(refusal) = card_takes_writes(shared, &reader) {
+        return refusal;
+    }
+    if let Some(title) = shared.jobs.busy(Kind::Reader) {
+        return busy(&title);
+    }
+    let upload = match take(&shared.machine, &body) {
+        Ok(upload) => upload,
+        Err(refusal) => return refusal,
+    };
+    let folder = upload.folder.clone();
+    start_command(
+        shared,
+        Kind::Reader,
+        "Installing a dictionary",
+        Some(&reader.volume),
+        vec![
+            "dict".to_owned(),
+            "install".to_owned(),
+            upload.name,
+            "--volume".to_owned(),
+            reader.volume.to_string_lossy().into_owned(),
+        ],
+        Some(upload.folder),
+        move || {
+            let _ = fs::remove_dir_all(folder);
+        },
+    )
+}
+
+/// `POST /api/dictionaries/remove`: removes one dictionary from a mounted
+/// reader with `kobo dict remove --volume` and answers with what is left.
+///
+/// The name has to be one the reader's own listing gives, so what follows
+/// `remove` on the command line is never the page's word for something.
+fn remove_dictionary(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let reader = match named_reader(shared, text(&body, "volume")) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
+    if let Err(refusal) = reader_is_free(shared).and_then(|()| card_takes_writes(shared, &reader)) {
+        return refusal;
+    }
+    let listed = match crate::dict::on_volume(&reader.volume) {
+        Ok(listed) => listed,
+        Err(why) => return failed(&why),
+    };
+    let Some(shelf) = text(&body, "name")
+        .and_then(|name| listed.iter().find(|shelf| shelf.name == name))
+        .filter(|shelf| !shelf.name.starts_with('-'))
+    else {
+        return Response::refusal(
+            404,
+            "Not Found",
+            "not_found",
+            "No dictionary by that name is on this reader.",
+        );
+    };
+    let output = std::process::Command::new(&shared.machine.program)
+        .args(["dict", "remove", &shelf.name, "--volume"])
+        .arg(&reader.volume)
+        .stdin(std::process::Stdio::null())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => match dictionaries_json(&reader) {
+            Ok(mut answer) => {
+                answer["removed"] = json!(shelf.name);
+                Response::ok(&answer)
+            }
+            Err(refusal) => refusal,
+        },
+        Ok(output) => failed(&format!(
+            "{} could not be removed. {}",
+            shelf.name,
+            console::display(String::from_utf8_lossy(&output.stderr).trim())
+        )),
+        Err(error) => failed(&format!("Could not run the kobo command: {error}")),
+    }
 }
 
 /// What the job that updates this computer is called.

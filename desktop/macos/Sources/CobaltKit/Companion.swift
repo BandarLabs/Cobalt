@@ -134,6 +134,7 @@ public final class Companion: ObservableObject {
     @Published public private(set) var browser = BrowserDesk()
     @Published public private(set) var send = SendDesk()
     @Published public private(set) var errand = ErrandDesk()
+    @Published public private(set) var dictionary = DictionaryDesk()
     /// The account being connected from an app's page, when one is.
     @Published public private(set) var connecting: ConnectDesk?
 
@@ -230,7 +231,7 @@ public final class Companion: ObservableObject {
     /// The jobs still running, which is what closing the window would walk
     /// away from.
     public var running: [FollowedJob] {
-        [reader.job, apps.job, send.job, errand.job, connecting?.job].compactMap { $0 }.filter(\.running)
+        [reader.job, apps.job, send.job, errand.job, connecting?.job, dictionary.job].compactMap { $0 }.filter(\.running)
     }
 
     /// A release installed on this computer that this window is not. An
@@ -608,6 +609,66 @@ public final class Companion: ObservableObject {
         apps.refusal = nil
     }
 
+    // Dictionaries, on the reader that is plugged in.
+
+    public func loadDictionaries() async {
+        guard let client, let reader = appsReader else { return }
+        let key = dictionary.key
+        do {
+            let held = try await client.dictionaries(volume: reader.volume)
+            guard dictionary.key == key else { return }
+            if dictionary.held != held { dictionary.held = held }
+            dictionary.problem = nil
+        } catch {
+            let failure = heard(error)
+            if dictionary.key == key { dictionary.problem = failure }
+        }
+    }
+
+    /// Hands a dictionary file to the server and installs it on the reader.
+    public func addDictionary(file: URL) async {
+        guard let client, let reader = appsReader, dictionary.adding == nil, dictionary.job?.running != true else { return }
+        let key = dictionary.key
+        let name = file.lastPathComponent
+        dictionary.refusal = ""
+        dictionary.job = nil
+        dictionary.adding = name
+        defer { if dictionary.key == key { dictionary.adding = nil } }
+        do {
+            let got = try await client.uploadDictionary(file: file, named: name)
+            let id = try await client.installDictionary(volume: reader.volume, upload: got.upload)
+            guard dictionary.key == key else { return }
+            dictionary.job = FollowedJob(id: id, kind: .reader, title: "Installing a dictionary", volume: reader.volume, began: now())
+            await poll(.dictionary)
+        } catch {
+            let failure = heard(error)
+            if dictionary.key == key { dictionary.refusal = failure.sentence }
+        }
+    }
+
+    public func removeDictionary(named name: String) async {
+        guard let client, let reader = appsReader, dictionary.removing == nil, dictionary.job?.running != true else { return }
+        let key = dictionary.key
+        dictionary.refusal = ""
+        dictionary.removing = name
+        defer { if dictionary.key == key { dictionary.removing = nil } }
+        do {
+            let left = try await client.removeDictionary(volume: reader.volume, name: name)
+            guard dictionary.key == key else { return }
+            dictionary.held = left
+            dictionary.job = nil
+        } catch {
+            let failure = heard(error)
+            if dictionary.key == key { dictionary.refusal = failure.sentence }
+        }
+    }
+
+    public func dismissDictionaryJob() {
+        guard dictionary.job?.running != true else { return }
+        dictionary.job = nil
+        dictionary.refusal = ""
+    }
+
     // Errands: this computer, and a saved reader over Wi-Fi.
 
     /// Shows an errand in the Reader place, ready to be started. One that
@@ -886,7 +947,7 @@ public final class Companion: ObservableObject {
 
     // The working parts.
 
-    private enum Slot: CaseIterable { case reader, apps, send, errand, connect }
+    private enum Slot: CaseIterable { case reader, apps, send, errand, connect, dictionary }
 
     private var isUploading: Bool {
         if case .uploading = send.file { return true }
@@ -915,6 +976,7 @@ public final class Companion: ObservableObject {
         case .send: return send.job
         case .errand: return errand.job
         case .connect: return connecting?.job
+        case .dictionary: return dictionary.job
         }
     }
 
@@ -925,6 +987,7 @@ public final class Companion: ObservableObject {
         case .send: send.job = job
         case .errand: errand.job = job
         case .connect: connecting?.job = job
+        case .dictionary: dictionary.job = job
         }
     }
 
@@ -977,6 +1040,8 @@ public final class Companion: ObservableObject {
             await refresh()
         case .connect:
             break
+        case .dictionary:
+            await loadDictionaries()
         }
     }
 
@@ -1039,7 +1104,13 @@ public final class Companion: ObservableObject {
             // The two sorts of reader job share a queue and are shown in
             // different places. The title is the only thing that tells
             // them apart from here.
-            if running.title.contains("app") { apps.job = job } else { reader.job = job }
+            if running.title.contains("app") {
+                apps.job = job
+            } else if running.title.contains("dictionary") {
+                dictionary.job = job
+            } else {
+                reader.job = job
+            }
         }
         if let running = Advice.runningJob(jobs, kind: .send) {
             let job = FollowedJob(id: running.id, kind: .send, title: running.title, volume: nil, began: now())
@@ -1069,6 +1140,14 @@ public final class Companion: ObservableObject {
         let key = appsReader.map { "\($0.volume) \($0.cobalt?.cobaltVersion ?? "")" } ?? ""
         if key != apps.key {
             apps = AppsDesk(key: key, query: apps.query, job: apps.job, changed: apps.changed && !key.isEmpty)
+        }
+        let volume = appsReader?.volume ?? ""
+        if volume != dictionary.key {
+            var fresh = DictionaryDesk(key: volume)
+            // A job found running as the window opened is kept: it was put
+            // here before the reader it belongs to had been read.
+            if dictionary.key.isEmpty { fresh.job = dictionary.job }
+            dictionary = fresh
         }
     }
 

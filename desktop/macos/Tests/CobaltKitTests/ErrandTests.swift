@@ -283,3 +283,139 @@ struct ConnectTests {
         #expect(!String(describing: store.connecting).contains("wrong"))
     }
 }
+
+@MainActor
+@Suite("The dictionaries on the reader that is plugged in")
+struct DictionaryTests {
+    private static let priberam = #"{"name": "Priberam", "language": "pt-BR", "files": 1, "bytes": 6120000, "unloaded": 0}"#
+    private static let webster = #"{"name": "Webster's 1913", "language": "en", "files": 4, "bytes": 27400000, "unloaded": 0}"#
+
+    private static func held(_ dictionaries: [String]) -> String {
+        #"{"dictionaries": [\#(dictionaries.joined(separator: ", "))], "files": \#(dictionaries.count), "bytes": 6120000, "most_files": 32, "most_bytes": 67108864}"#
+    }
+
+    private static func file(_ name: String) -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cobalt-dictionary-tests-\(name)")
+        try? Data("apple\ta fruit\n".utf8).write(to: url)
+        return url
+    }
+
+    @Test("They are read from the card of a reader with Cobalt, and from no other")
+    func listed() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(readers: readerJSON())),
+            "GET /api/dictionaries": .json(200, Self.held([Self.priberam, Self.webster])),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.loadDictionaries()
+        // A reader without Cobalt has nothing to look words up with.
+        #expect(store.dictionary.held == nil)
+        #expect(!stage.asked.contains { $0.path == "/api/dictionaries" })
+
+        board["GET /api/state"] = .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37")))
+        await store.refresh()
+        await store.loadDictionaries()
+        #expect(stage.asked.last?.query == ["volume": "/Volumes/KOBOeReader"])
+        #expect(store.dictionary.held?.dictionaries.map(\.name) == ["Priberam", "Webster's 1913"])
+        #expect(store.dictionary.held?.mostFiles == 32)
+
+        // Another reader on the cable is another list.
+        board["GET /api/state"] = .json(200, stateJSON(readers: readerJSON(volume: "/Volumes/KOBOeReader 1", standing: "current", cobalt: "0.3.37")))
+        await store.refresh()
+        #expect(store.dictionary.held == nil)
+        #expect(store.dictionary.key == "/Volumes/KOBOeReader 1")
+    }
+
+    @Test("What is said under a dictionary's name is its language in words, its size, and what the reader will not load")
+    func facts() throws {
+        let english = Locale(identifier: "en_GB")
+        func facts(_ json: String) throws -> String {
+            Advice.dictionaryFacts(try Wire.decode(ReaderDictionary.self, from: Data(json.utf8)), locale: english)
+        }
+        #expect(try facts(Self.webster) == "English · 4 files · 27.4 MB")
+        #expect(try facts(Self.priberam) == "Portuguese (Brazil) · 6.1 MB")
+        #expect(try facts(#"{"name": "Wiktionary", "language": "en", "files": 9, "bytes": 61000000, "unloaded": 5}"#) == "English · 9 files · 61.0 MB · 5 of its files not loaded, past the reader’s limits")
+        #expect(try facts(#"{"name": "Huge", "language": "", "files": 1, "bytes": 9000000, "unloaded": 1}"#) == "9.0 MB · not loaded, past the reader’s limits")
+    }
+
+    @Test("A dictionary is handed over, installed as a job, and the list is read again when the job ends")
+    func added() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37"))),
+            "GET /api/dictionaries": .json(200, Self.held([Self.priberam])),
+            "POST /api/dictionaries/file": .json(200, #"{"upload": 4, "name": "webster.tsv", "bytes": 14}"#),
+            "POST /api/dictionaries/install": .json(200, #"{"job": 15}"#),
+        ])
+        board.inTurn("GET /api/job", [
+            .json(200, jobJSON(id: 15, title: "Installing a dictionary", running: true)),
+            .json(200, jobJSON(id: 15, title: "Installing a dictionary", running: false, ok: "true", text: "Installed Webster's 1913.\n", next: 26)),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.loadDictionaries()
+        await store.addDictionary(file: Self.file("webster.tsv"))
+        #expect(stage.asked.first { $0.route == "POST /api/dictionaries/file" }?.query == ["name": "cobalt-dictionary-tests-webster.tsv"])
+        let install = stage.asked.last { $0.route == "POST /api/dictionaries/install" }
+        let asked = (try? JSONSerialization.jsonObject(with: install?.body ?? Data())) as? [String: Any]
+        #expect(asked?["volume"] as? String == "/Volumes/KOBOeReader")
+        #expect(asked?["upload"] as? Int == 4)
+        #expect(store.dictionary.job?.running == true)
+        #expect(store.dictionary.adding == nil)
+        // It writes to the reader, so the window treats it as work the
+        // reader must stay plugged in for.
+        #expect(store.quitQuestion?.detail.contains("Leave the reader plugged in") == true)
+
+        board["GET /api/dictionaries"] = .json(200, Self.held([Self.priberam, Self.webster]))
+        await store.tick()
+        #expect(store.dictionary.job?.ok == true)
+        #expect(store.dictionary.held?.dictionaries.count == 2)
+        store.dismissDictionaryJob()
+        #expect(store.dictionary.job == nil)
+    }
+
+    @Test("A file the server will not take as a dictionary is said and nothing is installed")
+    func notADictionary() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37"))),
+            "GET /api/dictionaries": .json(200, Self.held([])),
+            "POST /api/dictionaries/file": .json(422, #"{"error": "A StarDict dictionary is several files that belong together.", "kind": "unsupported_file"}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.addDictionary(file: Self.file("oxford.ifo"))
+        #expect(store.dictionary.refusal == "A StarDict dictionary is several files that belong together.")
+        #expect(store.dictionary.job == nil)
+        #expect(!stage.asked.contains { $0.route == "POST /api/dictionaries/install" })
+    }
+
+    @Test("Removing one leaves the list the server answers with, and a refusal leaves the list as it was")
+    func removed() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37"))),
+            "GET /api/dictionaries": .json(200, Self.held([Self.priberam, Self.webster])),
+            "POST /api/dictionaries/remove": .json(409, #"{"error": "Installing an app has not finished yet. Wait for it, then try again.", "kind": "busy"}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.loadDictionaries()
+        await store.removeDictionary(named: "Priberam")
+        #expect(store.dictionary.refusal.hasPrefix("Installing an app has not finished yet."))
+        #expect(store.dictionary.held?.dictionaries.count == 2)
+
+        board["POST /api/dictionaries/remove"] = .json(200, Self.held([Self.webster]))
+        await store.removeDictionary(named: "Priberam")
+        #expect(body(stage.asked.last { $0.route == "POST /api/dictionaries/remove" }) == ["volume": "/Volumes/KOBOeReader", "name": "Priberam"])
+        #expect(store.dictionary.held?.dictionaries.map(\.name) == ["Webster's 1913"])
+        #expect(store.dictionary.refusal == "")
+        #expect(store.dictionary.removing == nil)
+    }
+}

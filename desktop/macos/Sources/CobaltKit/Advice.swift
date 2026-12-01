@@ -306,6 +306,25 @@ public enum Advice {
     /// kind still running, or failing that nothing. A finished job is not
     /// brought back, since what it did is already reflected in everything
     /// else the window shows.
+    /// What there is to know about a dictionary, under its name: the
+    /// language it answers for, in words where the system has them, how
+    /// large it is, and whether the reader will load all of it.
+    public static func dictionaryFacts(_ dictionary: ReaderDictionary, locale: Locale = .current) -> String {
+        var parts: [String] = []
+        if !dictionary.language.isEmpty {
+            let code = dictionary.language
+            parts.append(locale.localizedString(forIdentifier: code) ?? code)
+        }
+        if dictionary.files > 1 { parts.append("\(dictionary.files) files") }
+        parts.append(fileSize(dictionary.bytes))
+        if dictionary.unloaded >= dictionary.files, dictionary.files > 0 {
+            parts.append("not loaded, past the reader’s limits")
+        } else if dictionary.unloaded > 0 {
+            parts.append("\(dictionary.unloaded) of its files not loaded, past the reader’s limits")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     public static func runningJob(_ jobs: [JobSummary], kind: JobKind) -> JobSummary? {
         jobs.first { $0.kind == kind && $0.running }
     }

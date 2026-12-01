@@ -1666,6 +1666,140 @@ fn an_account_is_connected_with_its_token_on_standard_input_and_never_on_the_com
     );
 }
 
+/// Puts a Cobalt dictionary of one entry on a plugged-in reader's card.
+fn shelve(volume: &Path, file: &str) -> u64 {
+    let folder = volume.join(".adds/cobalt/dictionaries");
+    fs::create_dir_all(&folder).expect("dictionaries folder");
+    let text = "apple\ta fruit that grows on a tree\n";
+    fs::write(folder.join(file), text).expect("dictionary");
+    text.len() as u64
+}
+
+#[cfg(unix)]
+#[test]
+fn a_readers_dictionaries_are_listed_from_its_card_and_removed_only_by_a_name_it_lists() {
+    let (running, desk) = running("dictionaries");
+    let page = running.open();
+    let reader = desk.plug("reader", CLARA_BW, Some("0.3.37"));
+    let listing = format!(
+        "/api/dictionaries?volume={}",
+        query_value(&reader.to_string_lossy())
+    );
+    let empty = page.get(&listing).json();
+    assert_eq!(empty["dictionaries"], json!([]));
+    assert_eq!(empty["most_files"], kobo_dict::MAX_DICTIONARIES);
+    assert_eq!(empty["most_bytes"], kobo_dict::MAX_TOTAL_BYTES);
+
+    let bytes = shelve(&reader, "webster.tsv");
+    let answer = page.get(&listing).json();
+    let listed = answer["dictionaries"].as_array().expect("dictionaries");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["files"], 1);
+    assert_eq!(listed[0]["bytes"], bytes);
+    assert_eq!(listed[0]["unloaded"], 0);
+    assert_eq!(answer["files"], 1);
+    assert_eq!(answer["bytes"], bytes);
+    let name = listed[0]["name"].as_str().expect("a name").to_owned();
+    // Nothing was run to find any of that out.
+    assert!(desk.commands().is_empty());
+
+    // A reader this server did not find for itself has no dictionaries to
+    // list, wherever the page says it is.
+    assert_eq!(page.get("/api/dictionaries?volume=%2Ftmp").status, 404);
+
+    let remove = |name: &str| {
+        page.post(
+            "/api/dictionaries/remove",
+            &json!({ "volume": reader.to_string_lossy(), "name": name }).to_string(),
+        )
+    };
+    for unlisted in ["Oxford", "--volume", "../webster", ""] {
+        assert_eq!(remove(unlisted).status, 404, "{unlisted:?}");
+    }
+    assert!(desk.commands().is_empty());
+    let reply = remove(&name);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["removed"], name.as_str());
+    assert_eq!(
+        desk.commands(),
+        [format!("dict remove {name} --volume {}", reader.display())]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dictionary_is_received_whole_in_one_file_and_installed_from_a_folder_of_its_own() {
+    let (running, desk) = running("dictionary-install");
+    let page = running.open();
+    let reader = desk.plug("reader", CLARA_BW, Some("0.3.37"));
+    // A StarDict dictionary is three files, and one of them alone is told
+    // what to do about it before a byte of it is kept.
+    let alone = page.post_bytes(
+        "/api/dictionaries/file?name=oxford.ifo",
+        b"StarDict's dict ifo file",
+    );
+    assert_eq!(
+        (alone.status, alone.kind().as_str()),
+        (422, "unsupported_file")
+    );
+    assert!(alone.error().contains(".zip"), "{}", alone.error());
+    let other = page.post_bytes("/api/dictionaries/file?name=notes.md", b"# notes");
+    assert_eq!(
+        (other.status, other.kind().as_str()),
+        (422, "unsupported_file")
+    );
+    assert!(Desk::listing(&desk.root.join("scratch")).is_empty());
+
+    let received = page
+        .post_bytes(
+            "/api/dictionaries/file?name=..%2F-Webster.TSV",
+            b"apple\ta fruit\n",
+        )
+        .json();
+    assert_eq!(received["name"], "Webster.TSV");
+    assert_eq!(received["bytes"], 14);
+    let install = |upload: &serde_json::Value| {
+        page.post(
+            "/api/dictionaries/install",
+            &json!({ "volume": reader.to_string_lossy(), "upload": upload }).to_string(),
+        )
+    };
+    let reply = install(&received["upload"]);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Installing a dictionary");
+    assert_eq!(report["kind"], "reader");
+    assert_eq!(report["volume"], reader.to_string_lossy().as_ref());
+    assert_eq!(
+        desk.commands(),
+        [format!(
+            "dict install Webster.TSV --volume {}",
+            reader.display()
+        )]
+    );
+    // The command ran beside the file and nothing else, and the file is
+    // gone now that it has.
+    assert!(report["text"]
+        .as_str()
+        .expect("text")
+        .contains("beside: Webster.TSV \n"));
+    assert!(Desk::listing(&desk.root.join("scratch")).is_empty());
+    // A received file is installed once.
+    assert_eq!(install(&received["upload"]).status, 404);
+
+    // Nothing is received for a card that will not take it.
+    desk.room.lock().expect("room").writable = Some(false);
+    let again = page
+        .post_bytes("/api/dictionaries/file?name=webster.zip", b"PK")
+        .json();
+    let refused = install(&again["upload"]);
+    assert_eq!(
+        (refused.status, refused.kind().as_str()),
+        (409, "read_only")
+    );
+    assert_eq!(desk.commands().len(), 1);
+}
+
 #[test]
 fn a_job_that_is_not_remembered_is_not_found() {
     let (running, _desk) = running("job-missing");

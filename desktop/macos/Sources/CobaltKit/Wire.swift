@@ -293,6 +293,30 @@ public struct JobStarted: Decodable, Equatable, Sendable {
     public var job: Int
 }
 
+/// One dictionary on a reader, under the name it is listed and removed by.
+public struct ReaderDictionary: Decodable, Equatable, Sendable, Identifiable {
+    public var name: String
+    /// The language it answers for, as a code: en, pt-BR.
+    public var language: String
+    public var files: Int
+    public var bytes: Int64
+    /// How many of its files the reader will not load, being past its
+    /// limits.
+    public var unloaded: Int
+
+    public var id: String { name }
+}
+
+/// A reader's dictionaries, and how much of what the reader loads they
+/// take.
+public struct Dictionaries: Decodable, Equatable, Sendable {
+    public var dictionaries: [ReaderDictionary]
+    public var files: Int
+    public var bytes: Int64
+    public var mostFiles: Int
+    public var mostBytes: Int64
+}
+
 public struct ReportAnswer: Decodable, Equatable, Sendable {
     public var text: String
 }

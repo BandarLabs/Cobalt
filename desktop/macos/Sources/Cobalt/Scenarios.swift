@@ -595,6 +595,30 @@ enum Scenarios {
         })
     }
 
+    private static func shelved(_ dictionaries: [[String: Any]]) -> StandIn.Reply {
+        ok([
+            "dictionaries": dictionaries,
+            "files": dictionaries.reduce(0) { $0 + ($1["files"] as? Int ?? 0) },
+            "bytes": dictionaries.reduce(0) { $0 + ($1["bytes"] as? Int ?? 0) },
+            "most_files": 32, "most_bytes": 67_108_864,
+        ])
+    }
+
+    private static let webster: [String: Any] = ["name": "Webster’s 1913", "language": "en", "files": 4, "bytes": 27_400_000, "unloaded": 0]
+    private static let priberam: [String: Any] = ["name": "Priberam", "language": "pt-BR", "files": 1, "bytes": 6_120_000, "unloaded": 0]
+    private static let oversized: [String: Any] = ["name": "Wiktionary", "language": "en", "files": 9, "bytes": 61_000_000, "unloaded": 5]
+
+    private static func dictionaries(_ name: String, _ held: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
+        Scenario(
+            name: name,
+            routes: with(["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: [["name": "kobo", "volume": clara]]), "GET /api/dictionaries": held], more),
+            act: { store, _ in
+                await store.loadDictionaries()
+                await act?(store)
+            }
+        )
+    }
+
     private static var errands: [Scenario] {
         let current = state([reader(standing: "current", cobalt: "0.3.37")], update: installed())
         let superseded = state([reader(standing: "current", cobalt: "0.3.37")], update: installed("0.3.38", running: false))
@@ -613,6 +637,23 @@ enum Scenarios {
             errand("check-running", .check, state: withCobalt, job: job(12, "Checking the reader", running: true, kind: "send", volume: nil), after: 6),
             errand("check-answered", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: true, text: doctored, kind: "send", volume: nil)),
             errand("check-asleep", .check, state: withCobalt, job: job(12, "Checking the reader", running: false, ok: false, text: asleep, kind: "send", volume: nil, reason: "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer.")),
+            dictionaries("dictionaries-two", shelved([priberam, webster])),
+            dictionaries("dictionaries-none", shelved([])),
+            dictionaries("dictionaries-past-the-limits", shelved([priberam, webster, oversized])),
+            dictionaries("dictionaries-unreadable", refuse(500, "failed", "The reader’s dictionaries could not be read.")),
+            dictionaries("dictionaries-installing", shelved([priberam]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: true)], act: { store in
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+            }),
+            dictionaries("dictionaries-installed", shelved([priberam, webster]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: false, ok: true, text: "Installed Webster’s 1913 on the reader mounted at /Volumes/KOBOeReader: 109562 entries in 4 files, 27.4 MB.\n")], act: { store in
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+            }),
+            dictionaries("dictionaries-no-room", shelved([priberam, oversized]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: false, ok: false, text: "kobo: Webster’s 1913 is 27.4 MB in 4 files, and the reader mounted at /Volumes/KOBOeReader already holds 67.1 MB in 10 files. The reader loads at most 32 dictionary files and 64.0 MB in all, so it would not load all of both. Remove one first: kobo dict list, then kobo dict remove NAME.\n", reason: "The reader would not load all of it beside the dictionaries it already has. Remove one here, then add it again.")], act: { store in
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+            }),
+            dictionaries("dictionaries-not-a-dictionary", shelved([priberam]), more: ["POST /api/dictionaries/file": refuse(422, "unsupported_file", "A StarDict dictionary is several files that belong together. Put its .ifo, .idx and .dict files in one .zip and choose the zip.")], act: { store in
+                await store.addDictionary(file: file("websters-1913.ifo", bytes: 420))
+            }),
+            Scenario(name: "ask-remove-dictionary", routes: ["GET /api/state": withCobalt], question: { _ in Questions.removal(ofDictionary: "Webster’s 1913") }),
             connecting("connect-form"),
             connecting("connect-form-two-saved", send: sendAnswer(readers: ["kobo", "study"], waiting: [])),
             connecting("connect-none-saved", send: sendAnswer(readers: [], waiting: [], reached: nil)),
