@@ -1582,6 +1582,18 @@ impl AppState {
         value.to_json()
     }
 
+    /// Replays a button or orientation event. Returns the page turn it
+    /// asked for, if it was a page key, and the report owed to an
+    /// application that asked how the reader is held, if it was turned.
+    fn pressed(&mut self, kind: &str, source: &str) -> io::Result<(Option<bool>, Option<Message>)> {
+        let held = self.input.way_up();
+        let turn = page_turn(&mut self.input, kind, source)?;
+        let orientation = self.input.way_up();
+        let turned =
+            (self.watching_hold && orientation != held).then_some(Message::Held { orientation });
+        Ok((turn, turned))
+    }
+
     /// What a replayed gesture sends the application: one message for each
     /// of its events that means something.
     fn touched(&mut self, events: Vec<(kobo_hal::TouchEvent, bool)>) -> Vec<Message> {
@@ -2127,12 +2139,8 @@ impl AppSession {
                     messages.extend(state.touched(events));
                 }
                 "gpio" | "page" => {
-                    let held = state.input.way_up();
-                    let turn = page_turn(&mut state.input, kind, source)?;
-                    if state.watching_hold && state.input.way_up() != held {
-                        let orientation = state.input.way_up();
-                        messages.push(Message::Held { orientation });
-                    }
+                    let (turn, turned) = state.pressed(kind, source)?;
+                    messages.extend(turned);
                     if let Some(forward) = turn {
                         state.note_page_press();
                         let layout = state.screen.layout_with(

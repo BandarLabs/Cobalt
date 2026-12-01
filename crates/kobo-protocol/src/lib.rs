@@ -3445,11 +3445,7 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
             }
             Ok((42, encoded_string_len(id)?))
         }
-        Message::Notices(list) => {
-            let mut encoded = Vec::new();
-            notices::push_list(&mut encoded, list, version)?;
-            Ok((41, encoded.len()))
-        }
+        Message::Notices(list) => Ok((41, notices::encoded_len(list, version)?)),
         Message::Key(_)
         | Message::ListenForKeys { .. }
         | Message::WatchOrientation { .. }

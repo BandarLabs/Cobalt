@@ -80,6 +80,24 @@ impl BackOffer {
     }
 }
 
+/// What one verdict from the reader's orientation sensor says about how it
+/// is held: upright or on its side.
+///
+/// `None` for a reader lying flat, face up or face down, which is not a way
+/// up. A page that turned itself round because the reader was put down on a
+/// table would be turning for nobody, so flat leaves things as they were.
+/// Which of the two sideways poses it is decides which way the image is
+/// turned, and is the runtime's business rather than an application's.
+#[must_use]
+pub const fn held(way: kobo_hal::gpio::Orientation) -> Option<kobo_ui::Orientation> {
+    use kobo_hal::gpio::Orientation as Way;
+    match way {
+        Way::PortraitUp | Way::PortraitDown => Some(kobo_ui::Orientation::Portrait),
+        Way::LandscapeLeft | Way::LandscapeRight => Some(kobo_ui::Orientation::Landscape),
+        Way::FaceUp | Way::FaceDown => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,23 +152,5 @@ mod tests {
         let seen = [(1, 0, false), (2, 10, true), (3, 20, false), (4, 30, false)];
         assert_eq!(eviction(&seen, 4, Some(1)), Some(2));
         assert_eq!(eviction(&seen[..2], 2, Some(1)), None);
-    }
-}
-
-/// What one verdict from the reader's orientation sensor says about how it
-/// is held: upright or on its side.
-///
-/// `None` for a reader lying flat, face up or face down, which is not a way
-/// up. A page that turned itself round because the reader was put down on a
-/// table would be turning for nobody, so flat leaves things as they were.
-/// Which of the two sideways poses it is decides which way the image is
-/// turned, and is the runtime's business rather than an application's.
-#[must_use]
-pub const fn held(way: kobo_hal::gpio::Orientation) -> Option<kobo_ui::Orientation> {
-    use kobo_hal::gpio::Orientation as Way;
-    match way {
-        Way::PortraitUp | Way::PortraitDown => Some(kobo_ui::Orientation::Portrait),
-        Way::LandscapeLeft | Way::LandscapeRight => Some(kobo_ui::Orientation::Landscape),
-        Way::FaceUp | Way::FaceDown => None,
     }
 }
