@@ -13,7 +13,11 @@ struct AppsPlace: View {
         let front = store.storefront
         Group {
             if let id = store.store.open, let entry = front.entry(id) ?? store.storefront(unfiltered: id) {
-                AppPage(entry: entry)
+                if let desk = store.connecting, desk.app == id, let form = entry.account {
+                    ConnectPane(entry: entry, form: form, desk: desk)
+                } else {
+                    AppPage(entry: entry)
+                }
             } else {
                 Browse(front: front)
             }
@@ -493,7 +497,13 @@ private struct AppPage: View {
                             .frame(width: 22, alignment: .trailing)
                         VStack(alignment: .leading, spacing: 5) {
                             Prose(step.text, font: Paper.serif(15))
-                            if let command = step.command, !command.isEmpty {
+                            if let command = step.command, entry.account != nil, command.hasPrefix("kobo connect ") {
+                                // The step that was a command to copy is a
+                                // form here, which runs that command.
+                                Button("Connect…") { store.openConnect(app: entry.id) }
+                                    .fixedSize()
+                                    .accessibilityLabel("Connect \(entry.title) to its account")
+                            } else if let command = step.command, !command.isEmpty {
                                 Text(command)
                                     .font(.system(.callout, design: .monospaced))
                                     .textSelection(.enabled)

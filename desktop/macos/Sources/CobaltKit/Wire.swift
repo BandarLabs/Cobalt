@@ -110,8 +110,12 @@ public struct Computer: Decodable, Equatable, Sendable {
     public var uploadLimit: Int64?
     /// Whether this computer is on a network a reader could be found on.
     public var network: Bool?
+    /// The installation an update would replace. Absent where the kobo
+    /// command was not put there by the installer, and from a command too
+    /// old to say.
+    public var update: HostUpdate?
 
-    enum CodingKeys: String, CodingKey { case kobo, os, release, releaseProblem, ejects, uploadLimit, network }
+    enum CodingKeys: String, CodingKey { case kobo, os, release, releaseProblem, ejects, uploadLimit, network, update }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -122,7 +126,22 @@ public struct Computer: Decodable, Equatable, Sendable {
         ejects = try container.decodeIfPresent(Bool.self, forKey: .ejects) ?? false
         uploadLimit = try container.decodeIfPresent(Int64.self, forKey: .uploadLimit)
         network = try container.decodeIfPresent(Bool.self, forKey: .network)
+        update = (try? container.decodeIfPresent(HostUpdate.self, forKey: .update)) ?? nil
     }
+}
+
+/// The Cobalt installed on this computer, as the installer left it.
+public struct HostUpdate: Decodable, Equatable, Sendable {
+    /// The channel it follows, which an update from here keeps to.
+    public var channel: String
+    /// The release that is selected, which is the one a newly opened
+    /// window would be.
+    public var installed: String
+    /// Where the Mac app of that release is, when it has one.
+    public var app: String?
+    /// Whether the command that is answering is that release. It stops
+    /// being so when an update finishes under a window that is still open.
+    public var running: Bool
 }
 
 /// How the Cobalt on a reader compares with the release this computer has.
@@ -187,9 +206,9 @@ public struct Reader: Decodable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// The two queues the server runs work in. One job of each kind at a time.
+/// The queues the server runs work in. One job of each kind at a time.
 public enum JobKind: String, Sendable {
-    case reader, send, other
+    case reader, send, computer, other
 
     init(named: String?) {
         self = JobKind(rawValue: named ?? "") ?? .other
@@ -272,6 +291,34 @@ public struct Plan: Decodable, Equatable, Sendable {
 
 public struct JobStarted: Decodable, Equatable, Sendable {
     public var job: Int
+}
+
+/// One dictionary on a reader, under the name it is listed and removed by.
+public struct ReaderDictionary: Decodable, Equatable, Sendable, Identifiable {
+    public var name: String
+    /// The language it answers for, as a code: en, pt-BR.
+    public var language: String
+    public var files: Int
+    public var bytes: Int64
+    /// How many of its files the reader will not load, being past its
+    /// limits.
+    public var unloaded: Int
+
+    public var id: String { name }
+}
+
+/// A reader's dictionaries, and how much of what the reader loads they
+/// take.
+public struct Dictionaries: Decodable, Equatable, Sendable {
+    public var dictionaries: [ReaderDictionary]
+    public var files: Int
+    public var bytes: Int64
+    public var mostFiles: Int
+    public var mostBytes: Int64
+}
+
+public struct ReportAnswer: Decodable, Equatable, Sendable {
+    public var text: String
 }
 
 public struct Ejected: Decodable, Equatable, Sendable {
@@ -486,6 +533,20 @@ public struct StoreLink: Decodable, Equatable, Sendable {
     public var url: String
 }
 
+/// What `kobo connect` asks for to connect an app's account, so that the
+/// window can ask the same things in a form.
+public struct AccountForm: Decodable, Equatable, Sendable {
+    /// The service the account is with: Home Assistant, Miniflux.
+    public var service: String
+    /// False for a service with one address, which nobody is asked for.
+    public var asksServer: Bool
+    public var serverExample: String
+    /// True where the account is a name and a password and not a token.
+    public var asksUsername: Bool
+    /// Where the owner finds the token.
+    public var hint: String
+}
+
 /// One thing to do before an app is of use, as `kobo apps setup` puts it.
 public struct SetupStep: Decodable, Equatable, Sendable {
     public var text: String
@@ -506,10 +567,12 @@ public struct StoreApp: Decodable, Equatable, Sendable, Identifiable {
     public var minimumCobaltVersion: String?
     public var access: [String]
     public var setup: [SetupStep]
+    /// Present for an app whose account can be connected from here.
+    public var account: AccountForm?
     public var shots: [Shot]
 
     enum CodingKeys: String, CodingKey {
-        case id, title, summary, needs, description, version, releaseNotes, minimumCobaltVersion, access, setup, shots
+        case id, title, summary, needs, description, version, releaseNotes, minimumCobaltVersion, access, setup, account, shots
     }
 
     public init(from decoder: Decoder) throws {
@@ -524,6 +587,7 @@ public struct StoreApp: Decodable, Equatable, Sendable, Identifiable {
         minimumCobaltVersion = try container.decodeIfPresent(String.self, forKey: .minimumCobaltVersion)
         access = try container.decodeIfPresent([String].self, forKey: .access) ?? []
         setup = try container.decodeIfPresent([SetupStep].self, forKey: .setup) ?? []
+        account = (try? container.decodeIfPresent(AccountForm.self, forKey: .account)) ?? nil
         shots = try container.decodeIfPresent([Shot].self, forKey: .shots) ?? []
     }
 }
