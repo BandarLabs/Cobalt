@@ -14511,8 +14511,15 @@ fn wrap_ranges_from(
                 lines.push((start, line_end));
                 start = best_end;
             } else {
-                let forced_end =
-                    force_grapheme_break(text, start, visible_end, max_width, size, &graphemes);
+                let forced_end = force_grapheme_break(
+                    text,
+                    start,
+                    visible_end,
+                    max_width,
+                    size,
+                    face,
+                    &graphemes,
+                );
                 lines.push((start, start + text[start..forced_end].trim_end().len()));
                 start = forced_end;
             }
@@ -14522,7 +14529,7 @@ fn wrap_ranges_from(
 
         if !emitted {
             let forced_end =
-                force_grapheme_break(text, start, text.len(), max_width, size, &graphemes);
+                force_grapheme_break(text, start, text.len(), max_width, size, face, &graphemes);
             lines.push((start, start + text[start..forced_end].trim_end().len()));
             start = forced_end;
         }
@@ -14595,19 +14602,26 @@ const fn is_line_separator(character: char) -> bool {
     matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
+/// Where to break a run with no break in it that is wider than the line.
+///
+/// Measured in the face the line is set in. It was measured in the interface
+/// face whatever the line was set in, and the reading face sets the same
+/// letters wider, so a word longer than a line of a book was broken a sixth
+/// of a line too late and ran off the edge of the page.
 fn force_grapheme_break(
     text: &str,
     start: usize,
     limit: usize,
     max_width: i32,
     size: FontSize,
+    face: Face,
     graphemes: &[usize],
 ) -> usize {
     let mut first = None;
     let mut best = None;
     for &end in graphemes.iter().filter(|&&end| end > start && end <= limit) {
         first.get_or_insert(end);
-        if measure_text(&text[start..end], size).0 <= max_width {
+        if measure_text_in(&text[start..end], size, face).0 <= max_width {
             best = Some(end);
         } else {
             break;
