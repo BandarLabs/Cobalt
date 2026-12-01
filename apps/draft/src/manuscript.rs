@@ -65,8 +65,8 @@ pub enum Edit {
 impl Manuscript {
     /// Puts a draft back together from its saved pieces, in order.
     ///
-    /// Each piece is whole paragraphs, one to a line. A draft with no pieces
-    /// is an empty page.
+    /// Each piece is whole paragraphs, each ended by a line break. A draft
+    /// with no pieces is an empty page.
     #[must_use]
     pub fn from_pieces(pieces: &[String]) -> Self {
         let mut draft = Self {
@@ -76,9 +76,13 @@ impl Manuscript {
         };
         for piece in pieces {
             draft.pieces.push(draft.paragraphs.len());
-            draft
-                .paragraphs
-                .extend(piece.split('\n').map(str::to_owned));
+            draft.paragraphs.extend(
+                piece
+                    .strip_suffix('\n')
+                    .unwrap_or(piece)
+                    .split('\n')
+                    .map(str::to_owned),
+            );
         }
         if draft.paragraphs.is_empty() {
             return Self::default();
@@ -96,7 +100,14 @@ impl Manuscript {
         self.pieces.len()
     }
 
-    /// The text of one saved piece: its paragraphs, one to a line.
+    /// The text of one saved piece: its paragraphs, each ended by a line
+    /// break.
+    ///
+    /// Ended rather than separated, so that no piece is ever nothing at all.
+    /// A piece that has just been opened holds one empty paragraph, and
+    /// written as separated paragraphs that is no bytes, which the store
+    /// cannot tell from a piece that was never written. The paragraph break
+    /// that opened it would then be lost with the next flat battery.
     #[must_use]
     pub fn piece(&self, index: usize) -> Option<String> {
         let start = *self.pieces.get(index)?;
@@ -105,7 +116,9 @@ impl Manuscript {
             .get(index + 1)
             .copied()
             .unwrap_or(self.paragraphs.len());
-        Some(self.paragraphs[start..end].join("\n"))
+        let mut text = self.paragraphs[start..end].join("\n");
+        text.push('\n');
+        Some(text)
     }
 
     /// Every paragraph, the one being written last.
@@ -433,9 +446,9 @@ mod tests {
         assert_eq!(draft.pieces(), 2);
         let first = draft.piece(0).expect("the closed piece");
         let second = draft.piece(1).expect("the piece being written");
-        assert!(first.len() + 1 >= PIECE_BYTES);
+        assert!(first.len() >= PIECE_BYTES);
         assert!(first.len() < PIECE_BYTES + paragraph.len() + 1);
-        assert!(second.ends_with("The end"));
+        assert!(second.ends_with("The end\n"));
         assert_eq!(draft.piece(2), None);
 
         // The pieces put back together are the draft, word for word.
@@ -451,7 +464,7 @@ mod tests {
         type_into(&mut draft, &paragraph);
         draft.new_paragraph();
         assert_eq!(draft.pieces(), 2);
-        assert_eq!(draft.piece(1).as_deref(), Some(""));
+        assert_eq!(draft.piece(1).as_deref(), Some("\n"));
         assert_eq!(draft.erase(), Edit::Paragraph);
         assert_eq!(draft.pieces(), 1);
         assert_eq!(draft.paragraphs().len(), 1);

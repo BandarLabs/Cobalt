@@ -5,7 +5,7 @@
 //! which is one clean refresh for a page of writing instead of a repaint of
 //! everything on the panel for every line.
 //!
-//! Only where pages start is kept, as a paragraph and a word within it. What
+//! Only where pages start is kept, as a paragraph and a place within it. What
 //! is on a page is set again from its start whenever it is wanted, by the
 //! same measuring the runtime will draw with, so a page here can never
 //! disagree with the page on the panel. And because a draft only changes at
@@ -13,13 +13,16 @@
 //! page before last stays where it was, and a key costs the setting of two
 //! pages however long the draft is.
 
-use crate::manuscript::words_in;
-
-/// A position in a draft: a paragraph, and how many of its words come before.
+/// A position in a draft: a paragraph, and how many of its bytes come before.
+///
+/// Bytes rather than words, because a page does not always end between two
+/// words. A line may break after a hyphen, and a word too long for a line is
+/// broken wherever it has to be, so a page can end part way through what a
+/// writer would call one word, and the next page starts with the rest of it.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Place {
     pub paragraph: usize,
-    pub word: usize,
+    pub byte: usize,
 }
 
 /// One page as it is drawn: each paragraph on it, or the part of one, with
@@ -139,7 +142,7 @@ fn remaining<'a>(start: Place, paragraphs: &[&'a str]) -> Vec<(u32, &'a str)> {
         .skip(start.paragraph)
         .filter_map(|(index, paragraph)| {
             let text = if index == start.paragraph {
-                from_word(paragraph, start.word)
+                paragraph.get(start.byte..).unwrap_or("")
             } else {
                 paragraph
             };
@@ -149,19 +152,20 @@ fn remaining<'a>(start: Place, paragraphs: &[&'a str]) -> Vec<(u32, &'a str)> {
         .collect()
 }
 
-/// `text` from its `word`th word on.
-fn from_word(text: &str, word: usize) -> &str {
-    let mut rest = text.trim_start();
-    for _ in 0..word {
-        let Some(end) = rest.find(char::is_whitespace) else {
-            return "";
-        };
-        rest = rest[end..].trim_start();
-    }
-    rest
+/// How many characters of `text` are something other than space.
+fn marks_in(text: &str) -> usize {
+    text.chars()
+        .filter(|character| !character.is_whitespace())
+        .count()
 }
 
 /// Where the page after `page` begins, given that `page` began at `start`.
+///
+/// Found by counting what is on the page against the paragraph it came
+/// from, character by character and leaving the spaces out. The spaces are
+/// the one thing setting a page changes: it drops them where a line breaks
+/// and puts one back where two lines are joined, so the words on a page are
+/// the words of the draft and the spaces between them are not.
 fn after(start: Place, page: &[(u32, String)], paragraphs: &[&str]) -> Place {
     let Some(paragraph) = page.last().map(|(tag, _)| *tag as usize) else {
         return start;
@@ -169,22 +173,35 @@ fn after(start: Place, page: &[(u32, String)], paragraphs: &[&str]) -> Place {
     let on_page = page
         .iter()
         .filter(|(tag, _)| *tag as usize == paragraph)
-        .map(|(_, text)| words_in(text))
+        .map(|(_, text)| marks_in(text))
         .sum::<usize>();
-    let before = if paragraph == start.paragraph {
-        start.word
+    let from = if paragraph == start.paragraph {
+        start.byte
     } else {
         0
     };
-    let word = before + on_page;
-    let whole = paragraphs.get(paragraph).map_or(0, |text| words_in(text));
-    if word >= whole {
+    let source = paragraphs.get(paragraph).copied().unwrap_or("");
+    let rest = source.get(from..).unwrap_or("");
+    let end = rest
+        .char_indices()
+        .filter(|(_, character)| !character.is_whitespace())
+        .nth(on_page.saturating_sub(1))
+        .map_or(source.len(), |(index, character)| {
+            from + index + character.len_utf8()
+        });
+    if on_page == 0 {
+        return start;
+    }
+    if source.get(end..).is_none_or(|left| left.trim().is_empty()) {
         Place {
             paragraph: paragraph + 1,
-            word: 0,
+            byte: 0,
         }
     } else {
-        Place { paragraph, word }
+        Place {
+            paragraph,
+            byte: end,
+        }
     }
 }
 
@@ -299,7 +316,7 @@ mod tests {
                 seen.get()
                     + paragraphs
                         .iter()
-                        .map(|(_, text)| words_in(text))
+                        .map(|(_, text)| text.split_whitespace().count())
                         .sum::<usize>(),
             );
             by_words(10).set(paragraphs)
@@ -312,19 +329,78 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_starts_inside_a_paragraph_starts_at_the_right_word() {
-        assert_eq!(from_word("  one  two three", 0), "one  two three");
-        assert_eq!(from_word("one  two three", 1), "two three");
-        assert_eq!(from_word("one two three", 3), "");
-        assert_eq!(from_word("one two three", 9), "");
-        let paragraphs = ["one two three four five", "six"];
-        let rest = remaining(
+    fn a_page_that_starts_inside_a_paragraph_starts_where_the_last_one_stopped() {
+        let paragraphs = ["one  two three four five", "six"];
+        let page = vec![(0, "one two three four".to_owned())];
+        let next = after(Place::default(), &page, &paragraphs);
+        assert_eq!(remaining(next, &paragraphs), [(0, " five"), (1, "six")]);
+        // A page that takes the whole paragraph is followed by the next one.
+        let page = vec![(0, "one two three four five".to_owned())];
+        let next = after(Place::default(), &page, &paragraphs);
+        assert_eq!(
+            next,
             Place {
-                paragraph: 0,
-                word: 4,
-            },
-            &paragraphs,
+                paragraph: 1,
+                byte: 0
+            }
         );
-        assert_eq!(rest, [(0, "five"), (1, "six")]);
+        // A place past the end of what is there leaves nothing, not a panic.
+        let gone = Place {
+            paragraph: 0,
+            byte: 400,
+        };
+        assert_eq!(remaining(gone, &paragraphs), [(1, "six")]);
+    }
+
+    /// A page that holds a fixed number of pieces, where a piece ends at a
+    /// space or just after a hyphen, as a line may. Pieces on a page are
+    /// joined with spaces, as the lines of a paragraph are.
+    fn by_pieces(limit: usize) -> impl Setter {
+        move |paragraphs: &[(u32, &str)]| {
+            let mut pages: Vec<Vec<(u32, String)>> = Vec::new();
+            let mut page: Vec<(u32, String)> = Vec::new();
+            let mut room = limit;
+            for (tag, text) in paragraphs {
+                let pieces = text
+                    .split_whitespace()
+                    .flat_map(|word| word.split_inclusive('-'))
+                    .collect::<Vec<_>>();
+                let mut from = 0;
+                while from < pieces.len() {
+                    if room == 0 {
+                        pages.push(std::mem::take(&mut page));
+                        room = limit;
+                    }
+                    let take = room.min(pieces.len() - from);
+                    page.push((*tag, pieces[from..from + take].join(" ")));
+                    from += take;
+                    room -= take;
+                }
+            }
+            if !page.is_empty() {
+                pages.push(page);
+            }
+            pages
+        }
+    }
+
+    #[test]
+    fn a_page_that_ends_after_a_hyphen_is_followed_by_the_rest_of_the_word() {
+        let paragraphs = ["grey alpha-beta gamma", "sea-green"];
+        let setter = by_pieces(2);
+        let mut pages = Pages::default();
+        let last = pages.lay_out(&paragraphs, &setter);
+        // "grey alpha-" | "beta gamma" | "sea- green"
+        assert_eq!(pages.count(), 3);
+        assert_eq!(text(&pages.page(0, &paragraphs, &setter)), ["grey alpha-"]);
+        assert_eq!(text(&pages.page(1, &paragraphs, &setter)), ["beta gamma"]);
+        assert_eq!(text(&last), ["sea- green"]);
+        // Typing on sets the same boundaries again from the page before.
+        let longer = ["grey alpha-beta gamma", "sea-green and"];
+        let last = pages.follow(&longer, &setter);
+        assert_eq!(pages.count(), 4);
+        assert_eq!(text(&pages.page(1, &longer, &setter)), ["beta gamma"]);
+        assert_eq!(text(&pages.page(2, &longer, &setter)), ["sea- green"]);
+        assert_eq!(text(&last), ["and"]);
     }
 }

@@ -222,14 +222,22 @@ pub fn piece_of(key: &str) -> Option<(u32, usize)> {
     Some((id.parse().ok()?, piece.parse().ok()?))
 }
 
-/// How many pieces of `id` are in the store, counting up from the first
-/// until one is missing.
+/// How many pieces `id` runs to, going by the last piece of it in the store.
+///
+/// Not how many are there. A draft whose second piece has gone missing and
+/// whose third has not is still three pieces long, and counting up to the
+/// gap would open its first piece as though it were the whole draft, ready
+/// to be written on over what survives after it. Asked for by its true
+/// length, the missing piece comes back as missing and the draft is left
+/// alone.
 #[must_use]
 pub fn pieces_of(id: u32, keys: &[String]) -> usize {
-    // There cannot be more pieces than there are keys.
-    (0..keys.len())
-        .take_while(|piece| keys.contains(&piece_key(id, *piece)))
-        .count()
+    keys.iter()
+        .filter_map(|key| piece_of(key))
+        .filter(|(draft, _)| *draft == id)
+        .map(|(_, piece)| piece + 1)
+        .max()
+        .unwrap_or(0)
 }
 
 /// Everything waiting to reach storage, and what happened to what was sent.
@@ -418,6 +426,9 @@ mod tests {
         assert_eq!(pieces_of(4, &keys), 2);
         assert_eq!(pieces_of(9, &keys), 1);
         assert_eq!(pieces_of(5, &keys), 0);
+        // A piece missing from the middle does not shorten the draft.
+        let holed = [piece_key(7, 0), piece_key(7, 2)];
+        assert_eq!(pieces_of(7, &holed), 3);
         assert_eq!(piece_of("d12.3"), Some((12, 3)));
         assert_eq!(piece_of("drafts"), None);
     }

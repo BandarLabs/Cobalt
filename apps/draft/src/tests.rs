@@ -356,14 +356,14 @@ fn words_reach_the_store_at_the_end_of_each_word_and_not_on_every_key() {
         reader.keys(&character.to_string());
     }
     // One word ended. The draft's piece and the list that names it.
-    assert_eq!(reader.stored("d0.0").as_deref(), Some("grey "));
+    assert_eq!(reader.stored("d0.0").as_deref(), Some("grey \n"));
     assert!(reader.stored(LIST_KEY).is_some());
     for character in " then pearl ".chars() {
         reader.keys(&character.to_string());
     }
     assert_eq!(
         reader.stored("d0.0").as_deref(),
-        Some("grey and then pearl ")
+        Some("grey and then pearl \n")
     );
     let pieces = reader
         .written
@@ -505,6 +505,42 @@ fn every_word_typed_is_on_exactly_one_page() {
 }
 
 #[test]
+fn words_broken_after_a_hyphen_or_part_way_through_are_all_on_some_page() {
+    let mut reader = Reader::new();
+    let mut written = String::new();
+    // Compounds a line may break after any hyphen of, and now and then a
+    // run with no break in it at all that is longer than a line.
+    for run in 0..60 {
+        let words = if run % 7 == 6 {
+            format!("{} ", "unbroken".repeat(12))
+        } else {
+            "mother-of-pearl-and-salt-and-wind-and-water grey-green ".to_owned()
+        };
+        reader.write(&words);
+        written.push_str(&words);
+    }
+    let pages = reader.pages();
+    assert!(pages > 2, "{pages} pages");
+    for _ in 1..pages {
+        reader.key(KeyPress::plain(Key::PageUp));
+    }
+    let mut read = String::new();
+    for page in 0..pages {
+        reader.assert_fits(&format!("page {page} of broken words"));
+        read.extend(reader.prose());
+        if page + 1 < pages {
+            reader.key(KeyPress::plain(Key::PageDown));
+        }
+    }
+    let marks = |text: &str| {
+        text.chars()
+            .filter(|character| !character.is_whitespace() && *character != CARET)
+            .collect::<String>()
+    };
+    assert_eq!(marks(&read), marks(&written));
+}
+
+#[test]
 fn erasing_back_over_the_top_of_a_page_returns_to_the_page_before() {
     let mut reader = Reader::new();
     let mut sentences = 0;
@@ -579,6 +615,68 @@ fn a_long_draft_is_kept_in_pieces_and_comes_back_whole() {
     reader.written.clear();
     reader.keys("More ");
     assert_eq!(reader.written, ["d0.1"]);
+}
+
+#[test]
+fn a_paragraph_ended_as_a_piece_closes_is_still_ended_after_a_restart() {
+    let mut reader = Reader::new();
+    let paragraph = SENTENCE.repeat(30);
+    {
+        let writing = reader.runner.app_mut().writing.as_mut().expect("a page");
+        while writing.words.pieces() == 1 {
+            for character in paragraph.chars() {
+                writing.words.type_character(character);
+            }
+            // Stopped one paragraph short of the Enter that closes a piece.
+            if writing
+                .words
+                .piece(0)
+                .is_some_and(|piece| piece.len() >= manuscript::PIECE_BYTES)
+            {
+                break;
+            }
+            writing.words.new_paragraph();
+        }
+    }
+    // The Enter that closes the piece, pressed on the keyboard, and then
+    // nothing more before the battery dies.
+    reader.keys("\n");
+    assert_eq!(reader.stored("d0.1").as_deref(), Some("\n"));
+    let paragraphs = reader
+        .runner
+        .app()
+        .writing
+        .as_ref()
+        .expect("a page")
+        .words
+        .paragraphs()
+        .len();
+    reader.restart();
+    let restored = &reader.runner.app().writing.as_ref().expect("a page").words;
+    assert_eq!(restored.paragraphs().len(), paragraphs);
+    assert_eq!(restored.paragraphs().last().map(String::as_str), Some(""));
+    assert_eq!(restored.pieces(), 2);
+    // So the next words start a paragraph of their own.
+    reader.keys("New. ");
+    assert_eq!(reader.prose().last(), Some(&format!("New. {CARET}")));
+}
+
+#[test]
+fn a_draft_with_a_piece_missing_from_its_middle_is_not_opened_as_its_first_piece() {
+    let mut reader = Reader::new();
+    reader.keys("First piece. ");
+    reader.back();
+    // A third piece survives where the second is gone.
+    let state = reader.root.join("state");
+    std::fs::write(state.join("d0.2"), "Third piece.\n").expect("a later piece");
+    reader.restart();
+    reader.tap("open-0");
+    assert!(reader.says("could not be read"), "{:?}", reader.screen());
+    reader.keys("written over the gap");
+    reader.back();
+    assert_eq!(reader.stored("d0.0").as_deref(), Some("First piece. \n"));
+    assert_eq!(reader.stored("d0.2").as_deref(), Some("Third piece.\n"));
+    assert_eq!(reader.stored("d0.1"), None);
 }
 
 #[test]
@@ -663,11 +761,11 @@ fn words_that_could_not_be_saved_are_said_and_kept_until_they_can_be() {
     assert!(reader.says("could not be saved"), "{:?}", reader.screen());
     assert!(!reader.runner.app().can_suspend());
     reader.assert_fits("the failure");
-    assert_eq!(reader.stored("d0.0").as_deref(), Some("Kept "));
+    assert_eq!(reader.stored("d0.0").as_deref(), Some("Kept \n"));
     // Keys do nothing while the page is not on the panel.
     reader.keys("lost?");
     reader.tap(SAVE_AGAIN);
-    assert_eq!(reader.stored("d0.0").as_deref(), Some("Kept somehow "));
+    assert_eq!(reader.stored("d0.0").as_deref(), Some("Kept somehow \n"));
     assert_eq!(reader.prose(), [format!("Kept somehow {CARET}")]);
     assert!(reader.runner.app().can_suspend());
 }
@@ -898,10 +996,10 @@ fn the_keyboard_screen_is_reached_from_the_page_and_returns_to_it() {
 fn closing_the_cover_saves_the_word_in_progress() {
     let mut reader = Reader::new();
     reader.keys("Half a wor");
-    assert_eq!(reader.stored("d0.0").as_deref(), Some("Half a "));
+    assert_eq!(reader.stored("d0.0").as_deref(), Some("Half a \n"));
     let commands = reader.runner.suspend();
     reader.run(commands);
-    assert_eq!(reader.stored("d0.0").as_deref(), Some("Half a wor"));
+    assert_eq!(reader.stored("d0.0").as_deref(), Some("Half a wor\n"));
     assert!(reader.runner.app().can_suspend());
 }
 
