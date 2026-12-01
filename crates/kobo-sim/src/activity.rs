@@ -111,6 +111,7 @@ impl Activity {
                 | Message::ShellEvent(_)
                 | Message::CoverChanged { .. }
                 | Message::PageTurn { .. }
+                | Message::Key(_)
                 | Message::Notices(_)
                 | Message::OpenDocument { .. }
         ) {

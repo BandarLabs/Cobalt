@@ -868,7 +868,11 @@ impl AppServer {
         )
         .with_library_roots(simulated_library_roots())
         .with_audio_opener(simulated_audio_opener(&name))
-        .with_warmth_steps(warmth_steps_for(&PROFILE));
+        .with_warmth_steps(warmth_steps_for(&PROFILE))
+        // A keyboard to find, pair and connect, for an application that
+        // has a screen for doing so. Typing never waits on it: the keys a
+        // route or the inspector sends arrive whether or not it is paired.
+        .with_keyboard_nearby(std::env::var_os("KOBO_SIM_KEYBOARD").is_some());
         initial.hardware.magnet_present =
             matches!(std::env::var("KOBO_MAGNET").as_deref(), Ok("1" | "present"));
         initial.observe_hardware();
@@ -1151,6 +1155,10 @@ fn is_picture_message(message: &Message) -> bool {
 }
 
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "separate facts about one simulated session, each read on its own"
+)]
 struct AppState {
     screen: Screen,
     /// The screen as the application drew it, before the shell added its way
@@ -1226,6 +1234,8 @@ struct AppState {
     /// The same field the device draws, from the same module, so a script
     /// that types here taps the keys a reader would.
     typing: Option<(u32, kobod::text_entry::Field)>,
+    /// Whether the application asked for the keys of a connected keyboard.
+    listening: bool,
     /// The runtime's notices, the same module and the same rules the device
     /// uses, over the simulator's own inbox. Opened on first use, so a
     /// session that never sees one never touches the folder.
@@ -1329,6 +1339,7 @@ impl AppState {
             terminal_open: false,
             page_keys: profile_facts().page_keys,
             typing: None,
+            listening: false,
             notices: None,
             notice: None,
             notice_chores: NoticeChores::default(),
@@ -1566,6 +1577,15 @@ impl AppState {
             ));
         }
         value.to_json()
+    }
+
+    /// What a replayed gesture sends the application: one message for each
+    /// of its events that means something.
+    fn touched(&mut self, events: Vec<(kobo_hal::TouchEvent, bool)>) -> Vec<Message> {
+        events
+            .into_iter()
+            .filter_map(|(event, held)| self.input_event(event, held))
+            .collect()
     }
 
     fn input_event(&mut self, event: kobo_hal::TouchEvent, held: bool) -> Option<Message> {
@@ -2083,22 +2103,14 @@ impl AppSession {
             match kind {
                 "touch" => {
                     let events = state.input.touch(source, &POSE, millis)?;
-                    for (event, held) in events {
-                        if let Some(message) = state.input_event(event, held) {
-                            messages.push(message);
-                        }
-                    }
+                    messages.extend(state.touched(events));
                 }
                 "fixture-tap" => {
                     if !source.is_empty() {
                         return Err(io::Error::other("fixture-tap takes no arguments"));
                     }
                     let events = state.input.fixture_tap(&POSE, millis)?;
-                    for (event, held) in events {
-                        if let Some(message) = state.input_event(event, held) {
-                            messages.push(message);
-                        }
-                    }
+                    messages.extend(state.touched(events));
                 }
                 "tap" => {
                     let (x, y) = parse_touch(source.as_bytes())
@@ -2109,11 +2121,7 @@ impl AppSession {
                         &POSE,
                         millis,
                     )?;
-                    for (event, held) in events {
-                        if let Some(message) = state.input_event(event, held) {
-                            messages.push(message);
-                        }
-                    }
+                    messages.extend(state.touched(events));
                 }
                 "gpio" | "page" => {
                     if let Some(forward) = page_turn(&mut state.input, kind, source)? {
@@ -2135,10 +2143,13 @@ impl AppSession {
                         }
                     }
                 }
+                "key" | "keys" | "press" => {
+                    messages.extend(key_presses(&mut state.input, kind, source)?);
+                }
                 "resync" => state.input.resynchronize(source)?,
                 _ => {
                     return Err(io::Error::other(
-                        "input expects touch, gpio, page or resync",
+                        "input expects touch, gpio, page, key, keys, press or resync",
                     ))
                 }
             }
@@ -2152,6 +2163,9 @@ impl AppSession {
             if self.taken_by_the_runtime(&message)? {
                 continue;
             }
+            if matches!(message, Message::Key(_)) && !self.listening()? {
+                continue;
+            }
             write_shared(
                 &self.writer,
                 &Frame {
@@ -2162,6 +2176,18 @@ impl AppSession {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether the application asked for the keys of a connected keyboard.
+    ///
+    /// A key goes only to an application that asked. One that never did has
+    /// no reading for the frame.
+    fn listening(&self) -> io::Result<bool> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("app state lock poisoned"))?
+            .listening)
     }
 
     /// Gives `message` to the open text field, if there is one.
@@ -2184,6 +2210,7 @@ impl AppSession {
         };
         let step = match message {
             Message::Action { action } => field.press(*action),
+            Message::Key(press) => field.key(*press),
             _ => None,
         };
         let finished = match step {
@@ -2938,6 +2965,23 @@ impl AppSession {
 /// `page next` and `page back` press whichever key turns that way as the
 /// reader is held, so a route does not have to know that the forward key
 /// changes with the orientation. `gpio` takes the raw event, as before.
+/// What a keyboard command types, as the messages a connected keyboard
+/// would send.
+///
+/// `key` replays raw events through the decoder the reader uses, so a route
+/// exercises the layout and the modifiers rather than assuming them. `keys`
+/// types a run of text a key at a time on that same keyboard. `press` is one
+/// key by name, for a browser whose own keyboard has already decided what
+/// was typed.
+fn key_presses(input: &mut input::Replay, kind: &str, source: &str) -> io::Result<Vec<Message>> {
+    let presses = match kind {
+        "key" => input.keys(source)?,
+        "keys" => input.type_keys(source)?,
+        _ => vec![input::parse_press(source)?],
+    };
+    Ok(presses.into_iter().map(Message::Key).collect())
+}
+
 fn page_turn(input: &mut input::Replay, kind: &str, source: &str) -> io::Result<Option<bool>> {
     if kind == "gpio" {
         return input.gpio(source);
@@ -3704,6 +3748,20 @@ fn read_app_messages(
                     .map_err(|_| io::Error::other("app state lock poisoned"))?;
                 state.orientation = orientation;
                 state.commit_frame();
+            }
+            Message::ListenForKeys { listening } => {
+                let mut state = state
+                    .lock()
+                    .map_err(|_| io::Error::other("app state lock poisoned"))?;
+                state.listening = listening;
+                state.record(format!(
+                    "keys: {}",
+                    if listening {
+                        "listening"
+                    } else {
+                        "not listening"
+                    }
+                ));
             }
             // The simulator hosts exactly one application, so a launch is
             // reported rather than performed. Pretending it worked would hide
@@ -6895,3 +6953,6 @@ mod tests {
 
 #[cfg(test)]
 mod text_entry_tests;
+
+#[cfg(test)]
+mod key_tests;

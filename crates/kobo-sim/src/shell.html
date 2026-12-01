@@ -142,6 +142,11 @@ form button { margin-top:10px; }
       <p class="note" id="colour-note" hidden>Colour profile: the panel view approximates a Kaleido 3 filter (16 levels per channel, colour at half resolution, reduced saturation). Ideal pixels are the renderer's own RGB. Neither is a measured panel.</p>
     </section>
     <section class="card">
+      <h2>Keyboard</h2>
+      <label class="check"><input type="checkbox" id="type-here"> Type with this computer's keyboard</label>
+      <p class="note">Each key reaches the app as a key pressed on a keyboard connected to the reader. An app hears it only if it listens for keys; a text field always does.</p>
+    </section>
+    <section class="card">
       <h2>Device profile</h2>
       <dl class="facts">
         <dt>Panel</dt><dd id="geometry">1072 × 1448</dd>
@@ -181,13 +186,16 @@ async function touch(next){point=next;await post("/touch","x="+point.x+"&y="+poi
 async function idle(){const deadline=performance.now()+5000;while(performance.now()<deadline){const response=await fetch("/activity",{cache:"no-store"});if(response.status===404)return;const activity=await checked(response).json();if(!activity.connected)throw Error("The app has disconnected. Restart it to continue.");if(!activity.callbackMarkers||activity.idle)return;await new Promise(resolve=>setTimeout(resolve,25));}throw Error("The app is still working. Refresh the frame to check its progress.");}
 async function post(path,body){const response=await fetch(path,{method:"POST",headers:{"Content-Type":"text/plain"},body});if(!response.ok)throw Error((await response.text())||"Request failed ("+response.status+")");await idle();await frame();}
 canvas.addEventListener("pointerup",event=>{event.preventDefault();touch(touchLocation(event)).catch(error=>status.textContent=error.message);});
-canvas.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();touch(point).catch(error=>status.textContent=error.message);}});
+canvas.addEventListener("keydown",event=>{if(typeHere.checked)return;if(event.key==="Enter"||event.key===" "){event.preventDefault();touch(point).catch(error=>status.textContent=error.message);}});
 document.getElementById("refresh").addEventListener("click",()=>frame().catch(error=>status.textContent=error.message));
 for(const control of [overlay,ideal,refreshRegion])control.addEventListener("change",()=>frame().catch(error=>status.textContent=error.message));
 scenario.addEventListener("change",()=>post("/scenario",scenario.value).catch(error=>status.textContent=error.message));
 document.getElementById("wifi-fault").addEventListener("change",event=>post("/wifi",event.target.value).catch(error=>status.textContent=error.message));
 for(const button of document.querySelectorAll("[data-lifecycle]"))button.addEventListener("click",()=>post("/lifecycle",button.dataset.lifecycle).catch(error=>status.textContent=error.message));
 const failure=error=>{status.textContent=error.message;};
+const typeHere=document.getElementById("type-here");let typing=Promise.resolve();
+const namedKeys={Enter:"enter",Backspace:"backspace",Delete:"delete",Tab:"tab",Escape:"escape",ArrowLeft:"left",ArrowRight:"right",ArrowUp:"up",ArrowDown:"down",Home:"home",End:"end",PageUp:"pageup",PageDown:"pagedown"," ":"space"};
+document.addEventListener("keydown",event=>{if(!typeHere.checked||event.isComposing)return;const target=event.target;if(target instanceof HTMLElement&&target!==typeHere&&target.matches("input,select,textarea"))return;const key=namedKeys[event.key]||([...event.key].length===1?event.key:null);if(!key)return;event.preventDefault();const spec=(event.ctrlKey?"ctrl+":"")+(event.altKey?"alt+":"")+(event.metaKey?"cmd+":"")+(event.shiftKey?"shift+":"")+key;typing=typing.then(()=>post("/input","press "+spec)).catch(failure);});
 document.getElementById("cancel-tasks").addEventListener("click",()=>post("/tasks","cancel").catch(failure));
 for(const button of document.querySelectorAll("[data-panel]"))button.addEventListener("click",()=>post("/panel",button.dataset.panel).catch(failure));
 document.getElementById("battery-form").addEventListener("submit",event=>{event.preventDefault();post("/device","battery "+document.getElementById("battery-percent").value+" "+(document.getElementById("charging").checked?"charging":"unplugged")).catch(failure);});
