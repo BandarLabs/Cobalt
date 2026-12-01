@@ -105,7 +105,7 @@ const PROSE: &str = "The light came up over the water, grey and then pearl and t
 /// A page as a writing application draws it: prose, then whatever stands at
 /// the foot, on a reading screen with its bar hidden.
 fn page(paragraphs: &[(u32, String)], foot: Option<&Keyboard>, scale: Option<TextScale>) -> Screen {
-    let mut screen = ScreenBuilder::new("page").top_bar("Draft");
+    let mut screen = ScreenBuilder::new("page").top_bar("Page");
     for (_, text) in paragraphs {
         screen = screen.rich_text(text.clone(), Vec::new(), ParagraphPresentation::PLAIN);
     }

@@ -1,10 +1,9 @@
 //! Finding a Bluetooth keyboard and connecting it, without leaving the page
 //! behind.
 //!
-//! Settings can do all of this, and for headphones as well. It is here too
-//! because a keyboard is what this application is used with, and it sleeps:
-//! picking it back up should be two taps from the draft rather than a trip
-//! out through the launcher.
+//! It is here, rather than left to the reader's own settings, because a
+//! keyboard is what this application is used with, and it sleeps: picking it
+//! back up should be two taps from the draft rather than a trip out of it.
 //!
 //! Only things that might be a keyboard are listed. Headphones are somebody
 //! else's business, and a list with them in it asks the writer to know which
@@ -20,9 +19,9 @@ const RESCAN: &str = "rescan";
 const EARLIER: &str = "keyboards-earlier";
 const LATER: &str = "keyboards-later";
 
-/// What is known of the radio. See the same distinction in Settings: a
-/// reader with no radio and a release that cannot drive the one it has are
-/// different answers, and neither is "still checking".
+/// What is known of the radio. A reader with no radio and a release that
+/// cannot drive the one it has are different answers, and neither is "still
+/// checking".
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Radio {
     #[default]
@@ -283,7 +282,7 @@ impl Keyboards {
         } else if self.restart_on_exit {
             screen = screen.banner(
                 BannerLevel::Info,
-                "Bluetooth shares Wi-Fi and starts once per boot. Going back to the Kobo reader restarts it. Drafts are kept.",
+                "Bluetooth shares Wi-Fi and starts once per boot. Leaving Cobalt restarts the reader. Drafts are kept.",
             );
         }
         screen
@@ -357,7 +356,7 @@ const fn refusal_words(reason: DenyReason) -> &'static str {
 const fn failure_words(error: DeviceError, request: &DeviceRequest) -> &'static str {
     match (error, request) {
         (DeviceError::Unreachable, DeviceRequest::SetBluetooth { enabled: true }) => {
-            "Bluetooth has not been used since the reader was turned on. Turn it on once from the Kobo home screen, then come back."
+            "Bluetooth has not been used since the reader was turned on. Turn it on once from the reader's own home screen, then come back."
         }
         (DeviceError::NotFound | DeviceError::Unreachable, _) => {
             "That keyboard was not found. Wake it or put it in pairing mode, then try again."
@@ -552,7 +551,7 @@ mod tests {
         );
         let screen = words(&keyboards.screen(&Context::default()));
         assert!(
-            screen.contains("Turn it on once from the Kobo home screen"),
+            screen.contains("Turn it on once from the reader's own home screen"),
             "{screen}"
         );
 

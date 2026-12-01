@@ -22,7 +22,7 @@ struct Reader {
     listening: bool,
     watching: bool,
     /// What the reader's orientation sensor last said. `None` for a reader
-    /// without one, which is what a Clara is.
+    /// without one.
     sensor: Option<Orientation>,
     /// How many of the next writes the store refuses.
     refuse_writes: usize,
@@ -949,7 +949,7 @@ fn a_held_key_types_once_and_only_the_key_that_rubs_out_repeats() {
 }
 
 #[test]
-fn a_very_long_draft_still_follows_each_key_by_setting_two_pages() {
+fn a_very_long_draft_is_set_whole_and_written_on_at_its_end() {
     let mut reader = Reader::new();
     {
         let writing = reader.runner.app_mut().writing.as_mut().expect("a page");
@@ -962,18 +962,17 @@ fn a_very_long_draft_still_follows_each_key_by_setting_two_pages() {
             }
         }
     }
-    // Fifty thousand words. Setting them all happens when the draft opens.
-    let opened = std::time::Instant::now();
+    // Fifty thousand words, set whole when the page changes shape. How
+    // little of that a key sets again is counted in the tests of the pages
+    // themselves; a time measured here would only measure the machine.
     reader.tap(KEYS);
-    let whole = opened.elapsed();
-    assert!(reader.pages() > 100, "{} pages", reader.pages());
-    let typing = std::time::Instant::now();
+    let pages = reader.pages();
+    assert!(pages > 100, "{pages} pages");
     reader.keys("and then gold");
-    let each = typing.elapsed() / 13;
-    println!("{} pages set in {whole:?}; {each:?} a key", reader.pages());
-    assert!(
-        each * 20 < whole,
-        "a key cost {each:?} against {whole:?} for the whole draft"
-    );
+    assert!((pages..=pages + 1).contains(&reader.pages()));
+    assert!(reader
+        .prose()
+        .last()
+        .is_some_and(|last| last.ends_with(&format!("and then gold{CARET}"))));
     reader.assert_fits("the end of a very long draft");
 }

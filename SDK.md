@@ -1404,8 +1404,7 @@ application that listens names the first release with keyboards as
 
 The layout is American. Whether a keyboard is connected is not reported;
 the first key is the report. Pairing one is `bluetooth-control`, as for any
-Bluetooth device (see section 10), and Settings does it for an application
-that would rather not.
+Bluetooth device (see section 10).
 
 Tests press keys with `AppRunner::key` and `AppRunner::type_keys`.
 
@@ -2195,7 +2194,7 @@ At the smallest legal square, up to three-character board marks can step down th
 
 `Context::measuring(orientation)` returns a context that measures everything for that orientation, lists and rows as well as prose, for an application whose every screen is turned. It only measures: nothing asked of it is sent.
 
-`Context::paginate_page(paragraphs, foot, scale)` breaks prose into pages for a page that is being written rather than read: a reading screen with its top bar hidden, the whole panel tall, less exactly the room `foot` takes under the words, such as a row of keys. Each paragraph carries a number that is handed back on every piece of it. [Draft](apps/draft/README.md) is built on it.
+`Context::paginate_page(paragraphs, foot, scale)` breaks prose into pages for a page that is being written rather than read: a reading screen with its top bar hidden, the whole panel tall, less exactly the room `foot` takes under the words, such as a row of keys. Each paragraph carries a number that is handed back on every piece of it.
 
 Board viewports shade and outline the selected square’s matching row and column clue targets. Panning retains absolute row/column identities; the complete clue remains available through its existing inspection action. Nonograms provides an app-level example with attached clues and persistent undo.
 

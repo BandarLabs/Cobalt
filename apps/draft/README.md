@@ -33,10 +33,9 @@ Write on a quiet page with a Bluetooth keyboard or the keys on the panel.
   battery dies mid-word, that word is what is lost.
 - Draft opens on the draft you left open.
 - The page, the list and the keys are set for a reader upright or on its
-  side. A reader that can tell which way up it is, such as a Libra 2, turns
-  them by being turned, and lying flat on a table changes nothing. On a
-  reader that cannot tell, such as a Clara, **Turn sideways** in the menu does
-  it. The switch is in the menu only, so nothing about it is on the page
+  side. A reader that can tell which way up it is turns them by being
+  turned, and lying flat on a table changes nothing. On a reader that cannot
+  tell, **Turn sideways** in the menu does it. The switch is in the menu only, so nothing about it is on the page
   while you write, and it leaves the menu once the reader has shown it can
   turn the page itself.
 - **Larger text** and **Smaller text** set the size of the page without
@@ -64,10 +63,10 @@ letters a second and a held key sends thirty.
 Keys are read as an American keyboard is laid out. Other layouts type the
 character an American keyboard has in that position.
 
-On a Clara BW, Clara Colour, Libra Colour or Elipsa 2E, Bluetooth has to be
-turned on once from the Kobo home screen after the reader starts, and the
-reader restarts when you go back to it after using Bluetooth in Cobalt. Draft
-says so on the keyboard screen.
+On readers whose Bluetooth shares its chip with Wi-Fi, Bluetooth has to be
+turned on once from the reader's own home screen after the reader starts, and
+the reader restarts when you leave Cobalt after using Bluetooth in it. The
+keyboard screen says so when it applies.
 
 ## Copy a draft to your computer
 
