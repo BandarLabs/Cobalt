@@ -194,7 +194,7 @@ browser.
 </p>
 
 <p align="center">
-  <img src="docs/media/desktop/mac-send.png" width="860" alt="The Cobalt Mac app on its Send place, sending a comic to the reader, with a field for a web article and two articles waiting for the reader"><br>
+  <img src="docs/media/desktop/mac-send.png" width="860" alt="The Cobalt Mac app on its Send place, sending a comic to the reader, with a field for a web article, and an article and two books waiting for the reader"><br>
   <sub>The Mac app in Cobalt 0.3.39, with sample data.</sub>
 </p>
 

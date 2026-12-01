@@ -73,7 +73,7 @@ data:
 
 ![The Browser place: Chrome and Safari set up for Send to Kobo, Firefox not yet](media/desktop/mac-browser.png)
 
-![The Send place: a comic on its way to the reader, a field for a web article, and two articles waiting](media/desktop/mac-send.png)
+![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send.png)
 
 The window says what it finds when things are not as expected: a reader that
 is plugged in but has not been told to connect, a drive macOS will not let
