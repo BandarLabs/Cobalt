@@ -8,7 +8,7 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.49
-Dictionaries from a Mac: the Cobalt app on a Mac lists, adds and removes this reader's dictionaries.
-Accounts from a Mac: the Cobalt app connects Home Panel, Post and other account apps for you.
-Updates on a Mac: the Cobalt app updates itself and the kobo command from its menu.
+0.3.50
+Bluetooth keyboards: a keyboard connected to the reader types into every text field.
+Draft: a new app in the Store for writing with a keyboard or the keys on the panel.
+Sideways writing: Draft turns its page with a reader that can tell which way up it is.
