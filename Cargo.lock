@@ -1201,6 +1201,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-draft"
+version = "0.3.48"
+dependencies = [
+ "kobo-json",
+ "kobo-sdk",
+ "kobo-state",
+ "kobo-ui",
+]
+
+[[package]]
 name = "kobo-fanshelf"
 version = "0.3.48"
 dependencies = [

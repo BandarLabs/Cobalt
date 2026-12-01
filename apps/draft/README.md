@@ -1,0 +1,104 @@
+# Draft
+
+Write on a quiet page with a Bluetooth keyboard or the keys on the panel.
+
+<table>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/page.png" alt="A page of a draft, the paragraph being written in black and the ones before it in grey"><br>The paragraph being written is in full ink</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/keys.png" alt="The same page with the keys drawn at the foot of the panel"><br>The keys on the panel, when there is no keyboard</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/menu.png" alt="The page's menu: turn sideways, text size, Bluetooth keyboard, copy to computer, delete"><br>The menu, under the bar at the top of the page</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/drafts.png" alt="The list of drafts, each named by its first words"><br>Drafts, named by their first words</td>
+</tr>
+<tr>
+<td colspan="2" valign="top"><img width="620" src="screenshots/sideways.png" alt="A draft on a reader turned on its side"><br>Sideways, for a reader standing behind a keyboard</td>
+</tr>
+</table>
+
+## Features
+
+- The page is the whole screen. The bar, with Back and the menu, appears when
+  you touch the top of the page.
+- The paragraph you are writing is black and the ones before it are grey.
+- A draft is written forwards: you add to the end and rub out from the end.
+  There is no cursor to move back into a sentence.
+- When a page fills, the next word starts a new one. Tap the left or right of
+  the page, or press Page Up and Page Down, to read back. The next key you
+  type returns to the page being written.
+- The word count at the foot of the page updates when a paragraph ends, not
+  while you type.
+- A draft is named by its first words. There is nothing to name or save.
+- Words are saved at the end of each word, and when the cover closes. If the
+  battery dies mid-word, that word is what is lost.
+- Draft opens on the draft you left open.
+- **Turn sideways** sets the page, the list and the keys for a reader on its
+  side.
+- **Larger text** and **Smaller text** set the size of the page without
+  changing the rest of Cobalt.
+- **Hide keys** puts the drawn keys away. The first key from a connected
+  keyboard does the same. **Show keys** brings them back.
+
+## Keyboards
+
+Any Bluetooth keyboard the reader can pair with works. **Bluetooth keyboard**
+in the menu turns Bluetooth on, finds keyboards, and pairs and connects one.
+A keyboard that has gone to sleep is reconnected from the same screen.
+
+| Key | What it does |
+| --- | --- |
+| Enter | Ends the paragraph |
+| Backspace | Rubs out one character |
+| Control, Alt or Command with Backspace | Rubs out one word |
+| Page Up, Page Down | Reads back and forward a page |
+| Escape | Leaves the page for the list of drafts |
+
+Holding a key does not repeat it, except Backspace: the panel draws a few
+letters a second and a held key sends thirty.
+
+Keys are read as an American keyboard is laid out. Other layouts type the
+character an American keyboard has in that position.
+
+On a Clara BW, Clara Colour, Libra Colour or Elipsa 2E, Bluetooth has to be
+turned on once from the Kobo home screen after the reader starts, and the
+reader restarts when you go back to it after using Bluetooth in Cobalt. Draft
+says so on the keyboard screen.
+
+## Copy a draft to your computer
+
+**Copy to computer**, in the page's menu and in each draft's menu on the
+list, saves a plain text copy and offers it to your paired computer. On the
+computer:
+
+```sh
+kobo export --app draft --device reader.local --out "$HOME/Documents"
+```
+
+The file is named after the draft and has a blank line between paragraphs.
+The draft stays on the reader.
+
+## Limits
+
+- One draft holds as much as you care to write. The reader as a whole holds
+  about four million characters of drafts; past that, **New** asks you to
+  copy some to your computer and delete them.
+- Text is plain. There is no bold, italic or heading.
+
+## Permissions
+
+- `bluetooth-control`: turns Bluetooth on, finds keyboards, pairs and
+  connects them.
+
+## Development
+
+```sh
+cargo test -p kobo-draft
+python3 scripts/check-apps-sim.py draft --all-routes
+```
+
+The simulator check builds the app, opens it in a fresh simulator and plays
+`drive.kobo` and `drive-sideways.kobo`. The screenshots above are the shots
+those routes take, with `--ideal`; the sideways one is turned upright.
+
+To type into the simulator with your computer's keyboard, tick **Type with
+this computer's keyboard** in the inspector.
