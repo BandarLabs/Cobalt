@@ -84,6 +84,21 @@ impl BackOffer {
 mod tests {
     use super::*;
     #[test]
+    fn a_reader_is_held_upright_or_on_its_side_and_lying_flat_is_neither() {
+        use kobo_hal::gpio::Orientation as Way;
+        use kobo_ui::Orientation;
+        for way in [Way::PortraitUp, Way::PortraitDown] {
+            assert_eq!(held(way), Some(Orientation::Portrait));
+        }
+        for way in [Way::LandscapeLeft, Way::LandscapeRight] {
+            assert_eq!(held(way), Some(Orientation::Landscape));
+        }
+        for way in [Way::FaceUp, Way::FaceDown] {
+            assert_eq!(held(way), None);
+        }
+    }
+
+    #[test]
     fn back_ownership_and_deadline_cannot_be_extended_by_repeated_taps() {
         assert_eq!(route(false, false, false), BackRoute::Deliver);
         assert_eq!(route(true, false, false), BackRoute::Leave);
@@ -119,5 +134,23 @@ mod tests {
         let seen = [(1, 0, false), (2, 10, true), (3, 20, false), (4, 30, false)];
         assert_eq!(eviction(&seen, 4, Some(1)), Some(2));
         assert_eq!(eviction(&seen[..2], 2, Some(1)), None);
+    }
+}
+
+/// What one verdict from the reader's orientation sensor says about how it
+/// is held: upright or on its side.
+///
+/// `None` for a reader lying flat, face up or face down, which is not a way
+/// up. A page that turned itself round because the reader was put down on a
+/// table would be turning for nobody, so flat leaves things as they were.
+/// Which of the two sideways poses it is decides which way the image is
+/// turned, and is the runtime's business rather than an application's.
+#[must_use]
+pub const fn held(way: kobo_hal::gpio::Orientation) -> Option<kobo_ui::Orientation> {
+    use kobo_hal::gpio::Orientation as Way;
+    match way {
+        Way::PortraitUp | Way::PortraitDown => Some(kobo_ui::Orientation::Portrait),
+        Way::LandscapeLeft | Way::LandscapeRight => Some(kobo_ui::Orientation::Landscape),
+        Way::FaceUp | Way::FaceDown => None,
     }
 }

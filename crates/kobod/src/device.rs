@@ -2479,6 +2479,8 @@ struct Hosted {
     /// Not listening until it says so, because an application built before
     /// keyboards has no reading for a key and would end on the first one.
     listening: bool,
+    /// Whether this application asked to be told how the reader is held.
+    watching_hold: bool,
 }
 
 /// A text field the runtime holds for one application. See
@@ -2764,6 +2766,10 @@ fn host_applications(
     // keeps "forward" pointing forward even though the image does not rotate
     // yet.
     let mut forward_is_194 = forward_is_194;
+    // Upright or on its side, once the reader has said. Nothing is assumed
+    // of a reader that has not: one with no sensor never says, and an
+    // application that asks is told exactly that.
+    let mut way_up: Option<kobo_ui::Orientation> = None;
     let catalogue = application
         .parent()
         .map_or_else(|| PathBuf::from("/tmp"), Path::to_path_buf);
@@ -3274,6 +3280,21 @@ fn host_applications(
                 }
                 Ok(Event::Gpio(event)) => {
                     last_activity = Instant::now();
+                    // Every application that asked hears a new way up, in
+                    // front or not: it is a fact about the reader rather
+                    // than something done to one screen, and an application
+                    // behind another should come back the right way round.
+                    if let GpioEvent::Orientation(way) = event {
+                        let said = kobod::navigation::held(way).or(way_up);
+                        if said != way_up {
+                            way_up = said;
+                            for app in apps.iter_mut().filter(|app| app.watching_hold) {
+                                app.send(kobo_protocol::Message::Held {
+                                    orientation: way_up,
+                                })?;
+                            }
+                        }
+                    }
                     match event {
                         // On the press, not the release: a page turn should
                         // not wait for a finger to lift. Only the foreground
@@ -3812,6 +3833,14 @@ fn host_applications(
                         }
                         Message::ListenForKeys { listening } => {
                             apps[index].listening = listening;
+                        }
+                        Message::WatchOrientation { watching } => {
+                            apps[index].watching_hold = watching;
+                            if watching && apps[index].protocol >= kobo_protocol::HOLD_VERSION {
+                                apps[index].send(kobo_protocol::Message::Held {
+                                    orientation: way_up,
+                                })?;
+                            }
                         }
                         Message::SetOrientation(orientation) => {
                             apps[index].orientation = orientation;
@@ -4715,6 +4744,7 @@ fn host_applications(
                         | Message::CoverChanged { .. }
                         | Message::PageTurn { .. }
                         | Message::Key(_)
+                        | Message::Held { .. }
                         | Message::Notices(_)
                         | Message::OpenDocument { .. }
                         | Message::ShellEvent(_) => {
@@ -5539,6 +5569,7 @@ fn start_application(
         used: Instant::now(),
         typing: None,
         listening: false,
+        watching_hold: false,
     });
     Ok(id)
 }

@@ -13,6 +13,9 @@ pub struct Replay {
     /// down in the next, as it is on a keyboard somebody is holding.
     keyboard: keys::Decoder,
     forward_is_194: bool,
+    /// Upright or on its side, once an orientation event has been replayed.
+    /// Nothing until then, as on a reader whose sensor has not spoken.
+    way_up: Option<kobo_ui::Orientation>,
     raw_events: u64,
 }
 impl Replay {
@@ -21,6 +24,7 @@ impl Replay {
             decoder: TouchDecoder::default(),
             holds: HoldTracker::default(),
             keyboard: keys::Decoder::default(),
+            way_up: None,
             forward_is_194: pose.rotation() % 4 == pose.profile().reference_rotation % 4,
             raw_events: 0,
         }
@@ -103,6 +107,9 @@ impl Replay {
             return Err(io::Error::other("one GPIO event per step"));
         }
         self.raw_events = self.raw_events.saturating_add(1);
+        if let Some(gpio::GpioEvent::Orientation(way)) = gpio::decode(events[0]) {
+            self.way_up = kobod::navigation::held(way).or(self.way_up);
+        }
         Ok(match gpio::decode(events[0]) {
             Some(gpio::GpioEvent::Button {
                 button: button @ (gpio::Button::Page193 | gpio::Button::Page194),
@@ -118,6 +125,10 @@ impl Replay {
             }
             _ => None,
         })
+    }
+    /// How the simulated reader is held, as its replayed events have said.
+    pub const fn way_up(&self) -> Option<kobo_ui::Orientation> {
+        self.way_up
     }
     pub fn resynchronize(&mut self, state: &str) -> io::Result<()> {
         let snapshot = match state {
@@ -358,6 +369,20 @@ mod tests {
         assert!(replay.type_keys("caf\u{e9}").is_err());
         assert!(replay.type_keys("").is_err());
         assert_eq!(replay.json(), before);
+    }
+    #[test]
+    fn the_reader_is_held_the_way_its_last_orientation_event_said() {
+        let mut replay = Replay::new(&super::super::POSE);
+        assert_eq!(replay.way_up(), None, "a sensor that has not spoken");
+        replay.gpio("4 3 25").unwrap(); // On its side.
+        assert_eq!(replay.way_up(), Some(kobo_ui::Orientation::Landscape));
+        replay.gpio("4 3 28").unwrap(); // Put down face up: no change.
+        assert_eq!(replay.way_up(), Some(kobo_ui::Orientation::Landscape));
+        replay.gpio("4 3 24").unwrap(); // Upright.
+        assert_eq!(replay.way_up(), Some(kobo_ui::Orientation::Portrait));
+        // A page key is not an orientation.
+        replay.gpio("1 194 1").unwrap();
+        assert_eq!(replay.way_up(), Some(kobo_ui::Orientation::Portrait));
     }
     #[test]
     fn a_press_written_by_name_is_the_key_it_names() {

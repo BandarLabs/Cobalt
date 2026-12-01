@@ -8,8 +8,10 @@
 //!
 //! It is written on with a keyboard connected over Bluetooth, or with the
 //! keys the platform draws, which can be put away. It works upright or with
-//! the reader on its side. What is written is kept as it is typed, and a
-//! draft is copied to a computer from its menu.
+//! the reader on its side: a reader that can tell which way up it is turns
+//! the page by being turned, and one that cannot has a switch in the menu.
+//! What is written is kept as it is typed, and a draft is copied to a
+//! computer from its menu.
 
 mod keyboards;
 mod manuscript;
@@ -225,6 +227,10 @@ struct Draft {
     notice: Option<String>,
     /// Why nothing is being shown, when a record could not be read.
     unreadable: &'static str,
+    /// How the reader is held, once it has said. A reader that has said
+    /// turns the page itself, so the switch that does it by hand is left
+    /// out of the menus; one that never says keeps the switch.
+    held: Option<Orientation>,
     clock: SystemClock,
 }
 
@@ -250,6 +256,7 @@ impl Default for Draft {
             copy: None,
             notice: None,
             unreadable: "",
+            held: None,
             clock: SystemClock::reader(),
         }
     }
@@ -602,6 +609,11 @@ impl Draft {
             self.saver.put(LIST_KEY, self.shelf.encode());
             self.saver.flush(context);
         }
+        // A reader that has already said how it is held is believed over
+        // what was chosen last time.
+        if let Some(held) = self.held {
+            self.settings.sideways = held == Orientation::Landscape;
+        }
         if self.settings.sideways {
             context.set_orientation(Orientation::Landscape);
         }
@@ -650,7 +662,13 @@ impl Draft {
     }
 
     fn turn(&mut self, context: &mut Context) {
-        self.settings.sideways = !self.settings.sideways;
+        self.turn_to(context, !self.settings.sideways);
+    }
+
+    /// Sets everything for the reader upright or on its side, and
+    /// remembers it.
+    fn turn_to(&mut self, context: &mut Context, sideways: bool) {
+        self.settings.sideways = sideways;
         context.set_orientation(self.orientation());
         self.stage_settings();
         self.saver.flush(context);
@@ -682,12 +700,20 @@ impl Draft {
         self.show(context);
     }
 
-    const fn turn_label(&self) -> &'static str {
-        if self.settings.sideways {
-            "Turn upright"
-        } else {
-            "Turn sideways"
-        }
+    /// The switch that turns the page by hand, for a menu to offer.
+    ///
+    /// Nothing on a reader that has said how it is held. It turns the page
+    /// by being turned, and a switch that the next tilt would undo is a
+    /// switch that does not work.
+    fn turn_item(&self) -> Option<(&'static str, &'static str)> {
+        self.held.is_none().then_some((
+            TURN,
+            if self.settings.sideways {
+                "Turn upright"
+            } else {
+                "Turn sideways"
+            },
+        ))
     }
 
     fn show(&self, context: &mut Context) {
@@ -722,7 +748,9 @@ impl Draft {
                 .top_bar_overflow(
                     LIST_MORE,
                     self.menu == Menu::List,
-                    [(KEYBOARD, "Bluetooth keyboard"), (TURN, self.turn_label())],
+                    [(KEYBOARD, "Bluetooth keyboard")]
+                        .into_iter()
+                        .chain(self.turn_item()),
                 );
             if let Some(notice) = &self.notice {
                 screen = screen.banner(BannerLevel::Info, notice.clone());
@@ -860,14 +888,13 @@ impl Draft {
             .top_bar_overflow(
                 PAGE_MORE,
                 self.menu == Menu::Page,
-                [
-                    (TURN, self.turn_label()),
+                self.turn_item().into_iter().chain([
                     (LARGER, "Larger text"),
                     (SMALLER, "Smaller text"),
                     (KEYBOARD, "Bluetooth keyboard"),
                     (COPY, "Copy to computer"),
                     (DELETE, "Delete draft"),
-                ],
+                ]),
             );
         let dim = TextPresentation {
             muted: true,
@@ -1145,6 +1172,7 @@ impl Draft {
 impl KoboApp for Draft {
     fn on_start(&mut self, context: &mut Context) {
         context.listen_for_keys(true);
+        context.watch_orientation(true);
         context.store().load(SETTINGS_KEY);
         context.store().load(LIST_KEY);
         context.store().list();
@@ -1225,6 +1253,25 @@ impl KoboApp for Draft {
                 self.show(context);
             }
             _ => {}
+        }
+    }
+
+    fn on_held(&mut self, context: &mut Context, orientation: Option<Orientation>) {
+        let Some(held) = orientation else {
+            return;
+        };
+        self.held = Some(held);
+        // Before the store has answered there is nothing to turn yet, and
+        // what was just noted is used when there is.
+        if self.view == View::Starting {
+            return;
+        }
+        let sideways = held == Orientation::Landscape;
+        if sideways == self.settings.sideways {
+            // Already that way up. The menu still loses its switch.
+            self.show(context);
+        } else {
+            self.turn_to(context, sideways);
         }
     }
 

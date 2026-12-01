@@ -211,6 +211,31 @@ runtime follows that side; readers without orientation events use a fixed
 clockwise convention. Returning to the reader or starting another application
 restores the portrait default automatically.
 
+An application that turns its page with the reader asks to be told how it is
+held:
+
+```rust
+fn on_start(&mut self, context: &mut Context) {
+    context.watch_orientation(true);
+}
+
+fn on_held(&mut self, context: &mut Context, orientation: Option<Orientation>) {
+    if let Some(orientation) = orientation {
+        context.set_orientation(orientation);
+        self.show(context);
+    }
+}
+```
+
+The answer arrives once straight away and again each time the reader is
+turned. It is `None` until the reader has reported a way up in this session,
+which a reader with no sensor never does. The runtime does not guess from the
+model, so an application keeps a switch of its own on offer until an answer
+with an orientation in it arrives, and drops the switch after. Being told
+turns nothing: the panel turns when the application asks. Lying flat is not a
+way up and is never reported. The same caution about older runtimes applies as
+for `listen_for_keys` in section 6.
+
 ### Actions are names
 
 ```rust
@@ -245,6 +270,7 @@ pub trait KoboApp {
     fn on_cover_change(&mut self, context: &mut Context, magnet_present: bool) {}
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {}
     fn on_key(&mut self, context: &mut Context, press: KeyPress) {}
+    fn on_held(&mut self, context: &mut Context, orientation: Option<Orientation>) {}
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {}
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {}
     // These default to forwarding the result to on_store. Override to route failures by key.

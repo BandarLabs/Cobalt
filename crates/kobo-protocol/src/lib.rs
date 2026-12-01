@@ -268,6 +268,17 @@ pub const STRUCK_MARK_VERSION: u8 = 18;
 /// carrying them as its minimum.
 pub const KEYBOARD_VERSION: u8 = 18;
 
+/// The protocol whose runtime says how the reader is being held:
+/// [`Message::WatchOrientation`], which an application sends to ask, and
+/// [`Message::Held`], which the runtime sends back, once at the asking and
+/// again whenever the reader is turned.
+///
+/// On tags of their own, so the version did not move, and sent only to an
+/// application that asked, for the reason [`KEYBOARD_VERSION`] gives. A
+/// Store application that asks names the first release carrying them as its
+/// minimum.
+pub const HOLD_VERSION: u8 = 18;
+
 /// The fewest settings a warmth control is reported with: two ends and
 /// nothing between.
 pub const MIN_WARMTH_STEPS: u8 = 2;
@@ -1093,6 +1104,32 @@ pub enum Message {
     /// the only report of it worth having. Requires [`KEYBOARD_VERSION`].
     ListenForKeys {
         listening: bool,
+    },
+    /// An application saying whether it wants to be told how the reader is
+    /// held: upright or on its side.
+    ///
+    /// For an application that turns its page with the reader. Not watching
+    /// is the default. The runtime answers at once with [`Message::Held`],
+    /// so the application learns whether this reader can tell at all, and
+    /// again each time the answer changes. Requires [`HOLD_VERSION`].
+    WatchOrientation {
+        watching: bool,
+    },
+    /// How the reader is being held, as far as it has been able to tell.
+    ///
+    /// `None` until the reader has reported a way up in this session, which
+    /// a reader with no sensor for it never does. The runtime does not guess
+    /// from the model: a sensor is known to be there when it has spoken, so
+    /// an application offers its own switch until then and need not know one
+    /// reader from another.
+    ///
+    /// This reports and nothing more. The panel is turned by
+    /// [`Message::SetOrientation`], as it always was, so an application that
+    /// would rather stay as it is simply does not ask. Lying flat is not a
+    /// way up, and leaves the last answer standing. Requires
+    /// [`HOLD_VERSION`].
+    Held {
+        orientation: Option<Orientation>,
     },
     /// A key was pressed on a keyboard connected to the reader.
     ///
@@ -2788,6 +2825,10 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
         Message::PageTurn { forward } => payload.push(u8::from(*forward)),
         Message::Key(press) => keys::push(&mut payload, press),
         Message::ListenForKeys { listening } => payload.push(u8::from(*listening)),
+        Message::WatchOrientation { watching } => payload.push(u8::from(*watching)),
+        // Zero for a reader that has not said, then the orientation's own
+        // wire value plus one.
+        Message::Held { orientation } => payload.push(orientation.map_or(0, |held| held as u8 + 1)),
     }
     debug_assert_eq!(payload.len(), payload_len);
     let mut bytes = Vec::with_capacity(HEADER_LEN + payload.len());
@@ -3409,19 +3450,26 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
             notices::push_list(&mut encoded, list, version)?;
             Ok((41, encoded.len()))
         }
-        Message::Key(_) | Message::ListenForKeys { .. } => keyboard_layout(message, version),
+        Message::Key(_)
+        | Message::ListenForKeys { .. }
+        | Message::WatchOrientation { .. }
+        | Message::Held { .. } => asked_for_layout(message, version),
     }
 }
 
-/// The tag and length of the two keyboard messages, which exist only from
-/// [`KEYBOARD_VERSION`].
-fn keyboard_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
-    if version < KEYBOARD_VERSION {
+/// The tag and length of the messages about a keyboard and about how the
+/// reader is held: what an application asks to be told, and the telling.
+/// They exist only from [`KEYBOARD_VERSION`] and [`HOLD_VERSION`], which are
+/// the same protocol.
+fn asked_for_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
+    if version < KEYBOARD_VERSION.min(HOLD_VERSION) {
         return Err(ProtocolError::UnsupportedVersion(version));
     }
     match message {
         Message::Key(press) => Ok((43, keys::encoded_len(press)?)),
-        _ => Ok((44, 1)),
+        Message::ListenForKeys { .. } => Ok((44, 1)),
+        Message::WatchOrientation { .. } => Ok((45, 1)),
+        _ => Ok((46, 1)),
     }
 }
 
@@ -6371,6 +6419,18 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
         43 if version >= KEYBOARD_VERSION => Message::Key(keys::read(&mut reader)?),
         44 if version >= KEYBOARD_VERSION => Message::ListenForKeys {
             listening: read_boolean(&mut reader, "listening for keys")?,
+        },
+        45 if version >= HOLD_VERSION => Message::WatchOrientation {
+            watching: read_boolean(&mut reader, "watching the orientation")?,
+        },
+        46 if version >= HOLD_VERSION => Message::Held {
+            orientation: match reader.u8()? {
+                0 => None,
+                held => Some(
+                    Orientation::from_wire(held - 1)
+                        .ok_or(ProtocolError::InvalidValue("held orientation"))?,
+                ),
+            },
         },
         tag @ (37..=40) if version >= SUSPEND_VERSION => {
             let generation = reader.u64()?;

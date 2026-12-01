@@ -39,7 +39,7 @@ pub use kobo_protocol::{
     MAX_TASK_BYTES, MAX_URL_LEN,
 };
 /// A key pressed on a connected keyboard, as [`KoboApp::on_key`] hears it.
-pub use kobo_protocol::{Key, KeyModifiers, KeyPress, KEYBOARD_VERSION};
+pub use kobo_protocol::{Key, KeyModifiers, KeyPress, HOLD_VERSION, KEYBOARD_VERSION};
 /// The runtime's notices, as the launcher shows them.
 pub use kobo_protocol::{Notice, NoticeList, NoticeTarget, MAX_NOTICES, NOTICES_VERSION};
 pub use kobo_protocol::{SecretTarget, TextOutcome, TEXT_ENTRY_VERSION};
@@ -539,6 +539,8 @@ pub enum Command {
     SetOrientation(Orientation),
     /// Asks for, or stops asking for, the keys of a connected keyboard.
     ListenForKeys(bool),
+    /// Asks to be told, or stops asking to be told, how the reader is held.
+    WatchOrientation(bool),
     SuspendReady {
         generation: u64,
         ready: bool,
@@ -644,6 +646,24 @@ impl Context {
     /// this names the first release with keyboards as its minimum.
     pub fn listen_for_keys(&mut self, listening: bool) {
         self.commands.push(Command::ListenForKeys(listening));
+    }
+
+    /// Asks the runtime to say how the reader is held, upright or on its
+    /// side, or stops asking.
+    ///
+    /// For an application that turns its page with the reader. The answer
+    /// arrives at [`KoboApp::on_held`], once straight away and again each
+    /// time the reader is turned. The first answer is `None` on a reader
+    /// that has not yet said which way up it is, and a reader with no sensor
+    /// never does, so an application keeps a switch of its own on offer
+    /// until an answer with an orientation in it arrives.
+    ///
+    /// Being told is all this does. The panel turns when the application
+    /// asks with [`Self::set_orientation`], so an application decides for
+    /// itself whether to follow. The same caution about older runtimes
+    /// applies as for [`Self::listen_for_keys`].
+    pub fn watch_orientation(&mut self, watching: bool) {
+        self.commands.push(Command::WatchOrientation(watching));
     }
 
     /// The panel this application is drawing to.
@@ -3268,6 +3288,14 @@ pub trait KoboApp {
     /// nothing for a named key or a shortcut.
     fn on_key(&mut self, _context: &mut Context, _press: KeyPress) {}
 
+    /// Receives how the reader is being held: upright, on its side, or
+    /// `None` when the reader has not been able to say.
+    ///
+    /// Only an application that asked with [`Context::watch_orientation`]
+    /// is told. Lying flat is not a way up and is never reported, so a
+    /// reader put down on a table stays as it was.
+    fn on_held(&mut self, _context: &mut Context, _orientation: Option<Orientation>) {}
+
     /// Receives the runtime's notices, newest first: when the application
     /// starts and whenever they change. Sent only to the launcher.
     fn on_notices(&mut self, _context: &mut Context, _notices: NoticeList) {}
@@ -3552,6 +3580,12 @@ impl<A: KoboApp> AppRunner<A> {
     /// [`Self::type_keys`].
     pub fn key(&mut self, press: KeyPress) -> Vec<Command> {
         self.dispatch(|app, context| app.on_key(context, press))
+    }
+
+    /// Tells the application how the reader is held, or with `None` that
+    /// the reader cannot say.
+    pub fn held(&mut self, orientation: Option<Orientation>) -> Vec<Command> {
+        self.dispatch(|app, context| app.on_held(context, orientation))
     }
 
     /// Presses the key for each character of `text` in turn, as somebody
@@ -3909,6 +3943,8 @@ pub enum ClientEvent {
     /// A key was pressed on a connected keyboard. Unsolicited, and only to
     /// an application that asked to listen.
     Key(KeyPress),
+    /// How the reader is held, to an application that asked to be told.
+    Held(Option<Orientation>),
     /// The runtime's notices. Unsolicited, and only ever to the launcher.
     Notices(NoticeList),
     /// Open this library document. Unsolicited, and only ever to Books.
@@ -4094,6 +4130,7 @@ impl Client {
                 }
                 Command::SetOrientation(orientation) => Message::SetOrientation(orientation),
                 Command::ListenForKeys(listening) => Message::ListenForKeys { listening },
+                Command::WatchOrientation(watching) => Message::WatchOrientation { watching },
                 Command::SuspendReady { generation, ready } => {
                     Message::SuspendReady { generation, ready }
                 }
@@ -4167,6 +4204,7 @@ impl Client {
             }
             Message::PageTurn { forward } => Ok(ClientEvent::PageTurn(forward)),
             Message::Key(press) => Ok(ClientEvent::Key(press)),
+            Message::Held { orientation } => Ok(ClientEvent::Held(orientation)),
             Message::Notices(list) => Ok(ClientEvent::Notices(list)),
             Message::OpenDocument { id } => Ok(ClientEvent::OpenDocument(id)),
             Message::Exit => Ok(ClientEvent::Exit),
@@ -5950,6 +5988,9 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
                 ClientEvent::Key(press) => {
                     client.send_commands(runner.key(press))?;
                 }
+                ClientEvent::Held(orientation) => {
+                    client.send_commands(runner.held(orientation))?;
+                }
                 ClientEvent::Notices(list) => {
                     client.send_commands(runner.notices(list))?;
                 }
@@ -5980,6 +6021,7 @@ pub fn run_on<A: KoboApp>(name: &str, app: A, socket: &Path) -> Result<(), Clien
             ClientEvent::CoverChanged(present) => runner.cover_changed(present),
             ClientEvent::PageTurn(forward) => runner.page_turn(forward),
             ClientEvent::Key(press) => runner.key(press),
+            ClientEvent::Held(orientation) => runner.held(orientation),
             ClientEvent::Notices(list) => runner.notices(list),
             ClientEvent::OpenDocument(id) => runner.open_document(id),
             ClientEvent::Exit => {

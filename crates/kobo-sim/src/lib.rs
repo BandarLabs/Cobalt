@@ -1236,6 +1236,8 @@ struct AppState {
     typing: Option<(u32, kobod::text_entry::Field)>,
     /// Whether the application asked for the keys of a connected keyboard.
     listening: bool,
+    /// Whether the application asked to be told how the reader is held.
+    watching_hold: bool,
     /// The runtime's notices, the same module and the same rules the device
     /// uses, over the simulator's own inbox. Opened on first use, so a
     /// session that never sees one never touches the folder.
@@ -1340,6 +1342,7 @@ impl AppState {
             page_keys: profile_facts().page_keys,
             typing: None,
             listening: false,
+            watching_hold: false,
             notices: None,
             notice: None,
             notice_chores: NoticeChores::default(),
@@ -2124,7 +2127,13 @@ impl AppSession {
                     messages.extend(state.touched(events));
                 }
                 "gpio" | "page" => {
-                    if let Some(forward) = page_turn(&mut state.input, kind, source)? {
+                    let held = state.input.way_up();
+                    let turn = page_turn(&mut state.input, kind, source)?;
+                    if state.watching_hold && state.input.way_up() != held {
+                        let orientation = state.input.way_up();
+                        messages.push(Message::Held { orientation });
+                    }
+                    if let Some(forward) = turn {
                         state.note_page_press();
                         let layout = state.screen.layout_with(
                             &profile_metrics().oriented(state.orientation),
@@ -2160,7 +2169,10 @@ impl AppSession {
             messages
         };
         for message in messages {
-            if self.taken_by_the_runtime(&message)? {
+            // How the reader is held is a fact about it and not something
+            // done to the panel, so no field or card takes it.
+            let report = matches!(message, Message::Held { .. });
+            if !report && self.taken_by_the_runtime(&message)? {
                 continue;
             }
             if matches!(message, Message::Key(_)) && !self.listening()? {
@@ -3762,6 +3774,23 @@ fn read_app_messages(
                         "not listening"
                     }
                 ));
+            }
+            Message::WatchOrientation { watching } => {
+                let orientation = {
+                    let mut state = state
+                        .lock()
+                        .map_err(|_| io::Error::other("app state lock poisoned"))?;
+                    state.watching_hold = watching;
+                    state.input.way_up()
+                };
+                if watching {
+                    let report = Frame {
+                        version: kobo_protocol::VERSION,
+                        request_id: 0,
+                        message: Message::Held { orientation },
+                    };
+                    write_shared(writer, &report)?;
+                }
             }
             // The simulator hosts exactly one application, so a launch is
             // reported rather than performed. Pretending it worked would hide

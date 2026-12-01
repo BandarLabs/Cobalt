@@ -112,6 +112,7 @@ impl Activity {
                 | Message::CoverChanged { .. }
                 | Message::PageTurn { .. }
                 | Message::Key(_)
+                | Message::Held { .. }
                 | Message::Notices(_)
                 | Message::OpenDocument { .. }
         ) {

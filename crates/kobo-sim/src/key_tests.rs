@@ -185,3 +185,94 @@ fn a_connected_keyboard_types_into_the_runtime_field_of_an_application_that_neve
     drop(server);
     std::fs::remove_dir_all(root).ok();
 }
+
+/// An application that draws one screen, may ask how the reader is held,
+/// and reports everything it is sent up to and including a page turn.
+fn turning_application(socket: &Path, watching: bool) -> thread::JoinHandle<Vec<Message>> {
+    let socket = socket.to_path_buf();
+    thread::spawn(move || {
+        let mut stream = kobo_protocol::channel::connect(&socket).expect("connect");
+        let hello = Message::Hello {
+            name: "typist".to_owned(),
+        };
+        write_protocol_frame(&mut stream, &frame(1, hello)).expect("hello");
+        read_protocol_frame(&mut stream).expect("welcome");
+        if watching {
+            write_protocol_frame(
+                &mut stream,
+                &frame(2, Message::WatchOrientation { watching }),
+            )
+            .expect("watch");
+        }
+        let mut screen = Screen::new(1, Vec::new());
+        screen.top_bar = Some(TopBar::new(NodeId(1), "Typist"));
+        write_protocol_frame(&mut stream, &frame(3, Message::SetScreen(screen))).expect("screen");
+        let mut heard = Vec::new();
+        loop {
+            let message = read_protocol_frame(&mut stream).expect("a message").message;
+            let last = matches!(message, Message::PageTurn { .. });
+            heard.push(message);
+            if last {
+                return heard;
+            }
+        }
+    })
+}
+
+#[test]
+fn an_application_that_watches_is_told_how_the_reader_is_held_and_each_time_it_turns() {
+    use kobo_ui::Orientation;
+    let root = private_temp_dir();
+    let socket = root.join("app.sock");
+    let server = AppServer::bind("127.0.0.1:0", &socket).expect("bind");
+    let app = turning_application(&socket, true);
+    let session = server.accept_app().expect("accept");
+    wait_until(&session, "the screen", drawn);
+    wait_until(&session, "watching", |session| {
+        session.state.lock().expect("state").watching_hold
+    });
+    // On its side, on its side again, flat on the table, upright.
+    for event in ["4 3 25", "4 3 26", "4 3 28", "4 3 24"] {
+        session
+            .replay_input(&format!("gpio {event}"))
+            .expect("an orientation event");
+    }
+    session.replay_input("page next").expect("page key");
+    let heard = app.join().expect("application");
+    assert_eq!(
+        heard,
+        [
+            // The answer to asking, from a reader that has not yet said.
+            Message::Held { orientation: None },
+            Message::Held {
+                orientation: Some(Orientation::Landscape)
+            },
+            Message::Held {
+                orientation: Some(Orientation::Portrait)
+            },
+            Message::PageTurn { forward: true },
+        ]
+    );
+    drop(session);
+    drop(server);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn an_application_that_does_not_watch_is_not_told_the_reader_turned() {
+    let root = private_temp_dir();
+    let socket = root.join("app.sock");
+    let server = AppServer::bind("127.0.0.1:0", &socket).expect("bind");
+    let app = turning_application(&socket, false);
+    let session = server.accept_app().expect("accept");
+    wait_until(&session, "the screen", drawn);
+    session.replay_input("gpio 4 3 25").expect("turned");
+    session.replay_input("page next").expect("page key");
+    assert_eq!(
+        app.join().expect("application"),
+        [Message::PageTurn { forward: true }]
+    );
+    drop(session);
+    drop(server);
+    std::fs::remove_dir_all(root).ok();
+}

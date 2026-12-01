@@ -169,3 +169,40 @@ fn a_shortcut_is_not_mistaken_for_the_letter_it_is_made_with() {
     }
     assert_eq!(KeyPress::plain(Key::Enter).typed(), None);
 }
+
+#[test]
+fn an_application_asks_how_the_reader_is_held_and_is_told_each_answer() {
+    let messages = [
+        Message::WatchOrientation { watching: true },
+        Message::WatchOrientation { watching: false },
+        Message::Held { orientation: None },
+        Message::Held {
+            orientation: Some(Orientation::Portrait),
+        },
+        Message::Held {
+            orientation: Some(Orientation::Landscape),
+        },
+    ];
+    for message in messages {
+        let sent = Frame {
+            version: VERSION,
+            request_id: 0,
+            message,
+        };
+        let bytes = encode(&sent).expect("encode");
+        assert_eq!(decode(&bytes).expect("decode"), sent);
+        assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+        let older = Frame {
+            version: QUIET_TYPE_VERSION,
+            ..sent.clone()
+        };
+        assert!(encode(&older).is_err(), "{older:?}");
+        let mut relabelled = bytes.clone();
+        relabelled[4] = QUIET_TYPE_VERSION;
+        assert!(decode(&relabelled).is_err());
+        // A way of being held this protocol has no name for is refused.
+        let mut unknown = bytes;
+        unknown[HEADER_LEN] = 3;
+        assert!(decode(&unknown).is_err(), "{sent:?}");
+    }
+}

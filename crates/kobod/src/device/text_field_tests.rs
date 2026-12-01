@@ -52,6 +52,7 @@ fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, PathBuf) {
         used: std::time::Instant::now(),
         typing: None,
         listening: false,
+        watching_hold: false,
     };
     (hosted, client, root)
 }

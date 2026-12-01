@@ -372,6 +372,7 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         used: std::time::Instant::now(),
         typing: None,
         listening: false,
+        watching_hold: false,
     }];
     let mut power = kobod::power::Power::default();
     apps[0].protocol = kobod::power::MIN_APP_PROTOCOL - 1;
@@ -518,6 +519,7 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         used: std::time::Instant::now(),
         typing: None,
         listening: false,
+        watching_hold: false,
     };
     (hosted, client, root)
 }

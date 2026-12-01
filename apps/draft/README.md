@@ -32,8 +32,13 @@ Write on a quiet page with a Bluetooth keyboard or the keys on the panel.
 - Words are saved at the end of each word, and when the cover closes. If the
   battery dies mid-word, that word is what is lost.
 - Draft opens on the draft you left open.
-- **Turn sideways** sets the page, the list and the keys for a reader on its
-  side.
+- The page, the list and the keys are set for a reader upright or on its
+  side. A reader that can tell which way up it is, such as a Libra 2, turns
+  them by being turned, and lying flat on a table changes nothing. On a
+  reader that cannot tell, such as a Clara, **Turn sideways** in the menu does
+  it. The switch is in the menu only, so nothing about it is on the page
+  while you write, and it leaves the menu once the reader has shown it can
+  turn the page itself.
 - **Larger text** and **Smaller text** set the size of the page without
   changing the rest of Cobalt.
 - **Hide keys** puts the drawn keys away. The first key from a connected
@@ -97,7 +102,7 @@ python3 scripts/check-apps-sim.py draft --all-routes
 ```
 
 The simulator check builds the app, opens it in a fresh simulator and plays
-`drive.kobo` and `drive-sideways.kobo`. The screenshots above are the shots
+`drive.kobo`, `drive-sideways.kobo` and `drive-turned.kobo`. The screenshots above are the shots
 those routes take, with `--ideal`; the sideways one is turned upright.
 
 To type into the simulator with your computer's keyboard, tick **Type with

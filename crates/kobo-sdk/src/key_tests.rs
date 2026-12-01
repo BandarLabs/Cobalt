@@ -69,6 +69,35 @@ fn an_application_that_does_nothing_with_keys_ignores_them() {
     assert!(runner.key(KeyPress::character('a')).is_empty());
 }
 
+#[test]
+fn an_application_that_watches_is_told_how_the_reader_is_held() {
+    #[derive(Default)]
+    struct Turner {
+        told: Vec<Option<Orientation>>,
+    }
+    impl KoboApp for Turner {
+        fn on_start(&mut self, context: &mut Context) {
+            context.watch_orientation(true);
+        }
+        fn on_action(&mut self, _: &mut Context, _: ActionId) {}
+        fn on_held(&mut self, context: &mut Context, orientation: Option<Orientation>) {
+            self.told.push(orientation);
+            // Being told turns nothing. The application asks for the turn.
+            if let Some(orientation) = orientation {
+                context.set_orientation(orientation);
+            }
+        }
+    }
+    let mut runner = AppRunner::new(Turner::default());
+    assert_eq!(runner.start(), [Command::WatchOrientation(true)]);
+    assert!(runner.held(None).is_empty());
+    assert_eq!(
+        runner.held(Some(Orientation::Landscape)),
+        [Command::SetOrientation(Orientation::Landscape)]
+    );
+    assert_eq!(runner.app().told, [None, Some(Orientation::Landscape)]);
+}
+
 const PROSE: &str = "The light came up over the water, grey and then pearl and then, all at \
                      once, gold. Nobody on the quay looked up. The gulls had the morning to \
                      themselves, and the nets lay where the night had left them.";

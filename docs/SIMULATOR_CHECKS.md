@@ -135,6 +135,19 @@ Beyond taps and typing, a route can do what an owner does around the app:
   hears a key only if it listens for keys; a text field the runtime draws
   takes them either way.
 
+## How the reader is held
+
+A reader with an orientation sensor says when it is turned, and an app that
+asked is told. Replay the sensor's own events to turn the simulated reader:
+`input gpio 4 3 25` and `input gpio 4 3 26` are the two ways of being on its
+side, `input gpio 4 3 24` and `input gpio 4 3 23` upright and upside down,
+and `input gpio 4 3 28` lying face up, which is not a way up and changes
+nothing. Until one has been replayed the simulated reader has not said, which
+is what a reader with no sensor looks like for a whole session.
+
+This is not `device orientation`, which turns the simulator's panel under an
+app that never asked.
+
 ## A connected keyboard
 
 The inspector's **Type with this computer's keyboard** sends each key you

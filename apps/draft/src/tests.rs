@@ -20,6 +20,10 @@ struct Reader {
     screen: Option<Screen>,
     orientation: Orientation,
     listening: bool,
+    watching: bool,
+    /// What the reader's orientation sensor last said. `None` for a reader
+    /// without one, which is what a Clara is.
+    sensor: Option<Orientation>,
     /// How many of the next writes the store refuses.
     refuse_writes: usize,
     /// Every key written, in order, for counting what typing costs.
@@ -47,6 +51,8 @@ impl Reader {
             screen: None,
             orientation: Orientation::Portrait,
             listening: false,
+            watching: false,
+            sensor: None,
             refuse_writes: 0,
             written: Vec::new(),
         };
@@ -84,6 +90,16 @@ impl Reader {
                 Command::ListenForKeys(listening) => {
                     self.listening = listening;
                     Vec::new()
+                }
+                // Answered at once, as the runtime answers: with how the
+                // reader is held, which is nothing until its sensor speaks.
+                Command::WatchOrientation(watching) => {
+                    self.watching = watching;
+                    if watching {
+                        self.runner.held(self.sensor)
+                    } else {
+                        Vec::new()
+                    }
                 }
                 Command::Store(request) => {
                     let writes = matches!(
@@ -152,6 +168,14 @@ impl Reader {
             writing.words.type_character(character);
         }
         self.keys(&last.to_string());
+    }
+
+    /// Turns the reader, on a reader that can tell.
+    fn hold(&mut self, orientation: Orientation) {
+        self.sensor = Some(orientation);
+        assert!(self.watching, "the application asked how it is held");
+        let commands = self.runner.held(self.sensor);
+        self.run(commands);
     }
 
     fn key(&mut self, press: KeyPress) {
@@ -719,6 +743,71 @@ fn turning_the_reader_sideways_is_remembered_and_sets_the_page_wider() {
     assert!(reader.says("Turn upright"));
     reader.tap(TURN);
     assert_eq!(reader.orientation, Orientation::Portrait);
+}
+
+#[test]
+fn a_reader_that_can_tell_how_it_is_held_turns_the_page_by_being_turned() {
+    let mut reader = Reader::new();
+    reader.keys(&SENTENCE.repeat(3));
+    let upright = reader.prose();
+    reader.tap(PAGE_MORE);
+    assert!(
+        reader.says("Turn sideways"),
+        "not yet known to have a sensor"
+    );
+    reader.back();
+
+    reader.hold(Orientation::Landscape);
+    assert_eq!(reader.orientation, Orientation::Landscape);
+    assert_eq!(reader.prose(), upright, "the same words, on a wider page");
+    reader.assert_fits("turned by the reader");
+    // The switch is gone from both menus: the next tilt would undo it.
+    reader.tap(PAGE_MORE);
+    assert!(reader.says("Larger text"));
+    assert!(!reader.says("Turn upright") && !reader.says("Turn sideways"));
+    reader.back();
+    reader.back();
+    reader.tap(LIST_MORE);
+    assert!(reader.says("Bluetooth keyboard"));
+    assert!(!reader.says("Turn upright") && !reader.says("Turn sideways"));
+    reader.back();
+
+    reader.hold(Orientation::Portrait);
+    assert_eq!(reader.orientation, Orientation::Portrait);
+    reader.assert_fits("turned back");
+    // Told the same thing twice, it does nothing twice.
+    let before = reader.written.len();
+    reader.hold(Orientation::Portrait);
+    assert_eq!(reader.written.len(), before);
+}
+
+#[test]
+fn a_reader_already_on_its_side_opens_that_way_whatever_was_chosen_before() {
+    let mut reader = Reader::new();
+    reader.keys("Upright last time. ");
+    reader.sensor = Some(Orientation::Landscape);
+    reader.restart();
+    assert_eq!(reader.orientation, Orientation::Landscape);
+    assert_eq!(reader.prose(), [format!("Upright last time. {CARET}")]);
+    reader.assert_fits("opened on its side");
+    reader.tap(PAGE_MORE);
+    assert!(!reader.says("Turn upright"));
+}
+
+#[test]
+fn a_reader_that_cannot_tell_keeps_the_switch_in_the_menu_and_out_of_the_page() {
+    let mut reader = Reader::new();
+    reader.keys("Words. ");
+    // Nothing on the page says anything about turning.
+    assert!(!reader.says("Turn sideways"));
+    assert!(reader.screen().auto_hide_top_bar);
+    reader.tap(PAGE_MORE);
+    assert!(reader.says("Turn sideways"));
+    reader.tap(TURN);
+    assert_eq!(reader.orientation, Orientation::Landscape);
+    assert!(!reader.says("Turn upright"), "the menu closed behind it");
+    reader.tap(PAGE_MORE);
+    assert!(reader.says("Turn upright"));
 }
 
 #[test]
