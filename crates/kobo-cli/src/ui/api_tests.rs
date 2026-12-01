@@ -1516,6 +1516,29 @@ fn installed(version: &str, channel: &str, running: bool) -> crate::InstalledHos
     }
 }
 
+#[test]
+fn the_state_says_which_release_the_installer_has_selected_and_whether_it_is_the_one_running() {
+    let (running, desk) = running("selected-host");
+    let page = running.open();
+    let update = || page.get("/api/state").json()["computer"]["update"].clone();
+    // A command built from source has no installation to speak of.
+    assert!(update().is_null());
+
+    *desk.host.lock().expect("host") = Some(installed("0.3.48", "stable", true));
+    let selected = update();
+    assert_eq!(selected["channel"], "stable");
+    assert_eq!(selected["installed"], "0.3.48");
+    assert_eq!(selected["running"], true);
+    assert_eq!(selected["app"], "/hosts/selected/Cobalt.app");
+
+    // Read afresh each time: an update that finishes under a server that
+    // is still running is seen at the next question, with no restart.
+    *desk.host.lock().expect("host") = Some(installed("0.3.49", "stable", false));
+    let superseded = update();
+    assert_eq!(superseded["installed"], "0.3.49");
+    assert_eq!(superseded["running"], false);
+}
+
 #[cfg(unix)]
 #[test]
 fn this_computer_is_updated_on_the_channel_it_was_installed_from_and_only_by_the_selected_command()
@@ -1668,6 +1691,7 @@ fn an_account_is_connected_with_its_token_on_standard_input_and_never_on_the_com
 }
 
 /// Puts a Cobalt dictionary of one entry on a plugged-in reader's card.
+#[cfg(unix)]
 fn shelve(volume: &Path, file: &str) -> u64 {
     let folder = volume.join(".adds/cobalt/dictionaries");
     fs::create_dir_all(&folder).expect("dictionaries folder");
