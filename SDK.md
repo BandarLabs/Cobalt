@@ -211,6 +211,31 @@ runtime follows that side; readers without orientation events use a fixed
 clockwise convention. Returning to the reader or starting another application
 restores the portrait default automatically.
 
+An application that turns its page with the reader asks to be told how it is
+held:
+
+```rust
+fn on_start(&mut self, context: &mut Context) {
+    context.watch_orientation(true);
+}
+
+fn on_held(&mut self, context: &mut Context, orientation: Option<Orientation>) {
+    if let Some(orientation) = orientation {
+        context.set_orientation(orientation);
+        self.show(context);
+    }
+}
+```
+
+The answer arrives once straight away and again each time the reader is
+turned. It is `None` until the reader has reported a way up in this session,
+which a reader with no sensor never does. The runtime does not guess from the
+model, so an application keeps a switch of its own on offer until an answer
+with an orientation in it arrives, and drops the switch after. Being told
+turns nothing: the panel turns when the application asks. Lying flat is not a
+way up and is never reported. The same caution about older runtimes applies as
+for `listen_for_keys` in section 6.
+
 ### Actions are names
 
 ```rust
@@ -244,6 +269,8 @@ pub trait KoboApp {
     fn on_device_result(&mut self, cx: &mut Context, request: DeviceRequest, result: DeviceResult) {}
     fn on_cover_change(&mut self, context: &mut Context, magnet_present: bool) {}
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {}
+    fn on_key(&mut self, context: &mut Context, press: KeyPress) {}
+    fn on_held(&mut self, context: &mut Context, orientation: Option<Orientation>) {}
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {}
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {}
     // These default to forwarding the result to on_store. Override to route failures by key.
@@ -1337,6 +1364,50 @@ command may need. An app that arranges its own keys reads the current rows
 from `Keyboard::rows` instead of copying them. A field always opens unshifted,
 on the page its kind starts on.
 
+### A connected keyboard
+
+A keyboard paired with the reader over Bluetooth types into every text field
+the runtime draws, in every application, with nothing for the application to
+do: Enter is the field's own submit key and Escape is Back.
+
+An application that takes each key as it is pressed, as a page being written
+does, asks for them once:
+
+```rust
+fn on_start(&mut self, context: &mut Context) {
+    context.listen_for_keys(true);
+}
+
+fn on_key(&mut self, context: &mut Context, press: KeyPress) {
+    match press.typed() {
+        Some(character) => self.text.push(character),
+        None if press.key == Key::Backspace => { self.text.pop(); }
+        None => {}
+    }
+    self.show(context);
+}
+```
+
+The runtime owns the raw codes and the layout. A character arrives as the
+character, with shift and caps lock applied; `KeyPress::typed` is that
+character for a press that types one, and nothing for a named key such as
+`Key::Enter` or for a shortcut, so Control with S is never the letter. The
+modifiers are reported on every press, and `repeat` says the keyboard is
+repeating a held key.
+
+Keys go only to the application in front, only once it has asked, and never
+while the runtime's own field is open. There is no capability to declare: it
+is the permission the keys drawn on the panel already have. A runtime from
+before keyboards ends the session of an application that asks, so a Store
+application that listens names the first release with keyboards as
+`minimum_cobalt_version` in its manifest.
+
+The layout is American. Whether a keyboard is connected is not reported;
+the first key is the report. Pairing one is `bluetooth-control`, as for any
+Bluetooth device (see section 10).
+
+Tests press keys with `AppRunner::key` and `AppRunner::type_keys`.
+
 ---
 
 ## 7. State that survives being closed
@@ -1916,6 +1987,8 @@ A script is one step per line; `#` is a comment.
 | `tap-id ACTION` | taps the control raising `ACTION`, by stable action name or numeric ID |
 | `tap-at X,Y` | taps a point, for a control with no words |
 | `type TEXT` | taps the on-screen key for each character in turn |
+| `keys TEXT` | types on a connected keyboard, a key at a time |
+| `key NAME` | presses one key of a connected keyboard: a character, `enter`, `backspace`, `escape`, `pageup`, and so on, after any of `ctrl+`, `alt+`, `cmd+`, `shift+` |
 | `expect TEXT` | fails unless something on the screen says it |
 | `expect-missing TEXT` | fails if something does |
 | `wait-for TEXT` | the same as `expect`, but allows for work in flight |
@@ -1980,10 +2053,15 @@ fault worth catching. The tap goes through the panel's own touch transform and
 the renderer's own hit-testing, so if the control is not reachable, the tap
 misses and the script fails.
 
-`type` is the same argument. This device has no hardware keyboard, so text
-injected into the application would be exercising a path no reader can take.
-Each character is a key that has to be on the screen; if it is not, that is a
-finding.
+`type` is the same argument. Text injected into the application would be
+exercising a path no reader can take. Each character is a key that has to be
+on the screen; if it is not, that is a finding.
+
+`keys` is for the other way words reach a reader: a keyboard connected over
+Bluetooth. It sends the events an American keyboard sends for each character
+through the decoder the reader uses, so an application hears exactly what it
+would on hardware, and hears nothing unless it listens for keys. A text field
+the runtime draws takes them either way.
 
 For the real panel:
 
@@ -2113,6 +2191,10 @@ At the smallest legal square, up to three-character board marks can step down th
 `ScreenBuilder::grid_with_selection(columns, square, cells)` accepts `(action, label, selected)` tuples. On nonsquare key grids, selected keys keep their filled field and add an ink outline. Use this for candidate toggles or retained keypad choices; keep labels unchanged so selection does not increase their measured width.
 
 `Context::paginate_oriented(text, nav_bar, orientation)` measures interface prose for an app-requested orientation, retaining status and page-control space. Pair it with `Context::set_orientation` and `metrics().oriented(orientation)` for the rest of the view.
+
+`Context::measuring(orientation)` returns a context that measures everything for that orientation, lists and rows as well as prose, for an application whose every screen is turned. It only measures: nothing asked of it is sent.
+
+`Context::paginate_page(paragraphs, foot, scale)` breaks prose into pages for a page that is being written rather than read: a reading screen with its top bar hidden, the whole panel tall, less exactly the room `foot` takes under the words, such as a row of keys. Each paragraph carries a number that is handed back on every piece of it.
 
 Board viewports shade and outline the selected square’s matching row and column clue targets. Panning retains absolute row/column identities; the complete clue remains available through its existing inspection action. Nonograms provides an app-level example with attached clues and persistent undo.
 

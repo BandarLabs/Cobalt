@@ -1,0 +1,37 @@
+# A reader that can tell which way up it is. Until its sensor has said, the
+# switch that turns the page by hand is in the menu.
+wait-for Touch the top of the page for the menu.
+keys The harbour was already awake when she came down the hill.
+tap-at 500,40
+tap-id page-more
+wait-for Turn sideways
+tap Back
+# Turned on its side: the page follows, with nothing tapped.
+input gpio 4 3 25
+expect-state /device#/orientation "landscape"
+expect The harbour was already awake
+clean
+shot turned
+# The reader turns the page now, so the menus no longer offer to.
+tap-at 1030,700
+tap-id page-more
+wait-for Larger text
+expect-missing Turn upright
+expect-missing Turn sideways
+clean
+shot turned-menu
+tap Back
+# Put down flat on a table, it stays as it was.
+input gpio 4 3 28
+expect-state /device#/orientation "landscape"
+# Stood upright again, it turns back.
+input gpio 4 3 24
+expect-state /device#/orientation "portrait"
+expect The harbour was already awake
+clean
+tap-at 500,40
+tap Back
+wait-for Drafts
+tap-id list-more
+wait-for Bluetooth keyboard
+expect-missing Turn sideways

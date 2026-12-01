@@ -970,6 +970,23 @@ fn serve_application(
                 )?;
                 preview.remember(screen, chrome);
             }
+            // Accepted and never answered with a key: a host socket has no
+            // keyboard of the reader's to listen to.
+            Message::ListenForKeys { .. } => {}
+            // Answered as a reader with no sensor answers: nothing here
+            // can say which way up a host socket is being held.
+            Message::WatchOrientation { watching } => {
+                if watching {
+                    write_shared(
+                        &writer,
+                        &Frame {
+                            version: peer_version,
+                            request_id: 0,
+                            message: Message::Held { orientation: None },
+                        },
+                    )?;
+                }
+            }
             Message::SetOrientation(requested) => {
                 apply_preview_orientation(
                     &mut preview,
@@ -1122,6 +1139,8 @@ fn serve_application(
             | Message::ScheduledWake { .. }
             | Message::CoverChanged { .. }
             | Message::PageTurn { .. }
+            | Message::Key(_)
+            | Message::Held { .. }
             | Message::Notices(_)
             | Message::OpenDocument { .. }
             | Message::ShellEvent(_) => {

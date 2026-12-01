@@ -67,6 +67,7 @@ members = [
     "apps/birds",
     "apps/calibre-web",
     "apps/crossword",
+    "apps/draft",
     "apps/deck",
     "apps/fanshelf",
     "apps/fieldbook",
