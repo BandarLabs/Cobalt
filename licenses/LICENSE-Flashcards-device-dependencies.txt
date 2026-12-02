@@ -4964,7 +4964,7 @@ insights.
 
 ===============================================================================
 GNU Affero General Public License v3.0 [AGPL-3.0]
-Used by: kobo-abi 0.3.51, kobo-dict 0.3.51, kobo-doc 0.3.51, kobo-flashcards 0.3.51, kobo-flashcards-format 0.3.51, kobo-html 0.3.51, kobo-image 0.3.51, kobo-json 0.3.51, kobo-net 0.3.51, kobo-policy 0.3.51, kobo-profile 0.3.51, kobo-protocol 0.3.51, kobo-sdk 0.3.51, kobo-state 0.3.51, kobo-text 0.3.51, kobo-ui 0.3.51
+Used by: kobo-abi 0.3.52, kobo-dict 0.3.52, kobo-doc 0.3.52, kobo-flashcards 0.3.52, kobo-flashcards-format 0.3.52, kobo-html 0.3.52, kobo-image 0.3.52, kobo-json 0.3.52, kobo-net 0.3.52, kobo-policy 0.3.52, kobo-profile 0.3.52, kobo-protocol 0.3.52, kobo-sdk 0.3.52, kobo-state 0.3.52, kobo-text 0.3.52, kobo-ui 0.3.52
 -------------------------------------------------------------------------------
 GNU AFFERO GENERAL PUBLIC LICENSE
 Version 3, 19 November 2007
