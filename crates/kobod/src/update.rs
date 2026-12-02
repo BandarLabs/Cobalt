@@ -743,6 +743,10 @@ fn recover_interrupted_update(adds: &Path) -> Result<(), DeviceError> {
         }
         .map_err(device_error);
     }
+    // Before the restore below, which refuses a folder the installation
+    // already has: Sync recreates its empty folders, so a stranded `sync` in
+    // `cobalt.prev` would otherwise stop every start.
+    rescue_stranded_owner_folders(adds);
 
     // Pre-journal releases may have died after promotion and while moving
     // owner folders. Recover those layouts once, without deleting either side
@@ -791,10 +795,134 @@ fn has_owner_folders(path: &Path) -> bool {
 }
 
 /// What the owner put on the reader, as opposed to what a release ships:
-/// installed trust roots, secrets, application state and application data. A
-/// release archive never carries these folders, so an update carries them
-/// forward or the reader forgets everything it was trusted with.
-const OWNER_FOLDERS: [&str; 6] = ["secrets", "trust", "state", "data", "apps", "store"];
+/// installed trust roots, secrets, application state and application data,
+/// dictionaries and Sync's folders. A release archive never carries these
+/// folders, so an update carries them forward or the reader forgets
+/// everything it was trusted with.
+const OWNER_FOLDERS: [&str; 8] = [
+    "secrets",
+    "trust",
+    "state",
+    "data",
+    "apps",
+    "store",
+    "dictionaries",
+    "sync",
+];
+
+/// Owner folders that releases before 0.3.52 did not know were the owner's.
+///
+/// `kobo dict` writes `dictionaries` and Sync writes `sync`, both inside the
+/// installation, and the list above was six folders long until then. Every
+/// update those releases ran left the two behind in the tree it retired to
+/// `cobalt.prev`, and the update after that deleted `cobalt.prev` with them
+/// in it. A reader updated by one of those releases can therefore have them
+/// waiting in `cobalt.prev` right now, which is what
+/// [`rescue_stranded_owner_folders`] is for.
+const LATE_OWNER_FOLDERS: [&str; 2] = ["dictionaries", "sync"];
+
+/// Where folders that could not be merged back are kept, numbered from zero.
+/// The same prefix `kobo setup --undo` uses, so an owner looking for their
+/// data finds one kind of folder, and nothing in Cobalt ever deletes one.
+const RECOVERY_PREFIX: &str = "cobalt.recovery.";
+
+/// Brings dictionaries and Sync's files back from the retired installation.
+///
+/// Runs only when no update is half done, so it can never race the holder a
+/// transaction is restoring from. Everything the current installation lacks is
+/// moved back file by file; where both have a file, the current one is newer
+/// and stays. Whatever is left over goes to a `cobalt.recovery.N` folder, so
+/// `cobalt.prev` holds nothing of the owner's by the time the next update
+/// deletes it. Best effort by design: a failure here is traced and the session
+/// starts anyway, because a reader that will not open is worse than a
+/// dictionary that is still waiting where it was.
+fn rescue_stranded_owner_folders(adds: &Path) {
+    let current = adds.join("cobalt");
+    let previous = adds.join("cobalt.prev");
+    if !is_plain_directory(&current) || !is_plain_directory(&previous) {
+        return;
+    }
+    for folder in LATE_OWNER_FOLDERS {
+        let source = previous.join(folder);
+        if !is_plain_directory(&source) {
+            continue;
+        }
+        let moved = merge_missing(&source, &current.join(folder));
+        if moved > 0 {
+            trace(&format!(
+                "platform update: brought {moved} item(s) of {folder} back from cobalt.prev"
+            ));
+        }
+        if source.exists() {
+            match set_aside(adds, folder, &source) {
+                Ok(kept) => trace(&format!(
+                    "platform update: kept what was left of {folder} in {}",
+                    kept.display()
+                )),
+                Err(error) => trace(&format!(
+                    "platform update: {folder} is still in cobalt.prev: {error}"
+                )),
+            }
+        }
+    }
+    let _ignored = sync_directory(&current);
+    let _ignored = sync_directory(&previous);
+}
+
+fn is_plain_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+}
+
+/// Moves into `to` everything under `from` that `to` does not have, and
+/// removes the directories it empties. Returns how many entries were moved.
+/// Symbolic links are never followed or moved; they stay where they are and
+/// travel with the leftovers.
+fn merge_missing(from: &Path, to: &Path) -> usize {
+    let Ok(metadata) = fs::symlink_metadata(from) else {
+        return 0;
+    };
+    if metadata.file_type().is_symlink() {
+        return 0;
+    }
+    if !to.exists() && fs::symlink_metadata(to).is_err() {
+        if let Some(parent) = to.parent() {
+            if fs::create_dir_all(parent).is_err() {
+                return 0;
+            }
+        }
+        return usize::from(fs::rename(from, to).is_ok());
+    }
+    if !(metadata.is_dir() && is_plain_directory(to)) {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(from) else {
+        return 0;
+    };
+    let mut moved = 0;
+    for entry in entries.flatten() {
+        moved += merge_missing(&entry.path(), &to.join(entry.file_name()));
+    }
+    let _ignored = fs::remove_dir(from);
+    moved
+}
+
+/// Moves a leftover folder to the first free `cobalt.recovery.N`.
+fn set_aside(adds: &Path, folder: &str, source: &Path) -> std::io::Result<std::path::PathBuf> {
+    for number in 0..1000 {
+        let recovery = adds.join(format!("{RECOVERY_PREFIX}{number}"));
+        let destination = recovery.join(folder);
+        if destination.exists() || fs::symlink_metadata(&destination).is_ok() {
+            continue;
+        }
+        if recovery.exists() && !is_plain_directory(&recovery) {
+            continue;
+        }
+        fs::create_dir_all(&recovery)?;
+        fs::rename(source, &destination)?;
+        return Ok(destination);
+    }
+    Err(std::io::Error::other("every recovery folder name is taken"))
+}
 
 fn move_owner_folders(
     from: &Path,
@@ -1181,7 +1309,7 @@ fn read_octal(field: &[u8]) -> Result<u64, DeviceError> {
 mod tests {
     use super::{
         already_staged, ensure_launch_bootstrap, install, recover_interrupted_update,
-        settle_before_launch, JOURNAL, OWNER_FOLDERS, PREFIX, STAGED_MARK,
+        settle_before_launch, JOURNAL, LATE_OWNER_FOLDERS, OWNER_FOLDERS, PREFIX, STAGED_MARK,
     };
     #[cfg(unix)]
     use super::{settle_with, swap_with_fault, TransactionFailure, TransactionStep};
@@ -1921,6 +2049,89 @@ mod tests {
             "unchanged"
         );
         let _ignored = fs::remove_dir_all(adds);
+    }
+
+    /// A reader updated by a release that did not know dictionaries and Sync
+    /// were the owner's: both left in `cobalt.prev`, and Sync's empty folders
+    /// recreated in the installation, one of them already holding a newer file.
+    fn stranded_fixture(name: &str) -> std::path::PathBuf {
+        let adds = scratch(name);
+        let current = adds.join("cobalt");
+        let previous = adds.join("cobalt.prev");
+        complete_release(&current, "new").expect("current release");
+        complete_release(&previous, "old").expect("retired release");
+        fs::create_dir_all(previous.join("dictionaries")).expect("stranded dictionaries");
+        fs::write(previous.join("dictionaries/en.tsv"), "word\tmeaning\n").expect("dictionary");
+        fs::create_dir_all(previous.join("sync/out")).expect("stranded sync");
+        fs::write(previous.join("sync/out/note.txt"), "not yet sent").expect("outgoing");
+        fs::write(previous.join("sync/out/shared.txt"), "older").expect("older copy");
+        fs::create_dir_all(current.join("sync/out")).expect("recreated sync");
+        fs::write(current.join("sync/out/shared.txt"), "newer").expect("newer copy");
+        adds
+    }
+
+    #[test]
+    fn dictionaries_and_sync_left_in_the_retired_installation_come_back_at_startup() {
+        let adds = stranded_fixture("stranded-rescue");
+        recover_interrupted_update(&adds).expect("startup recovery");
+        let current = adds.join("cobalt");
+        assert_eq!(
+            fs::read_to_string(current.join("dictionaries/en.tsv")).expect("dictionary back"),
+            "word\tmeaning\n"
+        );
+        assert_eq!(
+            fs::read_to_string(current.join("sync/out/note.txt")).expect("outgoing back"),
+            "not yet sent"
+        );
+        let _ = fs::remove_dir_all(adds);
+    }
+
+    #[test]
+    fn a_newer_file_wins_and_the_older_copy_is_kept_in_a_recovery_folder_not_deleted() {
+        let adds = stranded_fixture("stranded-conflict");
+        recover_interrupted_update(&adds).expect("startup recovery");
+        assert_eq!(
+            fs::read_to_string(adds.join("cobalt/sync/out/shared.txt")).expect("newer kept"),
+            "newer"
+        );
+        assert_eq!(
+            fs::read_to_string(adds.join("cobalt.recovery.0/sync/out/shared.txt"))
+                .expect("older kept aside"),
+            "older"
+        );
+        for folder in LATE_OWNER_FOLDERS {
+            assert!(
+                !adds.join("cobalt.prev").join(folder).exists(),
+                "{folder} must not be left where the next update deletes it"
+            );
+        }
+        let _ = fs::remove_dir_all(adds);
+    }
+
+    #[test]
+    fn a_startup_with_nothing_stranded_changes_nothing_and_leaves_no_recovery_folder() {
+        let adds = scratch("stranded-none");
+        complete_release(&adds.join("cobalt"), "new").expect("current release");
+        complete_release(&adds.join("cobalt.prev"), "old").expect("retired release");
+        recover_interrupted_update(&adds).expect("startup recovery");
+        assert!(!adds.join("cobalt.recovery.0").exists());
+        let _ = fs::remove_dir_all(adds);
+    }
+
+    #[test]
+    fn an_update_carries_dictionaries_and_sync_into_the_new_installation() {
+        let adds = transaction_fixture("late-owner-carried");
+        fs::write(adds.join("cobalt.next").join(STAGED_MARK), b"").expect("staged mark");
+        settle_before_launch(&adds).expect("settle the staged release");
+        for folder in LATE_OWNER_FOLDERS {
+            assert_eq!(
+                fs::read_to_string(adds.join("cobalt").join(folder).join("kept"))
+                    .expect("carried forward"),
+                folder
+            );
+            assert!(!adds.join("cobalt.prev").join(folder).exists());
+        }
+        let _ = fs::remove_dir_all(adds);
     }
 
     fn transaction_fixture(name: &str) -> std::path::PathBuf {
