@@ -1,0 +1,42 @@
+<!--
+title: Answer coding agent prompts from a Kobo
+description: When Claude Code or Codex stops to ask whether it may run something, answer from a Kobo on your desk with Sidekick.
+order: 60
+apps: sidekick
+readers: Kobo Clara BW, on the same Wi-Fi as a Mac. Requests sent through the hook command Claude Code runs were shown on it and answered with Allow.
+-->
+<p>When Claude Code or Codex stops to ask "may I run this?", Sidekick shows the question on your Kobo. A helper on your computer catches it through the agent's own hooks, and your answer goes back to the terminal that asked.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo with Cobalt and Sidekick, on the same Wi-Fi as your computer.</li>
+  <li>The <code>kobo</code> command on your computer, and Claude Code or Codex.</li>
+</ul>
+
+<h2>Set it up</h2>
+<ol>
+  <li>Set up the reader over USB, if you have not already: <code>kobo setup</code>.</li>
+  <li>Run <code>kobo sidekick init</code>. It writes the pairing for Sidekick, Deck and Paperterm onto the reader over Wi-Fi, so there is nothing to type there. The first time, close Cobalt on the reader and open it again afterwards so it trusts the computer.</li>
+  <li>Run <code>kobo sidekick setup claude</code> so Claude Code asks through Sidekick. Use <code>codex</code> instead of <code>claude</code> for Codex.</li>
+  <li>Run <code>kobo sidekick run</code> and leave it running, then open Sidekick on the reader.</li>
+</ol>
+<p><code>kobo sidekick test</code> sends the reader a harmless question and waits for your answer. <code>kobo sidekick status</code> says whether the helper is running and whether a reader is watching.</p>
+<p>If <code>init</code> cannot reach the reader, it prints an address and a six-character code. Enter them in Sidekick. <strong>Change pairing</strong> on the watching screen starts again.</p>
+
+<h2>Answer a question</h2>
+<ul>
+  <li>The reader shows the full command, which agent is asking, and from which terminal on which computer.</li>
+  <li>Choose <strong>Allow</strong>, <strong>Deny</strong> or <strong>Leave it for the terminal</strong>. Pressing Back also leaves it for the terminal.</li>
+  <li>A Claude Code question that comes with its own options shows each one with its description. If it allows several choices, tick them, then send. Codex sends permission requests only.</li>
+  <li>When several questions are waiting, a board lists them all. Each answer returns to the terminal that asked.</li>
+</ul>
+
+<h2>When the reader is not there</h2>
+<p>The top of the screen says <strong>Watching</strong> only while the computer answers. When it does not, Sidekick says <strong>Not connected</strong> and why, and your agents ask at their terminals as usual. A question asked while no reader has been in touch for a minute goes straight back to the terminal.</p>
+<p>The connection uses TLS with the certificate <code>init</code> put on the reader, and every request carries the pairing code. Nobody else on the network can see or answer your questions.</p>
+
+<h2>Away from your desk</h2>
+<p>When the computer is on a tailnet, <code>init</code> also gives the reader the computer's tailnet name. That works from any network while Tailscale is on at both ends. <code>kobo sidekick init --tailnet</code> gives the tailnet name alone. See <a href="../kobo-home-network/">Reach your own servers and computer from a Kobo</a>.</p>
+
+<h2>What has not been tried yet</h2>
+<p>On a Clara BW, requests sent through the hook command Claude Code runs were shown and answered, from a Mac on the same Wi-Fi. Codex's requests have not been recorded on a reader. No reader has run Sidekick from another network yet.</p>

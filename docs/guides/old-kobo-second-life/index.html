@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Put an old Kobo to work</title>
+<meta name="description" content="Four jobs for a Kobo you no longer read on: a photo frame, a Home Assistant panel, a chess board and a score reader on a music stand.">
+<link rel="canonical" href="https://bandarlabs.github.io/Cobalt/guides/old-kobo-second-life/">
+<link rel="icon" href="../../logo.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Cobalt">
+<meta property="og:title" content="Put an old Kobo to work">
+<meta property="og:description" content="Four jobs for a Kobo you no longer read on: a photo frame, a Home Assistant panel, a chess board and a score reader on a music stand.">
+<meta property="og:url" content="https://bandarlabs.github.io/Cobalt/guides/old-kobo-second-life/">
+<meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Put an old Kobo to work">
+<meta name="twitter:description" content="Four jobs for a Kobo you no longer read on: a photo frame, a Home Assistant panel, a chess board and a score reader on a music stand.">
+<meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Put an old Kobo to work",
+  "description": "Four jobs for a Kobo you no longer read on: a photo frame, a Home Assistant panel, a chess board and a score reader on a music stand.",
+  "url": "https://bandarlabs.github.io/Cobalt/guides/old-kobo-second-life/",
+  "publisher": {
+    "@type": "Organization",
+    "name": "Cobalt"
+  }
+}
+</script>
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap">
+    <a class="brand" href="../../"><img src="../../logo.svg" alt="Cobalt" width="81" height="34"></a>
+    <nav class="top" aria-label="Main navigation">
+      <a href="../../#apps">Apps</a>
+      <a class="active" href="../../guides/">Guides</a>
+      <a href="../../install/">Install</a>
+      <a href="../../developers.html">Developers</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="page-head wrap">
+    <p class="crumb"><a href="../">Guides</a></p>
+    <h1>Put an old Kobo to work</h1>
+    <p class="lede">Four jobs for a Kobo you no longer read on: a photo frame, a Home Assistant panel, a chess board and a score reader on a music stand.</p>
+  </div>
+  <div class="wrap guide-body">
+    <article class="guide prose">
+<p>A Kobo you have stopped reading on can do other jobs with Cobalt, as long as Cobalt runs on it. Check the <a href="https://github.com/BandarLabs/Cobalt/blob/main/docs/DEVICES.md#device-support-matrix">device support matrix</a> first. It lists the readers that have been tested, including the Clara HD, Libra H2O, Libra 2 and Nia. Most readers released before the Clara HD are not supported yet, and neither are the Sage and the Elipsa (the Elipsa 2E is supported).</p>
+<p>Each app below is free from the Store on the reader. Frame, Home Panel and Music Stand also need a computer with the <code>kobo</code> command, starting with <code>kobo setup</code> over USB once.</p>
+
+<h2>A photo frame</h2>
+<p><a href="../../apps/frame/">Frame</a> shows photos you send from your computer. Send a folder with <code>kobo frame push ~/Pictures/family</code>. <strong>Frame mode</strong> changes the photo every 5, 15 or 60 minutes while Frame is open. On a Clara Colour or Libra Colour, photos keep their colour. Other readers show them in grey. It holds up to 500 photos and 150 MB, and does not take HEIC or HEIF.</p>
+<p>Cobalt cannot yet keep the reader awake for Frame mode, and Frame says so in <strong>Settings</strong>. Until it can, keep the reader on its charger. <strong>Slow slideshow</strong>, which wakes the reader every 1, 6 or 24 hours, waits on the same thing.</p>
+
+<h2>A Home Assistant panel</h2>
+<p><a href="../../apps/homepanel/">Home Panel</a> shows up to twelve Home Assistant tiles and refreshes them every ten seconds while it is open. <strong>Wall panel</strong> in <strong>Settings</strong> shows one large tile per row, for a reader on a wall. Home Assistant must be reachable over HTTPS. The steps are in <a href="../kobo-home-assistant-panel/">Turn a Kobo into a Home Assistant panel</a>.</p>
+
+<h2>A chess board</h2>
+<p><a href="../../apps/lichess/">Lichess</a> plays the computer offline, with no account needed. It also has offline puzzles, which do not affect a Lichess rating. The computer is modest: it searches four moves ahead, and its games are not saved when the app closes. To play people, create a Lichess personal access token with only the <code>board:play</code> scope, then open <strong>Your games</strong>, tap <strong>Connect Lichess</strong> and type it. During a game the app keeps the screen on and Wi-Fi connected.</p>
+
+<h2>A score reader on a music stand</h2>
+<p><a href="../../apps/musicstand/">Music Stand</a> gives the score the whole panel and keeps the screen on while you play. Half-page turns split each page into two overlapping halves, so the line you are reading stays in view. Turn pages with the page buttons or by tapping the screen. To send PDFs, install Poppler on your computer, then run <code>kobo musicstand push Prelude.pdf</code>. Only send scores you have the right to use.</p>
+
+<h2>More jobs</h2>
+<ul>
+  <li><a href="../kobo-tailscale-exit-node/">Use a Kobo as a Tailscale exit node</a>, so your phone browses as if it were at home.</li>
+  <li><a href="../kobo-e-ink-terminal/">Show your computer's terminal on a Kobo</a>, and type into it from either side.</li>
+</ul>
+
+<h2>What has not been tried yet</h2>
+<p>The four app READMEs record checks in the simulator, not on a reader. If you set up one of these on a reader, report it in the community.</p>
+    </article>
+    <dl class="guide-facts">
+      <div><dt>Apps</dt><dd><a href="../../apps/frame/">Frame</a>, <a href="../../apps/homepanel/">Home Panel</a>, <a href="../../apps/lichess/">Lichess</a>, <a href="../../apps/musicstand/">Music Stand</a></dd></div>
+      <div><dt>Tried on</dt><dd>Not yet tried on a reader. Checked in the simulator.</dd></div>
+    </dl>
+    <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>
+  </div>
+</main>
+<footer>
+  <div class="wrap">
+    <div>
+      <p>Cobalt is an independent project, not affiliated with Rakuten Kobo. Bluetooth, Wi-Fi and Kobo are trademarks of their owners; see <a href="https://github.com/BandarLabs/Cobalt/blob/main/TRADEMARKS.md">trademarks</a>.</p>
+      <p>AGPL-3.0. Source at <a href="https://github.com/BandarLabs/Cobalt">BandarLabs/Cobalt</a>.</p>
+    </div>
+    <nav aria-label="Footer navigation">
+      <a href="../../">Home</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://www.reddit.com/r/CobaltForKobo/">Community</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

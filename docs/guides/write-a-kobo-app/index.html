@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Write your own Kobo app</title>
+<meta name="description" content="Write a Kobo app in Rust, run it in the browser simulator, try it on a reader and submit it to the Cobalt Store.">
+<link rel="canonical" href="https://bandarlabs.github.io/Cobalt/guides/write-a-kobo-app/">
+<link rel="icon" href="../../logo.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Cobalt">
+<meta property="og:title" content="Write your own Kobo app">
+<meta property="og:description" content="Write a Kobo app in Rust, run it in the browser simulator, try it on a reader and submit it to the Cobalt Store.">
+<meta property="og:url" content="https://bandarlabs.github.io/Cobalt/guides/write-a-kobo-app/">
+<meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Write your own Kobo app">
+<meta name="twitter:description" content="Write a Kobo app in Rust, run it in the browser simulator, try it on a reader and submit it to the Cobalt Store.">
+<meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Write your own Kobo app",
+  "description": "Write a Kobo app in Rust, run it in the browser simulator, try it on a reader and submit it to the Cobalt Store.",
+  "url": "https://bandarlabs.github.io/Cobalt/guides/write-a-kobo-app/",
+  "publisher": {
+    "@type": "Organization",
+    "name": "Cobalt"
+  }
+}
+</script>
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap">
+    <a class="brand" href="../../"><img src="../../logo.svg" alt="Cobalt" width="81" height="34"></a>
+    <nav class="top" aria-label="Main navigation">
+      <a href="../../#apps">Apps</a>
+      <a class="active" href="../../guides/">Guides</a>
+      <a href="../../install/">Install</a>
+      <a href="../../developers.html">Developers</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="page-head wrap">
+    <p class="crumb"><a href="../">Guides</a></p>
+    <h1>Write your own Kobo app</h1>
+    <p class="lede">Write a Kobo app in Rust, run it in the browser simulator, try it on a reader and submit it to the Cobalt Store.</p>
+  </div>
+  <div class="wrap guide-body">
+    <article class="guide prose">
+<p>A Cobalt app is one Rust program built on the Cobalt SDK. You do not need a Kobo to start. The simulator uses the same layout engine, typeface and refresh planner as the panel, so a screen that fits in the browser fits on the reader.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>Rust, and a clone of the Cobalt repository. The SDK crates are not on crates.io, so an app is built from the repository.</li>
+  <li>For a reader, an ARM hard-float C compiler: <code>gcc-arm-linux-gnueabihf</code> on Debian, or <code>brew install messense/macos-cross-toolchains/armv7-unknown-linux-musleabihf</code> on macOS.</li>
+</ul>
+
+<h2>Start in the simulator</h2>
+<pre><code>git clone https://github.com/BandarLabs/Cobalt
+cd Cobalt
+cargo install --path crates/kobo-cli
+kobo new my-app
+cd my-app
+kobo dev</code></pre>
+<p><code>kobo new</code> writes a working app with a screen, two buttons, a battery reading and two passing tests. <code>kobo dev</code> runs it in the browser simulator. Its diagnostics panel reports content past the fold, clipping, undersized targets and text overflow, which is where most first screens fail. It can also play out offline, low battery and other failure cases.</p>
+<p>An app implements <code>KoboApp</code>, draws the current screen and handles named actions. This one counts taps:</p>
+<pre><code>impl KoboApp for Counter {
+    fn on_start(&amp;mut self, ctx: &amp;mut Context) {
+        self.show(ctx);
+    }
+    fn on_action(
+        &amp;mut self,
+        ctx: &amp;mut Context,
+        action: ActionId,
+    ) {
+        if action == action_id("tap") {
+            self.taps += 1;
+        }
+        self.show(ctx);
+    }
+}</code></pre>
+<p>The full example and every control are in the <a href="../../sdk.html">SDK reference</a>.</p>
+
+<h2>Make it a Store app</h2>
+<p>The app <code>kobo new</code> makes sits outside the workspace, so it cannot be packaged. For the Store:</p>
+<ol>
+  <li>Create <code>apps/&lt;app-id&gt;/</code> with <code>cobalt-app.json</code> copied from <code>templates/app/cobalt-app.json</code>, a <code>Cargo.toml</code> with the package named <code>kobo-&lt;app-id&gt;</code>, and <code>src/main.rs</code>. Pass <code>&lt;app-id&gt;</code> to <code>kobo_sdk::run</code>.</li>
+  <li>Add <code>"apps/&lt;app-id&gt;"</code> to <code>members</code> in the root <code>Cargo.toml</code>.</li>
+  <li>Fill in the manifest: name, summary, version, release notes, glyph and capabilities.</li>
+</ol>
+
+<h2>Try it on a reader</h2>
+<p>With SSH working on the reader, <code>kobo devices</code> finds its address and <code>kobo deploy --device &lt;address&gt;</code> installs over Wi-Fi, with no cable and no reboot. Without SSH, <code>kobo package</code> writes <code>target/KoboRoot.tgz</code>. Copy it to <code>.kobo/KoboRoot.tgz</code> on the reader over USB and eject. The reader installs it at the next boot. Everything lands in <code>.adds/cobalt</code>, so uninstalling is deleting that folder.</p>
+<p>These two commands build Cobalt's built-in apps. A Store app is checked on a reader after it is published to Beta.</p>
+
+<h2>Publish it</h2>
+<ol>
+  <li>From the repository root, run the contributor check:
+<pre><code>node tools/app-contribute.mjs \
+  --manifest apps/&lt;app-id&gt;/cobalt-app.json \
+  --dry-run</code></pre>
+  It validates the app, runs formatting, tests and strict clippy, cross-builds the ARM binary and regenerates the website pages.</li>
+  <li>Commit the generated changes under <code>docs/apps/&lt;app-id&gt;/</code>, <code>docs/sitemap.xml</code>, <code>docs/index.html</code> and the app table in <code>README.md</code>.</li>
+  <li>Open a pull request with the app template against <code>beta</code>. People review purpose, licensing, capabilities and setup.</li>
+  <li>After merge, the Publish apps workflow builds, signs and adds the app to the Beta catalog. Stable comes later, when maintainers promote a tested Beta.</li>
+</ol>
+<p>An app links <code>kobo-sdk</code>, which is AGPL-3.0-only, so your app is AGPL-3.0 too. To update it later, set a newer <code>version</code> and add <code>release_notes</code> that say what owners will see.</p>
+
+<h2>What has not been tried yet</h2>
+<p>CI builds and tests the app but never runs it on hardware. Only a person with a reader can confirm how it looks and behaves on the panel. If you try it, report what you find in the community.</p>
+    </article>
+    <dl class="guide-facts">
+      
+      <div><dt>Tried on</dt><dd>The simulator models the Kobo Clara BW. These steps have not been followed end to end on a reader.</dd></div>
+    </dl>
+    <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>
+  </div>
+</main>
+<footer>
+  <div class="wrap">
+    <div>
+      <p>Cobalt is an independent project, not affiliated with Rakuten Kobo. Bluetooth, Wi-Fi and Kobo are trademarks of their owners; see <a href="https://github.com/BandarLabs/Cobalt/blob/main/TRADEMARKS.md">trademarks</a>.</p>
+      <p>AGPL-3.0. Source at <a href="https://github.com/BandarLabs/Cobalt">BandarLabs/Cobalt</a>.</p>
+    </div>
+    <nav aria-label="Footer navigation">
+      <a href="../../">Home</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://www.reddit.com/r/CobaltForKobo/">Community</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
