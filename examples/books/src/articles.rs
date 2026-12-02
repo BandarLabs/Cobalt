@@ -55,6 +55,10 @@ pub fn part_of(key: &str) -> Option<usize> {
 /// Store key the computer writes the pairing under: `address|code`.
 pub const PAIRING: &str = "computer";
 
+/// Store key the computer writes every host it answers at under, beside
+/// [`PAIRING`], so a Books older than this one reads that as it always did.
+pub const HOSTS: &str = kobo_dial::HOSTS_KEY;
+
 /// Whether a library identifier names a delivered article: an EPUB directly
 /// in the folder, which is all the computer ever writes there.
 #[must_use]
@@ -80,6 +84,11 @@ pub struct State {
     pub parts_stored: usize,
     /// The computer Sync asks: its address and pairing code.
     pub computer: Option<(String, String)>,
+    /// Every host that computer answers at, the one to ask now first.
+    pub hosts: kobo_dial::Hosts,
+    /// The hosts record as the store last gave it, kept until the pairing it
+    /// belongs beside has been read.
+    pub hosts_record: Option<Vec<u8>>,
     /// The request Sync has out, and whether it is the quiet one.
     pub syncing: Option<(kobo_sdk::TaskId, bool)>,
     /// When the computer was last asked, in milliseconds since 1970.
@@ -199,30 +208,67 @@ pub fn order(kept: &Kept, title: &str) -> (bool, std::cmp::Reverse<u64>, String)
     )
 }
 
+impl State {
+    /// Keeps the hosts record until the pairing it belongs beside is read.
+    pub fn hosts_loaded(&mut self, result: kobo_sdk::StoreResult) {
+        if let kobo_sdk::StoreResult::Loaded { value, .. } = result {
+            self.hosts_record = value;
+        }
+    }
+
+    /// Reads the hosts of the computer just paired, from its pairing and
+    /// the hosts record beside it.
+    ///
+    /// Both are read again each time Books comes back. The same hosts keep
+    /// the order and the round they already have, so a check out at the
+    /// second host is not sent back to it.
+    pub fn know_hosts(&mut self) {
+        let hosts = self
+            .computer
+            .as_ref()
+            .map_or_else(kobo_dial::Hosts::default, |(paired, _)| {
+                kobo_dial::Hosts::paired(paired, self.hosts_record.as_deref(), address)
+            });
+        let current = self.hosts.all();
+        if hosts.all().len() != current.len()
+            || hosts.all().iter().any(|host| !current.contains(host))
+        {
+            self.hosts = hosts;
+        }
+    }
+}
+
 /// The computer this reader is paired with, from the record the computer
 /// wrote: its address with the helper's port, and the code.
 #[must_use]
 pub fn pairing(raw: &[u8]) -> Option<(String, String)> {
     let text = std::str::from_utf8(raw).ok()?;
     let (address, code) = text.trim().split_once('|')?;
-    let address = address.trim().trim_start_matches("https://");
-    let address = address.trim_end_matches('/');
     let code = code.trim();
+    if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((self::address(address)?, code.to_owned()))
+}
+
+/// One host the computer wrote, with the helper's port when it has none.
+/// The pairing's own host and each line of the hosts record are read alike.
+#[must_use]
+pub fn address(text: &str) -> Option<String> {
+    let address = text.trim().trim_start_matches("https://");
+    let address = address.trim_end_matches('/');
     let sound = !address.is_empty()
-        && !code.is_empty()
         && address.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':' | b'[' | b']')
-        })
-        && code.bytes().all(|byte| byte.is_ascii_alphanumeric());
+        });
     if !sound {
         return None;
     }
-    let address = if address.contains(':') && !address.ends_with(']') {
+    Some(if address.contains(':') && !address.ends_with(']') {
         address.to_owned()
     } else {
         format!("{address}:9331")
-    };
-    Some((address, code.to_owned()))
+    })
 }
 
 /// What the computer said a sync did.
@@ -272,46 +318,97 @@ pub enum Said {
     NotPaired,
 }
 
+/// What the shelf says about a sync: one line, and where the next step is a
+/// command on the computer, that command on its own.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Line {
+    /// What happened, in the owner's terms.
+    pub words: String,
+    /// Whether it reports something that went wrong.
+    pub trouble: bool,
+    /// What to do about it, when that is something to type: the sentence
+    /// that leads up to the command, and the command.
+    ///
+    /// Apart from the sentence because a command inside one is a command
+    /// nobody can copy: the line breaker wrapped `kobo sidekick init` after
+    /// its first word, and the full stop that ended the sentence read as
+    /// part of what to type.
+    pub next: Option<(&'static str, &'static str)>,
+}
+
 impl Said {
-    /// The line itself, and whether it reports a failure.
+    /// The line the shelf shows for this.
     #[must_use]
-    pub fn text(&self) -> (String, bool) {
+    pub fn line(&self) -> Line {
+        let said = |words: &str| Line {
+            words: words.to_owned(),
+            trouble: false,
+            next: None,
+        };
+        let failed = |words: String, next: Option<(&'static str, &'static str)>| Line {
+            words,
+            trouble: true,
+            next,
+        };
         match self {
-            Self::Checking => ("Checking your computer".to_owned(), false),
-            Self::Arrived(1) => ("1 article arrived".to_owned(), false),
-            Self::Arrived(count) => (format!("{count} articles arrived"), false),
-            Self::NothingNew => ("Nothing new".to_owned(), false),
-            Self::Waiting(count) => (
-                format!(
-                    "{} waiting on your computer could not be copied to this reader. Run kobo clip sync on the computer to see why.",
-                    if *count == 1 {
-                        "1 article".to_owned()
-                    } else {
-                        format!("{count} articles")
-                    }
-                ),
-                true,
+            Self::Checking => said("Checking your computer"),
+            Self::Arrived(1) => said("1 article arrived"),
+            Self::Arrived(count) => said(&format!("{count} articles arrived")),
+            Self::NothingNew => said("Nothing new"),
+            Self::Waiting(count) => failed(
+                if *count == 1 {
+                    "1 article is waiting on your computer, and it could not send it to this reader."
+                        .to_owned()
+                } else {
+                    format!(
+                        "{count} articles are waiting on your computer, and it could not send them to this reader."
+                    )
+                },
+                Some((
+                    "To see what stopped it, run this on the computer:",
+                    "kobo clip sync",
+                )),
             ),
-            Self::NotAnswering => (
-                "Your computer is not answering. Start kobo sidekick run on it, then try again.".to_owned(),
-                true,
+            Self::NotAnswering => failed(
+                "Your computer is not answering. It may be asleep, switched off or on another network."
+                    .to_owned(),
+                Some((
+                    "If it is awake and on this Wi-Fi, start its helper again:",
+                    "kobo sidekick run",
+                )),
             ),
-            Self::Offline => ("This reader is not on Wi-Fi.".to_owned(), true),
-            Self::ComputerTrouble => (
-                "Your computer could not send articles just now. Run kobo clip sync on it to see why.".to_owned(),
-                true,
+            Self::Offline => failed(
+                "This reader is not on Wi-Fi. Connect in Settings, then tap Sync.".to_owned(),
+                None,
             ),
-            Self::Refused => (
-                "Your computer did not accept this reader. Run kobo sidekick init on it again.".to_owned(),
-                true,
+            Self::ComputerTrouble => failed(
+                "Your computer answered, but could not look for articles to send.".to_owned(),
+                Some((
+                    "To see what went wrong, run this on the computer:",
+                    "kobo clip sync",
+                )),
             ),
-            Self::Outdated => (
-                "Your computer's kobo command is older than Sync. Update it, then try again.".to_owned(),
-                true,
+            Self::Refused => failed(
+                "Your computer no longer recognises this reader, so it sent nothing.".to_owned(),
+                Some((
+                    "Pair them again by running this on the computer:",
+                    "kobo sidekick init",
+                )),
             ),
-            Self::NotPaired => (
-                "Sync asks your computer for articles. Run kobo sidekick init on it once to pair this reader.".to_owned(),
-                true,
+            Self::Outdated => failed(
+                "Cobalt on your computer is too old to answer Sync.".to_owned(),
+                Some((
+                    "Update it by running this on the computer:",
+                    "kobo update",
+                )),
+            ),
+            Self::NotPaired => failed(
+                "Sync is not set up. It fetches articles your computer saved while this reader was away."
+                    .to_owned(),
+                Some((
+                    "Set it up by running this once on the computer:",
+                    "kobo sidekick init",
+                )),
             ),
         }
     }
@@ -432,6 +529,30 @@ mod tests {
     }
 
     #[test]
+    fn the_pairing_an_older_books_reads_is_unchanged_when_there_are_two_hosts() {
+        // The hosts live under their own key, so the pairing an older Books
+        // reads is one host and the code, as it was.
+        assert_eq!(
+            pairing(b"192.168.1.10:9331|abc234"),
+            Some(("192.168.1.10:9331".to_owned(), "abc234".to_owned()))
+        );
+        let hosts = kobo_dial::Hosts::paired(
+            "192.168.1.10:9331",
+            Some(b"192.168.1.10:9331\nstudio.example.ts.net:9331"),
+            address,
+        );
+        assert_eq!(
+            hosts.all(),
+            ["192.168.1.10:9331", "studio.example.ts.net:9331"]
+        );
+        assert_eq!(
+            address("studio.example.ts.net").as_deref(),
+            Some("studio.example.ts.net:9331")
+        );
+        assert_eq!(address("evil.host/x?"), None);
+    }
+
+    #[test]
     fn the_computers_answer_becomes_one_honest_line() {
         let read = |text: &str| reply(text.as_bytes()).map(|reply| outcome(&reply));
         assert_eq!(
@@ -451,13 +572,82 @@ mod tests {
             Some(Said::ComputerTrouble)
         );
         assert_eq!(read("<html>"), None);
-        assert_eq!(Said::Arrived(2).text().0, "2 articles arrived");
-        assert_eq!(Said::Arrived(1).text().0, "1 article arrived");
-        assert_eq!(Said::Checking.text().0, "Checking your computer");
+        assert_eq!(Said::Arrived(2).line().words, "2 articles arrived");
+        assert_eq!(Said::Arrived(1).line().words, "1 article arrived");
+        assert_eq!(Said::Checking.line().words, "Checking your computer");
         assert!(Said::NotAnswering
-            .text()
-            .0
+            .line()
+            .words
             .starts_with("Your computer is not answering"));
+    }
+
+    fn every_line() -> Vec<Said> {
+        vec![
+            Said::Checking,
+            Said::Arrived(1),
+            Said::Arrived(12),
+            Said::NothingNew,
+            Said::Waiting(1),
+            Said::Waiting(3),
+            Said::NotAnswering,
+            Said::Offline,
+            Said::Refused,
+            Said::Outdated,
+            Said::ComputerTrouble,
+            Said::NotPaired,
+        ]
+    }
+
+    #[test]
+    fn a_command_is_never_inside_the_sentence_about_it() {
+        for said in every_line() {
+            let line = said.line();
+            for sentence in [Some(line.words.as_str()), line.next.map(|(lead, _)| lead)]
+                .into_iter()
+                .flatten()
+            {
+                assert!(
+                    !sentence.contains("kobo "),
+                    "{said:?} tells the owner to type something from inside a sentence: {sentence}"
+                );
+                assert!(
+                    !sentence.contains('!') && !sentence.contains('\u{2014}'),
+                    "{said:?}: {sentence}"
+                );
+            }
+            if let Some((lead, command)) = line.next {
+                assert!(line.trouble, "{said:?} offers a fix for nothing wrong");
+                assert!(lead.ends_with(':'), "{said:?}: {lead}");
+                assert!(command.starts_with("kobo "), "{said:?}: {command}");
+                assert!(!command.ends_with('.'), "{said:?}: {command}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_failure_names_the_command_that_mends_it_and_good_news_names_none() {
+        let command = |said: Said| said.line().next.map(|(_, command)| command);
+        assert_eq!(command(Said::Waiting(2)), Some("kobo clip sync"));
+        assert_eq!(command(Said::ComputerTrouble), Some("kobo clip sync"));
+        assert_eq!(command(Said::NotAnswering), Some("kobo sidekick run"));
+        assert_eq!(command(Said::Refused), Some("kobo sidekick init"));
+        assert_eq!(command(Said::NotPaired), Some("kobo sidekick init"));
+        assert_eq!(command(Said::Outdated), Some("kobo update"));
+        // Wi-Fi is mended on the reader, not at a terminal.
+        assert_eq!(command(Said::Offline), None);
+        assert!(Said::Offline.line().words.contains("Settings"));
+        for good in [Said::Checking, Said::Arrived(2), Said::NothingNew] {
+            let line = good.line();
+            assert!(!line.trouble && line.next.is_none(), "{good:?}");
+        }
+        assert!(Said::Waiting(1)
+            .line()
+            .words
+            .starts_with("1 article is waiting"));
+        assert!(Said::Waiting(4)
+            .line()
+            .words
+            .starts_with("4 articles are waiting"));
     }
 
     #[test]

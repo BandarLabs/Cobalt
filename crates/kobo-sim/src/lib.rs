@@ -120,6 +120,20 @@ fn parse_profile(requested: Option<&str>) -> io::Result<&'static DeviceProfile> 
     }
 }
 
+/// How many settings the warmth of a simulated reader has, or `None` when
+/// its profile maps no warmth.
+///
+/// Decided by the same profile fact the runtime reads on a device, so the
+/// simulator refuses warmth on exactly the readers a device would, and a
+/// page's words for a reader whose warmth cannot be set can be looked at
+/// without one.
+fn warmth_steps_for(profile: &DeviceProfile) -> Option<u8> {
+    match profile.warmth {
+        kobo_profile::Warmth::Unmapped => None,
+        kobo_profile::Warmth::Balance { .. } => Some(kobo_policy::services::SIMULATED_WARMTH_STEPS),
+    }
+}
+
 fn validate_configuration() -> io::Result<()> {
     configured_profile()?;
     match std::env::var("KOBO_TEXT_SCALE") {
@@ -216,12 +230,18 @@ fn profile_appearance() -> kobo_ui::Appearance {
 }
 
 fn profile_metrics() -> DisplayMetrics {
-    DisplayMetrics {
-        width: i32::try_from(PROFILE.width).unwrap_or(i32::MAX),
-        height: i32::try_from(PROFILE.height).unwrap_or(i32::MAX),
-        pixels_per_inch: i32::from(PROFILE.pixels_per_inch),
-        text_scale: kobo_ui::display_metrics_from_env().text_scale,
-    }
+    DisplayMetrics::for_panel(
+        i32::try_from(PROFILE.width).unwrap_or(i32::MAX),
+        i32::try_from(PROFILE.height).unwrap_or(i32::MAX),
+        i32::from(PROFILE.pixels_per_inch),
+        kobo_ui::display_metrics_from_env().text_scale,
+    )
+}
+
+/// The density an application is told to measure at: the one the simulator
+/// lays out with, which on a larger reader is above the panel's own.
+fn layout_density() -> u16 {
+    u16::try_from(profile_metrics().pixels_per_inch).unwrap_or(u16::MAX)
 }
 
 /// The facts about the selected reader that its panel profile does not hold.
@@ -645,6 +665,9 @@ pub struct AppServer {
     capture_source: CaptureSource,
     time: clock::Time,
     runtime_navigation: bool,
+    /// The scenario the simulated reader is in, which outlasts any one app
+    /// on it. See [`AppState::join_reader`].
+    scenario: Arc<Mutex<Scenario>>,
 }
 
 impl AppServer {
@@ -698,6 +721,7 @@ impl AppServer {
             capture_source: CaptureSource::default(),
             time,
             runtime_navigation: false,
+            scenario: Arc::new(Mutex::new(Scenario::starting())),
         })
     }
 
@@ -823,7 +847,7 @@ impl AppServer {
                 message: Message::Welcome {
                     width: u16::try_from(PROFILE.width).unwrap_or(u16::MAX),
                     height: u16::try_from(PROFILE.height).unwrap_or(u16::MAX),
-                    pixels_per_inch: PROFILE.pixels_per_inch,
+                    pixels_per_inch: layout_density(),
                     text_scale: profile_metrics().text_scale,
                     colour_panel: PROFILE.colour_panel,
                 },
@@ -833,6 +857,7 @@ impl AppServer {
         let mut initial = AppState::with_apps(Arc::clone(&self.apps));
         initial.runtime_navigation = self.runtime_navigation;
         initial.protocol = hello.version;
+        initial.join_reader(&self.scenario)?;
         if self.runtime_navigation {
             initial.lifecycle = Lifecycle::Background;
         }
@@ -842,7 +867,12 @@ impl AppServer {
             kobo_policy::Backends::with(configured_backends()?.iter()),
         )
         .with_library_roots(simulated_library_roots())
-        .with_audio_opener(simulated_audio_opener(&name));
+        .with_audio_opener(simulated_audio_opener(&name))
+        .with_warmth_steps(warmth_steps_for(&PROFILE))
+        // A keyboard to find, pair and connect, for an application that
+        // has a screen for doing so. Typing never waits on it: the keys a
+        // route or the inspector sends arrive whether or not it is paired.
+        .with_keyboard_nearby(std::env::var_os("KOBO_SIM_KEYBOARD").is_some());
         initial.hardware.magnet_present =
             matches!(std::env::var("KOBO_MAGNET").as_deref(), Ok("1" | "present"));
         initial.observe_hardware();
@@ -1125,6 +1155,10 @@ fn is_picture_message(message: &Message) -> bool {
 }
 
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "separate facts about one simulated session, each read on its own"
+)]
 struct AppState {
     screen: Screen,
     /// The screen as the application drew it, before the shell added its way
@@ -1164,6 +1198,8 @@ struct AppState {
     pressure_pictures: kobo_ui::PictureCache,
     panel: PanelPreview,
     scenario: Scenario,
+    /// Where the scenario is kept for the app that is started after this one.
+    reader_scenario: Arc<Mutex<Scenario>>,
     lifecycle: Lifecycle,
     last_touch: Option<SimulatedTouch>,
     apps: Arc<Mutex<SimulatedApps>>,
@@ -1198,6 +1234,10 @@ struct AppState {
     /// The same field the device draws, from the same module, so a script
     /// that types here taps the keys a reader would.
     typing: Option<(u32, kobod::text_entry::Field)>,
+    /// Whether the application asked for the keys of a connected keyboard.
+    listening: bool,
+    /// Whether the application asked to be told how the reader is held.
+    watching_hold: bool,
     /// The runtime's notices, the same module and the same rules the device
     /// uses, over the simulator's own inbox. Opened on first use, so a
     /// session that never sees one never touches the folder.
@@ -1228,6 +1268,27 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// Starts this app on the reader an earlier one may have left in a
+    /// scenario.
+    ///
+    /// A script that restarts an app stops one process and starts another,
+    /// and the new one gets a session of its own. The reader it runs on is
+    /// the same reader: one that had no network before the restart has none
+    /// after it. Each session used to begin in the ordinary scenario instead,
+    /// so a route that went offline and then restarted was quietly online
+    /// from there on, asked the real network for whatever the app fetches
+    /// at launch, and failed or passed with the site it happened to ask.
+    ///
+    /// Done before the app's first message is read, so nothing it asks for
+    /// at launch is answered as if the reader were in some other state.
+    fn join_reader(&mut self, reader: &Arc<Mutex<Scenario>>) -> io::Result<()> {
+        self.scenario = *reader
+            .lock()
+            .map_err(|_| io::Error::other("simulator scenario lock poisoned"))?;
+        self.reader_scenario = Arc::clone(reader);
+        Ok(())
+    }
+
     fn with_apps(apps: Arc<Mutex<SimulatedApps>>) -> Self {
         let time = clock::Time::default();
         let clock_snapshot = time.now().expect("host clock must be in 1970..9999");
@@ -1257,6 +1318,7 @@ impl AppState {
             pressure_pictures: kobo_ui::PictureCache::new(256 * 1024),
             panel: PanelPreview::new(),
             scenario: Scenario::starting(),
+            reader_scenario: Arc::new(Mutex::new(Scenario::starting())),
             lifecycle: Lifecycle::Foreground,
             last_touch: None,
             apps,
@@ -1279,6 +1341,8 @@ impl AppState {
             terminal_open: false,
             page_keys: profile_facts().page_keys,
             typing: None,
+            listening: false,
+            watching_hold: false,
             notices: None,
             notice: None,
             notice_chores: NoticeChores::default(),
@@ -1354,6 +1418,7 @@ impl Default for SimulatedApps {
                     "battery-read",
                     "bluetooth-control",
                     "wifi-control",
+                    "frontlight-control",
                 ],
                 true,
             ),
@@ -1507,10 +1572,35 @@ impl AppState {
             fields.push(("power".into(), self.power_status.clone()));
             fields.push((
                 "hardware".into(),
-                hardware::json(self.effective_hardware(), self.orientation),
+                hardware::json(
+                    self.effective_hardware(),
+                    self.orientation,
+                    self.services.warmth_steps(),
+                ),
             ));
         }
         value.to_json()
+    }
+
+    /// Replays a button or orientation event. Returns the page turn it
+    /// asked for, if it was a page key, and the report owed to an
+    /// application that asked how the reader is held, if it was turned.
+    fn pressed(&mut self, kind: &str, source: &str) -> io::Result<(Option<bool>, Option<Message>)> {
+        let held = self.input.way_up();
+        let turn = page_turn(&mut self.input, kind, source)?;
+        let orientation = self.input.way_up();
+        let turned =
+            (self.watching_hold && orientation != held).then_some(Message::Held { orientation });
+        Ok((turn, turned))
+    }
+
+    /// What a replayed gesture sends the application: one message for each
+    /// of its events that means something.
+    fn touched(&mut self, events: Vec<(kobo_hal::TouchEvent, bool)>) -> Vec<Message> {
+        events
+            .into_iter()
+            .filter_map(|(event, held)| self.input_event(event, held))
+            .collect()
     }
 
     fn input_event(&mut self, event: kobo_hal::TouchEvent, held: bool) -> Option<Message> {
@@ -1582,6 +1672,11 @@ impl AppState {
             .observe_battery(observed.battery_percent, observed.charging);
         self.services
             .observe_frontlight(observed.frontlight_percent);
+        self.services.observe_warmth(observed.warmth_percent);
+        // The modelled lamp has few settings, so what was observed is taken
+        // back as the setting it landed on. The inspector and a route then
+        // read the number an application is told.
+        self.hardware.warmth_percent = self.services.state().warmth_percent;
         self.services.set_magnet(observed.magnet_present);
     }
 
@@ -1634,7 +1729,8 @@ impl AppState {
             // connected over Bluetooth, and nothing ever connects to the
             // simulator, so every capture showing them was wrong.
             false,
-        );
+        )
+        .with_tailnet(simulated_tailnet_connected());
         let base = self.base_screen();
         let notice = self
             .notice
@@ -2022,22 +2118,14 @@ impl AppSession {
             match kind {
                 "touch" => {
                     let events = state.input.touch(source, &POSE, millis)?;
-                    for (event, held) in events {
-                        if let Some(message) = state.input_event(event, held) {
-                            messages.push(message);
-                        }
-                    }
+                    messages.extend(state.touched(events));
                 }
                 "fixture-tap" => {
                     if !source.is_empty() {
                         return Err(io::Error::other("fixture-tap takes no arguments"));
                     }
                     let events = state.input.fixture_tap(&POSE, millis)?;
-                    for (event, held) in events {
-                        if let Some(message) = state.input_event(event, held) {
-                            messages.push(message);
-                        }
-                    }
+                    messages.extend(state.touched(events));
                 }
                 "tap" => {
                     let (x, y) = parse_touch(source.as_bytes())
@@ -2048,14 +2136,12 @@ impl AppSession {
                         &POSE,
                         millis,
                     )?;
-                    for (event, held) in events {
-                        if let Some(message) = state.input_event(event, held) {
-                            messages.push(message);
-                        }
-                    }
+                    messages.extend(state.touched(events));
                 }
                 "gpio" | "page" => {
-                    if let Some(forward) = page_turn(&mut state.input, kind, source)? {
+                    let (turn, turned) = state.pressed(kind, source)?;
+                    messages.extend(turned);
+                    if let Some(forward) = turn {
                         state.note_page_press();
                         let layout = state.screen.layout_with(
                             &profile_metrics().oriented(state.orientation),
@@ -2074,21 +2160,30 @@ impl AppSession {
                         }
                     }
                 }
+                "key" | "keys" | "press" => {
+                    messages.extend(key_presses(&mut state.input, kind, source)?);
+                }
                 "resync" => state.input.resynchronize(source)?,
                 _ => {
                     return Err(io::Error::other(
-                        "input expects touch, gpio, page or resync",
+                        "input expects touch, gpio, page, key, keys, press or resync",
                     ))
                 }
             }
-            state.record(format!("input: {command}"));
+            state.record(input_record(kind, command, messages.len()));
             if state.lifecycle == Lifecycle::Background {
                 messages.clear();
             }
             messages
         };
         for message in messages {
-            if self.taken_by_the_runtime(&message)? {
+            // How the reader is held is a fact about it and not something
+            // done to the panel, so no field or card takes it.
+            let report = matches!(message, Message::Held { .. });
+            if !report && self.taken_by_the_runtime(&message)? {
+                continue;
+            }
+            if matches!(message, Message::Key(_)) && !self.listening()? {
                 continue;
             }
             write_shared(
@@ -2101,6 +2196,18 @@ impl AppSession {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether the application asked for the keys of a connected keyboard.
+    ///
+    /// A key goes only to an application that asked. One that never did has
+    /// no reading for the frame.
+    fn listening(&self) -> io::Result<bool> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("app state lock poisoned"))?
+            .listening)
     }
 
     /// Gives `message` to the open text field, if there is one.
@@ -2123,6 +2230,7 @@ impl AppSession {
         };
         let step = match message {
             Message::Action { action } => field.press(*action),
+            Message::Key(press) => field.key(*press),
             _ => None,
         };
         let finished = match step {
@@ -2169,7 +2277,7 @@ impl AppSession {
 
     fn change_hardware(&self, command: &str) -> io::Result<()> {
         let change = hardware::Change::parse(command).ok_or_else(|| io::Error::other(
-            "device expects battery PERCENT charging|unplugged, frontlight PERCENT, cover open|closed, or orientation portrait|landscape"))?;
+            "device expects battery PERCENT charging|unplugged, frontlight PERCENT, warmth PERCENT, cover open|closed, or orientation portrait|landscape"))?;
         let event = {
             let mut state = self
                 .state
@@ -2184,6 +2292,14 @@ impl AppSession {
                 hardware::Change::Frontlight(percent) => {
                     state.hardware.frontlight_percent = percent;
                 }
+                // Refused and not ignored, so a route written for a mapped
+                // reader fails loudly on one that is not.
+                hardware::Change::Warmth(_) if state.services.warmth_steps().is_none() => {
+                    return Err(io::Error::other(
+                        "the selected profile has no warmth mapping, so its warmth cannot be set",
+                    ));
+                }
+                hardware::Change::Warmth(percent) => state.hardware.warmth_percent = percent,
                 hardware::Change::Cover(present) => state.hardware.magnet_present = present,
                 hardware::Change::Orientation(orientation) => state.orientation = orientation,
             }
@@ -2384,6 +2500,9 @@ impl AppSession {
             return Ok(());
         }
         state.scenario = scenario;
+        if let Ok(mut reader) = state.reader_scenario.lock() {
+            *reader = scenario;
+        }
         state.observe_hardware();
         if scenario == Scenario::CachePressure {
             state.pressure_pictures = kobo_ui::PictureCache::new(256 * 1024);
@@ -2721,7 +2840,12 @@ impl AppSession {
                     .state
                     .lock()
                     .map_err(|_| io::Error::other("app state lock poisoned"))?;
-                let body = hardware::json(state.effective_hardware(), state.orientation).to_json();
+                let body = hardware::json(
+                    state.effective_hardware(),
+                    state.orientation,
+                    state.services.warmth_steps(),
+                )
+                .to_json();
                 write_response(&mut stream, 200, "application/json", body.as_bytes())
             }
             ("GET", "/wifi") => {
@@ -2861,6 +2985,37 @@ impl AppSession {
 /// `page next` and `page back` press whichever key turns that way as the
 /// reader is held, so a route does not have to know that the forward key
 /// changes with the orientation. `gpio` takes the raw event, as before.
+/// The line the simulator's log keeps for one input command.
+///
+/// What is typed on a keyboard may be going into a field that hides it, a
+/// password or a token, and the log is read by whoever is debugging, kept in
+/// captures and attached to reports. So a keyboard command is recorded as
+/// how many keys it pressed and nothing of which, whether they were named,
+/// spelt out or given as raw events the text could be worked back from.
+fn input_record(kind: &str, command: &str, keys: usize) -> String {
+    match kind {
+        "key" | "keys" | "press" => format!("input: {kind}, {keys} keys"),
+        _ => format!("input: {command}"),
+    }
+}
+
+/// What a keyboard command types, as the messages a connected keyboard
+/// would send.
+///
+/// `key` replays raw events through the decoder the reader uses, so a route
+/// exercises the layout and the modifiers rather than assuming them. `keys`
+/// types a run of text a key at a time on that same keyboard. `press` is one
+/// key by name, for a browser whose own keyboard has already decided what
+/// was typed.
+fn key_presses(input: &mut input::Replay, kind: &str, source: &str) -> io::Result<Vec<Message>> {
+    let presses = match kind {
+        "key" => input.keys(source)?,
+        "keys" => input.type_keys(source)?,
+        _ => vec![input::parse_press(source)?],
+    };
+    Ok(presses.into_iter().map(Message::Key).collect())
+}
+
 fn page_turn(input: &mut input::Replay, kind: &str, source: &str) -> io::Result<Option<bool>> {
     if kind == "gpio" {
         return input.gpio(source);
@@ -3628,6 +3783,37 @@ fn read_app_messages(
                 state.orientation = orientation;
                 state.commit_frame();
             }
+            Message::ListenForKeys { listening } => {
+                let mut state = state
+                    .lock()
+                    .map_err(|_| io::Error::other("app state lock poisoned"))?;
+                state.listening = listening;
+                state.record(format!(
+                    "keys: {}",
+                    if listening {
+                        "listening"
+                    } else {
+                        "not listening"
+                    }
+                ));
+            }
+            Message::WatchOrientation { watching } => {
+                let orientation = {
+                    let mut state = state
+                        .lock()
+                        .map_err(|_| io::Error::other("app state lock poisoned"))?;
+                    state.watching_hold = watching;
+                    state.input.way_up()
+                };
+                if watching {
+                    let report = Frame {
+                        version: kobo_protocol::VERSION,
+                        request_id: 0,
+                        message: Message::Held { orientation },
+                    };
+                    write_shared(writer, &report)?;
+                }
+            }
             // The simulator hosts exactly one application, so a launch is
             // reported rather than performed. Pretending it worked would hide
             // the handover from the developer, which is the interesting part.
@@ -3733,6 +3919,9 @@ fn read_app_messages(
                     }
                     if let kobo_protocol::DeviceResult::Frontlight { percent } = &result {
                         state.hardware.frontlight_percent = *percent;
+                    }
+                    if let kobo_protocol::DeviceResult::Warmth { percent, .. } = &result {
+                        state.hardware.warmth_percent = *percent;
                     }
                     result
                 };
@@ -4350,6 +4539,20 @@ fn data_root_under(chosen: Option<std::ffi::OsString>, name: &str) -> std::path:
 #[must_use]
 pub fn simulated_secrets_root() -> std::path::PathBuf {
     simulated_folder(SIM_SECRETS, ".secrets")
+}
+
+/// Whether the band should show the tailnet mark.
+///
+/// No daemon runs here, so this reads what a route seeded for the Tailscale
+/// app: its switch on and a status that says connected. The reader also asks
+/// the kernel for the tunnel's interface, which a simulator does not have, so
+/// this is the picture of the mark and not a test of when it appears.
+fn simulated_tailnet_connected() -> bool {
+    let saved = |key: &str, word: &str| {
+        std::fs::read_to_string(simulated_state_root("tailscale").join(key))
+            .is_ok_and(|text| text.lines().next() == Some(word))
+    };
+    saved("tailscale-config", "true") && saved("tailscale-status", "running")
 }
 
 /// The folder one application's saved state lives in under the simulator.
@@ -6145,6 +6348,126 @@ mod tests {
     }
 
     #[test]
+    fn an_app_started_after_a_restart_is_on_the_reader_the_last_one_left() {
+        let reader = Arc::new(Mutex::new(Scenario::Normal));
+        let started = |reader: &Arc<Mutex<Scenario>>| {
+            let (_client, server) = channel::pair().unwrap();
+            let mut state = AppState::default();
+            state.join_reader(reader).unwrap();
+            AppSession {
+                state: Arc::new(Mutex::new(state)),
+                writer: AppWriter::spawn_for(server, kobo_protocol::VERSION),
+            }
+        };
+        let first = started(&reader);
+        assert_eq!(current_scenario(&first.state), Scenario::Normal);
+        first.set_scenario(Scenario::Offline).unwrap();
+        // The route restarts the app: a new process, and a session of its own.
+        let second = started(&reader);
+        assert_eq!(current_scenario(&second.state), Scenario::Offline);
+        let fetch = kobo_protocol::Task::Fetch {
+            url: "https://fixture.invalid/catalog".into(),
+            offset: 0,
+            max_bytes: 32,
+            credential: None,
+            headers: vec![],
+        };
+        assert_eq!(
+            scenario_task_error(current_scenario(&second.state), &fetch),
+            Some(kobo_protocol::TaskError::Offline)
+        );
+        // Going back online is the script's to say, and the next app hears it.
+        second.set_scenario(Scenario::Normal).unwrap();
+        assert_eq!(current_scenario(&started(&reader).state), Scenario::Normal);
+        // An app on some other simulated reader is not touched by any of it.
+        let elsewhere = started(&Arc::new(Mutex::new(Scenario::Normal)));
+        second.set_scenario(Scenario::HostDown).unwrap();
+        assert_eq!(current_scenario(&elsewhere.state), Scenario::Normal);
+    }
+
+    /// The simulator refuses warmth on the readers a device would, and
+    /// models the eleven settings of a real control on the rest.
+    #[test]
+    fn warmth_is_modelled_only_for_a_profile_that_maps_one() {
+        for profile in SUPPORTED_PROFILES {
+            let expected = match profile.id {
+                "clara-bw-391"
+                | "clara-bw-395"
+                | "clara-colour-393"
+                | "libra-colour-390"
+                | "libra-colour-390-4.46.23836" => Some(11),
+                _ => None,
+            };
+            assert_eq!(warmth_steps_for(profile), expected, "{}", profile.id);
+        }
+    }
+
+    #[test]
+    fn the_warmth_control_moves_a_mapped_reader_and_is_refused_on_any_other() {
+        use kobo_protocol::{DenyReason, DeviceRequest, DeviceResult};
+        let session_with = |warmth_steps| {
+            let (_client, server) = channel::pair().unwrap();
+            AppSession {
+                state: Arc::new(Mutex::new(AppState {
+                    services: DeviceServices::simulated().with_warmth_steps(warmth_steps),
+                    ..AppState::default()
+                })),
+                writer: AppWriter::spawn_for(server, kobo_protocol::VERSION),
+            }
+        };
+        let read = |session: &AppSession| {
+            let mut state = session.state.lock().unwrap();
+            let answer = state.services.handle(DeviceRequest::ReadWarmth);
+            let shown = hardware::json(
+                state.effective_hardware(),
+                state.orientation,
+                state.services.warmth_steps(),
+            );
+            (answer, shown.get("warmthPercent").cloned())
+        };
+
+        let mapped = session_with(Some(11));
+        assert_eq!(
+            read(&mapped),
+            (
+                DeviceResult::Warmth {
+                    percent: 50,
+                    steps: 11
+                },
+                Some(kobo_json::Value::from(50_u32))
+            ),
+            "the middle, before anything moves it"
+        );
+        // Between two settings lands on the nearer, and that is what both
+        // the application and the inspector are then told.
+        mapped.change_hardware("warmth 87").unwrap();
+        assert_eq!(
+            read(&mapped),
+            (
+                DeviceResult::Warmth {
+                    percent: 90,
+                    steps: 11
+                },
+                Some(kobo_json::Value::from(90_u32))
+            )
+        );
+        // Brightness and warmth are set apart.
+        mapped.change_hardware("frontlight 100").unwrap();
+        assert_eq!(read(&mapped).1, Some(kobo_json::Value::from(90_u32)));
+
+        let unmapped = session_with(None);
+        assert!(unmapped.change_hardware("warmth 40").is_err());
+        assert_eq!(
+            read(&unmapped),
+            (
+                DeviceResult::Denied(DenyReason::Unsupported),
+                Some(kobo_json::Value::Null)
+            )
+        );
+        unmapped.change_hardware("frontlight 40").unwrap();
+    }
+
+    #[test]
     fn hardware_controls_update_service_reads_and_only_emit_foreground_cover_edges() {
         use kobo_protocol::{DeviceRequest, DeviceResult};
         let (mut client, server) = channel::pair().unwrap();
@@ -6572,7 +6895,7 @@ mod tests {
                 Message::Welcome {
                     width: u16::try_from(PROFILE.width).expect("profile width"),
                     height: u16::try_from(PROFILE.height).expect("profile height"),
-                    pixels_per_inch: PROFILE.pixels_per_inch,
+                    pixels_per_inch: layout_density(),
                     text_scale: kobo_ui::TextScale::Default,
                     colour_panel: PROFILE.colour_panel,
                 }
@@ -6681,3 +7004,6 @@ mod tests {
 
 #[cfg(test)]
 mod text_entry_tests;
+
+#[cfg(test)]
+mod key_tests;

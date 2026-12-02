@@ -16,6 +16,7 @@ mod apps;
 mod authorize;
 mod beta_store_smoke;
 mod birds;
+mod books;
 mod bootstrap;
 mod clip;
 mod clip_delivery;
@@ -26,6 +27,7 @@ mod console;
 mod deck;
 mod detect;
 mod devsession;
+mod dict;
 mod drive;
 mod exports;
 mod feeds;
@@ -36,6 +38,7 @@ mod frame_preview;
 mod frame_recovery;
 mod harden;
 mod host_release;
+mod kept_apps;
 mod menu;
 mod musicstand;
 mod needles;
@@ -45,6 +48,7 @@ mod package;
 mod panels;
 mod post;
 mod publish;
+mod queue;
 mod readers;
 mod readlater;
 mod receipts;
@@ -62,9 +66,12 @@ mod panel;
 mod setup;
 mod sha256;
 mod sidekick;
+mod stardict;
 mod steps;
 mod sync;
+mod tailnet;
 mod targets;
+mod ui;
 
 const DEVICE_PACKAGES: &[&str] = &["kobo-doctor", "kobod", "kobo-todo", "kobo-terminal"];
 const SYNCTHING_SOURCE_RECORD: &str = "\
@@ -254,6 +261,15 @@ fi
 if ! grep -q ' /dev/pts ' /proc/mounts 2>/dev/null; then
   mkdir -p /dev/pts 2>/dev/null &&
     mount -t devpts devpts /dev/pts -o mode=0620,ptmxmode=0666 || true
+fi
+# A start begins the log. The one start that does not is the runtime starting
+# itself again after an update has been put in place: that is the same
+# session carrying on, and what was written before it, about the update, is
+# the part somebody reading the log afterwards came for. So it adds to the
+# log, where beginning it again would wipe that.
+if [ \"${KOBOD_UPDATE_SETTLED:-}\" = 1 ]; then
+  KOBO_PRESENT_UNLOCK=OWNER_ATTENDED_PANEL_SESSION \\
+    exec \"$root/bin/kobod\" --present \"$root/bin/kobo-launcher\" >> /mnt/onboard/kobod.txt 2>&1
 fi
 KOBO_PRESENT_UNLOCK=OWNER_ATTENDED_PANEL_SESSION \\
   exec \"$root/bin/kobod\" --present \"$root/bin/kobo-launcher\" > /mnt/onboard/kobod.txt 2>&1
@@ -544,13 +560,17 @@ fn run_owner_menu() -> Result<(), String> {
 const SEND_USAGE: &str = concat!(
     "usage: kobo send FILE [--to APP] [--replace] ",
     targets::target_choice!(),
-    "\n       kobo send --preview FILE --out DIRECTORY [--to APP] [--profile PROFILE]\n",
+    "\n       kobo send FILE --later\n",
+    "       kobo send --preview FILE --out DIRECTORY [--to APP] [--profile PROFILE]\n",
     "       kobo send --retry\n",
     "\n",
     "Sends a file or folder to the app on the reader that opens it, adds it to\n",
     "what is already there, and says which app received it:\n",
+    "  EPUB books, text and HTML files,    Books, in the Books folder on the\n",
+    "    or a folder of them               reader's card\n",
     "  photos, or a folder of them         Frame\n",
-    "  a PDF                               Music Stand or Needles: you are asked\n",
+    "  a PDF                               Music Stand, Needles or Books: you\n",
+    "                                      are asked\n",
     "  a folder of PDF scores              Music Stand\n",
     "  Markdown notes, or a folder of them Vault\n",
     "  OPML lists                          Feeds\n",
@@ -559,10 +579,19 @@ const SEND_USAGE: &str = concat!(
     "  APKG/COLPKG decks                   Flashcards, which imports them first\n",
     "\n",
     "--to APP chooses the app yourself, for a file more than one app opens.\n",
+    "--to books sends a PDF or a Markdown file to Books as a document. Books\n",
+    "lists a PDF or a Kobo EPUB, and the Kobo's own reader opens it.\n",
     "--replace sends to an app that keeps one thing at a time (Panels keeps\n",
     "one comic) without asking first.\n",
     "--preview renders or checks the file on this computer; nothing is sent.\n",
     "--retry repeats the last send that failed.\n",
+    "\n",
+    "A book or a document for Books does not need the reader awake. When the\n",
+    "reader does not answer, the file waits on this computer and goes over the\n",
+    "next time the reader is on Wi-Fi, if background sending is on (kobo queue\n",
+    "background on) or Cobalt is open. --later keeps it waiting without trying\n",
+    "now. kobo queue lists what is waiting, sends it and removes it. The other\n",
+    "apps take a file only while the reader is awake.\n",
     targets::saved_reader_note!()
 );
 
@@ -586,29 +615,9 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
         .ok_or_else(|| console::usage("kobo send FILE [--to APP]: name the file to send"))?;
     let path = Path::new(&file);
     let folder = path.is_dir();
-    if !folder && !path.is_file() {
-        return Err(format!("{file} is not a file or folder on this computer."));
-    }
-    let candidates = if folder {
-        detect::folder_candidates(path)
-    } else {
-        detect::candidates(path)
+    let Some(chosen) = send_companion(&file, options.app.as_deref())? else {
+        return Ok(());
     };
-    let chosen = match detect::choose(&candidates, options.app.as_deref()) {
-        Ok(companion) => companion,
-        Err(detect::ChooseError::Ambiguous(offered)) => match pick_companion(&file, &offered)? {
-            Some(companion) => companion,
-            None => return Ok(()),
-        },
-        Err(detect::ChooseError::Message(error)) => return Err(error),
-    };
-    if folder && !chosen.takes_folders() {
-        return Err(console::usage(format!(
-            "{} takes one file at a time, not a folder: kobo send FILE --to {}",
-            chosen.title(),
-            chosen.name()
-        )));
-    }
 
     // Preview is local by definition: it renders or checks for the owner's
     // eyes on this computer, so target flags are a misunderstanding.
@@ -635,6 +644,19 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     // owner told how to send a deck should not first wait out a sweep.
     if let Some(advice) = not_a_push(chosen, &file) {
         return advice;
+    }
+    // Books is the one app a file can wait for, because getting a book to
+    // it is a copy into a folder and needs nothing of the app. The others
+    // talk to the reader as they send, and say so when asked to wait.
+    if chosen == detect::Companion::Books {
+        return send_to_books(&file, &target, options.later, &target_words);
+    }
+    if options.later {
+        return Err(console::unsupported(format!(
+            "{} takes a file only while the reader is awake, so {file} cannot wait for it. \
+             Send it without --later when the reader is on Wi-Fi.",
+            chosen.title()
+        )));
     }
 
     let (reader_label, device_flags, target_label) = send_target(&target.resolve()?)?;
@@ -680,6 +702,200 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Where a book goes, and what is known of the reader without waking it.
+///
+/// A saved reader's serial is in the store, so a book for a reader that is
+/// asleep can still be kept for that reader and no other. The name becomes
+/// an address the way every command's does, with the minute a person at a
+/// terminal is given to wake it; when that ends with no answer the book
+/// waits, where any other send would have failed. A name nobody saved is
+/// still a mistake and is still said as one.
+fn books_destination(
+    target: &targets::Target,
+    later: bool,
+) -> Result<(books::Destination, String, String), String> {
+    use clip_delivery::Reader;
+    match target {
+        targets::Target::Simulator => Ok((
+            books::Destination {
+                reader: if later {
+                    Err(String::new())
+                } else {
+                    Ok(Reader::Simulator)
+                },
+                serial: None,
+            },
+            "the simulator".to_owned(),
+            "sim".to_owned(),
+        )),
+        targets::Target::Address(host) => {
+            // Asked only when the book is to go now: the question is a
+            // connection, and --later is a promise not to make one.
+            let serial = if later {
+                None
+            } else {
+                targets::probe_serial(host)
+            };
+            Ok((
+                books::Destination {
+                    reader: if later {
+                        Err(String::new())
+                    } else {
+                        Ok(Reader::Device(host.clone()))
+                    },
+                    serial: serial.clone(),
+                },
+                format!("the reader at {host}"),
+                serial.unwrap_or_else(|| host.clone()),
+            ))
+        }
+        targets::Target::Nickname(name) => {
+            let store = readers::Store::load(&readers::store_path())?;
+            let Some(saved) = store.find(name) else {
+                // The resolver words the mistake, with the names that are
+                // saved; nothing is probed for a name it does not know.
+                return Err(targets::resolve_nickname_now(name)
+                    .err()
+                    .unwrap_or_else(|| {
+                        console::target(format!("No reader is saved as \"{name}\"."))
+                    }));
+            };
+            let serial = saved.serial.clone();
+            // At a terminal there is somebody to press the reader's power
+            // button, and they are given the minute every command gives
+            // them. A window or a script has nobody, and is told at once.
+            let reader = if later {
+                Err(String::new())
+            } else {
+                let found = if targets::somebody_is_there() {
+                    targets::resolve_nickname(name)
+                } else {
+                    targets::resolve_nickname_now(name)
+                };
+                found
+                    .map(Reader::Device)
+                    .map_err(|_| clip_delivery::AWAY.to_owned())
+            };
+            Ok((
+                books::Destination {
+                    reader,
+                    serial: Some(serial.clone()),
+                },
+                format!("\"{name}\""),
+                serial,
+            ))
+        }
+    }
+}
+
+/// Sends a book or a document to Books, or keeps it for a reader that is
+/// not there.
+///
+/// The same steps as any send, in the same order: the file is hashed, a
+/// receipt for the same bytes answers without touching the reader, the
+/// selection is kept for `--retry` until the send is acknowledged, and the
+/// receipt is written only for what is on the reader. A book left waiting
+/// has no receipt, so sending it again finds it waiting and says so, where a
+/// receipt would have said it was sent.
+fn send_to_books(
+    file: &str,
+    target: &targets::TargetArgs,
+    later: bool,
+    target_words: &str,
+) -> Result<(), String> {
+    let path = Path::new(file);
+    let (destination, reader_label, target_label) = books_destination(&target.resolve()?, later)?;
+    console::Console::progress(&format!("preparing {file} for Books"));
+    let sha = if path.is_dir() {
+        None
+    } else {
+        Some(receipts::hash_file(path)?)
+    };
+    let receipts_path = receipts::receipts_path();
+    let mut ledger = receipts::Receipts::load(&receipts_path)?;
+    if sha
+        .as_ref()
+        .is_some_and(|sha| ledger.find("books", &target_label, sha).is_some())
+    {
+        println!(
+            "{file} is unchanged since it was sent to Books on {reader_label}, so there is \
+             nothing to send."
+        );
+        return Ok(());
+    }
+    let pending_path = receipts::pending_path();
+    let pending = receipts::Pending {
+        file: file.to_owned(),
+        app: Some("books".to_owned()),
+        target: target_words.to_owned(),
+    };
+    if let Err(error) = pending.save(&pending_path) {
+        println!("note: this send could not be kept for --retry ({error}); the send itself is unaffected");
+    }
+    let outcome = books::send(path, &destination, &clip_delivery::queue_folder()).map_err(
+        |error| {
+            format!(
+                "{}\nBooks did not receive {file}. The selection is kept; retry with: kobo send --retry",
+                console::display(&error)
+            )
+        },
+    )?;
+    receipts::Pending::clear(&pending_path);
+    if let Some(detail) = outcome
+        .detail()
+        .filter(|_| console::Console::details_wanted())
+    {
+        eprintln!("details: {detail}");
+    }
+    if let (Some(sha), true) = (sha, outcome.all_landed()) {
+        ledger.record(receipts::Receipt {
+            file: file.to_owned(),
+            app: "books".to_owned(),
+            target: target_label,
+            sha256: sha,
+            at: steps::now(),
+        });
+        if let Err(error) = ledger.save(&receipts_path) {
+            println!(
+                "note: the send's receipt could not be written ({error}); the send itself finished"
+            );
+        }
+    }
+    println!("{}", outcome.said(file, &reader_label));
+    Ok(())
+}
+
+/// The app `file` goes to: the one that opens it, the one `--to` names, or
+/// the one picked when asked. `None` when the owner was asked and chose none.
+fn send_companion(file: &str, named: Option<&str>) -> Result<Option<detect::Companion>, String> {
+    let path = Path::new(file);
+    let folder = path.is_dir();
+    if !folder && !path.is_file() {
+        return Err(format!("{file} is not a file or folder on this computer."));
+    }
+    let candidates = if folder {
+        detect::folder_candidates(path)
+    } else {
+        detect::candidates(path)
+    };
+    let chosen = match detect::choose(&candidates, named) {
+        Ok(companion) => companion,
+        Err(detect::ChooseError::Ambiguous(offered)) => match pick_companion(file, &offered)? {
+            Some(companion) => companion,
+            None => return Ok(None),
+        },
+        Err(detect::ChooseError::Message(error)) => return Err(error),
+    };
+    if folder && !chosen.takes_folders() {
+        return Err(console::usage(format!(
+            "{} takes one file at a time, not a folder: kobo send FILE --to {}",
+            chosen.title(),
+            chosen.name()
+        )));
+    }
+    Ok(Some(chosen))
+}
+
 /// Where a send goes, three ways: the words that tell the owner, the flags
 /// the companion reads, and the label its receipt is kept under.
 ///
@@ -710,7 +926,9 @@ fn send_target(resolved: &targets::Target) -> Result<(String, Vec<String>, Strin
 ///
 /// Decks are a two-step import and Fanshelf fetches its own books. Each says
 /// how it is done instead of pretending a push happened, and neither claims
-/// success: nothing reached the reader.
+/// success: nothing reached the reader. Fanshelf is only ever reached by
+/// naming it, now that a book goes to Books, so its answer says where the
+/// file can go.
 fn not_a_push(chosen: detect::Companion, file: &str) -> Option<Result<(), String>> {
     let advice = match chosen {
         detect::Companion::Flashcards => format!(
@@ -719,8 +937,9 @@ fn not_a_push(chosen: detect::Companion, file: &str) -> Option<Result<(), String
              kobo flashcards stage COLLECTION.cobfc --kobo-root MOUNT"
         ),
         detect::Companion::Fanshelf => format!(
-            "{file} is an EPUB book. Fanshelf downloads the works on its shelf itself: add \
-             the work from the app on the reader."
+            "Fanshelf downloads the works on its shelf itself and takes no files: add the \
+             work from the app on the reader. To read {file} on the reader, send it to \
+             Books:\n  kobo send {file} --to books"
         ),
         _ => return None,
     };
@@ -770,6 +989,10 @@ fn replacing_is_agreed(
 /// only past its acknowledgement clear the pending send and write the
 /// receipt. An interrupted transfer keeps the one and never gains the other,
 /// which is what makes the next send a resume rather than a duplicate.
+///
+/// Books is not sent to from here. It is the one app a file can wait for,
+/// and [`send_to_books`] takes the same steps around a send that may end
+/// with the book kept and not gone.
 #[allow(clippy::too_many_arguments)]
 fn send_dispatch(
     chosen: detect::Companion,
@@ -800,9 +1023,9 @@ fn send_dispatch(
         detect::Companion::Needles => needles::command(&forwarded),
         detect::Companion::MusicStand => musicstand::command(&forwarded),
         detect::Companion::Vault => vault_push(file, device_flags),
-        detect::Companion::Flashcards | detect::Companion::Fanshelf => {
-            // Answered by not_a_push before anything is resolved, so these
-            // never reach a transfer.
+        // Answered before anything is resolved: Books by its own send, the
+        // other two by not_a_push. None of them reaches a transfer here.
+        detect::Companion::Books | detect::Companion::Flashcards | detect::Companion::Fanshelf => {
             receipts::Pending::clear(&pending_path);
             return Ok(());
         }
@@ -964,6 +1187,8 @@ struct SendOptions {
     app: Option<String>,
     preview: bool,
     replace: bool,
+    /// Keep the file for the reader without trying to send it now.
+    later: bool,
     out: Option<String>,
     profile: Option<String>,
 }
@@ -986,6 +1211,7 @@ impl SendOptions {
                 }
                 "--preview" if !options.preview => options.preview = true,
                 "--replace" if !options.replace => options.replace = true,
+                "--later" if !options.later => options.later = true,
                 "--out" if options.out.is_none() => {
                     options.out = Some(
                         arguments
@@ -1036,7 +1262,7 @@ fn pick_companion(
     }
     let names: Vec<String> = candidates
         .iter()
-        .map(|companion| format!("{}, for {}", companion.title(), companion.purpose()))
+        .map(|companion| companion.offer())
         .collect();
     println!("{question}");
     let stdin = std::io::stdin();
@@ -1078,6 +1304,7 @@ fn send_preview(
                 panels::command(&forwarded)
             }
         }
+        detect::Companion::Books => books::preview(file),
         detect::Companion::Feeds => feeds::command(&["check".to_owned(), file.to_owned()]),
         detect::Companion::Parser => parser_command(&["inspect".to_owned(), file.to_owned()]),
         detect::Companion::Vault => vault::command(&["preview".to_owned(), file.to_owned()]),
@@ -1107,7 +1334,7 @@ fn send_preview(
         }
         detect::Companion::Fanshelf => {
             println!(
-                "{file} is an EPUB book. Fanshelf shelves works it downloads itself: add the work from the app on the reader."
+                "Fanshelf shelves works it downloads itself and takes no files: add the work from the app on the reader. To read {file} on the reader, send it to Books: kobo send {file} --to books"
             );
             Ok(())
         }
@@ -1141,6 +1368,10 @@ fn run(arguments: &[String]) -> Result<(), String> {
 }
 
 /// [`run`], once a request for help has been answered.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one arm per command, so its length is the number of commands"
+)]
 fn run_command(arguments: &[String]) -> Result<(), String> {
     let filled = with_default_reader(arguments)?;
     let arguments = filled.as_slice();
@@ -1161,6 +1392,9 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "connect" => account::command(&arguments[1..]),
         "birds" => birds::command(&arguments[1..]),
         "clip" => clip::command(&arguments[1..]),
+        "queue" => queue::command(&arguments[1..]),
+        "readers" => readers::command(&arguments[1..]),
+        "dict" => dict::command(&arguments[1..]),
         "vault" => vault::command(&arguments[1..]),
         "sync" => sync::command(&arguments[1..]),
         "sidekick" => sidekick::command(&arguments[1..]),
@@ -1227,6 +1461,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "update" => update_host(&arguments[1..]),
         "setup" => setup_device(&arguments[1..]),
         "apps" => apps::command(&arguments[1..]),
+        "ui" => ui::command(&arguments[1..]),
         "deploy" => deploy_package(&arguments[1..]),
         "secret" => secret_command(&arguments[1..]),
         "trust" => trust_command(&arguments[1..]),
@@ -1240,10 +1475,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
             Err("device execution is safety-gated; use 'kobo run --sim' on the host".to_owned())
         }
 
-        "help" | "--help" | "-h" => {
-            print_help();
-            Ok(())
-        }
+        "help" | "--help" | "-h" => print_help(),
         "version" | "--version" | "-V" => version_command(&arguments[1..]),
         unknown => Err(format!("unknown command '{unknown}'")),
     }
@@ -1531,18 +1763,27 @@ fn wifi_trace_command(arguments: &[String]) -> Result<(), String> {
 /// the address the certificate is minted for. Once a reader is saved with
 /// `kobo pair` it is that reader, found by its serial, and never whichever
 /// reader happens to answer.
+///
+/// A computer on a tailnet is reachable there too, so its tailnet name and
+/// address go into the certificate without being asked for, and the reader is
+/// given the tailnet name after the local address: see [`tailnet::plan`].
 fn stream_init(arguments: &[String]) -> Result<(), String> {
-    const USAGE: &str =
-        "usage: kobo stream init [--sim | --device IP | --reader NAME] [--host ADDRESS ...]";
+    const USAGE: &str = "usage: kobo stream init [--sim | --device IP | --reader NAME] \
+                         [--host ADDRESS ...] [--tailnet]";
     let mut device = None;
     let mut nickname = None;
     let mut simulator = false;
+    let mut prefer_tailnet = false;
     let mut hosts = Vec::new();
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
             "--sim" => {
                 simulator = true;
+                index += 1;
+            }
+            "--tailnet" => {
+                prefer_tailnet = true;
                 index += 1;
             }
             "--device" | "-s" => {
@@ -1554,7 +1795,6 @@ fn stream_init(arguments: &[String]) -> Result<(), String> {
                 index += 2;
             }
             "--host" => {
-                hosts.push("--host".to_owned());
                 hosts.push(arguments.get(index + 1).ok_or(USAGE)?.clone());
                 index += 2;
             }
@@ -1562,32 +1802,47 @@ fn stream_init(arguments: &[String]) -> Result<(), String> {
         }
     }
     if simulator {
-        if device.is_some() || nickname.is_some() {
+        // The simulator is on this computer and reaches it over loopback,
+        // where a tailnet has no part to play.
+        if device.is_some() || nickname.is_some() || prefer_tailnet {
             return Err(USAGE.to_owned());
         }
         return stream_init_simulator(&hosts);
     }
     // A reader named on the command line is checked before anything is minted
     // or printed, so a typo does not leave a half-done pairing behind.
-    let search = match device {
-        Some(host) => {
-            if !valid_device_host(&host) {
-                return Err(format!("{host:?} is not an address this can reach"));
-            }
-            ReaderSearch::Found(host)
-        }
-        None => saved_reader_search(nickname.as_deref())?,
-    };
-    // The certificate has to name an address the reader can reach. Without
-    // --host that is this computer's own address, which it can find.
-    if hosts.is_empty() {
-        if let Some(address) = connect::local_address() {
-            println!("Minting the certificate for this computer at {address}.");
-            hosts.push("--host".to_owned());
-            hosts.push(address);
+    if let Some(host) = &device {
+        if !valid_device_host(host) {
+            return Err(format!("{host:?} is not an address this can reach"));
         }
     }
-    kobo_stream::init(&hosts)?;
+    // The certificate has to name an address the reader can reach. Without
+    // --host that is this computer's own address, which it can find, and its
+    // tailnet name and address when it has them. Decided before the reader
+    // is looked for, so --tailnet on a computer with no tailnet is refused
+    // at once and not after a minute spent waiting for a reader to wake.
+    let local = if hosts.is_empty() {
+        connect::local_address()
+    } else {
+        None
+    };
+    let plan = tailnet::plan(
+        &hosts,
+        local.as_deref(),
+        prefer_tailnet,
+        &tailnet::Installed,
+    )?;
+    let search = match device {
+        Some(host) => ReaderSearch::Found(host),
+        None => saved_reader_search(nickname.as_deref())?,
+    };
+    if let Some(address) = &local {
+        println!("Minting the certificate for this computer at {address}.");
+    }
+    if let Some(named) = &plan.named {
+        println!("{named}");
+    }
+    kobo_stream::init(&host_flags(&plan.certificate))?;
     // Minting is not pairing, and this used to read as though it were: the
     // identity was minted, "Paperterm is ready to pair" was printed with a
     // code, and only then did the last line admit the trust root was never
@@ -1609,20 +1864,25 @@ fn stream_init(arguments: &[String]) -> Result<(), String> {
             kobo_stream::pairing_details(kobo_stream::DEFAULT_PORT)?
         ));
     };
-    stream_pair_reader(
-        &reader,
-        hosts.get(1).map(String::as_str),
-        nickname.as_deref(),
-    )
+    stream_pair_reader(&reader, &plan, nickname.as_deref())
+}
+
+/// `hosts` as the `--host` flags both mints take.
+fn host_flags(hosts: &[String]) -> Vec<String> {
+    hosts
+        .iter()
+        .flat_map(|host| ["--host".to_owned(), host.clone()])
+        .collect()
 }
 
 /// Installs Paperterm's trust root on a found reader and writes its pairing
 /// there, then says what the owner has left to do.
 fn stream_pair_reader(
     reader: &str,
-    computer: Option<&str>,
+    plan: &tailnet::Plan,
     nickname: Option<&str>,
 ) -> Result<(), String> {
+    let computers = &plan.written;
     let authority = stream_authority()?;
     let root = fs::read_to_string(&authority)
         .map_err(|error| format!("read {}: {error}", authority.display()))?;
@@ -1630,18 +1890,21 @@ fn stream_pair_reader(
     // root, so Paperterm opens connected instead of asking for an address and
     // a code the owner has to copy across the room. Without an address for
     // this computer there is nothing to write, and the details are printed.
-    let apps = match computer {
-        Some(computer) => {
-            let address = if computer.parse::<std::net::Ipv6Addr>().is_ok() {
+    let addresses: Vec<String> = computers
+        .iter()
+        .map(|computer| {
+            if computer.parse::<std::net::Ipv6Addr>().is_ok() {
                 format!("[{computer}]:{}", kobo_stream::DEFAULT_PORT)
             } else {
                 format!("{computer}:{}", kobo_stream::DEFAULT_PORT)
-            };
-            vec![sidekick::AppPairing::paperterm(
-                &address,
-                &kobo_stream::saved_code()?,
-            )]
-        }
+            }
+        })
+        .collect();
+    let apps = match addresses.first() {
+        Some(address) => vec![
+            sidekick::AppPairing::paperterm(address, &kobo_stream::saved_code()?),
+            sidekick::AppPairing::hosts("paperterm", &addresses),
+        ],
         None => Vec::new(),
     };
     println!("Pairing Paperterm on {reader}.");
@@ -1665,6 +1928,12 @@ fn stream_pair_reader(
         println!(
             "Paperterm on {reader} is paired with this computer. There is nothing to type on the reader."
         );
+        if let Some(reach) = &plan.reach {
+            println!("{reach}");
+        }
+        // Only sharpens what a later session says if this computer moves, so
+        // a record that cannot be written does not undo a pairing that was.
+        let _ignored = kobo_stream::record_paired_hosts(computers);
     }
     if restart {
         println!("Close Cobalt on the reader and open it again, once, so it trusts this computer.");
@@ -1683,9 +1952,9 @@ fn stream_pair_reader(
 fn stream_init_simulator(hosts: &[String]) -> Result<(), String> {
     let mut hosts = hosts.to_vec();
     if hosts.is_empty() {
-        hosts = vec!["--host".to_owned(), "127.0.0.1".to_owned()];
+        hosts = vec!["127.0.0.1".to_owned()];
     }
-    kobo_stream::init(&hosts)?;
+    kobo_stream::init(&host_flags(&hosts))?;
     let state = kobo_sim::simulated_state_root("paperterm");
     fs::create_dir_all(&state).map_err(|error| format!("create {}: {error}", state.display()))?;
     let pairing = format!(
@@ -1695,6 +1964,8 @@ fn stream_init_simulator(hosts: &[String]) -> Result<(), String> {
     );
     fs::write(state.join("pairing"), pairing)
         .map_err(|error| format!("write {}: {error}", state.join("pairing").display()))?;
+    // The simulator reaches this computer at loopback alone.
+    sidekick::forget_simulated("paperterm", kobo_dial::HOSTS_KEY)?;
     println!("Paired Paperterm in the simulator. Next: kobo stream terminal, then open Paperterm.");
     Ok(())
 }
@@ -2019,6 +2290,7 @@ const STREAM_START: &str = "Paperterm shares a terminal on this computer with yo
 1. Pair once: kobo stream init
    It pairs Paperterm on your saved reader, so there is nothing to type there.
    kobo sidekick init does the same and pairs Sidekick and Deck too.
+   With Tailscale on here, the reader can reach this computer away from home too.
 2. Share a terminal: kobo stream terminal
 3. Open Paperterm on the reader.
 
@@ -2030,13 +2302,26 @@ Keep the computer awake. Press Ctrl+] on the computer to stop sharing.
 For custom commands and other advanced options: kobo stream --help";
 
 fn stream_command(arguments: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME] [--host ADDRESS ...]\n\
+    const USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME] [--host ADDRESS ...] [--tailnet]\n\
                          \x20      kobo stream demo [--port PORT]\n\
                          \x20      kobo stream terminal|monitor [--port PORT]\n\
                          \x20      kobo stream pairing [--port PORT]\n\
                          \x20      kobo stream [--grid COLSxROWS] [--controls | --interactive] \
                          [--read-only] [--port PORT] -- COMMAND [ARG ...]\n\
-                         Host-only. The reader never opens a shell; it paints rows this command serves.";
+                         Host-only. The reader never opens a shell; it paints rows this command serves.\n\
+                         \n\
+                         init gives the reader where to reach this computer:\n\
+                         \x20 (neither)       This computer's address on the network it is on, which works while\n\
+                         \x20                 the reader is on the same network. When this computer is on a\n\
+                         \x20                 tailnet, its Tailscale name as well, which works from any network\n\
+                         \x20                 while Tailscale is on here and on the reader. Paperterm tries the\n\
+                         \x20                 one that last answered first, then the other.\n\
+                         \x20 --tailnet       This computer's Tailscale name only.\n\
+                         \x20 --host ADDRESS  The address or name you give, only. Repeat it to name more in the\n\
+                         \x20                 certificate; the reader is given the first, or the Tailscale\n\
+                         \x20                 name when --tailnet is given too.\n\
+                         When this computer is on a tailnet, the certificate names its tailnet name and\n\
+                         address either way, unless you name the hosts yourself with --host.";
     if arguments.is_empty() {
         println!("{STREAM_START}");
         return Ok(());
@@ -2132,13 +2417,30 @@ fn parse_host_update(arguments: &[String]) -> Result<HostUpdateChannel, String> 
         [flag, channel] if flag == "--channel" => match channel.as_str() {
             "stable" => Ok(HostUpdateChannel::Stable),
             "beta" => Ok(HostUpdateChannel::Beta),
-            _ => Err("usage: kobo update [--channel stable|beta]".to_owned()),
+            _ => Err(console::usage(UPDATE_USAGE)),
         },
-        _ => Err("usage: kobo update [--channel stable|beta]".to_owned()),
+        _ => Err(console::usage(UPDATE_USAGE)),
     }
 }
 
+const UPDATE_USAGE: &str = "usage: kobo update [--channel stable|beta]\n\
+     \n\
+     Updates this kobo command to the newest release, and on a Mac the Cobalt\n\
+     app installed beside it. Every download is checked against the release's\n\
+     signature before it replaces anything. No reader is changed: Cobalt on a\n\
+     reader is updated with kobo setup, or from Cobalt Settings on the reader.\n\
+     \n\
+     --channel beta follows beta releases. Without it the update is to the\n\
+     newest stable release. The Cobalt window's own update stays on the\n\
+     channel this computer was installed from.\n\
+     \n\
+     It works for a command Cobalt's installer put here. One built from\n\
+     source is updated with git and cargo.";
+
 fn update_host(arguments: &[String]) -> Result<(), String> {
+    if wants_help(arguments) {
+        return print_command_help(UPDATE_USAGE);
+    }
     let channel = parse_host_update(arguments)?;
     let home = kobo_abi::home_directory().ok_or("HOME is not set")?;
     let data = env::var_os("XDG_DATA_HOME")
@@ -2194,6 +2496,55 @@ fn update_host(arguments: &[String]) -> Result<(), String> {
     } else {
         Err(format!("host update exited with {status}"))
     }
+}
+
+/// The installed host this computer has selected, as the window shows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct InstalledHost {
+    /// The channel `kobo update` follows when it is given none: the one the
+    /// selected host came from, so a beta installation is not quietly moved
+    /// to stable by a button.
+    pub channel: String,
+    pub version: String,
+    /// The Mac app beside the selected command, where the release has one.
+    pub app: Option<PathBuf>,
+    /// Whether the selected command is the one running. It stops being so
+    /// the moment an update finishes under a window that is still open, and
+    /// that is how the window knows to offer the new one.
+    pub running: bool,
+}
+
+/// Reads which host the installer has selected, for a command it installed.
+///
+/// A source checkout, or a copy put somewhere by hand, answers nothing:
+/// `kobo update` refuses to run from one, and a window that offered it
+/// would be offering a button that can only fail.
+pub(crate) fn installed_host() -> Option<InstalledHost> {
+    let home = kobo_abi::home_directory()?;
+    let data = env::var_os("XDG_DATA_HOME")
+        .map_or_else(|| Path::new(&home).join(".local/share"), PathBuf::from);
+    let root = data.join("kobo");
+    let hosts = root.join("hosts").canonicalize().ok()?;
+    let current = env::current_exe().ok()?.canonicalize().ok()?;
+    if !current.starts_with(&hosts) {
+        return None;
+    }
+    let selected = managed_host_directory(&root).ok()?;
+    let read = |name: &str| {
+        fs::read_to_string(selected.join(name))
+            .ok()
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    };
+    let app = selected.join("Cobalt.app");
+    Some(InstalledHost {
+        channel: read("CHANNEL")
+            .filter(|channel| channel == "beta")
+            .unwrap_or_else(|| "stable".to_owned()),
+        version: read("VERSION")?,
+        app: app.is_dir().then_some(app),
+        running: selected.join("kobo").canonicalize().ok().as_ref() == Some(&current),
+    })
 }
 
 fn managed_host_directory(root: &Path) -> Result<PathBuf, String> {
@@ -2471,13 +2822,18 @@ fn app_check(arguments: &[String]) -> Result<(), String> {
 
 fn app_release(arguments: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: kobo app-release --registry PATH --seed PATH --out PATH \
-                         --base-url HTTPS_URL [--prebuilt-dir PATH | --artifact-dir PATH]";
+                         --base-url HTTPS_URL [--prebuilt-dir PATH | --artifact-dir PATH] \
+                         [--keep-dir PATH]\n\
+                         --keep-dir holds the published packages of apps this publication \
+                         keeps as they are; every other app is built or read from the \
+                         binaries given.";
     let registry_path = single_path_flag(arguments, "--registry", USAGE)?;
     let seed_path = single_path_flag(arguments, "--seed", USAGE)?;
     let output = single_path_flag(arguments, "--out", USAGE)?;
     let base_url = single_value_flag(arguments, "--base-url", USAGE)?;
     let prebuilt = optional_path_flag(arguments, "--prebuilt-dir", USAGE)?;
     let artifacts = optional_path_flag(arguments, "--artifact-dir", USAGE)?;
+    let kept = optional_path_flag(arguments, "--keep-dir", USAGE)?;
     if prebuilt.is_some() && artifacts.is_some() {
         return Err(USAGE.to_owned());
     }
@@ -2490,22 +2846,16 @@ fn app_release(arguments: &[String]) -> Result<(), String> {
             "--base-url",
             "--prebuilt-dir",
             "--artifact-dir",
+            "--keep-dir",
         ],
         USAGE,
     )?;
     if !base_url.starts_with("https://") {
         return Err("--base-url must use HTTPS".to_owned());
     }
-    let base_url = base_url.trim_end_matches('/');
     let apps = read_release_registry(&registry_path)?;
     if apps.is_empty() {
         return Err("the app registry is empty".to_owned());
-    }
-    if let Some(directory) = &prebuilt {
-        validate_prebuilt_directory(&apps, directory)?;
-    }
-    if let Some(directory) = &artifacts {
-        validate_artifact_directory(&apps, directory)?;
     }
     let seed = read_signing_seed(&seed_path)?;
     let public = kobo_app_store::derive_public_key(&seed).map_err(|error| error.to_string())?;
@@ -2514,16 +2864,70 @@ fn app_release(arguments: &[String]) -> Result<(), String> {
             "the signing seed does not match the public key trusted by Cobalt runtimes".to_owned(),
         );
     }
-    fs::create_dir_all(&output).map_err(|error| format!("create {}: {error}", output.display()))?;
+    let binaries = match (prebuilt, artifacts) {
+        (Some(directory), None) => ReleaseBinaries::Prebuilt(directory),
+        (None, Some(directory)) => ReleaseBinaries::Artifacts(directory),
+        _ => ReleaseBinaries::Build,
+    };
+    release_catalog(
+        &apps,
+        &binaries,
+        kept.as_deref(),
+        &seed,
+        base_url.trim_end_matches('/'),
+        &output,
+    )
+}
+
+/// Where `app-release` finds the binaries of the apps it signs anew.
+enum ReleaseBinaries {
+    Build,
+    Prebuilt(PathBuf),
+    Artifacts(PathBuf),
+}
+
+/// Signs a package for every registered app that is not kept, and the catalog
+/// over those and the kept ones.
+///
+/// Split from [`app_release`] so it can be exercised with a key other than
+/// the release key every reader trusts.
+fn release_catalog(
+    apps: &[ReleaseApp],
+    binaries: &ReleaseBinaries,
+    kept: Option<&Path>,
+    seed: &[u8; 32],
+    base_url: &str,
+    output: &Path,
+) -> Result<(), String> {
+    let public = kobo_app_store::derive_public_key(seed).map_err(|error| error.to_string())?;
+    let mut kept = match kept {
+        Some(directory) => kept_apps::read_kept_apps(apps, directory, &public, base_url)?,
+        None => Vec::new(),
+    };
+    let signed = apps
+        .iter()
+        .filter(|app| !kept.iter().any(|kept| kept.package == app.package))
+        .cloned()
+        .collect::<Vec<_>>();
+    match binaries {
+        ReleaseBinaries::Prebuilt(directory) => validate_prebuilt_directory(&signed, directory)?,
+        ReleaseBinaries::Artifacts(directory) => validate_artifact_directory(&signed, directory)?,
+        ReleaseBinaries::Build => {}
+    }
+    fs::create_dir_all(output).map_err(|error| format!("create {}: {error}", output.display()))?;
 
     let mut entries = Vec::with_capacity(apps.len());
     for app in apps {
-        let binary = match &prebuilt {
-            Some(directory) => read_release_binary_from(&app, directory)?,
-            None => match &artifacts {
-                Some(directory) => read_release_artifact(&app, directory)?,
-                None => build_release_binary(&app)?,
-            },
+        if let Some(index) = kept.iter().position(|kept| kept.package == app.package) {
+            println!("kept {} {}", app.id, app.version);
+            entries.push(kept.swap_remove(index).entry);
+            continue;
+        }
+        let app = app.clone();
+        let binary = match binaries {
+            ReleaseBinaries::Prebuilt(directory) => read_release_binary_from(&app, directory)?,
+            ReleaseBinaries::Artifacts(directory) => read_release_artifact(&app, directory)?,
+            ReleaseBinaries::Build => build_release_binary(&app)?,
         };
         let manifest = kobo_app_store::Manifest::new_public(kobo_app_store::ManifestInput {
             id: app.id.clone(),
@@ -2539,7 +2943,7 @@ fn app_release(arguments: &[String]) -> Result<(), String> {
                 .map_err(|_| format!("{} binary is too large", app.package))?,
         })
         .map_err(|error| format!("invalid {} metadata: {error}", app.id))?;
-        let bundle = kobo_app_store::build_bundle(&manifest, &binary, &seed)
+        let bundle = kobo_app_store::build_bundle(&manifest, &binary, seed)
             .map_err(|error| format!("bundle {}: {error}", app.id))?;
         let (package_name, package_sha256) = release_package_name(&app.id, &bundle);
         let package_path = output.join(&package_name);
@@ -2562,7 +2966,7 @@ fn app_release(arguments: &[String]) -> Result<(), String> {
         .map_err(|error| format!("build app catalog: {error}"))?;
     write_signed_catalogs(
         &catalog,
-        &seed,
+        seed,
         &output.join(kobo_app_store::CATALOG_FILE),
         &output.join(kobo_app_store::EARLIER_CATALOG_FILE),
     )
@@ -4922,6 +5326,10 @@ fn remote_ssh_command(remote: &str, tty: Tty) -> Command {
     if let Some(key) = device_key_path() {
         command.args(["-o", "IdentitiesOnly=yes", "-i"]).arg(key);
     }
+    // BatchMode cannot ask about a host key it has not seen, so ssh's default
+    // of asking refuses every reader met for the first time, before its
+    // serial can be read. A key that has changed is still refused.
+    command.args(["-o", "StrictHostKeyChecking=accept-new"]);
     command.arg(remote);
     command
 }
@@ -4941,10 +5349,35 @@ fn run_remote_shell(
     run_shell_session(remote_shell_command(remote), script, timeout)
 }
 
+/// [`run_remote_shell`] for a script too large to build as one string.
+///
+/// `feed` writes the script to the reader's shell a piece at a time. A book
+/// of a few hundred megabytes travels as base64 inside its script, and held
+/// whole it would be in memory three times over: as the file, as its
+/// encoding, and as the copy the writer thread takes. Fed in pieces it is
+/// there once.
+fn run_remote_shell_fed(
+    remote: &str,
+    feed: impl FnOnce(&mut dyn Write) -> std::io::Result<()> + Send + 'static,
+    timeout: Duration,
+) -> Result<RemoteShellOutput, String> {
+    run_fed_session(remote_shell_command(remote), feed, timeout)
+}
+
 /// [`run_remote_shell`] over an `ssh` command the caller has already shaped.
 fn run_shell_session(
-    mut command: Command,
+    command: Command,
     script: &str,
+    timeout: Duration,
+) -> Result<RemoteShellOutput, String> {
+    let script = script.as_bytes().to_vec();
+    run_fed_session(command, move |stdin| stdin.write_all(&script), timeout)
+}
+
+/// One shell session on the reader, its script written by `feed`.
+fn run_fed_session(
+    mut command: Command,
+    feed: impl FnOnce(&mut dyn Write) -> std::io::Result<()> + Send + 'static,
     timeout: Duration,
 ) -> Result<RemoteShellOutput, String> {
     command
@@ -4960,10 +5393,9 @@ fn run_shell_session(
     let stdout = take_remote_pipe(&mut child, stdout_handle, "stdout")?;
     let stderr_handle = child.stderr.take();
     let stderr = take_remote_pipe(&mut child, stderr_handle, "stderr")?;
-    let script = script.as_bytes().to_vec();
     let writer = thread::spawn(move || -> std::io::Result<()> {
         let mut stdin = stdin;
-        stdin.write_all(&script)?;
+        feed(&mut stdin)?;
         stdin.flush()
     });
     let stdout_reader = thread::spawn(move || read_remote_pipe(stdout));
@@ -5060,6 +5492,56 @@ fn wait_for_remote_child(
         }
         thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// How much of a file goes to the reader in one piece.
+///
+/// The reader's shell reads a here-document into memory before it runs the
+/// command the document feeds, which costs nothing for an article and would
+/// cost a five hundred megabyte reader a three hundred megabyte book: the
+/// shell, or whatever the kernel chose to kill in its place, would not
+/// survive it. So a large file is appended a slice at a time, each its own
+/// small here-document, and the shell never holds more than this. A whole
+/// number of base64 lines, fifty-seven bytes to the line, so slices join
+/// without a seam.
+const UPLOAD_SLICE: usize = 57 * 16 * 1024;
+
+/// The line that appends one slice to `$partial`, and the line that ends it.
+const SLICE_OPENS: &str = "base64 -d >> \"$partial\" <<'KOBO_SLICE'\n";
+const SLICE_CLOSES: &str = "KOBO_SLICE\n";
+
+/// Writes the commands that append `bytes` to the file a reader's script
+/// calls `$partial`.
+///
+/// Each slice is encoded as it is written, so the encoding of a large file
+/// is never in memory beside the file.
+fn append_in_slices(shell: &mut dyn Write, bytes: &[u8]) -> std::io::Result<()> {
+    for slice in bytes.chunks(UPLOAD_SLICE) {
+        let mut lines = base64_encode(slice);
+        if !lines.ends_with('\n') {
+            lines.push('\n');
+        }
+        shell.write_all(SLICE_OPENS.as_bytes())?;
+        shell.write_all(lines.as_bytes())?;
+        shell.write_all(SLICE_CLOSES.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// The lines of a reader's script that end it, saying `full=` and the
+/// kilobytes free, when the card holding `$dir` has fewer than
+/// `needed_kilobytes`.
+///
+/// Asked before anything is written, because a card filled half way through
+/// a copy has already cost the Kobo's own library the room it needed. A card
+/// that will not say how much it has free is taken to have room, as the
+/// runtime's shelves take it: not knowing is not a reason to refuse.
+fn room_script(needed_kilobytes: u64) -> String {
+    format!(
+        "free=$(df -Pk \"$dir\" 2>/dev/null | awk 'END {{ print $4 }}')\n\
+         case \"$free\" in ''|*[!0-9]*) free='' ;; esac\n\
+         if [ -n \"$free\" ] && [ \"$free\" -lt {needed_kilobytes} ]; then printf 'full=%s\\n' \"$free\"; exit 0; fi\n"
+    )
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
@@ -5219,6 +5701,11 @@ fn build_package_bytes() -> Result<BuiltPackage, String> {
     members.push(text_member(
         "licenses/LICENSE-Rust-dependencies.txt",
         include_str!("../../../licenses/LICENSE-Rust-dependencies.txt"),
+        false,
+    ));
+    members.push(text_member(
+        "licenses/LICENSE-Tailscale.txt",
+        include_str!("../../../licenses/LICENSE-Tailscale.txt"),
         false,
     ));
     members.push(text_member(
@@ -6450,7 +6937,11 @@ fn undo_setup(reader: &setup::Mounted, eject: bool) -> Result<(), String> {
          The same goes for the block setup added to /etc/ssh/sshd_config to keep\n\
          password login off. With the server switched off it does nothing. If you\n\
          turn SSH back on by hand and want password login back, delete the lines\n\
-         from '{}' to '{}'.",
+         from '{}' to '{}'.\n\n\
+         If this reader was signed in to Tailscale, its key is on the root\n\
+         filesystem too, in /usr/local/cobalt/tailscale. Signing out in the Tailscale\n\
+         app removes it. If Cobalt is already gone, remove the reader in your\n\
+         Tailscale admin console and delete that folder over SSH.",
         harden::SENTINEL_BEGIN,
         harden::SENTINEL_END,
     );
@@ -7563,8 +8054,23 @@ const RECORDING_ON_DEVICE: &str = "/mnt/onboard/.kobo-record.bin";
 /// slowest thing in this loop by a wide margin.
 const RECORDING_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
-const RECORD_USAGE: &str = "usage: kobo record --device HOST [--seconds N] [--fps F] \
-                            [--out DIR] [--keep-on-device]";
+const RECORD_USAGE: &str = "\
+usage: kobo record [--device HOST | --reader NAME] [--seconds N] [--fps F] [--out DIR]
+                   [--keep-on-device]
+
+Films a reader's panel while you use it, to see what a screen did and not
+only what it ended as: a tap that landed somewhere else, a state that flashed
+past, ink a refresh left behind. Read-only: nothing on the reader is changed.
+
+  --seconds N        How long to film. 20 when not given.
+  --fps F            Frames a second. 2 when not given, which an e-ink panel
+                     rarely outruns.
+  --out DIR          Where the frames go: numbered PNGs, timings.txt, and
+                     recording.mp4 and recording.gif when ffmpeg is installed.
+                     kobo-recording when not given.
+  --keep-on-device   Leave the raw recording on the reader's card as well.
+
+With no reader named, it films the reader kobo setup saved.";
 
 /// Records the panel while somebody, or something, drives the reader.
 ///
@@ -7890,8 +8396,19 @@ fn run_ffmpeg(command: std::process::Command) -> Result<(), String> {
     }
 }
 
-const SHOT_USAGE: &str =
-    "usage: kobo shot [--device HOST | --address host:port] [--out PATH] [--ideal]";
+const SHOT_USAGE: &str = "\
+usage: kobo shot [--reader NAME | --device HOST | --address host:port] [--out PATH] [--ideal]
+
+Saves a PNG of what is on a panel right now. Read-only.
+
+  --reader NAME      A saved reader's e-ink panel, photographed over Wi-Fi.
+  --device HOST      The same, for a reader named by its address.
+  --address H:P      A running simulator, at 127.0.0.1:8787 when not given.
+                     This is what a shot is of when no reader is named.
+  --out PATH         Where the picture goes. kobo-shot.png when not given. A
+                     simulator's shot also writes PATH with .json, saying
+                     which profile and refresh drew it.
+  --ideal            A simulator's frame without the residue e-ink leaves.";
 
 const DRIVE_USAGE: &str = "usage: kobo drive [--address host:port] [--shots DIR] [--ideal]\n\
                            \u{20}                 [--record DIR [--fps N] [--ghosting]]\n\
@@ -8678,11 +9195,19 @@ fn report_trust_names<'a>(names: impl Iterator<Item = &'a str>) {
     }
 }
 
-fn print_help() {
+// A Result it can never fail to produce, as print_command_help's is, so the
+// dispatch arm that prints the list is one line of a function at the length
+// the lints allow.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the Result is the dispatch arm's value, not a failure channel"
+)]
+fn print_help() -> Result<(), String> {
     let console = console::Console::detect();
     println!("{}", console.wrap(COMMAND_REFERENCE));
     print_output_contract();
     print_other_names();
+    Ok(())
 }
 
 /// Every command, one line each, in the order an owner meets them.
@@ -8704,12 +9229,19 @@ Getting started:
                          computer's key, and save the reader for the commands
                          below (run with no options to be asked)
   pair [NAME]            Save or rename a reader that is already on Wi-Fi
+  readers [list] | rename NAME NEW_NAME | forget NAME | eject
+                         The readers saved on this computer
   apps [search WORD | setup APP]  Find apps and read their setup steps
+  apps installed | available | install APP... | remove APP
+                         See and change the apps on a reader connected by USB
+  ui                     Open Cobalt in a window: set up a reader, manage its
+                         apps, set up your browsers and send things to it
   update [--channel stable|beta]  Update this kobo command
 
 Send things to your apps. These go to the reader kobo setup saved; add
 --reader NAME, --device IP or --sim to send somewhere else:
-  send FILE [--to APP] [--replace]  Send a file to the app that opens it
+  send FILE [--to APP] [--replace] [--later]  Send a file to the app that opens it;
+                         a book waits for a reader that is asleep
   frame init | push PHOTOS [--fit crop|pad] | plan | restore | ls | rm ID   Photos for Frame
   musicstand init | push SCORE.pdf | plan | ls | rm ID  Scores for Music Stand
   vault init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
@@ -8732,6 +9264,13 @@ Send things to your apps. These go to the reader kobo setup saved; add
 Send a web article to the reader:
   clip URL | clip PAGE.html --url URL [--out FILE.epub] [--colour]  Send it, or save it with --out
   clip sync | install --browser NAME | uninstall  Send what waits; add Send to Kobo to a browser
+
+What is waiting for a reader that was asleep or away when it was sent:
+  queue [list] | send | remove NUMBER... | remove --all  See it, send it now, or take it back
+  queue watch | background on|off|status  Send it by itself when the reader is next on Wi-Fi
+
+A dictionary for looking words up while reading:
+  dict install FILE [--name NAME] | list | remove NAME | check FILE  A TSV or StarDict dictionary
 
 Credentials an app asks for by name:
   connect APP            Connect an account app: asks for the server and
@@ -8794,7 +9333,9 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "apps",
     "birds",
     "clip",
+    "connect",
     "deck",
+    "dict",
     "export",
     "feeds",
     "fieldbook",
@@ -8808,14 +9349,19 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "panels",
     "parser",
     "post",
+    "queue",
+    "readers",
     "readlater",
     "report",
     "secret",
     "send",
     "setup",
+    "sidekick",
     "stream",
     "sync",
     "trust",
+    "ui",
+    "update",
     "vault",
 ];
 

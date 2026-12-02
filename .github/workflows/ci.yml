@@ -1,8 +1,27 @@
 name: CI
 
+# A branch with a pull request open used to run everything twice, once for
+# the push and once for the pull request, on the same commit: two sets of
+# simulator shards and release builds for one answer. A push runs this only
+# on the two channel branches and on tags, where there is no pull request to
+# run it; everything else is checked through its pull request.
 on:
   push:
+    branches: [main, beta]
+    tags: ["**"]
   pull_request:
+
+# A newer push to a pull request makes the run on the older commit an answer
+# nobody is waiting for, so it is stopped. A channel branch keeps every run:
+# each of its commits is a merge somebody may need the result of, and the
+# beta release waits on this workflow passing for its exact commit. Runs
+# that share a group are not only cancelled while running: a run still
+# waiting is dropped when a newer one joins, whatever cancel-in-progress
+# says. So a push gets a group of its own, and only a pull request's runs
+# share one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -33,7 +52,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Test the POSIX host installer
         run: |
-          sh -n install.sh docs/install.sh tools/installer-test.sh tools/build-host-release.sh
+          sh -n install.sh docs/install.sh tools/installer-test.sh tools/build-host-release.sh tools/build-macos-shell.sh
           tools/installer-test.sh
       - run: node --test tools/*.test.mjs
       - name: Require current generated app pages
@@ -75,7 +94,10 @@ jobs:
                   summary.write("| App | Coverage | Result |\n| --- | --- | --- |\n")
                   for result in report["results"]:
                       coverage = "drive route" if result.get("route") else "launch only"
-                      summary.write(f"| {result['app']} | {coverage} | {result['status']} |\n")
+                      # A route left out because a site it reads was down
+                      # says so here, where the outcome is read.
+                      outcome = result["status"] + (f": {result['reason']}" if result.get("reason") else "")
+                      summary.write(f"| {result['app']} | {coverage} | {outcome} |\n")
               for result in report["results"]:
                   if result["status"] != "pass":
                       log = path.parent / (result["app"].replace(":", "-") + ".log")
@@ -126,16 +148,33 @@ jobs:
           targets: armv7-unknown-linux-musleabihf
       - name: Install qemu-arm user-mode emulation
         run: sudo apt-get update && sudo apt-get install --yes qemu-user
+      # A run that fetched the pinned Zig archive leaves it in the Actions
+      # cache, so a later run does not depend on the mirrors answering. All
+      # three timed out together twice on 2026-11-24 and failed beta. The
+      # restored copy is held to the same digest as a download.
+      - name: Restore the pinned Zig archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/zig.tar.xz
+          key: zig-x86_64-linux-0.16.0-70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
       # The same pinned Zig musl cross-compiler device-build uses; see that
       # job for why the device C cannot come from the armhf glibc toolchain.
       - name: Install the musl cross-compiler the device C needs
         run: |
           set -eu
           zig_downloaded=false
+          if [ -f /tmp/zig.tar.xz ] \
+            && echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" \
+              | sha256sum -c -; then
+            zig_downloaded=true
+          fi
           for zig_url in \
             'https://pkg.hexops.org/zig/zig-x86_64-linux-0.16.0.tar.xz?source=cobalt-ci' \
             'https://ziglang.freetls.fastly.net/zig-x86_64-linux-0.16.0.tar.xz?source=cobalt-ci' \
             'https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz'; do
+            if [ "$zig_downloaded" = true ]; then
+              break
+            fi
             if curl -fL --connect-timeout 15 --max-time 120 \
               --speed-limit 1024 --speed-time 20 -o /tmp/zig.tar.xz "$zig_url" \
               && echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" \
@@ -234,6 +273,15 @@ jobs:
           node-version-file: .node-version
       - name: Install the ring C cross-compiler
         run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
+      # A run that fetched the pinned Zig archive leaves it in the Actions
+      # cache, so a later run does not depend on the mirrors answering. All
+      # three timed out together twice on 2026-11-24 and failed beta. The
+      # restored copy is held to the same digest as a download.
+      - name: Restore the pinned Zig archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/zig.tar.xz
+          key: zig-x86_64-linux-0.16.0-70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
       # The device target is musl, but the C in the dependency tree was being
       # compiled by the glibc armhf cross-compiler. Ubuntu's armhf toolchain
       # now defaults to 64-bit time_t, so SQLite's calls to stat, fcntl and
@@ -249,10 +297,18 @@ jobs:
           # Every source must match the same reviewed digest before extraction.
           # Bound each attempt: ziglang.org has stalled indefinitely on CI runners.
           zig_downloaded=false
+          if [ -f /tmp/zig.tar.xz ] \
+            && echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" \
+              | sha256sum -c -; then
+            zig_downloaded=true
+          fi
           for zig_url in \
             'https://pkg.hexops.org/zig/zig-x86_64-linux-0.16.0.tar.xz?source=cobalt-ci' \
             'https://ziglang.freetls.fastly.net/zig-x86_64-linux-0.16.0.tar.xz?source=cobalt-ci' \
             'https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz'; do
+            if [ "$zig_downloaded" = true ]; then
+              break
+            fi
             if curl -fL --connect-timeout 15 --max-time 120 \
               --speed-limit 1024 --speed-time 20 -o /tmp/zig.tar.xz "$zig_url" \
               && echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" \
@@ -448,6 +504,16 @@ jobs:
           test -x "target/${{ matrix.target }}/release/kobo"
           test -x "target/${{ matrix.target }}/release/kobo-sidekickd"
           echo "built ${{ matrix.platform }}"
+      # The Mac app is a Swift package that nothing else compiles or tests,
+      # so both happen here on both Mac runners or it would only be found
+      # broken by whoever next built a release.
+      - name: Build the Cobalt app and run its tests
+        if: runner.os == 'macOS'
+        run: |
+          swift test --package-path desktop/macos
+          tools/build-macos-shell.sh
+          test -x target/macos-shell/Cobalt.app/Contents/MacOS/Cobalt
+          codesign --verify --strict target/macos-shell/Cobalt.app
 
   advisories:
     runs-on: ubuntu-latest
@@ -481,10 +547,8 @@ jobs:
           # index or name, and so does anki's rslib; only anki's own build
           # runner extracts, and the importer does not depend on it. zip 9 needs
           # rustc 1.88, newer than the device toolchain, and anki at the pinned
-          # revision requires zip 4. The ignores live here, not in
-          # .cargo/audit.toml, because check-app-versions counts every path
-          # under .cargo/ as a build input and would rebuild every Store app.
-          # Re-check when the device toolchain reaches 1.88 or the anki pin moves.
+          # revision requires zip 4. Re-check when the device toolchain
+          # reaches 1.88 or the anki pin moves.
           #
           # RUSTSEC-2026-0429 is the same function again: ZipArchive::extract
           # aborts the process on a symlink entry with a large declared size.
@@ -539,6 +603,20 @@ jobs:
           #   and the advisory names that path as unaffected.
           # Re-check when the anki pin moves.
           #
+          # zip before 9 has two more. RUSTSEC-2026-0548 is ZipStreamReader
+          # extracting entries under the names in their local headers, which
+          # can differ from the central directory; nothing audited here reads
+          # an archive as a stream, for the reasons given for its extract
+          # above. RUSTSEC-2026-0545 is AES entries returned without their
+          # authentication code being checked when the data ends early. That
+          # code is behind zip's aes-crypto feature, which no lockfile here
+          # enables: kobo-comic takes zip with deflate alone, the importer
+          # with deflate alone, and neither resolves the aes, hmac or pbkdf2
+          # crates the feature brings. The fix is the same zip 9, with the
+          # same rustc 1.88 and anki pin in the way.
+          # Re-check on the same conditions, and if any crate turns
+          # aes-crypto on.
+          #
           # libsqlite3-sys before 0.39 bundles SQLite before 3.54, which has
           # RUSTSEC-2026-0459: a database opened together with a crafted -wal
           # file of another page size can return stale process memory. The
@@ -557,6 +635,8 @@ jobs:
             --ignore RUSTSEC-2026-0368
             --ignore RUSTSEC-2026-0369
             --ignore RUSTSEC-2026-0429
+            --ignore RUSTSEC-2026-0545
+            --ignore RUSTSEC-2026-0548
             --ignore RUSTSEC-2026-0433
             --ignore RUSTSEC-2026-0387
             --ignore RUSTSEC-2025-0044

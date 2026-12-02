@@ -212,6 +212,9 @@ const MAX_RECENT: usize = 6;
 /// How many steps back the application remembers.
 const MAX_TRAIL: usize = 8;
 
+/// Try again on a catalog page that could not be fetched.
+const RETRY_FEED: &str = "retry-feed";
+
 /// The store key the added-catalog registry is written under.
 const REGISTRY_KEY: &str = "catalogs";
 /// The store key naming which catalog was open when the reader last left.
@@ -398,8 +401,6 @@ enum View {
     Details,
     Formats,
     Reading,
-    Lookup,
-    Note,
     /// The books already downloaded, which open without a catalog or a
     /// connection.
     Device,
@@ -421,6 +422,10 @@ enum FeedPurpose {
     More,
     /// One catalog's share of a search run against every catalog at once.
     Federated { catalog: usize },
+    /// The page on top of the stack fetched again because it was showing its
+    /// saved copy. It replaces that page where it stands, and a failure
+    /// leaves the saved copy as it was.
+    Reload,
 }
 
 struct CachedFeed {
@@ -709,13 +714,6 @@ struct Gutenbird {
     /// What was last searched for, shown in the field and put back in it
     /// when it is opened again, so a search is refined rather than retyped.
     query: String,
-    /// The marginal note field, opened as soon as a highlight asks for one.
-    note_entry: TextEntry,
-    pending_annotation: Option<kobo_read::AnnotationId>,
-    selected_range: Option<kobo_read::TextRange>,
-    lookup_word: String,
-    lookup_entries: Option<Vec<kobo_sdk::DictionaryEntry>>,
-    lookup_page: usize,
 
     catalogs: Vec<Catalog>,
     catalog_page: usize,
@@ -755,6 +753,9 @@ struct Gutenbird {
     restored: bool,
     problem: Option<String>,
     trouble: Option<Failure>,
+    /// The page that could not be fetched, and what it was for, so that Try
+    /// again asks for that page rather than for something else.
+    failed_feed: Option<(String, FeedPurpose)>,
 
     /// Publications on the current shelf page still to fetch a cover for,
     /// most recently queued first, with attempts already spent.
@@ -839,12 +840,6 @@ impl Default for Gutenbird {
             trail: Vec::new(),
             search_entry: TextEntry::new(),
             query: String::new(),
-            note_entry: TextEntry::new(),
-            pending_annotation: None,
-            selected_range: None,
-            lookup_word: String::new(),
-            lookup_entries: None,
-            lookup_page: 0,
             catalogs: CATALOGS
                 .iter()
                 .map(|(name, root, about)| Catalog {
@@ -869,6 +864,7 @@ impl Default for Gutenbird {
             restored: false,
             problem: None,
             trouble: None,
+            failed_feed: None,
             wanted: Vec::new(),
             covers: Vec::new(),
             looking: Vec::new(),
@@ -902,6 +898,33 @@ impl Default for Gutenbird {
 }
 
 impl Gutenbird {
+    /// Whether the page on screen is being fetched again behind itself. It
+    /// stays readable meanwhile rather than turning into a skeleton.
+    fn reloading(&self) -> bool {
+        matches!(self.task, Some((_, Awaiting::Feed(FeedPurpose::Reload, _))))
+    }
+
+    /// Fetches the page on top of the shelf again if it is a saved copy.
+    ///
+    /// A page restored while the reader was offline said "Reconnect to
+    /// refresh", and coming back to Gutenbird on Wi-Fi left it saying so
+    /// with nothing on screen able to refresh it. Asked when the shelf is
+    /// shown again, quietly, and only when nothing else is being fetched.
+    fn refresh_saved_page(&mut self, context: &mut Context) {
+        if self.view != View::Shelf || self.task.is_some() {
+            return;
+        }
+        let Some(url) = self
+            .stack
+            .last()
+            .filter(|entry| entry.saved)
+            .map(|entry| entry.url.clone())
+        else {
+            return;
+        };
+        self.spawn_feed(context, url, FeedPurpose::Reload);
+    }
+
     fn awaiting_feed(&self) -> bool {
         matches!(
             self.task,
@@ -931,8 +954,6 @@ impl Gutenbird {
             View::Details => self.details_screen(context),
             View::Formats => self.formats_screen(),
             View::Reading => self.reading_screen(context),
-            View::Lookup => self.lookup_screen(),
-            View::Note => self.note_screen(),
             View::Device => self.device_screen(context),
             View::RemoveBook => self.remove_screen(),
         };
@@ -1634,6 +1655,7 @@ impl Gutenbird {
     fn spawn_feed(&mut self, context: &mut Context, url: String, purpose: FeedPurpose) {
         self.problem = None;
         self.trouble = None;
+        self.failed_feed = None;
         // The shelf's own work runs in lanes of its own and never holds the
         // slot this needs, but a page the reader has left is not worth
         // finishing, so its pictures are dropped rather than waited for.
@@ -1786,6 +1808,25 @@ impl Gutenbird {
                 self.view = View::Shelf;
                 self.want_covers(context);
                 self.hydrate_visible(context);
+            }
+            FeedPurpose::Reload => {
+                // Only over the page it was asked for: Back may have taken
+                // the reader somewhere else while it was on its way.
+                if let Some(entry) = self.stack.last_mut().filter(|entry| entry.url == base) {
+                    let mut fresh = StackEntry::fresh(feed, base).with_saved(restored);
+                    fresh.page = entry.page.min(shelf_pages(&fresh).saturating_sub(1));
+                    // The same books keep the covers already drawn rather
+                    // than going blank while they are fetched again.
+                    if fresh.feed.publications == entry.feed.publications {
+                        fresh.covers = std::mem::take(&mut entry.covers);
+                    }
+                    if fresh.feed.navigation == entry.feed.navigation {
+                        fresh.nav_covers = std::mem::take(&mut entry.nav_covers);
+                    }
+                    *entry = fresh;
+                    self.want_covers(context);
+                    self.hydrate_visible(context);
+                }
             }
             FeedPurpose::Federated { catalog } => {
                 let name = self.catalogs[catalog].name.clone();
@@ -2094,7 +2135,7 @@ impl Gutenbird {
                 },
             );
         }
-        if self.awaiting_feed() {
+        if self.awaiting_feed() && !self.reloading() {
             let metrics = context.metrics();
             for rows in (0..=SKELETON_ROWS).rev() {
                 let candidate = screen
@@ -2146,8 +2187,12 @@ impl Gutenbird {
     /// under it, and the page ended there: an owner on a train with three
     /// books downloaded was told the catalog was out of reach and nothing
     /// about the books that were not.
+    ///
+    /// Try again asks for the page that failed. It used to lead to the list
+    /// of catalogs, so the button named for retrying went somewhere else and
+    /// fetched nothing.
     fn failed_shelf(&self, screen: ScreenBuilder, failure: Failure) -> kobo_sdk::Screen {
-        let screen = screen.failure_state(failure, "catalogs");
+        let screen = screen.failure_state(failure, RETRY_FEED);
         if self.device_books().is_empty() {
             screen.build()
         } else {
@@ -2309,58 +2354,6 @@ impl Gutenbird {
                 },
                 self.search_all,
             )
-            .build()
-    }
-
-    fn note_screen(&self) -> kobo_sdk::Screen {
-        ScreenBuilder::new("gutenbird-note")
-            .top_bar("Marginal note")
-            .text_entry_with_hint(
-                &self.note_entry,
-                "Your note",
-                "Write beside the highlighted words. The highlight remains if the note is blank.",
-                "Save note",
-            )
-            .build()
-    }
-
-    fn lookup_screen(&self) -> kobo_sdk::Screen {
-        let mut screen = ScreenBuilder::new("gutenbird-lookup")
-            .top_bar(self.lookup_word.clone())
-            .section("Offline dictionary");
-        match &self.lookup_entries {
-            None => {
-                screen = screen.activity("Looking up the selected word", None);
-            }
-            Some(entries) if entries.is_empty() => {
-                screen = screen.secondary(
-                    "No installed dictionary has this word. Add UTF-8 TSV dictionaries to Cobalt's dictionaries folder.",
-                );
-            }
-            Some(entries) => {
-                if let Some(entry) = entries.get(self.lookup_page.min(entries.len() - 1)) {
-                    screen = screen
-                        .heading(entry.headword.clone())
-                        .secondary(format!(
-                            "{} · {} · {} of {}",
-                            entry.dictionary,
-                            entry.language,
-                            self.lookup_page + 1,
-                            entries.len()
-                        ))
-                        .text(dictionary_excerpt(&entry.definition));
-                    if self.lookup_page > 0 {
-                        screen = screen.button("lookup-previous", "Previous definition");
-                    }
-                    if self.lookup_page + 1 < entries.len() {
-                        screen = screen.button("lookup-next", "Next definition");
-                    }
-                }
-            }
-        }
-        screen
-            .button("lookup-highlight", "Highlight")
-            .button("lookup-note", "Add note")
             .build()
     }
 
@@ -3459,6 +3452,13 @@ impl Gutenbird {
         let Some(outcome) = self.book.act(context, action) else {
             return false;
         };
+        self.after_reader(context, outcome);
+        true
+    }
+
+    /// Does what the reader left for the application to do about something
+    /// it handled, whether that was a tap or a hold.
+    fn after_reader(&mut self, context: &mut Context, outcome: Outcome) {
         match outcome {
             Outcome::Elsewhere | Outcome::Repaint => {}
             // The reader's own way out goes where Back goes: to the page the
@@ -3475,7 +3475,6 @@ impl Gutenbird {
             }
         }
         self.show(context);
-        true
     }
 
     fn save_place(&mut self, context: &mut Context) {
@@ -4000,15 +3999,6 @@ fn clean_field(field: &str) -> String {
     field.replace(['\t', '\n', '\r'], " ").trim().to_owned()
 }
 
-fn dictionary_excerpt(definition: &str) -> String {
-    const LIMIT: usize = 700;
-    let mut excerpt = definition.chars().take(LIMIT).collect::<String>();
-    if definition.chars().count() > LIMIT {
-        excerpt.push('…');
-    }
-    excerpt
-}
-
 fn decode_registry(bytes: &[u8]) -> Vec<Catalog> {
     String::from_utf8_lossy(bytes)
         .lines()
@@ -4437,6 +4427,10 @@ fn main() -> ExitCode {
 }
 
 impl KoboApp for Gutenbird {
+    fn on_foreground(&mut self, context: &mut Context) {
+        self.refresh_saved_page(context);
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.shelf().list();
         context.store().load(REGISTRY_KEY);
@@ -4637,14 +4631,8 @@ impl KoboApp for Gutenbird {
         request: kobo_sdk::DeviceRequest,
         result: kobo_sdk::DeviceResult,
     ) {
-        if let (
-            kobo_sdk::DeviceRequest::LookupWord { .. },
-            kobo_sdk::DeviceResult::Dictionary { word, entries },
-        ) = (&request, &result)
-        {
-            if self.view == View::Lookup && *word == self.lookup_word {
-                self.lookup_entries = Some(entries.clone());
-                self.lookup_page = 0;
+        if let kobo_sdk::DeviceRequest::LookupWord { .. } = request {
+            if self.book.took_definition(&request, &result) && self.view == View::Reading {
                 self.show(context);
             }
             return;
@@ -4657,33 +4645,18 @@ impl KoboApp for Gutenbird {
         }
     }
 
+    /// A word held on the page is looked up, and can be highlighted or given
+    /// a note from there. The shared reader owns that whole exchange, so a
+    /// hold is handed to it exactly as a tap is.
     fn on_text_hold(&mut self, context: &mut Context, action: ActionId, hit: kobo_sdk::TextHit) {
-        if self.view != View::Reading || action != kobo_sdk::action_id(kobo_read::action::MARKING) {
-            self.on_action(context, action);
-            return;
+        if self.view == View::Reading {
+            if let Some(outcome) = self.book.hold(context, action, hit) {
+                self.touched = true;
+                self.after_reader(context, outcome);
+                return;
+            }
         }
-        let Ok(block) = u32::try_from(hit.context) else {
-            return;
-        };
-        let range = kobo_read::TextRange {
-            start: kobo_read::TextPosition {
-                block,
-                offset: hit.start,
-            },
-            end: kobo_read::TextPosition {
-                block,
-                offset: hit.end,
-            },
-        };
-        let word = self.book.reader().and_then(|reader| reader.text_in(range));
-        let Some(word) = word else { return };
-        self.selected_range = Some(range);
-        self.lookup_word.clone_from(&word);
-        self.lookup_entries = None;
-        self.lookup_page = 0;
-        let _ = context.device().lookup_word(word, None::<String>);
-        self.go(View::Lookup);
-        self.show(context);
+        self.on_action(context, action);
     }
 
     #[allow(clippy::too_many_lines)]
@@ -4704,6 +4677,17 @@ impl KoboApp for Gutenbird {
             }
         }
         if action == ActionId::BACK {
+            // The shared reader has first call on Back while a book is open.
+            // After a jump to a found passage or to another part of the book
+            // it goes back to the page that was left, and only Back from the
+            // page itself leaves the book: handled here first, it closed the
+            // book out from under a reader who had only looked something up.
+            if self.view == View::Reading && self.read_action(context, action) {
+                if self.view == View::Reading {
+                    self.show(context);
+                }
+                return;
+            }
             if self.view == View::Reading {
                 let metrics = context.metrics();
                 if let Some(reader) = self.book.reader_mut() {
@@ -4726,6 +4710,7 @@ impl KoboApp for Gutenbird {
                 self.stack.pop();
                 self.want_covers(context);
                 self.hydrate_visible(context);
+                self.refresh_saved_page(context);
             } else if self.view == View::Reading {
                 self.leave_book(context);
             } else if let Some(previous) = self.step_back() {
@@ -4767,69 +4752,6 @@ impl KoboApp for Gutenbird {
                 return;
             }
         }
-        if self.view == View::Lookup
-            && (action == action_id("lookup-highlight") || action == action_id("lookup-note"))
-        {
-            let created = self.selected_range.and_then(|range| {
-                let metrics = context.metrics();
-                self.book
-                    .reader_mut()
-                    .and_then(|reader| reader.annotate(range, None, &metrics).ok())
-            });
-            if let Some(id) = created {
-                self.save_place(context);
-                if action == action_id("lookup-note") {
-                    self.pending_annotation = Some(id);
-                    self.note_entry.open();
-                    self.go(View::Note);
-                } else {
-                    self.selected_range = None;
-                    self.back_to(View::Reading);
-                }
-                self.show(context);
-            }
-            return;
-        }
-        if self.view == View::Lookup && action == action_id("lookup-previous") {
-            self.lookup_page = self.lookup_page.saturating_sub(1);
-            self.show(context);
-            return;
-        }
-        if self.view == View::Lookup && action == action_id("lookup-next") {
-            let last = self
-                .lookup_entries
-                .as_ref()
-                .map_or(0, |entries| entries.len().saturating_sub(1));
-            self.lookup_page = self.lookup_page.saturating_add(1).min(last);
-            self.show(context);
-            return;
-        }
-        if self.view == View::Note {
-            // Backing out of the keyboard leaves the note blank, which is
-            // what the field says happens: the highlight stays without one.
-            let note = match self.note_entry.handle(action) {
-                Some(Typing::Submitted(note)) => Some(Some(note)),
-                Some(Typing::Changed) => {
-                    self.show(context);
-                    return;
-                }
-                Some(_) => Some(None),
-                None => None,
-            };
-            if let Some(note) = note {
-                if let (Some(id), Some(reader)) =
-                    (self.pending_annotation.take(), self.book.reader_mut())
-                {
-                    let _ = reader.edit_annotation_note(id, note.as_deref());
-                    self.save_place(context);
-                }
-                self.back_to(View::Lookup);
-                self.back_to(View::Reading);
-                self.selected_range = None;
-                self.show(context);
-                return;
-            }
-        }
         if self.view == View::Catalogs
             && (action == action_id("catalogs-next") || action == action_id("catalogs-previous"))
         {
@@ -4841,6 +4763,17 @@ impl KoboApp for Gutenbird {
             } else {
                 current.saturating_sub(1)
             };
+            self.show(context);
+            return;
+        }
+        if action == action_id(RETRY_FEED) {
+            // Nothing left to retry means the page was fetched some other way
+            // since, and the catalog's front page is the honest thing to ask
+            // for again.
+            match self.failed_feed.take() {
+                Some((url, purpose)) => self.spawn_feed(context, url, purpose),
+                None => self.open_catalog(context),
+            }
             self.show(context);
             return;
         }
@@ -5155,12 +5088,18 @@ impl KoboApp for Gutenbird {
                 Awaiting::Feed(FeedPurpose::Federated { .. }, _) => {
                     self.advance_federated(context);
                 }
+                // Nothing the reader asked for failed: the saved copy stays
+                // up with the notice it already carries.
+                Awaiting::Feed(FeedPurpose::Reload, _) => {
+                    self.cached_feed = None;
+                }
                 // A row that could not be followed stays a row. It is already
                 // marked as examined, so the next page turn does not spend
                 // the radio asking again.
-                Awaiting::Feed(..) => {
+                Awaiting::Feed(purpose, url) => {
                     let failure = Failure::of(error);
                     self.trouble = Some(failure);
+                    self.failed_feed = Some((url, purpose));
                     self.problem = Some(failure.advice.to_owned());
                     if let Some(cache) = &mut self.cached_feed {
                         cache.failed = true;
@@ -5482,6 +5421,65 @@ mod tests {
             !says_saved(&app.shelf_screen(&context)),
             "a page fetched from the catalog was called a saved one"
         );
+    }
+
+    /// A shelf showing the saved copy of the catalog's first page, as it is
+    /// left after opening Gutenbird with no connection.
+    fn saved_shelf(context: &mut Context) -> Gutenbird {
+        let mut app = Gutenbird {
+            view: View::Shelf,
+            ..Gutenbird::default()
+        };
+        app.restored = true;
+        app.took_feed(
+            context,
+            two_publication_feed_json().as_bytes(),
+            FeedPurpose::Root { catalog: 0 },
+            BASE.to_owned(),
+        );
+        assert!(app.stack.last().expect("the saved page").saved);
+        app
+    }
+
+    #[test]
+    fn coming_back_to_a_saved_page_on_wifi_fetches_it_again_and_drops_the_notice() {
+        use kobo_sdk::KoboApp as _;
+        let mut context = Context::default();
+        let mut app = saved_shelf(&mut context);
+        app.on_foreground(&mut context);
+        let (task, _) = app.task.clone().expect("the page is fetched again");
+        assert!(app.reloading());
+        // The saved page stays readable while it is fetched.
+        let meanwhile = app.shelf_screen(&context);
+        assert!(says_saved(&meanwhile));
+        assert!(!format!("{meanwhile:?}").contains("Fetching the catalog"));
+
+        app.on_task(
+            &mut context,
+            task,
+            TaskOutcome::Completed(two_publication_feed_json().into_bytes()),
+        );
+        assert_eq!(app.stack.len(), 1);
+        assert!(!app.stack[0].saved);
+        assert!(!says_saved(&app.shelf_screen(&context)));
+    }
+
+    #[test]
+    fn a_saved_page_that_still_cannot_be_fetched_stays_as_it_was() {
+        use kobo_sdk::KoboApp as _;
+        let mut context = Context::default();
+        let mut app = saved_shelf(&mut context);
+        app.on_foreground(&mut context);
+        let (task, _) = app.task.clone().expect("the page is fetched again");
+        app.on_task(
+            &mut context,
+            task,
+            TaskOutcome::Failed(TaskError::Unreachable),
+        );
+        assert_eq!(app.stack.len(), 1);
+        assert!(app.stack[0].saved);
+        assert_eq!(app.problem, None);
+        assert!(says_saved(&app.shelf_screen(&context)));
     }
 
     fn says_saved(screen: &kobo_sdk::Screen) -> bool {
@@ -7369,14 +7367,14 @@ Please read this before you distribute or use this work.\n";
     }
 
     #[test]
-    fn holding_a_word_opens_marginalia_and_saves_the_note_on_that_exact_word() {
+    fn holding_a_word_looks_it_up_and_saves_the_note_on_that_exact_word() {
         let mut runner = AppRunner::new(Gutenbird {
             view: View::Reading,
             book: BookView::holding(opened("café novel")),
             complete: true,
             ..Gutenbird::default()
         });
-        runner.text_hold(
+        let commands = runner.text_hold(
             action_id(kobo_read::action::MARKING),
             kobo_sdk::TextHit {
                 context: 0,
@@ -7384,9 +7382,18 @@ Please read this before you distribute or use this work.\n";
                 end: 5,
             },
         );
-        assert_eq!(runner.app().view, View::Lookup);
-        assert!(runner.app().book.reader().unwrap().annotations().is_empty());
-        runner.device_result(kobo_sdk::DeviceResult::Dictionary {
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                Command::Device(kobo_sdk::DeviceRequest::LookupWord { word, .. }) if word == "café"
+            )),
+            "the held word was not asked about"
+        );
+        assert_eq!(runner.app().view, View::Reading);
+        let reader = |runner: &AppRunner<Gutenbird>| runner.app().book.reader().unwrap().clone();
+        assert_eq!(reader(&runner).chrome(), kobo_read::Chrome::Word);
+        assert!(reader(&runner).annotations().is_empty());
+        let shown = runner.device_result(kobo_sdk::DeviceResult::Dictionary {
             word: "café".into(),
             entries: vec![kobo_sdk::DictionaryEntry {
                 dictionary: "Pocket English".into(),
@@ -7395,14 +7402,21 @@ Please read this before you distribute or use this work.\n";
                 definition: "A small coffee house.".into(),
             }],
         });
-        assert_eq!(runner.app().lookup_entries.as_ref().unwrap().len(), 1);
-        runner.action(action_id("lookup-note"));
-        assert_eq!(runner.app().view, View::Note);
-        assert_eq!(runner.app().book.reader().unwrap().annotations().len(), 1);
+        let Some(Command::SetScreen(screen)) = shown.last() else {
+            panic!("the definition was not drawn");
+        };
+        assert!(screen_text(screen)
+            .iter()
+            .any(|line| line.contains("A small coffee house.")));
+        runner.action(action_id(kobo_read::action::WORD_NOTE));
+        assert_eq!(reader(&runner).chrome(), kobo_read::Chrome::Note);
+        assert_eq!(reader(&runner).annotations().len(), 1);
 
         runner.type_text("q");
         assert_eq!(runner.app().view, View::Reading);
-        let annotation = &runner.app().book.reader().unwrap().annotations()[0];
+        assert_eq!(reader(&runner).chrome(), kobo_read::Chrome::Hidden);
+        let reader = reader(&runner);
+        let annotation = &reader.annotations()[0];
         assert_eq!(annotation.note.as_deref(), Some("q"));
     }
 
@@ -7422,10 +7436,12 @@ Please read this before you distribute or use this work.\n";
                 end: 5,
             },
         );
-        runner.action(action_id("lookup-note"));
+        runner.action(action_id(kobo_read::action::WORD_NOTE));
         runner.cancel_text();
         assert_eq!(runner.app().view, View::Reading);
-        let annotations = runner.app().book.reader().unwrap().annotations();
+        let reader = runner.app().book.reader().unwrap();
+        assert_eq!(reader.chrome(), kobo_read::Chrome::Hidden);
+        let annotations = reader.annotations();
         assert_eq!(annotations.len(), 1, "the highlight went with the note");
         assert_eq!(annotations[0].note, None);
     }
@@ -7640,6 +7656,50 @@ Please read this before you distribute or use this work.\n";
             );
             assert!(runner.app().cached_feed.is_none());
         }
+    }
+
+    #[test]
+    fn try_again_on_a_catalog_that_failed_fetches_that_page_again() {
+        let failed = "https://x/catalog/popular";
+        let mut app = Gutenbird::default();
+        app.go(View::Shelf);
+        app.spawn_feed(
+            &mut Context::default(),
+            failed.into(),
+            FeedPurpose::Push { catalog: 0 },
+        );
+        let task = app.task.as_ref().unwrap().0;
+        let key = app.cached_feed.as_ref().unwrap().key.clone();
+        let mut runner = AppRunner::new(app);
+        runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unreachable));
+        runner.store_result(StoreResult::Loaded { key, value: None });
+        let offered = format!("{:?}", runner.app().shelf_screen(&Context::default()));
+        assert!(
+            offered.contains("Try again")
+                && offered.contains(&format!("{:?}", action_id(super::RETRY_FEED))),
+            "the failure offers no way to fetch the page again: {offered}"
+        );
+        let asked: Vec<String> = runner
+            .action(action_id(super::RETRY_FEED))
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Spawn {
+                    work: Task::Fetch { url, .. },
+                    ..
+                } => Some(url),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asked,
+            vec![failed.to_owned()],
+            "Try again asked for something else"
+        );
+        assert_eq!(
+            runner.app().view,
+            View::Shelf,
+            "Try again left the page it was retrying"
+        );
     }
 
     #[test]

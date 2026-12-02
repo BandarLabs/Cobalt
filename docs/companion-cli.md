@@ -30,7 +30,131 @@ without prompting. Explicit commands are unchanged. `kobo --help` opens the
 full command reference; `kobo frame --help`, `kobo flashcards --help` and
 `kobo feeds --help` show companion-specific commands.
 
-A desktop companion window remains under development.
+`kobo ui` opens the same tasks in a window, for anyone who would rather not
+type them. See [The companion window](#the-companion-window).
+
+## The companion window
+
+`kobo ui` opens Cobalt in a window with four places:
+
+- **Reader** walks a new reader in, one step at a time: plug it in, tap
+  Connect, read what installing changes, install, unplug, finish on the
+  reader, and wait while this computer finds it on Wi-Fi and saves it. Each
+  step moves on by itself when the window can see that it happened, and a
+  window closed half way opens again on the step it was at. When the reader
+  is not found in five minutes the window says the likely causes and looks
+  again from a button. For a reader that is already set up it shows the
+  model and firmware, the Cobalt on it and the release this computer would
+  install, and offers to update or remove it. Readers saved on this computer
+  are listed by name and can be renamed or forgotten.
+- **Apps** is a store. Every app is shown by a picture of its first screen
+  under the group the website lists it in, with what is on the reader first.
+  An app opens to a page with its pictures, what it does, its version and
+  size, what it needs, the access it asks for, what changed and its setup
+  steps, and installs, updates or removes it over the cable. The store can be
+  read with no reader plugged in.
+- **Browser** sets up Send to Kobo for each browser found on this computer
+  and shows the one step left to take in the browser itself.
+- **Send** sends a file or a web article to the saved reader. A book or an
+  article sent while the reader is asleep waits and is listed there, with
+  what it is, its size and how long it has waited, and can be removed. What
+  waits goes by itself when the reader is next on Wi-Fi, for as long as the
+  window is open, and with the window closed once Keep sending when Cobalt is
+  closed is switched on.
+
+These are the four places in the Mac app, and an app's page, with sample
+data:
+
+![The Reader place: a Kobo Clara BW with its firmware, the Cobalt on it, free space, and two saved readers](media/desktop/mac-reader.png)
+
+![The Apps place: the apps on the reader, each by a picture of its first screen](media/desktop/mac-apps.png)
+
+![An app's page: Chess, with its first screen, what it does, its version and size, what it needs and an Install button](media/desktop/mac-app-page.png)
+
+![The Browser place: Chrome and Safari set up for Send to Kobo, Firefox not yet](media/desktop/mac-browser.png)
+
+![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send.png)
+
+The window says what it finds when things are not as expected: a reader that
+is plugged in but has not been told to connect, a drive macOS will not let
+`kobo` read, storage that is full or mounted read-only, a catalog that
+cannot be reached, a reader unplugged in the middle of an install.
+
+On a Mac the window is the Cobalt app. The installer puts it in the same
+folder as the `kobo` binary, which is the only place `kobo ui` looks for it,
+and opening the app from the Dock starts `kobo ui` for itself. A Mac that
+was updated from a release older than the app has the command and not yet
+the app: `kobo ui` opens the page and says so, and `kobo update` adds the
+app. From a source checkout, `tools/build-macos-shell.sh` builds it.
+Everywhere else the window is a page in the default browser. `--browser` asks for the page on a
+Mac as well, and `--no-open` prints the address instead of opening anything;
+the address opens the page once. `--volume PATH` names the mounted reader
+when it is not found by itself.
+
+The store's words are built into the `kobo` command. Its pictures are not:
+`kobo ui` fetches each one from the project's published site the first time
+it is looked at and keeps it under `~/.cache/cobalt/companion/pictures`, or
+under `XDG_CACHE_HOME` when that is set. Offline, the store shows every app
+with an empty frame where a picture has not been kept. Deleting the folder
+costs nothing but fetching them again.
+
+The window is served by the `kobo ui` command to this computer only. It
+listens on `127.0.0.1` on a port the system picks, answers only requests
+that name that address exactly and carry the session's secrets, and stops
+when the window is closed or you press Ctrl-C. The page loads nothing from
+any other site; the pictures reach it through `kobo ui`. A job that is running is finished first, so closing the window
+during an install does not interrupt it.
+
+Every task in the window is also a command, and the window does each by
+running that command:
+
+| In the window | In a terminal |
+| --- | --- |
+| Install, update or remove Cobalt on a plugged-in reader | `kobo setup`, `kobo setup --undo` |
+| Find the reader on Wi-Fi after installing | `kobo pair` |
+| List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
+| Eject the reader | `kobo readers eject` |
+| See, install, update and remove apps over the cable | `kobo apps installed`, `available`, `install APP...`, `remove APP` |
+| Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |
+| Set up Send to Kobo in a browser, or take it out | `kobo clip install --browser NAME`, `kobo clip uninstall` |
+| Send a file | `kobo send FILE` |
+| Send a web article | `kobo clip URL` |
+| See what is waiting for the reader | `kobo queue` |
+| Send Now | `kobo queue send` |
+| Remove a waiting book or article | `kobo queue remove NUMBER` |
+| Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
+| List, add and remove a plugged-in reader's dictionaries (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` |
+| Connect an app's account, such as Home Panel's (Mac app) | `kobo connect APP` |
+| Update Cobalt on this computer (Mac app) | `kobo update` |
+| Check that a saved reader answers over Wi-Fi (Mac app) | `kobo wait --reader NAME --timeout 20` |
+| Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
+
+The five marked Mac app are in the Mac app's menus, its Reader place and its app pages.
+The page a browser shows does not have them yet.
+
+`kobo COMMAND --help` describes each one, and `kobo help` lists them all.
+
+## Apps on a reader over USB
+
+With the reader plugged in and **Connect** chosen on its screen:
+
+- `kobo apps installed` lists the apps on the reader. It needs no network.
+- `kobo apps available` fetches the signed catalog for the channel the
+  reader is on and lists what it offers, marking what is installed, what has
+  an update, and what needs a newer Cobalt than the reader has.
+- `kobo apps install APP...` installs apps, or updates ones already there.
+  Each download is checked against the catalog and the app's own signature
+  before it is written, exactly as the reader's Store checks it. An app
+  already at the catalog's version is verified and left alone. One that
+  fails is reported and the rest still install.
+- `kobo apps remove APP` removes an app and keeps its data.
+
+`APP` is the app's id or its name as the Store shows it. `--volume PATH`
+names the reader when more than one is connected, `--eject` ejects it when
+the command has finished, and `--json` prints one JSON object in the
+versioned envelope `kobo devices --json` uses. Cobalt must already be on the
+reader; `kobo setup` installs it. Eject the reader before unplugging it, so
+the change is fully written.
 
 ## Which reader a command goes to
 
@@ -48,19 +172,102 @@ says so and names `kobo setup`. When the saved reader does not answer, the
 command asks you to wake it (press power) and check Wi-Fi in Cobalt Settings,
 and keeps looking for a minute.
 
+## Which address the reader has for this computer
+
+Paperterm, Sidekick, Deck and the Articles shelf in Books call this computer
+from the reader. `kobo stream init` pairs Paperterm and `kobo sidekick init`
+pairs all four, and each writes where to reach this computer onto the
+reader. Which hosts it writes decides where those apps work:
+
+- With neither flag, it is this computer's address on the network it is on,
+  which works while the reader is on the same network with nothing else
+  switched on. When this computer is on a tailnet, its Tailscale name goes
+  second, which works from any network while Tailscale is running on this
+  computer and switched on in the reader's Tailscale app. The command says
+  where the reader will reach it in one line.
+- With `--tailnet`, it is this computer's Tailscale name alone, for an owner
+  who wants the apps to reach it only that way. On a computer that is not on
+  a tailnet the command stops and says so.
+- With `--host ADDRESS`, it is the address or name you give, alone. Repeat
+  `--host` to put more in the certificate; the reader is given the first, or
+  the Tailscale name when `--tailnet` is given too.
+
+With two hosts, each app tries the one that answered it last first. When
+that one is not there at all (its name does not resolve, or nothing answers
+there), the app asks the other one straight away, and from then on asks that
+one first. A computer that answers and refuses the pairing code, or that is
+slow to answer, is never asked at the other host. A first host that does not
+answer at all can take up to 30 seconds to give up on before the other is
+asked.
+
+The second host is kept beside each app's pairing, under a name of its own,
+so an app from before this reads its pairing as it always did and uses the
+first host. A pairing typed on the reader names one host.
+
+When this computer is on a tailnet, its tailnet name and address go into the
+certificate in the first two cases, and the command says so in one line.
+With `--host` the certificate names what you gave and nothing else. The
+companion learns about the tailnet by asking the Tailscale command-line tool;
+where that is missing or does not answer within two seconds, the computer is
+treated as not being on one, and the reader is given the one address it
+always was.
+
+To pair while the reader is away from home, save the reader's tailnet address
+first so the computer can find it there, then pair:
+
+```sh
+kobo pair kobo --device 100.64.0.7
+kobo stream init
+```
+
+When this computer's address on the local network changes, the next
+`kobo stream` session renews Paperterm's certificate for the new address and
+keeps every name and tailnet address in it. It speaks up only when no host
+the reader was given, or may have been given, is one this computer still has.
+
 ## Sending a file
 
 `kobo send FILE` sends a file or folder to the app that opens it and says
-which app received it: photos to Frame, Markdown notes to Vault, OPML lists to
-Feeds, CBZ comics to Panels, story files to Parser, and Anki APKG or COLPKG
-decks to Flashcards, which imports them first. A folder of PDF scores goes to
-Music Stand. A single PDF could be a score for Music Stand or a pattern for
-Needles, so you are asked which, or you name it with `--to musicstand` or
-`--to needles`. Panels keeps one comic, so a send to it asks before it
-replaces the one there; `--replace` answers yes in a script.
+which app received it: books and documents to Books, photos to Frame,
+Markdown notes to Vault, OPML lists to Feeds, CBZ comics to Panels, story
+files to Parser, and Anki APKG or COLPKG decks to Flashcards, which imports
+them first. A folder of PDF scores goes to Music Stand. A single PDF could be
+a score for Music Stand, a pattern for Needles or a document to read, so you
+are asked which, or you name it with `--to musicstand`, `--to needles` or
+`--to books`. Panels keeps one comic, so a send to it asks before it replaces
+the one there; `--replace` answers yes in a script.
 `kobo send --preview FILE --out DIR` checks or renders the file on this
 computer without sending it, and `kobo send --retry` repeats the last send
 that failed.
+
+### Books and documents
+
+`kobo send novel.epub` copies the book over Wi-Fi into a `Books` folder on
+the reader's card, where Books lists it, and the reader shows a notice that it
+arrived. Text and HTML files (`.txt`, `.html`, `.htm`, `.xhtml`) and Kobo
+EPUBs (`.kepub.epub`) go the same way, and so does a folder of any of these,
+one file at a time. A Markdown file goes to Vault unless you say
+`--to books`.
+
+Books opens EPUB, text, HTML and Markdown itself. It lists a PDF or a Kobo
+EPUB, and the Kobo's own reader opens those. A file larger than Books opens
+is sent all the same, and the command says so; `kobo send --preview FILE`
+says it before anything is sent. One send copies a file of up to 512 MB.
+
+The reader does not have to be awake. When it does not answer, the book is
+kept on this computer and the command says `Waiting for your Kobo`; it goes
+the next time the reader is on Wi-Fi, as described under
+[What is waiting for the reader](#what-is-waiting-for-the-reader).
+`kobo send novel.epub --later` keeps it without trying now. Only Books takes
+a file this way: the other apps talk to the reader as they send, so a photo
+for Frame or a comic for Panels needs the reader awake.
+
+A book never replaces another. A different file with the same name is saved
+beside it as `novel (2).epub`, and a book the reader already has in its
+`Books` folder, under any name, is recognised and not copied again. The card
+is asked for room first: a send leaves 64 MB free for the Kobo's own library
+and says how much there is when a book does not fit. A name with characters
+the card refuses, such as `?` or `:`, is saved without them.
 
 ## Sending a web article
 
@@ -75,21 +282,27 @@ For a page you saved from the browser, such as one you had to sign in to
 read, give the file and the address it came from:
 `kobo clip page.html --url https://...`.
 
+An arXiv abstract page (`https://arxiv.org/abs/...`) becomes a book of the
+paper itself where arXiv serves the paper as a web page. Where it does not,
+the book is the abstract page and the command says so.
+
 Pictures are fitted to the reader's screen and turned grey. `--colour`
 keeps their colour and `--no-pictures` leaves them out. At most 40 pictures
-are fetched and a book that goes to the reader is kept under the 4 MB Books
-opens; pictures past either limit are left out, and the command says how
-many. A page with no article on it is refused with the reason.
+are fetched and an article that goes to the reader is kept under 4 MB, the
+size Books opens at once; pictures past either limit are left out, and the
+command says how many. A page with no article on it, such as a section front, an archive or
+a list of threads, is refused with the reason. So is a page whose article
+could not be kept whole: a clip either holds the article or says why not.
 
 The article goes to the reader `kobo setup` saved, or to `--reader NAME`,
 `--device IP` or `--sim`, over the connection `kobo send` uses, into the
 card's `Articles` folder, and the reader shows a notice for it. The command
 says `Landed on your Kobo`. A reader that is asleep or away keeps nobody
-waiting: the article stays on this computer, in
-`~/.config/kobo/clip/queue`, and goes with `kobo clip sync`, with Sync on the
-reader, or with the next clip that finds the reader awake. `--later` keeps it
-without trying now. `--out FILE.epub` or `--out FOLDER` saves the book on
-this computer instead and sends nothing.
+waiting: the article stays on this computer and goes the next time the
+reader is on Wi-Fi, as described under
+[What is waiting for the reader](#what-is-waiting-for-the-reader). `--later`
+keeps it without trying now. `--out FILE.epub` or `--out FOLDER` saves the
+book on this computer instead and sends nothing.
 
 In Books, articles have a shelf of their own, unread first, with the site
 and the day each arrived. An article read to its end counts as read, and
@@ -98,17 +311,20 @@ each one's menu marks it, archives it or deletes it.
 Sync on that shelf asks this computer for anything waiting. It reaches the
 Sidekick helper over the pairing `kobo sidekick init` writes onto the
 reader, so run that once and keep `kobo sidekick run` going; the helper then
-sends the waiting articles back to the address the reader asked from. Books
+sends what is waiting back to the address the reader asked from. Books
 also asks, without a word unless something arrives, each time it opens.
 
 ### From the browser
 
 `kobo clip install --browser chrome` (or `edge`, `brave`, `chromium`,
-`firefox`, `safari`, or `--all` for every one found here) adds Send page to
-Kobo, Send link to Kobo and Send selection to Kobo to the browser's
-right-click menu. The extension sends the page as you see it, so a page you
-signed in to read clips as it reads, and a notification says Sending to
-your Kobo, then Landed on your Kobo or Waiting for your Kobo.
+`firefox`, `safari`, or `--all` for every one found here) adds a Send to
+Kobo button to the browser's toolbar, which sends the page you are on with
+one click or with Alt+Shift+K, and adds Send page to Kobo, Send link to Kobo
+and Send selection to Kobo to the right-click menu. The extension sends the
+page as you see it, so a page you signed in to read clips as it reads, and a
+notification says Sending to your Kobo, then Landed on your Kobo or Waiting
+for your Kobo. A browser may keep the button in its extensions menu until
+you pin it, and its shortcuts page is where to change the keys.
 
 Install writes the small manifest each browser reads to find `kobo` (in your
 own profile folders, or under `HKEY_CURRENT_USER` on Windows) and copies the
@@ -125,9 +341,65 @@ extension to `~/.config/kobo/clip/extension`, then says the one step left:
   pages you are signed in to, and says how it went in a notification.
 
 `kobo clip uninstall` takes all of it away again, or `--browser NAME` for
-one. Articles still waiting stay in the queue. The extension has no network
+one. What is still waiting stays in the queue. The extension has no network
 access of its own and keeps no record of what it sent; see
 `extensions/clip/README.md`.
+
+## What is waiting for the reader
+
+A book sent with `kobo send` and an article sent with `kobo clip`, from a
+terminal, the window or a browser, wait in one queue when the reader was
+asleep or away. The queue is a folder on this computer,
+`~/.config/kobo/clip/queue`, and holds a copy of each file, so the original
+can be moved or deleted once the send has answered. At most 2 GB waits at
+once; past that, a send says to wake the reader or use a cable.
+
+```sh
+kobo queue                    # what is waiting, numbered, oldest first
+kobo queue send               # send it now; the reader has to be awake
+kobo queue remove 2           # take number 2 out without sending it
+kobo queue remove --all       # empty the queue
+kobo queue background on      # send by itself from now on
+kobo queue background status
+kobo queue watch              # the same, in this terminal, until Ctrl-C
+```
+
+What waits gets to the reader in any of these ways:
+
+- **By itself, with the Cobalt window open.** The window looks for the
+  reader for as long as it is open.
+- **By itself, with nothing open.** `kobo queue background on`, or Keep
+  sending when Cobalt is closed in the window, starts a watcher when you log
+  in: a launch agent on a Mac, a user service under systemd on Linux.
+  `kobo queue background off` stops it and takes it out again. On Windows,
+  leave `kobo queue watch` running or the window open.
+- **When you ask.** `kobo queue send`, Send Now in the window, or
+  `kobo clip sync`.
+- **From the reader.** Sync on the Articles shelf in Books, through the
+  Sidekick helper.
+
+A watcher looks every half minute and only while something is waiting; with
+an empty queue it uses no network. It knocks on the addresses the reader was
+last seen at, which is a connection opened and closed with nothing sent, and
+logs in only to an address that has just answered. When the reader has moved
+to a new address it looks across the local network, at most every two
+minutes, and only on a network the reader has been seen on before. A machine
+that answers and is not the reader is left alone for an hour. A book is
+never delivered on the strength of an address: the reader has to give its
+own serial.
+
+A book sent to a named reader, with `--reader NAME`, goes only to that
+reader. An article goes to the reader a command with no target goes to: the
+one saved reader, or the one `KOBO_READER` names. With several saved and no
+`KOBO_READER`, `kobo queue send --reader NAME` says where.
+
+Articles go before books and each kind goes oldest first, so a large book
+does not hold up something clipped to read tonight. A sync with a short
+limit, such as the reader's own Sync, leaves a book that could not finish in
+time for one that has the time.
+
+On a Mac the first delivery by the background watcher may ask whether `kobo`
+may find devices on your local network. It has to, to reach the reader.
 
 ## Companion commands by app
 
@@ -138,6 +410,7 @@ unless you name another target.
 | App | Command | What it does |
 | --- | --- | --- |
 | [Birds](../apps/birds/README.md) | `kobo birds listen`, `status`, `stop`, `push` | Sends Fugleramme collages to the reader |
+| Books | `kobo send FILE`, `kobo dict install`, `list`, `remove`, `check` | Sends books and documents, and installs [offline dictionaries](DICTIONARIES.md) |
 | [Deck](../apps/deck/README.md) | `kobo deck init`, `set`, `ls`, `show`, `push` | Builds and sends the pad layout |
 | [Feeds](../examples/rss/README.md) | `kobo feeds check`, `push` | Checks and sends an OPML subscription list |
 | [Fieldbook](../apps/fieldbook/README.md) | `kobo fieldbook new`, `inspect`, `photos`, `push`, `ls`, `export` | Prepares field packs and fetches checklists |

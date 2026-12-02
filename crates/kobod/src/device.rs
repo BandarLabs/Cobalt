@@ -154,6 +154,70 @@ impl Drop for FrontlightGuard {
     }
 }
 
+/// Answers a front light request from the lamp itself: its brightness, and
+/// its warmth on a reader whose profile maps one.
+///
+/// The answer to a set is what the lamp took, which is not always what was
+/// asked for, because a percentage does not divide evenly into every
+/// control's range. A set the lamp refused is answered as a failure. It used
+/// to be traced and then answered with the level that was asked for, so an
+/// application drew a brightness the panel was not at and had no way to know.
+///
+/// Warmth has two ways of not happening and they are answered apart. A reader
+/// with no mapping, or whose light is not the control its mapping describes,
+/// is refused as unsupported: that is settled, and an application draws no
+/// control for it. A control that failed this time is a failure, and the next
+/// request may work.
+fn light_request(
+    light: Option<&kobo_hal::frontlight::Frontlight>,
+    warmth: kobo_profile::Warmth,
+    request: &kobo_protocol::DeviceRequest,
+    services: &mut DeviceServices,
+) -> kobo_protocol::DeviceResult {
+    use kobo_protocol::{DenyReason, DeviceError, DeviceRequest, DeviceResult};
+    let Some(light) = light else {
+        return DeviceResult::Denied(DenyReason::Unsupported);
+    };
+    let reading = match request {
+        DeviceRequest::SetFrontlight { percent } => {
+            return match light.set(*percent) {
+                Ok(percent) => {
+                    services.observe_frontlight(percent);
+                    DeviceResult::Frontlight { percent }
+                }
+                Err(error) => {
+                    trace(&format!("frontlight refused: {error}"));
+                    DeviceResult::Failed(DeviceError::Backend)
+                }
+            };
+        }
+        DeviceRequest::ReadFrontlight => {
+            // A level that cannot be read just now is answered with the last
+            // one that was, as it always has been.
+            if let Some(percent) = light.percent() {
+                services.observe_frontlight(percent);
+            }
+            return services.handle(DeviceRequest::ReadFrontlight);
+        }
+        DeviceRequest::SetWarmth { percent } => light.set_warmth(warmth, *percent),
+        DeviceRequest::ReadWarmth => light.warmth(warmth),
+        _ => return DeviceResult::Failed(DeviceError::InvalidInput),
+    };
+    match reading {
+        Ok(reading) => DeviceResult::Warmth {
+            percent: reading.percent,
+            steps: reading.steps,
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+            DeviceResult::Denied(DenyReason::Unsupported)
+        }
+        Err(error) => {
+            trace(&format!("warmth refused: {error}"));
+            DeviceResult::Failed(DeviceError::Backend)
+        }
+    }
+}
+
 /// How long the reader is given to stop, and to come back.
 const STOP_GRACE: Duration = Duration::from_secs(15);
 const START_GRACE: Duration = Duration::from_secs(45);
@@ -341,6 +405,210 @@ impl SyncWindows {
     }
 }
 
+/// How often the runtime looks at whether Tailscale should be running.
+///
+/// A tap in the Tailscale app is answered at once; this is for everything
+/// else, such as Wi-Fi coming back, and looking is two small reads.
+const TAILSCALE_CHECK: Duration = Duration::from_secs(30);
+
+/// How long a start that failed is left alone before it is tried again.
+///
+/// The failures that retry are the ones that pass by themselves: a download
+/// that did not finish, a tailnet that did not answer. Ten minutes is long
+/// enough that a reader on a bad connection is not downloading 37 MB in a
+/// loop, and short enough that an evening's session still gets there.
+const TAILSCALE_RETRY: Duration = Duration::from_secs(10 * 60);
+
+/// How long teardown waits for the Tailscale supervisor to stop before
+/// ending it.
+///
+/// The supervisor looks for the request every two seconds and gives the
+/// daemon ten to leave cleanly; this is both, with some to spare.
+const TAILSCALE_STOP_PATIENCE: Duration = Duration::from_secs(20);
+
+/// How soon the runtime looks again after asking a supervisor from another
+/// build to leave. It takes a couple of seconds to notice and up to ten to
+/// stop its daemon, and the reader is off the tailnet until one of this
+/// build replaces it.
+const TAILSCALE_RECHECK: Duration = Duration::from_secs(4);
+
+/// The Tailscale supervisor this session starts, so the switch in the
+/// Tailscale app actually brings the reader onto the tailnet.
+///
+/// Nothing else starts it. The app can only save what the owner chose;
+/// running a daemon needs the runtime's own privileges, and nothing on the
+/// reader runs it at boot. So the service is started when a session finds it
+/// switched on, and ended with the session like a Sync window, for the same
+/// reason: nothing Cobalt started may still be running once the stock reader
+/// is.
+///
+/// The one exception is the owner's to make. A reader asked to stay connected
+/// outside Cobalt gets a supervisor of its own on the root filesystem, which
+/// this session starts if none is running, adopts if one already is, and
+/// leaves alone when it ends.
+#[derive(Default)]
+struct TailscaleService {
+    /// What this session started and is still waiting on, with why: a
+    /// supervisor that ends with the session, or the short step that starts
+    /// one that does not.
+    running: Option<(Child, crate::tailscale::Want)>,
+    checked: Option<Instant>,
+    /// Set when the Tailscale app saved something that may change what should
+    /// be running, so a tap is answered at once.
+    asked: bool,
+    /// When a start that failed may be tried again.
+    retry_after: Option<Instant>,
+    /// Whether this session has cleared what an earlier one may have left.
+    swept: bool,
+    /// What ended waiting on the owner, so it is not started again until
+    /// they have done something.
+    settled: crate::tailscale::Settled,
+}
+
+impl TailscaleService {
+    fn tend(&mut self, online: bool) {
+        use crate::tailscale::{Standing, Want};
+        let asked = std::mem::take(&mut self.asked);
+        if asked {
+            // A tap is the owner trying again, so it does not wait out a
+            // failure, and whatever could not be arranged last time is asked
+            // for again.
+            self.retry_after = None;
+            self.settled.asked(self.running.is_some());
+            crate::tailscale::try_staying_again();
+        }
+        if let Some((started, want)) = &mut self.running {
+            match started.try_wait() {
+                // It reads the app's choices itself while it runs.
+                Ok(None) => return,
+                Ok(Some(status)) if !status.success() => {
+                    trace("tailscale did not come up; trying again later");
+                    self.retry_after = Some(Instant::now() + TAILSCALE_RETRY);
+                    self.settled.failed();
+                }
+                Ok(Some(_)) => self.settled.ended(*want),
+                Err(_) => {}
+            }
+            // Looked at again now rather than at the next interval: the step
+            // that starts a kept supervisor ends in a second or two, and what
+            // it left decides what happens next.
+            self.running = None;
+        } else if !asked
+            && self
+                .checked
+                .is_some_and(|at| at.elapsed() < TAILSCALE_CHECK)
+        {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        if !std::mem::replace(&mut self.swept, true) {
+            // A session that ended badly can leave a daemon with nobody
+            // watching it and its names in the hosts file. A supervisor kept
+            // on purpose is not that, and the sweep leaves it alone.
+            crate::tailscale::try_staying_again();
+            crate::tailscale::sweep();
+        }
+        match crate::tailscale::standing() {
+            Standing::Nothing => {}
+            // Adopted as it stands. Starting a second beside it would give
+            // the reader two daemons fighting over one tunnel.
+            Standing::Kept => return,
+            Standing::Stale => {
+                // From another build of the runtime, so its pins and its
+                // rules may not be this one's. Asked to leave, and looked for
+                // again shortly, when one of this build can be started.
+                if let Err(error) = crate::tailscale::ask_to_stop() {
+                    trace(&format!("could not ask tailscale to stop: {error}"));
+                }
+                self.checked = Instant::now().checked_sub(TAILSCALE_CHECK - TAILSCALE_RECHECK);
+                return;
+            }
+        }
+        let Some(want) = crate::tailscale::wanted() else {
+            return;
+        };
+        // Its status already says what it is waiting for, and nothing but
+        // the owner changes that. A supervisor kept outside the session is
+        // not this one's child, so for it the status is all there is to go
+        // by, and one that stopped for any other reason is started again.
+        let waiting = want == Want::Stay && crate::tailscale::waits_on_the_owner();
+        if self.settled.holds(want, waiting) {
+            return;
+        }
+        if self.retry_after.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        if want != Want::SignOut && !online {
+            crate::tailscale::waiting_for_wifi();
+            return;
+        }
+        crate::tailscale::forget_stop_request();
+        let started = std::env::current_exe().and_then(|runtime| {
+            use std::os::unix::process::CommandExt;
+            Command::new(runtime)
+                .args(want.arguments())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                // Its own group, so a signal meant for the session cannot
+                // take the supervisor down and leave the daemon behind.
+                .process_group(0)
+                .spawn()
+        });
+        match started {
+            Ok(supervisor) => {
+                trace(&format!("tailscale started ({want:?})"));
+                self.running = Some((supervisor, want));
+            }
+            Err(error) => trace(&format!("tailscale could not start: {error}")),
+        }
+    }
+
+    /// Ends the service this session started, before the reader is handed
+    /// back.
+    ///
+    /// Asked first, so the daemon leaves the tailnet cleanly and takes its
+    /// interface, its routes and its names with it before the stock reader
+    /// restarts the radio underneath. A supervisor that has not stopped by the
+    /// deadline is ended, and whatever it left is swept up after it.
+    ///
+    /// A supervisor the owner asked to keep is not this session's to end. It
+    /// was started detached, it is found by none of this, and the sweep
+    /// leaves a daemon alone while its supervisor is alive.
+    fn finish(&mut self) {
+        if let Some((mut started, want)) = self.running.take() {
+            // Only a supervisor that ends with the session is asked to stop.
+            // The same request left for the step that starts a kept one
+            // would be read by the supervisor it has just started.
+            let ends_with_session = want == crate::tailscale::Want::Run;
+            if ends_with_session && matches!(started.try_wait(), Ok(None)) {
+                if let Err(error) = crate::tailscale::ask_to_stop() {
+                    trace(&format!("could not ask tailscale to stop: {error}"));
+                }
+            }
+            let deadline = Instant::now() + TAILSCALE_STOP_PATIENCE;
+            while matches!(started.try_wait(), Ok(None)) {
+                if Instant::now() >= deadline {
+                    let _ignored = kobo_abi::process_group::signal(
+                        started.id(),
+                        kobo_abi::process_group::SIGKILL,
+                    );
+                    let _ignored = started.wait();
+                    trace("tailscale did not stop in time and was ended");
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            if ends_with_session {
+                crate::tailscale::forget_stop_request();
+            }
+        }
+        // Also when nothing was started here: the daemon runs in a group of
+        // its own, so this is what ends one whose supervisor was killed.
+        crate::tailscale::sweep();
+    }
+}
+
 /// Reads the clock, the radio and the gauge, no more often than it needs to.
 ///
 /// Held by the session rather than read per frame. Every reading here is from
@@ -504,6 +772,8 @@ struct Reading {
     battery: Option<kobo_ui::Percent>,
     charging: bool,
     signal: kobo_ui::Signal,
+    /// Whether the Tailscale tunnel is up.
+    tailnet: bool,
 }
 
 impl Reading {
@@ -515,6 +785,7 @@ impl Reading {
             self.signal,
             bluetooth,
         )
+        .with_tailnet(self.tailnet)
     }
 }
 
@@ -588,6 +859,9 @@ fn read_status() -> (Reading, kobo_hal::network::LinkState) {
         },
         battery: battery.map(|battery| kobo_ui::Percent::new(battery.percent)),
         charging: battery.is_some_and(|battery| battery.charging),
+        // Read with the rest and from the same kind of place: one file the
+        // kernel publishes and one small file the supervisor writes.
+        tailnet: crate::tailscale::connected(),
     };
     (reading, link)
 }
@@ -716,6 +990,8 @@ enum Event {
     Touch(TouchEvent),
     /// A button or orientation report from the `gpio-keys` node.
     Gpio(GpioEvent),
+    /// A key pressed on a keyboard connected to the reader.
+    Key(kobo_protocol::KeyPress),
     App(u64, Box<Frame>),
     /// An application's end of the socket closed.
     AppGone(u64),
@@ -1033,6 +1309,11 @@ pub fn present(
         pump_gpio(session, &taps);
     }
 
+    // A keyboard is watched for from the start of the session rather than
+    // when an application asks, because the runtime's own text fields take
+    // its keys too, and because one can connect at any moment afterwards.
+    pump_keys(&taps);
+
     // Which page key means "forward" depends on how the reader is held. At
     // the profile's reference pose (buttons on the right, on the Libra 2)
     // key 194 pages forward and 193 pages back, read off the hardware: with
@@ -1110,6 +1391,7 @@ pub fn present(
     // Held out here rather than in the session, so that teardown can stop a
     // sync still running while the watchdog is fed and the radio is still up.
     let mut sync_windows = SyncWindows::default();
+    let mut tailscale = TailscaleService::default();
     let application_outcome = if consented {
         host_applications(
             application,
@@ -1124,6 +1406,7 @@ pub fn present(
             launch_painter,
             launch_started,
             &mut sync_windows,
+            &mut tailscale,
         )
     } else {
         // Not an error. The owner was asked and answered, and everything below
@@ -1155,6 +1438,10 @@ pub fn present(
     // running would write to the card the reader is about to scan, on a core
     // it needs to start, through a radio that is about to go.
     sync_windows.finish();
+    // And before the stock reader restarts the radio's supplicant: a tunnel
+    // still up through that would be left holding routes for an interface
+    // that is about to go, and a daemon nobody is watching.
+    tailscale.finish();
     // A session closed within seconds of opening can still be inside the
     // recovery's settle window, so this may wait. It waits beating, and it has
     // to: the radio cannot be handed back while it is still being restored.
@@ -2187,6 +2474,13 @@ struct Hosted {
     /// belongs to the application that asked for it: leaving and coming back
     /// finds it where the owner left it, half typed.
     typing: Option<TextField>,
+    /// Whether this application asked for the keys of a connected keyboard.
+    ///
+    /// Not listening until it says so, because an application built before
+    /// keyboards has no reading for a key and would end on the first one.
+    listening: bool,
+    /// Whether this application asked to be told how the reader is held.
+    watching_hold: bool,
 }
 
 /// A text field the runtime holds for one application. See
@@ -2462,6 +2756,7 @@ fn host_applications(
     launch_painter: Option<Painter>,
     launch_started: Instant,
     sync_windows: &mut SyncWindows,
+    tailscale: &mut TailscaleService,
 ) -> Result<String, String> {
     // Keep the pre-takeover capture alive across every ordinary return. The
     // independent watchdog uses its saved record if this process cannot unwind.
@@ -2471,6 +2766,10 @@ fn host_applications(
     // keeps "forward" pointing forward even though the image does not rotate
     // yet.
     let mut forward_is_194 = forward_is_194;
+    // Upright or on its side, once the reader has said. Nothing is assumed
+    // of a reader that has not: one with no sensor never says, and an
+    // application that asks is told exactly that.
+    let mut way_up: Option<kobo_ui::Orientation> = None;
     let catalogue = application
         .parent()
         .map_or_else(|| PathBuf::from("/tmp"), Path::to_path_buf);
@@ -2600,6 +2899,8 @@ fn host_applications(
         let mut visited: Vec<String> = Vec::new();
         let mut ceiling = Instant::now() + limits.ceiling;
         let mut last_activity = Instant::now();
+        let mut awake_for_others = crate::tailscale::AwakeForOthers::default();
+        let mut was_held = false;
         // Set when Back has been handed to an application that asked for it,
         // and cleared by the next screen that application draws. The reader's
         // way out is never left waiting on an application: if this is still
@@ -2675,6 +2976,7 @@ fn host_applications(
                 )?;
             }
             sync_windows.tend(status.online());
+            tailscale.tend(status.online());
             if power.state() != kobod::power::State::Awake {
                 slept = true;
             }
@@ -2773,6 +3075,23 @@ fn host_applications(
                 last_activity = now;
                 ceiling = now + limits.ceiling;
             }
+            // A reader other devices are sending their traffic through is in
+            // use with nobody touching it, so neither limit ends the session
+            // under them. The idle clock itself is left running: it is also
+            // what lets a found update be applied to a quiet panel, and a
+            // reader held for a week should still get those.
+            let held = awake_for_others.holds(now);
+            if held != was_held {
+                was_held = held;
+                trace(if held {
+                    "staying open: other devices send traffic through this reader"
+                } else {
+                    "no longer staying open for other devices"
+                });
+            }
+            if held {
+                ceiling = now + limits.ceiling;
+            }
             if now >= ceiling {
                 return Ok(finish(
                     &apps,
@@ -2781,7 +3100,7 @@ fn host_applications(
                 ));
             }
             let idle_at = last_activity + limits.idle;
-            if now >= idle_at && power.state() == kobod::power::State::Awake {
+            if now >= idle_at && !held && power.state() == kobod::power::State::Awake {
                 match begin_power(
                     &mut power,
                     &apps,
@@ -2844,6 +3163,10 @@ fn host_applications(
                 .saturating_duration_since(now)
                 .min(if power.state() == kobod::power::State::Preparing {
                     Duration::from_millis(50)
+                } else if held {
+                    // The idle limit is not being waited for, and a limit
+                    // already passed would otherwise make this no wait at all.
+                    BEAT_INTERVAL
                 } else {
                     (last_activity + limits.idle).saturating_duration_since(now)
                 })
@@ -2915,8 +3238,63 @@ fn host_applications(
                         )?;
                     }
                 }
+                // Typing is somebody using the reader, so it restarts the
+                // idle clock as a tap does, and a key on a sleeping panel
+                // wakes it and is spent doing so, as a page key is.
+                //
+                // Only the application in front hears a key, and only if it
+                // asked to: what is typed for one application is not for
+                // another to overhear. A text field the runtime is drawing
+                // takes the key itself, so a keyboard works in every
+                // application's fields whether or not that application has
+                // ever heard of one.
+                Ok(Event::Key(press)) => {
+                    last_activity = Instant::now();
+                    if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
+                        apply_power_effect(&mut apps, effect)?;
+                        continue;
+                    }
+                    let Some(index) = index_of(&apps, front) else {
+                        continue;
+                    };
+                    if apps[index].typing.is_some() {
+                        if matches!(key_into(&mut apps[index], press)?, Tap::Redraw) {
+                            pressed = None;
+                            release_due = None;
+                            repaint(
+                                &mut apps,
+                                front,
+                                display,
+                                whole_screen,
+                                &mut surface,
+                                &mut panel,
+                                &home,
+                                &mut status,
+                            )?;
+                        }
+                    } else if apps[index].listening
+                        && apps[index].protocol >= kobo_protocol::KEYBOARD_VERSION
+                    {
+                        apps[index].send(kobo_protocol::Message::Key(press))?;
+                    }
+                }
                 Ok(Event::Gpio(event)) => {
                     last_activity = Instant::now();
+                    // Every application that asked hears a new way up, in
+                    // front or not: it is a fact about the reader rather
+                    // than something done to one screen, and an application
+                    // behind another should come back the right way round.
+                    if let GpioEvent::Orientation(way) = event {
+                        let said = kobod::navigation::held(way).or(way_up);
+                        if said != way_up {
+                            way_up = said;
+                            for app in apps.iter_mut().filter(|app| app.watching_hold) {
+                                app.send(kobo_protocol::Message::Held {
+                                    orientation: way_up,
+                                })?;
+                            }
+                        }
+                    }
                     match event {
                         // On the press, not the release: a page turn should
                         // not wait for a finger to lift. Only the foreground
@@ -3126,8 +3504,9 @@ fn host_applications(
                                     let metrics = metrics_for(current);
                                     let logical_metrics = metrics.oriented(orientation);
                                     let layout = current.layout_with(&logical_metrics, &chrome);
-                                    if let Some(logical_rect) =
-                                        layout.pressed_control(logical_x, logical_y)
+                                    if let Some(logical_rect) = layout
+                                        .pressed_control(logical_x, logical_y)
+                                        .map(|rect| drawn_control(&layout, rect, &logical_metrics))
                                     {
                                         let rect = physical_feedback_rect(
                                             logical_rect,
@@ -3452,6 +3831,17 @@ fn host_applications(
                             // finished its work has a finished screen waiting,
                             // rather than the reader watching it be rebuilt.
                         }
+                        Message::ListenForKeys { listening } => {
+                            apps[index].listening = listening;
+                        }
+                        Message::WatchOrientation { watching } => {
+                            apps[index].watching_hold = watching;
+                            if watching && apps[index].protocol >= kobo_protocol::HOLD_VERSION {
+                                apps[index].send(kobo_protocol::Message::Held {
+                                    orientation: way_up,
+                                })?;
+                            }
+                        }
                         Message::SetOrientation(orientation) => {
                             apps[index].orientation = orientation;
                             redraw_field(&mut apps[index]);
@@ -3590,36 +3980,6 @@ fn host_applications(
                                 }
                                 battery_read_at = Instant::now();
                             }
-                            // Once caller identity and declared capabilities
-                            // pass, drive the light before forming the reply so
-                            // the application is told what the hardware
-                            // actually took. Percentages do not divide evenly
-                            // into every control's range.
-                            if !not_declared {
-                                if let Some(light) = &frontlight {
-                                    match request {
-                                        kobo_protocol::DeviceRequest::SetFrontlight { percent }
-                                            if apps[index]
-                                                .declared
-                                                .holds(Capability::FrontlightControl)
-                                                && services.may(Capability::FrontlightControl) =>
-                                        {
-                                            match light.set(percent) {
-                                                Ok(set) => services.observe_frontlight(set),
-                                                Err(error) => {
-                                                    trace(&format!("frontlight refused: {error}"));
-                                                }
-                                            }
-                                        }
-                                        kobo_protocol::DeviceRequest::ReadFrontlight => {
-                                            if let Some(percent) = light.percent() {
-                                                services.observe_frontlight(percent);
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
                             // What a notice request leaves to do once it has
                             // been answered: the launcher hears its answer
                             // before the list that follows from it.
@@ -3663,6 +4023,20 @@ fn host_applications(
                                             kobo_protocol::DenyReason::Busy,
                                         )
                                     }
+                                    // Reached only once the caller's
+                                    // declaration, the battery and the
+                                    // backend have all allowed it, so the
+                                    // lamp is never moved for a request that
+                                    // is then refused.
+                                    kobo_protocol::DeviceRequest::SetFrontlight { .. }
+                                    | kobo_protocol::DeviceRequest::ReadFrontlight
+                                    | kobo_protocol::DeviceRequest::SetWarmth { .. }
+                                    | kobo_protocol::DeviceRequest::ReadWarmth => light_request(
+                                        frontlight,
+                                        display.profile().warmth,
+                                        &request,
+                                        &mut services,
+                                    ),
                                     kobo_protocol::DeviceRequest::ReadBluetooth => {
                                         bluetooth.as_ref().map_or(
                                             kobo_protocol::DeviceResult::Denied(
@@ -3938,14 +4312,21 @@ fn host_applications(
                                     // Bluetooth scan does. The application
                                     // paints its progress screen before
                                     // asking, and nothing else is served
-                                    // while the installation is replaced,
-                                    // which is exactly the quiet wanted.
+                                    // while the release is fetched and
+                                    // staged, which is exactly the quiet
+                                    // wanted. It becomes the installation
+                                    // at the next start, not here.
                                     // The heartbeat is not quiet, though: a
                                     // release takes longer to fetch and
                                     // unpack than the watchdog waits.
+                                    //
+                                    // Settings checked the signed manifest
+                                    // before asking, and the runtime checks it
+                                    // again: what replaces the installation is
+                                    // not decided by an application's word.
                                     kobo_protocol::DeviceRequest::Update { url, sha256 } => {
                                         match while_beating(watchdog, || {
-                                            crate::update::apply(url, sha256)
+                                            crate::update::apply_requested(url, sha256)
                                         }) {
                                             Ok(()) => kobo_protocol::DeviceResult::Done,
                                             Err(error) => {
@@ -4240,6 +4621,17 @@ fn host_applications(
                             {
                                 sync_windows.asked = true;
                             }
+                            // The same for Tailscale: its switch and its
+                            // requests are saved words the runtime acts on.
+                            if apps[index].name == "tailscale"
+                                && matches!(
+                                    &request,
+                                    kobo_protocol::StoreRequest::Save { key, .. }
+                                        if crate::tailscale::asks_for_the_service(key)
+                                )
+                            {
+                                tailscale.asked = true;
+                            }
                             reply(
                                 &mut apps[index],
                                 frame.request_id,
@@ -4351,6 +4743,8 @@ fn host_applications(
                         | Message::StoreResult(_)
                         | Message::CoverChanged { .. }
                         | Message::PageTurn { .. }
+                        | Message::Key(_)
+                        | Message::Held { .. }
                         | Message::Notices(_)
                         | Message::OpenDocument { .. }
                         | Message::ShellEvent(_) => {
@@ -5174,6 +5568,8 @@ fn start_application(
         started: opening,
         used: Instant::now(),
         typing: None,
+        listening: false,
+        watching_hold: false,
     });
     Ok(id)
 }
@@ -5388,6 +5784,44 @@ fn physical_feedback_rect(
             height: rect.width,
         },
     }
+}
+
+/// The shape a press is drawn on, which for a row's button is its outline
+/// rather than its target.
+///
+/// A row's button answers anywhere in the full height of the row, so a finger
+/// that lands beside the outline still finds it, but the painter strokes an
+/// outline only a line of type tall in the middle of that target. Inverting
+/// the target put a black slab above and below the button, three times its
+/// height on a row with a long summary, as the Store's Update buttons showed.
+///
+/// These lines repeat the painter's `RowButton` arm in kobo-ui on purpose.
+/// Store apps link the painter, and any edit to that file moves the panic
+/// locations compiled into every one of them, so a fix there would have
+/// republished every app for something only the runtime draws. A test paints
+/// a row with the real painter and holds this outline to its stroke.
+fn drawn_control(
+    layout: &Layout,
+    rect: kobo_ui::Rect,
+    metrics: &kobo_ui::DisplayMetrics,
+) -> kobo_ui::Rect {
+    let row_button = layout
+        .nodes
+        .iter()
+        .any(|node| node.rect == rect && matches!(node.kind, LayoutKind::RowButton(_)));
+    if !row_button {
+        return rect;
+    }
+    kobo_ui::with_text_scale(metrics.text_scale, || {
+        let line = kobo_ui::FontSize::Body.line_height();
+        let tight = metrics.space(kobo_ui::Space::Tight);
+        let height = rect.height.min(line + tight * 2);
+        kobo_ui::Rect {
+            y: rect.y + (rect.height - height) / 2,
+            height,
+            ..rect
+        }
+    })
 }
 
 fn feedback_kind(layout: &Layout, rect: kobo_ui::Rect) -> FeedbackKind {
@@ -5971,9 +6405,35 @@ fn type_into(
     let action = screen
         .layout_with(&metrics_for(screen).oriented(app.orientation), chrome)
         .hit_test(x, y);
+    step_field(app, screen, action.is_some(), |field| {
+        action.and_then(|action| field.press(action))
+    })
+}
+
+/// Routes one key of a connected keyboard to the text field the runtime is
+/// holding for `app`, exactly as a tap on the field's own keys is routed.
+fn key_into(app: &mut Hosted, press: kobo_protocol::KeyPress) -> Result<Tap, String> {
+    let Some(screen) = visible(app) else {
+        return Ok(Tap::Handled);
+    };
+    step_field(app, &screen, true, |field| field.key(press))
+}
+
+/// Applies one step to `app`'s text field, however it was asked for: a tap
+/// on a key drawn on the panel or a key pressed on a connected keyboard.
+///
+/// `meant` says whether the owner did something that asks for the panel, as
+/// opposed to touching nothing in particular. `screen` is what is on the
+/// panel now, kept there once the field is answered.
+fn step_field(
+    app: &mut Hosted,
+    screen: &Screen,
+    meant: bool,
+    step: impl FnOnce(&mut kobod::text_entry::Field) -> Option<kobod::text_entry::Step>,
+) -> Result<Tap, String> {
     match app.typing.take() {
         Some(TextField::Open(request_id, mut field, drawn)) => {
-            match action.and_then(|action| field.press(action)) {
+            match step(&mut field) {
                 None => {
                     app.typing = Some(TextField::Open(request_id, field, drawn));
                     Ok(Tap::Handled)
@@ -6010,7 +6470,7 @@ fn type_into(
         // The application has not drawn since its field was answered. A tap
         // is the owner asking for the panel back, so it gets what the
         // application last drew.
-        Some(TextField::Answered(_)) if action.is_some() => Ok(Tap::Redraw),
+        Some(TextField::Answered(_)) if meant => Ok(Tap::Redraw),
         held => {
             app.typing = held;
             Ok(Tap::Handled)
@@ -6388,6 +6848,18 @@ impl TouchSink {
             let _ignored = sender.send(Event::Gpio(event));
         }
     }
+
+    /// Same policy again: a key typed between applications is dropped, so
+    /// the end of a word cannot land in whatever opens next.
+    fn send_key(&self, press: kobo_protocol::KeyPress) {
+        let guard = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sender) = guard.as_ref() {
+            let _ignored = sender.send(Event::Key(press));
+        }
+    }
 }
 
 fn pump_touch(touch: &mut TouchSession, sink: &TouchSink) {
@@ -6413,6 +6885,20 @@ fn pump_gpio(buttons: &mut GpioSession, sink: &TouchSink) {
     thread::spawn(move || {
         while let Ok(event) = events.recv() {
             sink.send_gpio(event);
+        }
+    });
+}
+
+/// One thread carrying the keys of every connected keyboard into the loop,
+/// for the whole panel session, mirroring [`pump_gpio`].
+fn pump_keys(sink: &TouchSink) {
+    let Some(presses) = kobo_hal::keys::Keyboards::watch().take_presses() else {
+        return;
+    };
+    let sink = sink.clone();
+    thread::spawn(move || {
+        while let Ok(press) = presses.recv() {
+            sink.send_key(press);
         }
     });
 }
@@ -6502,6 +6988,9 @@ mod tests;
 
 #[cfg(test)]
 mod hosting_tests;
+
+#[cfg(test)]
+mod light_tests;
 
 #[cfg(test)]
 mod text_field_tests;

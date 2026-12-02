@@ -104,6 +104,16 @@ const MAX_PICTURE_NAME: usize = 512;
 /// is another round trip through the runtime to get through it.
 const FORMULA_PASS: Duration = Duration::from_millis(60);
 
+/// How long one pass may spend reading the book for a word.
+///
+/// The same sixty milliseconds a pass of formulae is given, for the same
+/// reason: it is a third of the deadline spent, with the rest left for the
+/// block the pass was in the middle of when the clock ran out. A megabyte of
+/// novel is read through in about one of these on the reader, so most
+/// searches are a single pass and the budget only matters for the long books
+/// it exists for.
+const FIND_PASS: Duration = Duration::from_millis(60);
+
 /// Typesets one formula, or nothing when this build cannot draw.
 ///
 /// Without the feature there is no rasteriser and no fonts to draw with, and
@@ -190,14 +200,31 @@ pub struct BookView {
     /// Where the open document was fetched from, when it came off the web.
     ///
     /// Every picture it names is resolved against this, and only pictures that
-    /// resolve to the same host are asked for.
+    /// resolve to the same host are asked for, unless [`Self::picture_hosts`]
+    /// says otherwise.
     origin: Option<String>,
+    /// Where the open document's pictures may come from.
+    picture_hosts: PictureHosts,
     /// Pictures named by the document that have still to be asked for.
     wanted: VecDeque<String>,
     /// The fetch in flight, and what it is for.
     fetching: Option<(TaskId, String)>,
     /// Some formulas in the open HTML were left as text past the picture budget.
     formulae_as_text: bool,
+    /// The task carrying a search of the book forward, if one is in flight.
+    searching: Option<TaskId>,
+    /// Whether the application has said it forwards what a copy needs.
+    copies: bool,
+    /// The copy of the reader's notes being made for a computer, while its
+    /// screen is up.
+    copy: Option<kobo_sdk::exports::Export>,
+    /// The title the page was last drawn under.
+    ///
+    /// A file that does not name itself is known by what its shelf calls it,
+    /// and the shelf's name reaches this view only as the title each screen
+    /// is drawn with. It is kept so a copy of the notes can be called after
+    /// the book rather than after nothing.
+    titled: std::cell::RefCell<String>,
 }
 
 impl BookView {
@@ -218,6 +245,26 @@ impl BookView {
             next_handle: base,
             ..Self::default()
         }
+    }
+
+    /// The same view, offering a copy of the reader's notes from the notes
+    /// list.
+    ///
+    /// For an application that forwards its `on_save` answers to
+    /// [`BookView::saved`] and its `on_shelf` answers to
+    /// [`BookView::shelved`]. A copy is written to the application's own
+    /// shelf and offered to a paired computer only once the runtime has
+    /// acknowledged it, and those acknowledgements arrive at the application.
+    /// One that does not pass them on would leave the copy saying it was
+    /// being saved for ever, so the control is not drawn until this is asked
+    /// for.
+    #[must_use]
+    pub fn keeping_copies(mut self) -> Self {
+        self.copies = true;
+        if let Some(reader) = &mut self.reader {
+            reader.offer_copy(true);
+        }
+        self
     }
 
     /// A view holding a document somebody else opened.
@@ -306,6 +353,7 @@ impl BookView {
             }
         }
         reader.set_pictures(self.reserved.clone(), &metrics);
+        reader.offer_copy(self.copies);
         self.reader = Some(reader);
         // Handed to the runtime rather than started here. Opening has already
         // spent its parse and its pagination, and a plate on top of that is
@@ -366,6 +414,12 @@ impl BookView {
     ///
     /// Returns whether anything readable came out of the markup. `false` is a
     /// page with no prose in it at all, and the view is left holding nothing.
+    /// Lets pictures of documents opened from now on come from the hosts
+    /// given, rather than only the page's own: see [`PictureHosts`].
+    pub fn set_picture_hosts(&mut self, hosts: PictureHosts) {
+        self.picture_hosts = hosts;
+    }
+
     pub fn open_html(
         &mut self,
         context: &mut Context,
@@ -461,7 +515,7 @@ impl BookView {
             return;
         };
         while let Some(name) = self.wanted.pop_front() {
-            let Some(url) = picture_url(&origin, &name) else {
+            let Some(url) = picture_url_from(&origin, &name, self.picture_hosts) else {
                 continue;
             };
             // Not retried: a picture is worth one attempt. The page is already
@@ -566,7 +620,12 @@ impl BookView {
     /// The page to draw, titled.
     #[must_use]
     pub fn screen(&self, title: &str) -> Option<Screen> {
-        self.reader.as_ref().map(|reader| reader.screen(title))
+        let reader = self.reader.as_ref()?;
+        title.clone_into(&mut self.titled.borrow_mut());
+        Some(match &self.copy {
+            Some(copy) => copy.screen(),
+            None => reader.screen(title),
+        })
     }
 
     /// Offers an action to the open document.
@@ -579,6 +638,9 @@ impl BookView {
     /// had no room for one.
     pub fn act(&mut self, context: &mut Context, action: kobo_ui::ActionId) -> Option<Outcome> {
         let metrics = context.metrics();
+        if let Some(outcome) = self.copy_action(context, action) {
+            return Some(outcome);
+        }
         let outcome = match self.reader.as_mut()?.act_on(action, &metrics) {
             Outcome::Elsewhere => return None,
             handled => handled,
@@ -592,16 +654,160 @@ impl BookView {
         // are wanted, and a lane may have come free since the last one was
         // asked for.
         self.fetch_next(context);
+        self.carry_search(context);
         Some(outcome)
+    }
+
+    /// Answers the taps that belong to a copy of the notes: the one that asks
+    /// for it, and everything on its screen while that is up.
+    fn copy_action(&mut self, context: &mut Context, action: kobo_ui::ActionId) -> Option<Outcome> {
+        let reader = self.reader.as_mut()?;
+        if let Some(copy) = &mut self.copy {
+            if action == kobo_ui::ActionId::BACK {
+                // Back to the notes it was asked for from. A copy already
+                // acknowledged stays ready for the computer; one that was
+                // not is simply not offered.
+                self.copy = None;
+            } else if action == kobo_sdk::action_id("export-confirm")
+                || action == kobo_sdk::action_id("export-retry")
+            {
+                copy.begin(context);
+            }
+            // Nothing else on the panel is the reader's while this is up, so
+            // a page key pressed now does not turn a page nobody can see.
+            return Some(Outcome::Repaint);
+        }
+        if action != kobo_sdk::action_id(kobo_read::action::SAVE_COPY) || !self.copies {
+            return None;
+        }
+        let title = self.titled.borrow().clone();
+        let text = reader.notes_markdown(&title)?;
+        let named = reader
+            .document()
+            .title
+            .clone()
+            .filter(|named| !named.trim().is_empty())
+            .unwrap_or(title);
+        // Begun at once: the owner asked for the copy by name, and a second
+        // screen asking whether they meant it would only be in the way.
+        if let Ok(mut copy) = kobo_sdk::exports::Export::new(
+            &copy_title(&named),
+            kobo_sdk::exports::Format::Markdown,
+            text.into_bytes(),
+        ) {
+            copy.begin(context);
+            self.copy = Some(copy);
+        }
+        Some(Outcome::Repaint)
+    }
+
+    /// Takes the runtime's answer to a save, for a copy being made.
+    ///
+    /// Returns whether the answer was the copy's and its screen is worth
+    /// drawing again. An application passes every `on_save` answer here
+    /// before treating it as its own.
+    pub fn saved(
+        &mut self,
+        context: &mut Context,
+        key: &str,
+        result: &kobo_sdk::StoreResult,
+    ) -> bool {
+        self.copy
+            .as_mut()
+            .is_some_and(|copy| copy.on_save(context, key, result))
+    }
+
+    /// Takes the runtime's answer about a file on the application's shelf,
+    /// for a copy being made. As [`BookView::saved`], for `on_shelf`.
+    pub fn shelved(
+        &mut self,
+        context: &mut Context,
+        name: &str,
+        result: &kobo_sdk::StoreResult,
+    ) -> bool {
+        self.copy
+            .as_mut()
+            .is_some_and(|copy| copy.on_shelf(context, name, result))
+    }
+
+    /// Asks the runtime to call back so a search of the book can go on, if
+    /// one is under way and nothing is already carrying it.
+    ///
+    /// Asked again on every action as well as after every pass: a search
+    /// started when the runtime had no lane to spare would otherwise sit
+    /// saying it was searching for as long as the reader cared to watch.
+    fn carry_search(&mut self, context: &mut Context) {
+        if self.searching.is_none() && self.reader.as_ref().is_some_and(Reader::is_searching) {
+            self.searching = context.spawn(Task::Sleep { seconds: 0 });
+        }
+    }
+
+    /// Takes a finger held on the page.
+    ///
+    /// What an application forwards from `on_text_hold`, and all it has to do
+    /// to give its reader a dictionary, a highlight on one word and a note
+    /// beside it. A hold that landed on a word of the book opens that word's
+    /// screen and asks the runtime's dictionaries about it; any other hold is
+    /// offered to the reader as the plain action it also is, which is how the
+    /// list of paragraphs to mark is still reached from a heading or a quote.
+    ///
+    /// `None` when nothing is open or the hold was not the reader's, exactly
+    /// as [`BookView::act`] answers, so the application treats the two alike.
+    pub fn hold(
+        &mut self,
+        context: &mut Context,
+        action: kobo_ui::ActionId,
+        hit: kobo_sdk::TextHit,
+    ) -> Option<Outcome> {
+        let metrics = context.metrics();
+        let reader = self.reader.as_mut()?;
+        if action == kobo_sdk::action_id(kobo_read::action::MARKING) {
+            if let Some(word) = reader.hold(hit, &metrics) {
+                // A word the runtime will not take a question about has no
+                // answer on its way, and a screen left saying it is looking
+                // would say so for ever.
+                if !context.device().lookup_word(word.clone(), None::<String>) {
+                    reader.define(&word, Vec::new());
+                }
+                return Some(Outcome::Repaint);
+            }
+        }
+        self.act(context, action)
+    }
+
+    /// Takes the runtime's answer to a word this view asked about.
+    ///
+    /// Returns whether the screen changed and is worth redrawing.
+    /// Applications pass every device result here rather than filtering
+    /// first, as they do for [`BookView::took_light`]: an answer to something
+    /// else, or for a word the reader has already let go of, is ignored. A
+    /// refusal counts as an answer with nothing in it, because the question
+    /// is settled either way and the screen should stop saying it is looking.
+    pub fn took_definition(
+        &mut self,
+        request: &kobo_sdk::DeviceRequest,
+        result: &kobo_sdk::DeviceResult,
+    ) -> bool {
+        let kobo_sdk::DeviceRequest::LookupWord { word, .. } = request else {
+            return false;
+        };
+        let entries = match result {
+            kobo_sdk::DeviceResult::Dictionary { entries, .. } => entries.clone(),
+            _ => Vec::new(),
+        };
+        self.reader
+            .as_mut()
+            .is_some_and(|reader| reader.define(word, entries))
     }
 
     /// Carries the picture pipeline forward when one of its tasks lands.
     ///
     /// An application passes every finished task here; a task that was not
-    /// this view's comes back as [`Step::Elsewhere`] and costs two
-    /// comparisons. Two kinds of task are this view's: the sleep that carries
-    /// a plate from bytes to pixels a half-step at a time, and the fetch of a
-    /// picture a web page named but did not carry.
+    /// this view's comes back as [`Step::Elsewhere`] and costs three
+    /// comparisons. Three kinds of task are this view's: the sleep that
+    /// carries a plate from bytes to pixels a half-step at a time, the fetch
+    /// of a picture a web page named but did not carry, and the sleep that
+    /// carries a search of the book from one pass to the next.
     pub fn woke(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> Step {
         if let Some((_, name)) = self.fetching.take_if(|(id, _)| *id == task) {
             // A picture that will not come is a picture the page reads
@@ -619,6 +825,16 @@ impl BookView {
             } else {
                 Step::Quiet
             };
+        }
+        if self.searching == Some(task) {
+            self.searching = None;
+            let metrics = context.metrics();
+            let changed = self
+                .reader
+                .as_mut()
+                .is_some_and(|reader| reader.search_on(FIND_PASS, &metrics));
+            self.carry_search(context);
+            return if changed { Step::Repaint } else { Step::Quiet };
         }
         if self.plating != Some(task) {
             return Step::Elsewhere;
@@ -1017,6 +1233,38 @@ impl BookView {
         if let Some((task, _)) = self.fetching.take() {
             context.cancel(task);
         }
+        if let Some(task) = self.searching.take() {
+            context.cancel(task);
+        }
+        self.copy = None;
+    }
+}
+
+/// What a copy of a book's notes is called, which becomes its file name on
+/// the computer that receives it.
+///
+/// The book's name and what the file is, cut to fit the offer and with
+/// nothing in it a file name cannot carry.
+fn copy_title(book: &str) -> String {
+    const LONGEST: usize = 200;
+    let clean: String = book
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let clean = clean.trim();
+    let mut end = clean.len().min(LONGEST);
+    while !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    match clean[..end].trim() {
+        "" => "Notes".to_owned(),
+        name => format!("{name} notes"),
     }
 }
 
@@ -1033,8 +1281,36 @@ impl BookView {
 /// Explicit HTTPS ports are supported, but an absolute image must use the
 /// document's effective port. Root-relative paths stay on that origin.
 /// Parent traversal, credentials and protocol-relative URLs are refused.
+///
+/// An application that reads only what its owner chose to follow can widen
+/// this with [`picture_url_from`].
 #[must_use]
 pub fn picture_url(origin: &str, name: &str) -> Option<String> {
+    picture_url_from(origin, name, PictureHosts::OwnSite)
+}
+
+/// Where an article's pictures may be fetched from.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PictureHosts {
+    /// The page's own host and its sub-domains, and nowhere else: see
+    /// [`picture_url`].
+    #[default]
+    OwnSite,
+    /// Any public web host as well, on the standard HTTPS port.
+    ///
+    /// For a reader of feeds its owner chose to follow. Publishers keep their
+    /// pictures on a separate image host far more often than not: every
+    /// newsletter on one large platform does, so under [`Self::OwnSite`] its
+    /// articles showed captions with nothing above them. The owner chose this
+    /// knowing a picture can also be a publisher's read receipt. What stays
+    /// refused is the reader's own network: an address written as numbers, a
+    /// name with no dot in it, and the names only a home network answers.
+    Public,
+}
+
+/// [`picture_url`], with the hosts a picture may come from given.
+#[must_use]
+pub fn picture_url_from(origin: &str, name: &str, hosts: PictureHosts) -> Option<String> {
     if name.is_empty() || name.len() > MAX_PICTURE_NAME {
         return None;
     }
@@ -1044,7 +1320,11 @@ pub fn picture_url(origin: &str, name: &str) -> Option<String> {
         let host = target.host.to_ascii_lowercase();
         let home_host = home.host.to_ascii_lowercase();
         let same = host == home_host || host.ends_with(&format!(".{home_host}"));
-        return (same && target.port == home.port).then(|| name.to_owned());
+        if same && target.port == home.port {
+            return Some(name.to_owned());
+        }
+        let public = hosts == PictureHosts::Public && target.port == 443 && is_public_name(&host);
+        return public.then(|| name.to_owned());
     }
     if name.contains("://") || name.starts_with("//") || name.starts_with("data:") {
         return None;
@@ -1070,6 +1350,34 @@ pub fn picture_url(origin: &str, name: &str) -> Option<String> {
     };
     kobo_net::parse(&resolved).ok()?;
     Some(resolved)
+}
+
+/// Whether a host is a name on the public web rather than something on the
+/// reader's own network.
+///
+/// By its shape alone, since nothing is looked up here: an address written
+/// as numbers is refused whatever it is, because a public picture has a
+/// name and a router does not need one, and so are a bare name and the
+/// suffixes home networks hand out.
+fn is_public_name(host: &str) -> bool {
+    const HOME: [&str; 7] = [
+        ".local",
+        ".lan",
+        ".home",
+        ".internal",
+        ".intranet",
+        ".localhost",
+        ".home.arpa",
+    ];
+    let host = host.trim_end_matches('.');
+    let numeric = host.starts_with('[')
+        || host.contains(':')
+        || host.parse::<std::net::Ipv4Addr>().is_ok()
+        || host
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| last.chars().all(|c| c.is_ascii_digit()));
+    !numeric && host.contains('.') && !HOME.iter().any(|suffix| host.ends_with(suffix))
 }
 
 /// The box an illustration is fitted into, in pixels.
@@ -1143,7 +1451,7 @@ mod tests {
         );
     }
 
-    use super::{picture_url, pictures_in, BookView, Step};
+    use super::{picture_url, picture_url_from, pictures_in, BookView, PictureHosts, Step};
     use kobo_doc::{Block, Document};
     use kobo_read::{Memory, Reader};
     use kobo_sdk::{Command, Context, PictureHandle, Task, TaskError, TaskId, TaskOutcome};
@@ -1309,6 +1617,39 @@ mod tests {
     /// A page can name anything at all, and most of it is not a picture this
     /// device is willing to go and get. The rule is the page's own host: what
     /// a document refers to is fetched from where the document came from.
+    #[test]
+    fn a_reader_of_followed_feeds_takes_pictures_from_public_hosts_and_never_the_home_network() {
+        let origin = "https://www.slowboring.com/p/permitting";
+        let cdn = "https://substackcdn.com/image/fetch/$s_!woHD!,w_1456,c_limit,f_auto/https%3A%2F%2Fexample.s3.amazonaws.com%2Fa.jpeg";
+        assert_eq!(picture_url(origin, cdn), None);
+        assert_eq!(
+            picture_url_from(origin, cdn, PictureHosts::Public).as_deref(),
+            Some(cdn)
+        );
+        for refused in [
+            "https://192.168.1.1/a.png",
+            "https://10.0.0.2/a.png",
+            "https://[fe80::1]/a.png",
+            "https://router/a.png",
+            "https://printer.local/a.png",
+            "https://nas.lan/a.png",
+            "https://box.home.arpa/a.png",
+            "https://images.example.com:8443/a.png",
+            "http://images.example.com/a.png",
+            "//images.example.com/a.png",
+        ] {
+            assert_eq!(
+                picture_url_from(origin, refused, PictureHosts::Public),
+                None,
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            picture_url_from(origin, "/img/a.png", PictureHosts::Public).as_deref(),
+            Some("https://www.slowboring.com/img/a.png")
+        );
+    }
+
     #[test]
     fn a_picture_address_that_leaves_the_page_is_refused() {
         let origin = "https://arxiv.org/html/2401.00001v2/";

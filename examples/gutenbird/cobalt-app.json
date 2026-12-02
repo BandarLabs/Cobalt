@@ -3,11 +3,11 @@
   "display_name": "Gutenbird",
   "short_label": "Gutenbird",
   "summary": "Download free books from Project Gutenberg and other libraries, and read them offline.",
-  "version": "1.0.33",
+  "version": "1.0.37",
   "glyph": "book-download",
   "capabilities": [
     "network",
     "frontlight-control"
   ],
-  "release_notes": "In landscape, a book's details start on the page after the cover when the cover fills the first one, instead of running off the bottom of the screen."
+  "release_notes": "Books that set their own line spacing read at normal spacing, not double spaced."
 }

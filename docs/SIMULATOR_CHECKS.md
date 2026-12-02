@@ -81,6 +81,20 @@ from the same moment, so a run can be placed on any day. The status bar
 follows `clock advance` steps; an application's clock does not, so restart
 the simulator to move an application to another day.
 
+## The front light
+
+`device frontlight 40` and `device warmth 70` move the simulated light, as
+the inspector's two fields do, and `/device` reports both as
+`frontlightPercent` and `warmthPercent`. Warmth has eleven settings and starts
+in the middle, so a value between two lands on the nearer.
+
+Warmth is simulated only where the selected profile maps one. Under any other
+profile, for example `KOBO_SIM_PROFILE=nia-382`, a warmth request is refused
+as unsupported the way the runtime refuses it on that reader, `warmthPercent`
+is null and `device warmth` is an error, which is how a page's words for a
+reader whose warmth cannot be set are checked. The sweep runs every route
+under the default profile, so that state is checked by hand or in unit tests.
+
 ## Built-in apps and the library
 
 Books, Settings, Terminal, Launcher and Store hold what the runtime gives
@@ -89,6 +103,17 @@ them, so they can be checked like any Store app:
 documents from the `library` folder beside the per-app shelves
 (`$KOBO_SIM_DATA/library`, or `$TMPDIR/cobalt-sim-data/library`). The sweep
 puts a sample EPUB there for Books.
+
+The launcher shows What's new only when `examples/launcher/whats-new.txt` is
+for the running version. In a debug build `KOBO_LAUNCHER_NOTES_VERSION`, set to
+the version the file names, stands in for the running one, so the sheet can be
+captured and `examples/launcher/drive-whats-new.kobo` run between releases.
+
+A harness that starts the launcher on fresh state stands for a reader whose
+owner has read those notes, and says so with
+`python3 scripts/sim-notes-read.py "$TMPDIR"` before it starts the simulator.
+The sweep's seed does this for the launcher, so a route about the sheet itself
+is run with `--bare`.
 
 ## Route steps for whole flows
 
@@ -102,6 +127,39 @@ Beyond taps and typing, a route can do what an owner does around the app:
   push up. The command must name `--sim`.
 - `page next` and `page back` press the reader's page keys.
 - `type` turns to the keyboard page a character is on by itself.
+- `keys TEXT` types on a keyboard connected to the reader, a key at a time,
+  and `key NAME` presses one key of it: a character or `enter`, `backspace`,
+  `delete`, `tab`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`,
+  `end`, `pageup` or `pagedown`, after any of `ctrl+`, `alt+`, `cmd+`,
+  `shift+` and `repeat+`, which marks the press as a held key repeating. `input key 1 30 1;1 30 0` replays raw key events instead. An app
+  hears a key only if it listens for keys; a text field the runtime draws
+  takes them either way. The simulator's log records how many keys a
+  step pressed and never which, because the field they went into may be one
+  that hides them.
+
+## How the reader is held
+
+A reader with an orientation sensor says when it is turned, and an app that
+asked is told. Replay the sensor's own events to turn the simulated reader:
+`input gpio 4 3 25` and `input gpio 4 3 26` are the two ways of being on its
+side, `input gpio 4 3 24` and `input gpio 4 3 23` upright and upside down,
+and `input gpio 4 3 28` lying face up, which is not a way up and changes
+nothing. Until one has been replayed the simulated reader has not said, which
+is what a reader with no sensor looks like for a whole session.
+
+This is not `device orientation`, which turns the simulator's panel under an
+app that never asked.
+
+## A connected keyboard
+
+The inspector's **Type with this computer's keyboard** sends each key you
+press to the app as a key pressed on a keyboard connected to the reader.
+
+Typing never waits on Bluetooth. To check the screen an app pairs a keyboard
+from, set `KOBO_SIM_KEYBOARD=1` and include `bluetooth-control` in
+`KOBO_SIM_BACKENDS`: a "Simulated keyboard" is then found once Bluetooth is
+on, and pairs, connects and disconnects when asked. The sweep sets both for
+Draft.
 
 ## Extra routes
 
@@ -114,12 +172,22 @@ as its first line asks:
 # sweep: --bare --seed-root examples/chat/fixtures/cut-short
 # sweep: after-main
 # sweep: skip
+# sweep: needs https://www.gutenberg.org/ebooks.opds/
 ```
 
 `--bare` skips the default seed, `--seed-root` copies a prepared state in
 first, `after-main` runs in the state the main route left behind, and `skip`
 keeps a route for manual use. A route with no such line runs like the main
 one.
+
+`needs` names an address the route reads live from somebody else's site. The
+sweep asks that address first, once a run. If it cannot be reached or answers
+with a server fault, the route is left out and the last lines of the sweep
+say which routes were not run and why, so an outage at that site does not
+fail every pull request and hold back a release. It may be given more than
+once, goes with the other words, and is the one thing a main `drive.kobo`
+may ask for. Prefer a local fixture to a live site where the flow allows it:
+a route that is left out checks nothing.
 
 ## Live Paperterm session
 
