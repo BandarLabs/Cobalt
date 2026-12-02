@@ -5,25 +5,27 @@
 # file names standing in for the running one. --bare leaves out the sweep's
 # seed, which marks the notes as read for every other launcher route:
 #
-#   KOBO_LAUNCHER_NOTES_VERSION=0.3.51 python3 scripts/check-apps-sim.py launcher \
+#   KOBO_LAUNCHER_NOTES_VERSION=0.3.52 python3 scripts/check-apps-sim.py launcher \
 #     --bare --route examples/launcher/drive-whats-new.kobo --out target/sim-check-whats-new
 #
 # The version and the leads below are this release's. Rewrite them with the
 # file.
-wait-for What's new in Cobalt 0.3.51
+wait-for What's new in Cobalt 0.3.52
 expect Clara 2E:
-expect Draft:
-expect Bluetooth keyboards:
 expect Light and warmth:
+expect Draft:
+expect Update all:
+expect Dictionaries kept:
 shot whats-new
 # One tap puts it away, and the grid under it is where it was.
 tap Done
 wait-idle
 expect-missing What's new in Cobalt
 expect-missing Clara 2E:
-expect-missing Draft:
-expect-missing Bluetooth keyboards:
 expect-missing Light and warmth:
+expect-missing Draft:
+expect-missing Update all:
+expect-missing Dictionaries kept:
 expect-missing Done
 expect Cobalt
 expect App Store
