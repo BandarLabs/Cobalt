@@ -76,7 +76,7 @@ check to move a model into the table.
 | Family | Display driver | Examples | Status |
 |---|---|---|---|
 | MediaTek MT8110 / MT8113 | HWTCON | Clara BW, Clara Colour, Libra Colour, Elipsa 2E | Measured profiles above; other models in the family run provisionally |
-| i.MX6SLL | EPDC v2, 32-bit pixels | Clara HD, Libra H2O, Libra 2, Forma, Clara 2E | Clara HD, Libra H2O and Libra 2 are measured; the rest run provisionally |
+| i.MX6SLL | EPDC v2, 32-bit pixels | Clara HD, Libra H2O, Libra 2, Forma, Clara 2E | Clara HD, Clara 2E, Libra H2O and Libra 2 are measured; the rest run provisionally |
 | i.MX6ULL | EPDC v2, 32-bit pixels | Nia | Runs provisionally |
 | Allwinner | sunxi display engine | Elipsa, Sage | Not supported yet |
 | i.MX50 and i.MX6SL | EPDC v1, 16-bit pixels | Most readers released before the Clara HD | Not supported yet |
