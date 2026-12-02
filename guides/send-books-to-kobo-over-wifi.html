@@ -1,0 +1,50 @@
+<!--
+title: Send books and articles to a Kobo over Wi-Fi
+description: Send an EPUB or a web article from your computer to a Kobo over Wi-Fi, even while it sleeps: it waits on your computer and arrives when the reader is next on Wi-Fi.
+order: 30
+readers: Kobo Clara BW. Two books and an article sent while it slept waited on the computer, and arrived when it was next on Wi-Fi.
+-->
+<p><code>kobo send</code> copies a book over Wi-Fi into the <code>Books</code> folder on the reader, and <code>kobo clip</code> turns a web page into an EPUB and sends it to the Articles shelf in Books. The reader shows a notice when each one arrives. It does not have to be awake when you send.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo set up with <code>kobo setup</code>. Setup saves the reader, so these commands need no address.</li>
+  <li>The <code>kobo</code> command on your computer. On a Mac, the Cobalt app does the same from its <strong>Send</strong> page.</li>
+</ul>
+
+<h2>Send a book</h2>
+<pre><code>kobo send novel.epub</code></pre>
+<ul>
+  <li>Text and HTML files, Kobo EPUBs and a folder of any of these go the same way. A Markdown file goes to Vault unless you add <code>--to books</code>.</li>
+  <li>Books opens EPUB, text, HTML and Markdown itself. It lists a PDF or a Kobo EPUB, and the Kobo's own reader opens those.</li>
+  <li>One send copies a file of up to 512 MB.</li>
+  <li>A book never replaces another. A different file with the same name is saved as <code>novel (2).epub</code>, and a book the reader already has is not copied again.</li>
+</ul>
+
+<shot src="launcher/books.png">The Books tab, open on the book being read</shot>
+
+<h2>Send an article</h2>
+<pre><code>kobo clip https://example.com/story</code></pre>
+<p>This keeps the article and leaves out menus, advertisements and share buttons. Pictures are fitted to the screen and turned grey; <code>--colour</code> keeps their colour. For a page you had to sign in to read, save it from the browser and run <code>kobo clip page.html --url https://...</code>.</p>
+<p><code>kobo clip install --browser chrome</code> adds a Send to Kobo button to Chrome and says the one step left to take in the browser. Edge, Brave, Chromium, Firefox and Safari work too.</p>
+
+<h2>When the reader is asleep</h2>
+<p>The command says <code>Waiting for your Kobo</code> and keeps a copy in <code>~/.config/kobo/clip/queue</code> on your computer. Up to 2 GB can wait. Add <code>--later</code> to keep a book or an article without trying now.</p>
+<pre><code>kobo queue                 # what is waiting, oldest first
+kobo queue send            # send it now; the reader has to be awake
+kobo queue remove 2        # take number 2 out without sending it
+kobo queue background on   # send by itself from now on</code></pre>
+<p>What waits goes to the reader when it is next on Wi-Fi:</p>
+<ul>
+  <li><strong>With the Cobalt window open.</strong> <code>kobo ui</code> opens it. Its <strong>Send</strong> page lists what is waiting.</li>
+  <li><strong>With nothing open.</strong> After <code>kobo queue background on</code>, a watcher starts when you log in, on a Mac or under systemd on Linux. On Windows, leave <code>kobo queue watch</code> running or the window open.</li>
+  <li><strong>When you ask.</strong> <code>kobo queue send</code>.</li>
+</ul>
+<p>Articles go before books. On a Mac, the first delivery in the background may ask whether <code>kobo</code> may find devices on your local network. It has to, to reach the reader.</p>
+<p>Only Books takes a file this way. A photo for Frame or a comic for Panels needs the reader awake.</p>
+
+<h2>Away from home</h2>
+<p>With the Tailscale app, <code>kobo send</code> and <code>kobo clip</code> reach the reader from any network while Cobalt is open on it. See <a href="../kobo-home-network/">Reach your own servers and computer from a Kobo</a>.</p>
+
+<h2>What has not been tried yet</h2>
+<p>On a Clara BW, two books and an article sent while it slept were delivered by <code>kobo queue watch</code> when it joined Wi-Fi. The background watcher from <code>kobo queue background on</code> has not yet delivered to a real reader, and nobody has sent to a reader from outside its own Wi-Fi.</p>
