@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Read your Obsidian notes on a Kobo</title>
+<meta name="description" content="Read your Obsidian notes offline on a Kobo with Vault, and keep them current with Sync, the Syncthing app.">
+<link rel="canonical" href="https://bandarlabs.github.io/Cobalt/guides/obsidian-notes-on-kobo/">
+<link rel="icon" href="../../logo.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Cobalt">
+<meta property="og:title" content="Read your Obsidian notes on a Kobo">
+<meta property="og:description" content="Read your Obsidian notes offline on a Kobo with Vault, and keep them current with Sync, the Syncthing app.">
+<meta property="og:url" content="https://bandarlabs.github.io/Cobalt/guides/obsidian-notes-on-kobo/">
+<meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Read your Obsidian notes on a Kobo">
+<meta name="twitter:description" content="Read your Obsidian notes offline on a Kobo with Vault, and keep them current with Sync, the Syncthing app.">
+<meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Read your Obsidian notes on a Kobo",
+  "description": "Read your Obsidian notes offline on a Kobo with Vault, and keep them current with Sync, the Syncthing app.",
+  "url": "https://bandarlabs.github.io/Cobalt/guides/obsidian-notes-on-kobo/",
+  "publisher": {
+    "@type": "Organization",
+    "name": "Cobalt"
+  }
+}
+</script>
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap">
+    <a class="brand" href="../../"><img src="../../logo.svg" alt="Cobalt" width="81" height="34"></a>
+    <nav class="top" aria-label="Main navigation">
+      <a href="../../#apps">Apps</a>
+      <a class="active" href="../../guides/">Guides</a>
+      <a href="../../install/">Install</a>
+      <a href="../../developers.html">Developers</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="page-head wrap">
+    <p class="crumb"><a href="../">Guides</a></p>
+    <h1>Read your Obsidian notes on a Kobo</h1>
+    <p class="lede">Read your Obsidian notes offline on a Kobo with Vault, and keep them current with Sync, the Syncthing app.</p>
+  </div>
+  <div class="wrap guide-body">
+    <article class="guide prose">
+<p>Vault is a read-only reader for your Obsidian notes. It works offline. You can browse folders, filter by tag, see recent notes and search every note's text. Wiki links such as <code>[[Note]]</code> open the note they name when it is on the reader, and <strong>Links</strong> in a note's top bar lists the notes that link to it.</p>
+<p>There are two ways to get notes onto the reader. You can push them from your computer when you choose, or let Sync bring them over with Syncthing.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo with Cobalt installed, set up once over USB with <code>kobo setup</code>.</li>
+  <li>The Vault app, and for syncing the Sync app, from the Store on the reader.</li>
+  <li>For syncing, Syncthing on your computer, installed with its package manager.</li>
+</ul>
+
+<div class="guide-shots">
+<figure><span class="panel-shot"><img src="../../media/site/apps/vault/note.png" width="1072" height="1448" loading="lazy" alt="A note, with its links and tags"></span><figcaption>A note, with its links and tags</figcaption></figure>
+<figure><span class="panel-shot"><img src="../../media/site/apps/vault/backlinks.png" width="1072" height="1448" loading="lazy" alt="The notes that link to it"></span><figcaption>The notes that link to it</figcaption></figure>
+</div>
+<h2>Push notes by hand</h2>
+<p>Send your vault folder, here <code>~/Notes</code>:</p>
+<pre><code>kobo vault push ~/Notes</code></pre>
+<p>Push again whenever your notes change. Only changed notes are sent, and a renamed note keeps its place. A push adds to what is on the reader. <code>--replace</code> makes the reader hold exactly this folder, and <code>--exclude TEXT</code> skips matching files. <code>kobo vault plan ~/Notes</code> shows what a push would change.</p>
+
+<h2>Keep notes current with Sync</h2>
+<ol>
+  <li>With the reader awake on Wi-Fi, pair your notes folder with the reader's <code>vault</code> folder. The first time, the reader downloads the Syncthing engine.</li>
+  <li>Start your computer's side of Sync and leave it running.</li>
+  <li>On the reader, open Sync and turn on the <strong>Sync</strong> switch. The first sync starts at once and takes up to five minutes.</li>
+</ol>
+<pre><code>kobo sync setup ~/Notes --folder vault
+kobo sync run</code></pre>
+<p>Notes in <code>vault</code> then open in Vault. They appear the next time you come back to Vault.</p>
+<p>Your computer packs the notes into a package under <code>~/.config/kobo/syncthing</code>, and that package is what syncs. Nothing is written into your notes folder, so Obsidian sees only your own notes. To send edits made while <code>kobo sync run</code> is already running:</p>
+<pre><code>kobo sync publish --folder vault</code></pre>
+
+<div class="guide-shots">
+<figure><span class="panel-shot"><img src="../../media/site/apps/syncthing.png" width="1072" height="1448" loading="lazy" alt="Sync, with the folders it keeps current"></span><figcaption>Sync, with the folders it keeps current</figcaption></figure>
+</div>
+<h2>How syncing runs</h2>
+<ul>
+  <li><strong>Sync now</strong> sends and receives for up to five minutes.</li>
+  <li>A schedule, every hour, every 4 hours or once a day, syncs while Cobalt is open on Wi-Fi.</li>
+  <li>The reader cannot yet wake from sleep to sync. A schedule missed while it slept runs the next time Cobalt opens.</li>
+  <li>Notes only come to the Kobo. Changes made on the Kobo never go back, and deletions are not carried over.</li>
+  <li><code>kobo sync status</code> shows each folder, and <code>kobo sync stop</code> stops your computer's side.</li>
+</ul>
+<p>Vault is for reading. Make edits in Obsidian on your computer, and push or sync again.</p>
+
+<h2>What has not been tried yet</h2>
+<p>Vault and Sync have been checked in the simulator. A sync from a computer to a reader, and reading the synced notes in Vault on one, have not been recorded yet. If you try it, report it in the community.</p>
+    </article>
+    <dl class="guide-facts">
+      <div><dt>Apps</dt><dd><a href="../../apps/vault/">Vault</a>, <a href="../../apps/syncthing/">Sync</a></dd></div>
+      <div><dt>Tried on</dt><dd>Not yet tried on a reader. Checked in the simulator.</dd></div>
+    </dl>
+    <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>
+  </div>
+</main>
+<footer>
+  <div class="wrap">
+    <div>
+      <p>Cobalt is an independent project, not affiliated with Rakuten Kobo. Bluetooth, Wi-Fi and Kobo are trademarks of their owners; see <a href="https://github.com/BandarLabs/Cobalt/blob/main/TRADEMARKS.md">trademarks</a>.</p>
+      <p>AGPL-3.0. Source at <a href="https://github.com/BandarLabs/Cobalt">BandarLabs/Cobalt</a>.</p>
+    </div>
+    <nav aria-label="Footer navigation">
+      <a href="../../">Home</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://www.reddit.com/r/CobaltForKobo/">Community</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

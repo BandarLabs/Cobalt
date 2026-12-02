@@ -1,0 +1,53 @@
+<!--
+title: Write on a Kobo with a Bluetooth keyboard
+description: Use Draft to write plain text on a Kobo, with a Bluetooth keyboard or the keys drawn on the panel, and copy it to your computer.
+order: 40
+apps: draft
+readers: Kobo Clara BW, December 2026: writing with the keys on the panel, sideways writing, copying to a computer, and a draft kept through a restart. A Bluetooth keyboard has not yet been seen working on a reader.
+-->
+<p>Draft is a quiet page for writing. The page is the whole screen. The paragraph you are writing is black and the ones before it are grey. You can type on a Bluetooth keyboard, or on keys drawn at the foot of the panel.</p>
+<p>A draft is written forwards. You add to the end and rub out from the end. There is no cursor to move back into a sentence. Text is plain, with no bold, italic or heading.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo with Cobalt installed.</li>
+  <li>The Draft app, from the Store on the reader.</li>
+  <li>A Bluetooth keyboard, if you want one. Without one, the keys on the panel work.</li>
+</ul>
+
+<h2>Connect a keyboard</h2>
+<ol>
+  <li>Open Draft and touch the top of the page. The bar appears, with Back and the menu.</li>
+  <li>In the menu, choose <strong>Bluetooth keyboard</strong>. It turns Bluetooth on, finds keyboards, and pairs and connects one.</li>
+  <li>Start typing. The first key from the keyboard puts the drawn keys away. <strong>Show keys</strong> in the menu brings them back.</li>
+</ol>
+<p>A keyboard that has gone to sleep is reconnected from the same screen.</p>
+<p>On readers whose Bluetooth shares its chip with Wi-Fi, you turn Bluetooth on once from the reader's own home screen after the reader starts. The reader then restarts when you leave Cobalt after using Bluetooth in it. The keyboard screen says so when this applies.</p>
+
+<h2>Keys</h2>
+<ul>
+  <li><strong>Enter</strong> ends the paragraph.</li>
+  <li><strong>Backspace</strong> rubs out one character. With Control, Alt or Command, it rubs out one word.</li>
+  <li><strong>Page Up</strong> and <strong>Page Down</strong> read back and forward a page.</li>
+  <li><strong>Escape</strong> leaves the page for the list of drafts.</li>
+</ul>
+<p>Holding a key does not repeat it, except Backspace. Keys are read as an American keyboard is laid out, so another layout types the character an American keyboard has in that position.</p>
+
+<shot src="draft/page.png">The paragraph being written is in full ink</shot>
+<shot src="draft/keys.png">The keys on the panel, when there is no keyboard</shot>
+
+<h2>Write sideways</h2>
+<p>The page, the list and the keys also work with the reader on its side, for a reader standing behind a keyboard. A reader that can tell which way up it is turns them when you turn it. On one that cannot, choose <strong>Turn sideways</strong> in the menu.</p>
+
+<shot src="draft/sideways.png">Sideways, for a reader standing behind a keyboard</shot>
+
+<h2>Saving and copying</h2>
+<ul>
+  <li><strong>Nothing to save.</strong> A draft is named by its first words. Words are saved at the end of each word and when the cover closes.</li>
+  <li><strong>Copy to your computer.</strong> Choose <strong>Copy to computer</strong> in the page's menu, or in the draft's menu on the list. Then, on your paired computer, run the command below. The file is named after the draft, with a blank line between paragraphs. The draft stays on the reader.</li>
+</ul>
+<pre><code>kobo export --app draft --device reader.local --out "$HOME/Documents"</code></pre>
+<p>The reader holds about four million characters of drafts. Past that, <strong>New</strong> asks you to copy some to your computer and delete them.</p>
+
+<h2>What has not been tried yet</h2>
+<p>Nobody has yet seen a real Bluetooth keyboard pair and type on a reader. Keyboard typing has only been checked in the simulator. If you try one, report it in the community.</p>
