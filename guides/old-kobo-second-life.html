@@ -12,14 +12,22 @@ readers: Not yet tried on a reader. Checked in the simulator.
 <p><a href="../../apps/frame/">Frame</a> shows photos you send from your computer. Send a folder with <code>kobo frame push ~/Pictures/family</code>. <strong>Frame mode</strong> changes the photo every 5, 15 or 60 minutes while Frame is open. On a Clara Colour or Libra Colour, photos keep their colour. Other readers show them in grey. It holds up to 500 photos and 150 MB, and does not take HEIC or HEIF.</p>
 <p>Cobalt cannot yet keep the reader awake for Frame mode, and Frame says so in <strong>Settings</strong>. Until it can, keep the reader on its charger. <strong>Slow slideshow</strong>, which wakes the reader every 1, 6 or 24 hours, waits on the same thing.</p>
 
+<shot src="frame.png">Frame, on a Clara BW</shot>
+
 <h2>A Home Assistant panel</h2>
 <p><a href="../../apps/homepanel/">Home Panel</a> shows up to twelve Home Assistant tiles and refreshes them every ten seconds while it is open. <strong>Wall panel</strong> in <strong>Settings</strong> shows one large tile per row, for a reader on a wall. Home Assistant must be reachable over HTTPS. The steps are in <a href="../kobo-home-assistant-panel/">Turn a Kobo into a Home Assistant panel</a>.</p>
+
+<shot src="homepanel/grid.png">Home Panel</shot>
 
 <h2>A chess board</h2>
 <p><a href="../../apps/lichess/">Lichess</a> plays the computer offline, with no account needed. It also has offline puzzles, which do not affect a Lichess rating. The computer is modest: it searches four moves ahead, and its games are not saved when the app closes. To play people, create a Lichess personal access token with only the <code>board:play</code> scope, then open <strong>Your games</strong>, tap <strong>Connect Lichess</strong> and type it. During a game the app keeps the screen on and Wi-Fi connected.</p>
 
+<shot src="lichess/computer-selection.png">Lichess, against the computer offline</shot>
+
 <h2>A score reader on a music stand</h2>
 <p><a href="../../apps/musicstand/">Music Stand</a> gives the score the whole panel and keeps the screen on while you play. Half-page turns split each page into two overlapping halves, so the line you are reading stays in view. Turn pages with the page buttons or by tapping the screen. To send PDFs, install Poppler on your computer, then run <code>kobo musicstand push Prelude.pdf</code>. Only send scores you have the right to use.</p>
+
+<shot src="musicstand/stand.png">Music Stand, with the score at full size</shot>
 
 <h2>More jobs</h2>
 <ul>

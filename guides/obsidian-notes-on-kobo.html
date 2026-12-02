@@ -15,6 +15,9 @@ readers: Not yet tried on a reader. Checked in the simulator.
   <li>For syncing, Syncthing on your computer, installed with its package manager.</li>
 </ul>
 
+<shot src="vault/note.png">A note, with its links and tags</shot>
+<shot src="vault/backlinks.png">The notes that link to it</shot>
+
 <h2>Push notes by hand</h2>
 <p>Send your vault folder, here <code>~/Notes</code>:</p>
 <pre><code>kobo vault push ~/Notes</code></pre>
@@ -31,6 +34,8 @@ kobo sync run</code></pre>
 <p>Notes in <code>vault</code> then open in Vault. They appear the next time you come back to Vault.</p>
 <p>Your computer packs the notes into a package under <code>~/.config/kobo/syncthing</code>, and that package is what syncs. Nothing is written into your notes folder, so Obsidian sees only your own notes. To send edits made while <code>kobo sync run</code> is already running:</p>
 <pre><code>kobo sync publish --folder vault</code></pre>
+
+<shot src="syncthing.png">Sync, with the folders it keeps current</shot>
 
 <h2>How syncing runs</h2>
 <ul>

@@ -654,6 +654,21 @@ ${footer("../../")}
 // the apps it uses come from here, so a guide cannot drift from the rest of
 // the site, and an app it names that does not exist fails the build.
 const guideFields = ["title", "description", "order", "readers"];
+// A guide shows a screen with <shot src="tailscale/options.png">Caption</shot>,
+// naming a capture the app pages already publish, so the guides cost no new
+// images and show the same screens. Shots next to each other share a row. A
+// shot that names no capture fails the build rather than a reader's page.
+const guideShots = (file, body) =>
+  body.replace(/(?:<shot src="[^"]+">[^<]+<\/shot>\s*)+/g, run => {
+    const figures = [...run.matchAll(/<shot src="([^"]+)">([^<]+)<\/shot>/g)].map(([, src, text]) => {
+      const path = resolve(root, "docs/media/site/apps", src);
+      if (!existsSync(path)) throw new Error(`guides/${file} shows ${src}, which is not in docs/media/site/apps`);
+      const [width, height] = imageSize(path);
+      const caption = text.trim();
+      return `<figure><span class="panel-shot"><img src="../../media/site/apps/${src}" width="${width}" height="${height}" loading="lazy" alt="${caption}"></span><figcaption>${caption}</figcaption></figure>`;
+    });
+    return `<div class="guide-shots">\n${figures.join("\n")}\n</div>\n`;
+  });
 const readGuide = file => {
   const source = readFileSync(resolve(root, "guides", file), "utf8");
   const match = source.match(/^<!--\n([\s\S]*?)\n-->\n([\s\S]*)$/);
@@ -681,7 +696,7 @@ const readGuide = file => {
     order: Number(fields.order),
     readers: fields.readers,
     apps,
-    body: match[2].trim()
+    body: guideShots(file, match[2].trim()).trim()
   };
 };
 const guides = existsSync(resolve(root, "guides"))

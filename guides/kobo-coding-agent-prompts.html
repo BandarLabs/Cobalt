@@ -23,6 +23,8 @@ readers: Kobo Clara BW, on the same Wi-Fi as a Mac. Requests sent through the ho
 <p><code>kobo sidekick test</code> sends the reader a harmless question and waits for your answer. <code>kobo sidekick status</code> says whether the helper is running and whether a reader is watching.</p>
 <p>If <code>init</code> cannot reach the reader, it prints an address and a six-character code. Enter them in Sidekick. <strong>Change pairing</strong> on the watching screen starts again.</p>
 
+<shot src="sidekick/pairing.png">Pairing with a computer</shot>
+
 <h2>Answer a question</h2>
 <ul>
   <li>The reader shows the full command, which agent is asking, and from which terminal on which computer.</li>
@@ -30,6 +32,8 @@ readers: Kobo Clara BW, on the same Wi-Fi as a Mac. Requests sent through the ho
   <li>A Claude Code question that comes with its own options shows each one with its description. If it allows several choices, tick them, then send. Codex sends permission requests only.</li>
   <li>When several questions are waiting, a board lists them all. Each answer returns to the terminal that asked.</li>
 </ul>
+
+<shot src="sidekick/asking.png">Allow, Deny, or leave it for the terminal</shot>
 
 <h2>When the reader is not there</h2>
 <p>The top of the screen says <strong>Watching</strong> only while the computer answers. When it does not, Sidekick says <strong>Not connected</strong> and why, and your agents ask at their terminals as usual. A question asked while no reader has been in touch for a minute goes straight back to the terminal.</p>

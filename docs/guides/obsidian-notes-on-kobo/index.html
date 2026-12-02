@@ -65,6 +65,10 @@
   <li>For syncing, Syncthing on your computer, installed with its package manager.</li>
 </ul>
 
+<div class="guide-shots">
+<figure><span class="panel-shot"><img src="../../media/site/apps/vault/note.png" width="1072" height="1448" loading="lazy" alt="A note, with its links and tags"></span><figcaption>A note, with its links and tags</figcaption></figure>
+<figure><span class="panel-shot"><img src="../../media/site/apps/vault/backlinks.png" width="1072" height="1448" loading="lazy" alt="The notes that link to it"></span><figcaption>The notes that link to it</figcaption></figure>
+</div>
 <h2>Push notes by hand</h2>
 <p>Send your vault folder, here <code>~/Notes</code>:</p>
 <pre><code>kobo vault push ~/Notes</code></pre>
@@ -82,6 +86,9 @@ kobo sync run</code></pre>
 <p>Your computer packs the notes into a package under <code>~/.config/kobo/syncthing</code>, and that package is what syncs. Nothing is written into your notes folder, so Obsidian sees only your own notes. To send edits made while <code>kobo sync run</code> is already running:</p>
 <pre><code>kobo sync publish --folder vault</code></pre>
 
+<div class="guide-shots">
+<figure><span class="panel-shot"><img src="../../media/site/apps/syncthing.png" width="1072" height="1448" loading="lazy" alt="Sync, with the folders it keeps current"></span><figcaption>Sync, with the folders it keeps current</figcaption></figure>
+</div>
 <h2>How syncing runs</h2>
 <ul>
   <li><strong>Sync now</strong> sends and receives for up to five minutes.</li>

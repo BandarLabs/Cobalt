@@ -580,6 +580,9 @@ form button:hover, .section button:hover { background: var(--cobalt); border-col
 .guide ol, .guide ul { padding-left: 1.3em; }
 .guide li + li { margin-top: 0.4em; }
 .guide pre { font-family: var(--mono); }
+.guide-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 210px)); gap: clamp(14px, 2vw, 24px); margin: 1.4em 0; }
+.guide-shots figure { margin: 0; }
+.guide-shots figcaption { margin-top: 10px; color: var(--quiet); font-size: var(--step--1); }
 .guide-facts { margin: clamp(36px, 4vw, 56px) 0 0; max-width: 38em; border-top: 1px solid var(--ink); }
 .guide-facts div { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: 12px; padding-block: 14px; border-bottom: 1px solid var(--rule); }
 .guide-facts dt { font-weight: 700; }
