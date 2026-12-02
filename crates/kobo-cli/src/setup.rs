@@ -61,7 +61,16 @@ const OTA_JOURNALS: [&str; 2] = [
     ".adds/.cobalt-update-transaction.new",
 ];
 const TRANSACTION_MARKER: &str = ".managed-complete";
-const OWNER_FOLDERS: &[&str] = &["secrets", "trust", "state", "data", "apps", "store"];
+const OWNER_FOLDERS: &[&str] = &[
+    "secrets",
+    "trust",
+    "state",
+    "data",
+    "apps",
+    "store",
+    "dictionaries",
+    "sync",
+];
 
 /// The firmware's own marker for a disabled SSH server.
 ///
