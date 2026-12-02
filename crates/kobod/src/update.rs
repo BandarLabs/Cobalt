@@ -747,6 +747,7 @@ fn recover_interrupted_update(adds: &Path) -> Result<(), DeviceError> {
     // already has: Sync recreates its empty folders, so a stranded `sync` in
     // `cobalt.prev` would otherwise stop every start.
     rescue_stranded_owner_folders(adds);
+    keep_a_quarantine_slot_free(adds);
 
     // Pre-journal releases may have died after promotion and while moving
     // owner folders. Recover those layouts once, without deleting either side
@@ -810,15 +811,18 @@ const OWNER_FOLDERS: [&str; 8] = [
     "sync",
 ];
 
-/// Owner folders that releases before 0.3.52 did not know were the owner's.
+/// Owner folders that the launch bootstrap, and releases before 0.3.51, do
+/// not know are the owner's.
 ///
 /// `kobo dict` writes `dictionaries` and Sync writes `sync`, both inside the
 /// installation, and the list above was six folders long until then. Every
 /// update those releases ran left the two behind in the tree it retired to
 /// `cobalt.prev`, and the update after that deleted `cobalt.prev` with them
-/// in it. A reader updated by one of those releases can therefore have them
-/// waiting in `cobalt.prev` right now, which is what
-/// [`rescue_stranded_owner_folders`] is for.
+/// in it. The launch bootstrap still names only the six, and must: its bytes
+/// are pinned, because installed releases refuse an archive whose bootstrap
+/// differs from theirs. So an update the bootstrap promotes leaves the two in
+/// `cobalt.prev` too, and [`rescue_stranded_owner_folders`] brings them back
+/// at the next start.
 const LATE_OWNER_FOLDERS: [&str; 2] = ["dictionaries", "sync"];
 
 /// Where folders that could not be merged back are kept, numbered from zero.
@@ -826,47 +830,122 @@ const LATE_OWNER_FOLDERS: [&str; 2] = ["dictionaries", "sync"];
 /// data finds one kind of folder, and nothing in Cobalt ever deletes one.
 const RECOVERY_PREFIX: &str = "cobalt.recovery.";
 
-/// Brings dictionaries and Sync's files back from the retired installation.
+/// The slots the launch bootstrap moves an installation that will not start
+/// into, `cobalt.unusable.0` to `.7`. It takes the first free one, and when
+/// all of them are taken it deletes the installation instead.
+const QUARANTINE_SLOTS: usize = 8;
+
+/// The installations a start can have retired, newest kind first: the one an
+/// update replaced, then the ones the launch bootstrap set aside because they
+/// would not start, including the unnumbered name older releases used.
+fn retired_installations(adds: &Path) -> Vec<std::path::PathBuf> {
+    let mut retired = vec![adds.join("cobalt.prev"), adds.join("cobalt.unusable")];
+    retired.extend((0..QUARANTINE_SLOTS).map(|slot| adds.join(format!("cobalt.unusable.{slot}"))));
+    retired.retain(|path| is_plain_directory(path));
+    retired
+}
+
+/// Brings dictionaries and Sync's files back from retired installations.
+///
+/// The launch bootstrap carries only the six folders it names into the
+/// installation it promotes, so the two it does not name stay in whatever it
+/// retired: `cobalt.prev` after an update, or a `cobalt.unusable.N` slot when
+/// the installation would not start.
 ///
 /// Runs only when no update is half done, so it can never race the holder a
 /// transaction is restoring from. Everything the current installation lacks is
 /// moved back file by file; where both have a file, the current one is newer
 /// and stays. Whatever is left over goes to a `cobalt.recovery.N` folder, so
-/// `cobalt.prev` holds nothing of the owner's by the time the next update
-/// deletes it. Best effort by design: a failure here is traced and the session
+/// no retired installation holds anything of the owner's by the time it is
+/// deleted. Best effort by design: a failure here is traced and the session
 /// starts anyway, because a reader that will not open is worse than a
 /// dictionary that is still waiting where it was.
 fn rescue_stranded_owner_folders(adds: &Path) {
     let current = adds.join("cobalt");
-    let previous = adds.join("cobalt.prev");
-    if !is_plain_directory(&current) || !is_plain_directory(&previous) {
+    if !is_plain_directory(&current) {
         return;
     }
-    for folder in LATE_OWNER_FOLDERS {
-        let source = previous.join(folder);
-        if !is_plain_directory(&source) {
-            continue;
-        }
-        let moved = merge_missing(&source, &current.join(folder));
-        if moved > 0 {
-            trace(&format!(
-                "platform update: brought {moved} item(s) of {folder} back from cobalt.prev"
-            ));
-        }
-        if source.exists() {
-            match set_aside(adds, folder, &source) {
-                Ok(kept) => trace(&format!(
-                    "platform update: kept what was left of {folder} in {}",
-                    kept.display()
-                )),
-                Err(error) => trace(&format!(
-                    "platform update: {folder} is still in cobalt.prev: {error}"
-                )),
+    for retired in retired_installations(adds) {
+        let name = retired
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        for folder in LATE_OWNER_FOLDERS {
+            let source = retired.join(folder);
+            if !is_plain_directory(&source) {
+                continue;
+            }
+            let moved = merge_missing(&source, &current.join(folder));
+            if moved > 0 {
+                trace(&format!(
+                    "platform update: brought {moved} item(s) of {folder} back from {name}"
+                ));
+            }
+            if source.exists() {
+                match set_aside(adds, folder, &source) {
+                    Ok(kept) => trace(&format!(
+                        "platform update: kept what was left of {folder} in {}",
+                        kept.display()
+                    )),
+                    Err(error) => trace(&format!(
+                        "platform update: {folder} is still in {name}: {error}"
+                    )),
+                }
             }
         }
+        let _ignored = sync_directory(&retired);
     }
     let _ignored = sync_directory(&current);
-    let _ignored = sync_directory(&previous);
+}
+
+/// Keeps one quarantine slot free for the launch bootstrap.
+///
+/// With every slot taken, the bootstrap deletes an installation that will not
+/// start rather than set it aside, and the bootstrap's bytes are pinned, so it
+/// would delete dictionaries and Sync's folders with it. Freeing a slot here,
+/// at a start that did launch, means it never has to. The oldest slot goes,
+/// after every owner folder in it is moved to a `cobalt.recovery.N` folder;
+/// if any of them cannot be moved, the slot stays and nothing is deleted.
+fn keep_a_quarantine_slot_free(adds: &Path) {
+    let slots: Vec<_> = (0..QUARANTINE_SLOTS)
+        .map(|slot| adds.join(format!("cobalt.unusable.{slot}")))
+        .collect();
+    if slots.iter().any(|slot| fs::symlink_metadata(slot).is_err()) {
+        return;
+    }
+    let oldest = slots
+        .iter()
+        .filter(|slot| is_plain_directory(slot))
+        .min_by_key(|slot| {
+            fs::metadata(slot)
+                .and_then(|metadata| metadata.modified())
+                .ok()
+        });
+    let Some(oldest) = oldest else {
+        return;
+    };
+    for folder in OWNER_FOLDERS {
+        let source = oldest.join(folder);
+        if fs::symlink_metadata(&source).is_err() {
+            continue;
+        }
+        if let Err(error) = set_aside(adds, folder, &source) {
+            trace(&format!(
+                "platform update: {folder} in {} could not be kept, so the slot stays: {error}",
+                oldest.display()
+            ));
+            return;
+        }
+    }
+    match fs::remove_dir_all(oldest) {
+        Ok(()) => trace(&format!("platform update: freed {}", oldest.display())),
+        Err(error) => trace(&format!(
+            "platform update: {} could not be freed: {error}",
+            oldest.display()
+        )),
+    }
+    let _ignored = sync_directory(adds);
 }
 
 fn is_plain_directory(path: &Path) -> bool {
@@ -1308,8 +1387,9 @@ fn read_octal(field: &[u8]) -> Result<u64, DeviceError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        already_staged, ensure_launch_bootstrap, install, recover_interrupted_update,
-        settle_before_launch, JOURNAL, LATE_OWNER_FOLDERS, OWNER_FOLDERS, PREFIX, STAGED_MARK,
+        already_staged, ensure_launch_bootstrap, install, recover_at_startup,
+        recover_interrupted_update, settle_before_launch, JOURNAL, LATE_OWNER_FOLDERS,
+        OWNER_FOLDERS, PREFIX, STAGED_MARK,
     };
     #[cfg(unix)]
     use super::{settle_with, swap_with_fault, TransactionFailure, TransactionStep};
@@ -1356,6 +1436,24 @@ mod tests {
     #[test]
     fn the_launch_bootstrap_has_lf_endings() {
         assert!(!super::launch_bootstrap_content().contains('\r'));
+    }
+
+    /// Every installed release refuses an archive whose launch bootstrap is not
+    /// byte for byte the one it was built with, and a release on a reader cannot
+    /// be changed after the fact. So a release that edits the bootstrap cannot
+    /// be installed from Settings by any reader already in the field: 0.3.51 and
+    /// 0.3.52 added two folder names to it and every 0.3.50 reader answered
+    /// "What came back could not be used". The bytes are therefore pinned. What
+    /// the bootstrap would have done belongs in kobod, which each release may
+    /// change freely, as `rescue_stranded_owner_folders` does for the folders
+    /// the bootstrap does not name.
+    #[test]
+    fn the_launch_bootstrap_is_the_one_every_installed_release_accepts() {
+        assert_eq!(
+            kobo_net::sha256::hex_digest(super::launch_bootstrap_content().as_bytes()),
+            "c712e4d60205d09acbf203619661fa4c3e18d6076f97751702a4d286902087cc",
+            "assets/cobalt-launch.sh changed; readers already installed will refuse this release"
+        );
     }
 
     fn launch_bootstrap() -> Member<'static> {
@@ -2319,11 +2417,18 @@ mod tests {
 
         assert_launchable(&adds);
 
-        for folder in OWNER_FOLDERS {
+        // With every slot taken the bootstrap deletes the installation, and it
+        // carries only the folders it names. A start that launched frees a
+        // slot first (`keep_a_quarantine_slot_free`), so a reader does not get
+        // here with dictionaries or Sync's folders still inside.
+        for folder in OWNER_FOLDERS
+            .iter()
+            .filter(|folder| !LATE_OWNER_FOLDERS.contains(folder))
+        {
             assert_eq!(
                 fs::read_to_string(adds.join("cobalt").join(folder).join("kept"))
                     .expect("restored owner data"),
-                folder
+                *folder
             );
         }
         assert!(!adds.join("cobalt.owner").exists());
@@ -2337,6 +2442,81 @@ mod tests {
         assert_eq!(
             fs::read_to_string(adds.join("cobalt.unusable/kept")).expect("legacy quarantine"),
             "legacy"
+        );
+        let _ignored = fs::remove_dir_all(adds);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dictionaries_in_an_installation_set_aside_at_launch_come_back_at_the_next_start() {
+        let adds = scratch("quarantined-dictionaries");
+        for folder in OWNER_FOLDERS {
+            fs::create_dir_all(adds.join("cobalt").join(folder)).expect("owner folder");
+            fs::write(adds.join("cobalt").join(folder).join("kept"), folder).expect("owner data");
+        }
+        fs::write(adds.join("cobalt/broken"), "managed").expect("broken current");
+        complete_release(&adds.join("cobalt.prev"), "old").expect("candidate");
+        ensure_launch_bootstrap(&adds).expect("bootstrap");
+
+        assert_launchable(&adds);
+        assert!(adds.join("cobalt.unusable.0/dictionaries/kept").exists());
+
+        recover_at_startup(&adds).expect("start");
+        for folder in OWNER_FOLDERS {
+            assert_eq!(
+                fs::read_to_string(adds.join("cobalt").join(folder).join("kept"))
+                    .expect("owner data back in the installation"),
+                folder
+            );
+        }
+        let _ignored = fs::remove_dir_all(adds);
+    }
+
+    #[test]
+    fn a_start_frees_one_quarantine_slot_and_keeps_the_owner_data_that_was_in_it() {
+        let adds = scratch("full-quarantine");
+        complete_release(&adds.join("cobalt"), "new").expect("current");
+        fs::create_dir_all(adds.join("cobalt/dictionaries")).expect("current dictionaries");
+        fs::write(adds.join("cobalt/dictionaries/words.tsv"), "current").expect("current words");
+        for slot in 0..8 {
+            let quarantine = adds.join(format!("cobalt.unusable.{slot}"));
+            for folder in ["dictionaries", "state"] {
+                fs::create_dir_all(quarantine.join(folder)).expect("owner folder");
+            }
+            fs::write(
+                quarantine.join("dictionaries/words.tsv"),
+                format!("slot {slot}"),
+            )
+            .expect("quarantined words");
+            fs::write(quarantine.join("state/kept"), format!("slot {slot}")).expect("state");
+        }
+
+        recover_at_startup(&adds).expect("start");
+
+        let freed: Vec<usize> = (0..8)
+            .filter(|slot| !adds.join(format!("cobalt.unusable.{slot}")).exists())
+            .collect();
+        assert_eq!(freed.len(), 1, "one slot is free for the bootstrap");
+        let recovered = |file: &str| -> Vec<String> {
+            let mut found: Vec<String> = (0..32)
+                .filter_map(|n| {
+                    fs::read_to_string(adds.join(format!("cobalt.recovery.{n}/{file}"))).ok()
+                })
+                .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(
+            recovered("dictionaries/words.tsv"),
+            (0..8)
+                .map(|slot| format!("slot {slot}"))
+                .collect::<Vec<_>>(),
+            "every quarantined dictionary is kept, and the installation's own wins"
+        );
+        assert_eq!(recovered("state/kept"), vec![format!("slot {}", freed[0])]);
+        assert_eq!(
+            fs::read_to_string(adds.join("cobalt/dictionaries/words.tsv")).expect("current words"),
+            "current"
         );
         let _ignored = fs::remove_dir_all(adds);
     }
