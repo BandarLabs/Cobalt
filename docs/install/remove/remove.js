@@ -8,7 +8,7 @@ const ADDS_FOLDER = ".adds";
 const MENU_SUBFOLDER = "nm";
 const MENU_FILE = "cobalt";
 const PAYLOAD_ENTRIES = ["bin", "licenses", "start.sh", "README.txt", "LICENSE", "THIRD-PARTY.md", "VERSION"];
-const OWNER_ENTRIES = ["secrets", "trust", "state", "data", "apps", "store"];
+const OWNER_ENTRIES = ["secrets", "trust", "state", "data", "apps", "store", "dictionaries", "sync"];
 const STALE_FOLDERS = ["cobalt.prev", "cobalt.next", "cobalt.previous"];
 
 const pickButton = document.querySelector("#remove-pick");
@@ -110,6 +110,15 @@ async function chooseDrive() {
   goButton.disabled = false;
 }
 
+async function holdsOwnerData(adds, folder) {
+  let copy;
+  try { copy = await adds.getDirectoryHandle(folder); } catch { return false; }
+  for (const entry of OWNER_ENTRIES) {
+    try { await copy.getDirectoryHandle(entry); return true; } catch { /* absent */ }
+  }
+  return false;
+}
+
 async function removeCobalt() {
   goButton.disabled = true;
   try {
@@ -121,7 +130,11 @@ async function removeCobalt() {
       try { await install.removeEntry(entry, { recursive: true }); } catch { /* absent */ }
     }
     try { await adds.removeEntry("cobalt-launch.sh"); } catch { /* absent */ }
+    // An update cut short can leave the owner's folders in an older copy. A
+    // browser cannot move a folder, so a copy that still holds one stays where
+    // it is: a few megabytes left on the reader cost less than the owner's data.
     for (const folder of STALE_FOLDERS) {
+      if (await holdsOwnerData(adds, folder)) continue;
       try { await adds.removeEntry(folder, { recursive: true }); } catch { /* absent */ }
     }
     // Ours by name, which is the reason it has one of its own. A menu somebody
