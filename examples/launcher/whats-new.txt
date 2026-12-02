@@ -8,7 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.50
-Bluetooth keyboards: a keyboard connected to the reader types into every text field.
+0.3.51
+Clara 2E: Cobalt now runs on the Kobo Clara 2E.
 Draft: a new app in the Store for writing with a keyboard or the keys on the panel.
-Sideways writing: Draft turns its page with a reader that can tell which way up it is.
+Bluetooth keyboards: a keyboard connected to the reader types into every text field.
+Light and warmth: Settings sets the front light, and its warmth on readers that have one.
