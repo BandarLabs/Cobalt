@@ -185,23 +185,20 @@ pub const LISTING: &str = r#"{
 /// and not the other.
 fn stand_in_command(root: &Path) -> PathBuf {
     let program = root.join("kobo");
-    fs::write(
-        &program,
-        "#!/bin/sh\n\
+    let script = "#!/bin/sh\n\
          echo \"$*\" >> \"$0.log\"\n\
          input=$(cat)\n\
          [ -z \"$input\" ] || printf '%s' \"$input\" > \"$0.input\"\n\
          echo \"ran: $*\"\n\
          echo \"beside: $(ls | tr '\\n' ' ')\"\n\
          echo 'kobo: said on the error stream' >&2\n\
-         exit \"$(cat \"$0.status\" 2>/dev/null || echo 0)\"\n",
-    )
-    .expect("stand-in command");
+         exit \"$(cat \"$0.status\" 2>/dev/null || echo 0)\"\n";
+    // Written through `test_programs` on Unix, because tests start it while
+    // other tests are forking and a file still open for writing cannot run.
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("executable");
-    }
+    crate::test_programs::write(&program, script.as_bytes(), 0o755).expect("stand-in command");
+    #[cfg(not(unix))]
+    fs::write(&program, script).expect("stand-in command");
     program
 }
 

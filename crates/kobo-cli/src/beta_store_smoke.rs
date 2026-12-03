@@ -837,17 +837,39 @@ fn app_snapshot(root: &Path, app: &str, key: &Ed25519PublicKey) -> Result<AppSna
     })
 }
 
+/// Starts the installed fixture and checks how it ended.
+///
+/// The install that put the binary in place ran in this process a moment
+/// earlier. Under `cargo test` other threads fork while that install holds
+/// the binary open for writing, and each such child keeps the write
+/// descriptor until it execs. Starting the binary inside that gap fails with
+/// "Text file busy" although the install has finished, which is how the
+/// acceptance test lost its report on CI. The gap lasts only as long as a
+/// sibling's fork and exec, so a few short waits see it through; a busy
+/// binary that stays busy past them is still reported.
 fn launch(
     root: &Path,
     app: &str,
     key: &Ed25519PublicKey,
     should_succeed: bool,
 ) -> Result<(), String> {
+    const BUSY_WAITS: u32 = 50;
     let binary = kobod::app_store::resolve_using(root, app, key)?;
-    let status = Command::new(&binary)
-        .arg("--beta-store-smoke")
-        .status()
-        .map_err(|error| format!("launch {}: {error}", binary.display()))?;
+    let mut waited = 0;
+    let status = loop {
+        match Command::new(&binary).arg("--beta-store-smoke").status() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && waited < BUSY_WAITS =>
+            {
+                waited += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            started => {
+                break started.map_err(|error| format!("launch {}: {error}", binary.display()))?
+            }
+        }
+    };
     ensure(
         status.success() == should_succeed,
         "fixture launch returned an unexpected status",
@@ -2507,26 +2529,21 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_encoders(root: &Path) -> EncoderTools {
-        use std::os::unix::fs::PermissionsExt;
-
         fs::create_dir_all(root).expect("encoder directory");
         let ffmpeg = root.join("ffmpeg");
-        fs::write(
+        crate::test_programs::write(
             &ffmpeg,
-            "#!/bin/sh\nfor last do :; done\ncp frame-0000.png \"$last\"\n",
+            b"#!/bin/sh\nfor last do :; done\ncp frame-0000.png \"$last\"\n",
+            0o755,
         )
         .expect("fake ffmpeg");
         let ffprobe = root.join("ffprobe");
-        fs::write(
+        crate::test_programs::write(
             &ffprobe,
-            "#!/bin/sh\nprintf 'width=320\\nheight=240\\nduration=4.400000\\n'\n",
+            b"#!/bin/sh\nprintf 'width=320\\nheight=240\\nduration=4.400000\\n'\n",
+            0o755,
         )
         .expect("fake ffprobe");
-        for path in [&ffmpeg, &ffprobe] {
-            let mut permissions = fs::metadata(path).expect("metadata").permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(path, permissions).expect("executable");
-        }
         EncoderTools {
             ffmpeg: ffmpeg.canonicalize().expect("ffmpeg path"),
             ffprobe: ffprobe.canonicalize().expect("ffprobe path"),
