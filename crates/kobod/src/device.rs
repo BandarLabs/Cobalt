@@ -1032,6 +1032,36 @@ impl Default for Limits {
     }
 }
 
+/// Holds the session back until NickelMenu has put its library's name back.
+///
+/// Stopping Nickel inside NickelMenu's start window leaves the menu switched
+/// off from the next boot, and with it the owner's way into Cobalt (see
+/// `kobo_hal::nickel_menu`). Polled rather than slept in one go, so a session
+/// started a few seconds into the window goes ahead the moment the rename
+/// lands instead of waiting out the whole bound.
+fn wait_for_nickel_menu(reader_pid: i32) {
+    use kobo_hal::nickel_menu::{process_age, state_in, wait_before_stopping, PLUGIN_DIRECTORY};
+    let plugins = Path::new(PLUGIN_DIRECTORY);
+    let mut announced = false;
+    loop {
+        let state = state_in(plugins);
+        let Some(age) = process_age(reader_pid) else {
+            return;
+        };
+        let Some(remaining) = wait_before_stopping(state, age) else {
+            return;
+        };
+        if !announced {
+            trace(&format!(
+                "launch: NickelMenu is still starting; waiting up to {} s before stopping the reader",
+                remaining.as_secs()
+            ));
+            announced = true;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(500)));
+    }
+}
+
 /// Runs `application` on the panel until it asks to leave, is left alone for
 /// `limits.idle`, or reaches `limits.ceiling`.
 ///
@@ -1083,6 +1113,7 @@ pub fn present(
 
     // Everything that can fail happens before the reader is stopped.
     let reader = Reader::find().map_err(|error| error.to_string())?;
+    wait_for_nickel_menu(reader.pid());
     let network = kobo_hal::network::Connection::capture();
     let state = PathBuf::from(format!("/tmp/kobo-session-{}", std::process::id()));
     #[allow(unused_mut)] // Windows has no mode bits to set.
