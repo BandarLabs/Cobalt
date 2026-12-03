@@ -8,7 +8,7 @@ current="$adds/cobalt"
 previous="$adds/cobalt.prev"
 staging="$adds/cobalt.next"
 holder="$adds/cobalt.owner"
-owner_folders="secrets trust state data apps store dictionaries sync"
+owner_folders="secrets trust state data apps store"
 
 regular_file() {
     [ -f "$1" ] && [ ! -L "$1" ]
