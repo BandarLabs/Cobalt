@@ -55,6 +55,7 @@ mod readlater;
 mod receipts;
 mod repair;
 mod report;
+mod restore;
 mod runtime_dev;
 mod server_secret;
 mod stream_demo;
@@ -1429,6 +1430,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "doctor" => doctor(&arguments[1..]),
         "backup" => backup::command(&arguments[1..]),
         "repair" => repair::command(&arguments[1..]),
+        "restore" => restore::command(&arguments[1..]),
         "devices" => list_devices(&arguments[1..]),
         "app-link" => app_link_command(&arguments[1..]),
         "session" => dev_session(&arguments[1..]),
@@ -9407,6 +9409,7 @@ Credentials an app asks for by name:
 Keep your Cobalt data and the way into Cobalt safe:
   backup [--volume PATH]  Copy your Cobalt data off the reader to this computer
   repair [--dry-run]     Find why Cobalt will not start from the menu, and fix it
+  restore [--from DIR]   Put a backup back on the reader, apps and all
 
 Build apps:
   new <name>             Create a Rust application
@@ -9535,6 +9538,7 @@ fn reference_usage(command: &str) -> String {
         "shot" => return SHOT_USAGE.to_owned(),
         "backup" => return backup::USAGE.to_owned(),
         "repair" => return repair::USAGE.to_owned(),
+        "restore" => return restore::USAGE.to_owned(),
         _ => {}
     }
     let mut forms = Vec::new();
