@@ -759,9 +759,17 @@ fn apply_on_volume(installation: &Path, writes: &Writes) -> Result<usize, String
 /// The start of the reader's script: refusals first, then the functions the
 /// rest of it calls. `root` is the installation, given so a test can run the
 /// script against a folder of its own.
+///
+/// The script arrives on the shell's input, so a dropped connection would
+/// otherwise stop it wherever it had got to, and partway through the swaps
+/// that leaves some folders restored and some not. Ignoring the hang-up and
+/// the broken pipe lets the shell finish the lines it has already received:
+/// the swaps and read-backs are a few short lines after all the data, so by
+/// the time any of them can run, the rest are already on the reader.
 fn script_opening(root: &str, needed_kilobytes: u64) -> String {
     format!(
         "set -u\n\
+         trap '' HUP PIPE\n\
          root={root}\n\
          stage=\"$root/{STAGE}\"\n\
          old=\"$root/{ASIDE}\"\n\
