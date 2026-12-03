@@ -1013,11 +1013,16 @@ fn listing_script() -> String {
     )
 }
 
+/// A catalog and its signature from one cache folder, either of which may
+/// not have arrived.
+type CachedCatalog = (Option<Vec<u8>>, Option<Vec<u8>>);
+
 /// Reads what [`listing_script`] printed. Anything it cannot follow ends the
 /// reading there, and an app it never heard about is copied whole.
 fn parse_listing(output: &[u8]) -> AppsListing {
     let mut listing = AppsListing::default();
-    let mut catalogs: BTreeMap<String, (Option<Vec<u8>>, Option<Vec<u8>>)> = BTreeMap::new();
+    // Each cache folder's catalog and signature, as they arrive.
+    let mut catalogs: BTreeMap<String, CachedCatalog> = BTreeMap::new();
     let mut rest = output;
     while !rest.is_empty() {
         let end = rest

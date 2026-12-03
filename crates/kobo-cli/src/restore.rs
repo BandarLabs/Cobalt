@@ -263,11 +263,11 @@ fn probe_script() -> String {
 }
 
 fn parse_probe(stdout: &str) -> Reader {
-    let preferences: String = stdout
+    let preferences = stdout
         .lines()
         .filter_map(|line| line.strip_prefix("preference="))
-        .map(|line| format!("{line}\n"))
-        .collect();
+        .collect::<Vec<_>>()
+        .join("\n");
     Reader {
         version: stdout
             .lines()
