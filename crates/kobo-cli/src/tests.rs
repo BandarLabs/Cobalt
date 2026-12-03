@@ -654,8 +654,8 @@ fn secret_remote_publish_preserves_old_value_on_failed_or_occupied_stage() {
     fs::remove_file(&partial).unwrap();
     let bin = directory.join("bin");
     fs::create_dir(&bin).unwrap();
-    fs::write(bin.join("cat"), "#!/bin/sh\nprintf partial\nexit 42\n").unwrap();
-    fs::set_permissions(bin.join("cat"), fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_programs::write(&bin.join("cat"), b"#!/bin/sh\nprintf partial\nexit 42\n", 0o700)
+        .unwrap();
     let failed = Command::new("sh")
         .arg("-c")
         .arg(&script)
@@ -1330,20 +1330,18 @@ fn the_start_script_installs_the_staged_public_key_once() {
 #[cfg(unix)]
 #[test]
 fn the_start_script_begins_the_log_and_a_start_after_an_update_adds_to_it() {
-    use std::os::unix::fs::PermissionsExt as _;
     let scratch = std::env::temp_dir().join(format!("kobo-start-log-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     let root = scratch.join("cobalt");
     fs::create_dir_all(root.join("bin")).expect("an installation");
     // A runtime that says what it was started with and whether it was told
     // an update had settled, which is all the log is asked to keep here.
-    fs::write(
-        root.join("bin/kobod"),
-        "#!/bin/sh\necho \"started $1 settled=${KOBOD_UPDATE_SETTLED:-no}\"\n",
+    crate::test_programs::write(
+        &root.join("bin/kobod"),
+        b"#!/bin/sh\necho \"started $1 settled=${KOBOD_UPDATE_SETTLED:-no}\"\n",
+        0o755,
     )
     .expect("a runtime");
-    fs::set_permissions(root.join("bin/kobod"), fs::Permissions::from_mode(0o755))
-        .expect("executable");
     let log = scratch.join("kobod.txt");
     // The script as shipped, pointed at the scratch installation and log.
     let script = super::START_SCRIPT
@@ -2314,18 +2312,16 @@ mod preparing {
     #[cfg(unix)]
     #[test]
     fn zig_cc_wrapper_filters_only_the_target_flag() {
-        use std::os::unix::fs::PermissionsExt;
         let volume = TempVolume::new("zigwrap-exec");
         let (cc, _) = write_zig_device_wrappers(&volume.path).expect("wrappers");
         let bin = volume.path.join("bin");
         std::fs::create_dir_all(&bin).expect("bin");
-        std::fs::write(
-            bin.join("zig"),
-            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n",
+        crate::test_programs::write(
+            &bin.join("zig"),
+            b"#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n",
+            0o755,
         )
         .expect("stub zig");
-        std::fs::set_permissions(bin.join("zig"), std::fs::Permissions::from_mode(0o755))
-            .expect("chmod stub");
         let output = std::process::Command::new("sh")
             .arg(&cc)
             .args([

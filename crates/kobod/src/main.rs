@@ -110,6 +110,10 @@ mod syncthing;
 // out and says so if asked.
 #[cfg(unix)]
 mod tailscale;
+// The stand-in programs tests start are shell scripts, so this is Unix-only
+// like the tests that use it.
+#[cfg(all(test, unix))]
+mod test_programs;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod touch_calibration;
 #[cfg_attr(not(unix), allow(dead_code))]

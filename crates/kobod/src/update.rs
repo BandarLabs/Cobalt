@@ -2257,28 +2257,26 @@ mod tests {
         fs::create_dir_all(path.join("bin"))?;
         fs::write(path.join("release"), release)?;
         fs::write(path.join("start.sh"), start_script(release))?;
-        fs::write(
-            path.join("bin/kobod"),
+        write_program(
+            &path.join("bin/kobod"),
             b"#!/bin/sh\n[ \"$1\" = --present ] || exit 70\n[ \"$2\" = \"${0%/kobod}/kobo-launcher\" ] || exit 71\n[ -x \"$2\" ] || exit 72\nexec \"$2\"\n",
         )?;
-        fs::write(
-            path.join("bin/kobo-launcher"),
-            format!("#!/bin/sh\nprintf '%s' '{release}' > \"$COBALT_TEST_LAUNCHED\"\n"),
-        )?;
-        set_test_executable(&path.join("bin/kobod"))?;
-        set_test_executable(&path.join("bin/kobo-launcher"))
+        write_program(
+            &path.join("bin/kobo-launcher"),
+            format!("#!/bin/sh\nprintf '%s' '{release}' > \"$COBALT_TEST_LAUNCHED\"\n").as_bytes(),
+        )
     }
 
+    /// The launch chain execs these two, so on Unix they are written through
+    /// [`crate::test_programs`], which keeps them from being busy when run.
     #[cfg(unix)]
-    fn set_test_executable(path: &std::path::Path) -> std::io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+    fn write_program(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+        crate::test_programs::write(path, contents, 0o755)
     }
 
     #[cfg(not(unix))]
-    #[allow(clippy::unnecessary_wraps)]
-    fn set_test_executable(_path: &std::path::Path) -> std::io::Result<()> {
-        Ok(())
+    fn write_program(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+        fs::write(path, contents)
     }
 
     /// Runs the launch chain for real. The chain being exercised is the
