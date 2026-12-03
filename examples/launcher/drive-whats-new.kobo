@@ -5,12 +5,12 @@
 # file names standing in for the running one. --bare leaves out the sweep's
 # seed, which marks the notes as read for every other launcher route:
 #
-#   KOBO_LAUNCHER_NOTES_VERSION=0.3.52 python3 scripts/check-apps-sim.py launcher \
+#   KOBO_LAUNCHER_NOTES_VERSION=0.3.53 python3 scripts/check-apps-sim.py launcher \
 #     --bare --route examples/launcher/drive-whats-new.kobo --out target/sim-check-whats-new
 #
 # The version and the leads below are this release's. Rewrite them with the
 # file.
-wait-for What's new in Cobalt 0.3.52
+wait-for What's new in Cobalt 0.3.53
 expect Clara 2E:
 expect Light and warmth:
 expect Draft:
