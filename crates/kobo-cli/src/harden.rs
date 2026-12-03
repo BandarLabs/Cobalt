@@ -432,8 +432,7 @@ mod tests {
                     ("nohup", "#!/bin/sh\nexit 0\n".to_owned()),
                 ] {
                     let path = folder.join("bin").join(program);
-                    crate::test_programs::write(&path, body.as_bytes(), 0o755)
-                        .expect("a stand-in");
+                    crate::test_programs::write(&path, body.as_bytes(), 0o755).expect("a stand-in");
                 }
                 Self { folder }
             }

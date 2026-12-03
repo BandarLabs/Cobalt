@@ -654,8 +654,12 @@ fn secret_remote_publish_preserves_old_value_on_failed_or_occupied_stage() {
     fs::remove_file(&partial).unwrap();
     let bin = directory.join("bin");
     fs::create_dir(&bin).unwrap();
-    crate::test_programs::write(&bin.join("cat"), b"#!/bin/sh\nprintf partial\nexit 42\n", 0o700)
-        .unwrap();
+    crate::test_programs::write(
+        &bin.join("cat"),
+        b"#!/bin/sh\nprintf partial\nexit 42\n",
+        0o700,
+    )
+    .unwrap();
     let failed = Command::new("sh")
         .arg("-c")
         .arg(&script)
