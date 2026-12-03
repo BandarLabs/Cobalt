@@ -34,7 +34,7 @@ use crate::apps::usb;
 use crate::clip_delivery as delivery;
 use crate::clip_install::{self, Browser, Os, Registration};
 use crate::detect::{self, Companion};
-use crate::{console, queue, readers, setup};
+use crate::{backup, console, queue, readers, repair, setup};
 
 /// Which shape of answers this is.
 ///
@@ -103,6 +103,21 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/reader/eject",
         handle: eject,
+    },
+    Route {
+        method: "GET",
+        path: "/api/repair",
+        handle: repair_plan,
+    },
+    Route {
+        method: "POST",
+        path: "/api/reader/repair",
+        handle: repair_reader,
+    },
+    Route {
+        method: "POST",
+        path: "/api/reader/backup",
+        handle: back_up_reader,
     },
     Route {
         method: "POST",
@@ -314,6 +329,8 @@ pub struct Machine {
     /// The companion's own folder: saved readers, the clip queue, the
     /// extension.
     pub config: PathBuf,
+    /// Where backups of readers are kept, one folder per serial.
+    pub backups: PathBuf,
     /// The service that sends what is waiting with no window open.
     pub agent: queue::Agent,
     /// The host the installer has selected. Asked each time and never
@@ -419,6 +436,7 @@ impl Machine {
             network: Box::new(|| crate::connect::local_subnet().is_some()),
             home: kobo_abi::home_directory().unwrap_or_default(),
             config: delivery::config_root(),
+            backups: crate::backup::root()?,
             agent: queue::Agent::here(),
             host: Box::new(crate::installed_host),
             report: Box::new(|| crate::report::build(false)),
@@ -690,7 +708,115 @@ fn reader_json(machine: &Machine, saved: &readers::Store, reader: &setup::Mounte
         "writable": room.writable,
         "saved_as": arrival::saved_as(saved, &reader.serial),
         "menu_corner": arrival::menu_corner(&reader.firmware),
+        "backup": backup::latest(&machine.backups, &reader.serial).map(|latest| json!({
+            "folder": latest.folder.to_string_lossy(),
+            "taken": latest.taken,
+            "bytes": latest.bytes,
+        })),
+        "repair": repair_found(reader)
+            .iter()
+            .map(|finding| json!({
+                "text": finding.describe(),
+                "fixable": finding.fix().is_some(),
+            }))
+            .collect::<Vec<_>>(),
     })
+}
+
+/// What repair finds on a reader with Cobalt on it. A reader without Cobalt
+/// is described by its install button already, so that finding is left out.
+fn repair_found(reader: &setup::Mounted) -> Vec<repair::Finding> {
+    repair::findings(&repair::probe_volume(&reader.volume))
+        .into_iter()
+        .filter(|finding| *finding != repair::Finding::NotInstalled)
+        .collect()
+}
+
+/// `GET /api/repair`: what repair found on a reader and what it would
+/// change, in the words `kobo repair --dry-run` uses.
+fn repair_plan(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let volume = request.head.query("volume");
+    let reader = match named_reader(shared, volume.as_deref()) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
+    let found = repair_found(&reader);
+    let folder = backup::volume_has_owner_data(&reader.volume)
+        .then(|| backup::destination(&shared.machine.backups, &reader.serial, backup::now()));
+    Response::ok(&json!({
+        "found": found.iter().map(|finding| finding.describe()).collect::<Vec<_>>(),
+        "lines": repair::plan_lines(&found, folder.as_deref()),
+    }))
+}
+
+/// `POST /api/reader/repair`: runs `kobo repair` with its confirmation
+/// already given, which was the owner pressing Repair under the plan.
+fn repair_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let reader = match named_reader(shared, text(&body, "volume")) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
+    if !repair_found(&reader)
+        .iter()
+        .any(|finding| finding.fix().is_some())
+    {
+        return conflict("refused", "Nothing on this reader is for repair to change.");
+    }
+    if let Err(refusal) = card_takes_writes(shared, &reader) {
+        return refusal;
+    }
+    start_command(
+        shared,
+        Kind::Reader,
+        "Repairing Cobalt",
+        Some(&reader.volume),
+        vec![
+            "repair".to_owned(),
+            "--yes".to_owned(),
+            "--non-interactive".to_owned(),
+            "--volume".to_owned(),
+            reader.volume.to_string_lossy().into_owned(),
+        ],
+        None,
+        || {},
+    )
+}
+
+/// `POST /api/reader/backup`: copies the reader's Cobalt data to this
+/// computer with `kobo backup`. Read-only on the reader.
+fn back_up_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let reader = match named_reader(shared, text(&body, "volume")) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
+    if !backup::volume_has_owner_data(&reader.volume) {
+        return conflict("refused", "This reader has no Cobalt data to back up yet.");
+    }
+    start_command(
+        shared,
+        Kind::Reader,
+        "Backing up the reader",
+        Some(&reader.volume),
+        vec![
+            "backup".to_owned(),
+            "--volume".to_owned(),
+            reader.volume.to_string_lossy().into_owned(),
+            "--out".to_owned(),
+            backup::reader_folder(&shared.machine.backups, &reader.serial)
+                .to_string_lossy()
+                .into_owned(),
+        ],
+        None,
+        || {},
+    )
 }
 
 /// The readers saved on this computer. A store that cannot be read is an
@@ -806,9 +932,14 @@ fn plan(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(identified) => identified,
         Err(reason) => return conflict("refused", &reason),
     };
+    let mut lines = joined(&crate::dry_run_plan(&options, &reader));
+    if backup::volume_has_owner_data(&reader.volume) {
+        let folder = backup::destination(&shared.machine.backups, &reader.serial, backup::now());
+        lines.insert(0, repair::backup_line(&folder));
+    }
     Response::ok(&json!({
         "undo": undo,
-        "lines": joined(&crate::dry_run_plan(&options, &reader)),
+        "lines": lines,
         "release": shared.machine.release.as_ref().ok(),
         "untested": identified.untested(&reader).filter(|_| !undo),
     }))
