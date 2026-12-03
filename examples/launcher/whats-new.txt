@@ -8,9 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.53
-Clara 2E: Cobalt now runs on the Kobo Clara 2E.
-Light and warmth: Settings sets the front light, and its warmth on readers that have one.
-Draft: a new app in the Store for writing with a keyboard or the keys on the panel.
-Update all: the App Store updates every waiting app with one tap.
-Dictionaries kept: your dictionaries and Sync folders now stay through updates.
+0.3.54
+Back to the reader: Close Cobalt after an update now returns to the Kobo reader.
+Menu kept: Cobalt waits for NickelMenu to finish starting, so the menu entry stays.
+Backups: kobo backup and the Mac app copy your Cobalt data to your computer.
+Repair: kobo repair and the Mac app fix a missing menu entry or launch script.

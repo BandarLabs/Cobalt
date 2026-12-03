@@ -589,8 +589,8 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_script, apply_volume, findings, parse_probe, plan_lines, probe_script, probe_volume,
-        Finding, Library, Probe, Script,
+        apply_script, apply_volume, findings, parse_probe, plan_lines, probe_volume, Finding,
+        Library, Probe, Script,
     };
     use std::fs;
     use std::path::Path;
@@ -618,7 +618,7 @@ mod tests {
     fn the_probe_succeeds_on_a_reader_with_nothing_on_it() {
         let output = std::process::Command::new("sh")
             .arg("-c")
-            .arg(probe_script())
+            .arg(super::probe_script())
             .output()
             .expect("sh runs");
         assert!(output.status.success(), "{output:?}");
