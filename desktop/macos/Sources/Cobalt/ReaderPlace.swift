@@ -210,7 +210,7 @@ private struct OneReader: View {
             // damaged above. One line is enough to say something is wrong;
             // the plan says the rest.
             if reader.cobaltProblem == nil, let finding = reader.repair.first(where: \.fixable) ?? reader.repair.first {
-                Note(finding.text, kind: .caution)
+                Note(finding.said, kind: .caution)
             }
             if !store.reader.error.isEmpty {
                 Note(store.reader.error, kind: .caution)
@@ -433,7 +433,7 @@ private struct RepairPane: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            SaidView(blocks: plan.found.map { .item($0) })
+            SaidView(blocks: plan.said.map { .item($0) })
             Folded(title: "Exactly what changes") {
                 PlanSteps(lines: plan.lines)
             }
@@ -497,7 +497,14 @@ private struct JobPane: View {
 
     @ViewBuilder
     private func running(_ scene: JobScene) -> some View {
-        if scene.stages.isEmpty {
+        if let fraction = scene.fraction {
+            // A backup says how much it has copied, so its bar can.
+            ProgressView(value: fraction)
+                .progressViewStyle(.linear)
+                .tint(Paper.accent)
+                .accessibilityLabel(scene.heading)
+                .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
+        } else if scene.stages.isEmpty {
             ProgressView()
                 .progressViewStyle(.linear)
                 .tint(Paper.accent)

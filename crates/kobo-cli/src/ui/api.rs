@@ -716,6 +716,7 @@ fn reader_json(machine: &Machine, saved: &readers::Store, reader: &setup::Mounte
         "repair": repair_found(reader)
             .iter()
             .map(|finding| json!({
+                "kind": finding.kind(),
                 "text": finding.describe(),
                 "fixable": finding.fix().is_some(),
             }))
@@ -745,6 +746,7 @@ fn repair_plan(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         .then(|| backup::destination(&shared.machine.backups, &reader.serial, backup::now()));
     Response::ok(&json!({
         "found": found.iter().map(|finding| finding.describe()).collect::<Vec<_>>(),
+        "kinds": found.iter().map(|finding| finding.kind()).collect::<Vec<_>>(),
         "lines": repair::plan_lines(&found, folder.as_deref()),
     }))
 }

@@ -85,6 +85,9 @@ public struct JobScene: Equatable, Sendable {
     public var stages: [Stage] = []
     /// Everything the command has said, for whoever wants all of it.
     public var said: [Block] = []
+    /// How far a backup has got, from its last progress line. Nil for any
+    /// other job, and for a backup that has not said its total yet.
+    public var fraction: Double?
     /// Whether the command has turned to the steps for the reader.
     public var turned = false
     public var setup: SetupProgress?
@@ -175,6 +178,28 @@ public struct JobScene: Equatable, Sendable {
         return ("\(line[..<to.lowerBound]) to \(shown).", folder)
     }
 
+    /// How far a backup has got, from the last "copied SIZE of SIZE" line
+    /// `kobo backup` prints. Nil until a line with a total arrives.
+    static func backupFraction(_ text: String) -> Double? {
+        guard let line = text.split(separator: "\n").last(where: { $0.hasPrefix("copied ") }),
+              let of = line.range(of: " of ") else { return nil }
+        let copied = line[line.index(line.startIndex, offsetBy: 7)..<of.lowerBound]
+        guard let done = bytes(in: copied), let total = bytes(in: line[of.upperBound...]), total > 0 else { return nil }
+        return min(max(done / total, 0), 1)
+    }
+
+    /// A size as `kobo` prints one: "900 bytes", "12 kB" or "245.3 MB".
+    private static func bytes(in text: Substring) -> Double? {
+        let parts = text.trimmingCharacters(in: .whitespaces).split(separator: " ")
+        guard parts.count == 2, let number = Double(parts[0]) else { return nil }
+        switch parts[1] {
+        case "bytes": return number
+        case "kB": return number * 1_000
+        case "MB": return number * 1_000_000
+        default: return nil
+        }
+    }
+
     private static func isTurn(_ block: Block?) -> Bool {
         guard case .heading(let text)? = block else { return false }
         return text.hasPrefix("Next")
@@ -217,6 +242,9 @@ public struct JobScene: Equatable, Sendable {
         scene.stages = stages(of: job)
         scene.setup = job.setup
         scene.elapsed = Said.elapsed(now.timeIntervalSince(job.began))
+        if case .backup? = job.again {
+            scene.fraction = backupFraction(job.text)
+        }
         // Until the command turns to the steps for the reader there is
         // nothing for the owner to do but leave it alone, so that is said.
         if report.isEmpty {

@@ -108,6 +108,25 @@ pub enum Finding {
 }
 
 impl Finding {
+    /// A name for the finding that does not change with its wording, for the
+    /// window, which says some of these in its own words: where the sentence
+    /// here names a `kobo` command, the window points at its own button.
+    #[must_use]
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::NotInstalled => "not-installed",
+            Self::UpdateInterrupted => "update-interrupted",
+            Self::ProgramIncomplete => "program-incomplete",
+            Self::NickelMenuOff => "nickelmenu-off",
+            Self::NickelMenuStarting => "nickelmenu-starting",
+            Self::NickelMenuAbsent => "nickelmenu-absent",
+            Self::NickelMenuMaybeRemoved => "nickelmenu-maybe-removed",
+            Self::EntryMissing => "entry-missing",
+            Self::ScriptMissing => "script-missing",
+            Self::ScriptChanged => "script-changed",
+        }
+    }
+
     /// What was found, as a sentence for the owner.
     #[must_use]
     pub fn describe(self) -> &'static str {
@@ -735,5 +754,24 @@ mod tests {
             b"mine"
         );
         let _ = fs::remove_dir_all(volume);
+    }
+
+    #[test]
+    fn every_finding_has_its_own_kind_for_the_window() {
+        let all = [
+            Finding::NotInstalled,
+            Finding::UpdateInterrupted,
+            Finding::ProgramIncomplete,
+            Finding::NickelMenuOff,
+            Finding::NickelMenuStarting,
+            Finding::NickelMenuAbsent,
+            Finding::NickelMenuMaybeRemoved,
+            Finding::EntryMissing,
+            Finding::ScriptMissing,
+            Finding::ScriptChanged,
+        ];
+        let kinds: std::collections::BTreeSet<_> =
+            all.iter().map(|finding| finding.kind()).collect();
+        assert_eq!(kinds.len(), all.len());
     }
 }
