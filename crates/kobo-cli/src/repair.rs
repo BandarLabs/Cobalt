@@ -276,7 +276,8 @@ fn probe_script() -> String {
          for tree in cobalt cobalt.prev cobalt.next; do\n\
          \x20 d=\"$A/$tree\"\n\
          \x20 [ -f \"$d/start.sh\" ] && [ -f \"$d/bin/kobod\" ] && [ -f \"$d/bin/kobo-launcher\" ] && echo \"complete=$tree\"\n\
-         done\n",
+         done\n\
+         exit 0\n",
         entry_line()
     )
 }
@@ -472,7 +473,10 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             if !output.status.success() {
                 return Err(format!(
                     "the reader at {address} could not be checked: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
+                    match String::from_utf8_lossy(&output.stderr).trim() {
+                        "" => format!("the check stopped with {}", output.status),
+                        said => said.to_owned(),
+                    }
                 ));
             }
             (
@@ -566,8 +570,8 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_script, apply_volume, findings, parse_probe, plan_lines, probe_volume, Finding,
-        Library, Probe, Script,
+        apply_script, apply_volume, findings, parse_probe, plan_lines, probe_script, probe_volume,
+        Finding, Library, Probe, Script,
     };
     use std::fs;
     use std::path::Path;
@@ -587,6 +591,22 @@ mod tests {
         }
     }
 
+    /// The probe's last line is a test that fails whenever `cobalt.next` is
+    /// absent, which is nearly always. Its exit status must still say the
+    /// probe ran, or a healthy reader reads as one that could not be checked.
+    #[cfg(unix)]
+    #[test]
+    fn the_probe_succeeds_on_a_reader_with_nothing_on_it() {
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(probe_script())
+            .output()
+            .expect("sh runs");
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("library=absent"), "{text}");
+        assert_eq!(parse_probe(&text).library, Some(Library::Absent));
+    }
     #[test]
     fn a_healthy_reader_has_nothing_to_repair() {
         assert!(findings(&healthy()).is_empty());
