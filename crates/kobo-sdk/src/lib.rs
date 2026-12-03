@@ -3156,6 +3156,23 @@ impl Device<'_> {
         self.request(DeviceRequest::SetUpdateChannel { channel });
     }
 
+    /// Ends the whole Cobalt session and hands the reader back to Kobo, as
+    /// closing the launcher does. [`Context::exit`] only closes the calling
+    /// application, which lands the owner on the Apps tab; under a staged
+    /// update they have to leave Cobalt for it to take over, so the button
+    /// that says so has to actually leave.
+    ///
+    /// The runtime ends the session instead of replying. A reply means the
+    /// host refused or has no Kobo reader to go back to, and the caller is
+    /// expected to fall back to closing itself.
+    ///
+    /// Behind the `runtime-settings` switch, for the same reason as
+    /// [`Self::read_auto_update`].
+    #[cfg(feature = "runtime-settings")]
+    pub fn return_to_reader(&mut self) {
+        self.request(DeviceRequest::ReturnToReader);
+    }
+
     /// Asks which time zone the owner picked. The reply is
     /// [`DeviceResult::TimeZone`].
     #[cfg(feature = "runtime-settings")]

@@ -527,7 +527,10 @@ impl DeviceServices {
             // them before a request reaches here.
             | DeviceRequest::MarkNoticesRead
             | DeviceRequest::ClearNotices
-            | DeviceRequest::OpenNotice { .. } => DeviceResult::Denied(DenyReason::Unsupported),
+            | DeviceRequest::OpenNotice { .. }
+            // Ending the session belongs to the runtime that runs it, which
+            // acts on the request before it reaches here and never answers.
+            | DeviceRequest::ReturnToReader => DeviceResult::Denied(DenyReason::Unsupported),
             request @ (DeviceRequest::ReadAutoUpdate
             | DeviceRequest::SetAutoUpdate { .. }
             | DeviceRequest::ReadUpdateChannel
@@ -1141,6 +1144,9 @@ pub fn request_capability(request: &DeviceRequest) -> Option<Capability> {
         // The time zone is the same kind of choice: one line in a file.
         | DeviceRequest::ReadTimeZone
         | DeviceRequest::SetTimeZone { .. }
+        // Leaving touches no radio and no file; who may ask is decided by
+        // the runtime, by identity, as for the update preferences above.
+        | DeviceRequest::ReturnToReader
         | DeviceRequest::SetSecret { .. }
         | DeviceRequest::SetServerSecret { .. }
         | DeviceRequest::CheckSecrets { .. }
@@ -1402,6 +1408,22 @@ mod tests {
                 sha256: "a".repeat(64),
             }),
             DeviceResult::Done
+        );
+    }
+
+    /// Only the runtime can end the session it runs, and it does so before a
+    /// request reaches the policy. Anything that does reach here is a host
+    /// with no session to end, and is told so rather than told it worked.
+    #[test]
+    fn returning_to_the_reader_is_never_answered_as_done_and_needs_no_capability() {
+        let mut services = DeviceServices::simulated();
+        assert_eq!(
+            services.handle(DeviceRequest::ReturnToReader),
+            DeviceResult::Denied(DenyReason::Unsupported)
+        );
+        assert_eq!(
+            super::request_capability(&DeviceRequest::ReturnToReader),
+            None
         );
     }
 
