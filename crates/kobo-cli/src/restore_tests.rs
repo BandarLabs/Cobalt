@@ -212,7 +212,7 @@ fn a_reader_backed_up_wiped_and_restored_opens_every_app_to_what_it_had() {
     .expect("staged");
     assert_eq!(staged.apps, [("feeds".to_owned(), "1.2.0".to_owned())]);
     assert!(staged.missing.is_empty(), "{:?}", staged.missing);
-    let writes = writes(&held, &staged).expect("writes");
+    let writes = writes(&held, &staged, &BTreeMap::new()).expect("writes");
     let count = apply_on_volume(&installation, &writes).expect("restored");
     assert_eq!(count, writes.files.len());
 
@@ -247,6 +247,79 @@ fn a_reader_backed_up_wiped_and_restored_opens_every_app_to_what_it_had() {
 }
 
 #[test]
+fn a_store_app_the_reader_already_has_as_the_store_sends_it_is_left_alone() {
+    // Restoring onto the reader a backup came from is the common case, and
+    // there every Store program is usually already in place. Over Wi-Fi the
+    // reader takes uploads at a few hundred kilobytes a second, so sending
+    // them all again turns a two minute restore into a quarter of an hour
+    // the reader may well fall asleep in.
+    let base = scratch("unchanged");
+    let (volume, installation) = reader(&base);
+    let published = Published::offering(&[("feeds", "1.2.0")]);
+    lived_in(&installation, &published);
+    put(
+        &installation,
+        "apps/feeds.prev/bin/kobo-feeds",
+        b"the build before",
+    );
+    let folder = base.join("backup");
+    backup::from_volume_using(&volume, &folder, &key()).expect("backup");
+    let held = hold(&folder).expect("held");
+    let staged = stage(
+        &held,
+        "0.3.54",
+        UpdateChannel::Stable,
+        &key(),
+        |url, most| published.fetch(url, most),
+        &base.join("staging"),
+    )
+    .expect("staged");
+
+    let on_reader = app_files_on(&installation);
+    assert!(
+        !on_reader
+            .keys()
+            .any(|path| path.starts_with("apps/feeds.prev/")),
+        "the copy an update keeps aside is not part of the app: {on_reader:?}"
+    );
+    let same = writes(&held, &staged, &on_reader).expect("writes");
+    assert_eq!(same.unchanged, ["feeds"]);
+    assert!(
+        !same
+            .files
+            .iter()
+            .any(|put| put.path.starts_with("apps/feeds/")),
+        "nothing of an app already in place is sent"
+    );
+    assert!(!same.swaps.iter().any(|swap| swap == "apps/feeds"));
+    assert!(
+        same.swaps.iter().any(|swap| swap == "apps/mine"),
+        "an app only the backup can put back still goes back"
+    );
+    let count = apply_on_volume(&installation, &same).expect("restored");
+    assert_eq!(count, same.files.len());
+    kobod::app_store::resolve_using(&installation, "feeds", &key())
+        .expect("Feeds left in place still verifies and would open");
+
+    let program = on_reader
+        .keys()
+        .find(|path| path.starts_with("apps/feeds/bin/"))
+        .expect("the Store's program is on the reader")
+        .clone();
+    put(&installation, &program, b"damaged on the reader");
+    let damaged = writes(&held, &staged, &app_files_on(&installation)).expect("writes");
+    assert!(damaged.unchanged.is_empty());
+    assert!(
+        damaged.swaps.iter().any(|swap| swap == "apps/feeds"),
+        "a program that differs by a byte is sent again"
+    );
+    apply_on_volume(&installation, &damaged).expect("restored");
+    kobod::app_store::resolve_using(&installation, "feeds", &key())
+        .expect("Feeds sent again verifies and would open");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
 fn what_the_reader_gained_since_the_backup_is_replaced_and_its_other_apps_stay() {
     let base = scratch("replace");
     let (volume, installation) = reader(&base);
@@ -272,7 +345,11 @@ fn what_the_reader_gained_since_the_backup_is_replaced_and_its_other_apps_stay()
         &base.join("staging"),
     )
     .expect("staged");
-    apply_on_volume(&installation, &writes(&held, &staged).expect("writes")).expect("restored");
+    apply_on_volume(
+        &installation,
+        &writes(&held, &staged, &BTreeMap::new()).expect("writes"),
+    )
+    .expect("restored");
     assert_eq!(
         fs::read(installation.join("state/feeds/read.json")).expect("state"),
         br#"{"read":["one","two"]}"#
@@ -309,7 +386,11 @@ fn a_store_app_the_store_no_longer_offers_is_said_and_its_data_still_comes_back(
     assert!(staged.apps.is_empty());
     assert_eq!(staged.missing.len(), 1);
     assert!(staged.missing[0].contains("no longer in the stable Store"));
-    apply_on_volume(&installation, &writes(&held, &staged).expect("writes")).expect("restored");
+    apply_on_volume(
+        &installation,
+        &writes(&held, &staged, &BTreeMap::new()).expect("writes"),
+    )
+    .expect("restored");
     assert!(installation.join("state/feeds/read.json").is_file());
     assert!(!installation.join("apps/feeds").exists());
     let _ = fs::remove_dir_all(base);
@@ -395,7 +476,8 @@ fn the_plan_says_the_reader_is_backed_up_first_and_what_each_step_puts_back() {
             "would remove from those folders what the reader has and the backup does not; the \
              backup made first keeps it",
             "would put back 1 app as it was: mine",
-            "would install 1 app again from the beta Store, at the version it offers now: feeds",
+            "would install 1 app again from the beta Store, at the version it offers now, \
+             leaving any the reader already has exactly as the Store has them: feeds",
             "would leave secrets, trust, data, store, sync as they are on the reader, because \
              the backup has nothing of them",
             "would read every restored file back on the reader",
@@ -414,9 +496,22 @@ fn the_reader_probe_reads_its_release_its_channel_and_whether_it_has_data() {
     assert_eq!(reader.version, "0.3.54");
     assert_eq!(reader.channel, UpdateChannel::Beta);
     assert!(reader.has_data);
+    assert!(reader.apps.is_empty(), "a reader with no apps lists none");
     let fresh = parse_probe("version=0.3.54\n");
     assert_eq!(fresh.channel, UpdateChannel::Stable);
     assert!(!fresh.has_data);
+    let with_apps = parse_probe(
+        "version=0.3.54\napp=ab12  apps/feeds/manifest.json\napp=cd34  apps/feeds/bin/kobo feeds\n",
+    );
+    assert_eq!(
+        with_apps
+            .apps
+            .get("apps/feeds/bin/kobo feeds")
+            .map(String::as_str),
+        Some("cd34"),
+        "a path is everything after the two spaces sha256sum puts after the digest"
+    );
+    assert_eq!(with_apps.apps.len(), 2);
     assert!(refusal("kobo-restore: running\n", "10.0.0.2")
         .is_some_and(|said| said.contains("Close it")));
 }
@@ -458,6 +553,35 @@ fn has_sha256sum() -> bool {
 
 #[cfg(unix)]
 #[test]
+fn the_reader_probe_lists_the_same_app_files_a_plugged_in_reader_shows() {
+    if !has_sha256sum() {
+        return;
+    }
+    let base = scratch("probe");
+    let (volume, installation) = reader(&base);
+    lived_in(&installation, &Published::offering(&[("feeds", "1.2.0")]));
+    put(
+        &installation,
+        "apps/feeds.prev/bin/kobo-feeds",
+        b"the build before",
+    );
+    let script = probe_script().replace(
+        "/mnt/onboard/",
+        &format!("{}/", backup::shell_word(&volume.to_string_lossy())),
+    );
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", &script])
+        .output()
+        .expect("sh");
+    assert!(output.status.success(), "{output:?}");
+    let probed = parse_probe(&String::from_utf8_lossy(&output.stdout));
+    assert!(!probed.apps.is_empty());
+    assert_eq!(probed.apps, app_files_on(&installation));
+    let _ = fs::remove_dir_all(base);
+}
+
+#[cfg(unix)]
+#[test]
 fn the_reader_script_restores_every_file_and_reads_each_back() {
     if !has_sha256sum() {
         return;
@@ -481,7 +605,7 @@ fn the_reader_script_restores_every_file_and_reads_each_back() {
         &base.join("staging"),
     )
     .expect("staged");
-    let writes = writes(&held, &staged).expect("writes");
+    let writes = writes(&held, &staged, &BTreeMap::new()).expect("writes");
     let output = run_script(&installation, &writes);
     let said = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -524,7 +648,7 @@ fn a_file_that_arrives_damaged_stops_the_reader_script_before_anything_changes()
         apps: Vec::new(),
         missing: Vec::new(),
     };
-    let mut writes = writes(&held, &staged).expect("writes");
+    let mut writes = writes(&held, &staged, &BTreeMap::new()).expect("writes");
     let damaged = base.join("damaged.json");
     fs::write(&damaged, b"not what was backed up").expect("damaged");
     writes

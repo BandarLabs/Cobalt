@@ -26,7 +26,7 @@
 //! reader's book partition is FAT, which keeps no owner or mode, so nothing
 //! is lost by the files arriving without the modes they had.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -245,6 +245,13 @@ struct Reader {
     /// Whether it has any owner data yet, which decides whether there is
     /// anything to back up first.
     has_data: bool,
+    /// The SHA-256 of every file of every installed app, by its path in the
+    /// installation, older copies left after an update aside. A Store app
+    /// whose files already match the Store's to the byte is left as it is
+    /// rather than sent again: over Wi-Fi the reader takes uploads at a few
+    /// hundred kilobytes a second, so sending every program again could
+    /// outlast the reader staying awake.
+    apps: BTreeMap<String, String>,
 }
 
 /// The script that checks the reader before anything is planned.
@@ -256,6 +263,7 @@ fn probe_script() -> String {
          printf 'version=%s\\n' \"$(cat VERSION 2>/dev/null)\"\n\
          [ -f state/auto-update ] && sed 's/^/preference=/' state/auto-update\n\
          for folder in {}; do [ -d \"$folder\" ] && echo 'data=yes'; done\n\
+         if [ -d apps ]; then find apps -type f ! -path 'apps/*.prev/*' | while IFS= read -r file; do sha256sum \"$file\" | sed 's/^/app=/'; done; fi\n\
          exit 0\n",
         setup::INSTALL_FOLDER,
         OWNER_FOLDERS.join(" ")
@@ -277,7 +285,46 @@ fn parse_probe(stdout: &str) -> Reader {
             .to_owned(),
         channel: crate::apps::usb::channel_in(&preferences),
         has_data: stdout.lines().any(|line| line == "data=yes"),
+        apps: stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("app="))
+            .filter_map(|line| {
+                let (sha256, path) = line.split_once("  ")?;
+                Some((path.to_owned(), sha256.to_owned()))
+            })
+            .collect(),
     }
+}
+
+/// The SHA-256 of every file of every app installed under `installation`,
+/// by its path there, the copies an update keeps aside left out, as the
+/// reader's probe lists them over SSH.
+fn app_files_on(installation: &Path) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![PathBuf::from("apps")];
+    while let Some(relative) = pending.pop() {
+        let Ok(listing) = fs::read_dir(installation.join(&relative)) else {
+            continue;
+        };
+        for item in listing.flatten() {
+            let inner = relative.join(item.file_name());
+            let Ok(kind) = item.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                let older = relative == Path::new("apps")
+                    && item.file_name().to_string_lossy().ends_with(".prev");
+                if !older {
+                    pending.push(inner);
+                }
+            } else if kind.is_file() {
+                if let Ok((_, sha256)) = backup::digest_of(&installation.join(&inner)) {
+                    found.insert(backup::slashed(&inner), sha256);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// Says why the reader refused, in the words its scripts use.
@@ -321,7 +368,9 @@ fn probe_over_ssh(address: &str) -> Result<Reader, String> {
     let output = crate::run_remote_shell(
         &format!("root@{address}"),
         &probe_script(),
-        Duration::from_secs(60),
+        // Hashing every installed program takes the single-core reader a
+        // while; a quarter of a gigabyte is well under this.
+        Duration::from_secs(300),
     )?;
     let said = String::from_utf8_lossy(&output.stderr);
     if let Some(refused) = refusal(&said, address) {
@@ -343,6 +392,7 @@ fn probe_volume(volume: &Path) -> Result<Reader, String> {
         return Err(leftover(&volume.display().to_string()));
     }
     Ok(Reader {
+        apps: app_files_on(&installation.root),
         version: installation.version,
         channel: installation.channel,
         has_data: backup::volume_has_owner_data(volume),
@@ -415,7 +465,8 @@ fn plan_lines(held: &Held, first: Option<&Path>, channel: UpdateChannel) -> Vec<
     let store = held.store_apps();
     if !store.is_empty() {
         lines.push(format!(
-            "would install {} {} again from the {} Store, at the version it offers now: {}",
+            "would install {} {} again from the {} Store, at the version it offers now, \
+             leaving any the reader already has exactly as the Store has them: {}",
             store.len(),
             if store.len() == 1 { "app" } else { "apps" },
             channel_name(channel),
@@ -544,6 +595,9 @@ struct Writes {
     files: Vec<Put>,
     folders: Vec<String>,
     swaps: Vec<String>,
+    /// Store apps already on the reader exactly as the Store has them, so
+    /// neither sent nor swapped.
+    unchanged: Vec<String>,
 }
 
 impl Writes {
@@ -552,7 +606,15 @@ impl Writes {
     }
 }
 
-fn writes(held: &Held, staged: &Staged) -> Result<Writes, String> {
+/// What a restore writes, given the files `on_reader` already has: every file
+/// of the folders and kept apps the backup holds, and every Store app except
+/// one whose files on the reader are already, path for path and byte for
+/// byte, the ones the Store sent.
+fn writes(
+    held: &Held,
+    staged: &Staged,
+    on_reader: &BTreeMap<String, String>,
+) -> Result<Writes, String> {
     let mut swaps: Vec<String> = held
         .restored_folders()
         .into_iter()
@@ -584,11 +646,14 @@ fn writes(held: &Held, staged: &Staged) -> Result<Writes, String> {
             size: entry.size,
         })
         .collect();
+    let mut unchanged = Vec::new();
     for (name, _) in &staged.apps {
         let folder = format!("apps/{name}");
+        let mut app_folders = Vec::new();
+        let mut app_files = Vec::new();
         let mut pending = vec![PathBuf::from(&folder)];
         while let Some(relative) = pending.pop() {
-            folders.insert(backup::slashed(&relative));
+            app_folders.push(backup::slashed(&relative));
             let here = staged.root.join(&relative);
             let listing =
                 fs::read_dir(&here).map_err(|error| format!("read {}: {error}", here.display()))?;
@@ -604,7 +669,7 @@ fn writes(held: &Held, staged: &Staged) -> Result<Writes, String> {
                     let from = staged.root.join(&inner);
                     let (size, sha256) = backup::digest_of(&from)
                         .map_err(|error| format!("read {}: {error}", from.display()))?;
-                    files.push(Put {
+                    app_files.push(Put {
                         path: backup::slashed(&inner),
                         from,
                         sha256,
@@ -613,12 +678,29 @@ fn writes(held: &Held, staged: &Staged) -> Result<Writes, String> {
                 }
             }
         }
+        let inside = format!("{folder}/");
+        let there: BTreeMap<&str, &str> = on_reader
+            .iter()
+            .filter(|(path, _)| path.starts_with(&inside))
+            .map(|(path, sha256)| (path.as_str(), sha256.as_str()))
+            .collect();
+        let sent: BTreeMap<&str, &str> = app_files
+            .iter()
+            .map(|put| (put.path.as_str(), put.sha256.as_str()))
+            .collect();
+        if !sent.is_empty() && there == sent {
+            unchanged.push(name.clone());
+            continue;
+        }
+        folders.extend(app_folders);
+        files.extend(app_files);
         swaps.push(folder);
     }
     Ok(Writes {
         files,
         folders: folders.into_iter().collect(),
         swaps,
+        unchanged,
     })
 }
 
@@ -952,7 +1034,7 @@ fn carry_out(
     place: &str,
     key: &Ed25519PublicKey,
     scratch: &Path,
-) -> Result<(usize, Staged), String> {
+) -> Result<(usize, Staged, Vec<String>), String> {
     let store = held.store_apps().len();
     if store > 0 {
         crate::console::Console::progress(&format!(
@@ -987,7 +1069,7 @@ fn carry_out(
         })?;
         println!("{}", copied.describe());
     }
-    let writes = writes(held, &staged)?;
+    let writes = writes(held, &staged, &reader.apps)?;
     crate::console::Console::progress(&format!(
         "writing {} to the reader at {place}",
         backup::size_text(writes.bytes())
@@ -998,7 +1080,7 @@ fn carry_out(
         }
         backup::Source::Remote { address, .. } => apply_over_ssh(address, &writes)?,
     };
-    Ok((count, staged))
+    Ok((count, staged, writes.unchanged))
 }
 
 /// `kobo restore`.
@@ -1117,19 +1199,29 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         &scratch,
     );
     let _ = fs::remove_dir_all(&scratch);
-    let (count, staged) = finished?;
+    let (count, staged, unchanged) = finished?;
     for missing in &staged.missing {
         println!("note: {missing}");
     }
-    if !staged.apps.is_empty() {
+    let installed = staged.apps.len() - unchanged.len();
+    if installed > 0 {
         println!(
-            "Installed {} {} again from the Store.",
-            staged.apps.len(),
-            if staged.apps.len() == 1 {
-                "app"
+            "Installed {installed} {} again from the Store.",
+            if installed == 1 { "app" } else { "apps" }
+        );
+    }
+    if !unchanged.is_empty() {
+        println!(
+            "Left {} {} as {}: the reader already had {} exactly as the Store has {}.",
+            unchanged.len(),
+            if unchanged.len() == 1 { "app" } else { "apps" },
+            if unchanged.len() == 1 {
+                "it was"
             } else {
-                "apps"
-            }
+                "they were"
+            },
+            if unchanged.len() == 1 { "it" } else { "them" },
+            if unchanged.len() == 1 { "it" } else { "them" }
         );
     }
     println!(
