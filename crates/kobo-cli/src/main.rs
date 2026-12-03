@@ -73,6 +73,10 @@ mod steps;
 mod sync;
 mod tailnet;
 mod targets;
+// The stand-in programs tests start are shell scripts, so this is Unix-only
+// like the tests that use it.
+#[cfg(all(test, unix))]
+mod test_programs;
 mod ui;
 
 const DEVICE_PACKAGES: &[&str] = &["kobo-doctor", "kobod", "kobo-todo", "kobo-terminal"];
