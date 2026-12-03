@@ -6,6 +6,8 @@ public enum Again: Equatable, Sendable {
     case install(volume: String)
     case remove(volume: String)
     case apps(volume: String, ids: [String])
+    case repair(volume: String)
+    case backup(volume: String)
 }
 
 /// A job the window is following: what the server last said about it, and
@@ -143,6 +145,9 @@ public struct JobScene: Equatable, Sendable {
     /// The reader the job wrote to, when it is still mounted and so still
     /// needs ejecting before the cable comes out.
     public var connected: Reader?
+    /// The folder a finished backup went to, so it can be shown in the
+    /// Finder.
+    public var backedUp: String?
 
     /// How long a job may print nothing before the window says so, and how
     /// long before it says something is wrong. Setup's own longest wait is
@@ -156,7 +161,19 @@ public struct JobScene: Equatable, Sendable {
         "Installing Cobalt again": "Cobalt is installed again.",
         "Updating Cobalt": "Cobalt is updated.",
         "Removing Cobalt": "Cobalt is removed.",
+        "Repairing Cobalt": "Cobalt is repaired.",
     ]
+
+    /// The line `kobo backup` ends on, "Backed up 245.3 MB (1840 files) to
+    /// FOLDER", split into the sentence to show and the folder.
+    static func backedUp(_ text: String) -> (heading: String, folder: String)? {
+        guard let line = text.split(separator: "\n").last(where: { $0.hasPrefix("Backed up ") }),
+              let to = line.range(of: " to /") else { return nil }
+        let folder = String(line[line.index(after: to.lowerBound)...].dropFirst(3))
+            .trimmingCharacters(in: .whitespaces)
+        let shown = (folder as NSString).abbreviatingWithTildeInPath
+        return ("\(line[..<to.lowerBound]) to \(shown).", folder)
+    }
 
     private static func isTurn(_ block: Block?) -> Bool {
         guard case .heading(let text)? = block else { return false }
@@ -182,6 +199,14 @@ public struct JobScene: Equatable, Sendable {
             scene.next = next
             scene.report = report
             scene.connected = reader
+            if case .backup? = job.again {
+                // A backup only reads, so there is nothing to eject for.
+                scene.connected = nil
+                if let backedUp = backedUp(job.text) {
+                    scene.heading = backedUp.heading
+                    scene.backedUp = backedUp.folder
+                }
+            }
             return scene
         }
         var scene = JobScene(phase: .running, heading: job.title.isEmpty ? "Working" : job.title)

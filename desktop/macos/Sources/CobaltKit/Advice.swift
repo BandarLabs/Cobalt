@@ -150,6 +150,14 @@ public enum Advice {
     }
 
     /// A size as a person reads it.
+    /// The Last backup fact: when and how much, or Never.
+    public static func lastBackup(_ backup: ReaderBackup?) -> String {
+        guard let backup else { return "Never" }
+        let size = fileSize(backup.bytes)
+        guard let taken = ISO8601DateFormatter().date(from: backup.taken) else { return size }
+        return "\(taken.formatted(date: .abbreviated, time: .shortened)), \(size)"
+    }
+
     public static func fileSize(_ bytes: Int64?) -> String {
         guard let bytes, bytes >= 0 else { return "" }
         if bytes < 1000 { return "\(bytes) bytes" }

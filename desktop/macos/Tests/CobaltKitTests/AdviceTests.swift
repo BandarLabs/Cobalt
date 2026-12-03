@@ -246,6 +246,9 @@ struct SendingTests {
 
     @Test("A size reads the way a person says it")
     func sizes() {
+        #expect(Advice.lastBackup(nil) == "Never")
+        #expect(Advice.lastBackup(ReaderBackup(folder: "/b", taken: "not a time", bytes: 1500)) == "1.5 KB")
+        #expect(Advice.lastBackup(ReaderBackup(folder: "/b", taken: "2026-12-03T09:15:07Z", bytes: 1500)).hasSuffix(", 1.5 KB"))
         #expect(Advice.fileSize(0) == "0 bytes")
         #expect(Advice.fileSize(999) == "999 bytes")
         #expect(Advice.fileSize(1500) == "1.5 KB")

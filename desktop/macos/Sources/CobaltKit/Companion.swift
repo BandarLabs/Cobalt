@@ -14,8 +14,15 @@ public struct OpenPlan: Equatable, Sendable {
     public var plan: Plan
 }
 
+/// What repair would change on a reader, open and not yet agreed to.
+public struct OpenRepair: Equatable, Sendable {
+    public var volume: String
+    public var plan: RepairPlan
+}
+
 public struct ReaderDesk: Equatable, Sendable {
     public var plan: OpenPlan?
+    public var repair: OpenRepair?
     /// A plan has been asked for and has not arrived.
     public var planning = false
     public var job: FollowedJob?
@@ -372,6 +379,38 @@ public final class Companion: ObservableObject {
     public func agreeToPlan() async {
         guard let open = reader.plan else { return }
         await startReaderJob(open.plan.undo ? .remove(volume: open.volume) : .install(volume: open.volume))
+    }
+
+    /// Asks what repair would change on the chosen reader, and shows it.
+    public func openRepairPlan() async {
+        guard let client, let chosen = chosen.reader, !reader.planning else { return }
+        reader.error = ""
+        reader.planning = true
+        defer { reader.planning = false }
+        do {
+            let plan = try await client.repairPlan(volume: chosen.volume)
+            reader.repair = OpenRepair(volume: chosen.volume, plan: plan)
+        } catch {
+            reader.error = heard(error).sentence
+        }
+    }
+
+    public func closeRepairPlan() {
+        reader.repair = nil
+        reader.error = ""
+    }
+
+    /// Starts the repair the open plan describes.
+    public func agreeToRepair() async {
+        guard let open = reader.repair else { return }
+        await startReaderJob(.repair(volume: open.volume))
+    }
+
+    /// Copies the chosen reader's Cobalt data to this computer. It writes
+    /// nothing to the reader, so there is no plan to agree to first.
+    public func backUpReader() async {
+        guard let chosen = chosen.reader, !reader.planning else { return }
+        await startReaderJob(.backup(volume: chosen.volume))
     }
 
     /// Runs a failed reader job again, as it was.
@@ -1076,10 +1115,19 @@ public final class Companion: ObservableObject {
                 id = try await client.removeCobalt(volume: target)
                 volume = target
                 title = "Removing Cobalt"
+            case .repair(let target):
+                id = try await client.repairReader(volume: target)
+                volume = target
+                title = "Repairing Cobalt"
+            case .backup(let target):
+                id = try await client.backUpReader(volume: target)
+                volume = target
+                title = "Backing up the reader"
             case .apps:
                 return
             }
             reader.plan = nil
+            reader.repair = nil
             reader.notice = ""
             reader.job = FollowedJob(id: id, kind: .reader, title: title, volume: volume, began: now(), again: again)
             await poll(.reader)
@@ -1151,6 +1199,7 @@ public final class Companion: ObservableObject {
         let readers = state?.readers ?? []
         if let volume = chosenVolume, !readers.contains(where: { $0.volume == volume }) { chosenVolume = nil }
         if let plan = reader.plan, chosen.reader?.volume != plan.volume { reader.plan = nil }
+        if let repair = reader.repair, chosen.reader?.volume != repair.volume { reader.repair = nil }
         let key = appsReader.map { "\($0.volume) \($0.cobalt?.cobaltVersion ?? "")" } ?? ""
         if key != apps.key {
             apps = AppsDesk(key: key, query: apps.query, job: apps.job, changed: apps.changed && !key.isEmpty)
