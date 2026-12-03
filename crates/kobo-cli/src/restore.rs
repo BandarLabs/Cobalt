@@ -502,6 +502,36 @@ pub(crate) struct Staged {
     pub(crate) apps: Vec<(String, String)>,
     /// Why each app that could not be installed was not.
     pub(crate) missing: Vec<String>,
+    /// Store apps not downloaded at all, because the reader still has the
+    /// very build the backup recorded and the Store still offers it.
+    pub(crate) in_place: Vec<String>,
+}
+
+/// Whether the reader still has `app` exactly as the backup recorded it: the
+/// manifest and its signature the backup kept, byte for byte, and beside
+/// them only the program whose digest the backup checked against the Store.
+/// Anything missing, extra or different means it is sent again.
+fn still_in_place(app: &AppChoice, held: &Held, on_reader: &BTreeMap<String, String>) -> bool {
+    let folder = format!("apps/{}", app.name);
+    let inside = format!("{folder}/");
+    let kept: Vec<&Entry> = held
+        .entries
+        .iter()
+        .filter(|entry| under(&entry.path, &folder))
+        .collect();
+    let there: Vec<(&String, &String)> = on_reader
+        .iter()
+        .filter(|(path, _)| path.starts_with(&inside))
+        .collect();
+    let program = format!("{inside}bin/");
+    !kept.is_empty()
+        && there.len() == kept.len() + 1
+        && kept
+            .iter()
+            .all(|entry| on_reader.get(&entry.path) == Some(&entry.sha256))
+        && there.iter().any(|(path, sha256)| {
+            path.starts_with(&program) && sha256.as_str() == app.binary_sha256
+        })
 }
 
 /// Installs every Store app the backup names into `root`, a scratch
@@ -526,11 +556,13 @@ pub(crate) fn stage(
     key: &Ed25519PublicKey,
     mut fetch: impl FnMut(&str, u32) -> Result<Vec<u8>, DeviceError>,
     root: &Path,
+    on_reader: &BTreeMap<String, String>,
 ) -> Result<Staged, String> {
     let mut staged = Staged {
         root: root.to_owned(),
         apps: Vec::new(),
         missing: Vec::new(),
+        in_place: Vec::new(),
     };
     let wanted = held.store_apps();
     if wanted.is_empty() {
@@ -562,6 +594,12 @@ pub(crate) fn stage(
                  update the reader and install it from the Store",
                 offer.title, offer.version, offer.minimum_cobalt_version
             ));
+            continue;
+        }
+        // Store versions are never reused for another build, so the same
+        // version is the same program the backup checked.
+        if offer.version == app.version && still_in_place(app, held, on_reader) {
+            staged.in_place.push(app.name.clone());
             continue;
         }
         match kobod::app_store::install_onto_using(
@@ -646,7 +684,7 @@ fn writes(
             size: entry.size,
         })
         .collect();
-    let mut unchanged = Vec::new();
+    let mut unchanged = staged.in_place.clone();
     for (name, _) in &staged.apps {
         let folder = format!("apps/{name}");
         let mut app_folders = Vec::new();
@@ -1038,7 +1076,7 @@ fn carry_out(
     let store = held.store_apps().len();
     if store > 0 {
         crate::console::Console::progress(&format!(
-            "downloading {store} {} from the {} Store",
+            "checking {store} {} against the {} Store",
             if store == 1 { "app" } else { "apps" },
             channel_name(reader.channel)
         ));
@@ -1050,6 +1088,7 @@ fn carry_out(
         key,
         crate::apps::usb::published,
         scratch,
+        &reader.apps,
     )?;
     if let Some(first) = first {
         crate::console::Console::progress(&format!(
@@ -1203,7 +1242,9 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     for missing in &staged.missing {
         println!("note: {missing}");
     }
-    let installed = staged.apps.len() - unchanged.len();
+    // Apps downloaded and then found identical on the reader were not
+    // installed either.
+    let installed = staged.apps.len() + staged.in_place.len() - unchanged.len();
     if installed > 0 {
         println!(
             "Installed {installed} {} again from the Store.",

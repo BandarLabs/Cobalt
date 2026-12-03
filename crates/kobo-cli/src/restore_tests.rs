@@ -208,6 +208,7 @@ fn a_reader_backed_up_wiped_and_restored_opens_every_app_to_what_it_had() {
         &key(),
         |url, most| published.fetch(url, most),
         &base.join("staging"),
+        &BTreeMap::new(),
     )
     .expect("staged");
     assert_eq!(staged.apps, [("feeds".to_owned(), "1.2.0".to_owned())]);
@@ -247,12 +248,12 @@ fn a_reader_backed_up_wiped_and_restored_opens_every_app_to_what_it_had() {
 }
 
 #[test]
-fn a_store_app_the_reader_already_has_as_the_store_sends_it_is_left_alone() {
+fn a_store_app_the_reader_still_has_as_backed_up_is_neither_downloaded_nor_sent() {
     // Restoring onto the reader a backup came from is the common case, and
-    // there every Store program is usually already in place. Over Wi-Fi the
-    // reader takes uploads at a few hundred kilobytes a second, so sending
-    // them all again turns a two minute restore into a quarter of an hour
-    // the reader may well fall asleep in.
+    // there every Store program is usually already in place. Downloading
+    // them all and sending them over Wi-Fi again, where the reader takes a
+    // few hundred kilobytes a second, turns a two minute restore into half
+    // an hour the reader may well fall asleep in.
     let base = scratch("unchanged");
     let (volume, installation) = reader(&base);
     let published = Published::offering(&[("feeds", "1.2.0")]);
@@ -265,15 +266,6 @@ fn a_store_app_the_reader_already_has_as_the_store_sends_it_is_left_alone() {
     let folder = base.join("backup");
     backup::from_volume_using(&volume, &folder, &key()).expect("backup");
     let held = hold(&folder).expect("held");
-    let staged = stage(
-        &held,
-        "0.3.54",
-        UpdateChannel::Stable,
-        &key(),
-        |url, most| published.fetch(url, most),
-        &base.join("staging"),
-    )
-    .expect("staged");
 
     let on_reader = app_files_on(&installation);
     assert!(
@@ -281,6 +273,26 @@ fn a_store_app_the_reader_already_has_as_the_store_sends_it_is_left_alone() {
             .keys()
             .any(|path| path.starts_with("apps/feeds.prev/")),
         "the copy an update keeps aside is not part of the app: {on_reader:?}"
+    );
+    let mut fetched = Vec::new();
+    let staged = stage(
+        &held,
+        "0.3.54",
+        UpdateChannel::Stable,
+        &key(),
+        |url, most| {
+            fetched.push(url.to_owned());
+            published.fetch(url, most)
+        },
+        &base.join("staging"),
+        &on_reader,
+    )
+    .expect("staged");
+    assert_eq!(staged.in_place, ["feeds"]);
+    assert!(staged.apps.is_empty(), "nothing was installed to send");
+    assert!(
+        fetched.iter().all(|url| !url.contains("feeds")),
+        "only the catalog was fetched, not the program: {fetched:?}"
     );
     let same = writes(&held, &staged, &on_reader).expect("writes");
     assert_eq!(same.unchanged, ["feeds"]);
@@ -307,11 +319,23 @@ fn a_store_app_the_reader_already_has_as_the_store_sends_it_is_left_alone() {
         .expect("the Store's program is on the reader")
         .clone();
     put(&installation, &program, b"damaged on the reader");
-    let damaged = writes(&held, &staged, &app_files_on(&installation)).expect("writes");
+    let damaged_reader = app_files_on(&installation);
+    let staged = stage(
+        &held,
+        "0.3.54",
+        UpdateChannel::Stable,
+        &key(),
+        |url, most| published.fetch(url, most),
+        &base.join("staging-again"),
+        &damaged_reader,
+    )
+    .expect("staged");
+    assert!(staged.in_place.is_empty());
+    let damaged = writes(&held, &staged, &damaged_reader).expect("writes");
     assert!(damaged.unchanged.is_empty());
     assert!(
         damaged.swaps.iter().any(|swap| swap == "apps/feeds"),
-        "a program that differs by a byte is sent again"
+        "a program that differs by a byte is downloaded and sent again"
     );
     apply_on_volume(&installation, &damaged).expect("restored");
     kobod::app_store::resolve_using(&installation, "feeds", &key())
@@ -343,6 +367,7 @@ fn what_the_reader_gained_since_the_backup_is_replaced_and_its_other_apps_stay()
         &key(),
         |url, most| published.fetch(url, most),
         &base.join("staging"),
+        &BTreeMap::new(),
     )
     .expect("staged");
     apply_on_volume(
@@ -381,6 +406,7 @@ fn a_store_app_the_store_no_longer_offers_is_said_and_its_data_still_comes_back(
         &key(),
         |url, most| later.fetch(url, most),
         &base.join("staging"),
+        &BTreeMap::new(),
     )
     .expect("staged");
     assert!(staged.apps.is_empty());
@@ -603,6 +629,7 @@ fn the_reader_script_restores_every_file_and_reads_each_back() {
         &key(),
         |url, most| published.fetch(url, most),
         &base.join("staging"),
+        &BTreeMap::new(),
     )
     .expect("staged");
     let writes = writes(&held, &staged, &BTreeMap::new()).expect("writes");
@@ -647,6 +674,7 @@ fn a_file_that_arrives_damaged_stops_the_reader_script_before_anything_changes()
         root: base.join("staging"),
         apps: Vec::new(),
         missing: Vec::new(),
+        in_place: Vec::new(),
     };
     let mut writes = writes(&held, &staged, &BTreeMap::new()).expect("writes");
     let damaged = base.join("damaged.json");
