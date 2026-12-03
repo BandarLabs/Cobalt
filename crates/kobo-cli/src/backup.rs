@@ -1435,8 +1435,121 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     for note in &backup.notes {
         println!("note: {note}");
     }
+    // Said before the result line, which the window reads as the last word.
+    if let Err(error) = announce(&source, &backup) {
+        println!("note: the reader could not be told about this backup: {error}");
+    }
     println!("{}", backup.describe());
     Ok(())
+}
+
+/// Where the runtime reads notice records from, inside the installation.
+const NOTICE_INBOX: &str = "state/notices/inbox";
+
+/// The notice that tells the owner, on the reader, that a backup was made
+/// and where it went. Its kind is one the runtime does not word itself, so
+/// the heading comes from here. It names no file, so a tap on it opens
+/// nothing; the Settings mark only says it is about the reader itself.
+#[allow(clippy::cast_precision_loss)]
+fn notice_record(bytes: u64, computer: &str, seconds: u64) -> String {
+    kobo_json::ObjectBuilder::new()
+        .set("kind", "backup")
+        .set("heading", "Backed up")
+        .set(
+            "title",
+            format!("{} copied to {computer}", size_text(bytes)).as_str(),
+        )
+        .set("app", "settings")
+        .set("time", seconds as f64)
+        .build()
+        .to_json()
+}
+
+/// This computer's name as its owner knows it: the name in System Settings
+/// on a Mac, the host name elsewhere.
+fn computer_name() -> String {
+    let asked = |program: &str, arguments: &[&str]| {
+        std::process::Command::new(program)
+            .args(arguments)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .filter(|name| !name.is_empty())
+    };
+    let named = if cfg!(target_os = "macos") {
+        asked("scutil", &["--get", "ComputerName"])
+    } else {
+        None
+    };
+    let name: String = named
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| asked("hostname", &[]))
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches(".local")
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    if name.is_empty() {
+        "your computer".to_owned()
+    } else {
+        name
+    }
+}
+
+/// Drops `record` into the inbox on a reader plugged in over USB. Written
+/// under a hidden name and moved, because the runtime takes any finished
+/// `.json` it finds there.
+fn announce_on_volume(volume: &Path, record: &str) -> Result<(), String> {
+    let inbox = volume.join(setup::INSTALL_FOLDER).join(NOTICE_INBOX);
+    fs::create_dir_all(&inbox).map_err(|error| format!("create {}: {error}", inbox.display()))?;
+    let waiting = inbox.join(format!(".backup-{}.writing", std::process::id()));
+    fs::write(&waiting, record)
+        .and_then(|()| fs::rename(&waiting, inbox.join(format!("backup-{}.json", now()))))
+        .map_err(|error| {
+            let _ = fs::remove_file(&waiting);
+            format!("write the notice: {error}")
+        })
+}
+
+/// The same over SSH: the record travels as base64, so nothing in it can be
+/// read by the reader's shell.
+fn notice_script(record: &str) -> String {
+    format!(
+        "inbox=/mnt/onboard/{}/{NOTICE_INBOX}\n\
+         mkdir -p \"$inbox\" || exit 1\n\
+         record=\"$inbox/.backup-$$.writing\"\n\
+         printf '%s' '{}' | base64 -d > \"$record\" && mv \"$record\" \"$inbox/backup-$(date +%s)-$$.json\" && sync\n",
+        setup::INSTALL_FOLDER,
+        crate::base64_encode(record.as_bytes())
+    )
+}
+
+/// Leaves a notice on the reader saying the backup was made, so the owner
+/// sees it there the next time they look, whichever way it was taken.
+///
+/// # Errors
+///
+/// When the notice cannot be written. The backup itself is complete either
+/// way, so this is said and nothing more.
+fn announce(source: &Source, backup: &Backup) -> Result<(), String> {
+    let record = notice_record(backup.bytes, &computer_name(), now());
+    match source {
+        Source::Volume(reader) => announce_on_volume(&reader.volume, &record),
+        Source::Remote { address, .. } => {
+            let output = crate::run_remote_shell(
+                &format!("root@{address}"),
+                &notice_script(&record),
+                Duration::from_secs(30),
+            )?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+            }
+        }
+    }
 }
 
 /// Picks the reader from the command line: a volume, a target, the one
@@ -2034,6 +2147,35 @@ mod tests {
                 "store/catalog/catalog.json",
                 "store/catalog/catalog.json.sig",
             ]
+        );
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_reader_shows_a_backup_notice_that_says_how_much_went_where() {
+        let base = scratch("notice");
+        super::announce_on_volume(&base, &super::notice_record(246_000_000, "Studio", 1_000))
+            .expect("announced");
+        let notices = base.join(".adds/cobalt/state/notices");
+        let mut kept = kobod::notices::Notices::open(&notices);
+        assert_eq!(
+            kept.collect(2_000_000),
+            (1, 0),
+            "the runtime takes it as a notice"
+        );
+        let list = kept.list(&base, false, kobod::notices::builtin_mark);
+        assert_eq!(list.entries.len(), 1);
+        assert_eq!(list.entries[0].heading, "Backed up");
+        assert_eq!(list.entries[0].title, "246.0 MB copied to Studio");
+        assert_eq!(list.entries[0].glyph, kobo_ui::Glyph::Settings);
+        assert_eq!(
+            list.entries[0].target,
+            kobo_protocol::NoticeTarget::Nothing,
+            "a tap on it opens nothing"
+        );
+        assert_eq!(
+            list.entries[0].at, 1_000_000,
+            "it says when the backup was made"
         );
         let _ = fs::remove_dir_all(base);
     }
