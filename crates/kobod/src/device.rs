@@ -3966,6 +3966,34 @@ fn host_applications(
                                 )?;
                             }
                         }
+                        // Settings asks for this from the button under a staged
+                        // update, which takes over only at the next start. The
+                        // session ends here as it does when the launcher is
+                        // closed, so the owner is back in the Kobo reader and one
+                        // menu tap from the new release, instead of on the Apps
+                        // tab looking for the way out. Every application is
+                        // stopped first, the launcher included, because nothing
+                        // after this loop stops what is still running.
+                        Message::DeviceRequest(kobo_protocol::DeviceRequest::ReturnToReader)
+                            if system_request_allowed(
+                                &apps[index].name,
+                                &kobo_protocol::DeviceRequest::ReturnToReader,
+                            ) =>
+                        {
+                            let asked = apps[index].name.clone();
+                            for app in apps.drain(..) {
+                                visited.push(format!(
+                                    "{} closed after {} screens",
+                                    app.name, app.painted
+                                ));
+                                stop_hosted(app);
+                            }
+                            return Ok(finish(
+                                &apps,
+                                &visited,
+                                &format!("{asked} asked to return to the reader"),
+                            ));
+                        }
                         Message::DeviceRequest(request) => {
                             let not_declared = !system_request_allowed(&apps[index].name, &request)
                                 || kobo_policy::request_capability(&request).is_some_and(
@@ -5091,7 +5119,8 @@ fn system_request_allowed(app: &str, request: &kobo_protocol::DeviceRequest) -> 
         | kobo_protocol::DeviceRequest::ReadUpdateChannel
         | kobo_protocol::DeviceRequest::SetUpdateChannel { .. }
         | kobo_protocol::DeviceRequest::ReadTimeZone
-        | kobo_protocol::DeviceRequest::SetTimeZone { .. } => app == "settings",
+        | kobo_protocol::DeviceRequest::SetTimeZone { .. }
+        | kobo_protocol::DeviceRequest::ReturnToReader => app == "settings",
         kobo_protocol::DeviceRequest::ListInstalledApps => matches!(app, "launcher" | "store"),
         kobo_protocol::DeviceRequest::MarkNoticesRead
         | kobo_protocol::DeviceRequest::ClearNotices

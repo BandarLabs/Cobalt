@@ -3855,6 +3855,19 @@ fn read_app_messages(
             Message::DeviceRequest(request @ kobo_protocol::DeviceRequest::TypeText { .. }) => {
                 open_text_field(state, writer, name, request_id, &request)?;
             }
+            // The simulator has no Kobo reader to hand back to, so Settings
+            // asking to leave Cobalt ends Settings, as an exit would, and the
+            // run carries on with whatever is behind it.
+            Message::DeviceRequest(kobo_protocol::DeviceRequest::ReturnToReader)
+                if name == "settings" =>
+            {
+                note(state, "settings asked to return to the reader")?;
+                tasks
+                    .lock()
+                    .map_err(|_| io::Error::other("simulator task lock poisoned"))?
+                    .shutdown();
+                return Ok(());
+            }
             Message::DeviceRequest(request) => {
                 let scenario = current_scenario(state);
                 let result = if let Some(result) =
