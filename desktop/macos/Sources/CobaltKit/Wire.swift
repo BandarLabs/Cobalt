@@ -177,11 +177,16 @@ public struct Reader: Decodable, Equatable, Sendable, Identifiable {
     /// Where on this model's screen its menu is: "bottom right" or
     /// "top left".
     public var menuCorner: String?
+    /// The newest copy of the reader's Cobalt data on this computer.
+    public var backup: ReaderBackup?
+    /// What repair finds on the reader, in its own words. Empty when
+    /// nothing is wrong or the server is too old to look.
+    public var repair: [RepairFinding]
 
     public var id: String { volume }
 
     enum CodingKeys: String, CodingKey {
-        case volume, model, modelCode, firmware, supported, refusal, untested, standing, cobalt, cobaltProblem, freeBytes, writable, savedAs, menuCorner
+        case volume, model, modelCode, firmware, supported, refusal, untested, standing, cobalt, cobaltProblem, freeBytes, writable, savedAs, menuCorner, backup, repair
     }
 
     public init(from decoder: Decoder) throws {
@@ -203,6 +208,102 @@ public struct Reader: Decodable, Equatable, Sendable, Identifiable {
         writable = try container.decodeIfPresent(Bool.self, forKey: .writable)
         savedAs = try container.decodeIfPresent(String.self, forKey: .savedAs)
         menuCorner = try container.decodeIfPresent(String.self, forKey: .menuCorner)
+        backup = try container.decodeIfPresent(ReaderBackup.self, forKey: .backup)
+        repair = try container.decodeIfPresent([RepairFinding].self, forKey: .repair) ?? []
+    }
+}
+
+/// A copy of a reader's Cobalt data that `kobo backup` made on this
+/// computer: its folder, when it was taken and how much it holds.
+public struct ReaderBackup: Decodable, Equatable, Sendable {
+    public var folder: String
+    /// When it was taken, as 2026-12-03T09:15:00Z.
+    public var taken: String
+    public var bytes: Int64
+}
+
+/// Something repair found on a reader. Fixable when repair itself can put
+/// it right; the rest are for an install or for the owner.
+public struct RepairFinding: Decodable, Equatable, Sendable {
+    /// A name that stays put when the wording changes. Empty from a kobo
+    /// command older than the names.
+    public var kind: String
+    /// The sentence `kobo repair` prints in a terminal.
+    public var text: String
+    public var fixable: Bool
+
+    /// The sentence the window shows, in the window's own words where the
+    /// terminal's names a command.
+    public var said: String { RepairWords.sentence(kind: kind, text: text) }
+
+    enum CodingKeys: String, CodingKey { case kind, text, fixable }
+
+    public init(kind: String = "", text: String, fixable: Bool) {
+        self.kind = kind
+        self.text = text
+        self.fixable = fixable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        fixable = try container.decodeIfPresent(Bool.self, forKey: .fixable) ?? false
+    }
+}
+
+/// What repair found and what it would change, before it changes it.
+public struct RepairPlan: Decodable, Equatable, Sendable {
+    public var found: [String]
+    /// The name of each finding in `found`, in the same order. Empty from a
+    /// kobo command older than the names.
+    public var kinds: [String]
+    public var lines: [String]
+
+    /// What was found, in the window's own words.
+    public var said: [String] {
+        found.enumerated().map { index, text in
+            RepairWords.sentence(kind: index < kinds.count ? kinds[index] : "", text: text)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case found, kinds, lines }
+
+    public init(found: [String], kinds: [String] = [], lines: [String]) {
+        self.found = found
+        self.kinds = kinds
+        self.lines = lines
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        found = try container.decodeIfPresent([String].self, forKey: .found) ?? []
+        kinds = try container.decodeIfPresent([String].self, forKey: .kinds) ?? []
+        lines = try container.decodeIfPresent([String].self, forKey: .lines) ?? []
+    }
+}
+
+/// The window's words for what repair finds, where they differ from the
+/// terminal's.
+///
+/// `kobo repair` tells a terminal which command fixes what it cannot, and a
+/// person in the window has buttons for that instead. Only those findings
+/// are reworded; the rest read the same in both places, and a name the
+/// window does not know keeps the terminal's sentence.
+public enum RepairWords {
+    public static func sentence(kind: String, text: String) -> String {
+        switch kind {
+        case "program-incomplete":
+            return "Some of Cobalt's program files are missing. Installing Cobalt again from here puts them back and keeps your apps and their data."
+        case "nickelmenu-absent":
+            return "NickelMenu is not installed, so there is no menu to start Cobalt from. Installing Cobalt from here puts it back."
+        case "nickelmenu-maybe-removed":
+            // Installing from the window leaves NickelMenu alone once its
+            // marker is there, so the terminal is the honest way back.
+            return "A firmware update may have removed NickelMenu. If Cobalt is not in the reader's menu after a restart, run kobo setup --menu in a terminal to put it back."
+        default:
+            return text
+        }
     }
 }
 

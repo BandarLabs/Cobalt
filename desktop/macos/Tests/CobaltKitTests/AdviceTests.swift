@@ -246,6 +246,9 @@ struct SendingTests {
 
     @Test("A size reads the way a person says it")
     func sizes() {
+        #expect(Advice.lastBackup(nil) == "Never")
+        #expect(Advice.lastBackup(ReaderBackup(folder: "/b", taken: "not a time", bytes: 1500)) == "1.5 KB")
+        #expect(Advice.lastBackup(ReaderBackup(folder: "/b", taken: "2026-12-03T09:15:07Z", bytes: 1500)).hasSuffix(", 1.5 KB"))
         #expect(Advice.fileSize(0) == "0 bytes")
         #expect(Advice.fileSize(999) == "999 bytes")
         #expect(Advice.fileSize(1500) == "1.5 KB")
@@ -254,6 +257,33 @@ struct SendingTests {
         #expect(Advice.fileSize(3_200_000_000) == "3.2 GB")
         #expect(Advice.fileSize(-1) == "")
         #expect(Advice.fileSize(nil) == "")
+    }
+
+    @Test("A repair finding that names a kobo command in a terminal points at the window's own button here")
+    func repairWords() {
+        let absent: RepairFinding = decoded(#"{"kind": "nickelmenu-absent", "text": "NickelMenu is not installed, so there is no menu to start Cobalt from. kobo setup --menu installs it.", "fixable": false}"#)
+        #expect(absent.said == "NickelMenu is not installed, so there is no menu to start Cobalt from. Installing Cobalt from here puts it back.")
+        #expect(!RepairWords.sentence(kind: "program-incomplete", text: "").contains("kobo "))
+        // The rest read as the terminal says them, and so does anything from
+        // a command too old to name its findings.
+        let entry: RepairFinding = decoded(#"{"kind": "entry-missing", "text": "The Cobalt entry in NickelMenu's folder is missing.", "fixable": true}"#)
+        #expect(entry.said == entry.text)
+        let old: RepairFinding = decoded(#"{"text": "Something kobo setup --menu fixes.", "fixable": false}"#)
+        #expect(old.said == "Something kobo setup --menu fixes.")
+        let plan: RepairPlan = decoded(#"{"found": ["a", "b"], "kinds": ["entry-missing", "nickelmenu-absent"], "lines": []}"#)
+        #expect(plan.said.first == "a")
+        #expect(plan.said.last?.hasSuffix("Installing Cobalt from here puts it back.") == true)
+        let older: RepairPlan = decoded(#"{"found": ["a"], "lines": []}"#)
+        #expect(older.said == ["a"])
+    }
+
+    @Test("A backup's bar follows its last progress line once the total is known")
+    func backupProgress() {
+        #expect(JobScene.backupFraction("copying Cobalt data from the reader\n") == nil)
+        #expect(JobScene.backupFraction("copied 12.3 MB\n") == nil)
+        #expect(JobScene.backupFraction("copied 61.5 MB of 246.0 MB\ncopied 123.0 MB of 246.0 MB\n") == 0.5)
+        #expect(JobScene.backupFraction("copied 900 bytes of 1.8 kB\n") == 0.5)
+        #expect(JobScene.backupFraction("copied 300.0 MB of 246.0 MB\n") == 1)
     }
 
     @Test("A file that cannot be sent is refused before any of it is, with the reason")

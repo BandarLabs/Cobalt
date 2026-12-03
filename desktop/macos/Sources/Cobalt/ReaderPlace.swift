@@ -38,6 +38,8 @@ struct ReaderPlace: View {
                 case .one(let reader, let among):
                     if let open = store.reader.plan, open.volume == reader.volume {
                         PlanPane(reader: reader, plan: open.plan)
+                    } else if let open = store.reader.repair, open.volume == reader.volume {
+                        RepairPane(reader: reader, plan: open.plan)
                     } else {
                         OneReader(reader: reader, among: !among.isEmpty)
                     }
@@ -204,6 +206,12 @@ private struct OneReader: View {
             if let attached = store.state?.attached, attached > (store.state?.readers.count ?? 0) {
                 Note("Another Kobo is plugged in and has not connected. Tap Connect on its screen to see it here.")
             }
+            // What repair found, unless the reader is already described as
+            // damaged above. One line is enough to say something is wrong;
+            // the plan says the rest.
+            if reader.cobaltProblem == nil, let finding = reader.repair.first(where: \.fixable) ?? reader.repair.first {
+                Note(finding.said, kind: .caution)
+            }
             if !store.reader.error.isEmpty {
                 Note(store.reader.error, kind: .caution)
             }
@@ -240,6 +248,15 @@ private struct OneReader: View {
                     Button("Remove Cobalt…") { plan(true) }
                         .disabled(locked)
                 }
+                if reader.repair.contains(where: \.fixable) {
+                    Button("Repair…") { Task { await store.openRepairPlan() } }
+                        .disabled(locked)
+                }
+                if reader.cobalt != nil {
+                    // Reading only, so a reader mounted read-only can still
+                    // be backed up.
+                    Button("Back Up Now") { Task { await store.backUpReader() } }
+                }
                 if store.reader.planning {
                     ProgressView()
                         .controlSize(.small)
@@ -266,6 +283,9 @@ private struct OneReader: View {
             }
             fact("Cobalt", cobalt)
             fact("This computer has", store.computer?.release.map { "Cobalt \($0)" } ?? "No release")
+            if reader.cobalt != nil || reader.backup != nil {
+                fact("Last backup", Advice.lastBackup(reader.backup))
+            }
             if let free = reader.freeBytes {
                 fact("Free space", Advice.fileSize(free))
             }
@@ -342,19 +362,7 @@ private struct PlanPane: View {
                 Note(FirstRun.localNetworkAhead)
             }
             Folded(title: "Exactly what changes") {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(plan.lines.enumerated()), id: \.offset) { index, line in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("\(index + 1).")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .frame(width: 22, alignment: .trailing)
-                            Text(Said.planStep(line))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
+                PlanSteps(lines: plan.lines)
             }
             if let untested = plan.untested, !untested.isEmpty {
                 Note(Said.sentence(untested))
@@ -379,6 +387,76 @@ private struct PlanPane: View {
                 .leading()
                 .keyboardShortcut(.defaultAction)
                 .disabled(starting)
+            }
+            .padding(.top, 4)
+        }
+    }
+}
+
+/// A dry run's own lines, numbered, as the plan steps they are.
+private struct PlanSteps: View {
+    var lines: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(index + 1).")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, alignment: .trailing)
+                    Text(Said.planStep(line))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+}
+
+/// What repair found and what it would change, with the one button that
+/// changes it. Laid out as the install plan is, so it reads the same.
+private struct RepairPane: View {
+    @EnvironmentObject private var store: Companion
+    var reader: Reader
+    var plan: RepairPlan
+    @State private var starting = false
+
+    var body: some View {
+        Pane {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("What repairing changes")
+                    .font(Paper.serif(24))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Text("On the \(reader.model).")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            SaidView(blocks: plan.said.map { .item($0) })
+            Folded(title: "Exactly what changes") {
+                PlanSteps(lines: plan.lines)
+            }
+            if !store.reader.error.isEmpty {
+                Note(store.reader.error, kind: .caution)
+            }
+            HStack(spacing: 10) {
+                Spacer()
+                if starting {
+                    ProgressView().controlSize(.small)
+                }
+                Button("Cancel", role: .cancel) { store.closeRepairPlan() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Repair") {
+                    starting = true
+                    Task {
+                        await store.agreeToRepair()
+                        starting = false
+                    }
+                }
+                .leading()
+                .keyboardShortcut(.defaultAction)
+                .disabled(starting || plan.lines.isEmpty)
             }
             .padding(.top, 4)
         }
@@ -419,7 +497,14 @@ private struct JobPane: View {
 
     @ViewBuilder
     private func running(_ scene: JobScene) -> some View {
-        if scene.stages.isEmpty {
+        if let fraction = scene.fraction {
+            // A backup says how much it has copied, so its bar can.
+            ProgressView(value: fraction)
+                .progressViewStyle(.linear)
+                .tint(Paper.accent)
+                .accessibilityLabel(scene.heading)
+                .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
+        } else if scene.stages.isEmpty {
             ProgressView()
                 .progressViewStyle(.linear)
                 .tint(Paper.accent)
@@ -489,9 +574,16 @@ private struct JobPane: View {
         // One button that carries on sits at the leading edge, as on the
         // way in. Only a pair of choices goes to the far side, like the two
         // under a plan.
-        Button("Done") { Task { await store.dismissReaderJob() } }
-            .leading()
-            .keyboardShortcut(.defaultAction)
+        HStack(spacing: 10) {
+            Button("Done") { Task { await store.dismissReaderJob() } }
+                .leading()
+                .keyboardShortcut(.defaultAction)
+            if let folder = scene.backedUp {
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
+                }
+            }
+        }
     }
 
     @ViewBuilder

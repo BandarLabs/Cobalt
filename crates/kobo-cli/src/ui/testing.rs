@@ -232,6 +232,7 @@ fn selected(host: &Arc<Mutex<Option<crate::InstalledHost>>>) -> super::api::Host
 /// catalog that publishes Almanac and Tide Table, a store that shows the
 /// same two with pictures of the first, a release to install, and a
 /// stand-in for the kobo command that records how it was run.
+#[allow(clippy::too_many_lines)]
 pub fn make_desk(name: &str) -> (Machine, Desk) {
     let root = std::env::temp_dir().join(format!("kobo-ui-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -310,6 +311,7 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
         network: Box::new(|| true),
         home: root.join("home"),
         config: root.join("config"),
+        backups: root.join("backups"),
         agent: crate::queue::Agent::pretend(&root.join("home")),
         host: selected(&host),
         report: Box::new(|| "a report with no paths in it\n".to_owned()),
