@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review Anki decks on a Kobo</title>
+<meta name="description" content="Import Anki decks on your computer, send them to a Kobo over Wi-Fi, and review them offline with Flashcards.">
+<link rel="canonical" href="https://bandarlabs.github.io/Cobalt/guides/anki-flashcards-on-kobo/">
+<link rel="icon" href="../../logo.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Cobalt">
+<meta property="og:title" content="Review Anki decks on a Kobo">
+<meta property="og:description" content="Import Anki decks on your computer, send them to a Kobo over Wi-Fi, and review them offline with Flashcards.">
+<meta property="og:url" content="https://bandarlabs.github.io/Cobalt/guides/anki-flashcards-on-kobo/">
+<meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Review Anki decks on a Kobo">
+<meta name="twitter:description" content="Import Anki decks on your computer, send them to a Kobo over Wi-Fi, and review them offline with Flashcards.">
+<meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Review Anki decks on a Kobo",
+  "description": "Import Anki decks on your computer, send them to a Kobo over Wi-Fi, and review them offline with Flashcards.",
+  "url": "https://bandarlabs.github.io/Cobalt/guides/anki-flashcards-on-kobo/",
+  "publisher": {
+    "@type": "Organization",
+    "name": "Cobalt"
+  }
+}
+</script>
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap">
+    <a class="brand" href="../../"><img src="../../logo.svg" alt="Cobalt" width="81" height="34"></a>
+    <nav class="top" aria-label="Main navigation">
+      <a href="../../#apps">Apps</a>
+      <a class="active" href="../../guides/">Guides</a>
+      <a href="../../install/">Install</a>
+      <a href="../../developers.html">Developers</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="page-head wrap">
+    <p class="crumb"><a href="../">Guides</a></p>
+    <h1>Review Anki decks on a Kobo</h1>
+    <p class="lede">Import Anki decks on your computer, send them to a Kobo over Wi-Fi, and review them offline with Flashcards.</p>
+  </div>
+  <div class="wrap guide-body">
+    <article class="guide prose">
+<p>Flashcards reviews flashcard decks on a Kobo with no network. You turn an Anki deck into a collection on your computer, send it to the reader, and grade each card Again, Hard, Good or Easy. Each grade sets the day the card comes back, with the FSRS scheduler Anki uses, so cards come due on their own between pushes.</p>
+<p>To try it first, open the app. It offers a built-in sample deck.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo with Cobalt installed, set up once over USB with <code>kobo setup</code>.</li>
+  <li>The Flashcards app, from the Store on the reader.</li>
+  <li>The import helper, <code>flashcards-import</code>, next to <code>kobo</code> or on your <code>PATH</code>. It is a separate program so the reader app contains no Anki code. <code>KOBO_FLASHCARDS_IMPORT</code> can point to it instead.</li>
+  <li>Anki, to export your deck.</li>
+</ul>
+
+<h2>Send a deck to the reader</h2>
+<ol>
+  <li>In Anki, choose File, Export, Anki Deck Package.</li>
+  <li>Check the helper, and see which package types and limits it supports.</li>
+  <li>Import the deck into a collection, check it, and preview it as a web page.</li>
+  <li>Push the collection to the reader over Wi-Fi. It prints what is on the reader.</li>
+</ol>
+<pre><code>kobo flashcards status
+kobo flashcards formats
+kobo flashcards import deck.apkg --merge collection.cobfc
+kobo flashcards verify collection.cobfc
+kobo flashcards preview collection.cobfc --out preview.html
+kobo flashcards push collection.cobfc</code></pre>
+<p>Flashcards picks up the collection the next time it opens or the reader wakes. The preview shows each card's front and back, counts and media, but not the reader's page layout.</p>
+
+<div class="guide-shots">
+<figure><span class="panel-shot"><img src="../../media/site/apps/flashcards/first-use.png" width="1072" height="1448" loading="lazy" alt="Before the first deck, the app shows the commands"></span><figcaption>Before the first deck, the app shows the commands</figcaption></figure>
+<figure><span class="panel-shot"><img src="../../media/site/apps/flashcards/japanese.png" width="1072" height="1448" loading="lazy" alt="A card, with Again, Hard, Good and Easy"></span><figcaption>A card, with Again, Hard, Good and Easy</figcaption></figure>
+</div>
+<h2>Add more decks</h2>
+<p>The reader holds one collection. To add a deck, merge it with the collection you already have into a new file, then push that file:</p>
+<pre><code>kobo flashcards import new.apkg --merge combined.cobfc --merge-into collection.cobfc
+kobo flashcards push combined.cobfc</code></pre>
+<p>A push keeps the reader's review log. To replace the collection from a <code>.colpkg</code>, use <code>--replace</code> in place of <code>--merge</code>. Instead of pushing, <code>kobo flashcards stage collection.cobfc --kobo-root MOUNT</code> copies it to a reader plugged in over USB.</p>
+
+<h2>What imports and what does not</h2>
+<ul>
+  <li><strong>Works:</strong> cloze cards, Japanese text, and PNG, JPEG and SVG images. SVG is converted on the computer.</li>
+  <li><strong>Listed but not played:</strong> audio and video.</li>
+  <li><strong>Not supported:</strong> GIF and WebP images, more than one image on a card side, and template styles and scripts.</li>
+  <li><strong>Newer Anki packages:</strong> a package from an Anki newer than the helper is refused. Tick Support older Anki versions in Anki's export window.</li>
+</ul>
+
+<h2>Grades stay on the reader</h2>
+<p>Grades on the reader are not applied to Anki's scheduling. They are kept in a review log that survives a restart and a new push. To copy the log to your computer with the reader plugged in:</p>
+<pre><code>kobo flashcards export-review-log --kobo-root MOUNT reviews.ndjson</code></pre>
+<p>New cards beyond the ones due on the day you imported arrive with the next push.</p>
+
+<h2>What has not been tried yet</h2>
+<p>Flashcards has been checked in the simulator. A review session on a reader, and copying the review log back from one, have not been recorded yet. If you try them, report it in the community.</p>
+    </article>
+    <dl class="guide-facts">
+      <div><dt>Apps</dt><dd><a href="../../apps/flashcards/">Flashcards</a></dd></div>
+      <div><dt>Tried on</dt><dd>Not yet tried on a reader. Checked in the simulator.</dd></div>
+    </dl>
+    <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>
+  </div>
+</main>
+<footer>
+  <div class="wrap">
+    <div>
+      <p>Cobalt is an independent project, not affiliated with Rakuten Kobo. Bluetooth, Wi-Fi and Kobo are trademarks of their owners; see <a href="https://github.com/BandarLabs/Cobalt/blob/main/TRADEMARKS.md">trademarks</a>.</p>
+      <p>AGPL-3.0. Source at <a href="https://github.com/BandarLabs/Cobalt">BandarLabs/Cobalt</a>.</p>
+    </div>
+    <nav aria-label="Footer navigation">
+      <a href="../../">Home</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://www.reddit.com/r/CobaltForKobo/">Community</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -186,11 +186,24 @@ pub enum Block {
     /// Something whose line breaks and spaces are the point: a poem, a
     /// listing, an address. Never re-wrapped.
     Preformatted(String),
-    /// One item of a list. `ordered` decides whether the marker is a number or
-    /// a bullet; the number itself is the item's position, worked out when it
-    /// is drawn, so that inserting an item cannot leave the list numbered
-    /// wrongly.
-    Item { ordered: bool, text: String },
+    /// One item of a list.
+    ///
+    /// Its mark, a bullet or its number, leads the text, written there by
+    /// whatever read the list. A mark was once left to be worked out when the
+    /// item was drawn, and nothing ever drew one: every list in every book
+    /// came out as bare lines, and a numbered procedure lost its numbers. In
+    /// the text it is found by a search, copied with the item and counted in
+    /// its length like any other character, and [`item_mark_len`] says where
+    /// it ends for whoever sets the words after it in line with each other.
+    ///
+    /// `depth` is how many lists the item sits inside, from one. A contents
+    /// page is three lists deep and reads as nothing but a column of titles
+    /// with the nesting thrown away.
+    Item {
+        ordered: bool,
+        text: String,
+        depth: u8,
+    },
     /// Text belonging to the illustration immediately before it.
     Caption(String),
     /// A picture the book set into its text.
@@ -245,6 +258,44 @@ pub enum Block {
     /// asks for the next chapter means the next file, even when the author
     /// never wrote a heading at the top of it.
     Break,
+}
+
+/// The deepest a list item is set. A list nested further than this is drawn
+/// at this depth: every level costs a column of the page, and a sixth level
+/// on a six-inch panel leaves its words a few characters to a line.
+pub const MAX_LIST_DEPTH: u8 = 5;
+
+/// How many bytes at the start of a list item's text are its mark: a bullet
+/// or a number, and the space after it. Zero for an item with none.
+///
+/// What is asked by whatever hangs an item's mark out to the left of its
+/// words. A number written by the book's own generator, `1)` or `iv.`-less
+/// `12.`, counts as much as one written here, because it reads as one.
+#[must_use]
+pub fn item_mark_len(text: &str) -> usize {
+    // A task's box is its mark: "[x] done" has no bullet beside it.
+    if text.starts_with("[x] ") || text.starts_with("[ ] ") {
+        return 4;
+    }
+    let mut characters = text.char_indices();
+    let Some((_, first)) = characters.next() else {
+        return 0;
+    };
+    let after_mark = if matches!(first, '\u{2022}' | '\u{25e6}' | '\u{2013}') {
+        first.len_utf8()
+    } else if first.is_ascii_digit() {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        match text.as_bytes().get(digits) {
+            Some(b'.' | b')') if digits <= 4 => digits + 1,
+            _ => return 0,
+        }
+    } else {
+        return 0;
+    };
+    match text.as_bytes().get(after_mark) {
+        Some(b' ') => after_mark + 1,
+        _ => 0,
+    }
 }
 
 /// Inline emphasis retained from HTML/XHTML instead of flattened away.
@@ -632,6 +683,12 @@ impl Document {
 pub(crate) struct Builder {
     document: Document,
     text_used: usize,
+    /// Whether a `\n` in prose is a line the author broke.
+    ///
+    /// In plain text and Markdown it is the file's hard wrap and folds into a
+    /// space. HTML says where a line ends with `<br>`, and its parser hands
+    /// that over as the only `\n` left in the block.
+    line_breaks: bool,
 }
 
 impl Builder {
@@ -639,6 +696,19 @@ impl Builder {
         Self {
             document: Document::default(),
             text_used: 0,
+            line_breaks: false,
+        }
+    }
+
+    /// A builder for markup, where the only `\n` in prose is a `<br>`.
+    ///
+    /// An EPUB goes through two of these, the chapter's and then the book's,
+    /// so the second has to keep what the first kept: a builder that folded
+    /// the breaks back into spaces would undo every poem on the way in.
+    pub(crate) fn keeping_line_breaks() -> Self {
+        Self {
+            line_breaks: true,
+            ..Self::new()
         }
     }
 
@@ -787,7 +857,11 @@ impl Builder {
                 let Some(text) = other.text() else {
                     return;
                 };
-                let text = collapse(text);
+                let text = if self.line_breaks {
+                    collapse_keeping_lines(text)
+                } else {
+                    collapse(text)
+                };
                 if text.is_empty() {
                     return;
                 }
@@ -799,7 +873,11 @@ impl Builder {
                     },
                     Block::Paragraph(_) => Block::Paragraph(text),
                     Block::Quote(_) => Block::Quote(text),
-                    Block::Item { ordered, .. } => Block::Item { ordered, text },
+                    Block::Item { ordered, depth, .. } => Block::Item {
+                        ordered,
+                        text,
+                        depth: depth.clamp(1, MAX_LIST_DEPTH),
+                    },
                     Block::Caption(_) => Block::Caption(text),
                     Block::Preformatted(_)
                     | Block::Picture { .. }
@@ -1030,6 +1108,37 @@ pub fn collapse(text: &str) -> String {
         if space {
             out.push(' ');
             space = false;
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// [`collapse`], except that a run holding a `\n` becomes that line break.
+///
+/// For markup, where the only `\n` left in prose is a `<br>`: a poem's lines,
+/// a letter's closing and an address all ran together as one sentence when
+/// the break was folded into a space. A run of breaks is one break, and one
+/// at either end of the block is dropped, because an empty line inside a
+/// paragraph is a gap the paginator would have to draw as a line of nothing.
+/// It is one byte, like the space it replaces, so a place kept in a block
+/// before this still points at the same word.
+#[must_use]
+pub(crate) fn collapse_keeping_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut gap: Option<char> = None;
+    for character in text.chars() {
+        if character.is_whitespace() {
+            if !out.is_empty() && gap != Some('\n') {
+                gap = Some(if character == '\n' { '\n' } else { ' ' });
+            }
+            continue;
+        }
+        if character.is_control() {
+            continue;
+        }
+        if let Some(gap) = gap.take() {
+            out.push(gap);
         }
         out.push(character);
     }

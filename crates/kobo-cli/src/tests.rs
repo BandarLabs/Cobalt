@@ -59,6 +59,31 @@ fn stream_init_names_its_arguments_and_nothing_else() {
 }
 
 #[test]
+fn stream_init_refuses_the_tailnet_name_before_looking_for_a_reader_when_there_is_no_tailnet() {
+    // Under test the Tailscale tool is never started, so this computer has
+    // no tailnet. The refusal has to come before the reader is looked for:
+    // the address here is one nothing answers at, and reaching for it would
+    // take the whole of an SSH timeout.
+    let started = std::time::Instant::now();
+    let error = super::stream_init(&[
+        "--tailnet".to_owned(),
+        "--device".to_owned(),
+        "192.0.2.1".to_owned(),
+    ])
+    .expect_err("refused");
+    assert!(error.contains("not on a tailnet"), "{error}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn stream_init_refuses_the_tailnet_name_for_the_simulator() {
+    // The simulator reaches this computer over loopback.
+    let error =
+        super::stream_init(&["--sim".to_owned(), "--tailnet".to_owned()]).expect_err("refused");
+    assert!(error.starts_with("usage: kobo stream init"), "{error}");
+}
+
+#[test]
 fn the_stream_authority_says_which_file_is_missing() {
     // Under an empty root this names the file rather than failing later
     // inside an install with nothing to point at.
@@ -1768,8 +1793,14 @@ fn remote_session_uses_stdin_only_and_fixed_safe_artifacts() {
         &ssh_args[..5],
         ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
     );
-    assert!(matches!(ssh_args.len(), 6 | 10), "{ssh_args:?}");
-    if ssh_args.len() == 10 {
+    assert!(matches!(ssh_args.len(), 8 | 12), "{ssh_args:?}");
+    // BatchMode cannot answer for an unseen host key, so without this no
+    // reader met for the first time could ever be reached.
+    assert_eq!(
+        &ssh_args[ssh_args.len() - 3..ssh_args.len() - 1],
+        ["-o", "StrictHostKeyChecking=accept-new"]
+    );
+    if ssh_args.len() == 12 {
         assert_eq!(&ssh_args[5..8], ["-o", "IdentitiesOnly=yes", "-i"]);
         assert_eq!(
             PathBuf::from(&ssh_args[8])

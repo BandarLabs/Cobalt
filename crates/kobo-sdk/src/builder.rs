@@ -1054,8 +1054,9 @@ impl ScreenBuilder {
     /// Gives this screen a colour of its own, on readers that have one.
     ///
     /// One of a closed set, never a value: see [`Accent`]. On a colour panel
-    /// the top bar takes the accent's tint and the primary control and every
-    /// selected state its strong shade; on a greyscale panel nothing changes.
+    /// the line under the top bar, the primary control and every selected
+    /// state take the accent's strong shade; on a greyscale panel nothing
+    /// changes.
     /// Most applications set it once for every screen with
     /// [`crate::KoboApp::accent`] rather than here, and use this only for a
     /// screen that should differ from the rest.
@@ -1065,8 +1066,8 @@ impl ScreenBuilder {
         self
     }
 
-    /// Keeps this screen's bar on paper and its controls in the platform's
-    /// cobalt even though the application has an accent.
+    /// Keeps the grey rule under this screen's bar and its controls in the
+    /// platform's cobalt even though the application has an accent.
     ///
     /// For a page that is somebody else's work rather than the application's:
     /// a reader's page, a photograph, a letter. Without this a screen that
@@ -2495,19 +2496,45 @@ impl ScreenBuilder {
     /// A newspaper-style grid: joined squares, corner numbers and centered letters.
     /// Requires the protocol-14 beta runtime's numbered-board node.
     #[must_use]
-    pub fn crossword_board<I, N>(mut self, columns: u8, cells: I) -> Self
+    pub fn crossword_board<I, N>(self, columns: u8, cells: I) -> Self
     where
         I: IntoIterator<Item = (N, char, Option<u8>, bool)>,
+        N: AsRef<str>,
+    {
+        self.crossword_board_with_struck(
+            columns,
+            cells
+                .into_iter()
+                .map(|(name, letter, corner, selected)| (name, letter, corner, selected, false)),
+        )
+    }
+
+    /// The same grid, where the last of each square's values says its letter
+    /// was checked and is wrong: the letter stays, with a stroke of ink from
+    /// corner to corner across the square, as a checked grid is marked in
+    /// pen.
+    ///
+    /// Laid out exactly as [`Self::crossword_board`] lays out the same
+    /// squares; only the ink changes. The stroke needs the release that
+    /// draws it, so an application using it names that release as its
+    /// minimum.
+    #[must_use]
+    pub fn crossword_board_with_struck<I, N>(mut self, columns: u8, cells: I) -> Self
+    where
+        I: IntoIterator<Item = (N, char, Option<u8>, bool, bool)>,
         N: AsRef<str>,
     {
         let id = self.next_id();
         let cells = cells
             .into_iter()
             .take(MAX_CELLS)
-            .map(|(name, letter, corner, selected)| {
+            .map(|(name, letter, corner, selected, struck)| {
                 let mut cell = Cell::new(self.register(name.as_ref()), letter.to_string())
                     .with_selected(selected);
                 cell.corner = corner.filter(|n| (1..=99).contains(n));
+                if struck {
+                    cell = cell.with_tone(crate::CellTone::Struck);
+                }
                 cell
             })
             .collect();

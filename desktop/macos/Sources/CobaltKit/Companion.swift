@@ -102,6 +102,11 @@ public struct SendDesk: Equatable, Sendable {
     public var jobFor: SendPart?
     public var addressProblem = ""
     public var queueProblem = ""
+    /// The waiting thing being removed, so its row cannot be pressed twice.
+    public var removing: String?
+    /// Why background sending could not be turned on or off.
+    public var backgroundProblem = ""
+    public var settingBackground = false
 }
 
 /// The window's record of what it knows and what the owner is in the
@@ -128,6 +133,10 @@ public final class Companion: ObservableObject {
     @Published public private(set) var store = StoreDesk()
     @Published public private(set) var browser = BrowserDesk()
     @Published public private(set) var send = SendDesk()
+    @Published public private(set) var errand = ErrandDesk()
+    @Published public private(set) var dictionary = DictionaryDesk()
+    /// The account being connected from an app's page, when one is.
+    @Published public private(set) var connecting: ConnectDesk?
 
     /// The app's own version, when it has one to compare. A build run
     /// outside its bundle has none and compares nothing.
@@ -222,7 +231,15 @@ public final class Companion: ObservableObject {
     /// The jobs still running, which is what closing the window would walk
     /// away from.
     public var running: [FollowedJob] {
-        [reader.job, apps.job, send.job].compactMap { $0 }.filter(\.running)
+        [reader.job, apps.job, send.job, errand.job, connecting?.job, dictionary.job].compactMap { $0 }.filter(\.running)
+    }
+
+    /// A release installed on this computer that this window is not. An
+    /// update leaves the window that started it running the old one, and so
+    /// does `kobo update` typed in a terminal while a window is open.
+    public var newerInstalled: HostUpdate? {
+        guard link == .connected, let update = computer?.update, !update.running else { return nil }
+        return update
     }
 
     /// What to ask before the window closes, or nothing when closing costs
@@ -535,6 +552,7 @@ public final class Companion: ObservableObject {
 
     public func closeApp() {
         store.open = nil
+        closeConnect()
     }
 
     /// Lets every picture that could not be had be asked for once more.
@@ -589,6 +607,163 @@ public final class Companion: ObservableObject {
     public func dismissAppsNote() {
         apps.said = ""
         apps.refusal = nil
+    }
+
+    // Dictionaries, on the reader that is plugged in.
+
+    public func loadDictionaries() async {
+        guard let client, let reader = appsReader else { return }
+        let key = dictionary.key
+        do {
+            let held = try await client.dictionaries(volume: reader.volume)
+            guard dictionary.key == key else { return }
+            if dictionary.held != held { dictionary.held = held }
+            dictionary.problem = nil
+        } catch {
+            let failure = heard(error)
+            guard dictionary.key == key else { return }
+            // An address the server does not have is an older command, and
+            // not something wrong with this reader. A reader that has gone
+            // is answered as gone, which is another kind.
+            if failure.kind == .notFound {
+                dictionary.unknownToServer = true
+            } else {
+                dictionary.problem = failure
+            }
+        }
+    }
+
+    /// Hands a dictionary file to the server and installs it on the reader.
+    public func addDictionary(file: URL) async {
+        guard let client, let reader = appsReader, dictionary.adding == nil, dictionary.job?.running != true else { return }
+        let key = dictionary.key
+        let name = file.lastPathComponent
+        dictionary.refusal = ""
+        dictionary.job = nil
+        dictionary.adding = name
+        defer { if dictionary.key == key { dictionary.adding = nil } }
+        do {
+            let got = try await client.uploadDictionary(file: file, named: name)
+            let id = try await client.installDictionary(volume: reader.volume, upload: got.upload)
+            guard dictionary.key == key else { return }
+            dictionary.job = FollowedJob(id: id, kind: .reader, title: "Installing a dictionary", volume: reader.volume, began: now())
+            await poll(.dictionary)
+        } catch {
+            let failure = heard(error)
+            if dictionary.key == key { dictionary.refusal = failure.sentence }
+        }
+    }
+
+    public func removeDictionary(named name: String) async {
+        guard let client, let reader = appsReader, dictionary.removing == nil, dictionary.job?.running != true else { return }
+        let key = dictionary.key
+        dictionary.refusal = ""
+        dictionary.removing = name
+        defer { if dictionary.key == key { dictionary.removing = nil } }
+        do {
+            let left = try await client.removeDictionary(volume: reader.volume, name: name)
+            guard dictionary.key == key else { return }
+            dictionary.held = left
+            dictionary.job = nil
+        } catch {
+            let failure = heard(error)
+            if dictionary.key == key { dictionary.refusal = failure.sentence }
+        }
+    }
+
+    public func dismissDictionaryJob() {
+        guard dictionary.job?.running != true else { return }
+        dictionary.job = nil
+        dictionary.refusal = ""
+    }
+
+    // Errands: this computer, and a saved reader over Wi-Fi.
+
+    /// Shows an errand in the Reader place, ready to be started. One that
+    /// is already running keeps the place it has.
+    public func open(errand wanted: Errand) {
+        place = .reader
+        // One that is running keeps its place, and so does one whose
+        // request is out: the answer is a job, and it has to find the desk
+        // it was started from and not another errand's.
+        guard errand.job?.running != true, !errand.starting else { return }
+        errand = ErrandDesk(open: wanted)
+    }
+
+    public func closeErrand() {
+        guard errand.job?.running != true, !errand.starting else { return }
+        errand = ErrandDesk()
+    }
+
+    /// Starts the open errand, or starts it again after it failed.
+    public func startErrand() async {
+        guard let client, let open = errand.open, !errand.starting, errand.job?.running != true else { return }
+        errand.problem = ""
+        errand.starting = true
+        defer { errand.starting = false }
+        do {
+            switch open {
+            case .update:
+                let id = try await client.update()
+                errand.job = FollowedJob(id: id, kind: .computer, title: "Updating Cobalt on this computer", volume: nil, began: now())
+            case .check:
+                let id = try await client.checkReader(send.reader)
+                errand.job = FollowedJob(id: id, kind: .send, title: "Checking the reader", volume: nil, began: now())
+            }
+            await poll(.errand)
+        } catch {
+            errand.problem = heard(error).sentence
+        }
+    }
+
+    /// The snapshot `kobo report` writes, for the owner to save and send to
+    /// whoever is helping them.
+    public func report() async -> Result<String, Failure> {
+        guard let client else { return .failure(.unreachable) }
+        do {
+            return .success(try await client.report())
+        } catch {
+            return .failure(heard(error))
+        }
+    }
+
+    // Connecting an account, from an app's page.
+
+    public func openConnect(app id: String) {
+        guard connecting?.job?.running != true, connecting?.starting != true else { return }
+        connecting = ConnectDesk(app: id)
+    }
+
+    /// Puts the form away. Not while its request is out or its job is
+    /// running: the command goes on either way, and a form that had gone
+    /// would leave it with no progress, no outcome and no question on quit.
+    public func closeConnect() {
+        guard connecting?.job?.running != true, connecting?.starting != true else { return }
+        connecting = nil
+    }
+
+    /// Hands what was typed to `kobo connect`, which checks it against the
+    /// service before anything reaches the reader.
+    public func connect(server: String, username: String, token: String) async {
+        guard let client, let desk = connecting, !desk.starting, desk.job?.running != true else { return }
+        let title = store.store?.apps[desk.app]?.title ?? desk.app
+        connecting?.problem = ""
+        connecting?.starting = true
+        defer { connecting?.starting = false }
+        do {
+            let id = try await client.connect(
+                app: desk.app,
+                server: server.trimmingCharacters(in: .whitespacesAndNewlines),
+                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                token: token.trimmingCharacters(in: .whitespacesAndNewlines),
+                reader: send.reader
+            )
+            guard connecting?.app == desk.app else { return }
+            connecting?.job = FollowedJob(id: id, kind: .send, title: "Connecting \(title)", volume: nil, began: now())
+            await poll(.connect)
+        } catch {
+            connecting?.problem = heard(error).sentence
+        }
     }
 
     // Browser.
@@ -747,8 +922,34 @@ public final class Companion: ObservableObject {
     }
 
     public func sendQueue() async {
-        await startSend(.queue, title: "Sending waiting articles") { client in
+        await startSend(.queue, title: "Sending what is waiting") { client in
             try await client.sendQueue(reader: self.send.reader)
+        }
+    }
+
+    /// Takes one waiting thing out of the queue without sending it.
+    public func forget(waiting item: WaitingItem) async {
+        guard let client, send.removing == nil, item.removable else { return }
+        send.removing = item.id
+        defer { send.removing = nil }
+        do {
+            send.info = try await client.forgetWaiting(item.id)
+            send.queueProblem = ""
+        } catch {
+            send.queueProblem = heard(error).sentence
+        }
+    }
+
+    /// Turns sending with the window closed on or off.
+    public func setBackgroundSending(_ on: Bool) async {
+        guard let client, !send.settingBackground else { return }
+        send.settingBackground = true
+        defer { send.settingBackground = false }
+        do {
+            send.info = try await client.setBackgroundSending(on)
+            send.backgroundProblem = ""
+        } catch {
+            send.backgroundProblem = heard(error).sentence
         }
     }
 
@@ -760,7 +961,7 @@ public final class Companion: ObservableObject {
 
     // The working parts.
 
-    private enum Slot: CaseIterable { case reader, apps, send }
+    private enum Slot: CaseIterable { case reader, apps, send, errand, connect, dictionary }
 
     private var isUploading: Bool {
         if case .uploading = send.file { return true }
@@ -787,6 +988,9 @@ public final class Companion: ObservableObject {
         case .reader: return reader.job
         case .apps: return apps.job
         case .send: return send.job
+        case .errand: return errand.job
+        case .connect: return connecting?.job
+        case .dictionary: return dictionary.job
         }
     }
 
@@ -795,6 +999,9 @@ public final class Companion: ObservableObject {
         case .reader: reader.job = job
         case .apps: apps.job = job
         case .send: send.job = job
+        case .errand: errand.job = job
+        case .connect: connecting?.job = job
+        case .dictionary: dictionary.job = job
         }
     }
 
@@ -841,6 +1048,14 @@ public final class Companion: ObservableObject {
             await loadApps()
         case .send:
             await loadSend()
+        case .errand:
+            // An update that found something has selected another release,
+            // and the state is where that is said.
+            await refresh()
+        case .connect:
+            break
+        case .dictionary:
+            await loadDictionaries()
         }
     }
 
@@ -903,11 +1118,30 @@ public final class Companion: ObservableObject {
             // The two sorts of reader job share a queue and are shown in
             // different places. The title is the only thing that tells
             // them apart from here.
-            if running.title.contains("app") { apps.job = job } else { reader.job = job }
+            if running.title.contains("app") {
+                apps.job = job
+            } else if running.title.contains("dictionary") {
+                dictionary.job = job
+            } else {
+                reader.job = job
+            }
         }
         if let running = Advice.runningJob(jobs, kind: .send) {
-            send.jobFor = running.title.contains("article") ? (running.title.contains("waiting") ? .queue : .address) : .file
-            send.job = FollowedJob(id: running.id, kind: .send, title: running.title, volume: nil, began: now())
+            let job = FollowedJob(id: running.id, kind: .send, title: running.title, volume: nil, began: now())
+            // Three things share the queue that talks to a reader over
+            // Wi-Fi, and as with the reader's own queue the title is what
+            // tells them apart. An account being connected belongs to an
+            // app's page, which a window that has just opened is not on; it
+            // finishes by itself and is not followed.
+            if running.title.hasPrefix("Checking") {
+                errand = ErrandDesk(open: .check, job: job)
+            } else if !running.title.hasPrefix("Connecting") {
+                send.jobFor = running.title.contains("waiting") ? .queue : running.title.contains("article") ? .address : .file
+                send.job = job
+            }
+        }
+        if let running = Advice.runningJob(jobs, kind: .computer) {
+            errand = ErrandDesk(open: .update, job: FollowedJob(id: running.id, kind: .computer, title: running.title, volume: nil, began: now()))
         }
     }
 
@@ -920,6 +1154,14 @@ public final class Companion: ObservableObject {
         let key = appsReader.map { "\($0.volume) \($0.cobalt?.cobaltVersion ?? "")" } ?? ""
         if key != apps.key {
             apps = AppsDesk(key: key, query: apps.query, job: apps.job, changed: apps.changed && !key.isEmpty)
+        }
+        let volume = appsReader?.volume ?? ""
+        if volume != dictionary.key {
+            var fresh = DictionaryDesk(key: volume)
+            // A job found running as the window opened is kept: it was put
+            // here before the reader it belongs to had been read.
+            if dictionary.key.isEmpty { fresh.job = dictionary.job }
+            dictionary = fresh
         }
     }
 

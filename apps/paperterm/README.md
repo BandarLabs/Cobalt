@@ -67,13 +67,62 @@ same steps. On the computer:
 
 If `init` cannot reach the reader, it prints an address and a six-character
 code to enter in Paperterm. The default port is 9332, and `kobo stream
-pairing` shows them again. When the computer's address changes, the next
-session renews its certificate for the new address; run `kobo stream init`
+pairing` shows them again. When the computer's address on your network
+changes, the next session renews its certificate for the new address and
+says so if the reader was paired with the old one; run `kobo stream init`
 again to update the reader. `kobo stream demo` is a connection check that
 runs no commands.
 
 Until the computer has answered once, Paperterm says **Not connected yet**
 and what to run, rather than that a connection was lost.
+
+## From anywhere
+
+With [Tailscale](../tailscale/) on the computer and on the reader, one
+pairing works at home and away. When the computer is on a tailnet, `kobo
+stream init` gives the reader two hosts: the computer's address on your own
+network, which works on the same Wi-Fi with nothing else switched on, and its
+tailnet name, which works from any network while Tailscale is on at both
+ends: on the computer, and the switch in the reader's Tailscale app. It says
+where the reader will reach it in one line.
+
+1. Put the reader on your tailnet with the Tailscale app, then save the
+   tailnet address its screen shows, so the computer finds the reader on any
+   network:
+
+   ```sh
+   kobo pair kobo --device 100.64.0.7
+   ```
+
+2. Pair, with Tailscale on here:
+
+   ```sh
+   kobo stream init
+   ```
+
+3. Share a terminal and leave it open, then open Paperterm on the reader.
+
+   ```sh
+   kobo stream terminal
+   ```
+
+Paperterm asks the host that answered it last first. When that host is not
+there at all, it asks the other one straight away and asks that one first
+from then on. A computer that refuses the code, or is slow, is not asked at
+the other host. A first host that never answers can take up to 30 seconds
+before the other is asked. Paperterm 0.1.20 and earlier read the first host
+only.
+
+`kobo stream init --tailnet` gives the reader the tailnet name alone, and
+`--host ADDRESS` the address you give alone. `kobo sidekick init` pairs
+Sidekick, Deck and Books the same way.
+
+A computer on a tailnet has its tailnet name and address in its certificate
+whichever way the reader is paired, and they stay there when the computer
+moves between networks. To name other hosts yourself, pass `--host ADDRESS`
+once for each; the reader is given the first.
+
+No reader has run Paperterm from another network yet.
 
 ## Sharing a session
 

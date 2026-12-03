@@ -11,9 +11,20 @@ use kobo_sdk::{
 };
 use std::process::ExitCode;
 
+mod release_notes;
+
+use release_notes::Note;
+
 const BLUETOOTH: &str = "bluetooth";
 const WIFI: &str = "wifi";
 const BATTERY: &str = "battery";
+const LIGHT: &str = "light";
+/// The two ends of the brightness control.
+const DIMMER: &str = "light-dimmer";
+const BRIGHTER: &str = "light-brighter";
+/// The two ends of the warmth control.
+const COOLER: &str = "light-cooler";
+const WARMER: &str = "light-warmer";
 const ABOUT: &str = "about";
 const UPDATE: &str = "update";
 const CHECK: &str = "check";
@@ -71,6 +82,10 @@ const READER_ADDRESS_VARIABLE: &str = "KOBO_READER_ADDRESS";
 /// The version this binary was compiled as, which is the version installed:
 /// the binaries and the installer travel together.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The name of the home list's last group: the update and About rows, headed
+/// by the installed version.
+const COBALT_GROUP: &str = "Cobalt";
 /// Where releases are published.
 const RELEASES: &str = "https://api.github.com/repos/BandarLabs/Cobalt/releases/latest";
 /// Only the newest few releases, because a hundred of them is a megabyte and
@@ -92,6 +107,20 @@ const fn release_window(channel: UpdateChannel) -> u32 {
         UpdateChannel::Beta => 4 * 1024 * 1024,
     }
 }
+
+/// How one change in a release is set on the update screen: the same way
+/// the launcher's What's new sheet sets the changes it shows after the
+/// update, so the list read before installing and the one read after it
+/// look like one list. Lines after the first stand in from the margin, so
+/// the bold leads run down the edge by themselves and the eye finds where
+/// each change starts without a dash or a dot in front of it, and a quarter
+/// of a line after each keeps two changes from reading as one.
+const CHANGE: kobo_sdk::ParagraphPresentation = kobo_sdk::ParagraphPresentation {
+    start_indent_em: 100,
+    first_line_indent_em: -100,
+    margin_after_em: 25,
+    ..kobo_sdk::ParagraphPresentation::PLAIN
+};
 
 /// The lines under the two automatic-update switches: what happens now with
 /// each one as it is, rather than what tapping it would do.
@@ -140,6 +169,7 @@ enum View {
     Wifi,
     WifiPassword,
     Battery,
+    Light,
     About,
     Update,
     /// The standing update choices: the channel and the two switches.
@@ -211,6 +241,178 @@ impl RadioState {
     }
 }
 
+/// What Settings knows of the front light.
+///
+/// `Unsupported` is settled the way an unsupported radio is: the runtime
+/// answered that it cannot drive a light on this reader, which no later
+/// reading will change, so the row says so and the page draws no control.
+/// Any other refusal or failure leaves the level where it was, because the
+/// next request may be answered.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum LightState {
+    /// The runtime has not answered yet.
+    #[default]
+    Unread,
+    /// The level the runtime last answered, 0 to 100.
+    Level(u8),
+    Unsupported,
+}
+
+/// What Settings knows of the warmth of the light.
+///
+/// Apart from the brightness because a reader can have one without the
+/// other: the runtime sets the brightness of every light it can open, and
+/// the warmth only where it knows which way that reader's control runs.
+/// `Unsupported` is that settled answer, and the page then says so in the
+/// place the control would have been.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum WarmthState {
+    /// The runtime has not answered yet.
+    #[default]
+    Unread,
+    Level(WarmthLevel),
+    Unsupported,
+}
+
+/// Where the warmth stands, counted in the lamp's own settings.
+///
+/// The runtime answers in percent and says how many settings the lamp has,
+/// eleven on every reader known. The page counts in those settings, because
+/// a tap that moved the lamp half a setting would be a tap that sometimes
+/// did nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct WarmthLevel {
+    /// The setting the lamp is at, from 0 at the coolest.
+    step: u8,
+    /// The warmest setting, which is one less than how many there are.
+    last: u8,
+}
+
+impl WarmthLevel {
+    /// The setting a reading of `percent` is, on a lamp with `steps` of them.
+    fn new(percent: u8, steps: u8) -> Self {
+        let last = steps.saturating_sub(1).max(1);
+        let step = (u16::from(percent.min(100)) * u16::from(last) + 50) / 100;
+        Self {
+            step: u8::try_from(step).unwrap_or(last).min(last),
+            last,
+        }
+    }
+
+    /// The percentage that asks the runtime for exactly this setting.
+    fn percent(self) -> u8 {
+        let percent =
+            (u16::from(self.step) * 100 + u16::from(self.last) / 2) / u16::from(self.last);
+        u8::try_from(percent).unwrap_or(100)
+    }
+
+    /// The setting as the control says it: a name at each end, where there
+    /// is nowhere further to go, and its place on the scale between them.
+    fn words(self) -> String {
+        if self.step == 0 {
+            "Coolest".to_owned()
+        } else if self.step >= self.last {
+            "Warmest".to_owned()
+        } else {
+            format!("{} of {}", self.step, self.last)
+        }
+    }
+
+    /// The setting as the home row says it, after the brightness. The ends
+    /// name themselves; a place on the scale needs to say what it is of.
+    fn summary(self) -> String {
+        if self.step == 0 || self.step >= self.last {
+            self.words()
+        } else {
+            format!("Warmth {}", self.words())
+        }
+    }
+}
+
+/// How much of the light page one screen carries.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LightPart {
+    /// Both sections, which is every panel and text size with room.
+    Whole,
+    /// The first of two pages: the brightness.
+    Brightness,
+    /// The second: the warmth, or the sentence in its place.
+    Warmth,
+}
+
+/// A step the light was asked to take and has not yet shown on a reading:
+/// of its brightness, in percent, or of its warmth, in settings.
+///
+/// A runtime from before the warmth control answered a set with the level
+/// it was asked for whether or not the reader took it, and a lamp can accept
+/// a value and stay where it is. Only a reading afterwards says where the
+/// light is, so each step is remembered until that reading comes back, and
+/// a light still at `from` is a step that was not taken.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LightStep {
+    from: u8,
+    to: u8,
+    /// Whether the set has been answered. A reading asked for before the
+    /// tap can come back after it, and says nothing about the step.
+    answered: bool,
+}
+
+/// Said when a reading after a step finds the light where it was.
+const LIGHT_DID_NOT_CHANGE: &str = "The light did not change. Try again.";
+/// The same, for a step of the warmth.
+const WARMTH_DID_NOT_CHANGE: &str = "The warmth did not change. Try again.";
+
+/// Under the last control on the light page: how long what is set there
+/// lasts. The runtime puts the light back as it found it when the session
+/// ends, so a level chosen here is not the reader's for good, and the page
+/// says so before somebody wonders why the Kobo reader came back brighter.
+const BRIGHTNESS_LASTS: &str = "Lasts until Cobalt closes. The Kobo reader keeps its own level.";
+/// The same where there are two controls above it, and it is true of both.
+const BOTH_LAST: &str =
+    "Both last until Cobalt closes. The Kobo reader keeps its own brightness and warmth.";
+/// In place of the warmth control on a reader whose warmth the runtime
+/// cannot set.
+const WARMTH_UNSUPPORTED: &str = "This version of Cobalt cannot set the warmth on this reader.";
+
+/// The light one step brighter, stopping at full.
+///
+/// The reading screen steps in tens, which suits a nudge while a page
+/// waits. Here the owner is choosing the level to read by, and the dim end
+/// is where a ten is too much: in a dark room 10% is already bright, and one
+/// step of ten down from it is off. So the lowest ten go by ones and the
+/// rest by fives. A step lands on a five, so a level the Kobo reader left at
+/// 37% is one tap from 40% and the top is always exactly 100%.
+const fn brighter(level: u8) -> u8 {
+    if level < 10 {
+        level + 1
+    } else if level >= 100 {
+        100
+    } else {
+        (level / 5 + 1) * 5
+    }
+}
+
+/// The light one step dimmer, stopping at off.
+const fn dimmer(level: u8) -> u8 {
+    if level <= 10 {
+        level.saturating_sub(1)
+    } else {
+        (level - 1) / 5 * 5
+    }
+}
+
+/// The longest summary the home row for the light shows.
+const LIGHT_ROW_WIDEST: &str = "Not available in this version of Cobalt";
+
+/// A level as the row and the control both say it.
+fn light_words(level: u8) -> String {
+    if level == 0 {
+        "Off".to_owned()
+    } else {
+        format!("{level}%")
+    }
+}
+
 /// What the Wi-Fi radio was last asked to do and has not yet shown on a
 /// reading. The radio answers a join or a switch some seconds after the
 /// request, and until then the page says what it is doing rather than
@@ -263,6 +465,9 @@ enum UpdateFlow {
         version: String,
         url: String,
         sha256: String,
+        /// What the release's description says is new, shown above the
+        /// button that installs it. Empty when it says nothing readable.
+        notes: Vec<Note>,
     },
     Installing {
         version: String,
@@ -287,6 +492,11 @@ enum Topic {
     Bluetooth,
     Wifi,
     Battery,
+    Light,
+    /// The warmth of the light. On the same page as its brightness and a
+    /// topic of its own, so that a brightness that was read does not clear
+    /// what was said about a warmth that could not be set.
+    Warmth,
     About,
 }
 
@@ -306,6 +516,10 @@ impl Topic {
             | DeviceRequest::JoinWifi { .. }
             | DeviceRequest::DisconnectWifi => Some(Self::Wifi),
             DeviceRequest::ReadBattery | DeviceRequest::ReadBatteryDetail => Some(Self::Battery),
+            DeviceRequest::ReadFrontlight | DeviceRequest::SetFrontlight { .. } => {
+                Some(Self::Light)
+            }
+            DeviceRequest::ReadWarmth | DeviceRequest::SetWarmth { .. } => Some(Self::Warmth),
             DeviceRequest::ReadIdentity => Some(Self::About),
             _ => None,
         }
@@ -381,6 +595,20 @@ struct Settings {
     selected_ssid: Option<String>,
     password: Keyboard,
     battery: Option<BatteryDetail>,
+    light: LightState,
+    light_step: Option<LightStep>,
+    warmth: WarmthState,
+    warmth_step: Option<LightStep>,
+    /// Whether Settings has set a warmth in this run: by a tap on the
+    /// warmth control, or by the one it sends ahead of the first brightness
+    /// step to keep the warmth the owner already had.
+    warmth_set: bool,
+    /// A brightness step waiting for that warmth to be answered, as the
+    /// level it is headed for.
+    held_level: Option<u8>,
+    /// Which of its two pages the light page is on, where the panel is too
+    /// short for both controls at once. Follows the control last tapped.
+    light_page: usize,
     identity: Option<DeviceIdentity>,
     about_page: usize,
     /// This reader's address on the local network, when the runtime said.
@@ -414,6 +642,29 @@ struct Settings {
     zone_trouble: Option<String>,
 }
 
+/// `screen` with what is new in `version` under one heading, each change
+/// set as the launcher's What's new sheet sets it, or untouched when there
+/// is nothing to list.
+fn changes(mut screen: ScreenBuilder, version: &str, notes: &[Note]) -> ScreenBuilder {
+    if notes.is_empty() {
+        return screen;
+    }
+    screen = screen.section(format!("What's new in {version}"));
+    for note in notes {
+        let (text, lead) = note.set();
+        let lead = kobo_sdk::RichTextSpan {
+            start: 0,
+            end: lead,
+            presentation: kobo_sdk::TextPresentation {
+                strong: true,
+                ..kobo_sdk::TextPresentation::default()
+            },
+        };
+        screen = screen.rich_text(text, vec![lead], CHANGE);
+    }
+    screen
+}
+
 impl Settings {
     fn show(&mut self, context: &mut Context) {
         self.keep_scanning(context);
@@ -429,8 +680,9 @@ impl Settings {
             View::Wifi => self.wifi_for(context),
             View::WifiPassword => self.wifi_password(),
             View::Battery => self.battery(),
+            View::Light => self.light_for(context),
             View::About => self.about_for(context),
-            View::Update => self.update(),
+            View::Update => self.update_for(context),
             View::UpdateOptions => self.update_options_for(context),
             View::UpdateChannelConfirm => self.update_channel_confirmation_for(context),
             View::TimeZone => self.time_zones(),
@@ -460,6 +712,11 @@ impl Settings {
                 self.wifi_page = self
                     .wifi_page
                     .min(self.wifi_pages(context).len().saturating_sub(1));
+            }
+            View::Light => {
+                self.light_page = self
+                    .light_page
+                    .min(self.light_pages(context).saturating_sub(1));
             }
             _ => {}
         }
@@ -529,8 +786,12 @@ impl Settings {
                 Glyph::Battery,
             )
             .measured_as("100% · Not charging"),
+            // The longest thing this row says, longer than any level with
+            // any warmth after it.
+            SettingsRow::new(None, LIGHT, "Light", self.light_summary(), Glyph::Light)
+                .measured_as(LIGHT_ROW_WIDEST),
             SettingsRow::new(
-                None,
+                Some(COBALT_GROUP),
                 UPDATE,
                 "Software update",
                 self.update_summary(),
@@ -539,11 +800,11 @@ impl Settings {
             .measured_as("Stable · Cobalt and apps update on their own"),
             SettingsRow::new(None, ABOUT, "About", "Model and versions", Glyph::Reader),
         ];
-        // After Battery, once the runtime has said it keeps a zone.
+        // After Battery and Light, once the runtime has said it keeps a zone.
         if self.time_zone != ZoneChoice::Unread {
             let chosen = self.time_zone.city();
             rows.insert(
-                3,
+                4,
                 SettingsRow::new(
                     None,
                     TIME_ZONE,
@@ -749,22 +1010,52 @@ impl Settings {
             .and_then(kobo_policy::zones::find);
     }
 
+    /// The home rows of each page.
+    ///
+    /// The list is laid out a page at a time by what fits, and that alone
+    /// once left About by itself overleaf: six rows fitted a six inch panel,
+    /// a seventh did not, and the page turn fell inside the last group. A
+    /// group cut in two by a turn is moved whole to the later page when it
+    /// fits there and leaves something behind, so the two rows about Cobalt
+    /// itself travel together and the first page ends at the end of a group.
     fn home_pages(&self, context: &Context) -> Vec<Vec<usize>> {
         let rows = self.home_rows();
         let measured: Vec<_> = rows
             .iter()
             .map(|row| (row.section, row.title.as_str(), row.measure.as_str()))
             .collect();
-        let around = ScreenBuilder::new("settings")
-            .top_bar("Settings")
-            .section_with_value("Cobalt", VERSION)
-            .build();
-        context.paginate_rows_in_sections_under(
-            &measured,
-            false,
-            kobo_sdk::Position::AtTheFoot,
-            &around,
-        )
+        let around = ScreenBuilder::new("settings").top_bar("Settings").build();
+        let paginate = |measured: &[(Option<&str>, &str, &str)]| {
+            context.paginate_rows_in_sections_under(
+                measured,
+                false,
+                kobo_sdk::Position::AtTheFoot,
+                &around,
+            )
+        };
+        let mut pages = paginate(&measured);
+        for page in 0..pages.len().saturating_sub(1) {
+            let continues = pages[page + 1]
+                .first()
+                .is_some_and(|&first| rows[first].section.is_none());
+            let Some(start) = pages[page]
+                .iter()
+                .rposition(|&index| rows[index].section.is_some())
+            else {
+                continue;
+            };
+            if !continues || start == 0 {
+                continue;
+            }
+            let mut whole = pages[page][start..].to_vec();
+            whole.extend_from_slice(&pages[page + 1]);
+            let group: Vec<_> = whole.iter().map(|&index| measured[index]).collect();
+            if paginate(&group).len() == 1 {
+                pages[page].truncate(start);
+                pages[page + 1] = whole;
+            }
+        }
+        pages
     }
 
     fn home_for(&self, context: &Context) -> Screen {
@@ -774,8 +1065,13 @@ impl Settings {
         let mut screen = ScreenBuilder::new("settings").top_bar("Settings");
         let mut remaining = pages[page].as_slice();
         while let Some((&first, rest)) = remaining.split_first() {
-            if let Some(section) = rows[first].section {
-                screen = screen.section(section);
+            match rows[first].section {
+                // The installed version heads the group about Cobalt itself.
+                // It closed the page as a line of its own, under rows it had
+                // nothing to do with; here it labels the two it describes.
+                Some(COBALT_GROUP) => screen = screen.section_with_value(COBALT_GROUP, VERSION),
+                Some(section) => screen = screen.section(section),
+                None => {}
             }
             let count = rest
                 .iter()
@@ -784,7 +1080,6 @@ impl Settings {
             screen = screen.rows(remaining[..count].iter().map(|&index| rows[index].as_row()));
             remaining = &remaining[count..];
         }
-        screen = screen.section_with_value("Cobalt", VERSION);
         page_controls(screen, page, pages.len()).build()
     }
 
@@ -815,7 +1110,41 @@ impl Settings {
         }
     }
 
+    /// The update screen, holding as many of a ready release's changes as
+    /// the panel has room for at this text size.
+    ///
+    /// Install is the one thing this screen is for, so it is never what
+    /// gives way. Changes are given up from the last, whole, until the rest
+    /// of the screen stands on the panel; when not even the first fits, the
+    /// heading over them goes too and the screen is the one drawn before
+    /// releases had notes, whatever room that one has. Nothing else on the
+    /// screen is given up for a change: the notes can add to the screen,
+    /// never take a word of it away.
+    fn update_for(&self, context: &Context) -> Screen {
+        let metrics = context.metrics();
+        let written = match &self.update {
+            UpdateFlow::Ready { notes, .. } => notes.len(),
+            _ => 0,
+        };
+        (1..=written)
+            .rev()
+            .map(|shown| self.update_shaped(shown))
+            .find(|screen| {
+                !screen
+                    .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
+                    .has_errors()
+            })
+            .unwrap_or_else(|| self.update_shaped(0))
+    }
+
+    #[cfg(test)]
     fn update(&self) -> Screen {
+        self.update_for(&Context::default())
+    }
+
+    /// The update screen with the first `shown` of a ready release's
+    /// changes, and none of the rest.
+    fn update_shaped(&self, shown: usize) -> Screen {
         let mut screen = ScreenBuilder::new("settings-update")
             .top_bar("Software update")
             .owns_back(true);
@@ -857,13 +1186,17 @@ impl Settings {
                     .text(format!("{latest} is the newest release on this channel. This reader is already running a newer version, so nothing is downgraded."))
                     .button(CHECK, "Check again");
             }
-            UpdateFlow::Ready { version, .. } => {
+            UpdateFlow::Ready { version, notes, .. } => {
                 screen = screen
                     .banner(BannerLevel::Info, format!("Cobalt {version} is available."))
                     .facts([("Installed", VERSION), ("Available", version.as_str())])
                     .text(
                         "The download is checked before it is installed. The version you have now is kept in case the update has to be undone.",
-                    )
+                    );
+                // Under the facts and the promise about the download, so the
+                // changes are the last thing read before the button, as an
+                // update on a phone lists them above the one way to install.
+                screen = changes(screen, version, &notes[..shown.min(notes.len())])
                     .primary_button(INSTALL, "Install update");
             }
             UpdateFlow::Installing { version } => {
@@ -1470,6 +1803,347 @@ impl Settings {
         screen.build()
     }
 
+    /// One line for the home row: the level and the warmth, or why there
+    /// is none.
+    ///
+    /// The warmth follows the level only where there is one to say: a reader
+    /// whose warmth cannot be set gets the level alone, and so does a light
+    /// that is off, which has no warmth to see.
+    fn light_summary(&self) -> String {
+        match self.light {
+            LightState::Level(level) => match self.warmth {
+                WarmthState::Level(warmth) if level > 0 => {
+                    format!("{} · {}", light_words(level), warmth.summary())
+                }
+                _ => light_words(level),
+            },
+            LightState::Unsupported => "Not available in this version of Cobalt".to_owned(),
+            // A reading that was refused is not still on its way.
+            LightState::Unread if self.banner_for(Topic::Light).is_some() => {
+                "Could not be read".to_owned()
+            }
+            LightState::Unread => "Reading".to_owned(),
+        }
+    }
+
+    /// The front light: its brightness, its warmth, and how long what is
+    /// set here will last.
+    ///
+    /// Two sections, each one control of the same shape, so the pair reads
+    /// as a pair: minus and plus at the ends, the reading between them and
+    /// its place on the scale under it. Plus is brighter on the first and
+    /// warmer on the second.
+    ///
+    /// A control is drawn only from a reading the runtime has answered. A
+    /// reader whose light the runtime cannot drive gets the sentence the
+    /// Bluetooth page gives an unsupported radio. One whose brightness it
+    /// can set and whose warmth it cannot keeps the first control and gets
+    /// a sentence where the second would be. A reading that was refused
+    /// gets its banner and the way to read again. None of them gets a
+    /// control that would do nothing.
+    ///
+    /// The line about how long a setting lasts is said once, under the last
+    /// control on the page, in words that are true of every control above
+    /// it.
+    ///
+    /// Both sections fit one page at every text size on every panel. The
+    /// one thing that can push the second off the foot is a banner over them
+    /// at the largest sizes with the reader held sideways, and there the
+    /// page turns between the two sections, never through the middle of
+    /// one, and opens on the control that was last tapped.
+    fn light_for(&self, context: &Context) -> Screen {
+        match (self.light_pages(context), self.light_page) {
+            (1, _) => self.light_screen(LightPart::Whole),
+            (_, 0) => self.light_screen(LightPart::Brightness),
+            _ => self.light_screen(LightPart::Warmth),
+        }
+    }
+
+    #[cfg(test)]
+    fn light(&self) -> Screen {
+        self.light_for(&Context::default())
+    }
+
+    /// One page where the whole light page fits, and two where it does not.
+    fn light_pages(&self, context: &Context) -> usize {
+        // With nothing under the brightness control there is nothing to
+        // move to a second page.
+        if !matches!(self.light, LightState::Level(_)) || self.warmth == WarmthState::Unread {
+            return 1;
+        }
+        let whole = self
+            .light_screen(LightPart::Whole)
+            .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true));
+        if whole.has_errors() {
+            2
+        } else {
+            1
+        }
+    }
+
+    fn light_screen(&self, part: LightPart) -> Screen {
+        let mut screen = ScreenBuilder::new("settings-light")
+            .top_bar("Light")
+            .owns_back(true);
+        let level = match self.light {
+            LightState::Unsupported => {
+                return screen
+                    .text("This version of Cobalt cannot set the light on this reader.")
+                    .build();
+            }
+            LightState::Level(level) => Some(level),
+            LightState::Unread => None,
+        };
+        let warmth_trouble = self.banner_for(Topic::Warmth);
+        // A warmth that could not be read has no control either.
+        let warmth_unread = self.warmth == WarmthState::Unread && warmth_trouble.is_some();
+        let trouble = self.banner_for(Topic::Light).or(warmth_trouble);
+        if let Some(trouble) = &trouble {
+            screen = screen.banner(BannerLevel::Error, trouble.clone());
+            // With a control on the page, tapping it again is the way to try
+            // again. With none, the banner carries the only way forward.
+            if level.is_none() || warmth_unread {
+                screen = screen.banner_action(RESCAN, "Read again");
+            }
+        }
+        let Some(level) = level else {
+            if trouble.is_some() {
+                return screen.build();
+            }
+            return screen.text("Reading the light.").build();
+        };
+        let brightness = |screen: ScreenBuilder| {
+            screen
+                .section("Brightness")
+                .stepper(
+                    light_words(level),
+                    DIMMER,
+                    Glyph::Minus,
+                    BRIGHTER,
+                    Glyph::Plus,
+                )
+                .stepper_ends(level > 0, level < 100)
+                .stepper_track(level)
+        };
+        // The second section: the control and the line that speaks for
+        // both, or the sentence that stands where the control would be.
+        let second = |screen: ScreenBuilder| match self.warmth {
+            WarmthState::Level(warmth) => screen
+                .section("Warmth")
+                .stepper(warmth.words(), COOLER, Glyph::Minus, WARMER, Glyph::Plus)
+                .stepper_ends(warmth.step > 0, warmth.step < warmth.last)
+                .stepper_track(warmth.percent())
+                .secondary(BOTH_LAST),
+            WarmthState::Unsupported => screen.section("Warmth").text(WARMTH_UNSUPPORTED),
+            // Not answered yet, or refused under the banner above.
+            WarmthState::Unread => screen,
+        };
+        // The first section carries the line itself wherever the brightness
+        // is the last control there is.
+        let first = |screen: ScreenBuilder| {
+            if matches!(self.warmth, WarmthState::Level(_)) {
+                brightness(screen)
+            } else {
+                brightness(screen).secondary(BRIGHTNESS_LASTS)
+            }
+        };
+        match part {
+            // Room between the two, so each track reads as the foot of the
+            // control above it and not as a second rule over the section
+            // below. Only where a second section follows.
+            LightPart::Whole if self.warmth != WarmthState::Unread => {
+                second(first(screen).spacer(kobo_sdk::Space::Medium))
+            }
+            LightPart::Whole => first(screen),
+            LightPart::Brightness => page_controls(first(screen), 0, 2),
+            LightPart::Warmth => page_controls(second(screen), 1, 2),
+        }
+        .build()
+    }
+
+    /// Reads both settings of the light, as its page does when it opens,
+    /// when Settings comes back to the front and when a reading is asked
+    /// for again.
+    ///
+    /// The warmth is not asked for again once the runtime has said it
+    /// cannot set it on this reader: that answer does not change.
+    fn read_light(&self, context: &mut Context) {
+        context.device().read_frontlight();
+        if self.warmth != WarmthState::Unsupported {
+            context.device().read_warmth();
+        }
+    }
+
+    /// Asks for the light one step up or down from where it stands.
+    ///
+    /// Nothing is drawn on the tap. The page shows the level the runtime
+    /// answers, so a step the reader did not take is never shown as taken.
+    ///
+    /// A second tap can arrive before the first is answered, and stepping
+    /// both from the level on the panel would ask for the same level twice.
+    /// The second steps on from where the first was headed.
+    ///
+    /// The first step of a run is held back for one request. Until a warmth
+    /// has been set, the runtime reads the top of the brightness range as a
+    /// request for every lamp and moves the balance between them to get it,
+    /// which on this page would be the Warmth reading jumping because the
+    /// owner touched Brightness. So before the first step Settings sets the
+    /// warmth to the value it just read. Nothing moves, the runtime now
+    /// holds that warmth as chosen, and the step goes out when that is
+    /// answered, whatever the answer. Once a run, and only with a warmth
+    /// that has been read: a reader with none steps as it always has.
+    fn step_light(&mut self, context: &mut Context, up: bool) {
+        let LightState::Level(level) = self.light else {
+            return;
+        };
+        let standing = self.light_step.map_or(level, |step| step.to);
+        let to = if up {
+            brighter(standing)
+        } else {
+            dimmer(standing)
+        };
+        if to == standing {
+            return;
+        }
+        self.light_step = Some(LightStep {
+            from: self.light_step.map_or(level, |step| step.from),
+            to,
+            answered: false,
+        });
+        // Should the answer put a banner up and split the page, it stays on
+        // the control that was tapped.
+        self.light_page = 0;
+        if self.held_level.is_some() {
+            // Still waiting on the warmth: the step that goes out is the
+            // latest one asked for.
+            self.held_level = Some(to);
+            return;
+        }
+        match self.warmth {
+            WarmthState::Level(warmth) if !self.warmth_set => {
+                self.warmth_set = true;
+                self.held_level = Some(to);
+                context.device().set_warmth(warmth.percent());
+            }
+            _ => context.device().set_frontlight(to),
+        }
+    }
+
+    /// Sends the brightness step that was waiting for the warmth to be
+    /// kept, now that the runtime has answered. The step is taken whether
+    /// the warmth was kept or not: a refusal is said over the page, and the
+    /// owner still asked for the light to change.
+    fn release_held_level(&mut self, context: &mut Context) {
+        if let Some(level) = self.held_level.take() {
+            context.device().set_frontlight(level);
+        }
+    }
+
+    /// Takes a level the runtime answered, and checks a step against it.
+    ///
+    /// The answer to a set is followed by a reading, because the reading is
+    /// the one that comes from the light itself. When that reading finds the
+    /// light where it was before the tap, the step was not taken, and the
+    /// page says so over a control that shows the level the light is at.
+    fn took_light_level(&mut self, context: &mut Context, request: &DeviceRequest, level: u8) {
+        self.light = LightState::Level(level.min(100));
+        self.settled(Topic::Light);
+        match request {
+            DeviceRequest::SetFrontlight { .. } => {
+                if let Some(step) = &mut self.light_step {
+                    step.answered = true;
+                }
+                context.device().read_frontlight();
+                // Keeping the warmth ahead of the first step can be
+                // refused, and then the top of the brightness range still
+                // moves it. The page shows the warmth the light is at. Not
+                // while that refusal is on the page, though: this reading
+                // would clear words the owner has had no time to read.
+                if matches!(self.warmth, WarmthState::Level(_))
+                    && self.banner_for(Topic::Warmth).is_none()
+                {
+                    context.device().read_warmth();
+                }
+            }
+            DeviceRequest::ReadFrontlight => {
+                if let Some(step) = self.light_step.filter(|step| step.answered) {
+                    self.light_step = None;
+                    if level == step.from {
+                        self.fail(Topic::Light, LIGHT_DID_NOT_CHANGE);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Asks for the warmth one setting up or down from where it stands.
+    ///
+    /// As [`Self::step_light`]: nothing is drawn on the tap, and a second
+    /// tap before the first is answered steps on from where the first was
+    /// headed. One tap is one setting of the lamp, however many it has.
+    fn step_warmth(&mut self, context: &mut Context, warmer: bool) {
+        let WarmthState::Level(warmth) = self.warmth else {
+            return;
+        };
+        let standing = self.warmth_step.map_or(warmth.step, |step| step.to);
+        let to = if warmer {
+            standing.saturating_add(1).min(warmth.last)
+        } else {
+            standing.saturating_sub(1)
+        };
+        if to == standing {
+            return;
+        }
+        self.warmth_step = Some(LightStep {
+            from: self.warmth_step.map_or(warmth.step, |step| step.from),
+            to,
+            answered: false,
+        });
+        // A warmth the owner chose is the one the runtime keeps, so there
+        // is nothing for a later brightness step to keep first.
+        self.warmth_set = true;
+        self.light_page = 1;
+        context.device().set_warmth(
+            WarmthLevel {
+                step: to,
+                last: warmth.last,
+            }
+            .percent(),
+        );
+    }
+
+    /// Takes a warmth the runtime answered, and checks a step against it,
+    /// the way [`Self::took_light_level`] does for the brightness.
+    fn took_warmth(
+        &mut self,
+        context: &mut Context,
+        request: &DeviceRequest,
+        percent: u8,
+        steps: u8,
+    ) {
+        let warmth = WarmthLevel::new(percent, steps);
+        self.warmth = WarmthState::Level(warmth);
+        self.settled(Topic::Warmth);
+        match request {
+            DeviceRequest::SetWarmth { .. } => {
+                if let Some(step) = &mut self.warmth_step {
+                    step.answered = true;
+                }
+                context.device().read_warmth();
+            }
+            DeviceRequest::ReadWarmth => {
+                if let Some(step) = self.warmth_step.filter(|step| step.answered) {
+                    self.warmth_step = None;
+                    if warmth.step == step.from {
+                        self.fail(Topic::Warmth, WARMTH_DID_NOT_CHANGE);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     #[cfg(test)]
     fn about(&self) -> Screen {
         self.about_for(&Context::default())
@@ -1598,6 +2272,8 @@ impl Settings {
         context.device().read_auto_update();
         context.device().read_update_channel();
         context.device().read_time_zone();
+        context.device().read_frontlight();
+        context.device().read_warmth();
     }
 
     /// Asks GitHub what the newest published release is. Nothing is
@@ -1679,6 +2355,7 @@ impl Settings {
             version,
             url,
             sha256,
+            ..
         } = self.update.clone()
         else {
             return;
@@ -1752,6 +2429,7 @@ impl Settings {
                         version: release.version,
                         url: release.archive,
                         sha256,
+                        notes: release.notes,
                     },
                     None => UpdateFlow::Failed(
                         "The update could not be verified, so it was not installed. Try again later."
@@ -1823,6 +2501,10 @@ impl Settings {
         match topic {
             Topic::Bluetooth => self.bluetooth_state = RadioState::Unsupported,
             Topic::Wifi => self.wifi_state = RadioState::Unsupported,
+            // Not a radio, but the same settled answer: a light the runtime
+            // cannot drive on this reader will not be driven later either.
+            Topic::Light => self.light = LightState::Unsupported,
+            Topic::Warmth => self.warmth = WarmthState::Unsupported,
             Topic::Battery | Topic::About => {}
         }
     }
@@ -1857,6 +2539,7 @@ impl Settings {
             View::Bluetooth => self.bluetooth_pages(context).len(),
             View::Wifi => self.wifi_pages(context).len(),
             View::About => self.about_pages(context).len(),
+            View::Light => self.light_pages(context),
             _ => return,
         };
         let page = match self.view {
@@ -1864,6 +2547,7 @@ impl Settings {
             View::Bluetooth => &mut self.bluetooth_page,
             View::Wifi => &mut self.wifi_page,
             View::About => &mut self.about_page,
+            View::Light => &mut self.light_page,
             _ => return,
         };
         let last = pages.saturating_sub(1);
@@ -2043,7 +2727,12 @@ impl Settings {
             if let Some(reason) = refused {
                 self.settle_unreadable_radio(topic, reason);
             }
-            self.fail(topic, words);
+            // A warmth this reader does not have is not trouble. The page
+            // says so once, where the control would be, and a banner over
+            // a brightness control that works would say it went wrong.
+            if !(topic == Topic::Warmth && refused == Some(DenyReason::Unsupported)) {
+                self.fail(topic, words);
+            }
             self.drop_busy(request);
         }
     }
@@ -2068,6 +2757,12 @@ impl Settings {
         }
         match request {
             DeviceRequest::SetBluetooth { .. } => self.bluetooth_switching = None,
+            DeviceRequest::SetFrontlight { .. } | DeviceRequest::ReadFrontlight => {
+                self.light_step = None;
+            }
+            DeviceRequest::SetWarmth { .. } | DeviceRequest::ReadWarmth => {
+                self.warmth_step = None;
+            }
             DeviceRequest::PairBluetooth { .. }
             | DeviceRequest::ConnectBluetooth { .. }
             | DeviceRequest::DisconnectBluetooth { .. } => self.bluetooth_busy = None,
@@ -2094,9 +2789,15 @@ impl KoboApp for Settings {
     /// The battery screen reads the gauge again whenever Settings comes
     /// back to the front or the reader wakes, which is what its refresh mark
     /// used to be pressed for.
+    ///
+    /// The light page does the same, for both of its settings. Books has a
+    /// light control of its own and the Kobo reader is still running
+    /// underneath, so either may have moved while Settings was away.
     fn on_foreground(&mut self, context: &mut Context) {
-        if self.view == View::Battery {
-            context.device().read_battery_detail();
+        match self.view {
+            View::Battery => context.device().read_battery_detail(),
+            View::Light => self.read_light(context),
+            _ => {}
         }
     }
 
@@ -2153,6 +2854,19 @@ impl KoboApp for Settings {
             self.view = View::Battery;
             context.device().read_battery_detail();
             self.show(context);
+        } else if action == action_id(LIGHT) {
+            self.view = View::Light;
+            self.light_page = 0;
+            self.read_light(context);
+            self.show(context);
+        } else if action == action_id(DIMMER) {
+            self.step_light(context, false);
+        } else if action == action_id(BRIGHTER) {
+            self.step_light(context, true);
+        } else if action == action_id(COOLER) {
+            self.step_warmth(context, false);
+        } else if action == action_id(WARMER) {
+            self.step_warmth(context, true);
         } else if action == action_id(ABOUT) {
             self.view = View::About;
             self.about_page = 0;
@@ -2203,6 +2917,7 @@ impl KoboApp for Settings {
                 | View::Home
                 | View::WifiPassword
                 | View::Battery
+                | View::Light
                 | View::About
                 | View::Update
                 | View::UpdateOptions
@@ -2223,6 +2938,7 @@ impl KoboApp for Settings {
                     self.delay_refresh(context, Pending::WifiRefresh);
                 }
                 View::Battery => context.device().read_battery_detail(),
+                View::Light => self.read_light(context),
                 View::About => context.device().read_identity(),
                 View::Update => {
                     context.device().read_auto_update();
@@ -2279,6 +2995,12 @@ impl KoboApp for Settings {
             self.show(context);
             return;
         }
+        // Any answer to a warmth that was set lets a waiting brightness
+        // step go. Answers come back in the order they were asked for, so
+        // the first is the one the step was waiting on.
+        if matches!(request, DeviceRequest::SetWarmth { .. }) {
+            self.release_held_level(context);
+        }
         match result {
             DeviceResult::Bluetooth {
                 available,
@@ -2325,6 +3047,12 @@ impl KoboApp for Settings {
                 self.battery = Some(detail);
                 self.settled(Topic::Battery);
             }
+            DeviceResult::Frontlight { percent } => {
+                self.took_light_level(context, &request, percent);
+            }
+            DeviceResult::Warmth { percent, steps } => {
+                self.took_warmth(context, &request, percent, steps);
+            }
             DeviceResult::AutoUpdate { cobalt, apps } => {
                 self.auto_update = Some((cobalt, apps));
                 self.choice_trouble = None;
@@ -2366,7 +3094,6 @@ impl KoboApp for Settings {
             },
             DeviceResult::Granted { .. }
             | DeviceResult::Battery { .. }
-            | DeviceResult::Frontlight { .. }
             | DeviceResult::Cover { .. }
             | DeviceResult::Audio { .. }
             | DeviceResult::Dictionary { .. }
@@ -2612,9 +3339,26 @@ struct Release {
     manifest: String,
     /// Where the manifest's raw detached Ed25519 signature is.
     signature: String,
+    /// What the release's description says it changes. Nothing here is
+    /// signed or checked, and nothing depends on it: it is words for the
+    /// owner to read before choosing, and an empty list changes nothing.
+    notes: Vec<Note>,
 }
 
 impl Release {
+    /// The release with the changes its description lists, read from the
+    /// feed entry it came from.
+    fn described_by(self, value: &Value) -> Self {
+        Self {
+            notes: value
+                .get("body")
+                .and_then(Value::as_str)
+                .map(release_notes::parse)
+                .unwrap_or_default(),
+            ..self
+        }
+    }
+
     /// Strictly newer, so the same version and anything unparseable both
     /// answer no and nothing is offered.
     fn newer_than(&self, installed: &str) -> bool {
@@ -2660,14 +3404,24 @@ fn latest_release(body: &str, channel: UpdateChannel) -> Result<Release, String>
     })?;
     match channel {
         UpdateChannel::Stable => stable_release(&value),
+        // The notes are those of the one release that would be installed,
+        // read after it is chosen. A reader several betas behind is offered
+        // the newest, and the page says what is new in that version only:
+        // the changes of the betas it skips were each written against the
+        // one before, and laid end to end they would describe features
+        // twice, half finished and then finished, under a version number
+        // that is not the one in any of them.
         UpdateChannel::Beta => value
             .as_array()
             .and_then(|releases| {
                 releases
                     .iter()
-                    .filter_map(|release| release_value(release, "beta-v", true))
-                    .max_by_key(|release| numbers(&release.version))
+                    .filter_map(|entry| {
+                        release_value(entry, "beta-v", true).map(|release| (release, entry))
+                    })
+                    .max_by_key(|(release, _)| numbers(&release.version))
             })
+            .map(|(release, entry)| release.described_by(entry))
             .ok_or_else(|| "There is no beta update for this reader yet.".to_owned()),
     }
 }
@@ -2707,7 +3461,9 @@ fn stable_release(value: &Value) -> Result<Release, String> {
         archive,
         manifest,
         signature,
-    })
+        notes: Vec::new(),
+    }
+    .described_by(value))
 }
 
 fn release_value(value: &Value, tag_prefix: &str, prerelease: bool) -> Option<Release> {
@@ -2741,6 +3497,7 @@ fn release_value(value: &Value, tag_prefix: &str, prerelease: bool) -> Option<Re
         manifest: url_of("cobalt-host-manifest.txt")?,
         signature: url_of("cobalt-host-manifest.txt.sig")?,
         version,
+        notes: Vec::new(),
     })
 }
 
@@ -2813,13 +3570,14 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        RadioState, Settings, Topic, View, ZoneChoice, AUTO_APPS, AUTO_COBALT, CANCEL_CHANNEL,
-        CHANNEL_BETA, CHANNEL_STABLE, CONFIRM_CHANNEL, MORE, PREVIOUS, RESCAN, TOGGLE, VERSION,
+        LightState, RadioState, Settings, Topic, View, WarmthLevel, WarmthState, ZoneChoice,
+        AUTO_APPS, AUTO_COBALT, CANCEL_CHANNEL, CHANNEL_BETA, CHANNEL_STABLE, CONFIRM_CHANNEL,
+        MORE, PREVIOUS, RESCAN, TOGGLE, VERSION,
     };
     use kobo_sdk::{
         action_id, BannerLevel, BatteryDetail, BluetoothDevice, BluetoothDeviceKind, Chrome,
-        DenyReason, DeviceIdentity, DeviceRequest, DeviceResult, Emphasis, Glyph, Node,
-        UpdateChannel, WifiNetwork, CLARA_BW_METRICS,
+        ControlState, DenyReason, DeviceIdentity, DeviceRequest, DeviceResult, Emphasis, Glyph,
+        Node, UpdateChannel, WifiNetwork, CLARA_BW_METRICS,
     };
 
     fn bluetooth_device(index: usize) -> BluetoothDevice {
@@ -3667,7 +4425,26 @@ mod tests {
             super::Topic::of(&DeviceRequest::ScanBluetooth),
             Some(super::Topic::Bluetooth)
         );
-        assert_eq!(super::Topic::of(&DeviceRequest::ReadFrontlight), None);
+        // The light has a page now. Before it did, a refused reading of it
+        // had nowhere honest to be said and was dropped.
+        assert_eq!(
+            super::Topic::of(&DeviceRequest::ReadFrontlight),
+            Some(super::Topic::Light)
+        );
+        assert_eq!(
+            super::Topic::of(&DeviceRequest::SetFrontlight { percent: 40 }),
+            Some(super::Topic::Light)
+        );
+        // Its warmth is said on the same page and kept apart from it.
+        assert_eq!(
+            super::Topic::of(&DeviceRequest::ReadWarmth),
+            Some(super::Topic::Warmth)
+        );
+        assert_eq!(
+            super::Topic::of(&DeviceRequest::SetWarmth { percent: 40 }),
+            Some(super::Topic::Warmth)
+        );
+        assert_eq!(super::Topic::of(&DeviceRequest::ReadCover), None);
     }
 
     #[test]
@@ -3814,6 +4591,7 @@ mod tests {
             archive: String::new(),
             manifest: String::new(),
             signature: String::new(),
+            notes: Vec::new(),
         };
         assert!(
             !strange.newer_than(super::VERSION),
@@ -3824,6 +4602,7 @@ mod tests {
             archive: String::new(),
             manifest: String::new(),
             signature: String::new(),
+            notes: Vec::new(),
         };
         assert!(older.older_than(super::VERSION));
     }
@@ -3882,6 +4661,7 @@ mod tests {
                 version: "9.9.9".to_owned(),
                 url: "https://example.test/KoboRoot.tgz".to_owned(),
                 sha256: "a".repeat(64),
+                notes: Vec::new(),
             },
             super::UpdateFlow::Installing {
                 version: "9.9.9".to_owned(),
@@ -3913,6 +4693,7 @@ mod tests {
                 version: "9.9.9".to_owned(),
                 url: "https://example.test/KoboRoot.tgz".to_owned(),
                 sha256: "a".repeat(64),
+                notes: Vec::new(),
             },
             ..Settings::default()
         };
@@ -3949,6 +4730,7 @@ mod tests {
                 version: "9.9.9".to_owned(),
                 url: "https://example.test/KoboRoot.tgz".to_owned(),
                 sha256: "a".repeat(64),
+                notes: Vec::new(),
             },
             ..Settings::default()
         }
@@ -3977,6 +4759,311 @@ mod tests {
                 ..
             } if *action == action_id(super::INSTALL) && label == "Install update"
         )));
+    }
+
+    /// Settings with a verified release ready to install, whose description
+    /// listed `notes`.
+    fn ready_with(notes: Vec<super::Note>) -> Settings {
+        Settings {
+            view: View::Update,
+            update: super::UpdateFlow::Ready {
+                version: "9.9.9".to_owned(),
+                url: "https://example.test/KoboRoot.tgz".to_owned(),
+                sha256: "a".repeat(64),
+                notes,
+            },
+            ..Settings::default()
+        }
+    }
+
+    fn notes_0_3_41() -> Vec<super::Note> {
+        super::release_notes::parse(super::release_notes::RELEASE_0_3_41)
+    }
+
+    /// The ready screen as it was drawn before releases had notes, built
+    /// the way it was built then.
+    fn ready_before_notes() -> kobo_sdk::Screen {
+        kobo_sdk::ScreenBuilder::new("settings-update")
+            .top_bar("Software update")
+            .owns_back(true)
+            .banner(BannerLevel::Info, "Cobalt 9.9.9 is available.")
+            .facts([("Installed", VERSION), ("Available", "9.9.9")])
+            .text("The download is checked before it is installed. The version you have now is kept in case the update has to be undone.")
+            .primary_button(super::INSTALL, "Install update")
+            .build()
+    }
+
+    /// The changes a screen sets, in order, as their text.
+    fn changes_on(screen: &kobo_sdk::Screen) -> Vec<String> {
+        screen
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::RichText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether every change on the screen is drawn to its last letter.
+    /// Letters, not lines: a line the renderer set is trimmed of the space
+    /// it broke at, and the bold lead is a run of its own.
+    fn changes_drawn_whole(screen: &kobo_sdk::Screen, metrics: &kobo_sdk::DisplayMetrics) -> bool {
+        let layout = screen.layout_with(metrics, &Chrome::measuring(true));
+        let letters = |text: &str| {
+            text.chars()
+                .filter(|letter| !letter.is_whitespace())
+                .count()
+        };
+        screen.nodes.iter().all(|node| match node {
+            Node::RichText { id, text, .. } => {
+                let drawn: usize = layout
+                    .nodes
+                    .iter()
+                    .filter(|placed| placed.id == *id)
+                    .flat_map(|placed| &placed.text_lines)
+                    .map(|line| letters(line))
+                    .sum();
+                drawn == letters(text)
+            }
+            _ => true,
+        })
+    }
+
+    #[test]
+    fn an_update_with_notes_lists_them_under_one_heading_above_the_install_button() {
+        let notes = notes_0_3_41();
+        let screen = ready_with(notes.clone()).update();
+        let changes = changes_on(&screen);
+        assert!(
+            !changes.is_empty(),
+            "the default size has room for a change"
+        );
+        // The first ones, in the order the release lists them.
+        for (change, note) in changes.iter().zip(&notes) {
+            assert_eq!(*change, note.set().0);
+        }
+        // One heading, naming the version, after the facts and the sentence
+        // about the download, and the button last.
+        let sections: Vec<&str> = screen
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Section { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sections, ["What's new in 9.9.9"]);
+        let heading = screen
+            .nodes
+            .iter()
+            .position(|node| matches!(node, Node::Section { .. }))
+            .expect("a heading");
+        assert!(matches!(screen.nodes[heading - 1], Node::Text { .. }));
+        assert!(matches!(screen.nodes[heading - 2], Node::Facts { .. }));
+        assert!(matches!(
+            screen.nodes.last(),
+            Some(Node::Button {
+                action,
+                emphasis: Emphasis::Primary,
+                ..
+            }) if *action == action_id(super::INSTALL)
+        ));
+        // Each lead is bold, full stop included, and nothing else is.
+        for node in &screen.nodes {
+            if let Node::RichText { text, spans, .. } = node {
+                assert_eq!(spans.len(), 1, "{text}");
+                assert!(spans[0].presentation.strong);
+                assert_eq!(spans[0].start, 0);
+                assert!(text[..spans[0].end].ends_with('.'), "{text}");
+                assert!(!text[..spans[0].end - 1].contains('.'), "{text}");
+            }
+        }
+        assert!(changes_drawn_whole(&screen, &CLARA_BW_METRICS));
+    }
+
+    #[test]
+    fn an_update_whose_release_lists_no_changes_is_drawn_exactly_as_before_notes_existed() {
+        let mut every = every_size_and_pose();
+        every.push(kobo_sdk::DisplayMetrics {
+            width: 758,
+            height: 1024,
+            pixels_per_inch: 212,
+            ..CLARA_BW_METRICS
+        });
+        for metrics in every {
+            let runner = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics);
+            assert_eq!(
+                ready_with(Vec::new()).update_for(&runner.context()),
+                ready_before_notes(),
+                "{metrics:?}"
+            );
+        }
+    }
+
+    /// Five changes short enough that a six inch panel at the largest text
+    /// has room for some of them and not all.
+    fn short_notes() -> Vec<super::Note> {
+        super::release_notes::parse(
+            "- **Light in Settings.** Set the front light from the Light row under Battery.
+- **A calmer top bar.** The bar is paper on every reader.
+- **Larger readers.** Everything is a little bigger on 7 inch and 10 inch readers.
+- **What's new.** Cobalt shows these changes once after an update.
+- **Tailscale traffic.** The Tailscale screen says how much data was sent.
+",
+        )
+    }
+
+    /// Lays out the ready screen for a release listing `notes`, checks what
+    /// every size and panel must hold to, and says how many changes it kept.
+    ///
+    /// Install is drawn. The changes kept are the first ones, in order, and
+    /// each is drawn to its last letter. A screen that kept any fits the
+    /// panel; one that kept none is the screen from before notes, node for
+    /// node, which on a Nia at the two largest sizes already lost the end
+    /// of its sentence about the download before this change.
+    fn ready_page_holds(notes: &[super::Note], metrics: kobo_sdk::DisplayMetrics) -> usize {
+        let runner = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics);
+        let screen = ready_with(notes.to_vec()).update_for(&runner.context());
+        let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+        assert!(
+            layout.rect_of_action(action_id(super::INSTALL)).is_some(),
+            "Install is drawn on {metrics:?}"
+        );
+        let changes = changes_on(&screen);
+        let first: Vec<String> = notes
+            .iter()
+            .take(changes.len())
+            .map(|note| note.set().0)
+            .collect();
+        assert_eq!(changes, first, "the first ones are kept on {metrics:?}");
+        if changes.is_empty() {
+            assert_eq!(screen, ready_before_notes(), "{metrics:?}");
+        } else {
+            fits(&screen, metrics, "ready with notes");
+            assert!(changes_drawn_whole(&screen, &metrics), "{metrics:?}");
+        }
+        changes.len()
+    }
+
+    #[test]
+    fn at_the_largest_text_on_the_smallest_panels_install_stays_and_changes_go_from_the_last() {
+        let mut largest = CLARA_BW_METRICS;
+        while let Some(larger) = largest.text_scale.larger() {
+            largest.text_scale = larger;
+        }
+        let nia = kobo_sdk::DisplayMetrics {
+            width: 758,
+            height: 1024,
+            pixels_per_inch: 212,
+            ..largest
+        };
+        let (written, short) = (notes_0_3_41(), short_notes());
+        assert_eq!(short.len(), 5);
+        let mut kept_some_of_the_short_ones = false;
+        for upright in [largest, nia] {
+            let turned = kobo_sdk::DisplayMetrics {
+                width: upright.height,
+                height: upright.width,
+                ..upright
+            };
+            for metrics in [upright, turned] {
+                assert!(
+                    ready_page_holds(&written, metrics) < written.len(),
+                    "the largest text gives changes up on {metrics:?}"
+                );
+                let kept = ready_page_holds(&short, metrics);
+                assert!(kept < short.len(), "{metrics:?}");
+                kept_some_of_the_short_ones |= kept > 0;
+            }
+        }
+        // Giving up is from the end and stops where the panel has room, so
+        // somewhere among these the screen holds a change and a button.
+        assert!(kept_some_of_the_short_ones);
+    }
+
+    #[test]
+    fn at_every_size_on_every_panel_install_is_drawn_and_every_change_shown_is_whole() {
+        let (written, short) = (notes_0_3_41(), short_notes());
+        let mut smallest = CLARA_BW_METRICS.text_scale;
+        while let Some(smaller) = smallest.smaller() {
+            smallest = smaller;
+        }
+        let panels = [(1072, 1448, 300), (758, 1024, 212), (1404, 1872, 227)];
+        for text_scale in std::iter::successors(Some(smallest), |scale| scale.larger()) {
+            for (width, height, pixels_per_inch) in panels {
+                for (width, height) in [(width, height), (height, width)] {
+                    let metrics = kobo_sdk::DisplayMetrics {
+                        width,
+                        height,
+                        pixels_per_inch,
+                        text_scale,
+                    };
+                    ready_page_holds(&written, metrics);
+                    ready_page_holds(&short, metrics);
+                }
+            }
+        }
+    }
+
+    /// A feed entry for a beta whose description lists one change.
+    fn beta_entry(version: &str, change: &str) -> String {
+        format!(
+            r#"{{"tag_name":"beta-v{version}","draft":false,"prerelease":true,
+              "body":"- **{change}.** It changed in {version}.\n\nBuilt from `beta`.",
+              "assets":[
+                {{"name":"cobalt-{version}-KoboRoot.tgz","browser_download_url":"https://example.test/{version}.tgz"}},
+                {{"name":"cobalt-host-manifest.txt","browser_download_url":"https://example.test/{version}.manifest"}},
+                {{"name":"cobalt-host-manifest.txt.sig","browser_download_url":"https://example.test/{version}.sig"}}]}}"#
+        )
+    }
+
+    #[test]
+    fn a_reader_several_betas_behind_is_shown_what_is_new_in_the_one_it_would_install() {
+        let feed = format!(
+            "[{},{},{}]",
+            beta_entry("9.8.0", "Older"),
+            beta_entry("9.9.0", "Newest"),
+            beta_entry("9.7.0", "Oldest"),
+        );
+        let release = super::latest_release(&feed, UpdateChannel::Beta).expect("a beta");
+        assert_eq!(release.version, "9.9.0");
+        assert_eq!(
+            release.notes,
+            [super::Note {
+                lead: "Newest".to_owned(),
+                detail: "It changed in 9.9.0.".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_stable_release_carries_its_changes_and_boilerplate_carries_none() {
+        let with_body = |body: &str| {
+            let release = release_json("9.9.9", true);
+            let described = format!(r#"{{"body":{body},{}"#, &release[1..]);
+            super::latest_release(&described, UpdateChannel::Stable)
+                .expect("a release")
+                .notes
+        };
+        assert_eq!(
+            with_body(r#""- **Light.** It is brighter.""#),
+            [super::Note {
+                lead: "Light".to_owned(),
+                detail: "It is brighter.".to_owned(),
+            }]
+        );
+        assert_eq!(
+            with_body(r#""Promoted verified artifacts from tested beta-v9.9.9.""#),
+            []
+        );
+        assert_eq!(with_body("null"), []);
+        assert!(
+            super::latest_release(&release_json("9.9.9", true), UpdateChannel::Stable)
+                .expect("a release with no body at all")
+                .notes
+                .is_empty()
+        );
     }
 
     #[test]
@@ -4179,6 +5266,121 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    /// Names the panel a test process was started to check.
+    const PANEL: &str = "KOBO_SETTINGS_TEST_PANEL";
+
+    /// The panels Cobalt supports, by the geometry that decides what fits:
+    /// the Claras, the 7 inch Libras, the Elipsa 2E and the Nia.
+    const PANELS: [(&str, i32, i32, i32); 4] = [
+        ("clara", 1072, 1448, 300),
+        ("libra", 1264, 1680, 300),
+        ("elipsa", 1404, 1872, 227),
+        ("nia", 758, 1024, 212),
+    ];
+
+    /// Runs the ignored test `test` once for every panel in `PANELS`, each
+    /// in a process of its own.
+    ///
+    /// Type is sized once for a whole process, for the first panel a runner
+    /// is made for, so a loop over panels in one process measures all of
+    /// them in a Clara's type. On a Nia that is two fifths too large, and the
+    /// question here is whether words fit.
+    fn on_every_panel_in_a_process_of_its_own(test: &str) {
+        let tests = std::env::current_exe().expect("the test binary has a path");
+        for (panel, ..) in PANELS {
+            let output = std::process::Command::new(&tests)
+                .args([&format!("tests::{test}"), "--exact", "--ignored"])
+                .env(PANEL, panel)
+                .output()
+                .expect("the test binary runs");
+            let said = String::from_utf8_lossy(&output.stdout);
+            // A name that matches nothing runs nothing and succeeds.
+            assert!(
+                output.status.success() && said.contains("1 passed"),
+                "{panel}:\n{said}"
+            );
+        }
+    }
+
+    /// The panel this process was started for, upright and sideways, at
+    /// every text size: the Clara when it was started for none.
+    fn this_panel_at_every_size() -> Vec<kobo_sdk::DisplayMetrics> {
+        let wanted = std::env::var(PANEL).unwrap_or_else(|_| "clara".to_owned());
+        let (_, width, height, density) = PANELS
+            .into_iter()
+            .find(|(name, ..)| *name == wanted)
+            .expect("the panel is one of PANELS");
+        let mut scale = CLARA_BW_METRICS.text_scale;
+        while let Some(smaller) = scale.smaller() {
+            scale = smaller;
+        }
+        let mut every = Vec::new();
+        loop {
+            let upright = kobo_sdk::DisplayMetrics::for_panel(width, height, density, scale);
+            every.push(upright);
+            every.push(upright.oriented(kobo_sdk::Orientation::Landscape));
+            match scale.larger() {
+                Some(larger) => scale = larger,
+                None => return every,
+            }
+        }
+    }
+
+    #[test]
+    fn every_update_screen_fits_every_panel_at_every_text_size() {
+        on_every_panel_in_a_process_of_its_own(
+            "every_update_screen_fits_this_panel_at_every_text_size",
+        );
+    }
+
+    #[test]
+    #[ignore = "run once for each panel, in a process of its own, by the test above"]
+    fn every_update_screen_fits_this_panel_at_every_text_size() {
+        let notes = super::release_notes::parse(super::release_notes::RELEASE_0_3_41);
+        let flows = [
+            super::UpdateFlow::Idle,
+            super::UpdateFlow::UpToDate {
+                latest: "0.3.41".to_owned(),
+            },
+            super::UpdateFlow::Ahead {
+                latest: "0.3.40".to_owned(),
+            },
+            super::UpdateFlow::Ready {
+                version: "0.3.42".to_owned(),
+                url: "https://example.test/KoboRoot.tgz".to_owned(),
+                sha256: "a".repeat(64),
+                notes: Vec::new(),
+            },
+            super::UpdateFlow::Ready {
+                version: "0.3.42".to_owned(),
+                url: "https://example.test/KoboRoot.tgz".to_owned(),
+                sha256: "a".repeat(64),
+                notes,
+            },
+            super::UpdateFlow::Installing {
+                version: "0.3.42".to_owned(),
+            },
+            super::UpdateFlow::Installed {
+                version: "0.3.42".to_owned(),
+            },
+            super::UpdateFlow::Offline,
+            super::UpdateFlow::Failed("The download did not match its digest.".to_owned()),
+        ];
+        for metrics in this_panel_at_every_size() {
+            let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+            for update in flows.clone() {
+                let what = format!("{update:?}");
+                let settings = Settings {
+                    update,
+                    auto_update: Some((true, true)),
+                    update_channel: Some(UpdateChannel::Stable),
+                    ..Settings::default()
+                };
+                fits(&settings.update_for(&context), metrics, &what);
+            }
+        }
     }
 
     fn fits(screen: &kobo_sdk::Screen, metrics: kobo_sdk::DisplayMetrics, what: &str) {
@@ -5005,6 +6207,55 @@ mod tests {
     }
 
     #[test]
+    fn a_page_turn_never_leaves_one_home_row_alone_when_its_group_fits_overleaf() {
+        // Six rows fitted a six inch panel and the seventh, Light, did not,
+        // so About stood by itself on a second page under no heading at all.
+        for metrics in every_size_and_pose() {
+            let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+            let settings = Settings {
+                time_zone: super::ZoneChoice::Unset,
+                ..Settings::default()
+            };
+            let rows = settings.home_rows();
+            let pages = settings.home_pages(&context);
+            assert_eq!(
+                pages.iter().flatten().copied().collect::<Vec<_>>(),
+                (0..rows.len()).collect::<Vec<_>>(),
+                "{metrics:?}"
+            );
+            for (page, indices) in pages.iter().enumerate().skip(1) {
+                let continues = rows[indices[0]].section.is_none();
+                let start = pages[page - 1]
+                    .iter()
+                    .rposition(|&index| rows[index].section.is_some())
+                    .expect("every page before the last begins or holds a group");
+                let group = pages[page - 1].len() - start + indices.len();
+                assert!(
+                    !continues || start == 0 || group > indices.len().max(pages[page - 1].len()),
+                    "{metrics:?}: page {page} begins inside a group that would have fitted on it"
+                );
+            }
+        }
+        // On a Clara at the default size: the connections and the device on
+        // the first page, Cobalt's own two rows on the second.
+        let metrics = kobo_sdk::DisplayMetrics::default();
+        let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+        let settings = Settings {
+            time_zone: super::ZoneChoice::Unset,
+            ..Settings::default()
+        };
+        let rows = settings.home_rows();
+        let pages = settings.home_pages(&context);
+        let titles = |page: &Vec<usize>| {
+            page.iter()
+                .map(|&index| rows[index].title.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pages.len(), 2);
+        assert_eq!(titles(&pages[1]), ["Software update", "About"]);
+    }
+
+    #[test]
     fn wifi_signal_is_described_in_words() {
         use super::signal_words;
         assert_eq!(signal_words(-50), "Strong signal");
@@ -5023,6 +6274,1459 @@ mod tests {
         let text = drawn_words(&settings.wifi());
         assert!(!text.contains("dBm"), "{text}");
         assert!(text.contains("Strong signal"), "{text}");
+    }
+
+    /// The brightness control as a screen declares it: its reading, whether
+    /// the minus and the plus still answer, and how far the track is filled.
+    fn brightness(screen: &kobo_sdk::Screen) -> Option<(String, bool, bool, Option<u8>)> {
+        screen.nodes.iter().find_map(|node| match node {
+            Node::Stepper {
+                label,
+                less_state,
+                more_state,
+                fill,
+                ..
+            } => Some((
+                label.clone(),
+                *less_state == ControlState::Enabled,
+                *more_state == ControlState::Enabled,
+                *fill,
+            )),
+            _ => None,
+        })
+    }
+
+    /// The levels the light was asked for since the commands were last taken.
+    fn levels_asked(context: &mut kobo_sdk::Context) -> Vec<u8> {
+        context
+            .take_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                kobo_sdk::Command::Device(DeviceRequest::SetFrontlight { percent }) => {
+                    Some(percent)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Settings on its light page with the light read at `level`.
+    fn light_at(level: u8) -> Settings {
+        Settings {
+            view: View::Light,
+            light: LightState::Level(level),
+            ..Settings::default()
+        }
+    }
+
+    fn summary_of_the_light_row(settings: &Settings) -> String {
+        settings
+            .home_rows()
+            .into_iter()
+            .find(|row| row.action == super::LIGHT)
+            .expect("the light row")
+            .summary
+    }
+
+    #[test]
+    fn the_light_goes_by_ones_at_the_dim_end_and_by_fives_above_it() {
+        use super::{brighter, dimmer};
+        let mut up = vec![0];
+        while *up.last().unwrap() < 100 {
+            up.push(brighter(*up.last().unwrap()));
+        }
+        assert_eq!(
+            up,
+            [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70,
+                75, 80, 85, 90, 95, 100
+            ]
+        );
+        // The way down passes through the same levels, so a step too far is
+        // undone by one tap on the other end.
+        let mut down = vec![100];
+        while *down.last().unwrap() > 0 {
+            down.push(dimmer(*down.last().unwrap()));
+        }
+        down.reverse();
+        assert_eq!(down, up);
+        assert_eq!(brighter(100), 100);
+        assert_eq!(dimmer(0), 0);
+        // A level the Kobo reader left between two fives joins them on the
+        // first tap either way.
+        assert_eq!((dimmer(37), brighter(37)), (35, 40));
+        assert_eq!((dimmer(11), brighter(11)), (10, 15));
+        assert_eq!((dimmer(99), brighter(99)), (95, 100));
+    }
+
+    #[test]
+    fn the_light_row_says_the_level_and_says_off_at_nothing() {
+        let mut settings = Settings::default();
+        assert_eq!(summary_of_the_light_row(&settings), "Reading");
+        settings.light = LightState::Level(40);
+        assert_eq!(summary_of_the_light_row(&settings), "40%");
+        settings.light = LightState::Level(0);
+        assert_eq!(summary_of_the_light_row(&settings), "Off");
+        // Next to Battery, in the same group.
+        let titles: Vec<_> = settings
+            .home_rows()
+            .into_iter()
+            .map(|row| (row.section, row.title))
+            .collect();
+        let battery = titles
+            .iter()
+            .position(|(_, title)| title == "Battery")
+            .expect("the battery row");
+        assert_eq!(titles[battery].0, Some("Device"));
+        assert_eq!(titles[battery + 1], (None, "Light".to_owned()));
+    }
+
+    #[test]
+    fn the_light_is_read_when_settings_opens_and_when_its_page_does() {
+        use kobo_sdk::KoboApp;
+        let reads = |context: &mut kobo_sdk::Context| {
+            context
+                .take_commands()
+                .iter()
+                .filter(|command| {
+                    matches!(
+                        command,
+                        kobo_sdk::Command::Device(DeviceRequest::ReadFrontlight)
+                    )
+                })
+                .count()
+        };
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_start(&mut context);
+        assert_eq!(reads(&mut context), 1, "the home row needs a level to say");
+        settings.on_action(&mut context, action_id(super::LIGHT));
+        assert_eq!(settings.view, View::Light);
+        assert_eq!(reads(&mut context), 1);
+        // Books has a light control too, so the level may have moved while
+        // Settings was behind it.
+        settings.on_foreground(&mut context);
+        assert_eq!(reads(&mut context), 1);
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        assert_eq!(settings.view, View::Home);
+        settings.on_foreground(&mut context);
+        assert_eq!(reads(&mut context), 0);
+    }
+
+    #[test]
+    fn a_tap_asks_for_the_next_level_and_the_page_shows_what_the_runtime_answers() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_at(20);
+        let mut context = kobo_sdk::Context::default();
+        assert_eq!(
+            brightness(&settings.light()),
+            Some(("20%".to_owned(), true, true, Some(20)))
+        );
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        assert_eq!(levels_asked(&mut context), [25]);
+        // Asked for, not answered: the page still says where the light is.
+        assert_eq!(settings.light, LightState::Level(20));
+
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetFrontlight { percent: 25 },
+            DeviceResult::Frontlight { percent: 25 },
+        );
+        assert_eq!(
+            brightness(&settings.light()),
+            Some(("25%".to_owned(), true, true, Some(25)))
+        );
+        // The answer to a set is what was asked for. The reading after it is
+        // what the light is at.
+        assert!(context.take_commands().iter().any(|command| matches!(
+            command,
+            kobo_sdk::Command::Device(DeviceRequest::ReadFrontlight)
+        )));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Frontlight { percent: 25 },
+        );
+        assert_eq!(settings.light, LightState::Level(25));
+        assert!(settings.banner_for(Topic::Light).is_none());
+        assert_eq!(summary_of_the_light_row(&settings), "25%");
+
+        settings.on_action(&mut context, action_id(super::DIMMER));
+        assert_eq!(levels_asked(&mut context), [20]);
+    }
+
+    /// An earlier runtime answered a set with the level asked for even when
+    /// the reader did not take it, and a lamp can accept a level and stay
+    /// where it is, so the answer alone could leave the page showing a
+    /// brightness the panel is not at.
+    #[test]
+    fn a_step_the_reader_did_not_take_is_said_over_the_level_the_light_is_at() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_at(40);
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetFrontlight { percent: 45 },
+            DeviceResult::Frontlight { percent: 45 },
+        );
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Frontlight { percent: 40 },
+        );
+        let screen = settings.light();
+        assert_eq!(
+            brightness(&screen),
+            Some(("40%".to_owned(), true, true, Some(40)))
+        );
+        assert!(screen.nodes.iter().any(|node| matches!(
+            node,
+            Node::Banner { level: BannerLevel::Error, text, action: None, .. }
+                if text == "The light did not change. Try again."
+        )));
+        assert!(settings.banner_for(Topic::Battery).is_none());
+
+        // Trying again is a tap on the control, and a step that is taken
+        // clears the words.
+        let _ = context.take_commands();
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        assert_eq!(levels_asked(&mut context), [45]);
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetFrontlight { percent: 45 },
+            DeviceResult::Frontlight { percent: 45 },
+        );
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Frontlight { percent: 45 },
+        );
+        assert!(settings.banner_for(Topic::Light).is_none());
+        assert_eq!(settings.light, LightState::Level(45));
+    }
+
+    #[test]
+    fn a_reading_asked_for_before_the_tap_is_not_taken_as_the_step_failing() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings {
+            light: LightState::Level(40),
+            ..Settings::default()
+        };
+        let mut context = kobo_sdk::Context::default();
+        // Opening the page reads the light, and the owner taps before that
+        // reading is back. It says 40% because it was taken before the step.
+        settings.on_action(&mut context, action_id(super::LIGHT));
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Frontlight { percent: 40 },
+        );
+        assert!(settings.banner_for(Topic::Light).is_none());
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetFrontlight { percent: 45 },
+            DeviceResult::Frontlight { percent: 45 },
+        );
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Frontlight { percent: 45 },
+        );
+        assert!(settings.banner_for(Topic::Light).is_none());
+        assert_eq!(settings.light, LightState::Level(45));
+    }
+
+    #[test]
+    fn a_second_tap_before_the_first_is_answered_steps_on_from_the_first() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_at(8);
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        assert_eq!(levels_asked(&mut context), [9, 10, 15]);
+    }
+
+    #[test]
+    fn each_end_of_the_range_stops_answering_at_its_stop() {
+        use kobo_sdk::KoboApp;
+        let mut context = kobo_sdk::Context::default();
+
+        let mut off = light_at(0);
+        assert_eq!(
+            brightness(&off.light()),
+            Some(("Off".to_owned(), false, true, Some(0)))
+        );
+        off.on_action(&mut context, action_id(super::DIMMER));
+        assert!(levels_asked(&mut context).is_empty());
+        off.on_action(&mut context, action_id(super::BRIGHTER));
+        assert_eq!(levels_asked(&mut context), [1]);
+
+        let mut full = light_at(100);
+        assert_eq!(
+            brightness(&full.light()),
+            Some(("100%".to_owned(), true, false, Some(100)))
+        );
+        full.on_action(&mut context, action_id(super::BRIGHTER));
+        assert!(levels_asked(&mut context).is_empty());
+        full.on_action(&mut context, action_id(super::DIMMER));
+        assert_eq!(levels_asked(&mut context), [95]);
+    }
+
+    #[test]
+    fn a_reader_whose_light_cobalt_cannot_drive_gets_a_sentence_and_no_control() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::LIGHT));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Denied(DenyReason::Unsupported),
+        );
+        assert_eq!(settings.light, LightState::Unsupported);
+        let screen = settings.light();
+        assert_eq!(brightness(&screen), None);
+        assert_eq!(
+            text_of(&screen),
+            "This version of Cobalt cannot set the light on this reader."
+        );
+        assert_eq!(
+            summary_of_the_light_row(&settings),
+            "Not available in this version of Cobalt"
+        );
+        // Nothing on the page asks for a light that is not there.
+        let _ = context.take_commands();
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        assert!(context.take_commands().is_empty());
+    }
+
+    #[test]
+    fn a_refused_light_reading_is_said_on_its_page_with_the_way_to_read_again() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::LIGHT));
+        assert_eq!(text_of(&settings.light()), "Reading the light.");
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Denied(DenyReason::NotDeclared),
+        );
+        // Not settled the way an unsupported light is: this one may be read
+        // yet, so the page offers to.
+        assert_eq!(settings.light, LightState::Unread);
+        let screen = settings.light();
+        assert_eq!(brightness(&screen), None);
+        assert_eq!(text_of(&screen), "", "nothing is being read any more");
+        assert!(screen.nodes.iter().any(|node| matches!(
+            node,
+            Node::Banner { level: BannerLevel::Error, text, action: Some(action), .. }
+                if text == "Cobalt did not allow Settings to do that."
+                    && action.action == action_id(RESCAN)
+                    && action.label == "Read again"
+        )));
+        assert_eq!(summary_of_the_light_row(&settings), "Could not be read");
+        assert!(!drawn_words(&settings.battery()).contains("did not allow"));
+
+        let _ = context.take_commands();
+        settings.on_action(&mut context, action_id(RESCAN));
+        assert!(context.take_commands().iter().any(|command| matches!(
+            command,
+            kobo_sdk::Command::Device(DeviceRequest::ReadFrontlight)
+        )));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Frontlight { percent: 20 },
+        );
+        let screen = settings.light();
+        assert_eq!(
+            brightness(&screen),
+            Some(("20%".to_owned(), true, true, Some(20)))
+        );
+        assert!(!screen
+            .nodes
+            .iter()
+            .any(|node| matches!(node, Node::Banner { .. })));
+    }
+
+    #[test]
+    fn a_light_the_reader_failed_to_set_keeps_its_control_under_the_reason() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_at(40);
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetFrontlight { percent: 45 },
+            DeviceResult::Failed(kobo_sdk::DeviceError::Backend),
+        );
+        let screen = settings.light();
+        assert_eq!(
+            brightness(&screen),
+            Some(("40%".to_owned(), true, true, Some(40)))
+        );
+        assert!(screen.nodes.iter().any(|node| matches!(
+            node,
+            Node::Banner { level: BannerLevel::Error, text, action: None, .. }
+                if text == "The reader could not finish that. Try again."
+        )));
+        // The failed step is forgotten, so the next tap starts from the
+        // level on the panel and not from the one that was never reached.
+        let _ = context.take_commands();
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        assert_eq!(levels_asked(&mut context), [45]);
+    }
+
+    /// The Clara in both poses at every text size, with the narrowest and
+    /// coarsest panel Cobalt has a profile for, the Nia, and the widest, the
+    /// Elipsa.
+    fn every_panel_the_light_page_is_drawn_on() -> Vec<kobo_sdk::DisplayMetrics> {
+        let mut scale = CLARA_BW_METRICS.text_scale;
+        while let Some(smaller) = scale.smaller() {
+            scale = smaller;
+        }
+        let mut scales = vec![scale];
+        while let Some(larger) = scale.larger() {
+            scale = larger;
+            scales.push(scale);
+        }
+        scales
+            .into_iter()
+            .flat_map(|text_scale| {
+                [
+                    (1072, 1448, 300),
+                    (1448, 1072, 300),
+                    (758, 1024, 212),
+                    (1404, 1872, 227),
+                ]
+                .map(
+                    |(width, height, pixels_per_inch)| kobo_sdk::DisplayMetrics {
+                        width,
+                        height,
+                        pixels_per_inch,
+                        text_scale,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Every state the light page can be in, each named for a failure
+    /// message.
+    fn every_state_of_the_light_page() -> Vec<(&'static str, Settings)> {
+        const BUSY: &str = "Something else is using that right now. Try again in a moment.";
+        let refused = |light| Settings {
+            light,
+            trouble: Some((Topic::Light, BUSY.to_owned())),
+            ..Settings::default()
+        };
+        let warmth_refused = |settings| Settings {
+            trouble: Some((Topic::Warmth, BUSY.to_owned())),
+            ..settings
+        };
+        vec![
+            ("reading", Settings::default()),
+            ("off", light_at(0)),
+            ("dim", light_at(7)),
+            ("full", light_at(100)),
+            ("refused before a level", refused(LightState::Unread)),
+            ("refused over a level", refused(LightState::Level(40))),
+            (
+                "unsupported",
+                Settings {
+                    light: LightState::Unsupported,
+                    ..Settings::default()
+                },
+            ),
+            ("both in the middle", light_and_warmth_at(40, 4)),
+            ("both at the bottom", light_and_warmth_at(0, 0)),
+            ("both at the top", light_and_warmth_at(100, 10)),
+            (
+                "a warmth that cannot be set",
+                Settings {
+                    warmth: WarmthState::Unsupported,
+                    ..light_at(40)
+                },
+            ),
+            (
+                "a warmth refused before a reading",
+                warmth_refused(light_at(40)),
+            ),
+            (
+                "a warmth refused over a reading",
+                warmth_refused(light_and_warmth_at(40, 4)),
+            ),
+            (
+                "a warmth that cannot be set, under a refused brightness",
+                Settings {
+                    warmth: WarmthState::Unsupported,
+                    ..refused(LightState::Level(40))
+                },
+            ),
+        ]
+    }
+
+    /// Checks one state of the light page on one panel: every page of it
+    /// fits, every end that answers is drawn large enough to tap, and a page
+    /// that turns says everything the whole page would have.
+    fn the_light_page_fits(
+        context: &kobo_sdk::Context,
+        metrics: kobo_sdk::DisplayMetrics,
+        what: &str,
+        settings: Settings,
+    ) {
+        let mut settings = Settings {
+            view: View::Light,
+            ..settings
+        };
+        let pages = settings.light_pages(context);
+        if settings.trouble.is_none() {
+            assert_eq!(pages, 1, "{what} on {metrics:?}: one page with no banner");
+        }
+        let whole = settings.light_screen(super::LightPart::Whole);
+        let mut drawn = Vec::new();
+        let mut said = Vec::new();
+        for page in 0..pages {
+            settings.light_page = page;
+            let screen = settings.light_for(context);
+            fits(&screen, metrics, &format!("{what}, page {page}"));
+            said.extend(shape_of(&screen));
+            let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+            for name in [super::DIMMER, super::BRIGHTER, super::COOLER, super::WARMER] {
+                if let Some(rect) = layout.rect_of_action(action_id(name)) {
+                    assert!(
+                        rect.height >= metrics.touch_target_minimum()
+                            && rect.width >= metrics.touch_target_minimum(),
+                        "{what} on {metrics:?}: {name} is {rect:?}"
+                    );
+                    drawn.push(name);
+                }
+            }
+            if pages > 1 {
+                // The page turns between the sections: each page
+                // holds one of them whole and nothing of the other.
+                let sections: Vec<_> = shape_of(&screen)
+                    .into_iter()
+                    .filter(|line| line.starts_with("section "))
+                    .collect();
+                assert_eq!(
+                    sections,
+                    [["section Brightness"], ["section Warmth"]][page],
+                    "{what} on {metrics:?}"
+                );
+                let way_on = [super::MORE, super::PREVIOUS][page];
+                assert!(layout.rect_of_action(action_id(way_on)).is_some());
+            }
+        }
+        // Nothing the whole page says is lost by turning it, and
+        // nothing but the banner over both pages is said twice.
+        let mut expected = shape_of(&whole);
+        if pages > 1 {
+            let banners: Vec<_> = expected
+                .iter()
+                .filter(|line| line.starts_with("banner "))
+                .cloned()
+                .collect();
+            let warmth = expected
+                .iter()
+                .position(|line| line == "section Warmth")
+                .expect("a second section to turn to");
+            expected.splice(warmth..warmth, banners);
+        }
+        assert_eq!(said, expected, "{what} on {metrics:?}");
+        let ends = [
+            (super::DIMMER, brightness(&whole).map(|control| control.1)),
+            (super::BRIGHTER, brightness(&whole).map(|control| control.2)),
+            (
+                super::COOLER,
+                warmth_control(&whole).map(|control| control.1),
+            ),
+            (
+                super::WARMER,
+                warmth_control(&whole).map(|control| control.2),
+            ),
+        ];
+        for (name, answers) in ends {
+            assert_eq!(
+                drawn.contains(&name),
+                answers == Some(true),
+                "{what} on {metrics:?}: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_state_of_the_light_page_fits_every_panel_with_both_ends_in_reach() {
+        for metrics in every_panel_the_light_page_is_drawn_on() {
+            let runner = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics);
+            for (what, settings) in every_state_of_the_light_page() {
+                the_light_page_fits(&runner.context(), metrics, what, settings);
+            }
+        }
+    }
+
+    /// The one case with no room for both controls: the largest text, the
+    /// reader held sideways, and a banner over the page. The page turns
+    /// there, and it stays with the control the owner was using, so trying
+    /// again is a tap in the same place and not a page away.
+    #[test]
+    fn a_page_too_short_for_both_controls_turns_between_them_and_stays_on_the_one_tapped() {
+        use kobo_sdk::KoboApp;
+        let mut largest = CLARA_BW_METRICS.text_scale;
+        while let Some(larger) = largest.larger() {
+            largest = larger;
+        }
+        let metrics = kobo_sdk::DisplayMetrics {
+            width: 1448,
+            height: 1072,
+            text_scale: largest,
+            ..CLARA_BW_METRICS
+        };
+        let runner = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics);
+        let mut context = runner.context();
+        let mut settings = light_and_warmth_at(40, 4);
+        assert_eq!(settings.light_pages(&context), 1);
+
+        settings.on_action(&mut context, action_id(super::WARMER));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetWarmth { percent: 50 },
+            DeviceResult::Failed(kobo_sdk::DeviceError::Backend),
+        );
+        assert_eq!(settings.light_pages(&context), 2);
+        let screen = settings.light_for(&context);
+        fits(&screen, metrics, "the warmth page");
+        assert_eq!(
+            shape_of(&screen),
+            [
+                "banner The reader could not finish that. Try again.",
+                "section Warmth",
+                "stepper 4 of 10",
+                "secondary Both last until Cobalt closes. The Kobo reader keeps its own brightness and warmth.",
+            ]
+        );
+        settings.on_action(&mut context, action_id(PREVIOUS));
+        assert_eq!(
+            shape_of(&settings.light_for(&context)),
+            [
+                "banner The reader could not finish that. Try again.",
+                "section Brightness",
+                "stepper 40%",
+            ]
+        );
+        settings.on_action(&mut context, action_id(MORE));
+
+        // A step that is taken clears the banner, and the page is whole.
+        settings.on_action(&mut context, action_id(super::WARMER));
+        for request in [
+            DeviceRequest::SetWarmth { percent: 50 },
+            DeviceRequest::ReadWarmth,
+        ] {
+            settings.on_device_result(
+                &mut context,
+                request,
+                DeviceResult::Warmth {
+                    percent: 50,
+                    steps: 11,
+                },
+            );
+        }
+        assert_eq!(settings.light_pages(&context), 1);
+        assert_eq!(
+            shape_of(&settings.light_for(&context)),
+            shape_of(&light_and_warmth_at(40, 5).light())
+        );
+
+        // Opening the page again starts at its first control.
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        settings.on_action(&mut context, action_id(super::LIGHT));
+        assert_eq!(settings.light_page, 0);
+    }
+
+    /// The warmth control as a screen declares it: the stepper under the
+    /// section named Warmth, read the way [`brightness`] reads the first.
+    fn warmth_control(screen: &kobo_sdk::Screen) -> Option<(String, bool, bool, Option<u8>)> {
+        screen
+            .nodes
+            .iter()
+            .skip_while(|node| !matches!(node, Node::Section { title, .. } if title == "Warmth"))
+            .find_map(|node| match node {
+                Node::Stepper {
+                    label,
+                    less_state,
+                    more_state,
+                    fill,
+                    ..
+                } => Some((
+                    label.clone(),
+                    *less_state == ControlState::Enabled,
+                    *more_state == ControlState::Enabled,
+                    *fill,
+                )),
+                _ => None,
+            })
+    }
+
+    /// The warmths asked for since the commands were last taken.
+    fn warmths_asked(context: &mut kobo_sdk::Context) -> Vec<u8> {
+        context
+            .take_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                kobo_sdk::Command::Device(DeviceRequest::SetWarmth { percent }) => Some(percent),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn warmth_reads(context: &mut kobo_sdk::Context) -> usize {
+        context
+            .take_commands()
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    kobo_sdk::Command::Device(DeviceRequest::ReadWarmth)
+                )
+            })
+            .count()
+    }
+
+    /// Settings on its light page with the light at `level` and the warmth
+    /// at `step` of a lamp that runs from 0 to 10, as every known one does.
+    fn light_and_warmth_at(level: u8, step: u8) -> Settings {
+        Settings {
+            warmth: WarmthState::Level(WarmthLevel { step, last: 10 }),
+            ..light_at(level)
+        }
+    }
+
+    /// The text nodes of the light page, in the order they are declared,
+    /// each named by what it is.
+    fn shape_of(screen: &kobo_sdk::Screen) -> Vec<String> {
+        screen
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Section { title, .. } => Some(format!("section {title}")),
+                Node::Stepper { label, .. } => Some(format!("stepper {label}")),
+                Node::Secondary { text, .. } => Some(format!("secondary {text}")),
+                Node::Text { text, .. } => Some(format!("text {text}")),
+                Node::Banner { text, .. } => Some(format!("banner {text}")),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_warmth_is_named_at_its_ends_and_counted_between_them() {
+        let said = |step, last| WarmthLevel { step, last }.words();
+        assert_eq!(said(0, 10), "Coolest");
+        assert_eq!(said(1, 10), "1 of 10");
+        assert_eq!(said(4, 10), "4 of 10");
+        assert_eq!(said(9, 10), "9 of 10");
+        assert_eq!(said(10, 10), "Warmest");
+        // The count is the lamp's own, not a ten that was written down.
+        assert_eq!(said(2, 4), "2 of 4");
+        assert_eq!(said(4, 4), "Warmest");
+        assert_eq!(said(0, 1), "Coolest");
+        assert_eq!(said(1, 1), "Warmest");
+    }
+
+    /// One tap has to move the lamp one setting, so the percentage Settings
+    /// asks for is the one the runtime reports for that setting, and a
+    /// reading of it is taken back as that setting.
+    #[test]
+    fn every_setting_of_a_lamp_is_asked_for_by_the_percentage_that_reads_back_as_it() {
+        for steps in 2..=101_u8 {
+            for step in 0..steps {
+                let level = WarmthLevel {
+                    step,
+                    last: steps - 1,
+                };
+                assert!(level.percent() <= 100);
+                assert_eq!(
+                    WarmthLevel::new(level.percent(), steps),
+                    level,
+                    "{step} of {steps}"
+                );
+            }
+        }
+        // Eleven settings are ten percent apart.
+        assert_eq!(WarmthLevel::new(40, 11), WarmthLevel { step: 4, last: 10 });
+        assert_eq!(WarmthLevel { step: 7, last: 10 }.percent(), 70);
+        // A count no lamp has is still a scale with two ends.
+        assert_eq!(WarmthLevel::new(100, 0), WarmthLevel { step: 1, last: 1 });
+    }
+
+    #[test]
+    fn the_light_row_says_the_level_and_then_the_warmth_where_there_is_one() {
+        let mut settings = light_and_warmth_at(40, 4);
+        assert_eq!(summary_of_the_light_row(&settings), "40% · Warmth 4 of 10");
+        settings.warmth = WarmthState::Level(WarmthLevel { step: 0, last: 10 });
+        assert_eq!(summary_of_the_light_row(&settings), "40% · Coolest");
+        settings.warmth = WarmthState::Level(WarmthLevel { step: 10, last: 10 });
+        assert_eq!(summary_of_the_light_row(&settings), "40% · Warmest");
+        // A reader whose warmth cannot be set, or has not been read, gets
+        // the level alone.
+        settings.warmth = WarmthState::Unsupported;
+        assert_eq!(summary_of_the_light_row(&settings), "40%");
+        settings.warmth = WarmthState::Unread;
+        assert_eq!(summary_of_the_light_row(&settings), "40%");
+        // A light that is off has no warmth to see.
+        assert_eq!(summary_of_the_light_row(&light_and_warmth_at(0, 4)), "Off");
+    }
+
+    /// The home list is paginated by the longest line each row can show, so
+    /// a level gaining a warmth must never be longer than what the row is
+    /// measured as, or the row could move to another page as the light does.
+    #[test]
+    fn no_level_and_warmth_is_longer_than_the_light_row_is_measured_as() {
+        let measured = super::LIGHT_ROW_WIDEST.chars().count();
+        let row = Settings::default()
+            .home_rows()
+            .into_iter()
+            .find(|row| row.action == super::LIGHT)
+            .expect("the light row");
+        assert_eq!(row.measure, super::LIGHT_ROW_WIDEST);
+        for level in 0..=100 {
+            for last in 1..=100 {
+                for step in 0..=last {
+                    let settings = Settings {
+                        warmth: WarmthState::Level(WarmthLevel { step, last }),
+                        ..light_at(level)
+                    };
+                    let summary = summary_of_the_light_row(&settings);
+                    assert!(summary.chars().count() <= measured, "{summary}");
+                }
+            }
+        }
+        assert_eq!(
+            summary_of_the_light_row(&light_and_warmth_at(100, 9)),
+            "100% · Warmth 9 of 10"
+        );
+    }
+
+    #[test]
+    fn the_warmth_is_read_wherever_the_brightness_is() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_start(&mut context);
+        assert_eq!(warmth_reads(&mut context), 1, "the home row says it");
+        settings.on_action(&mut context, action_id(super::LIGHT));
+        assert_eq!(warmth_reads(&mut context), 1);
+        settings.on_foreground(&mut context);
+        assert_eq!(warmth_reads(&mut context), 1);
+        settings.on_resume(&mut context);
+        assert_eq!(warmth_reads(&mut context), 1);
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        settings.on_foreground(&mut context);
+        assert_eq!(warmth_reads(&mut context), 0);
+    }
+
+    #[test]
+    fn the_light_page_has_two_controls_and_says_once_how_long_they_last() {
+        let settings = light_and_warmth_at(40, 4);
+        let screen = settings.light();
+        assert_eq!(
+            shape_of(&screen),
+            [
+                "section Brightness",
+                "stepper 40%",
+                "section Warmth",
+                "stepper 4 of 10",
+                "secondary Both last until Cobalt closes. The Kobo reader keeps its own brightness and warmth.",
+            ]
+        );
+        assert_eq!(
+            brightness(&screen),
+            Some(("40%".to_owned(), true, true, Some(40)))
+        );
+        assert_eq!(
+            warmth_control(&screen),
+            Some(("4 of 10".to_owned(), true, true, Some(40)))
+        );
+        // Until the warmth has been read there is one control, and the
+        // line under it speaks for one.
+        assert_eq!(
+            shape_of(&light_at(40).light()),
+            [
+                "section Brightness",
+                "stepper 40%",
+                "secondary Lasts until Cobalt closes. The Kobo reader keeps its own level.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tap_moves_the_warmth_one_setting_and_plus_is_warmer() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_and_warmth_at(40, 4);
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::WARMER));
+        assert_eq!(warmths_asked(&mut context), [50]);
+        // Asked for, not answered: the page still says where the lamp is.
+        assert_eq!(
+            warmth_control(&settings.light()).map(|control| control.0),
+            Some("4 of 10".to_owned())
+        );
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetWarmth { percent: 50 },
+            DeviceResult::Warmth {
+                percent: 50,
+                steps: 11,
+            },
+        );
+        assert_eq!(
+            warmth_control(&settings.light()),
+            Some(("5 of 10".to_owned(), true, true, Some(50)))
+        );
+        // The reading after the answer is the one from the lamp.
+        assert_eq!(warmth_reads(&mut context), 1);
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadWarmth,
+            DeviceResult::Warmth {
+                percent: 50,
+                steps: 11,
+            },
+        );
+        assert!(settings.banner_for(Topic::Warmth).is_none());
+        assert_eq!(summary_of_the_light_row(&settings), "40% · Warmth 5 of 10");
+
+        settings.on_action(&mut context, action_id(super::COOLER));
+        assert_eq!(warmths_asked(&mut context), [40]);
+
+        // A lamp with five settings moves a quarter of the way on a tap.
+        let mut coarse = Settings {
+            warmth: WarmthState::Level(WarmthLevel { step: 1, last: 4 }),
+            ..light_at(40)
+        };
+        coarse.on_action(&mut context, action_id(super::WARMER));
+        assert_eq!(warmths_asked(&mut context), [50]);
+    }
+
+    #[test]
+    fn a_second_warmth_tap_before_the_first_is_answered_steps_on_from_the_first() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_and_warmth_at(40, 8);
+        let mut context = kobo_sdk::Context::default();
+        for _ in 0..4 {
+            settings.on_action(&mut context, action_id(super::WARMER));
+        }
+        // Two settings were left, so two are asked for and the rest are
+        // taps on an end that has nowhere further to go.
+        assert_eq!(warmths_asked(&mut context), [90, 100]);
+    }
+
+    #[test]
+    fn each_end_of_the_warmth_is_named_and_stops_answering() {
+        use kobo_sdk::KoboApp;
+        let mut context = kobo_sdk::Context::default();
+
+        let mut coolest = light_and_warmth_at(40, 0);
+        assert_eq!(
+            warmth_control(&coolest.light()),
+            Some(("Coolest".to_owned(), false, true, Some(0)))
+        );
+        coolest.on_action(&mut context, action_id(super::COOLER));
+        assert!(warmths_asked(&mut context).is_empty());
+        coolest.on_action(&mut context, action_id(super::WARMER));
+        assert_eq!(warmths_asked(&mut context), [10]);
+
+        let mut warmest = light_and_warmth_at(40, 10);
+        assert_eq!(
+            warmth_control(&warmest.light()),
+            Some(("Warmest".to_owned(), true, false, Some(100)))
+        );
+        warmest.on_action(&mut context, action_id(super::WARMER));
+        assert!(warmths_asked(&mut context).is_empty());
+        warmest.on_action(&mut context, action_id(super::COOLER));
+        assert_eq!(warmths_asked(&mut context), [90]);
+    }
+
+    #[test]
+    fn a_warmth_step_the_reader_did_not_take_is_said_over_the_setting_it_is_at() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_and_warmth_at(40, 4);
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::WARMER));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetWarmth { percent: 50 },
+            DeviceResult::Warmth {
+                percent: 50,
+                steps: 11,
+            },
+        );
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadWarmth,
+            DeviceResult::Warmth {
+                percent: 40,
+                steps: 11,
+            },
+        );
+        let screen = settings.light();
+        assert_eq!(
+            warmth_control(&screen),
+            Some(("4 of 10".to_owned(), true, true, Some(40)))
+        );
+        assert!(screen.nodes.iter().any(|node| matches!(
+            node,
+            Node::Banner { level: BannerLevel::Error, text, action: None, .. }
+                if text == "The warmth did not change. Try again."
+        )));
+        // A brightness that is read meanwhile says nothing about the
+        // warmth, so the words stay until the warmth itself answers.
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Frontlight { percent: 40 },
+        );
+        assert!(settings.banner_for(Topic::Warmth).is_some());
+
+        let _ = context.take_commands();
+        settings.on_action(&mut context, action_id(super::WARMER));
+        assert_eq!(warmths_asked(&mut context), [50]);
+        for request in [
+            DeviceRequest::SetWarmth { percent: 50 },
+            DeviceRequest::ReadWarmth,
+        ] {
+            settings.on_device_result(
+                &mut context,
+                request,
+                DeviceResult::Warmth {
+                    percent: 50,
+                    steps: 11,
+                },
+            );
+        }
+        assert!(settings.banner_for(Topic::Warmth).is_none());
+        assert_eq!(
+            settings.warmth,
+            WarmthState::Level(WarmthLevel { step: 5, last: 10 })
+        );
+    }
+
+    #[test]
+    fn a_warmth_the_reader_failed_to_set_keeps_both_controls_under_the_reason() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_and_warmth_at(40, 4);
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::WARMER));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetWarmth { percent: 50 },
+            DeviceResult::Failed(kobo_sdk::DeviceError::Backend),
+        );
+        let screen = settings.light();
+        assert_eq!(
+            shape_of(&screen),
+            [
+                "banner The reader could not finish that. Try again.",
+                "section Brightness",
+                "stepper 40%",
+                "section Warmth",
+                "stepper 4 of 10",
+                "secondary Both last until Cobalt closes. The Kobo reader keeps its own brightness and warmth.",
+            ]
+        );
+        // Both controls are there to try again with, so the banner offers
+        // nothing of its own.
+        assert!(screen
+            .nodes
+            .iter()
+            .any(|node| matches!(node, Node::Banner { action: None, .. })));
+        // The failed step is forgotten, so the next tap starts from the
+        // setting on the panel.
+        let _ = context.take_commands();
+        settings.on_action(&mut context, action_id(super::WARMER));
+        assert_eq!(warmths_asked(&mut context), [50]);
+    }
+
+    #[test]
+    fn a_reader_whose_warmth_cannot_be_set_keeps_its_brightness_and_gets_a_sentence() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::LIGHT));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Frontlight { percent: 40 },
+        );
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadWarmth,
+            DeviceResult::Denied(DenyReason::Unsupported),
+        );
+        assert_eq!(settings.warmth, WarmthState::Unsupported);
+        let screen = settings.light();
+        // No banner: nothing went wrong, and the brightness works.
+        assert_eq!(
+            shape_of(&screen),
+            [
+                "section Brightness",
+                "stepper 40%",
+                "secondary Lasts until Cobalt closes. The Kobo reader keeps its own level.",
+                "section Warmth",
+                "text This version of Cobalt cannot set the warmth on this reader.",
+            ]
+        );
+        assert!(settings.trouble.is_none());
+        assert_eq!(warmth_control(&screen), None);
+        assert_eq!(summary_of_the_light_row(&settings), "40%");
+
+        // Nothing asks for a warmth this reader does not have: not a tap,
+        // and not the readings the page takes when it comes back.
+        let _ = context.take_commands();
+        settings.on_action(&mut context, action_id(super::WARMER));
+        settings.on_action(&mut context, action_id(super::COOLER));
+        settings.on_foreground(&mut context);
+        let asked = context.take_commands();
+        assert!(asked.iter().all(|command| !matches!(
+            command,
+            kobo_sdk::Command::Device(DeviceRequest::ReadWarmth | DeviceRequest::SetWarmth { .. })
+        )));
+        assert!(asked.iter().any(|command| matches!(
+            command,
+            kobo_sdk::Command::Device(DeviceRequest::ReadFrontlight)
+        )));
+        // The brightness still steps.
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        assert_eq!(levels_asked(&mut context), [45]);
+    }
+
+    #[test]
+    fn a_refused_warmth_reading_is_said_over_the_brightness_with_the_way_to_read_again() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_at(40);
+        let mut context = kobo_sdk::Context::default();
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadWarmth,
+            DeviceResult::Denied(DenyReason::Busy),
+        );
+        // Not settled the way an unsupported warmth is: this one may be
+        // read yet, so the page offers to.
+        assert_eq!(settings.warmth, WarmthState::Unread);
+        let screen = settings.light();
+        assert_eq!(
+            shape_of(&screen),
+            [
+                "banner Something else is using that right now. Try again in a moment.",
+                "section Brightness",
+                "stepper 40%",
+                "secondary Lasts until Cobalt closes. The Kobo reader keeps its own level.",
+            ]
+        );
+        assert!(screen.nodes.iter().any(|node| matches!(
+            node,
+            Node::Banner { action: Some(action), .. }
+                if action.action == action_id(RESCAN) && action.label == "Read again"
+        )));
+        // The home row still has a level to say.
+        assert_eq!(summary_of_the_light_row(&settings), "40%");
+
+        let _ = context.take_commands();
+        settings.on_action(&mut context, action_id(RESCAN));
+        assert_eq!(warmth_reads(&mut context), 1);
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadWarmth,
+            DeviceResult::Warmth {
+                percent: 70,
+                steps: 11,
+            },
+        );
+        let screen = settings.light();
+        assert_eq!(
+            warmth_control(&screen),
+            Some(("7 of 10".to_owned(), true, true, Some(70)))
+        );
+        assert!(!screen
+            .nodes
+            .iter()
+            .any(|node| matches!(node, Node::Banner { .. })));
+    }
+
+    /// What Settings asked the runtime for since the commands were last
+    /// taken, light and warmth only, in the order it asked.
+    fn light_requests(context: &mut kobo_sdk::Context) -> Vec<DeviceRequest> {
+        context
+            .take_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                kobo_sdk::Command::Device(
+                    request @ (DeviceRequest::SetFrontlight { .. }
+                    | DeviceRequest::SetWarmth { .. }
+                    | DeviceRequest::ReadFrontlight
+                    | DeviceRequest::ReadWarmth),
+                ) => Some(request),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn warmth_answer(percent: u8) -> DeviceResult {
+        DeviceResult::Warmth { percent, steps: 11 }
+    }
+
+    /// The runtime moves the balance between the lamps at the top of the
+    /// brightness range until a warmth has been set. On this page that
+    /// would be the Warmth reading jumping because Brightness was tapped,
+    /// so the first brightness step of a run is preceded by setting the
+    /// warmth to the value it already has.
+    #[test]
+    fn the_first_brightness_step_keeps_the_warmth_first_and_the_second_does_not() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_and_warmth_at(95, 7);
+        let mut context = kobo_sdk::Context::default();
+
+        // Opening the page reads and sets nothing.
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        settings.on_action(&mut context, action_id(super::LIGHT));
+        assert_eq!(
+            light_requests(&mut context),
+            [DeviceRequest::ReadFrontlight, DeviceRequest::ReadWarmth]
+        );
+
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        // The warmth as it was read, and no brightness yet.
+        assert_eq!(
+            light_requests(&mut context),
+            [DeviceRequest::SetWarmth { percent: 70 }]
+        );
+        assert_eq!(settings.light, LightState::Level(95));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetWarmth { percent: 70 },
+            warmth_answer(70),
+        );
+        // Answered, so the step goes out.
+        assert_eq!(
+            light_requests(&mut context),
+            [
+                DeviceRequest::SetFrontlight { percent: 100 },
+                DeviceRequest::ReadWarmth
+            ]
+        );
+        settings.on_device_result(&mut context, DeviceRequest::ReadWarmth, warmth_answer(70));
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetFrontlight { percent: 100 },
+            DeviceResult::Frontlight { percent: 100 },
+        );
+        let _ = context.take_commands();
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::ReadFrontlight,
+            DeviceResult::Frontlight { percent: 100 },
+        );
+        let screen = settings.light();
+        assert_eq!(
+            brightness(&screen).map(|control| control.0),
+            Some("100%".to_owned())
+        );
+        assert_eq!(
+            warmth_control(&screen).map(|control| control.0),
+            Some("7 of 10".to_owned())
+        );
+        assert!(settings.trouble.is_none());
+
+        // Once a run: the second step is a brightness step and nothing else,
+        // and so is one taken after leaving the page and coming back.
+        let _ = context.take_commands();
+        settings.on_action(&mut context, action_id(super::DIMMER));
+        assert_eq!(
+            light_requests(&mut context),
+            [DeviceRequest::SetFrontlight { percent: 95 }]
+        );
+        settings.on_action(&mut context, kobo_sdk::ActionId::BACK);
+        settings.on_action(&mut context, action_id(super::LIGHT));
+        let _ = context.take_commands();
+        settings.on_action(&mut context, action_id(super::DIMMER));
+        assert_eq!(
+            light_requests(&mut context),
+            [DeviceRequest::SetFrontlight { percent: 90 }]
+        );
+    }
+
+    #[test]
+    fn brightness_taps_while_the_warmth_is_being_kept_go_out_as_one_step_to_the_last() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_and_warmth_at(8, 4);
+        let mut context = kobo_sdk::Context::default();
+        for _ in 0..3 {
+            settings.on_action(&mut context, action_id(super::BRIGHTER));
+        }
+        assert_eq!(
+            light_requests(&mut context),
+            [DeviceRequest::SetWarmth { percent: 40 }]
+        );
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetWarmth { percent: 40 },
+            warmth_answer(40),
+        );
+        assert_eq!(levels_asked(&mut context), [15]);
+        // Nothing is left waiting for a later answer to release.
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetWarmth { percent: 40 },
+            warmth_answer(40),
+        );
+        assert!(levels_asked(&mut context).is_empty());
+    }
+
+    /// A warmth the owner set on this page is already the one the runtime
+    /// keeps, so a brightness step after it has nothing to keep first.
+    #[test]
+    fn a_warmth_the_owner_chose_needs_no_keeping_before_a_brightness_step() {
+        use kobo_sdk::KoboApp;
+        let mut settings = light_and_warmth_at(95, 4);
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::WARMER));
+        assert_eq!(
+            light_requests(&mut context),
+            [DeviceRequest::SetWarmth { percent: 50 }]
+        );
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        assert_eq!(
+            light_requests(&mut context),
+            [DeviceRequest::SetFrontlight { percent: 100 }]
+        );
+    }
+
+    #[test]
+    fn a_reader_with_no_warmth_to_keep_steps_its_brightness_straight_away() {
+        use kobo_sdk::KoboApp;
+        for warmth in [WarmthState::Unsupported, WarmthState::Unread] {
+            let mut settings = Settings {
+                warmth,
+                ..light_at(95)
+            };
+            let mut context = kobo_sdk::Context::default();
+            settings.on_action(&mut context, action_id(super::BRIGHTER));
+            assert_eq!(
+                light_requests(&mut context),
+                [DeviceRequest::SetFrontlight { percent: 100 }],
+                "{warmth:?}"
+            );
+            settings.on_device_result(
+                &mut context,
+                DeviceRequest::SetFrontlight { percent: 100 },
+                DeviceResult::Frontlight { percent: 100 },
+            );
+            // And is not asked for a warmth it does not have.
+            assert_eq!(
+                light_requests(&mut context),
+                [DeviceRequest::ReadFrontlight],
+                "{warmth:?}"
+            );
+        }
+    }
+
+    /// The owner asked for the light to change. A warmth that could not be
+    /// kept is said over the page, and the light still changes.
+    #[test]
+    fn a_warmth_that_could_not_be_kept_is_said_and_the_brightness_step_still_goes() {
+        use kobo_sdk::KoboApp;
+        for (answer, words) in [
+            (
+                DeviceResult::Failed(kobo_sdk::DeviceError::Backend),
+                "The reader could not finish that. Try again.",
+            ),
+            (
+                DeviceResult::Denied(DenyReason::NotDeclared),
+                "Cobalt did not allow Settings to do that.",
+            ),
+        ] {
+            let mut settings = light_and_warmth_at(95, 7);
+            let mut context = kobo_sdk::Context::default();
+            settings.on_action(&mut context, action_id(super::BRIGHTER));
+            let _ = context.take_commands();
+            settings.on_device_result(
+                &mut context,
+                DeviceRequest::SetWarmth { percent: 70 },
+                answer,
+            );
+            assert_eq!(
+                light_requests(&mut context),
+                [DeviceRequest::SetFrontlight { percent: 100 }],
+                "{words}"
+            );
+            settings.on_device_result(
+                &mut context,
+                DeviceRequest::SetFrontlight { percent: 100 },
+                DeviceResult::Frontlight { percent: 100 },
+            );
+            // The step is checked against the light as ever. The warmth is
+            // not read behind it, which would clear the words unread.
+            assert_eq!(
+                light_requests(&mut context),
+                [DeviceRequest::ReadFrontlight],
+                "{words}"
+            );
+            settings.on_device_result(
+                &mut context,
+                DeviceRequest::ReadFrontlight,
+                DeviceResult::Frontlight { percent: 100 },
+            );
+            assert_eq!(
+                shape_of(&settings.light()),
+                [
+                    format!("banner {words}").as_str(),
+                    "section Brightness",
+                    "stepper 100%",
+                    "section Warmth",
+                    "stepper 7 of 10",
+                    "secondary Both last until Cobalt closes. The Kobo reader keeps its own brightness and warmth.",
+                ]
+            );
+            // Not tried again on the next step: once a run.
+            settings.on_action(&mut context, action_id(super::DIMMER));
+            assert_eq!(
+                light_requests(&mut context),
+                [DeviceRequest::SetFrontlight { percent: 95 }],
+                "{words}"
+            );
+        }
+    }
+
+    /// Where the warmth could not be kept, the top of the brightness range
+    /// still moves it. Once the words about that are gone, the page reads
+    /// the warmth after a brightness step so the second control never shows
+    /// a setting the light has left.
+    #[test]
+    fn a_brightness_step_is_followed_by_a_reading_of_the_warmth_where_it_may_have_moved() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings {
+            warmth_set: true,
+            ..light_and_warmth_at(95, 10)
+        };
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::BRIGHTER));
+        let _ = context.take_commands();
+        settings.on_device_result(
+            &mut context,
+            DeviceRequest::SetFrontlight { percent: 100 },
+            DeviceResult::Frontlight { percent: 100 },
+        );
+        assert_eq!(warmth_reads(&mut context), 1);
+        settings.on_device_result(&mut context, DeviceRequest::ReadWarmth, warmth_answer(50));
+        assert_eq!(
+            warmth_control(&settings.light()).map(|control| control.0),
+            Some("5 of 10".to_owned())
+        );
+        assert!(settings.trouble.is_none());
     }
 }
 

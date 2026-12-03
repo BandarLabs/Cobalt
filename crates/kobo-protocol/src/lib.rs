@@ -228,6 +228,66 @@ pub const MAX_TIME_ZONE_LEN: usize = 64;
 /// [`DeviceRequest::ReadLibrary`], as it always has.
 pub const LIBRARY_RANGE_VERSION: u8 = 18;
 
+/// The protocol whose runtime reads and sets the warmth of the front light,
+/// [`DeviceRequest::ReadWarmth`] and [`DeviceRequest::SetWarmth`], answered
+/// with [`DeviceResult::Warmth`].
+///
+/// On tags of their own, as the time zone is, so the version did not move.
+/// The one application that asks is Settings, which ships with the runtime,
+/// so the two only disagree between an update applied mid-session and the
+/// next start.
+pub const WARMTH_VERSION: u8 = 18;
+
+/// The protocol whose frames may mark a checked answer wrong: a crossword
+/// square in [`kobo_ui::CellTone::Struck`] and a puzzle digit that is
+/// [`kobo_ui::PencilMarkKind::WrongDigit`].
+///
+/// Each travels in a byte that already existed, as the word-game tones did:
+/// the tone in the upper bits of the byte that says whether a cell is
+/// selected, and the wrong digit as a third value of the byte that says
+/// whether a digit was given. So a frame without one is the bytes it always
+/// was. A runtime from before them refuses the value, which is the right
+/// failure, since the alternative is a wrong answer drawn as if it were
+/// fine. The version did not move, and an application that marks its
+/// answers names the first release that draws the mark as its minimum.
+pub const STRUCK_MARK_VERSION: u8 = 18;
+
+/// The protocol whose runtime reports the keys of a connected keyboard:
+/// [`Message::ListenForKeys`], which an application sends to ask for them,
+/// and [`Message::Key`], which the runtime sends back.
+///
+/// On tags of their own, so the version did not move. The runtime sends a
+/// key only to the application in front, and only once that application has
+/// asked: one that never asked is never sent a frame it has no reading for,
+/// and what is typed for one application is not overheard by another. That
+/// is the whole of the permission, and it is the one the keys drawn on the
+/// panel already have, so there is no capability to declare.
+///
+/// A runtime from before these tags ends the session of an application that
+/// sends one, so a Store application that listens names the first release
+/// carrying them as its minimum.
+pub const KEYBOARD_VERSION: u8 = 18;
+
+/// The protocol whose runtime says how the reader is being held:
+/// [`Message::WatchOrientation`], which an application sends to ask, and
+/// [`Message::Held`], which the runtime sends back, once at the asking and
+/// again whenever the reader is turned.
+///
+/// On tags of their own, so the version did not move, and sent only to an
+/// application that asked, for the reason [`KEYBOARD_VERSION`] gives. A
+/// Store application that asks names the first release carrying them as its
+/// minimum.
+pub const HOLD_VERSION: u8 = 18;
+
+/// The fewest settings a warmth control is reported with: two ends and
+/// nothing between.
+pub const MIN_WARMTH_STEPS: u8 = 2;
+
+/// The most settings a warmth control is reported with: one for every
+/// percentage there is, past which a percentage could no longer name each
+/// of them.
+pub const MAX_WARMTH_STEPS: u8 = 101;
+
 pub const VERSION: u8 = 18;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
@@ -238,8 +298,11 @@ pub const SELECTED_GRID_VERSION: u8 = 13;
 mod board;
 pub mod channel;
 pub mod durability;
+mod keys;
 mod notices;
 mod pencil;
+
+pub use keys::{Key, KeyModifiers, KeyPress};
 
 pub use notices::{
     Notice, NoticeList, NoticeTarget, MAX_NOTICES, MAX_NOTICE_DETAIL_LEN, MAX_NOTICE_HEADING_LEN,
@@ -1031,6 +1094,51 @@ pub enum Message {
     OpenDocument {
         id: String,
     },
+    /// An application saying whether it wants the keys of a connected
+    /// keyboard, for as long as it is in front.
+    ///
+    /// Not listening is the default for an application that never sends
+    /// this, as portrait is for one that never sends
+    /// [`Message::SetOrientation`]. It is not answered: whether a keyboard is
+    /// connected changes while the application runs, and the keys arriving is
+    /// the only report of it worth having. Requires [`KEYBOARD_VERSION`].
+    ListenForKeys {
+        listening: bool,
+    },
+    /// An application saying whether it wants to be told how the reader is
+    /// held: upright or on its side.
+    ///
+    /// For an application that turns its page with the reader. Not watching
+    /// is the default. The runtime answers at once with [`Message::Held`],
+    /// so the application learns whether this reader can tell at all, and
+    /// again each time the answer changes. Requires [`HOLD_VERSION`].
+    WatchOrientation {
+        watching: bool,
+    },
+    /// How the reader is being held, as far as it has been able to tell.
+    ///
+    /// `None` until the reader has reported a way up in this session, which
+    /// a reader with no sensor for it never does. The runtime does not guess
+    /// from the model: a sensor is known to be there when it has spoken, so
+    /// an application offers its own switch until then and need not know one
+    /// reader from another.
+    ///
+    /// This reports and nothing more. The panel is turned by
+    /// [`Message::SetOrientation`], as it always was, so an application that
+    /// would rather stay as it is simply does not ask. Lying flat is not a
+    /// way up, and leaves the last answer standing. Requires
+    /// [`HOLD_VERSION`].
+    Held {
+        orientation: Option<Orientation>,
+    },
+    /// A key was pressed on a keyboard connected to the reader.
+    ///
+    /// Unsolicited, the same shape as [`Message::PageTurn`], and sent only to
+    /// the application in front once it has asked to listen. While the
+    /// runtime's own text field is open the keys type into that field
+    /// instead, and the application hears the finished text as it would have
+    /// from the keys on the panel. Requires [`KEYBOARD_VERSION`].
+    Key(KeyPress),
 }
 
 /// The most bytes carried in one direction of a terminal in a single message.
@@ -1415,6 +1523,15 @@ pub enum DeviceRequest {
     SetFrontlight { percent: u8 },
     /// Report the current front light percentage.
     ReadFrontlight,
+    /// Report the warmth of the front light, answered with
+    /// [`DeviceResult::Warmth`], or refused as unsupported on a reader whose
+    /// warmth this runtime cannot set. Requires [`WARMTH_VERSION`].
+    ReadWarmth,
+    /// Set the warmth of the front light to the setting nearest `percent`,
+    /// where 0 is the coolest light the reader makes and 100 the warmest.
+    /// Answered as [`DeviceRequest::ReadWarmth`] is, with where the lamp
+    /// then stands. Requires [`WARMTH_VERSION`].
+    SetWarmth { percent: u8 },
     /// Report whether the Bluetooth controller is available and powered.
     ReadBluetooth,
     /// Power the Bluetooth controller on or off.
@@ -1962,6 +2079,15 @@ pub enum DeviceResult {
     },
     /// Front light state.
     Frontlight { percent: u8 },
+    /// The warmth of the front light: where it stands, from 0 at the coolest
+    /// to 100 at the warmest, and how many settings the lamp has between and
+    /// including the two, which is 11 on every reader known.
+    ///
+    /// The count is here because the control is coarse. A caller that moves
+    /// the warmth one setting at a time works out the next percentage from
+    /// it, and each request then moves the lamp exactly once. Requires
+    /// [`WARMTH_VERSION`].
+    Warmth { percent: u8, steps: u8 },
     /// Bluetooth controller state and the bounded set currently known.
     Bluetooth {
         available: bool,
@@ -2697,6 +2823,12 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
         }),
         Message::CoverChanged { magnet_present } => payload.push(u8::from(*magnet_present)),
         Message::PageTurn { forward } => payload.push(u8::from(*forward)),
+        Message::Key(press) => keys::push(&mut payload, press),
+        Message::ListenForKeys { listening } => payload.push(u8::from(*listening)),
+        Message::WatchOrientation { watching } => payload.push(u8::from(*watching)),
+        // Zero for a reader that has not said, then the orientation's own
+        // wire value plus one.
+        Message::Held { orientation } => payload.push(orientation.map_or(0, |held| held as u8 + 1)),
     }
     debug_assert_eq!(payload.len(), payload_len);
     let mut bytes = Vec::with_capacity(HEADER_LEN + payload.len());
@@ -3313,11 +3445,27 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
             }
             Ok((42, encoded_string_len(id)?))
         }
-        Message::Notices(list) => {
-            let mut encoded = Vec::new();
-            notices::push_list(&mut encoded, list, version)?;
-            Ok((41, encoded.len()))
-        }
+        Message::Notices(list) => Ok((41, notices::encoded_len(list, version)?)),
+        Message::Key(_)
+        | Message::ListenForKeys { .. }
+        | Message::WatchOrientation { .. }
+        | Message::Held { .. } => asked_for_layout(message, version),
+    }
+}
+
+/// The tag and length of the messages about a keyboard and about how the
+/// reader is held: what an application asks to be told, and the telling.
+/// They exist only from [`KEYBOARD_VERSION`] and [`HOLD_VERSION`], which are
+/// the same protocol.
+fn asked_for_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
+    if version < KEYBOARD_VERSION.min(HOLD_VERSION) {
+        return Err(ProtocolError::UnsupportedVersion(version));
+    }
+    match message {
+        Message::Key(press) => Ok((43, keys::encoded_len(press)?)),
+        Message::ListenForKeys { .. } => Ok((44, 1)),
+        Message::WatchOrientation { .. } => Ok((45, 1)),
+        _ => Ok((46, 1)),
     }
 }
 
@@ -3407,6 +3555,16 @@ fn encode_device_request(
             fixed_device_request(output, 8, u32::from(*percent));
         }
         DeviceRequest::ReadFrontlight => fixed_device_request(output, 9, 0),
+        DeviceRequest::ReadWarmth | DeviceRequest::SetWarmth { .. } if version < WARMTH_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceRequest::ReadWarmth => output.push(64),
+        DeviceRequest::SetWarmth { percent } if *percent <= 100 => {
+            output.extend_from_slice(&[65, *percent]);
+        }
+        DeviceRequest::SetWarmth { .. } => {
+            return Err(ProtocolError::InvalidValue("warmth percent"));
+        }
         DeviceRequest::ReadBluetooth => output.push(10),
         DeviceRequest::SetBluetooth { enabled } => {
             output.extend_from_slice(&[11, u8::from(*enabled)]);
@@ -4088,6 +4246,14 @@ fn decode_device_request(
             }
             Ok(DeviceRequest::ReadLibraryRange { id, offset, length })
         }
+        64 if version >= WARMTH_VERSION => Ok(DeviceRequest::ReadWarmth),
+        65 if version >= WARMTH_VERSION => {
+            let percent = reader.u8()?;
+            if percent > 100 {
+                return Err(ProtocolError::InvalidValue("warmth percent"));
+            }
+            Ok(DeviceRequest::SetWarmth { percent })
+        }
         _ => Err(ProtocolError::InvalidValue("device request")),
     }
 }
@@ -4205,6 +4371,15 @@ fn encode_device_result(
         DeviceResult::Frontlight { percent } => {
             output.push(4);
             output.push(*percent);
+        }
+        DeviceResult::Warmth { .. } if version < WARMTH_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceResult::Warmth { percent, steps } => {
+            if !valid_warmth(*percent, *steps) {
+                return Err(ProtocolError::InvalidValue("warmth"));
+            }
+            output.extend_from_slice(&[27, *percent, *steps]);
         }
         DeviceResult::Denied(reason) => {
             output.push(5);
@@ -4705,8 +4880,24 @@ fn decode_device_result(
             })
         }
         26 if version >= LIBRARY_RANGE_VERSION => decode_library_range(reader),
+        27 if version >= WARMTH_VERSION => decode_warmth(reader),
         _ => Err(ProtocolError::InvalidValue("device result")),
     }
+}
+
+fn decode_warmth(reader: &mut Reader<'_>) -> Result<DeviceResult, ProtocolError> {
+    let percent = reader.u8()?;
+    let steps = reader.u8()?;
+    if !valid_warmth(percent, steps) {
+        return Err(ProtocolError::InvalidValue("warmth"));
+    }
+    Ok(DeviceResult::Warmth { percent, steps })
+}
+
+/// A warmth reading both ends of the wire can act on: a percentage, and a
+/// count of settings a percentage can address.
+const fn valid_warmth(percent: u8, steps: u8) -> bool {
+    percent <= 100 && steps >= MIN_WARMTH_STEPS && steps <= MAX_WARMTH_STEPS
 }
 
 /// A standard zone name: `Region/City`, in the letters, digits and few marks
@@ -6221,6 +6412,22 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
             }
             Message::OpenDocument { id }
         }
+        43 if version >= KEYBOARD_VERSION => Message::Key(keys::read(&mut reader)?),
+        44 if version >= KEYBOARD_VERSION => Message::ListenForKeys {
+            listening: read_boolean(&mut reader, "listening for keys")?,
+        },
+        45 if version >= HOLD_VERSION => Message::WatchOrientation {
+            watching: read_boolean(&mut reader, "watching the orientation")?,
+        },
+        46 if version >= HOLD_VERSION => Message::Held {
+            orientation: match reader.u8()? {
+                0 => None,
+                held => Some(
+                    Orientation::from_wire(held - 1)
+                        .ok_or(ProtocolError::InvalidValue("held orientation"))?,
+                ),
+            },
+        },
         tag @ (37..=40) if version >= SUSPEND_VERSION => {
             let generation = reader.u64()?;
             if generation == 0 {
@@ -6971,6 +7178,11 @@ fn encode_node(
                 if cell.tone != kobo_ui::CellTone::Plain && version < CELL_TONE_VERSION {
                     return Err(ProtocolError::InvalidValue(
                         "cell tone requires protocol 17",
+                    ));
+                }
+                if cell.tone == kobo_ui::CellTone::Struck && version < STRUCK_MARK_VERSION {
+                    return Err(ProtocolError::InvalidValue(
+                        "struck cell requires protocol 18",
                     ));
                 }
                 if version >= 13 {
@@ -8872,7 +9084,7 @@ fn decode_node(
             Ok(Node::Terminal { id, rows, cursor })
         }
         32 if version >= 14 => board::read(reader, id),
-        34 if version >= 14 => pencil::read(reader, id),
+        34 if version >= 14 => pencil::read(reader, id, version),
         tag @ (15 | 33) if tag == 15 || version >= 14 => {
             let columns = reader.u8()?;
             if columns == 0 || columns > kobo_ui::MAX_COLUMNS {
@@ -8906,7 +9118,9 @@ fn decode_node(
                 let mut cell = if version >= 13 {
                     let flags = reader.u8()?;
                     let tone = if version >= CELL_TONE_VERSION {
-                        kobo_ui::CellTone::from_code(flags >> 1)
+                        kobo_ui::CellTone::from_code(flags >> 1).filter(|tone| {
+                            *tone != kobo_ui::CellTone::Struck || version >= STRUCK_MARK_VERSION
+                        })
                     } else {
                         (flags >> 1 == 0).then_some(kobo_ui::CellTone::Plain)
                     }
@@ -9293,3 +9507,6 @@ mod library_range_tests;
 
 #[cfg(test)]
 mod accent_wire_tests;
+
+#[cfg(test)]
+mod key_tests;

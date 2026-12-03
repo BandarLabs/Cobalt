@@ -21,6 +21,7 @@
     <a class="brand" href="./"><img src="logo.svg" alt="Cobalt" width="81" height="34"></a>
     <nav class="top" aria-label="Main navigation">
       <a href="index.html#apps">Apps</a>
+      <a href="guides/">Guides</a>
       <a href="install/">Install</a>
       <a href="developers.html" aria-current="page">Developers</a>
       <a href="faq.html">FAQ</a>
@@ -109,7 +110,7 @@
 <span class="kw">fn</span> <span class="fn">main</span>() {
     <span class="kw">let</span> _ = kobo_sdk::<span class="fn">run</span>(<span class="str">"counter"</span>, <span class="ty">Counter</span>::<span class="fn">default</span>());
 }</code></pre>
-      <div class="note"><strong>Hardware support.</strong> Tested on the Kobo Clara BW, Clara Colour, Clara HD, Elipsa 2E, Libra 2, Libra Colour, Libra H2O and Nia at the firmware in the <a href="https://github.com/BandarLabs/Cobalt/blob/main/docs/DEVICES.md#device-support-matrix">device support matrix</a>. Other models and firmware run after the owner accepts a notice listing what is untested. Firmware 5.x is not supported.</div>
+      <div class="note"><strong>Hardware support.</strong> Tested on the Kobo Clara BW, Clara Colour, Clara HD, Clara 2E, Elipsa 2E, Libra 2, Libra Colour, Libra H2O and Nia at the firmware in the <a href="https://github.com/BandarLabs/Cobalt/blob/main/docs/DEVICES.md#device-support-matrix">device support matrix</a>. Other models and firmware run after the owner accepts a notice listing what is untested. Firmware 5.x is not supported.</div>
     </section>
 
     <section id="application-model">
@@ -122,6 +123,8 @@
             <tr><td><code>on_start</code></td><td>The application session starts. Draw the first screen and request initial data.</td></tr>
             <tr><td><code>on_action</code></td><td>A named button, row, tile, key, navigation item or Back action was activated.</td></tr>
             <tr><td><code>on_page_turn</code></td><td>A physical page-turn key was pressed, already resolved to forward or back for how the reader is held.</td></tr>
+            <tr><td><code>on_key</code></td><td>A key was pressed on a connected keyboard, already resolved to the character it types. Sent only after <code>listen_for_keys(true)</code>.</td></tr>
+            <tr><td><code>on_held</code></td><td>The reader was turned upright or on its side, or cannot say. Sent only after <code>watch_orientation(true)</code>.</td></tr>
             <tr><td><code>on_text_hold</code></td><td>A selectable rich-text word was held, with stable text coordinates.</td></tr>
             <tr><td><code>on_task</code></td><td>An asynchronous fetch, post, file read or sleep completed, failed or was cancelled.</td></tr>
             <tr><td><code>on_device_result</code></td><td>A device, radio, audio, dictionary, update or app-catalog request answered.</td></tr>

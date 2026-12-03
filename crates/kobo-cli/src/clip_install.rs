@@ -664,11 +664,11 @@ pub fn uninstall(arguments: &[String]) -> Result<(), String> {
         "Send to Kobo is gone from {}. Remove the extension in the browser's own extensions page too.",
         names.join(", ")
     );
-    let waiting = delivery::waiting(&delivery::queue_folder()).len();
-    if waiting > 0 {
+    let waiting = delivery::waiting(&delivery::queue_folder());
+    if !waiting.is_empty() {
         println!(
-            "{} still waiting for the reader stay in {}; kobo clip sync sends them.",
-            delivery::articles_word(waiting),
+            "What is waiting for the reader ({}) stays in {}; kobo queue send sends it.",
+            delivery::waiting_words(&waiting),
             delivery::queue_folder().display()
         );
     }

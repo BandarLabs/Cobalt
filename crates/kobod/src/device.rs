@@ -154,6 +154,70 @@ impl Drop for FrontlightGuard {
     }
 }
 
+/// Answers a front light request from the lamp itself: its brightness, and
+/// its warmth on a reader whose profile maps one.
+///
+/// The answer to a set is what the lamp took, which is not always what was
+/// asked for, because a percentage does not divide evenly into every
+/// control's range. A set the lamp refused is answered as a failure. It used
+/// to be traced and then answered with the level that was asked for, so an
+/// application drew a brightness the panel was not at and had no way to know.
+///
+/// Warmth has two ways of not happening and they are answered apart. A reader
+/// with no mapping, or whose light is not the control its mapping describes,
+/// is refused as unsupported: that is settled, and an application draws no
+/// control for it. A control that failed this time is a failure, and the next
+/// request may work.
+fn light_request(
+    light: Option<&kobo_hal::frontlight::Frontlight>,
+    warmth: kobo_profile::Warmth,
+    request: &kobo_protocol::DeviceRequest,
+    services: &mut DeviceServices,
+) -> kobo_protocol::DeviceResult {
+    use kobo_protocol::{DenyReason, DeviceError, DeviceRequest, DeviceResult};
+    let Some(light) = light else {
+        return DeviceResult::Denied(DenyReason::Unsupported);
+    };
+    let reading = match request {
+        DeviceRequest::SetFrontlight { percent } => {
+            return match light.set(*percent) {
+                Ok(percent) => {
+                    services.observe_frontlight(percent);
+                    DeviceResult::Frontlight { percent }
+                }
+                Err(error) => {
+                    trace(&format!("frontlight refused: {error}"));
+                    DeviceResult::Failed(DeviceError::Backend)
+                }
+            };
+        }
+        DeviceRequest::ReadFrontlight => {
+            // A level that cannot be read just now is answered with the last
+            // one that was, as it always has been.
+            if let Some(percent) = light.percent() {
+                services.observe_frontlight(percent);
+            }
+            return services.handle(DeviceRequest::ReadFrontlight);
+        }
+        DeviceRequest::SetWarmth { percent } => light.set_warmth(warmth, *percent),
+        DeviceRequest::ReadWarmth => light.warmth(warmth),
+        _ => return DeviceResult::Failed(DeviceError::InvalidInput),
+    };
+    match reading {
+        Ok(reading) => DeviceResult::Warmth {
+            percent: reading.percent,
+            steps: reading.steps,
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+            DeviceResult::Denied(DenyReason::Unsupported)
+        }
+        Err(error) => {
+            trace(&format!("warmth refused: {error}"));
+            DeviceResult::Failed(DeviceError::Backend)
+        }
+    }
+}
+
 /// How long the reader is given to stop, and to come back.
 const STOP_GRACE: Duration = Duration::from_secs(15);
 const START_GRACE: Duration = Duration::from_secs(45);
@@ -926,6 +990,8 @@ enum Event {
     Touch(TouchEvent),
     /// A button or orientation report from the `gpio-keys` node.
     Gpio(GpioEvent),
+    /// A key pressed on a keyboard connected to the reader.
+    Key(kobo_protocol::KeyPress),
     App(u64, Box<Frame>),
     /// An application's end of the socket closed.
     AppGone(u64),
@@ -1242,6 +1308,11 @@ pub fn present(
     if let Some(session) = power_key.as_mut() {
         pump_gpio(session, &taps);
     }
+
+    // A keyboard is watched for from the start of the session rather than
+    // when an application asks, because the runtime's own text fields take
+    // its keys too, and because one can connect at any moment afterwards.
+    pump_keys(&taps);
 
     // Which page key means "forward" depends on how the reader is held. At
     // the profile's reference pose (buttons on the right, on the Libra 2)
@@ -2403,6 +2474,13 @@ struct Hosted {
     /// belongs to the application that asked for it: leaving and coming back
     /// finds it where the owner left it, half typed.
     typing: Option<TextField>,
+    /// Whether this application asked for the keys of a connected keyboard.
+    ///
+    /// Not listening until it says so, because an application built before
+    /// keyboards has no reading for a key and would end on the first one.
+    listening: bool,
+    /// Whether this application asked to be told how the reader is held.
+    watching_hold: bool,
 }
 
 /// A text field the runtime holds for one application. See
@@ -2688,6 +2766,10 @@ fn host_applications(
     // keeps "forward" pointing forward even though the image does not rotate
     // yet.
     let mut forward_is_194 = forward_is_194;
+    // Upright or on its side, once the reader has said. Nothing is assumed
+    // of a reader that has not: one with no sensor never says, and an
+    // application that asks is told exactly that.
+    let mut way_up: Option<kobo_ui::Orientation> = None;
     let catalogue = application
         .parent()
         .map_or_else(|| PathBuf::from("/tmp"), Path::to_path_buf);
@@ -3156,8 +3238,63 @@ fn host_applications(
                         )?;
                     }
                 }
+                // Typing is somebody using the reader, so it restarts the
+                // idle clock as a tap does, and a key on a sleeping panel
+                // wakes it and is spent doing so, as a page key is.
+                //
+                // Only the application in front hears a key, and only if it
+                // asked to: what is typed for one application is not for
+                // another to overhear. A text field the runtime is drawing
+                // takes the key itself, so a keyboard works in every
+                // application's fields whether or not that application has
+                // ever heard of one.
+                Ok(Event::Key(press)) => {
+                    last_activity = Instant::now();
+                    if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
+                        apply_power_effect(&mut apps, effect)?;
+                        continue;
+                    }
+                    let Some(index) = index_of(&apps, front) else {
+                        continue;
+                    };
+                    if apps[index].typing.is_some() {
+                        if matches!(key_into(&mut apps[index], press)?, Tap::Redraw) {
+                            pressed = None;
+                            release_due = None;
+                            repaint(
+                                &mut apps,
+                                front,
+                                display,
+                                whole_screen,
+                                &mut surface,
+                                &mut panel,
+                                &home,
+                                &mut status,
+                            )?;
+                        }
+                    } else if apps[index].listening
+                        && apps[index].protocol >= kobo_protocol::KEYBOARD_VERSION
+                    {
+                        apps[index].send(kobo_protocol::Message::Key(press))?;
+                    }
+                }
                 Ok(Event::Gpio(event)) => {
                     last_activity = Instant::now();
+                    // Every application that asked hears a new way up, in
+                    // front or not: it is a fact about the reader rather
+                    // than something done to one screen, and an application
+                    // behind another should come back the right way round.
+                    if let GpioEvent::Orientation(way) = event {
+                        let said = kobod::navigation::held(way).or(way_up);
+                        if said != way_up {
+                            way_up = said;
+                            for app in apps.iter_mut().filter(|app| app.watching_hold) {
+                                app.send(kobo_protocol::Message::Held {
+                                    orientation: way_up,
+                                })?;
+                            }
+                        }
+                    }
                     match event {
                         // On the press, not the release: a page turn should
                         // not wait for a finger to lift. Only the foreground
@@ -3367,8 +3504,9 @@ fn host_applications(
                                     let metrics = metrics_for(current);
                                     let logical_metrics = metrics.oriented(orientation);
                                     let layout = current.layout_with(&logical_metrics, &chrome);
-                                    if let Some(logical_rect) =
-                                        layout.pressed_control(logical_x, logical_y)
+                                    if let Some(logical_rect) = layout
+                                        .pressed_control(logical_x, logical_y)
+                                        .map(|rect| drawn_control(&layout, rect, &logical_metrics))
                                     {
                                         let rect = physical_feedback_rect(
                                             logical_rect,
@@ -3693,6 +3831,17 @@ fn host_applications(
                             // finished its work has a finished screen waiting,
                             // rather than the reader watching it be rebuilt.
                         }
+                        Message::ListenForKeys { listening } => {
+                            apps[index].listening = listening;
+                        }
+                        Message::WatchOrientation { watching } => {
+                            apps[index].watching_hold = watching;
+                            if watching && apps[index].protocol >= kobo_protocol::HOLD_VERSION {
+                                apps[index].send(kobo_protocol::Message::Held {
+                                    orientation: way_up,
+                                })?;
+                            }
+                        }
                         Message::SetOrientation(orientation) => {
                             apps[index].orientation = orientation;
                             redraw_field(&mut apps[index]);
@@ -3831,36 +3980,6 @@ fn host_applications(
                                 }
                                 battery_read_at = Instant::now();
                             }
-                            // Once caller identity and declared capabilities
-                            // pass, drive the light before forming the reply so
-                            // the application is told what the hardware
-                            // actually took. Percentages do not divide evenly
-                            // into every control's range.
-                            if !not_declared {
-                                if let Some(light) = &frontlight {
-                                    match request {
-                                        kobo_protocol::DeviceRequest::SetFrontlight { percent }
-                                            if apps[index]
-                                                .declared
-                                                .holds(Capability::FrontlightControl)
-                                                && services.may(Capability::FrontlightControl) =>
-                                        {
-                                            match light.set(percent) {
-                                                Ok(set) => services.observe_frontlight(set),
-                                                Err(error) => {
-                                                    trace(&format!("frontlight refused: {error}"));
-                                                }
-                                            }
-                                        }
-                                        kobo_protocol::DeviceRequest::ReadFrontlight => {
-                                            if let Some(percent) = light.percent() {
-                                                services.observe_frontlight(percent);
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
                             // What a notice request leaves to do once it has
                             // been answered: the launcher hears its answer
                             // before the list that follows from it.
@@ -3904,6 +4023,20 @@ fn host_applications(
                                             kobo_protocol::DenyReason::Busy,
                                         )
                                     }
+                                    // Reached only once the caller's
+                                    // declaration, the battery and the
+                                    // backend have all allowed it, so the
+                                    // lamp is never moved for a request that
+                                    // is then refused.
+                                    kobo_protocol::DeviceRequest::SetFrontlight { .. }
+                                    | kobo_protocol::DeviceRequest::ReadFrontlight
+                                    | kobo_protocol::DeviceRequest::SetWarmth { .. }
+                                    | kobo_protocol::DeviceRequest::ReadWarmth => light_request(
+                                        frontlight,
+                                        display.profile().warmth,
+                                        &request,
+                                        &mut services,
+                                    ),
                                     kobo_protocol::DeviceRequest::ReadBluetooth => {
                                         bluetooth.as_ref().map_or(
                                             kobo_protocol::DeviceResult::Denied(
@@ -4610,6 +4743,8 @@ fn host_applications(
                         | Message::StoreResult(_)
                         | Message::CoverChanged { .. }
                         | Message::PageTurn { .. }
+                        | Message::Key(_)
+                        | Message::Held { .. }
                         | Message::Notices(_)
                         | Message::OpenDocument { .. }
                         | Message::ShellEvent(_) => {
@@ -5433,6 +5568,8 @@ fn start_application(
         started: opening,
         used: Instant::now(),
         typing: None,
+        listening: false,
+        watching_hold: false,
     });
     Ok(id)
 }
@@ -5647,6 +5784,44 @@ fn physical_feedback_rect(
             height: rect.width,
         },
     }
+}
+
+/// The shape a press is drawn on, which for a row's button is its outline
+/// rather than its target.
+///
+/// A row's button answers anywhere in the full height of the row, so a finger
+/// that lands beside the outline still finds it, but the painter strokes an
+/// outline only a line of type tall in the middle of that target. Inverting
+/// the target put a black slab above and below the button, three times its
+/// height on a row with a long summary, as the Store's Update buttons showed.
+///
+/// These lines repeat the painter's `RowButton` arm in kobo-ui on purpose.
+/// Store apps link the painter, and any edit to that file moves the panic
+/// locations compiled into every one of them, so a fix there would have
+/// republished every app for something only the runtime draws. A test paints
+/// a row with the real painter and holds this outline to its stroke.
+fn drawn_control(
+    layout: &Layout,
+    rect: kobo_ui::Rect,
+    metrics: &kobo_ui::DisplayMetrics,
+) -> kobo_ui::Rect {
+    let row_button = layout
+        .nodes
+        .iter()
+        .any(|node| node.rect == rect && matches!(node.kind, LayoutKind::RowButton(_)));
+    if !row_button {
+        return rect;
+    }
+    kobo_ui::with_text_scale(metrics.text_scale, || {
+        let line = kobo_ui::FontSize::Body.line_height();
+        let tight = metrics.space(kobo_ui::Space::Tight);
+        let height = rect.height.min(line + tight * 2);
+        kobo_ui::Rect {
+            y: rect.y + (rect.height - height) / 2,
+            height,
+            ..rect
+        }
+    })
 }
 
 fn feedback_kind(layout: &Layout, rect: kobo_ui::Rect) -> FeedbackKind {
@@ -6230,9 +6405,35 @@ fn type_into(
     let action = screen
         .layout_with(&metrics_for(screen).oriented(app.orientation), chrome)
         .hit_test(x, y);
+    step_field(app, screen, action.is_some(), |field| {
+        action.and_then(|action| field.press(action))
+    })
+}
+
+/// Routes one key of a connected keyboard to the text field the runtime is
+/// holding for `app`, exactly as a tap on the field's own keys is routed.
+fn key_into(app: &mut Hosted, press: kobo_protocol::KeyPress) -> Result<Tap, String> {
+    let Some(screen) = visible(app) else {
+        return Ok(Tap::Handled);
+    };
+    step_field(app, &screen, true, |field| field.key(press))
+}
+
+/// Applies one step to `app`'s text field, however it was asked for: a tap
+/// on a key drawn on the panel or a key pressed on a connected keyboard.
+///
+/// `meant` says whether the owner did something that asks for the panel, as
+/// opposed to touching nothing in particular. `screen` is what is on the
+/// panel now, kept there once the field is answered.
+fn step_field(
+    app: &mut Hosted,
+    screen: &Screen,
+    meant: bool,
+    step: impl FnOnce(&mut kobod::text_entry::Field) -> Option<kobod::text_entry::Step>,
+) -> Result<Tap, String> {
     match app.typing.take() {
         Some(TextField::Open(request_id, mut field, drawn)) => {
-            match action.and_then(|action| field.press(action)) {
+            match step(&mut field) {
                 None => {
                     app.typing = Some(TextField::Open(request_id, field, drawn));
                     Ok(Tap::Handled)
@@ -6269,7 +6470,7 @@ fn type_into(
         // The application has not drawn since its field was answered. A tap
         // is the owner asking for the panel back, so it gets what the
         // application last drew.
-        Some(TextField::Answered(_)) if action.is_some() => Ok(Tap::Redraw),
+        Some(TextField::Answered(_)) if meant => Ok(Tap::Redraw),
         held => {
             app.typing = held;
             Ok(Tap::Handled)
@@ -6647,6 +6848,18 @@ impl TouchSink {
             let _ignored = sender.send(Event::Gpio(event));
         }
     }
+
+    /// Same policy again: a key typed between applications is dropped, so
+    /// the end of a word cannot land in whatever opens next.
+    fn send_key(&self, press: kobo_protocol::KeyPress) {
+        let guard = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sender) = guard.as_ref() {
+            let _ignored = sender.send(Event::Key(press));
+        }
+    }
 }
 
 fn pump_touch(touch: &mut TouchSession, sink: &TouchSink) {
@@ -6672,6 +6885,20 @@ fn pump_gpio(buttons: &mut GpioSession, sink: &TouchSink) {
     thread::spawn(move || {
         while let Ok(event) = events.recv() {
             sink.send_gpio(event);
+        }
+    });
+}
+
+/// One thread carrying the keys of every connected keyboard into the loop,
+/// for the whole panel session, mirroring [`pump_gpio`].
+fn pump_keys(sink: &TouchSink) {
+    let Some(presses) = kobo_hal::keys::Keyboards::watch().take_presses() else {
+        return;
+    };
+    let sink = sink.clone();
+    thread::spawn(move || {
+        while let Ok(press) = presses.recv() {
+            sink.send_key(press);
         }
     });
 }
@@ -6761,6 +6988,9 @@ mod tests;
 
 #[cfg(test)]
 mod hosting_tests;
+
+#[cfg(test)]
+mod light_tests;
 
 #[cfg(test)]
 mod text_field_tests;

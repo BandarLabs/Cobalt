@@ -400,6 +400,12 @@ const TERMINAL_SIZE: FontSize = FontSize::Terminal;
 pub struct DisplayMetrics {
     pub width: i32,
     pub height: i32,
+    /// The density the interface is laid out at.
+    ///
+    /// The panel's own on a six inch reader, and a little above it on a
+    /// larger one, so that a millimetre asked for here is drawn larger than
+    /// life where the panel is read from further away. Build it with
+    /// [`Self::for_panel`] rather than from a profile's figure directly.
     pub pixels_per_inch: i32,
     /// The reader's preferred text size, supplied by the runtime.
     pub text_scale: TextScale,
@@ -586,7 +592,77 @@ impl Default for DisplayMetrics {
     }
 }
 
+/// How much larger than life the interface is drawn on a panel, in percent.
+///
+/// Every size in this crate is a physical one, and for a long time that was
+/// the whole rule: a button ten millimetres tall on a six inch Clara was ten
+/// millimetres tall on a ten inch Elipsa. It is the right rule for a finger
+/// and the wrong one for an eye. A larger reader is held further away, in two
+/// hands or propped on a table, so the same ten millimetres reads smaller on
+/// it, and the bars that are a comfortable ninth of a Clara were a thin strip
+/// across the top of an Elipsa with small type under it.
+///
+/// So the interface grows with the panel, by about four per cent for each
+/// centimetre the panel is wider than a six inch one: nothing on a Clara or a
+/// Nia, six per cent on a seven inch Libra, eleven on an eight inch Sage, a
+/// quarter on the Elipsa. That is well short of proportional, which would
+/// draw a ten inch reader's controls for somebody across the room, and it
+/// lands the Elipsa where a tablet sits against a phone. It never goes below
+/// life size, because a target smaller than a finger is wrong at any
+/// distance, and it stops at 130 per cent.
+///
+/// The short side is the measure, so the answer is the same whichever way up
+/// the panel is described.
+#[must_use]
+pub const fn interface_scale_percent(width: i32, height: i32, pixels_per_inch: i32) -> i32 {
+    if pixels_per_inch <= 0 {
+        return 100;
+    }
+    let short = if width < height { width } else { height };
+    let short_tenth_mm = short * 254 / pixels_per_inch;
+    let over = short_tenth_mm - SIX_INCH_SHORT_SIDE_TENTH_MM;
+    if over <= 0 {
+        return 100;
+    }
+    let percent = 100 + over * 38 / 1000;
+    if percent > 130 {
+        130
+    } else {
+        percent
+    }
+}
+
+/// The short side of a six inch three-by-four panel, with the half
+/// millimetre the 212 and 300 pixel per inch ones differ by.
+const SIX_INCH_SHORT_SIDE_TENTH_MM: i32 = 910;
+
 impl DisplayMetrics {
+    /// The metrics a panel is laid out with, from what the panel is.
+    ///
+    /// `pixels_per_inch` here is the panel's own. The density that comes back
+    /// in [`Self::pixels_per_inch`] is that raised by
+    /// [`interface_scale_percent`], which is how the interface grows on a
+    /// larger reader: every measure in this crate goes through the density, so
+    /// type, spacing, bars and targets all grow together and keep their
+    /// proportions. The runtime sends an application these same numbers, so an
+    /// application that measures a page for itself measures the page the
+    /// runtime draws, whichever release of this crate it was built against.
+    #[must_use]
+    pub const fn for_panel(
+        width: i32,
+        height: i32,
+        pixels_per_inch: i32,
+        text_scale: TextScale,
+    ) -> Self {
+        let percent = interface_scale_percent(width, height, pixels_per_inch);
+        Self {
+            width,
+            height,
+            pixels_per_inch: (pixels_per_inch * percent + 50) / 100,
+            text_scale,
+        }
+    }
+
     /// The logical viewport for this orientation.
     #[must_use]
     pub const fn oriented(mut self, orientation: Orientation) -> Self {
@@ -1454,6 +1530,11 @@ pub enum CellStyle {
     CrosswordBlock,
     /// Joined white crossword square with a restrained active-word highlight.
     Crossword,
+    /// A crossword square whose letter was checked and is wrong: drawn as
+    /// [`Self::Crossword`] with [`CellTone::Struck`]'s stroke across it. A
+    /// style of its own rather than a flag on that one, so every square
+    /// without the mark describes itself exactly as it always has.
+    CrosswordStruck,
     #[default]
     Board,
     /// A shaded playable square on a conventional draughts board.
@@ -3211,13 +3292,59 @@ fn layout_status_band(status: &Status, metrics: &DisplayMetrics, layout: &mut La
 
 /// The size a screen's own title is set at, in the bar at the top.
 ///
-/// Body, not [`FontSize::Title`]. The bar names the screen you are already
-/// looking at; it is a label, not a headline, and at title size it was the
-/// loudest thing on every page, louder than the first heading of the content
-/// beneath it. Kobo's own reader sets its bar at about the size of its body
-/// text for the same reason. An overlay's title keeps the larger size, because
-/// an overlay has no content above it to compete with.
-const BAR_TITLE: FontSize = FontSize::Body;
+/// Title, which the typesetter sets in the heading cut. It was Title once
+/// before, at 4.2 millimetres under a 5.4 millimetre page heading, and came
+/// down to Body because two loud lines a centimetre apart gave every screen
+/// two titles. Body turned out to be the other mistake: in the weight and
+/// size of every row beneath it the bar read as one more line of the list,
+/// and the top of the screen had no anchor at all. Since then the scale has
+/// come down round it. Title is 3.8 millimetres and a page's heading 4.6, so
+/// the bar names the screen in the cut a book sets its running head in and
+/// the heading under it still leads the page.
+const BAR_TITLE: FontSize = FontSize::Title;
+
+/// How thick the line under the top bar is when it carries an accent, in
+/// tenths of a millimetre.
+///
+/// A rule is three tenths, which is two pixels of colour on a panel that
+/// resolves colour at half its grey resolution: a line that thin comes out
+/// grey with a fringe. Eight tenths is five colour pixels, enough to read as
+/// the colour it is, and about what the stock reader draws under its current
+/// tab. The extra is taken upwards out of the bar, so nothing under it moves.
+const BAR_ACCENT_TENTH_MM: i32 = 8;
+
+/// Where the accent is painted, given the rule under the bar: the same foot
+/// and the same width, thickened upwards into the bar.
+fn bar_accent_rect(rule: Rect, metrics: &DisplayMetrics) -> Rect {
+    let thickness = max(rule.height, metrics.tenth_mm(BAR_ACCENT_TENTH_MM));
+    Rect {
+        y: rule.y + rule.height - thickness,
+        height: thickness,
+        ..rule
+    }
+}
+
+/// How far a bar control's target hangs outside the margin so that the ink
+/// of its mark ends on it.
+struct BarHang {
+    /// For the way back, whose arrow is a narrow stroke in the middle of its
+    /// box.
+    back: i32,
+    /// For a picture, which fills its box.
+    picture: i32,
+}
+
+/// See [`BarHang`]. The mark is drawn in the middle three fifths of its
+/// target ([`bar_mark`]), and the arrow's stroke begins three eighths of the
+/// way across that.
+const fn bar_mark_hang(control: i32) -> BarHang {
+    let mark = control * 3 / 5;
+    let picture = (control - mark) / 2;
+    BarHang {
+        back: picture + mark * 3 / 8 - mark / 24,
+        picture,
+    }
+}
 
 fn layout_top_bar(
     top_bar: &TopBar,
@@ -3248,13 +3375,20 @@ fn layout_top_bar(
     // here rather than at each control, because every one of them is centred
     // against the same height.
     let control = min(metrics.touch_target_default(), height);
+    let hang = bar_mark_hang(control);
     let mut title_x = margin;
     let mut title_width = width;
     if chrome.back {
+        // The arrow stands on the margin, where the clock above it and the
+        // page under it begin, and its target reaches out towards the bezel
+        // to put it there. Centred in a square that started at the margin it
+        // stood a third of a centimetre in from everything else on the
+        // screen, a mark belonging to neither the edge nor the title.
+        let x = max(0, margin - hang.back);
         layout.nodes.push(LayoutNode {
             id: top_bar.id,
             rect: Rect {
-                x: margin,
+                x,
                 y: top + (height - control) / 2,
                 width: control,
                 height: control,
@@ -3262,14 +3396,27 @@ fn layout_top_bar(
             kind: LayoutKind::Back,
             text_lines: Vec::new(),
         });
-        let taken = control.saturating_add(metrics.space(Space::Small));
+        let taken = (x + control).saturating_sub(margin);
         title_x = title_x.saturating_add(taken);
         title_width = title_width.saturating_sub(taken);
     }
     // Right to left, in the order they were added, so adding a control never
     // moves the one that was already there: a reader who knows where "Aa" is
     // must still find it there on the next screen that carries it.
-    let mut action_right = metrics.width - margin;
+    //
+    // A picture's ink ends on the margin too, under the battery, so the first
+    // target starts a little outside it. Words already end where their box
+    // does and are left where they were.
+    let leads_with_picture = top_bar
+        .actions
+        .first()
+        .is_some_and(|action| action.glyph.is_some());
+    let mut action_right = metrics.width - margin
+        + if leads_with_picture {
+            min(hang.picture, margin)
+        } else {
+            0
+        };
     for action in top_bar.actions.iter().take(MAX_BAR_ACTIONS) {
         let wanted = if action.glyph.is_some() {
             // Square. A picture has no natural width to measure, and a target
@@ -3343,7 +3490,12 @@ fn layout_top_bar(
             width: metrics.width,
             height: metrics.rule_thickness(),
         },
-        kind: LayoutKind::Divider,
+        // Its own kind and not a plain divider, so the painter can tell the
+        // one rule that may carry a screen's accent from every other rule on
+        // the page. It is still one node where there was one: applications'
+        // routes address a screen's nodes by position, and a second node for
+        // the accent moved every one of them along by a place.
+        kind: LayoutKind::BarRule,
         text_lines: Vec::new(),
     });
     // Where the bar ends, not how tall it is. Returning the height was right
@@ -4833,6 +4985,18 @@ pub enum CellTone {
     Shaded,
     /// A faint label on paper: the letter has been tried and is not used.
     Faded,
+    /// The letter kept, with a stroke of ink from the lower left corner to
+    /// the upper right: a crossword's letter that was checked and is wrong.
+    ///
+    /// The way a solver marks a checked grid in pen, and the way a puzzle
+    /// app draws it: the wrong letter stays readable under the stroke, so
+    /// the reader sees what they wrote as well as that it is wrong, and the
+    /// stroke runs clear of the clue number in the upper left. Only a
+    /// crossword square draws it. Any other cell is drawn plain, because a
+    /// word game's tile already says what its letter is with its ink.
+    ///
+    /// Sent from protocol 18, a release later than the other tones.
+    Struck,
 }
 
 impl CellTone {
@@ -4844,6 +5008,7 @@ impl CellTone {
             Self::Solid => 1,
             Self::Shaded => 2,
             Self::Faded => 3,
+            Self::Struck => 4,
         }
     }
 
@@ -4855,8 +5020,16 @@ impl CellTone {
             1 => Some(Self::Solid),
             2 => Some(Self::Shaded),
             3 => Some(Self::Faded),
+            4 => Some(Self::Struck),
             _ => None,
         }
+    }
+
+    /// Whether a word game's tile or key changes its ink for this tone. A
+    /// struck letter belongs to a crossword square, and a tile given one is
+    /// drawn as a plain square would be.
+    const fn tints_tile(self) -> bool {
+        matches!(self, Self::Solid | Self::Shaded | Self::Faded)
     }
 }
 
@@ -5896,6 +6069,11 @@ pub enum LayoutKind {
     PagedList,
     TopBar,
     TopBarTitle,
+    /// The line that closes the top bar. A rule like any other on a grey
+    /// panel and under a screen with no accent; on a colour panel a screen's
+    /// accent is drawn here, heavier, rising into the bar from the rule's
+    /// own foot.
+    BarRule,
     /// Emitted only by the runtime, never by an application.
     Back,
     BarAction(ActionId),
@@ -5955,6 +6133,11 @@ pub enum LayoutKind {
     /// A digit the solver entered rather than one the puzzle gave: the same
     /// size, in grey, the way a pencilled answer sits beside a printed clue.
     PencilEntry(bool),
+    /// An entered digit the solution disagrees with: set as
+    /// [`Self::PencilEntry`] is, then struck through in ink over the grey,
+    /// as a checked answer is marked in pen over pencil. Struck in paper in
+    /// the selected square, where the digit is reversed out too.
+    PencilWrong(bool),
     /// The three nested squares and four connectors behind a Morris board.
     MorrisBoard,
     /// A ring around a selected cell that draws no ground of its own.
@@ -9371,6 +9554,8 @@ fn layout_node(
                     }
                 } else if crossword_board && cell.label == "#" {
                     CellStyle::CrosswordBlock
+                } else if crossword_board && cell.tone == CellTone::Struck {
+                    CellStyle::CrosswordStruck
                 } else if crossword_board {
                     CellStyle::Crossword
                 } else if morris_board {
@@ -9411,7 +9596,7 @@ fn layout_node(
                     && cell.label.trim().is_empty()
                 {
                     CellStyle::EmptyPad
-                } else if cell.tone != CellTone::Plain && cell.glyph.is_none() {
+                } else if cell.tone.tints_tile() && cell.glyph.is_none() {
                     // Only a plain square or a key takes a tone. The other
                     // boards already say what their squares are with the
                     // colour of the square itself.
@@ -9623,7 +9808,10 @@ fn layout_node(
                             // letter has the rest but a tenth at the foot, so
                             // it is set as large as a filled-in letter is
                             // written, a little below the middle.
-                            let letter = if style == CellStyle::Crossword {
+                            let letter = if matches!(
+                                style,
+                                CellStyle::Crossword | CellStyle::CrosswordStruck
+                            ) {
                                 let inset = rect.height / 5;
                                 Rect {
                                     x: rect.x,
@@ -9662,6 +9850,7 @@ fn layout_node(
                                         CellStyle::Board
                                             | CellStyle::BoardDark
                                             | CellStyle::Crossword
+                                            | CellStyle::CrosswordStruck
                                     )),
                                 },
                                 text_lines: vec![cell.label.clone()],
@@ -16351,7 +16540,7 @@ fn validate_layout_nodes(layout: &Layout, metrics: &DisplayMetrics, issues: &mut
         };
         let scale = if matches!(
             node.kind,
-            LayoutKind::PencilNumber(_) | LayoutKind::PencilEntry(_)
+            LayoutKind::PencilNumber(_) | LayoutKind::PencilEntry(_) | LayoutKind::PencilWrong(_)
         ) {
             pencil::label_style(node).1
         } else if matches!(
@@ -16388,7 +16577,9 @@ fn validate_layout_nodes(layout: &Layout, metrics: &DisplayMetrics, issues: &mut
             let leading_allowance = if rows == 1
                 && matches!(
                     node.kind,
-                    LayoutKind::PencilNumber(_) | LayoutKind::PencilEntry(_)
+                    LayoutKind::PencilNumber(_)
+                        | LayoutKind::PencilEntry(_)
+                        | LayoutKind::PencilWrong(_)
                 ) {
                 (metrics.rule_thickness() * 2).max(node.rect.height / 6)
             } else {
@@ -16560,7 +16751,9 @@ fn layout_text_style(node: &LayoutNode) -> Option<(FontSize, Face)> {
     let size = match node.kind {
         LayoutKind::Heading(level) => FontSize::for_heading_level(level),
         LayoutKind::CellLabel(true) | LayoutKind::ToneLabel(_, true) => board_label_size(node),
-        LayoutKind::PencilNumber(_) | LayoutKind::PencilEntry(_) => pencil::label_style(node).0,
+        LayoutKind::PencilNumber(_) | LayoutKind::PencilEntry(_) | LayoutKind::PencilWrong(_) => {
+            pencil::label_style(node).0
+        }
         LayoutKind::FieldCount => field_count_style(node).0,
         LayoutKind::CellLabel(false) | LayoutKind::ToneLabel(_, false) => key_label_style(node).0,
         LayoutKind::TopBarTitle => BAR_TITLE,
@@ -17195,6 +17388,22 @@ fn paint_layout(
     // each paragraph's edge came out as a dashed line down the page, broken at
     // every byline. Never across more than the space between two blocks, so a
     // thread split by anything else stays split.
+    // A bar called up over the page is drawn over it, and clears what it
+    // leaves showing of a line it cut (see `cover_cut_line`). Whether a line
+    // runs across its foot is read from the layout as well as the pixels: a
+    // repaint of only the strip under the bar has no page left above that
+    // row to look at.
+    let covers_page = screen.auto_hide_top_bar && chrome.status.is_none();
+    let cut_top = bar_foot.map(|foot| foot.saturating_add(metrics.rule_thickness()));
+    let straddled = cut_top.is_some_and(|top| {
+        layout.nodes.iter().any(|node| {
+            !matches!(
+                node.kind,
+                LayoutKind::TopBar | LayoutKind::BarRule | LayoutKind::Scrim { .. }
+            ) && node.rect.y < top
+                && node.rect.y.saturating_add(node.rect.height) > top
+        })
+    });
     let mut quote_join = vec![None; layout.nodes.len()];
     let mut last_quote: Option<(i32, u8)> = None;
     for (index, node) in layout.nodes.iter().enumerate() {
@@ -17226,6 +17435,17 @@ fn paint_layout(
                         .saturating_sub(top),
                 }
             }
+            // The paper it may lay over a cut line lies below its rectangle,
+            // and a repaint of only that strip redraws the line, so the bar
+            // has to be painted with it to clear the line again.
+            LayoutKind::TopBar if covers_page => Rect {
+                height: node
+                    .rect
+                    .height
+                    .saturating_add(metrics.rule_thickness())
+                    .saturating_add(cover_reach(prose)),
+                ..node.rect
+            },
             _ => node.rect,
         };
         if reach.intersection(clip).is_none() {
@@ -17620,7 +17840,11 @@ fn paint_layout(
             // ruled squares and an empty cell stays paper white. Filling would
             // make every move a full-cell change, which is slow on E Ink and
             // looks like a mistake.
-            LayoutKind::Cell(_, CellStyle::Crossword, selected) => {
+            LayoutKind::Cell(
+                _,
+                style @ (CellStyle::Crossword | CellStyle::CrosswordStruck),
+                selected,
+            ) => {
                 if selected {
                     fill_clipped(surface, node.rect, palette.selection_field(), clip);
                 }
@@ -17650,6 +17874,18 @@ fn paint_layout(
                     tone::INK,
                     clip,
                 );
+                // Drawn before the letter, which is set over it in the same
+                // ink, so the letter is whole and the stroke shows round it.
+                if style == CellStyle::CrosswordStruck {
+                    draw_struck(
+                        surface,
+                        node.rect,
+                        metrics.tenth_mm(STRUCK_WEIGHT_TENTH_MM),
+                        rule * 2,
+                        tone::INK,
+                        clip,
+                    );
+                }
             }
             LayoutKind::CrosswordBoard => {
                 stroke_clipped(
@@ -17903,7 +18139,9 @@ fn paint_layout(
                     CellTone::Faded => {
                         stroke_clipped(surface, node.rect, tone::RULE_LIGHT, rule, clip);
                     }
-                    CellTone::Plain => stroke_clipped(surface, node.rect, tone::RULE, rule, clip),
+                    CellTone::Plain | CellTone::Struck => {
+                        stroke_clipped(surface, node.rect, tone::RULE, rule, clip);
+                    }
                 }
                 if selected && cell_tone != CellTone::Solid {
                     stroke_clipped(surface, node.rect, tone::INK, rule * 2, clip);
@@ -17939,7 +18177,7 @@ fn paint_layout(
                         metrics.rule_thickness(),
                         clip,
                     ),
-                    CellTone::Plain => {
+                    CellTone::Plain | CellTone::Struck => {
                         fill_rounded_clipped(surface, node.rect, radius, tone::SURFACE, clip);
                     }
                 }
@@ -18052,7 +18290,7 @@ fn paint_layout(
                     clip,
                 );
             }
-            LayoutKind::PencilEntry(inverted) => {
+            LayoutKind::PencilEntry(inverted) | LayoutKind::PencilWrong(inverted) => {
                 let (size, scale) = pencil::label_style(&node);
                 with_text_scale(scale, || {
                     draw_centered(
@@ -18068,6 +18306,19 @@ fn paint_layout(
                         clip,
                     );
                 });
+                // Over the digit rather than under it: a grey digit set on
+                // an ink stroke cut a pale notch out of the stroke, which read
+                // as the digit having been written after the check.
+                if matches!(node.kind, LayoutKind::PencilWrong(_)) {
+                    draw_struck(
+                        surface,
+                        node.rect,
+                        metrics.tenth_mm(STRUCK_WEIGHT_TENTH_MM),
+                        0,
+                        if inverted { tone::PAPER } else { tone::INK },
+                        clip,
+                    );
+                }
             }
             LayoutKind::PencilNumber(inverted) => {
                 let (size, scale) = pencil::label_style(&node);
@@ -18161,7 +18412,7 @@ fn paint_layout(
                 let ink = match cell_tone {
                     CellTone::Solid => tone::PAPER,
                     CellTone::Faded => TILE_FADED_INK,
-                    CellTone::Plain | CellTone::Shaded => tone::INK,
+                    CellTone::Plain | CellTone::Shaded | CellTone::Struck => tone::INK,
                 };
                 with_text_scale(scale, || {
                     draw_centered(surface, &node.text_lines, node.rect, size, ink, clip);
@@ -18442,7 +18693,26 @@ fn paint_layout(
             // bar stays paper, because two coloured bands would frame every
             // screen in the same colour and the content between them would
             // be the quietest thing on the panel.
-            LayoutKind::TopBar => fill_clipped(surface, node.rect, palette.bar(), clip),
+            LayoutKind::TopBar => {
+                // Only a bar called up over the page can cut through a line:
+                // everywhere else the page starts below it. A line that
+                // merely starts at its foot was not cut, and is left whole.
+                // The row above the foot is still the page's here, since the
+                // page is painted before the bar; when this repaint did not
+                // draw that row, the layout says instead.
+                let cut = covers_page
+                    && cut_top.is_some_and(|top| bar_cuts_a_line(surface, top, clip, straddled));
+                fill_clipped(surface, node.rect, palette.bar(), clip);
+                if cut {
+                    cover_cut_line(surface, node.rect, metrics, prose, clip);
+                }
+            }
+            LayoutKind::BarRule => match palette.bar_rule() {
+                Some(accent) => {
+                    fill_clipped(surface, bar_accent_rect(node.rect, metrics), accent, clip);
+                }
+                None => fill_clipped(surface, node.rect, tone::RULE, clip),
+            },
             LayoutKind::NavBar => fill_clipped(surface, node.rect, tone::PAPER, clip),
             // Paper, not surface. The band is the quietest thing on the panel
             // and a tinted strip across the top of every screen is a permanent
@@ -20383,9 +20653,164 @@ fn draw_caret(surface: &mut Surface, rect: Rect, side: Side, clip: Rect) {
     }
 }
 
+/// Clears what is left showing of a line the top bar was called up over.
+///
+/// The bar is drawn over the page rather than pushing it down, so the page
+/// never moves, and its foot falls wherever it falls: through a heading, or
+/// just above a line's last few pixels. What showed under the rule was half
+/// a heading or a row of descenders, which reads as a rendering fault. The
+/// paper under the bar now reaches down to the first row with no ink on it,
+/// so every line is either whole or gone, and the bar, its rule and its
+/// controls stay exactly where they are.
+///
+/// Read from the pixels already drawn rather than from each node's lines,
+/// because every kind of node sets its lines its own way, and an application
+/// drawing a pattern chart or a poem is owed the same as a book. Kept to two
+/// heading lines: a picture under the bar has no clean row to stop at, and
+/// one of those is left alone rather than cut into.
+fn cover_cut_line(
+    surface: &mut Surface,
+    bar: Rect,
+    metrics: &DisplayMetrics,
+    prose: Face,
+    clip: Rect,
+) {
+    let top = bar
+        .y
+        .saturating_add(bar.height)
+        .saturating_add(metrics.rule_thickness());
+    let reach = cover_reach(prose);
+    let width = surface.width;
+    let height = i32::try_from(surface.height).unwrap_or(i32::MAX);
+    // Paper, or the tint under a marked passage: anything else is ink.
+    let clear = |y: i32| {
+        if y < 0 || y >= height {
+            return true;
+        }
+        let start = usize::try_from(y).unwrap_or(0).saturating_mul(width);
+        surface
+            .pixels
+            .get(start..start.saturating_add(width))
+            .is_none_or(|row| {
+                row.iter()
+                    .all(|&grey| grey == tone::PAPER || grey == tone::SURFACE)
+            })
+    };
+    let Some(foot) = (top..top.saturating_add(reach)).find(|&y| clear(y)) else {
+        return;
+    };
+    if foot > top {
+        fill_clipped(
+            surface,
+            Rect {
+                x: 0,
+                y: top,
+                width: i32::try_from(width).unwrap_or(i32::MAX),
+                height: foot - top,
+            },
+            tone::PAPER,
+            clip,
+        );
+    }
+}
+
+/// How far below its rule a bar over the page may clear a cut line: two
+/// heading lines, so a picture under it is never cut into.
+fn cover_reach(prose: Face) -> i32 {
+    FontSize::Heading
+        .line_height()
+        .max(FontSize::Heading.line_height_in(prose))
+        .saturating_mul(2)
+}
+
+/// Whether a line of the page runs across `top`, the first row under a bar
+/// called up over it, so the bar cut it.
+///
+/// Read from the row above `top` while it is still the page's, before the
+/// bar is painted over it. A repaint that did not draw that row has stale
+/// pixels there, and goes by `straddled`: whether a node of the layout spans
+/// the row.
+fn bar_cuts_a_line(surface: &Surface, top: i32, clip: Rect, straddled: bool) -> bool {
+    let above = top.saturating_sub(1);
+    if above >= clip.y && above < clip.y.saturating_add(clip.height) {
+        !row_is_paper(surface, above, clip)
+    } else {
+        straddled
+    }
+}
+
+/// Whether row `y` holds only paper, or the tint under a marked passage,
+/// across the columns `clip` covers.
+fn row_is_paper(surface: &Surface, y: i32, clip: Rect) -> bool {
+    let Ok(row) = usize::try_from(y) else {
+        return true;
+    };
+    let left = usize::try_from(clip.x.max(0)).unwrap_or(0);
+    let right = usize::try_from(clip.x.saturating_add(clip.width).max(0))
+        .unwrap_or(0)
+        .min(surface.width);
+    let start = row.saturating_mul(surface.width);
+    surface
+        .pixels
+        .get(start.saturating_add(left)..start.saturating_add(right))
+        .is_none_or(|pixels| {
+            pixels
+                .iter()
+                .all(|&grey| grey == tone::PAPER || grey == tone::SURFACE)
+        })
+}
+
 fn fill_clipped(surface: &mut Surface, rect: Rect, paint: impl Into<Paint>, clip: Rect) {
     if let Some(rect) = rect.intersection(clip) {
         surface.fill_rect_paint(rect, paint.into());
+    }
+}
+
+/// How heavy the stroke through a checked, wrong letter or digit is: a pen
+/// line, a little lighter than the stem of the letter it crosses, so the
+/// letter stays the thing read and the stroke is the thing noticed.
+const STRUCK_WEIGHT_TENTH_MM: i32 = 5;
+
+/// Strikes a square through from its lower left corner to its upper right,
+/// the way a checked grid is marked in pen, with round ends that stop just
+/// inside the square's rules.
+///
+/// Lower left to upper right because a crossword's clue number sits in the
+/// upper left, and a stroke the other way would run through it. Blended at
+/// its edges as the letters are: a stepped diagonal costs the panel the same
+/// waveform as a smooth one and looks like a fault rather than a mark.
+fn draw_struck(surface: &mut Surface, square: Rect, weight: i32, inset: i32, ink: u8, clip: Rect) {
+    let Some(area) = square.intersection(clip) else {
+        return;
+    };
+    let half = f64::from(weight.max(1)) / 2.0;
+    let end = f64::from(inset) + half;
+    let (x0, y0) = (
+        f64::from(square.x) + end,
+        f64::from(square.y + square.height) - end,
+    );
+    let (x1, y1) = (
+        f64::from(square.x + square.width) - end,
+        f64::from(square.y) + end,
+    );
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let length = dx.mul_add(dx, dy * dy);
+    if length <= 0.0 {
+        return;
+    }
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let along = (px - x0).mul_add(dx, (py - y0) * dy) / length;
+            let along = along.clamp(0.0, 1.0);
+            let distance = (along.mul_add(dx, x0) - px).hypot(along.mul_add(dy, y0) - py);
+            let coverage = (half + 0.5 - distance).clamp(0.0, 1.0);
+            if coverage > 0.0 {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let alpha = (coverage * 255.0).round() as u8;
+                surface.blend(x, y, ink, alpha);
+            }
+        }
     }
 }
 
@@ -20653,7 +21078,7 @@ fn draw_point_number(
             tone::INK
         }
         CellTone::Faded => tone::RULE,
-        CellTone::Plain => tone::MUTED,
+        CellTone::Plain | CellTone::Struck => tone::MUTED,
     };
     draw_centered(surface, &node.text_lines, field, size, ink, clip);
 }
@@ -21500,6 +21925,9 @@ mod controls_tests;
 
 #[cfg(test)]
 mod tile_tests;
+
+#[cfg(test)]
+mod struck_tests;
 
 #[cfg(test)]
 mod choice_tests;

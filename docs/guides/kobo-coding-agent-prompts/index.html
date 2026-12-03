@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Answer coding agent prompts from a Kobo</title>
+<meta name="description" content="When Claude Code or Codex stops to ask whether it may run something, answer from a Kobo on your desk with Sidekick.">
+<link rel="canonical" href="https://bandarlabs.github.io/Cobalt/guides/kobo-coding-agent-prompts/">
+<link rel="icon" href="../../logo.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Cobalt">
+<meta property="og:title" content="Answer coding agent prompts from a Kobo">
+<meta property="og:description" content="When Claude Code or Codex stops to ask whether it may run something, answer from a Kobo on your desk with Sidekick.">
+<meta property="og:url" content="https://bandarlabs.github.io/Cobalt/guides/kobo-coding-agent-prompts/">
+<meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Answer coding agent prompts from a Kobo">
+<meta name="twitter:description" content="When Claude Code or Codex stops to ask whether it may run something, answer from a Kobo on your desk with Sidekick.">
+<meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Answer coding agent prompts from a Kobo",
+  "description": "When Claude Code or Codex stops to ask whether it may run something, answer from a Kobo on your desk with Sidekick.",
+  "url": "https://bandarlabs.github.io/Cobalt/guides/kobo-coding-agent-prompts/",
+  "publisher": {
+    "@type": "Organization",
+    "name": "Cobalt"
+  }
+}
+</script>
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap">
+    <a class="brand" href="../../"><img src="../../logo.svg" alt="Cobalt" width="81" height="34"></a>
+    <nav class="top" aria-label="Main navigation">
+      <a href="../../#apps">Apps</a>
+      <a class="active" href="../../guides/">Guides</a>
+      <a href="../../install/">Install</a>
+      <a href="../../developers.html">Developers</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="page-head wrap">
+    <p class="crumb"><a href="../">Guides</a></p>
+    <h1>Answer coding agent prompts from a Kobo</h1>
+    <p class="lede">When Claude Code or Codex stops to ask whether it may run something, answer from a Kobo on your desk with Sidekick.</p>
+  </div>
+  <div class="wrap guide-body">
+    <article class="guide prose">
+<p>When Claude Code or Codex stops to ask "may I run this?", Sidekick shows the question on your Kobo. A helper on your computer catches it through the agent's own hooks, and your answer goes back to the terminal that asked.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo with Cobalt and Sidekick, on the same Wi-Fi as your computer.</li>
+  <li>The <code>kobo</code> command on your computer, and Claude Code or Codex.</li>
+</ul>
+
+<h2>Set it up</h2>
+<ol>
+  <li>Set up the reader over USB, if you have not already: <code>kobo setup</code>.</li>
+  <li>Run <code>kobo sidekick init</code>. It writes the pairing for Sidekick, Deck and Paperterm onto the reader over Wi-Fi, so there is nothing to type there. The first time, close Cobalt on the reader and open it again afterwards so it trusts the computer.</li>
+  <li>Run <code>kobo sidekick setup claude</code> so Claude Code asks through Sidekick. Use <code>codex</code> instead of <code>claude</code> for Codex.</li>
+  <li>Run <code>kobo sidekick run</code> and leave it running, then open Sidekick on the reader.</li>
+</ol>
+<p><code>kobo sidekick test</code> sends the reader a harmless question and waits for your answer. <code>kobo sidekick status</code> says whether the helper is running and whether a reader is watching.</p>
+<p>If <code>init</code> cannot reach the reader, it prints an address and a six-character code. Enter them in Sidekick. <strong>Change pairing</strong> on the watching screen starts again.</p>
+
+<div class="guide-shots">
+<figure><span class="panel-shot"><img src="../../media/site/apps/sidekick/pairing.png" width="1072" height="1448" loading="lazy" alt="Pairing with a computer"></span><figcaption>Pairing with a computer</figcaption></figure>
+</div>
+<h2>Answer a question</h2>
+<ul>
+  <li>The reader shows the full command, which agent is asking, and from which terminal on which computer.</li>
+  <li>Choose <strong>Allow</strong>, <strong>Deny</strong> or <strong>Leave it for the terminal</strong>. Pressing Back also leaves it for the terminal.</li>
+  <li>A Claude Code question that comes with its own options shows each one with its description. If it allows several choices, tick them, then send. Codex sends permission requests only.</li>
+  <li>When several questions are waiting, a board lists them all. Each answer returns to the terminal that asked.</li>
+</ul>
+
+<div class="guide-shots">
+<figure><span class="panel-shot"><img src="../../media/site/apps/sidekick/asking.png" width="1072" height="1448" loading="lazy" alt="Allow, Deny, or leave it for the terminal"></span><figcaption>Allow, Deny, or leave it for the terminal</figcaption></figure>
+</div>
+<h2>When the reader is not there</h2>
+<p>The top of the screen says <strong>Watching</strong> only while the computer answers. When it does not, Sidekick says <strong>Not connected</strong> and why, and your agents ask at their terminals as usual. A question asked while no reader has been in touch for a minute goes straight back to the terminal.</p>
+<p>The connection uses TLS with the certificate <code>init</code> put on the reader, and every request carries the pairing code. Nobody else on the network can see or answer your questions.</p>
+
+<h2>Away from your desk</h2>
+<p>When the computer is on a tailnet, <code>init</code> also gives the reader the computer's tailnet name. That works from any network while Tailscale is on at both ends. <code>kobo sidekick init --tailnet</code> gives the tailnet name alone. See <a href="../kobo-home-network/">Reach your own servers and computer from a Kobo</a>.</p>
+
+<h2>What has not been tried yet</h2>
+<p>On a Clara BW, requests sent through the hook command Claude Code runs were shown and answered, from a Mac on the same Wi-Fi. Codex's requests have not been recorded on a reader. No reader has run Sidekick from another network yet.</p>
+    </article>
+    <dl class="guide-facts">
+      <div><dt>Apps</dt><dd><a href="../../apps/sidekick/">Sidekick</a></dd></div>
+      <div><dt>Tried on</dt><dd>Kobo Clara BW, on the same Wi-Fi as a Mac. Requests sent through the hook command Claude Code runs were shown on it and answered with Allow.</dd></div>
+    </dl>
+    <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>
+  </div>
+</main>
+<footer>
+  <div class="wrap">
+    <div>
+      <p>Cobalt is an independent project, not affiliated with Rakuten Kobo. Bluetooth, Wi-Fi and Kobo are trademarks of their owners; see <a href="https://github.com/BandarLabs/Cobalt/blob/main/TRADEMARKS.md">trademarks</a>.</p>
+      <p>AGPL-3.0. Source at <a href="https://github.com/BandarLabs/Cobalt">BandarLabs/Cobalt</a>.</p>
+    </div>
+    <nav aria-label="Footer navigation">
+      <a href="../../">Home</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://www.reddit.com/r/CobaltForKobo/">Community</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

@@ -212,6 +212,9 @@ const MAX_RECENT: usize = 6;
 /// How many steps back the application remembers.
 const MAX_TRAIL: usize = 8;
 
+/// Try again on a catalog page that could not be fetched.
+const RETRY_FEED: &str = "retry-feed";
+
 /// The store key the added-catalog registry is written under.
 const REGISTRY_KEY: &str = "catalogs";
 /// The store key naming which catalog was open when the reader last left.
@@ -419,6 +422,10 @@ enum FeedPurpose {
     More,
     /// One catalog's share of a search run against every catalog at once.
     Federated { catalog: usize },
+    /// The page on top of the stack fetched again because it was showing its
+    /// saved copy. It replaces that page where it stands, and a failure
+    /// leaves the saved copy as it was.
+    Reload,
 }
 
 struct CachedFeed {
@@ -746,6 +753,9 @@ struct Gutenbird {
     restored: bool,
     problem: Option<String>,
     trouble: Option<Failure>,
+    /// The page that could not be fetched, and what it was for, so that Try
+    /// again asks for that page rather than for something else.
+    failed_feed: Option<(String, FeedPurpose)>,
 
     /// Publications on the current shelf page still to fetch a cover for,
     /// most recently queued first, with attempts already spent.
@@ -854,6 +864,7 @@ impl Default for Gutenbird {
             restored: false,
             problem: None,
             trouble: None,
+            failed_feed: None,
             wanted: Vec::new(),
             covers: Vec::new(),
             looking: Vec::new(),
@@ -887,6 +898,33 @@ impl Default for Gutenbird {
 }
 
 impl Gutenbird {
+    /// Whether the page on screen is being fetched again behind itself. It
+    /// stays readable meanwhile rather than turning into a skeleton.
+    fn reloading(&self) -> bool {
+        matches!(self.task, Some((_, Awaiting::Feed(FeedPurpose::Reload, _))))
+    }
+
+    /// Fetches the page on top of the shelf again if it is a saved copy.
+    ///
+    /// A page restored while the reader was offline said "Reconnect to
+    /// refresh", and coming back to Gutenbird on Wi-Fi left it saying so
+    /// with nothing on screen able to refresh it. Asked when the shelf is
+    /// shown again, quietly, and only when nothing else is being fetched.
+    fn refresh_saved_page(&mut self, context: &mut Context) {
+        if self.view != View::Shelf || self.task.is_some() {
+            return;
+        }
+        let Some(url) = self
+            .stack
+            .last()
+            .filter(|entry| entry.saved)
+            .map(|entry| entry.url.clone())
+        else {
+            return;
+        };
+        self.spawn_feed(context, url, FeedPurpose::Reload);
+    }
+
     fn awaiting_feed(&self) -> bool {
         matches!(
             self.task,
@@ -1617,6 +1655,7 @@ impl Gutenbird {
     fn spawn_feed(&mut self, context: &mut Context, url: String, purpose: FeedPurpose) {
         self.problem = None;
         self.trouble = None;
+        self.failed_feed = None;
         // The shelf's own work runs in lanes of its own and never holds the
         // slot this needs, but a page the reader has left is not worth
         // finishing, so its pictures are dropped rather than waited for.
@@ -1769,6 +1808,25 @@ impl Gutenbird {
                 self.view = View::Shelf;
                 self.want_covers(context);
                 self.hydrate_visible(context);
+            }
+            FeedPurpose::Reload => {
+                // Only over the page it was asked for: Back may have taken
+                // the reader somewhere else while it was on its way.
+                if let Some(entry) = self.stack.last_mut().filter(|entry| entry.url == base) {
+                    let mut fresh = StackEntry::fresh(feed, base).with_saved(restored);
+                    fresh.page = entry.page.min(shelf_pages(&fresh).saturating_sub(1));
+                    // The same books keep the covers already drawn rather
+                    // than going blank while they are fetched again.
+                    if fresh.feed.publications == entry.feed.publications {
+                        fresh.covers = std::mem::take(&mut entry.covers);
+                    }
+                    if fresh.feed.navigation == entry.feed.navigation {
+                        fresh.nav_covers = std::mem::take(&mut entry.nav_covers);
+                    }
+                    *entry = fresh;
+                    self.want_covers(context);
+                    self.hydrate_visible(context);
+                }
             }
             FeedPurpose::Federated { catalog } => {
                 let name = self.catalogs[catalog].name.clone();
@@ -2077,7 +2135,7 @@ impl Gutenbird {
                 },
             );
         }
-        if self.awaiting_feed() {
+        if self.awaiting_feed() && !self.reloading() {
             let metrics = context.metrics();
             for rows in (0..=SKELETON_ROWS).rev() {
                 let candidate = screen
@@ -2129,8 +2187,12 @@ impl Gutenbird {
     /// under it, and the page ended there: an owner on a train with three
     /// books downloaded was told the catalog was out of reach and nothing
     /// about the books that were not.
+    ///
+    /// Try again asks for the page that failed. It used to lead to the list
+    /// of catalogs, so the button named for retrying went somewhere else and
+    /// fetched nothing.
     fn failed_shelf(&self, screen: ScreenBuilder, failure: Failure) -> kobo_sdk::Screen {
-        let screen = screen.failure_state(failure, "catalogs");
+        let screen = screen.failure_state(failure, RETRY_FEED);
         if self.device_books().is_empty() {
             screen.build()
         } else {
@@ -4365,6 +4427,10 @@ fn main() -> ExitCode {
 }
 
 impl KoboApp for Gutenbird {
+    fn on_foreground(&mut self, context: &mut Context) {
+        self.refresh_saved_page(context);
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.shelf().list();
         context.store().load(REGISTRY_KEY);
@@ -4644,6 +4710,7 @@ impl KoboApp for Gutenbird {
                 self.stack.pop();
                 self.want_covers(context);
                 self.hydrate_visible(context);
+                self.refresh_saved_page(context);
             } else if self.view == View::Reading {
                 self.leave_book(context);
             } else if let Some(previous) = self.step_back() {
@@ -4696,6 +4763,17 @@ impl KoboApp for Gutenbird {
             } else {
                 current.saturating_sub(1)
             };
+            self.show(context);
+            return;
+        }
+        if action == action_id(RETRY_FEED) {
+            // Nothing left to retry means the page was fetched some other way
+            // since, and the catalog's front page is the honest thing to ask
+            // for again.
+            match self.failed_feed.take() {
+                Some((url, purpose)) => self.spawn_feed(context, url, purpose),
+                None => self.open_catalog(context),
+            }
             self.show(context);
             return;
         }
@@ -5010,12 +5088,18 @@ impl KoboApp for Gutenbird {
                 Awaiting::Feed(FeedPurpose::Federated { .. }, _) => {
                     self.advance_federated(context);
                 }
+                // Nothing the reader asked for failed: the saved copy stays
+                // up with the notice it already carries.
+                Awaiting::Feed(FeedPurpose::Reload, _) => {
+                    self.cached_feed = None;
+                }
                 // A row that could not be followed stays a row. It is already
                 // marked as examined, so the next page turn does not spend
                 // the radio asking again.
-                Awaiting::Feed(..) => {
+                Awaiting::Feed(purpose, url) => {
                     let failure = Failure::of(error);
                     self.trouble = Some(failure);
+                    self.failed_feed = Some((url, purpose));
                     self.problem = Some(failure.advice.to_owned());
                     if let Some(cache) = &mut self.cached_feed {
                         cache.failed = true;
@@ -5337,6 +5421,65 @@ mod tests {
             !says_saved(&app.shelf_screen(&context)),
             "a page fetched from the catalog was called a saved one"
         );
+    }
+
+    /// A shelf showing the saved copy of the catalog's first page, as it is
+    /// left after opening Gutenbird with no connection.
+    fn saved_shelf(context: &mut Context) -> Gutenbird {
+        let mut app = Gutenbird {
+            view: View::Shelf,
+            ..Gutenbird::default()
+        };
+        app.restored = true;
+        app.took_feed(
+            context,
+            two_publication_feed_json().as_bytes(),
+            FeedPurpose::Root { catalog: 0 },
+            BASE.to_owned(),
+        );
+        assert!(app.stack.last().expect("the saved page").saved);
+        app
+    }
+
+    #[test]
+    fn coming_back_to_a_saved_page_on_wifi_fetches_it_again_and_drops_the_notice() {
+        use kobo_sdk::KoboApp as _;
+        let mut context = Context::default();
+        let mut app = saved_shelf(&mut context);
+        app.on_foreground(&mut context);
+        let (task, _) = app.task.clone().expect("the page is fetched again");
+        assert!(app.reloading());
+        // The saved page stays readable while it is fetched.
+        let meanwhile = app.shelf_screen(&context);
+        assert!(says_saved(&meanwhile));
+        assert!(!format!("{meanwhile:?}").contains("Fetching the catalog"));
+
+        app.on_task(
+            &mut context,
+            task,
+            TaskOutcome::Completed(two_publication_feed_json().into_bytes()),
+        );
+        assert_eq!(app.stack.len(), 1);
+        assert!(!app.stack[0].saved);
+        assert!(!says_saved(&app.shelf_screen(&context)));
+    }
+
+    #[test]
+    fn a_saved_page_that_still_cannot_be_fetched_stays_as_it_was() {
+        use kobo_sdk::KoboApp as _;
+        let mut context = Context::default();
+        let mut app = saved_shelf(&mut context);
+        app.on_foreground(&mut context);
+        let (task, _) = app.task.clone().expect("the page is fetched again");
+        app.on_task(
+            &mut context,
+            task,
+            TaskOutcome::Failed(TaskError::Unreachable),
+        );
+        assert_eq!(app.stack.len(), 1);
+        assert!(app.stack[0].saved);
+        assert_eq!(app.problem, None);
+        assert!(says_saved(&app.shelf_screen(&context)));
     }
 
     fn says_saved(screen: &kobo_sdk::Screen) -> bool {
@@ -7513,6 +7656,50 @@ Please read this before you distribute or use this work.\n";
             );
             assert!(runner.app().cached_feed.is_none());
         }
+    }
+
+    #[test]
+    fn try_again_on_a_catalog_that_failed_fetches_that_page_again() {
+        let failed = "https://x/catalog/popular";
+        let mut app = Gutenbird::default();
+        app.go(View::Shelf);
+        app.spawn_feed(
+            &mut Context::default(),
+            failed.into(),
+            FeedPurpose::Push { catalog: 0 },
+        );
+        let task = app.task.as_ref().unwrap().0;
+        let key = app.cached_feed.as_ref().unwrap().key.clone();
+        let mut runner = AppRunner::new(app);
+        runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unreachable));
+        runner.store_result(StoreResult::Loaded { key, value: None });
+        let offered = format!("{:?}", runner.app().shelf_screen(&Context::default()));
+        assert!(
+            offered.contains("Try again")
+                && offered.contains(&format!("{:?}", action_id(super::RETRY_FEED))),
+            "the failure offers no way to fetch the page again: {offered}"
+        );
+        let asked: Vec<String> = runner
+            .action(action_id(super::RETRY_FEED))
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Spawn {
+                    work: Task::Fetch { url, .. },
+                    ..
+                } => Some(url),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            asked,
+            vec![failed.to_owned()],
+            "Try again asked for something else"
+        );
+        assert_eq!(
+            runner.app().view,
+            View::Shelf,
+            "Try again left the page it was retrying"
+        );
     }
 
     #[test]

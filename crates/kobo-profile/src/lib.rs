@@ -53,6 +53,73 @@ impl LightLayout {
     }
 }
 
+/// Whether the warmth of a reader's front light can be set, and through
+/// which control.
+///
+/// Warmth is a second setting beside the brightness: how much of the light
+/// comes from the amber lamps and how much from the white ones. Every reader
+/// that has it publishes it as one file named `color`, holding a whole number
+/// from 0 to the number in the file `max_color` beside it, which is 10 on
+/// every reader known. What differs from board to board is where that file
+/// lives and which end of it is the warm one, and neither can be read off the
+/// reader: the file looks the same whichever way it runs. So this is a
+/// profile fact, like the touch transform, and a reader without one is
+/// answered that its warmth cannot be set rather than driven on a guess that
+/// would turn the light the wrong way.
+///
+/// # Readers that have no mapping yet
+///
+/// Each of these needs one check with the reader in hand, both ends of the
+/// scale looked at, before it gets a variant here:
+///
+/// - The Elipsa 2E (389) and one hardware revision of the Libra 2 (388) carry
+///   a different light driver. Their file is
+///   `/sys/class/leds/aw99703-bl_FL1/color`, outside the backlight class
+///   this runtime opens its light from.
+/// - The Clara HD (376), the Libra H2O (384) and the other revision of the
+///   Libra 2 are i.MX boards. Their file is
+///   `/sys/class/backlight/lm3630a_led/color`, the same name the
+///   [`Warmth::Balance`] readers use, with 0 as the warmest. Their brightness
+///   is reported to be on another control, see [`LightLayout::Imx`], and how
+///   the two behave together on those boards is part of what the check has
+///   to establish.
+/// - The Nia (382) and the Tolino Shine 5 have no confirmed warmth control.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Warmth {
+    /// No mapping. The runtime answers that this reader's warmth cannot be
+    /// set in this version, and never writes a warmth control. What every
+    /// provisional profile carries.
+    #[default]
+    Unmapped,
+    /// The `color` file of the `lm3630a_led` aggregate, the same control whose
+    /// `brightness` sets the level under [`LightLayout::Aggregate`].
+    ///
+    /// Writing it is enough on its own: the driver works the level it already
+    /// holds out again across the two lamp banks, so the brightness does not
+    /// need writing a second time. The driver stores whatever number it is
+    /// given without checking it against `max_color`, and once it holds one
+    /// past the end every later brightness write is accepted and does
+    /// nothing, so a value is always clamped before it is written.
+    Balance {
+        /// Whether 0 is the warmest setting and `max_color` the coolest. The
+        /// one fact about direction, kept in one place so that a reader found
+        /// to run the other way is corrected by changing this and nothing
+        /// else.
+        warmest_at_zero: bool,
+    },
+}
+
+/// The warmth of the `MediaTek` readers whose light is the `lm3630a_led`
+/// aggregate: the Clara BW in both hardware revisions, the Clara Colour and
+/// the Libra Colour. Their file is `/sys/class/backlight/lm3630a_led/color`,
+/// and 0 is the warmest setting, 10 the coolest.
+///
+/// One constant for all of them because they share the board design and the
+/// driver, so a correction to the direction is a correction to every one.
+pub const MEDIATEK_BALANCE: Warmth = Warmth::Balance {
+    warmest_at_zero: true,
+};
+
 /// How Cobalt learns that a submitted update has reached the panel.
 ///
 /// A profile fact rather than a controller fact, because the same MXCFB v2
@@ -372,6 +439,7 @@ pub const CLARA_BW_391: DeviceProfile = DeviceProfile {
     reap_nickel_supplicant: true,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
+    warmth: MEDIATEK_BALANCE,
 };
 
 /// Tolino Shine 5 T302 running the Kobo Clara BW 391 software stack.
@@ -381,6 +449,9 @@ pub const TOLINO_SHINE_5_T302: DeviceProfile = DeviceProfile {
     model: "Tolino Shine 5",
     serial_prefix: "T302",
     write_ready: false,
+    // Not taken from the Clara BW with the rest: nobody has confirmed a
+    // warmth control on this reader.
+    warmth: Warmth::Unmapped,
     ..CLARA_BW_391
 };
 
@@ -458,6 +529,7 @@ pub const CLARA_BW_395: DeviceProfile = DeviceProfile {
     reap_nickel_supplicant: true,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
+    warmth: MEDIATEK_BALANCE,
 };
 
 /// The Kobo Clara HD, added upstream without i.MX6 hardware to test on.
@@ -529,6 +601,7 @@ pub const CLARA_HD_376: DeviceProfile = DeviceProfile {
     reap_nickel_supplicant: false,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
+    warmth: Warmth::Unmapped,
 };
 
 /// Kobo Clara Colour, whose measured framebuffer geometry, HWTCON interface,
@@ -550,7 +623,64 @@ pub const CLARA_COLOUR_393: DeviceProfile = DeviceProfile {
     reap_nickel_supplicant: false,
     colour_panel: true,
     front_light: LightLayout::Aggregate,
+    warmth: MEDIATEK_BALANCE,
     ..CLARA_BW_391
+};
+
+/// Kobo Clara 2E, codename `goldfinch`, an i.MX6SLL board whose device tree,
+/// framebuffer geometry and pixel layout `kobo doctor` reads back exactly as
+/// it reads the Clara HD's. Everything but its identity and its digitiser is
+/// therefore taken from [`CLARA_HD_376`], the way [`CLARA_COLOUR_393`] builds
+/// on the Clara BW.
+///
+/// Measured on the owner's N506 on firmware 4.38.23828, whose kernel reports a
+/// bare `4.1.15` with no build suffix. The digitiser is a `FocalTech` `fts_ts`
+/// on `/dev/input/event1` rather than the Clara HD's Cypress `cyttsp5_mt`, and
+/// its maximums equal the panel's dimensions, 1448 by 1072, where the Cypress
+/// controller's stop one short. X runs along the long edge, so the axes are
+/// exchanged.
+///
+/// The reader has no orientation sensor and Nickel draws it in portrait only,
+/// so the Clara HD's single verified pose, rotation 3, is the whole set here
+/// too.
+///
+/// `touch_transform` was measured on the device with `kobo touch-probe`,
+/// read-only and ungrabbed: four taps with the screen upright, going
+/// anticlockwise from the top-left corner. Moving down the left edge drove
+/// `raw_x` upward, 60 to 1402, and moving right along the bottom drove `raw_y`
+/// downward, 1019 to 35, so the axes are exchanged and display X is mirrored.
+/// Every tap landed in the corner it was made in. That is the Clara HD's
+/// transform too, but on a different digitiser, so it was measured rather
+/// than inherited.
+///
+/// `write_ready` is `true` per maintainer sign-off in BandarLabs/Cobalt#312,
+/// backed by three attended display stages on the owner's N506:
+/// `DISPLAY_ONLY_GC16` (refresh writing no pixel byte),
+/// `REVERSIBLE_PIXELS_GC16` (4096 bytes restored and verified), and
+/// `SCREEN_SNAPSHOT_RESTORE` (the full 6,209,024-byte visible screen
+/// captured, 262,144 bytes changed and verified restored). Cobalt then
+/// launched, ran, and exited cleanly on the device. The radio fields are
+/// unmeasured: this board is said to be a close sibling of the Libra 2's,
+/// whose leftover `wpa_supplicant` had to be reaped, but that is evidence
+/// about another device.
+pub const CLARA_2E_386: DeviceProfile = DeviceProfile {
+    id: "clara-2e-386",
+    model: "Kobo Clara 2E",
+    device_code: 386,
+    touch_transform: TouchTransform::TransposeMirrorX,
+    touch_name: "fts_ts",
+    touch_x_min: 0,
+    touch_x_max: 1448,
+    touch_y_min: 0,
+    touch_y_max: 1072,
+    serial_prefix: "N506",
+    firmware_versions: &["4.38.23828"],
+    kernel_release: "4.1.15",
+    write_ready: true,
+    leftover_radio_daemons: &[],
+    reap_nickel_supplicant: false,
+    colour_panel: false,
+    ..CLARA_HD_376
 };
 
 pub const ELIPSA_2E_389: DeviceProfile = DeviceProfile {
@@ -616,6 +746,7 @@ pub const ELIPSA_2E_389: DeviceProfile = DeviceProfile {
     reap_nickel_supplicant: true,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
+    warmth: Warmth::Unmapped,
 };
 
 /// Kobo Libra 2, codename `io`, an i.MX6SLL Mark 7 device driven by
@@ -713,6 +844,7 @@ pub const LIBRA_2_388: DeviceProfile = DeviceProfile {
     reap_nickel_supplicant: true,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
+    warmth: Warmth::Unmapped,
 };
 
 /// Kobo Libra Colour, a `MediaTek` HWTCON device like the Clara BW, and the
@@ -811,6 +943,7 @@ pub const LIBRA_COLOUR_390: DeviceProfile = DeviceProfile {
     reap_nickel_supplicant: false,
     colour_panel: true,
     front_light: LightLayout::Aggregate,
+    warmth: MEDIATEK_BALANCE,
 };
 
 /// Kobo Libra Colour on firmware 4.46.23836. The doctor report and attended
@@ -945,6 +1078,7 @@ pub const LIBRA_H2O_384: DeviceProfile = DeviceProfile {
     reap_nickel_supplicant: false,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
+    warmth: Warmth::Unmapped,
 };
 
 /// Kobo Nia, the i.MX6ULL board, ported and measured by its owner in
@@ -1039,6 +1173,7 @@ pub const NIA_382: DeviceProfile = DeviceProfile {
     reap_nickel_supplicant: false,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
+    warmth: Warmth::Unmapped,
 };
 
 pub const SUPPORTED_PROFILES: &[&DeviceProfile] = &[
@@ -1047,6 +1182,7 @@ pub const SUPPORTED_PROFILES: &[&DeviceProfile] = &[
     &CLARA_BW_395,
     &CLARA_HD_376,
     &CLARA_COLOUR_393,
+    &CLARA_2E_386,
     &ELIPSA_2E_389,
     &LIBRA_2_388,
     &LIBRA_COLOUR_390,
@@ -1467,6 +1603,9 @@ pub struct DeviceProfile {
     /// Which front light control sets the brightness, and whether the warmth
     /// may be moved. See [`LightLayout`].
     pub front_light: LightLayout,
+    /// Whether the warmth of the light can be set, and through which control
+    /// and in which direction. See [`Warmth`].
+    pub warmth: Warmth,
 }
 
 /// Pose geometry derived by a profile's [`GeometryRule`].
@@ -2267,7 +2406,8 @@ fn compare_identity(blockers: &mut Vec<String>, name: &str, expected: &str, actu
 #[cfg(test)]
 mod tests {
     use super::{
-        LightLayout, PanelPose, PoseError, TouchMapping, TouchTransform, SUPPORTED_PROFILES,
+        FramebufferController, LightLayout, PanelPose, PoseError, TouchMapping, TouchTransform,
+        Warmth, MEDIATEK_BALANCE, SUPPORTED_PROFILES,
     };
 
     /// The Libra 2 at the pose it was measured in: page-turn buttons on the
@@ -2277,6 +2417,7 @@ mod tests {
     const CLARA_BW_POSE: PanelPose<'static> = PanelPose::reference(&CLARA_BW_391);
     const ELIPSA_2E_POSE: PanelPose<'static> = PanelPose::reference(&ELIPSA_2E_389);
     const CLARA_HD_POSE: PanelPose<'static> = PanelPose::reference(&CLARA_HD_376);
+    const CLARA_2E_POSE: PanelPose<'static> = PanelPose::reference(&CLARA_2E_386);
     /// The Libra H2O at its reference pose: `rotation: 0` as the framebuffer
     /// reports it. The other verified pose, `rotation: 2` (buttons-left), has
     /// its own composed-pose test below rather than a second reference here.
@@ -2285,9 +2426,9 @@ mod tests {
 
     use super::{
         identify_profile, write_ready_profile, Bitfield, DeviceProfile, DeviceSnapshot,
-        FramebufferSnapshot, IdentitySnapshot, Readiness, TouchSnapshot, CLARA_BW_391,
-        CLARA_BW_395, CLARA_COLOUR_393, CLARA_HD_376, ELIPSA_2E_389, LIBRA_2_388, LIBRA_COLOUR_390,
-        LIBRA_COLOUR_390_446, LIBRA_H2O_384, NIA_382, WRITE_EVIDENCE_PENDING,
+        FramebufferSnapshot, IdentitySnapshot, Readiness, TouchSnapshot, CLARA_2E_386,
+        CLARA_BW_391, CLARA_BW_395, CLARA_COLOUR_393, CLARA_HD_376, ELIPSA_2E_389, LIBRA_2_388,
+        LIBRA_COLOUR_390, LIBRA_COLOUR_390_446, LIBRA_H2O_384, NIA_382, WRITE_EVIDENCE_PENDING,
     };
 
     /// The Libra 2 as `kobo doctor` read it from a cold boot into Nickel, in
@@ -2632,6 +2773,7 @@ mod tests {
                 ("clara-bw-395", &[][..]),
                 ("clara-hd-376", &[][..]),
                 ("clara-colour-393", &[][..]),
+                ("clara-2e-386", &[][..]),
                 ("elipsa-2e-389", &[][..]),
                 ("libra-2-388", &["/bin/wpa_supplicant"][..]),
                 ("libra-colour-390", &[][..]),
@@ -2656,6 +2798,7 @@ mod tests {
                 ("clara-bw-395", true),
                 ("clara-hd-376", false),
                 ("clara-colour-393", false),
+                ("clara-2e-386", false),
                 ("elipsa-2e-389", true),
                 ("libra-2-388", true),
                 ("libra-colour-390", false),
@@ -2926,6 +3069,63 @@ mod tests {
                 profile.id
             );
         }
+    }
+
+    /// Warmth is mapped for the readers whose control and direction are
+    /// known and for no other. Adding one is a hardware claim, made by
+    /// editing that profile after looking at both ends of its scale, and a
+    /// profile built from another with `..` must not pick one up unnoticed.
+    #[test]
+    fn warmth_is_mapped_for_the_five_mediatek_aggregate_profiles_and_no_other() {
+        let mapped: Vec<_> = SUPPORTED_PROFILES
+            .iter()
+            .filter(|profile| profile.warmth != Warmth::Unmapped)
+            .map(|profile| profile.id)
+            .collect();
+        assert_eq!(
+            mapped,
+            [
+                "clara-bw-391",
+                "clara-bw-395",
+                "clara-colour-393",
+                "libra-colour-390",
+                "libra-colour-390-4.46.23836",
+            ]
+        );
+        for profile in SUPPORTED_PROFILES {
+            if profile.warmth == Warmth::Unmapped {
+                continue;
+            }
+            assert_eq!(profile.warmth, MEDIATEK_BALANCE, "{}", profile.id);
+            // The mapping names the aggregate's own file, which is only the
+            // light's control under this layout and on this controller.
+            assert_eq!(
+                profile.front_light,
+                LightLayout::Aggregate,
+                "{}",
+                profile.id
+            );
+            assert_eq!(
+                profile.framebuffer_controller,
+                FramebufferController::Hwtcon,
+                "{}",
+                profile.id
+            );
+        }
+        assert_eq!(Warmth::default(), Warmth::Unmapped);
+    }
+
+    /// The direction is one fact in one place. Zero is the warmest setting
+    /// on these readers, and a reader found to run the other way is put
+    /// right by changing the constant this reads.
+    #[test]
+    fn the_mediatek_readers_are_warmest_at_zero() {
+        assert_eq!(
+            MEDIATEK_BALANCE,
+            Warmth::Balance {
+                warmest_at_zero: true
+            }
+        );
     }
 
     /// A calibration belongs to one owner's unmeasured reader. A measured
@@ -3398,6 +3598,159 @@ mod tests {
             .expect("flipped sample remains in range");
         assert_eq!(flipped_x, (909, 160));
         assert_eq!(flipped_y, (162, 1287));
+    }
+
+    /// The Clara 2E exactly as `kobo doctor` read it from the owner's N506.
+    /// The values are the ones the doctor printed, not values re-derived from
+    /// the profile they pin.
+    fn measured_clara_2e() -> DeviceSnapshot {
+        let channel = Bitfield {
+            offset: 16,
+            length: 8,
+            msb_right: 0,
+        };
+        DeviceSnapshot {
+            compatible: vec!["fsl,imx6sll-lpddr3-arm2".into(), "fsl,imx6sll".into()],
+            model: Some("Freescale i.MX6SLL NTX Board".into()),
+            framebuffer: Some(FramebufferSnapshot {
+                id: "mxc_epdc_fb".into(),
+                width: 1072,
+                height: 1448,
+                virtual_width: 1088,
+                virtual_height: 1536,
+                x_offset: 0,
+                y_offset: 0,
+                bits_per_pixel: 32,
+                grayscale: 0,
+                stride: 4352,
+                memory_length: 6_782_976,
+                kind: 0,
+                visual: 2,
+                rotation: 3,
+                red: channel,
+                green: Bitfield {
+                    offset: 8,
+                    ..channel
+                },
+                blue: Bitfield {
+                    offset: 0,
+                    ..channel
+                },
+                alpha: Bitfield {
+                    offset: 24,
+                    ..channel
+                },
+            }),
+            touch: Some(TouchSnapshot {
+                path: "/dev/input/event1".into(),
+                name: "fts_ts".into(),
+                x_min: 0,
+                x_max: 1448,
+                y_min: 0,
+                y_max: 1072,
+            }),
+            identity: IdentitySnapshot {
+                serial_prefix: Some("N506".into()),
+                firmware_version: Some("4.38.23828".into()),
+                kernel_release: Some("4.1.15".into()),
+                device_code: Some(386),
+            },
+        }
+    }
+
+    /// Matched, identified, and write-ready: the attended display stages and
+    /// the launch, run, and exit on the owner's N506 were reviewed on
+    /// PR #312 before `write_ready` was set.
+    #[test]
+    fn clara_2e_doctor_snapshot_matches_its_strict_profile() {
+        let snapshot = measured_clara_2e();
+        let report = CLARA_2E_386.validate(&snapshot);
+        assert_eq!(report.readiness, Readiness::WriteReady);
+        assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
+        assert!(
+            report.write_blockers.is_empty(),
+            "{:?}",
+            report.write_blockers
+        );
+        assert!(CLARA_2E_386.write_identity_blockers(&snapshot).is_empty());
+        assert_eq!(identify_profile(&snapshot), Some(&CLARA_2E_386));
+        assert_eq!(
+            write_ready_profile(&snapshot).map(|profile| profile.id),
+            Ok("clara-2e-386")
+        );
+    }
+
+    /// The two readers agree on every framebuffer and device tree field, so
+    /// the digitiser is all that keeps either profile off the other's
+    /// hardware. Identity alone would not: `identify_profile` falls back to
+    /// geometry when no profile claims the identity.
+    #[test]
+    fn the_clara_2e_and_the_clara_hd_cannot_claim_each_other() {
+        assert_eq!(
+            CLARA_HD_376.validate(&measured_clara_2e()).readiness,
+            Readiness::Rejected
+        );
+
+        let mut clara_hd = measured_clara_2e();
+        clara_hd.touch = Some(TouchSnapshot {
+            path: "/dev/input/event1".into(),
+            name: "cyttsp5_mt".into(),
+            x_min: 0,
+            x_max: 1447,
+            y_min: 0,
+            y_max: 1071,
+        });
+        clara_hd.identity = IdentitySnapshot {
+            serial_prefix: Some("N249".into()),
+            firmware_version: Some("4.38.23697".into()),
+            kernel_release: Some("4.1.15-00136-g12655eaaef89".into()),
+            device_code: Some(376),
+        };
+        assert_eq!(
+            CLARA_2E_386.validate(&clara_hd).readiness,
+            Readiness::Rejected
+        );
+        assert_eq!(identify_profile(&clara_hd), Some(&CLARA_HD_376));
+    }
+
+    #[test]
+    fn clara_2e_touch_edges_stay_inside_the_panel_and_display_points_round_trip() {
+        for raw in [(0, 0), (0, 1072), (1448, 0), (1448, 1072)] {
+            let display = CLARA_2E_POSE
+                .touch_to_display(raw.0, raw.1)
+                .expect("measured Clara 2E edge maps to the display");
+            assert!(display.0 < CLARA_2E_386.width, "x escaped: {display:?}");
+            assert!(display.1 < CLARA_2E_386.height, "y escaped: {display:?}");
+        }
+        for display in [(0, 0), (1071, 0), (0, 1447), (1071, 1447), (536, 724)] {
+            let raw = CLARA_2E_POSE
+                .display_to_touch(display.0, display.1)
+                .expect("Clara 2E display point maps to the controller");
+            assert_eq!(CLARA_2E_POSE.touch_to_display(raw.0, raw.1), Some(display));
+        }
+        assert_eq!(CLARA_2E_POSE.display_to_touch(1072, 0), None);
+        assert_eq!(CLARA_2E_POSE.display_to_touch(0, 1448), None);
+    }
+
+    /// Four taps on the owner's Clara 2E with `kobo touch-probe`, read-only and
+    /// ungrabbed, made with the screen upright and going anticlockwise from
+    /// the top-left corner. The display points are the ones the device
+    /// printed, and each is in the corner that was tapped.
+    #[test]
+    fn clara_2e_touch_transform_matches_four_physically_measured_taps() {
+        let taps = [
+            ("top-left", (60, 1021), (51, 60)),
+            ("bottom-left", (1402, 1019), (53, 1401)),
+            ("bottom-right", (1416, 35), (1036, 1415)),
+            ("top-right", (63, 34), (1037, 63)),
+        ];
+        for (corner, raw, display) in taps {
+            assert_eq!(
+                CLARA_2E_POSE.touch_to_display(raw.0, raw.1),
+                Some(display),
+                "the {corner} tap"
+            );
+        }
     }
 
     /// The Nia as `kobo doctor` read it on the owner's unit, in BandarLabs/Cobalt#45.

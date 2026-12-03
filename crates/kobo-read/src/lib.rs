@@ -108,6 +108,19 @@ pub enum AnnotationFault {
 /// reply to anything, it just needs a margin to put the mark in.
 const HIGHLIGHT_DEPTH: u8 = 1;
 
+/// The first heading level set as a subhead; see [`Kind::Subhead`].
+const SUBHEAD_LEVEL: u8 = 3;
+
+/// How far the first level of a list stands in from the margin, and how much
+/// further each level inside it stands, in hundredths of an em.
+///
+/// An em and then a little more for each level. A list is read down its left
+/// edge, so the step has to be wide enough to see at a glance on a page of
+/// entries and no wider: on a six-inch panel the fifth level of a contents
+/// page still has most of the line to say what it is.
+const LIST_INDENT_EM: u16 = 100;
+const LIST_STEP_EM: u16 = 120;
+
 /// The fewest lines of a paragraph worth leaving by itself at a page edge.
 ///
 /// Two: the ordinary widow-and-orphan rule. A single line of a paragraph
@@ -195,10 +208,9 @@ pub enum Chrome {
     Find,
     /// Where those words are in the book, each place a way to it.
     Found,
-    /// The stepper through the book, for going somewhere far from here.
+    /// The stepper through the book and the digits of a page, for going
+    /// somewhere far from here.
     GoTo,
-    /// The field a page number is typed into.
-    GoToPage,
 }
 
 /// One piece of one block, as it lands on a page.
@@ -233,6 +245,15 @@ pub struct Piece {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind {
     Heading(u8),
+    /// A heading of the third level or below.
+    ///
+    /// The toolkit sets every heading under the first in one size and one
+    /// weight, so a section and the subsection inside it were the same line
+    /// twice and a reader could not tell which contained which. A heading
+    /// this deep is set at the size of the text and in bold, which is how a
+    /// printed book sets a run of subheads under a chapter title: the size
+    /// says it belongs to the text, and the weight says it is not part of it.
+    Subhead,
     Body,
     Marked,
     Quote,
@@ -258,12 +279,20 @@ impl Kind {
         }
     }
 
+    /// How many rules a piece stands beside. An item of a list stands beside
+    /// none: its place is its indent, which is the list's and not a
+    /// quotation's.
     const fn depth(self) -> u8 {
         match self {
             Kind::Marked => HIGHLIGHT_DEPTH,
-            Kind::Quote | Kind::Item => 1,
+            Kind::Quote => 1,
             _ => 0,
         }
+    }
+
+    /// Whether a piece opens a part of the book, at whatever level.
+    const fn is_heading(self) -> bool {
+        matches!(self, Kind::Heading(_) | Kind::Subhead)
     }
 
     /// Whether this is something to look at rather than something to read.
@@ -588,10 +617,12 @@ pub mod action {
     pub const GO_TO_LESS: &str = "reader-go-to-less";
     /// Moves the place to go to a tenth of the book on.
     pub const GO_TO_MORE: &str = "reader-go-to-more";
-    /// Goes to the page the stepper names.
+    /// Goes to the page the go-to screen names.
     pub const GO_TO_GO: &str = "reader-go-to-go";
-    /// Opens the field a page number is typed into.
-    pub const GO_TO_TYPE: &str = "reader-go-to-type";
+    /// One per digit of a page number, suffixed with the digit.
+    pub const GO_TO_DIGIT: &str = "reader-go-to-digit-";
+    /// Takes the last pressed digit off.
+    pub const GO_TO_DELETE: &str = "reader-go-to-delete";
     /// Asks for a copy of everything kept in this book, to be received on a
     /// computer. The reader only offers it; whatever owns the store makes it.
     pub const SAVE_COPY: &str = "reader-save-copy";
@@ -1666,7 +1697,8 @@ impl Reader {
             | action::GO_TO_LESS
             | action::GO_TO_MORE
             | action::GO_TO_GO
-            | action::GO_TO_TYPE => self.go_to_action(name, panel),
+            | action::GO_TO_DELETE => self.go_to_action(name, panel),
+            _ if name.starts_with(action::GO_TO_DIGIT) => self.go_to_action(name, panel),
             action::RETURN => {
                 if self.return_from_link(panel) {
                     Outcome::Save
@@ -1732,9 +1764,6 @@ impl Reader {
         if let Some(outcome) = self.find_typed(action, panel) {
             return outcome;
         }
-        if let Some(outcome) = self.go_to_typed(action, panel) {
-            return outcome;
-        }
         // A tap off an open panel arrives as Back from the scrim, and puts
         // the panel away. Passed on, it closed the book under the reader.
         // Back from anything else drawn over the page does the same: a
@@ -1779,8 +1808,11 @@ impl Reader {
             action::GO_TO_LESS.into(),
             action::GO_TO_MORE.into(),
             action::GO_TO_GO.into(),
-            action::GO_TO_TYPE.into(),
+            action::GO_TO_DELETE.into(),
         ];
+        if self.chrome == Chrome::GoTo {
+            names.extend(Self::go_to_keys());
+        }
         if self.chrome == Chrome::Found {
             for index in 0..self.find.count() {
                 names.push(format!("{}{index}", action::FOUND));
@@ -1842,7 +1874,6 @@ impl Reader {
             Chrome::Note => return self.note_screen(title),
             Chrome::Find => return self.find_screen(title),
             Chrome::GoTo => return self.go_to_screen(title),
-            Chrome::GoToPage => return self.go_to_page_screen(title),
             Chrome::Found if self.is_searching() => return self.searching_screen(title),
             _ => {}
         }
@@ -1867,8 +1898,7 @@ impl Reader {
             | Chrome::Note
             | Chrome::Find
             | Chrome::Found
-            | Chrome::GoTo
-            | Chrome::GoToPage => None,
+            | Chrome::GoTo => None,
         }
     }
 
@@ -1943,9 +1973,12 @@ impl Reader {
             }
             screen = match piece.kind {
                 Kind::Heading(level) => screen.heading_at_level(level, piece.text.clone()),
-                Kind::Marked | Kind::Quote | Kind::Item => {
-                    screen.quote(HIGHLIGHT_DEPTH, piece.text.clone())
-                }
+                Kind::Subhead => Self::subhead(screen, piece),
+                Kind::Marked | Kind::Quote => screen.quote(HIGHLIGHT_DEPTH, piece.text.clone()),
+                // An item is a paragraph that stands where its list puts it,
+                // and is set as one: its links are pressed and its words
+                // held as a paragraph's are.
+                Kind::Item | Kind::Body | Kind::Preformatted => self.prose(screen, piece),
                 Kind::Caption => screen.secondary(piece.text.clone()),
                 Kind::Picture => {
                     // The handle is the application's to supply, because
@@ -1974,7 +2007,6 @@ impl Reader {
                 }
                 Kind::Rule => screen.divider(),
                 Kind::Break => screen.spacer(kobo_ui::Space::Small),
-                Kind::Body | Kind::Preformatted => self.prose(screen, piece),
                 Kind::Row { .. } => screen,
             };
         }
@@ -3015,6 +3047,26 @@ impl Reader {
         self.pictures.get(name).copied()
     }
 
+    /// A heading of the third level or below, at the size of the text and
+    /// in bold; see [`Kind::Subhead`].
+    fn subhead(screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
+        screen.rich_text(
+            piece.text.clone(),
+            vec![kobo_ui::RichTextSpan {
+                start: 0,
+                end: piece.text.len(),
+                presentation: kobo_ui::TextPresentation {
+                    strong: true,
+                    ..kobo_ui::TextPresentation::default()
+                },
+            }],
+            kobo_ui::ParagraphPresentation {
+                line_height_percent: piece.presentation.line_height_percent,
+                ..kobo_ui::ParagraphPresentation::PLAIN
+            },
+        )
+    }
+
     /// One paragraph of the book, with whatever is set into it.
     fn prose(&self, screen: kobo_sdk::ScreenBuilder, piece: &Piece) -> kobo_sdk::ScreenBuilder {
         let formulae = self.formulae_in(piece);
@@ -3321,13 +3373,6 @@ fn is_outline_font(bytes: &[u8]) -> bool {
 /// grain visible.
 const MAX_PICTURE_MM: u16 = 90;
 
-/// The fraction of a page that must be filled before a chapter may end it.
-///
-/// A quarter. Below that the page is a fragment rather than an opening, and
-/// breaking after it spends a whole sheet on a line or two -- which is what
-/// the notice at the front of every Project Gutenberg book did.
-const MIN_PAGE_FILL: i32 = 4;
-
 /// The page being packed, handed to something that needs to add to it.
 struct Placing<'a> {
     pages: &'a mut Vec<Vec<Piece>>,
@@ -3336,6 +3381,9 @@ struct Placing<'a> {
     gap: i32,
     /// The room the seam before the picture takes, if it goes on this page.
     seam: i32,
+    /// The room the opening of the picture's caption takes under it, which
+    /// has to be on the page the picture is on.
+    caption: i32,
 }
 
 /// Puts a picture on the page, or on the next one when it will not fit.
@@ -3350,7 +3398,12 @@ fn place_picture(
     area: ProseArea,
 ) {
     let height = picture_height(drawn, metrics, area);
-    if !placing.page.is_empty() && *placing.used + placing.gap + placing.seam + height > area.height
+    // With the start of its caption, or not on this page. A picture at the
+    // foot of one page and the line that says what it is at the head of the
+    // next is a picture nobody is told about until they have stopped looking
+    // at it.
+    if !placing.page.is_empty()
+        && *placing.used + placing.gap + placing.seam + height + placing.caption > area.height
     {
         placing.pages.push(std::mem::take(placing.page));
         *placing.used = 0;
@@ -3361,6 +3414,37 @@ fn place_picture(
         placing.gap + placing.seam + height
     };
     placing.page.push(piece);
+}
+
+/// The room the opening of a picture's caption needs under the picture at
+/// `at`: the air between them and the caption's first lines, or nothing when
+/// no caption follows.
+///
+/// The first two lines, or all of a caption that is not much longer, by the
+/// rule a paragraph is broken by: enough to say what the picture is, and
+/// never one line left to go over alone.
+fn caption_opening(
+    document: &Document,
+    at: usize,
+    metrics: &kobo_ui::DisplayMetrics,
+    area: ProseArea,
+    gap: i32,
+) -> i32 {
+    let Some(Block::Caption(text)) = document.blocks.get(at.saturating_add(1)) else {
+        return 0;
+    };
+    let size = Kind::Caption.size();
+    let lines = wrap_text_in(text, area.width, size, area.face).len();
+    let kept = if lines < MIN_KEEP_LINES.saturating_mul(2) {
+        lines
+    } else {
+        MIN_KEEP_LINES
+    };
+    i32::try_from(kept)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(size.line_height_in(area.face).max(1))
+        .saturating_add(metrics.space(kobo_ui::Space::Small))
+        .saturating_add(gap.saturating_mul(2))
 }
 
 /// How tall a picture will be drawn, so a page can be packed around it.
@@ -3397,29 +3481,80 @@ fn chapter_starts_of(document: &Document) -> BTreeSet<usize> {
     document.contents.iter().map(|entry| entry.block).collect()
 }
 
-/// Ends the page being filled, if anything is on it.
+/// The contents entries inside a file that open a chapter, and so a page.
+///
+/// A book that keeps several chapters in one file names each by an anchor,
+/// and those start a page the way a file of their own would. An entry for a
+/// section within a chapter does not: the contents of a manual or of
+/// Moby-Dick's Etymology point at a paragraph or a minor heading partway
+/// down a page, and breaking there scattered one page of reading over
+/// several. A top-level entry is a chapter, and so is one at a first level
+/// heading, which is the book's own word for where something starts.
+///
+/// A second level heading under a deeper entry was counted as one too, and
+/// it is the level most books set their sections at. A book of summaries
+/// that lists every section of every chapter, 1,489 of them with a third of
+/// a page each, was given a page for each: a title and a byline alone on
+/// one, then three quarters of a page, then white. A book that wants a page
+/// before its second level headings says so in its stylesheet, and that is
+/// still honoured.
+fn chapters_inside_files(document: &Document) -> BTreeSet<usize> {
+    document
+        .contents
+        .iter()
+        .filter(|entry| {
+            entry.depth == 0
+                || document
+                    .blocks
+                    .get(entry.block)
+                    .is_some_and(|block| matches!(block, Block::Heading { level: 1, .. }))
+        })
+        .map(|entry| entry.block)
+        .collect()
+}
+
+/// Whether the file that begins at `next` opens on a page of its own.
+///
+/// Every chapter of an EPUB is a file, but not every file is a chapter: a
+/// converter that splits a long chapter at a size limit leaves a seam partway
+/// through its paragraphs, and breaking there drops a field of white into the
+/// middle of the chapter. So a seam only starts a page when
+/// the book says something starts there: the contents name the file, the
+/// file opens with a heading (after any ornament above it), or its first
+/// block asks for a page break. A seam that carries none of those is a
+/// continuation and keeps flowing.
+///
+/// This replaced a rule that a page had to be a quarter full before a seam
+/// could end it, which was there for the one-line notice at the front of a
+/// Project Gutenberg book. It also kept the last few lines of every chapter
+/// on the page with the next chapter's title, so a dedication sat above
+/// part one and a Contents tap landed under the tail of the chapter before.
+fn seam_starts_a_page(document: &Document, chapter_starts: &BTreeSet<usize>, next: usize) -> bool {
+    if chapter_starts.contains(&next) {
+        return true;
+    }
+    if document
+        .rich
+        .get(&next)
+        .is_some_and(|rich| rich.style.page_break_before)
+    {
+        return true;
+    }
+    document
+        .blocks
+        .get(next..)
+        .unwrap_or_default()
+        .iter()
+        .find(|block| !matches!(block, Block::Picture { .. }))
+        .is_some_and(|block| matches!(block, Block::Heading { .. }))
+}
+
+/// Ends a non-empty page: the publisher asked for a break, or a chapter
+/// starts here.
 ///
 /// A page break with nothing above it is not a break, it is a blank page, and
 /// a book whose first chapter is listed in its contents would otherwise open
 /// on one.
-fn break_page(pages: &mut Vec<Vec<Piece>>, page: &mut Vec<Piece>, used: &mut i32, height: i32) {
-    if page.is_empty() {
-        return;
-    }
-    // A page holding two lines and then nothing is not a chapter opening, it
-    // is a fragment that claimed a page. Gutenberg's books begin with one:
-    // a single sentence saying an illustrated edition exists, in a file of
-    // its own, which turned the first page of every one of them into a
-    // notice and a field of white. Something that short keeps the company of
-    // whatever follows it instead.
-    if *used < height / MIN_PAGE_FILL {
-        return;
-    }
-    pages.push(std::mem::take(page));
-    *used = 0;
-}
-
-/// Ends a non-empty page because the publisher explicitly requested one.
 fn force_page_break(pages: &mut Vec<Vec<Piece>>, page: &mut Vec<Piece>, used: &mut i32) {
     if !page.is_empty() {
         pages.push(std::mem::take(page));
@@ -3600,6 +3735,7 @@ fn index_of(locator: Locator) -> usize {
 fn following_height(
     document: &Document,
     after: usize,
+    pictures: &BTreeMap<String, kobo_ui::TilePicture>,
     metrics: &kobo_ui::DisplayMetrics,
     area: ProseArea,
     gap: i32,
@@ -3620,10 +3756,26 @@ fn following_height(
         let size = kind.size();
         let height = size.line_height_in(area.face).max(1);
         let (_, width) = quote_offsets(metrics, area.width, kind.depth());
-        // A picture is placed whole and cannot be measured in lines, and a
-        // table row is a shape rather than prose. Asking for one line's worth
-        // is enough to keep the heading honest without demanding that a whole
-        // illustration share the page with it.
+        let width = item_indents(block, kind, area.face)
+            .map_or(width, |hung| hung.width_in(area.width, area.face));
+        // A picture that has been handed over is as tall as it is, and is
+        // placed whole: a heading over one belongs on the page the picture is
+        // on. Asked for a line's worth, "Illustrations" was left at the foot
+        // of a page whose picture had gone overleaf.
+        if let Block::Picture { name, .. } = block {
+            if let Some(drawn) = pictures.get(name.as_str()) {
+                // And the opening of its caption, which the picture will
+                // not be placed without.
+                return total
+                    .saturating_add(picture_height(*drawn, metrics, area))
+                    .saturating_add(metrics.space(kobo_ui::Space::Small))
+                    .saturating_add(gap.saturating_mul(2))
+                    .saturating_add(caption_opening(document, at, metrics, area, gap));
+            }
+        }
+        // A picture nobody has drawn yet cannot be measured, and a table row
+        // is a shape rather than prose. Asking for one line's worth is enough
+        // to keep the heading honest.
         let Some(text) = block.text() else {
             return total.saturating_add(height).saturating_add(gap);
         };
@@ -3644,7 +3796,7 @@ fn following_height(
                 .unwrap_or(i32::MAX)
                 .saturating_mul(height),
         );
-        if !matches!(kind, Kind::Heading(_)) {
+        if !kind.is_heading() {
             return total;
         }
         at = at.saturating_add(1);
@@ -3832,6 +3984,11 @@ fn paginate(
     }
     let mut capped = false;
     let chapter_starts = chapter_starts_of(document);
+    let opens_chapter = chapters_inside_files(document);
+    // Whether the file being packed has put anything but pictures down yet,
+    // so a cover that is a file of its own keeps its page even when the
+    // file after it carries no sign of starting one.
+    let mut file_has_words = false;
     // What the columns of the table currently being laid out want to be,
     // measured over all of its rows at once. Held across the loop so that a
     // table taller than a page keeps its columns on the page it spills onto.
@@ -3845,7 +4002,6 @@ fn paginate(
 
     for (index, block) in document.blocks.iter().enumerate() {
         let rich = document.rich.get(&index);
-        let starts_chapter = chapter_starts.contains(&index);
         let Ok(index) = Locator::try_from(index) else {
             break;
         };
@@ -3854,14 +4010,23 @@ fn paginate(
             break;
         }
         let kind = kind_of(block, highlights.contains(&index));
-        // A file seam is a chapter boundary in every EPUB, listed in the
-        // contents or not, and it used to draw a small space instead.
-        if kind == Kind::Break || starts_chapter {
-            break_page(&mut pages, &mut page, &mut used, area.height);
-            if kind == Kind::Break {
-                continue;
+        // A seam is a new page when the book marks a start there, or when the
+        // file before it held only pictures: a cover or a plate is a page,
+        // and the words of the next file drawn under it are not.
+        if kind == Kind::Break {
+            let next = index_of(index) + 1;
+            if !file_has_words || seam_starts_a_page(document, &chapter_starts, next) {
+                force_page_break(&mut pages, &mut page, &mut used);
             }
+            file_has_words = false;
+            continue;
         }
+        // A chapter the contents name starts a page wherever it is in its
+        // file, so going to it never lands under the end of the one before.
+        if opens_chapter.contains(&index_of(index)) {
+            force_page_break(&mut pages, &mut page, &mut used);
+        }
+        file_has_words |= !matches!(block, Block::Picture { .. });
         if rich.is_some_and(|rich| rich.style.page_break_before) {
             force_page_break(&mut pages, &mut page, &mut used);
         }
@@ -3890,15 +4055,26 @@ fn paginate(
         let natural_height = natural_height.max(1);
         // The toolkit sets a heading's lines solid; only prose is given the
         // book's line spacing, so only prose may be charged for it.
-        let height = rich
-            .filter(|_| !heading)
-            .map_or(natural_height, |rich| {
-                natural_height
-                    .saturating_mul(i32::from(rich.style.line_height_percent.clamp(80, 250)))
-                    / 100
+        let line_percent = rich.filter(|_| !heading).map(|rich| {
+            reading_line_percent(
+                rich.style.line_height_percent,
+                wrap_size.em_in(wrap_face),
+                natural_height,
+            )
+        });
+        let height = line_percent
+            .map_or(natural_height, |percent| {
+                natural_height.saturating_mul(i32::from(percent)) / 100
             })
             .max(1);
         let (_, mut width) = quote_offsets(metrics, area.width, kind.depth());
+        // An item is set in from the margin by its level in the list, with
+        // its mark hung out to the left of its words, and wrapped in the room
+        // that leaves.
+        let hung = item_indents(block, kind, area.face);
+        if let Some(hung) = hung {
+            width = hung.width_in(area.width, area.face);
+        }
         let rich_layout = rich.filter(|_| matches!(kind, Kind::Body | Kind::Preformatted));
         let extra_height = rich_layout.map_or(0, |rich| {
             natural_height.saturating_mul(i32::from(
@@ -4044,6 +4220,7 @@ fn paginate(
                     },
                     &mut Placing {
                         seam: seam_height(document, page.last(), index, kind, metrics, gap),
+                        caption: caption_opening(document, index_of(index), metrics, area, gap),
                         pages: &mut pages,
                         page: &mut page,
                         used: &mut used,
@@ -4091,7 +4268,7 @@ fn paginate(
         // foot of this one. Measured rather than guessed: the heading's own
         // lines plus the opening lines of whatever follows it have to fit, or
         // the page ends here and the section starts whole overleaf.
-        if matches!(kind, Kind::Heading(_)) && !page.is_empty() {
+        if kind.is_heading() && !page.is_empty() {
             let wanted = i32::try_from(lines.len())
                 .unwrap_or(i32::MAX)
                 .saturating_mul(height)
@@ -4107,6 +4284,7 @@ fn paginate(
                 .saturating_add(following_height(
                     document,
                     index_of(index),
+                    pictures,
                     metrics,
                     area,
                     gap,
@@ -4206,6 +4384,8 @@ fn paginate(
                         piece_presentation(rich, text.as_str(), &mut source_at);
                     let presentation =
                         fragment_presentation(presentation, placed == 0, end == lines.len());
+                    let presentation = drawn_line_spacing(presentation, line_percent);
+                    let presentation = hung_presentation(presentation, hung, placed == 0);
                     page.push(Piece {
                         block: index,
                         text,
@@ -4233,7 +4413,9 @@ fn paginate(
                 piece_presentation(rich, text.as_str(), &mut source_at);
             let presentation =
                 fragment_presentation(presentation, placed == 0, placed + take == lines.len());
+            let presentation = drawn_line_spacing(presentation, line_percent);
             let presentation = collapsed_after(page.last(), presentation);
+            let presentation = hung_presentation(presentation, hung, placed == 0);
             // Only prose is drawn with the book's margins. A heading, a quote,
             // an item or a caption is set by the toolkit with its own spacing,
             // so charging it the margins its stylesheet asked for counted room
@@ -4309,11 +4491,98 @@ fn rejoined(
     }
 }
 
+/// Where an item of a list stands: how far in its words are, and how far
+/// back out its mark is hung.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Hung {
+    /// How far every line's words stand in from the margin, in hundredths
+    /// of an em.
+    start_em: u16,
+    /// How far left of that the first line starts, which is the width of
+    /// the mark, so the mark sits in the indent and the words line up
+    /// under each other.
+    hang_em: u16,
+}
+
+impl Hung {
+    /// The room left for the item's words. The layout's own arithmetic,
+    /// repeated: it turns hundredths of an em into pixels by the width of an
+    /// M in the face and rounds down, and an item measured a pixel wider than
+    /// it is drawn would put a word on a line the page was never charged for.
+    fn width_in(self, column: i32, face: Face) -> i32 {
+        let em = kobo_ui::measure_text_in("M", FontSize::Body, face).0.max(1);
+        let indent = em.saturating_mul(i32::from(self.start_em.min(2000))) / 100;
+        column.saturating_sub(indent).max(1)
+    }
+}
+
+/// How an item of a list is set in, or nothing for a block that is not one.
+///
+/// A highlighted item is drawn as every highlighted block is, beside the
+/// highlight's rule, so it is not hung either.
+fn item_indents(block: &Block, kind: Kind, face: Face) -> Option<Hung> {
+    let Block::Item { depth, text, .. } = block else {
+        return None;
+    };
+    if kind != Kind::Item {
+        return None;
+    }
+    let level = u16::from((*depth).clamp(1, kobo_doc::MAX_LIST_DEPTH));
+    let em = kobo_ui::measure_text_in("M", FontSize::Body, face).0.max(1);
+    let mark = text
+        .get(..kobo_doc::item_mark_len(text))
+        .unwrap_or_default();
+    let hang = if mark.is_empty() {
+        0
+    } else {
+        kobo_ui::measure_text_in(mark, FontSize::Body, face)
+            .0
+            .max(0)
+    };
+    // Rounded up, so the words of the first line never start left of where
+    // the lines under them do.
+    let hang_em = u16::try_from((hang.saturating_mul(100) + em - 1) / em).unwrap_or(0);
+    Some(Hung {
+        start_em: LIST_INDENT_EM
+            .saturating_add(LIST_STEP_EM.saturating_mul(level - 1))
+            .saturating_add(hang_em),
+        hang_em,
+    })
+}
+
+/// A piece of an item set where the item stands.
+///
+/// Only the first piece hangs its mark. The rest of an item that went over
+/// the page has no mark to hang, and starts where its other lines do. An
+/// item takes nothing else of a paragraph's setting: the margins a
+/// stylesheet gives a list item were never charged to the page, so drawing
+/// them would push the last line of the page off it.
+fn hung_presentation(
+    presentation: kobo_ui::ParagraphPresentation,
+    hung: Option<Hung>,
+    first: bool,
+) -> kobo_ui::ParagraphPresentation {
+    let Some(hung) = hung else {
+        return presentation;
+    };
+    kobo_ui::ParagraphPresentation {
+        line_height_percent: presentation.line_height_percent,
+        start_indent_em: hung.start_em,
+        first_line_indent_em: if first {
+            -i16::try_from(hung.hang_em).unwrap_or(0)
+        } else {
+            0
+        },
+        ..kobo_ui::ParagraphPresentation::PLAIN
+    }
+}
+
 fn kind_of(block: &Block, marked: bool) -> Kind {
     if marked && block.text().is_some() {
         return Kind::Marked;
     }
     match block {
+        Block::Heading { level, .. } if *level >= SUBHEAD_LEVEL => Kind::Subhead,
         Block::Heading { level, .. } => Kind::Heading(*level),
         Block::Paragraph(_) => Kind::Body,
         Block::Quote(_) => Kind::Quote,
@@ -4462,6 +4731,37 @@ fn block_formulae(
     formulae
 }
 
+/// How far apart a paragraph's lines are set, as a share of the face's own
+/// line height, which is what the toolkit multiplies.
+///
+/// A stylesheet's `line-height` is a multiple of the font size: `1.7` is
+/// 1.7 ems from one baseline to the next. It was taken as a multiple of the
+/// face's line instead, which already carries the face's own leading, so a
+/// news page asking for 1.7 was set nearly three ems apart and read as if
+/// double spaced. Never closer than the face sets its lines by itself: a
+/// book asking for less gets the reading face's own spacing, which is what
+/// it gets with no stylesheet at all.
+fn reading_line_percent(css_percent: u16, em: i32, natural: i32) -> u16 {
+    let natural = natural.max(1);
+    let wanted = em
+        .max(1)
+        .saturating_mul(i32::from(css_percent.clamp(80, 250)))
+        .saturating_add(natural / 2)
+        / natural;
+    u16::try_from(wanted.clamp(100, 250)).unwrap_or(100)
+}
+
+/// A piece drawn with the line spacing it was measured with.
+fn drawn_line_spacing(
+    mut presentation: kobo_ui::ParagraphPresentation,
+    line_percent: Option<u16>,
+) -> kobo_ui::ParagraphPresentation {
+    if let Some(percent) = line_percent {
+        presentation.line_height_percent = percent;
+    }
+    presentation
+}
+
 fn paragraph_presentation(style: &kobo_doc::BlockStyle) -> kobo_ui::ParagraphPresentation {
     kobo_ui::ParagraphPresentation {
         alignment: match style.alignment {
@@ -4573,8 +4873,8 @@ mod tests {
                     level: 1,
                     text: "Chapter One".into(),
                 }];
-                // Enough to fill its page: a chapter that ends two lines in is
-                // a fragment, and a fragment deliberately does not break.
+                // Enough to fill its page, so the test is about the contents
+                // rather than about a short page.
                 blocks.extend((0..14).map(|n| {
                     Block::Paragraph(format!("Paragraph {n} of the first chapter, at length."))
                 }));
@@ -4694,6 +4994,87 @@ mod tests {
             lines.iter().any(|line| line.contains("sand-bank")),
             "the prose after the plate left the page: {lines:?}"
         );
+    }
+
+    /// A reader over `blocks` with one plate, 600 by 500, handed over.
+    fn with_a_plate(blocks: Vec<Block>) -> Reader {
+        let mut reader = Reader::open(
+            Document {
+                blocks,
+                ..Document::default()
+            },
+            Memory::default(),
+            &panel(),
+        );
+        let mut pictures = BTreeMap::new();
+        pictures.insert(
+            "plate.png".to_owned(),
+            kobo_ui::TilePicture::new(kobo_ui::PictureHandle(1), 600, 500),
+        );
+        reader.set_pictures(pictures, &panel());
+        reader
+    }
+
+    /// The page each block starts on.
+    fn page_of(reader: &Reader, block: usize) -> usize {
+        reader
+            .pages
+            .iter()
+            .position(|page| {
+                page.iter()
+                    .any(|piece| usize::try_from(piece.block) == Ok(block))
+            })
+            .unwrap_or_else(|| panic!("block {block} is on no page"))
+    }
+
+    #[test]
+    fn a_picture_is_never_at_the_foot_of_one_page_with_its_caption_at_the_head_of_the_next() {
+        let plate = || Block::Picture {
+            name: "plate.png".into(),
+            alt: "The lock".into(),
+            illustration: true,
+        };
+        let line = "The keeper wrote the day down in the lock book as he did every day. ";
+        // However much prose stands before the plate, and so wherever on a
+        // page it would fall, the caption opens on the page the plate is on.
+        for sentences in 1..40 {
+            let reader = with_a_plate(vec![
+                Block::Paragraph(line.repeat(sentences)),
+                plate(),
+                Block::Caption("The bottom gates of the lock, from the towpath.".into()),
+                Block::Paragraph("And the book went on.".into()),
+            ]);
+            assert_eq!(
+                page_of(&reader, 1),
+                page_of(&reader, 2),
+                "after {sentences} sentences the caption left its picture"
+            );
+        }
+    }
+
+    #[test]
+    fn a_heading_is_never_left_on_the_page_before_the_picture_it_is_over() {
+        let line = "The keeper wrote the day down in the lock book as he did every day. ";
+        for sentences in 1..40 {
+            let reader = with_a_plate(vec![
+                Block::Paragraph(line.repeat(sentences)),
+                Block::Heading {
+                    level: 2,
+                    text: "Illustrations".into(),
+                },
+                Block::Picture {
+                    name: "plate.png".into(),
+                    alt: "The lock".into(),
+                    illustration: true,
+                },
+                Block::Caption("The bottom gates.".into()),
+            ]);
+            assert_eq!(
+                page_of(&reader, 1),
+                page_of(&reader, 2),
+                "after {sentences} sentences the heading was left behind"
+            );
+        }
     }
 
     #[test]
@@ -4829,6 +5210,278 @@ mod tests {
         assert_eq!(elsewhere, Some(kobo_sdk::action_id(action::FORWARD)));
     }
 
+    /// A contents page a book sets into its own text is a list, every entry
+    /// of it a link, and a list was drawn with no targets at all: the titles
+    /// were on the page and none of them answered a finger.
+    #[test]
+    fn a_tap_on_an_entry_of_a_contents_list_goes_to_what_it_names() {
+        let entry = |text: &str| Block::Item {
+            ordered: true,
+            text: text.into(),
+            depth: 1,
+        };
+        let document = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    text: "Contents".into(),
+                },
+                entry("The Wealth of Nations"),
+                entry("Book II: capital"),
+                Block::Break,
+                Block::Paragraph("Smith asks why some nations are rich.".into()),
+                Block::Paragraph("Stock and capital.".into()),
+            ],
+            anchors: [
+                ("OEBPS/book001.xhtml".to_owned(), 4usize),
+                ("OEBPS/book001.xhtml#s4".to_owned(), 5usize),
+            ]
+            .into_iter()
+            .collect(),
+            links: vec![
+                kobo_doc::Link {
+                    block: 1,
+                    text: "The Wealth of Nations".into(),
+                    target: "OEBPS/book001.xhtml".into(),
+                },
+                kobo_doc::Link {
+                    block: 2,
+                    text: "Book II: capital".into(),
+                    target: "OEBPS/book001.xhtml#s4".into(),
+                },
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        let layout = reader
+            .screen("A Book")
+            .layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let runs: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.kind, kobo_ui::LayoutKind::InlineLink(_)))
+            .collect();
+        assert_eq!(runs.len(), 2, "each entry is somewhere to press");
+        for (run, block) in runs.iter().zip([4, 5]) {
+            let touched = layout
+                .hit_test(
+                    run.rect.x + run.rect.width / 2,
+                    run.rect.y + run.rect.height / 2,
+                )
+                .expect("the tap fell through to the page turn underneath");
+            assert_eq!(
+                touched,
+                kobo_sdk::action_id(&format!("{}{block}", action::LINK))
+            );
+        }
+        // An entry stands in from the edge as a list's entries do, and not
+        // out at the margin with the paragraphs.
+        assert!(
+            runs[0].rect.x > layout.content.x,
+            "the entry was set at the margin: {:?} in {:?}",
+            runs[0].rect,
+            layout.content
+        );
+    }
+
+    /// The runs of text a page was laid out as, top to bottom: where each
+    /// starts and what it says.
+    fn runs_of(reader: &Reader) -> Vec<(i32, i32, String)> {
+        let layout = reader
+            .screen("A Book")
+            .layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let mut runs: Vec<(i32, i32, String)> = layout
+            .nodes
+            .iter()
+            // The page, and not the bar above it.
+            .filter(|node| node.rect.y >= layout.content.y)
+            .filter(|node| !node.text_lines.is_empty() && node.rect.width > 0)
+            .map(|node| (node.rect.y, node.rect.x, node.text_lines.concat()))
+            .collect();
+        runs.sort();
+        runs
+    }
+
+    #[test]
+    fn an_items_mark_hangs_to_the_left_of_its_words_and_its_lines_stand_under_them() {
+        let words = "a sentence long enough to run on to a second line of even a wide page, and then a little further to be sure of it";
+        let document = Document {
+            blocks: vec![Block::Item {
+                ordered: false,
+                text: format!("\u{2022} {words}"),
+                depth: 1,
+            }],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        let runs = runs_of(&reader);
+        assert!(runs.len() >= 2, "the item did not wrap: {runs:?}");
+        let (_, first_x, first) = &runs[0];
+        let (_, second_x, _) = &runs[1];
+        assert!(first.starts_with('\u{2022}'), "{first:?}");
+        let mark = kobo_ui::with_reading_scale(Memory::default().scale, || {
+            kobo_ui::measure_text_in("\u{2022} ", FontSize::Body, Face::Reading).0
+        });
+        // The second line starts where the first line's words do, to within
+        // the pixel that hundredths of an em round to.
+        assert!(
+            (first_x + mark - second_x).abs() <= 1,
+            "mark at {first_x}, {mark} wide, and the next line at {second_x}"
+        );
+    }
+
+    #[test]
+    fn a_list_inside_a_list_stands_further_in_at_every_level() {
+        let item = |depth: u8, text: &str| Block::Item {
+            ordered: false,
+            text: text.into(),
+            depth,
+        };
+        let document = Document {
+            blocks: vec![
+                Block::Paragraph("Before the list.".into()),
+                item(1, "Part One"),
+                item(2, "Chapter One"),
+                item(3, "A section"),
+                item(1, "Part Two"),
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        let runs = runs_of(&reader);
+        let x_of = |words: &str| {
+            runs.iter().find(|(_, _, text)| text == words).map_or_else(
+                || panic!("{words:?} was not drawn: {runs:?}"),
+                |(_, x, _)| *x,
+            )
+        };
+        let margin = x_of("Before the list.");
+        assert!(margin < x_of("Part One"), "a list stands in from the text");
+        assert!(x_of("Part One") < x_of("Chapter One"));
+        assert!(x_of("Chapter One") < x_of("A section"));
+        assert_eq!(x_of("Part One"), x_of("Part Two"));
+    }
+
+    #[test]
+    fn an_item_that_goes_over_the_page_does_not_hang_a_mark_it_does_not_have() {
+        let long = "word ".repeat(900);
+        let document = Document {
+            blocks: vec![Block::Item {
+                ordered: true,
+                text: format!("1. {long}"),
+                depth: 1,
+            }],
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document, Memory::default(), &panel());
+        assert!(reader.page_count() > 1);
+        let first = reader.page()[0].presentation;
+        assert!(
+            first.first_line_indent_em < 0,
+            "the first piece hangs its mark"
+        );
+        reader.act(action::FORWARD, &panel());
+        let second = reader.page()[0].presentation;
+        assert_eq!(second.first_line_indent_em, 0);
+        assert_eq!(second.start_indent_em, first.start_indent_em);
+    }
+
+    #[test]
+    fn a_heading_three_levels_down_is_set_bold_at_the_size_of_the_text() {
+        let document = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 2,
+                    text: "Book II: capital".into(),
+                },
+                Block::Heading {
+                    level: 3,
+                    text: "Banks and paper money".into(),
+                },
+                Block::Paragraph("Where capital goes.".into()),
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        let screen = reader.screen("A Book");
+        let headings = screen
+            .nodes
+            .iter()
+            .filter(|node| matches!(node, kobo_ui::Node::Heading { .. }))
+            .count();
+        assert_eq!(headings, 1, "the second level is still a heading");
+        let bold = screen.nodes.iter().any(|node| match node {
+            kobo_ui::Node::RichText { text, spans, .. } => {
+                text == "Banks and paper money"
+                    && spans
+                        .iter()
+                        .any(|span| span.presentation.strong && span.end == text.len())
+            }
+            _ => false,
+        });
+        assert!(bold, "the third level was not set in bold");
+    }
+
+    /// A list of links must take exactly the room it was measured to take.
+    /// It is measured as a list and drawn as paragraphs, and a page drawn a
+    /// line taller than it was measured loses its last line.
+    #[test]
+    fn a_page_of_linked_entries_is_drawn_in_the_room_it_was_measured_for() {
+        let titles: Vec<String> = (1..=60)
+            .map(|n| {
+                format!("Chapter {n}: a title long enough to run on to a second line of the page")
+            })
+            .collect();
+        let mut blocks: Vec<Block> = titles
+            .iter()
+            .map(|title| Block::Item {
+                ordered: true,
+                text: title.clone(),
+                depth: 1,
+            })
+            .collect();
+        blocks.push(Block::Break);
+        blocks.push(Block::Paragraph("The first chapter.".into()));
+        let target = blocks.len() - 1;
+        let document = Document {
+            links: titles
+                .iter()
+                .enumerate()
+                .map(|(block, title)| kobo_doc::Link {
+                    block,
+                    text: title.clone(),
+                    target: "chapter".into(),
+                })
+                .collect(),
+            anchors: [("chapter".to_owned(), target)].into_iter().collect(),
+            blocks,
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        assert!(reader.page_count() > 2, "the list runs over several pages");
+        let layout = reader
+            .screen("A Book")
+            .layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let foot = layout.content.y + layout.content.height;
+        for node in &layout.nodes {
+            if matches!(node.kind, kobo_ui::LayoutKind::InlineLink(_)) {
+                assert!(
+                    node.rect.y + node.rect.height <= foot,
+                    "a line of the list was set below the page: {:?} past {foot}",
+                    node.rect
+                );
+            }
+        }
+        let on_page = reader.page().len();
+        let drawn = reader
+            .screen("A Book")
+            .nodes
+            .iter()
+            .filter(|node| matches!(node, kobo_ui::Node::RichText { .. }))
+            .count();
+        assert_eq!(drawn, on_page, "every entry on the page was drawn");
+    }
+
     #[test]
     fn a_link_out_to_the_web_is_not_offered_as_somewhere_to_go() {
         // There is no browser here, and a button that cannot do anything is
@@ -4890,23 +5543,325 @@ mod tests {
         );
     }
 
+    /// A chapter's last few lines, a seam, and the file that follows it.
+    ///
+    /// Short enough that the tail and the next file share a page unless
+    /// something deliberately puts them apart.
+    fn tail_then(next: Vec<Block>) -> Document {
+        let mut blocks: Vec<Block> = (0..2)
+            .map(|n| Block::Paragraph(format!("Line {n} of the end of the chapter before.")))
+            .collect();
+        blocks.push(Block::Break);
+        blocks.extend(next);
+        Document {
+            blocks,
+            ..Document::default()
+        }
+    }
+
+    fn first_words_of_page(reader: &Reader, page: usize) -> String {
+        reader.pages[page]
+            .first()
+            .map(|piece| piece.text.clone())
+            .unwrap_or_default()
+    }
+
     #[test]
-    fn a_file_seam_starts_a_page_rather_than_leaving_a_gap() {
-        // An EPUB's chapters are separate files and the seam between two of
-        // them is a chapter boundary even when the book listed no contents.
-        // It used to draw a small space, so one page held the end of one
-        // chapter and the start of the next.
+    fn a_seam_a_converter_left_inside_a_chapter_keeps_the_prose_flowing() {
+        // A converter splits a long chapter into files at a size limit, and
+        // the seam it leaves names nothing, opens on no heading and asks for
+        // no break. Breaking there put a field of white mid-chapter.
         let mut blocks: Vec<Block> = (0..14)
             .map(|n| Block::Paragraph(format!("Paragraph {n} of the chapter before the seam.")))
             .collect();
         blocks.push(Block::Break);
-        blocks.push(Block::Paragraph("The start of the next.".into()));
+        blocks.push(Block::Paragraph("And the chapter goes on.".into()));
         let document = Document {
             blocks,
             ..Document::default()
         };
         let reader = Reader::open(document, Memory::default(), &panel());
-        assert_eq!(reader.page_count(), 2, "the seam drew a gap instead");
+        assert_eq!(reader.page_count(), 1, "a mid-chapter split broke the page");
+    }
+
+    #[test]
+    fn a_file_that_opens_on_a_heading_starts_a_page_however_short_the_one_before() {
+        // A dedication of one line, then the part title "1 GENESIS": the
+        // quarter-page rule ran both into chapter one.
+        let reader = Reader::open(
+            tail_then(vec![
+                Block::Heading {
+                    level: 1,
+                    text: "1 GENESIS".into(),
+                },
+                Block::Paragraph("There were no windows in the facility.".into()),
+            ]),
+            Memory::default(),
+            &panel(),
+        );
+        assert_eq!(reader.page_count(), 2);
+        assert_eq!(first_words_of_page(&reader, 1), "1 GENESIS");
+    }
+
+    #[test]
+    fn a_heading_under_an_ornament_still_starts_a_page() {
+        // Plenty of books set a small device above each chapter title, and
+        // the file still opens on that title as far as a reader can tell.
+        let reader = Reader::open(
+            tail_then(vec![
+                Block::Picture {
+                    name: "fleuron.png".into(),
+                    alt: String::new(),
+                    illustration: false,
+                },
+                Block::Heading {
+                    level: 2,
+                    text: "Chapter Two".into(),
+                },
+            ]),
+            Memory::default(),
+            &panel(),
+        );
+        assert_eq!(reader.page_count(), 2);
+        assert_eq!(first_words_of_page(&reader, 1), "Chapter Two");
+    }
+
+    #[test]
+    fn a_file_the_contents_name_starts_a_page_even_without_a_heading() {
+        // A title page or a synopsis opens on a logo or plain prose, and the
+        // contents are what say it is a place of its own. Going there from
+        // Contents landed under the tail of what came before.
+        let mut document = tail_then(vec![Block::Paragraph("Adrian Tchaikovsky".into())]);
+        document.contents = vec![kobo_doc::Contents {
+            title: "Children of Time".into(),
+            block: 3,
+            depth: 0,
+        }];
+        let reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(reader.page_count(), 2);
+        assert_eq!(first_words_of_page(&reader, 1), "Adrian Tchaikovsky");
+    }
+
+    #[test]
+    fn a_chapter_the_contents_name_inside_a_file_starts_a_page_after_a_short_tail() {
+        // One file holding several chapters names each by an anchor, with
+        // no seam between them to break at.
+        let document = Document {
+            blocks: vec![
+                Block::Paragraph("The last line of chapter one.".into()),
+                Block::Paragraph("Chapter two starts here.".into()),
+            ],
+            contents: vec![kobo_doc::Contents {
+                title: "Chapter Two".into(),
+                block: 1,
+                depth: 0,
+            }],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(reader.page_count(), 2);
+        assert_eq!(first_words_of_page(&reader, 1), "Chapter two starts here.");
+    }
+
+    #[test]
+    fn a_section_the_contents_name_inside_a_chapter_keeps_its_page() {
+        // Moby-Dick's Etymology lists a word of it in the contents, a
+        // paragraph partway down the page, and it is not a chapter.
+        let document = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    text: "ETYMOLOGY.".into(),
+                },
+                Block::Paragraph("WHALE, English.".into()),
+                Block::Heading {
+                    level: 3,
+                    text: "A minor section".into(),
+                },
+            ],
+            contents: vec![
+                kobo_doc::Contents {
+                    title: "WHALE".into(),
+                    block: 1,
+                    depth: 1,
+                },
+                kobo_doc::Contents {
+                    title: "A minor section".into(),
+                    block: 2,
+                    depth: 1,
+                },
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(reader.page_count(), 1);
+    }
+
+    #[test]
+    fn a_section_the_contents_list_under_a_chapter_shares_the_chapters_page() {
+        // A book of summaries lists every section of a chapter under it, and
+        // sets each at the second level. The chapter's title and byline were
+        // left alone on a page, and every section after them started another.
+        let document = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    text: "The Wealth of Nations".into(),
+                },
+                Block::Paragraph("Adam Smith, 1776.".into()),
+                Block::Heading {
+                    level: 2,
+                    text: "What the book is about".into(),
+                },
+                Block::Paragraph("Why some nations are rich and others poor.".into()),
+                Block::Heading {
+                    level: 2,
+                    text: "Book II: capital".into(),
+                },
+                Block::Paragraph("Capital is the stock a country has saved.".into()),
+            ],
+            contents: vec![
+                kobo_doc::Contents {
+                    title: "The Wealth of Nations".into(),
+                    block: 0,
+                    depth: 1,
+                },
+                kobo_doc::Contents {
+                    title: "What the book is about".into(),
+                    block: 2,
+                    depth: 2,
+                },
+                kobo_doc::Contents {
+                    title: "Book II: capital".into(),
+                    block: 4,
+                    depth: 2,
+                },
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(reader.page_count(), 1, "each section took a page");
+    }
+
+    #[test]
+    fn a_first_level_heading_the_contents_list_under_a_part_starts_a_page() {
+        // A part that keeps its chapters in one file names each under itself,
+        // and a chapter set at the first level is one wherever it is listed.
+        let document = Document {
+            blocks: vec![
+                Block::Heading {
+                    level: 1,
+                    text: "Part One".into(),
+                },
+                Block::Paragraph("The last line of chapter one.".into()),
+                Block::Heading {
+                    level: 1,
+                    text: "Chapter Two".into(),
+                },
+                Block::Paragraph("Chapter two starts here.".into()),
+            ],
+            contents: vec![
+                kobo_doc::Contents {
+                    title: "Part One".into(),
+                    block: 0,
+                    depth: 0,
+                },
+                kobo_doc::Contents {
+                    title: "Chapter Two".into(),
+                    block: 2,
+                    depth: 1,
+                },
+            ],
+            ..Document::default()
+        };
+        let reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(reader.page_count(), 2);
+        assert_eq!(first_words_of_page(&reader, 1), "Chapter Two");
+    }
+
+    #[test]
+    fn a_file_that_asks_for_a_page_break_before_it_gets_one() {
+        let document = kobo_doc::html::parse(
+            r#"<p>The last line before.</p><p style="page-break-before: always">To Portia</p>"#,
+        );
+        let mut blocks = vec![document.blocks[0].clone(), Block::Break];
+        blocks.push(document.blocks[1].clone());
+        let rich = document
+            .rich
+            .get(&1)
+            .cloned()
+            .map(|rich| (2, rich))
+            .into_iter()
+            .collect();
+        let reader = Reader::open(
+            Document {
+                blocks,
+                rich,
+                ..Document::default()
+            },
+            Memory::default(),
+            &panel(),
+        );
+        assert_eq!(reader.page_count(), 2);
+        assert_eq!(first_words_of_page(&reader, 1), "To Portia");
+    }
+
+    #[test]
+    fn a_cover_that_is_a_file_of_its_own_keeps_its_page() {
+        // The synopsis after a cover carries no sign of starting a page, and
+        // flowing it would draw the blurb under the cover picture.
+        let document = Document {
+            blocks: vec![
+                Block::Picture {
+                    name: "cover.jpg".into(),
+                    alt: "Cover".into(),
+                    illustration: true,
+                },
+                Block::Break,
+                Block::Paragraph("A race for survival among the stars.".into()),
+            ],
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document, Memory::default(), &panel());
+        reader.set_pictures(
+            BTreeMap::from([(
+                "cover.jpg".to_owned(),
+                kobo_ui::TilePicture::new(kobo_ui::PictureHandle(1), 400, 300),
+            )]),
+            &panel(),
+        );
+        assert_eq!(reader.page_count(), 2);
+        assert_eq!(
+            first_words_of_page(&reader, 1),
+            "A race for survival among the stars."
+        );
+    }
+
+    #[test]
+    fn a_saved_place_comes_back_to_the_same_words_after_chapters_move() {
+        // Pages moved when seams changed meaning; a place is kept as a block
+        // and an offset into it, so it still names the same words.
+        let mut document = tail_then(vec![
+            Block::Heading {
+                level: 1,
+                text: "Part Two".into(),
+            },
+            Block::Paragraph("Where the reader stopped.".into()),
+        ]);
+        document.contents = Vec::new();
+        let memory = Memory {
+            at: 4,
+            ..Memory::default()
+        };
+        let reader = Reader::open(document, memory, &panel());
+        assert!(
+            reader
+                .page()
+                .iter()
+                .any(|piece| piece.text == "Where the reader stopped."),
+            "{:?}",
+            reader.page()
+        );
     }
 
     /// unreachable: the reading screen carries nothing at the foot, and the
@@ -6973,6 +7928,74 @@ mod tests {
             2,
             "the headings were kept room the page does not spend on them"
         );
+    }
+
+    // Seen on a reader: a news page asked for `line-height: 1.7` and Daily
+    // Brief set its story nearly three ems apart, because the 1.7 multiplied
+    // the reading face's line, which already carries its own leading.
+    #[test]
+    fn a_stylesheet_line_height_is_a_multiple_of_the_font_size() {
+        // The reading face on a Clara BW at the default size: type set at
+        // 40 px on lines 64 px apart.
+        let (em, natural) = (40, 64);
+
+        // Nothing asked for: the face's own spacing, as before.
+        assert_eq!(super::reading_line_percent(100, em, natural), 100);
+        // Asking for less than the face gives on its own never crowds it.
+        assert_eq!(super::reading_line_percent(80, em, natural), 100);
+        // 1.7 and 2.5 ems apart, as a stylesheet means them, within a pixel.
+        for css in [170_u16, 250] {
+            let percent = super::reading_line_percent(css, em, natural);
+            let drawn = natural * i32::from(percent) / 100;
+            let wanted = em * i32::from(css) / 100;
+            assert!(
+                (drawn - wanted).abs() <= 1,
+                "{css}%: {drawn} px, wanted {wanted}"
+            );
+        }
+        // It was 1.7 of the face's own lines: 108 px, nearly three ems.
+        assert!(natural * 170 / 100 > 2 * em + em / 2);
+    }
+
+    #[test]
+    fn prose_is_drawn_with_the_line_spacing_it_was_measured_with() {
+        let mut blocks = Vec::new();
+        let mut rich = std::collections::BTreeMap::new();
+        for index in 0..30 {
+            rich.insert(
+                blocks.len(),
+                kobo_doc::RichBlock {
+                    spans: Vec::new(),
+                    style: kobo_doc::BlockStyle {
+                        line_height_percent: 170,
+                        ..kobo_doc::BlockStyle::default()
+                    },
+                },
+            );
+            blocks.push(Block::Paragraph(format!(
+                "Paragraph {index}: the quick brown fox jumps over the lazy dog and runs on. \
+                 The quick brown fox jumps over the lazy dog and runs on again."
+            )));
+        }
+        let reader = Reader::open(
+            Document {
+                blocks,
+                rich,
+                ..Document::default()
+            },
+            Memory::default(),
+            &panel(),
+        );
+        no_words_fall_off_a_page(&reader);
+        let face = kobo_ui::Face::Reading;
+        let expected = super::reading_line_percent(
+            170,
+            kobo_ui::FontSize::Body.em_in(face),
+            kobo_ui::FontSize::Body.line_height_in(face),
+        );
+        for piece in reader.page() {
+            assert_eq!(piece.presentation.line_height_percent, expected);
+        }
     }
 
     // Pagination once wrapped the written-out form of a formula while the

@@ -12,6 +12,7 @@ import sqlite3
 import contextlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -85,6 +86,13 @@ def seed(app, state, kobo, env, log):
         shutil.copyfile(fixtures / 'chapters.m4b', shelf / 'The Quiet Shelf.m4b')
         shutil.copyfile(fixtures / 'pcm.wav', parts / '01 - A Low Tone.wav')
         shutil.copyfile(fixtures / 'lossless.flac', parts / '02 - A Higher Tone.flac')
+    elif app == 'launcher':
+        # A reader whose owner has read the What's new notes. Without this
+        # every route opens on the sheet from the day the workspace version
+        # is the one the notes are for. A route about the sheet itself runs
+        # with --bare, which is a reader that has not read them.
+        subprocess.run([sys.executable, str(ROOT / 'scripts/sim-notes-read.py'), state],
+                       cwd=ROOT, env=env, stdout=log, stderr=log, timeout=30, check=True)
 
 
 def write_epub(path, title, author, words):
@@ -266,6 +274,10 @@ def app_directory(app):
 
 ANSWERED = {}
 
+# What the simulator writes when a site answers a fetch with "too many
+# requests" (see kobo-sim's task log line).
+RATE_LIMITED = re.compile(r'^task \d+ failed: RateLimited\(', re.MULTILINE)
+
 
 def answering(address, patience=15):
     """Whether a site a route reads live is there to be read.
@@ -384,6 +396,12 @@ def run_app(app, kobo, out, environment, timeout, bare=False, route_override=Non
             # Real dice come from the operating system, so a route that says
             # what was rolled needs the fixture source rather than chance.
             env['KOBO_BACKGAMMON_SEED'] = '7'
+        if app == 'draft':
+            # The simulator models no Bluetooth unless asked, and puts no
+            # keyboard within its reach unless asked for that too.
+            env['KOBO_SIM_BACKENDS'] = ('network,battery-read,frontlight-control,wifi-control,'
+                                        'cover-sensor,library,bluetooth-control')
+            env['KOBO_SIM_KEYBOARD'] = '1'
         if app == 'audiobook':
             # The simulator models no audio or Bluetooth unless asked, and a
             # player with neither is a banner saying so.
@@ -422,6 +440,16 @@ def run_app(app, kobo, out, environment, timeout, bare=False, route_override=Non
             driven = subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=log, timeout=timeout)
             result['exit_code'] = driven.returncode
             result['status'] = 'pass' if driven.returncode == 0 else 'fail'
+            # A live site that answered "too many requests" during the route
+            # turned it away for a reason nothing here can mend, as a site
+            # that is down does (see `answering`). Such a run checked nothing,
+            # so it is reported by name as not run rather than as a failure
+            # that every pull request and the release waiting on this sweep
+            # would inherit. Only a run that failed: a route that passed in
+            # spite of a refusal still passed.
+            if driven.returncode != 0 and RATE_LIMITED.search(log_path.read_text(errors='replace')):
+                result['status'] = 'skipped'
+                result['reason'] = 'a site it reads was refusing requests as too many'
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             result['error'] = str(error)
         finally:

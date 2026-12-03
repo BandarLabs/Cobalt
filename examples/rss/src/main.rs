@@ -22,6 +22,7 @@
 mod cache;
 mod discover;
 mod feed;
+mod head;
 mod illustrations;
 mod opml;
 mod progress;
@@ -152,10 +153,12 @@ const KEEP_NEWEST: usize = 10;
 /// or when the article is opened.
 const PAGES_PER_REFRESH: usize = 40;
 
-/// Said once, under the teaser, when the page behind it was fetched and held
-/// no more to read than the feed had given: a paywall, a page drawn entirely
-/// by scripts, or a short post the feed carried whole all along.
-const NO_MORE_ON_THE_PAGE: &str = "The page behind this had no more to read than the feed gave.";
+/// Said once, under a teaser whose feed promised more, when the page behind
+/// it was fetched and held no more to read than the feed had given: a
+/// paywall, or a page drawn entirely by scripts. Which one is not known
+/// here, so it says where the rest is rather than why it is missing.
+const NO_MORE_ON_THE_PAGE: &str =
+    "The feed has only the opening of this article. The rest is on the publisher's site.";
 
 /// Said once, under the teaser, when the site refused the page outright.
 const PAGE_REFUSED: &str =
@@ -273,19 +276,29 @@ struct Page {
     /// the page has no more this is kept in its place, as it was before
     /// pages were asked for at all.
     own: Option<String>,
+    /// The article's title, to tell a page that opens with it already.
+    title: String,
+    /// What the article opens with: see [`head`].
+    head: String,
 }
 
 impl Page {
     fn behind(item: &feed::Item, id: String) -> Self {
+        let head = head::head(item, status::now());
         Self {
             id,
             link: item.link.trim().to_owned(),
             floor: whole::article_floor(item),
             promised_more: whole::promises_more(item),
-            own: item
-                .html
-                .contains("<img")
-                .then(|| kobo_html::article::main_content(&item.html)),
+            own: item.html.contains("<img").then(|| {
+                head::headed(
+                    &item.title,
+                    &head,
+                    &kobo_html::article::main_content(&item.html),
+                )
+            }),
+            title: item.title.trim().to_owned(),
+            head,
         }
     }
 }
@@ -318,6 +331,13 @@ struct Feeds {
     statuses: status::Statuses,
 
     illustrations: illustrations::Illustrations,
+    /// The feed whose article last asked for its pictures.
+    ///
+    /// Whether some of them failed is said on that feed and no other: the
+    /// flag is the image loader's, kept until the next article opens, so
+    /// "Some article images could not be loaded." followed the reader onto
+    /// every feed they opened after, an empty one included.
+    illustrated_feed: Option<String>,
     /// The subscription list, as stored.
     subscriptions: Vec<Subscription>,
     /// False until the store has answered once, so that an empty list is not
@@ -994,7 +1014,11 @@ impl Feeds {
                     context,
                     &id,
                     origin,
-                    &kobo_html::article::main_content(&item.html),
+                    &head::headed(
+                        &item.title,
+                        &head::head(item, status::now()),
+                        &kobo_html::article::main_content(&item.html),
+                    ),
                 );
                 continue;
             }
@@ -1160,6 +1184,8 @@ impl Feeds {
         text: String,
         waiting: bool,
     ) {
+        let headed = head::headed(&page.title, &page.head, cut);
+        let cut = headed.as_str();
         // Noted only when it is kept or on its way to being: the words of an
         // article that is not on the reader would make a search promise
         // something that then opens as a teaser.
@@ -1972,10 +1998,15 @@ impl Feeds {
             // link, so the kept copy and this one read the same.
             self.reader.open(
                 context,
-                kobo_doc::html::parse(&kobo_html::article::main_content(&item.html)),
+                kobo_doc::html::parse(&head::headed(
+                    &item.title,
+                    &head::head(&item, status::now()),
+                    &kobo_html::article::main_content(&item.html),
+                )),
                 memory,
             );
             self.illustrations.open(context, &mut self.reader, &origin);
+            self.illustrated_feed = self.open_feed_url().map(str::to_owned);
         }
         self.keep_position(context);
     }
@@ -2022,6 +2053,17 @@ impl Feeds {
             .and_then(|index| self.subscriptions.get(index))
             .map_or("", |feed| feed.url.as_str());
         self.progress.has_read(&article_id(item, url))
+    }
+
+    fn open_feed_url(&self) -> Option<&str> {
+        self.open
+            .and_then(|index| self.subscriptions.get(index))
+            .map(|feed| feed.url.as_str())
+    }
+
+    /// Whether pictures failed in an article of the feed that is open.
+    fn images_failed_here(&self) -> bool {
+        self.illustrations.failed && self.illustrated_feed.as_deref() == self.open_feed_url()
     }
 
     fn article_notice(&self) -> Option<String> {
@@ -2079,7 +2121,7 @@ impl Feeds {
             notices.push("Reading progress is not saved.");
         } else if self.illustrations.can_retry() {
             notices.push("Some images are not saved.");
-        } else if self.illustrations.failed {
+        } else if self.images_failed_here() {
             notices.push("Some article images could not be loaded.");
         }
         (!notices.is_empty()).then(|| notices.join(" "))
@@ -2110,7 +2152,7 @@ impl Feeds {
             screen = screen.banner(
                 if self.problem.is_some()
                     || self.progress.failed
-                    || self.illustrations.failed
+                    || self.images_failed_here()
                     || self.subscription_save.failed
                 {
                     BannerLevel::Attention
@@ -2471,6 +2513,13 @@ impl KoboApp for Feeds {
     }
 
     fn on_start(&mut self, context: &mut Context) {
+        // Everything read here is from a feed its owner chose to follow, and
+        // its publisher's pictures are usually on an image host of their own.
+        // The owner chose to see them anyway: see `PictureHosts::Public`.
+        let hosts = kobo_bookview::PictureHosts::Public;
+        self.reader.set_picture_hosts(hosts);
+        self.illustrations.picture_hosts = hosts;
+        self.keeper = std::mem::take(&mut self.keeper).with_picture_hosts(hosts);
         context.store().load(FEEDS);
         context.store().load(progress::KEY);
         context.store().load(status::KEY);
@@ -4435,6 +4484,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pictures_that_failed_in_one_feed_are_not_reported_on_another() {
+        const FAILED: &str = "Some article images could not be loaded.";
+        let mut subscriptions = following();
+        subscriptions.push(Subscription {
+            url: "https://example.org/empty.xml".to_owned(),
+            title: "An Empty Feed".to_owned(),
+            site: "https://example.org/".to_owned(),
+        });
+        let mut runner = AppRunner::new(Feeds {
+            loaded: true,
+            view: View::Items,
+            open: Some(0),
+            subscriptions,
+            items: vec![super::feed::Item {
+                title: "An illustrated article".to_owned(),
+                link: "https://example.com/story/".to_owned(),
+                html: r#"<p>Story text.</p><img src="/photo.png" alt="A mountain"/>"#.to_owned(),
+                ..super::feed::Item::default()
+            }],
+            ..Feeds::default()
+        });
+        runner.action(action_id("item-0"));
+        let key = kobo_net::sha256::hex_digest(b"rss-image:https://example.com/photo.png");
+        let commands = runner.store_result(kobo_sdk::StoreResult::Loaded { key, value: None });
+        let task = commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Spawn {
+                    task,
+                    work: kobo_sdk::Task::Fetch { .. },
+                } => Some(*task),
+                _ => None,
+            })
+            .expect("the picture was asked for");
+        runner.task_outcome(task, TaskOutcome::Failed(kobo_sdk::TaskError::TooLarge));
+        runner.action(kobo_sdk::ActionId::BACK);
+        // Progress is never answered here, and its notice would stand in
+        // front of this one.
+        runner.app_mut().progress.failed = false;
+        let notice = runner.app_mut().article_notice().unwrap_or_default();
+        assert!(notice.contains(FAILED), "the feed it failed in: {notice:?}");
+
+        let app = runner.app_mut();
+        app.open = Some(1);
+        app.items.clear();
+        let notice = app.article_notice().unwrap_or_default();
+        assert!(!notice.contains(FAILED), "another feed said it: {notice:?}");
     }
 
     #[test]

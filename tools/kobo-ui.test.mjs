@@ -9,6 +9,7 @@ import {
   absence,
   afterFailure,
   afterwards,
+  age,
   appFacts,
   appStanding,
   browserStep,
@@ -18,6 +19,8 @@ import {
   fileSize,
   galleryStep,
   installingNeeds,
+  keptWaiting,
+  lastReached,
   linked,
   pictureDue,
   placeFor,
@@ -31,6 +34,7 @@ import {
   storeShelves,
   tileStanding,
   uploadRefusal,
+  waitingFacts,
   webAddress,
   whyFailed,
 } from "../crates/kobo-cli/src/ui/page/logic.mjs";
@@ -633,6 +637,69 @@ test("only something that starts as a web address is sent as one", () => {
     assert.equal(address, "", typed);
     assert.match(problem, /starts with http:\/\/ or https:\/\//, typed);
   }
+});
+
+test("how long a thing has waited is said in the roughest words that are still true, as the kobo command says it", () => {
+  const now = 1_000_000_000;
+  const ago = seconds => age(1_000_000 - seconds, now);
+  assert.equal(ago(20), "just now");
+  assert.equal(ago(120), "2 minutes ago");
+  assert.equal(ago(59 * 60), "59 minutes ago");
+  assert.equal(ago(3600), "1 hour ago");
+  assert.equal(ago(3 * 3600), "3 hours ago");
+  assert.equal(ago(23 * 3600), "23 hours ago");
+  assert.equal(ago(26 * 3600), "1 day ago");
+  assert.equal(ago(3 * 86400), "3 days ago");
+  // A clock that was set back, and a server that gave no time at all.
+  assert.equal(age(1_000_050, now), "just now");
+  assert.equal(age(undefined, now), "");
+});
+
+test("under a waiting thing are the facts that tell it from the next one, and only the ones that are known", () => {
+  const now = 1_000_000_000;
+  const article = { id: "a", title: "Tides", kind: "article", bytes: 412000, site: "example.org", since: 989200 };
+  assert.equal(waitingFacts(article, 1, now), "Article · example.org · 3 hours ago");
+  const book = { id: "b", title: "Middlemarch", file: "Middlemarch.epub", kind: "book", bytes: 1240000, reader: "study", since: 913600 };
+  assert.equal(waitingFacts(book, 1, now), "EPUB · 1.2 MB · 1 day ago");
+  // The reader is named only where there is more than one to tell apart.
+  assert.equal(waitingFacts(book, 2, now), "EPUB · 1.2 MB · for “study” · 1 day ago");
+  assert.equal(waitingFacts({ id: "c", title: "Notes", file: "Notes.md", kind: "book", bytes: 900 }, 1, now), "Document · 900 bytes");
+  // A list from before things had kinds or sizes still reads, and so does
+  // a kind this page has not heard of.
+  assert.equal(waitingFacts({ title: "Tides", site: "example.org" }, 1, now), "Article · example.org");
+  assert.equal(waitingFacts({ id: "d", title: "A recording", kind: "audiobook" }, 1, now), "Article");
+});
+
+test("when the reader was last reached names the reader only when there is more than one", () => {
+  const now = 1_000_000_000;
+  assert.equal(lastReached({ reader: "libra", at: 982000 }, 1, now), "Last reached 5 hours ago");
+  assert.equal(lastReached({ reader: "libra", at: 982000 }, 2, now), "“libra” last reached 5 hours ago");
+});
+
+test("a send that ended with the thing kept says what waits and why, without the terminal's advice", () => {
+  const goes = "It goes over when the reader is next on Wi-Fi, if background sending is on or Cobalt is open, and at once with kobo queue send.";
+  const away = "Your Kobo did not answer. It may be asleep or away from Wi-Fi.";
+  assert.equal(
+    keptWaiting(`preparing Middlemarch.epub for Books\nWaiting for your Kobo: Middlemarch.epub (1.2 MB). ${away} ${goes}\n`),
+    "The reader did not answer, so Middlemarch.epub (1.2 MB) is waiting for it.");
+  assert.equal(
+    keptWaiting(`Waiting for your Kobo: Mr. Fox and the U.S. Mail. ${away} ${goes}\n`),
+    "The reader did not answer, so Mr. Fox and the U.S. Mail is waiting for it.");
+  assert.equal(keptWaiting(`Waiting for your Kobo: Tides.epub (1 KB). ${goes}\n`), "Tides.epub (1 KB) is waiting for the reader.");
+  assert.equal(
+    keptWaiting(`Waiting for your Kobo: Tides. No reader is saved on this computer yet. Run kobo setup with the reader plugged in. ${goes}\n`),
+    "No reader is saved on this computer yet, so Tides is waiting for one.");
+  assert.equal(keptWaiting(`Tides.epub is already waiting for your Kobo. ${goes}\n`), "Tides.epub was already waiting for the reader.");
+  // Anything that went is not a thing that waits.
+  assert.equal(keptWaiting('Sent Tides.epub to Books on "kobo".\n'), null);
+  assert.equal(keptWaiting("Landed on your Kobo: Tides (2 pictures, 412 KB).\n"), null);
+  assert.equal(keptWaiting(""), null);
+});
+
+test("the send place can remove a waiting thing and turn background sending on, as kobo queue can", () => {
+  assert.match(script, /"\/api\/send\/forget", \{ id: item\.id \}/);
+  assert.match(script, /"\/api\/send\/background", \{ on \}/);
+  assert.match(script, /startSend\("queue", "\/api\/send\/queue"/);
 });
 
 test("a reloaded page picks up the job still running in a place and nothing that has finished", () => {

@@ -231,6 +231,21 @@ fn described(
             })
         })
         .collect();
+    // What `kobo connect` would ask for, for an app it connects, so that a
+    // front end can ask the same things in a form and not print the command.
+    let account = crate::account::ACCOUNTS
+        .iter()
+        .find(|account| account.app == id)
+        .map(|account| {
+            let form = account.form();
+            json!({
+                "service": form.service,
+                "asks_server": form.asks_server,
+                "server_example": form.server_example,
+                "asks_username": form.asks_username,
+                "hint": form.hint,
+            })
+        });
     let mut shots = Vec::new();
     for shot in listing["shots"][&id].as_array().into_iter().flatten() {
         let name = shot["name"].as_str().unwrap_or_default();
@@ -256,6 +271,7 @@ fn described(
         "release_notes": notes,
         "access": access,
         "setup": setup,
+        "account": account,
         "shots": shots,
     }))
 }

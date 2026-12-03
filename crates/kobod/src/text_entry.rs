@@ -27,7 +27,7 @@
 //! entry is shown. The keys never shrink below a fingertip.
 
 use kobo_protocol::{
-    DenyReason, DeviceError, DeviceRequest, DeviceResult, SecretTarget, TextOutcome,
+    DenyReason, DeviceError, DeviceRequest, DeviceResult, Key, KeyPress, SecretTarget, TextOutcome,
 };
 use kobo_ui::keyboard::{self, Keyboard, Pressed};
 use kobo_ui::{
@@ -168,6 +168,34 @@ impl Field {
             Pressed::Edited | Pressed::Shifted => Step::Redraw,
             Pressed::Submitted => Step::Finished(self.finish()),
         })
+    }
+
+    /// Applies one key pressed on a connected keyboard.
+    ///
+    /// A field is typed into the same way whichever keys are used, so a
+    /// keyboard connected to the reader works in every application's fields
+    /// without any of them asking for it. Enter is the field's own submit
+    /// key and Escape is Back. `None` for a key that means nothing to one
+    /// line of text, such as an arrow or a shortcut.
+    pub fn key(&mut self, press: KeyPress) -> Option<Step> {
+        if let Some(character) = press.typed() {
+            self.keyboard.type_character(character);
+            return Some(Step::Redraw);
+        }
+        if press.modifiers.is_shortcut() {
+            return None;
+        }
+        match press.key {
+            Key::Backspace => {
+                self.keyboard.erase();
+                Some(Step::Redraw)
+            }
+            // A held Enter would submit the field and then be delivered to
+            // whatever the application drew next.
+            Key::Enter if !press.repeat => Some(Step::Finished(self.finish())),
+            Key::Escape if !press.repeat => Some(Step::Finished(Finished::Cancelled)),
+            _ => None,
+        }
     }
 
     fn finish(&mut self) -> Finished {
@@ -444,12 +472,12 @@ mod tests {
         kobo_profile::SUPPORTED_PROFILES
             .iter()
             .flat_map(|profile| {
-                let portrait = DisplayMetrics {
-                    width: i32::try_from(profile.width).expect("profile width fits layout"),
-                    height: i32::try_from(profile.height).expect("profile height fits layout"),
-                    pixels_per_inch: i32::from(profile.pixels_per_inch),
-                    text_scale: TextScale::Default,
-                };
+                let portrait = DisplayMetrics::for_panel(
+                    i32::try_from(profile.width).expect("profile width fits layout"),
+                    i32::try_from(profile.height).expect("profile height fits layout"),
+                    i32::from(profile.pixels_per_inch),
+                    TextScale::Default,
+                );
                 let landscape = DisplayMetrics {
                     width: portrait.height,
                     height: portrait.width,
@@ -512,6 +540,52 @@ mod tests {
         assert_eq!(
             answer(Finished::Cancelled, |_| unreachable!("nothing is stored")),
             DeviceResult::Text(TextOutcome::Cancelled)
+        );
+    }
+
+    #[test]
+    fn a_connected_keyboard_types_into_the_field_and_enter_submits_it() {
+        use kobo_protocol::{Key, KeyModifiers, KeyPress};
+        let mut field = open(FieldKind::Text);
+        for character in "Tea, 2 cups".chars() {
+            assert_eq!(
+                field.key(KeyPress::character(character)),
+                Some(Step::Redraw)
+            );
+        }
+        assert_eq!(
+            field.key(KeyPress::plain(Key::Backspace)),
+            Some(Step::Redraw)
+        );
+        // Neither an arrow nor a shortcut means anything to one line of text.
+        assert_eq!(field.key(KeyPress::plain(Key::Left)), None);
+        let shortcut = KeyPress {
+            modifiers: KeyModifiers {
+                control: true,
+                ..KeyModifiers::NONE
+            },
+            ..KeyPress::character('s')
+        };
+        assert_eq!(field.key(shortcut), None);
+        let held = KeyPress {
+            repeat: true,
+            ..KeyPress::plain(Key::Enter)
+        };
+        assert_eq!(field.key(held), None);
+        assert_eq!(
+            field.key(KeyPress::plain(Key::Enter)),
+            Some(Step::Finished(Finished::Typed("Tea, 2 cup".into())))
+        );
+    }
+
+    #[test]
+    fn escape_on_a_connected_keyboard_backs_out_of_the_field() {
+        use kobo_protocol::{Key, KeyPress};
+        let mut field = open(FieldKind::Text);
+        field.key(KeyPress::character('x'));
+        assert_eq!(
+            field.key(KeyPress::plain(Key::Escape)),
+            Some(Step::Finished(Finished::Cancelled))
         );
     }
 

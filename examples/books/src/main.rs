@@ -1335,11 +1335,15 @@ impl Books {
             }
             return;
         }
-        let Some((address, code)) = self.articles.computer.clone() else {
+        let Some((paired, code)) = self.articles.computer.clone() else {
             if !quiet {
                 self.articles.said = Some(Said::NotPaired);
             }
             return;
+        };
+        let address = match self.articles.hosts.current() {
+            "" => paired,
+            host => host.to_owned(),
         };
         let body = kobo_json::ObjectBuilder::new()
             .set("token", code.as_str())
@@ -1909,20 +1913,15 @@ impl Books {
         self.record = Record::Kept;
     }
 
-    /// Moves the open book to the front of the recent ones, with how far in.
+    /// Moves the open book to the front of the recent ones, with how far in,
+    /// and lets an article read to its end count as read.
     ///
-    /// Written when the book is left rather than when it opens, so the page
-    /// recorded is the one the owner stopped on.
+    /// Run when the book is left, so the page recorded is the one the owner
+    /// stopped on.
     fn note_reading(&mut self, context: &mut Context) {
-        let Some(id) = self.opened.clone() else {
+        let Some((id, page, pages)) = self.open_place() else {
             return;
         };
-        let (page, pages) = self.book.reader_mut().map_or((1, 1), |reader| {
-            (
-                u32::try_from(reader.page_number()).unwrap_or(u32::MAX),
-                u32::try_from(reader.page_count()).unwrap_or(u32::MAX),
-            )
-        });
         if articles::is_article(&id) && pages > 0 && page >= pages {
             // Read to the end: finished, so it moves down among the read.
             if let Some(index) = self.documents.iter().position(|document| document.id == id) {
@@ -1931,12 +1930,43 @@ impl Books {
                 }
             }
         }
-        self.recent.retain(|recent| recent.id != id);
-        self.recent.insert(0, Recent { id, page, pages });
+        self.note_place(context);
+    }
+
+    /// Moves the open book to the front of the recent ones at the page it is
+    /// on, every time the place in it is kept.
+    ///
+    /// Leaving the book used to be the only time this was written, and a
+    /// reader that is switched off or runs flat never leaves: the page came
+    /// back after a restart but home offered Start reading as if no book had
+    /// been opened.
+    ///
+    /// It is written even when the list in memory already says the same: that
+    /// list is what was asked for, not what the store acknowledged, so a save
+    /// refused on a full card would otherwise never be tried again.
+    fn note_place(&mut self, context: &mut Context) {
+        let Some((id, page, pages)) = self.open_place() else {
+            return;
+        };
+        let place = Recent { id, page, pages };
+        self.recent.retain(|recent| recent.id != place.id);
+        self.recent.insert(0, place);
         self.recent.truncate(RECENT_LIMIT);
         context
             .store()
             .save(RECENT, covers::encode_recent(&self.recent));
+    }
+
+    /// The open book, with the page it is on and how many it has.
+    fn open_place(&mut self) -> Option<(String, u32, u32)> {
+        let id = self.opened.clone()?;
+        let (page, pages) = self.book.reader_mut().map_or((1, 1), |reader| {
+            (
+                u32::try_from(reader.page_number()).unwrap_or(u32::MAX),
+                u32::try_from(reader.page_count()).unwrap_or(u32::MAX),
+            )
+        });
+        Some((id, page, pages))
     }
 
     fn open_document(&mut self, context: &mut Context, index: usize) {
@@ -2156,6 +2186,7 @@ impl Books {
         if self.progress.failed {
             self.progress.retry(context);
         }
+        self.note_place(context);
     }
 
     fn read_action(&mut self, context: &mut Context, action: ActionId) -> bool {
@@ -2526,6 +2557,9 @@ impl KoboApp for Books {
         context.store().load(DESCRIBED);
         context.store().load(RECENT);
         context.store().load(articles::RECORD);
+        // The hosts before the pairing, so they are in hand when it arrives
+        // and the quiet check goes out.
+        context.store().load(articles::HOSTS);
         context.store().load(articles::PAIRING);
         context.store().load(ORDER);
         if self.documents.is_empty() {
@@ -2623,6 +2657,7 @@ impl KoboApp for Books {
                     self.show(context);
                 }
             }
+            articles::HOSTS => self.articles.hosts_loaded(result),
             articles::PAIRING => {
                 if let StoreResult::Loaded {
                     value: Some(bytes), ..
@@ -2630,6 +2665,7 @@ impl KoboApp for Books {
                 {
                     self.articles.computer = articles::pairing(&bytes);
                 }
+                self.articles.know_hosts();
                 // Opening Books asks the computer, without a word unless
                 // something arrives.
                 if self.articles.checked_at.is_none() {
@@ -2686,6 +2722,7 @@ impl KoboApp for Books {
         }
         // The pairing may have been written while Books was away, and the
         // computer may have something by now.
+        context.store().load(articles::HOSTS);
         context.store().load(articles::PAIRING);
         let due = match (self.articles.checked_at, now_millis()) {
             (Some(then), Some(now)) => now.saturating_sub(then) >= QUIET_CHECK_EVERY_MS,
@@ -2825,6 +2862,21 @@ impl KoboApp for Books {
         if let Some((syncing, quiet)) = self.articles.syncing {
             if syncing == task {
                 self.articles.syncing = None;
+                match &outcome {
+                    // A computer not at this host may be at the other one,
+                    // asked at once in the same voice.
+                    TaskOutcome::Failed(error) if self.articles.hosts.failed(*error) => {
+                        self.sync(context, quiet);
+                        return;
+                    }
+                    TaskOutcome::Completed(_) => {
+                        if let Some(record) = self.articles.hosts.answered() {
+                            self.articles.hosts_record = Some(record.clone().into_bytes());
+                            context.store().save(articles::HOSTS, record);
+                        }
+                    }
+                    _ => {}
+                }
                 self.synced(context, quiet, outcome);
                 return;
             }
@@ -3182,6 +3234,7 @@ mod tests {
             (DESCRIBED, described),
             (RECENT, recent),
             (articles::RECORD, None),
+            (articles::HOSTS, None),
             (articles::PAIRING, None),
             (super::ORDER, None),
         ] {
@@ -3863,7 +3916,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_typed_into_go_to_is_turned_to_and_kept_and_back_returns_from_it() {
+    fn a_page_pressed_on_go_to_is_turned_to_and_kept_and_back_returns_from_it() {
         let mut runner = started_with(None, None);
         runner.action(action_id("book-0"));
         let pages = runner
@@ -3879,12 +3932,21 @@ mod tests {
         assert!(words(&screen).contains(&format!("You are on page 1 of {pages}.")));
         assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
 
-        runner.action(action_id(kobo_read::action::GO_TO_TYPE));
-        let refused = shown(runner.type_text(&format!("{}", pages + 1)));
+        // As many nines as the last page has digits: the largest number the
+        // keys will take, and past the end of a letter this long.
+        let past_the_end = "9".repeat(pages.to_string().len());
+        assert!(past_the_end.parse::<usize>().is_ok_and(|page| page > pages));
+        let digit = |digit: char| action_id(&format!("{}{digit}", kobo_read::action::GO_TO_DIGIT));
+        let mut refused = None;
+        for pressed in past_the_end.chars() {
+            refused = Some(shown(runner.action(digit(pressed))));
+        }
+        let refused = refused.expect("a digit was pressed");
         assert!(
             words(&refused).contains(&format!("The pages run from 1 to {pages}.")),
             "a page the book does not have was not said to be one"
         );
+        runner.action(action_id(kobo_read::action::GO_TO_GO));
         assert_eq!(
             runner
                 .app()
@@ -3894,8 +3956,11 @@ mod tests {
             Some(1)
         );
 
-        runner.action(action_id(kobo_read::action::GO_TO_TYPE));
-        let kept = runner.type_text("5");
+        for _ in past_the_end.chars() {
+            runner.action(action_id(kobo_read::action::GO_TO_DELETE));
+        }
+        runner.action(digit('5'));
+        let kept = runner.action(action_id(kobo_read::action::GO_TO_GO));
         assert_eq!(
             runner
                 .app()
@@ -4397,11 +4462,13 @@ mod tests {
         let first = words(&shown(runner.action(action_id("shelf-library"))));
         assert!(!first.contains("Continue reading"), "{first}");
         runner.action(action_id("book-0"));
+        let mut recent = None;
         for _ in 0..3 {
-            runner.page_turn(true);
+            recent = saved(&runner.page_turn(true), RECENT).or(recent);
             runner.store_result(StoreResult::Saved {
                 key: READING.into(),
             });
+            runner.store_result(StoreResult::Saved { key: RECENT.into() });
         }
         let commands = runner.action(ActionId::BACK);
         assert_eq!(
@@ -4409,7 +4476,9 @@ mod tests {
             View::Shelf(super::Shelf::Library),
             "closing a book returns to the shelf it was opened from"
         );
-        let recent = saved(&commands, RECENT).expect("the book was written down as read");
+        let recent = saved(&commands, RECENT)
+            .or(recent)
+            .expect("the book was written down as read");
         let home = shown(runner.action(ActionId::BACK));
         let text = words(&home);
         assert!(text.contains("Continue reading"), "{text}");
@@ -4426,6 +4495,49 @@ mod tests {
     }
 
     #[test]
+    fn a_book_read_until_the_power_went_is_still_offered_to_continue() {
+        let mut runner = started_with(None, None);
+        runner.action(action_id("book-0"));
+        let (mut record, mut recent) = (None, None);
+        for _ in 0..3 {
+            let commands = runner.page_turn(true);
+            record = saved(&commands, READING).or(record);
+            recent = saved(&commands, RECENT).or(recent);
+            runner.store_result(StoreResult::Saved {
+                key: READING.into(),
+            });
+            runner.store_result(StoreResult::Saved { key: RECENT.into() });
+        }
+        // No Back, no background, no exit: the reader stopped where it was,
+        // and only what the page turns wrote is there to start from.
+        let recent = recent.expect("turning a page wrote the book down as being read");
+        let mut runner = started_with(record, Some(recent));
+        runner.action(action_id("shelf-library"));
+        let home = words(&shown(runner.action(ActionId::BACK)));
+        assert!(home.contains("Continue reading"), "{home}");
+        assert!(home.contains("Page 4 of"), "{home}");
+        assert!(!home.contains("Start reading"), "{home}");
+    }
+
+    #[test]
+    fn a_recent_book_the_store_refused_is_written_again_when_the_book_is_left() {
+        let mut runner = started_with(None, None);
+        runner.action(action_id("book-0"));
+        let commands = runner.page_turn(true);
+        assert!(saved(&commands, RECENT).is_some(), "the page turn wrote it");
+        runner.store_result(StoreResult::Saved {
+            key: READING.into(),
+        });
+        runner.store_result(StoreResult::Denied(StoreError::TooFull));
+        // Same page, nothing new in memory: the refused write is still owed.
+        let commands = runner.lifecycle(Lifecycle::Background);
+        assert!(
+            saved(&commands, RECENT).is_some(),
+            "leaving at the same page tried the refused write again"
+        );
+    }
+
+    #[test]
     fn a_book_reopens_at_the_page_and_text_size_it_was_closed_at() {
         let mut runner = started_with(None, None);
         runner.action(action_id("book-0"));
@@ -4436,6 +4548,7 @@ mod tests {
             runner.store_result(StoreResult::Saved {
                 key: READING.into(),
             });
+            runner.store_result(StoreResult::Saved { key: RECENT.into() });
         }
         record = saved(
             &runner.action(action_id(kobo_read::action::LARGER)),
@@ -4493,13 +4606,13 @@ mod tests {
         runner.action(action_id("book-0"));
         runner.page_turn(true);
         runner.store_result(StoreResult::Denied(kobo_sdk::StoreError::Unwritable));
+        // The page turn also wrote down which book is open; that write is kept.
+        runner.store_result(StoreResult::Saved { key: RECENT.into() });
         // Leaving the book tries once more; when that fails too, the shelf
         // is where the owner learns of it.
         runner.action(ActionId::BACK);
         let shelf =
             shown(runner.store_result(StoreResult::Denied(kobo_sdk::StoreError::Unwritable)));
-        // Leaving also wrote down which book was open; that write is kept.
-        runner.store_result(StoreResult::Saved { key: RECENT.into() });
         let drawn = words(&shelf);
         assert!(drawn.contains("could not save your place"), "{drawn}");
         assert!(drawn.contains("Retry saving"), "{drawn}");
@@ -4700,6 +4813,7 @@ mod tests {
             (DESCRIBED.to_owned(), parts.next()),
             (RECENT.to_owned(), None),
             (articles::RECORD.to_owned(), None),
+            (articles::HOSTS.to_owned(), None),
             (articles::PAIRING.to_owned(), None),
             (super::ORDER.to_owned(), None),
         ] {
@@ -4769,6 +4883,7 @@ mod tests {
             (DESCRIBED, record),
             (RECENT, None),
             (articles::RECORD, None),
+            (articles::HOSTS, None),
             (articles::PAIRING, None),
             (super::ORDER, order.map(<[u8]>::to_vec)),
         ] {
@@ -5207,6 +5322,7 @@ mod tests {
             asked(&commands, &articles::part_key(1)),
             "the next part is read"
         );
+        answer(articles::HOSTS.to_owned(), None);
         answer(articles::PAIRING.to_owned(), None);
         answer(super::ORDER.to_owned(), None);
         let commands = answer(articles::part_key(1), Some(part("read", true)));
@@ -5365,6 +5481,7 @@ mod tests {
             (DESCRIBED, None),
             (RECENT, None),
             (articles::RECORD, None),
+            (articles::HOSTS, None),
             (
                 articles::PAIRING,
                 Some(b"192.168.1.10:9331|abc234".to_vec()),
@@ -5396,6 +5513,78 @@ mod tests {
             None,
             "a computer that is off is not news on opening"
         );
+    }
+
+    /// Books opened on what `kobo sidekick init` writes for a computer on a
+    /// tailnet: the pairing, and the hosts record beside it.
+    fn paired_at_both() -> (AppRunner<Books>, Vec<Command>) {
+        let mut runner = AppRunner::new(with_articles());
+        runner.start();
+        let mut commands = Vec::new();
+        for (key, value) in [
+            (READING, None),
+            (DESCRIBED, None),
+            (RECENT, None),
+            (articles::RECORD, None),
+            (
+                articles::HOSTS,
+                Some(b"192.168.1.10:9331\nstudio.example.ts.net:9331".to_vec()),
+            ),
+            (
+                articles::PAIRING,
+                Some(b"192.168.1.10:9331|abc234".to_vec()),
+            ),
+            (super::ORDER, None),
+        ] {
+            commands.extend(runner.store_result(StoreResult::Loaded {
+                key: key.into(),
+                value,
+            }));
+        }
+        (runner, commands)
+    }
+
+    #[test]
+    fn a_computer_not_at_its_first_host_is_asked_at_the_other_and_first_from_then_on() {
+        let (mut runner, commands) = paired_at_both();
+        let (task, url, _) = post_of(&commands).expect("the computer is asked");
+        assert_eq!(url, "https://192.168.1.10:9331/articles/sync");
+        let commands =
+            runner.task_outcome(task, TaskOutcome::Failed(kobo_sdk::TaskError::Unreachable));
+        let (task, url, body) = post_of(&commands).expect("the other host is asked at once");
+        assert_eq!(url, "https://studio.example.ts.net:9331/articles/sync");
+        assert!(body.contains("abc234"));
+        let commands = runner.task_outcome(
+            task,
+            TaskOutcome::Completed(br#"{"delivered":0,"waiting":0}"#.to_vec()),
+        );
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            Command::Store(kobo_sdk::StoreRequest::Save { key, value })
+                if key == articles::HOSTS
+                    && value == b"studio.example.ts.net:9331\n192.168.1.10:9331"
+        )));
+        runner.action(action_id("shelf-articles"));
+        let asked = runner.action(action_id("sync"));
+        let (_, url, _) = post_of(&asked).expect("asked again");
+        assert_eq!(url, "https://studio.example.ts.net:9331/articles/sync");
+    }
+
+    #[test]
+    fn a_refused_pairing_is_said_and_not_taken_to_the_other_host() {
+        let (mut runner, commands) = paired_at_both();
+        runner.action(action_id("shelf-articles"));
+        let (quiet, _, _) = post_of(&commands).expect("the quiet check");
+        runner.task_outcome(
+            quiet,
+            TaskOutcome::Completed(br#"{"delivered":0,"waiting":0}"#.to_vec()),
+        );
+        let asked = runner.action(action_id("sync"));
+        let (task, _, _) = post_of(&asked).expect("asked");
+        let commands =
+            runner.task_outcome(task, TaskOutcome::Failed(kobo_sdk::TaskError::Unauthorized));
+        assert!(post_of(&commands).is_none());
+        assert_eq!(runner.app().articles.said, Some(articles::Said::Refused));
     }
 
     #[test]
