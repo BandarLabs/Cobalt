@@ -1022,8 +1022,8 @@ pub(crate) fn reader_source(
 mod tests {
     use super::{
         civil, destination, every_folder, field_size, from_volume, label, latest, owner_path,
-        parse_folders, parse_manifest, progress_line, remote_script, seal, size_text, stamp, taken,
-        unpack, volume_has_owner_data, Entry, Progress, MANIFEST,
+        parse_folders, parse_manifest, progress_line, seal, size_text, stamp, taken, unpack,
+        volume_has_owner_data, Entry, Progress, MANIFEST,
     };
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1288,8 +1288,8 @@ mod tests {
         fs::write(installation.join("apps/feeds/state.json"), vec![1_u8; 1234]).expect("a");
         fs::create_dir_all(installation.join("sync")).expect("sync");
         fs::write(installation.join("sync/book one.epub"), vec![2_u8; 4321]).expect("b");
-        let script =
-            remote_script().replace("/mnt/onboard/", &format!("{}/", base.to_string_lossy()));
+        let script = super::remote_script()
+            .replace("/mnt/onboard/", &format!("{}/", base.to_string_lossy()));
         // macOS tar would add AppleDouble `._` entries, which the reader's
         // tar never writes and the unpacker rightly refuses.
         let output = std::process::Command::new("/bin/sh")
