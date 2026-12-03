@@ -13,6 +13,18 @@
 //! a manifest of every file's size and SHA-256 digest. The copy is read back
 //! against that manifest before it is called done, and no backup is ever
 //! deleted or overwritten by this command.
+//!
+//! An app's program is not the owner's data. When the reader's own signed
+//! Store catalog publishes exactly the build that is installed, its program
+//! is left out and `kobo restore` downloads it again; that is most of what a
+//! reader holds, and the Store keeps every build it offers. An app the
+//! catalog does not vouch for, one the owner installed themselves among them,
+//! is copied whole, because nothing else could put it back. The copy each app
+//! keeps from before its last update is left out too. What was decided for
+//! each app is written beside the manifest, so a restore never has to guess.
+//!
+//! A backup holds the keys and accounts the owner gave their apps, so every
+//! folder of it is readable by this computer's user alone, and every file.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -24,7 +36,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use kobo_app_store::{DetachedSignature, Ed25519PublicKey};
 use ring::digest;
+use serde_json::Value;
 
 use crate::setup::{self, OWNER_FOLDERS};
 
@@ -36,14 +52,24 @@ use crate::setup::{self, OWNER_FOLDERS};
 /// counting it as a file.
 pub const MANIFEST: &str = "manifest.tsv";
 
+/// What the backup did with each app folder: one
+/// `name<TAB>version<TAB>binary_sha256<TAB>store|kept` line per folder.
+/// `store` means the program was left for the Store to send again; `kept`
+/// means the folder is in the backup whole. Backups from before this file
+/// have every app folder whole, and a restore reads them that way.
+pub const APPS_LIST: &str = "apps.tsv";
+
 /// The usage, with each choice explained.
 pub const USAGE: &str = concat!(
     "usage: kobo backup [--device IP | --reader NAME | --volume PATH] [--out DIR]\n",
     "\n",
     "Copies your Cobalt data off the reader to this computer: what apps saved,\n",
-    "their keys and accounts, dictionaries and Sync's folders. Nothing on the\n",
-    "reader is changed. Each backup gets a folder of its own with a manifest of\n",
-    "every file, is checked against it after copying, and is never deleted.\n",
+    "their keys and accounts, dictionaries and Sync's folders. Programs the\n",
+    "Store publishes are left out, because kobo restore downloads them again;\n",
+    "apps you installed yourself are copied whole. Each backup gets a folder of\n",
+    "its own, readable only by you, with a manifest of every file, is checked\n",
+    "against it after copying, and is never deleted. Nothing on the reader\n",
+    "changes except a notice there saying the backup was made.\n",
     "\n",
     "  --volume PATH  A reader plugged in over USB, mounted at PATH\n",
     "  --device IP    A reader on Wi-Fi at this address, over SSH\n",
@@ -90,6 +116,18 @@ pub struct Latest {
     /// When it was taken, as `2026-12-03T09:15:00Z`.
     pub taken: String,
     pub bytes: u64,
+}
+
+/// One app folder on the reader and what the backup did with it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AppChoice {
+    /// The folder's name under `apps`, which is the app's id.
+    pub(crate) name: String,
+    /// From its manifest, or `-` when it has none that reads.
+    pub(crate) version: String,
+    pub(crate) binary_sha256: String,
+    /// The Store publishes exactly this build, so its program was left out.
+    pub(crate) store: bool,
 }
 
 /// Where backups are kept: `kobo/backups` in the same data folder the
@@ -148,7 +186,7 @@ fn stamp(seconds: u64) -> String {
 }
 
 /// A folder name from [`stamp`] read back as `2026-12-03T09:15:00Z`.
-fn taken(name: &str) -> Option<String> {
+pub(crate) fn taken(name: &str) -> Option<String> {
     let bytes = name.as_bytes();
     let digits = |range: std::ops::Range<usize>| {
         bytes
@@ -310,10 +348,10 @@ pub fn latest(root: &Path, serial: &str) -> Option<Latest> {
 
 /// One file in a backup, as the manifest lists it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Entry {
-    path: String,
-    size: u64,
-    sha256: String,
+pub(crate) struct Entry {
+    pub(crate) path: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: String,
 }
 
 fn manifest_text(entries: &[Entry], folders: &[String]) -> String {
@@ -328,10 +366,8 @@ fn manifest_text(entries: &[Entry], folders: &[String]) -> String {
 }
 
 /// The folders a manifest lists. A manifest from before folders were listed
-/// has none, and its folders are still those its files are in. Only the
-/// tests read folders back until a restore does.
-#[cfg(test)]
-fn parse_folders(text: &str) -> Vec<String> {
+/// has none, and its folders are still those its files are in.
+pub(crate) fn parse_folders(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|line| line.strip_prefix("-\tdir\t"))
         .map(str::to_owned)
@@ -361,7 +397,7 @@ fn every_folder(entries: &[Entry], named: Vec<String>) -> Vec<String> {
     folders.into_iter().collect()
 }
 
-fn parse_manifest(text: &str) -> Vec<Entry> {
+pub(crate) fn parse_manifest(text: &str) -> Vec<Entry> {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.splitn(3, '\t');
@@ -376,7 +412,7 @@ fn parse_manifest(text: &str) -> Vec<Entry> {
 /// A path inside the backup, accepted only when every part of it is a plain
 /// name and the first is an owner folder. Anything else a reader sent is
 /// refused rather than written somewhere it was never meant to go.
-fn owner_path(path: &str) -> Option<PathBuf> {
+pub(crate) fn owner_path(path: &str) -> Option<PathBuf> {
     let trimmed = path.trim_start_matches("./").trim_end_matches('/');
     let relative = Path::new(trimmed);
     let mut parts = relative.components();
@@ -399,12 +435,9 @@ fn write_new(
     progress: &mut Progress,
 ) -> io::Result<(u64, String)> {
     if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent)?;
+        private_folders(parent)?;
     }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(to)?;
+    let mut file = private_file(to)?;
     let mut context = digest::Context::new(&digest::SHA256);
     let mut buffer = vec![0_u8; 64 * 1024];
     let mut size = 0_u64;
@@ -430,7 +463,7 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-fn digest_of(path: &Path) -> io::Result<(u64, String)> {
+pub(crate) fn digest_of(path: &Path) -> io::Result<(u64, String)> {
     let mut file = fs::File::open(path)?;
     let mut context = digest::Context::new(&digest::SHA256);
     let mut buffer = vec![0_u8; 64 * 1024];
@@ -456,7 +489,7 @@ fn seal(
     entries.sort_by(|left, right| left.path.cmp(&right.path));
     let folders = every_folder(&entries, named);
     let manifest = folder.join(MANIFEST);
-    fs::write(&manifest, manifest_text(&entries, &folders))
+    write_private(&manifest, manifest_text(&entries, &folders).as_bytes())
         .map_err(|error| format!("write {}: {error}", manifest.display()))?;
     for listed in &folders {
         let path = folder.join(listed);
@@ -488,13 +521,44 @@ fn seal(
     })
 }
 
+/// Makes `path`, and any folder above it that is missing, readable by this
+/// computer's user alone. A backup holds the keys and accounts the owner
+/// gave their apps, and another account on this computer has no business
+/// reading them.
+fn private_folders(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+/// A new file readable and writable by this computer's user alone, for the
+/// same reason as [`private_folders`]. It must not exist yet: a backup never
+/// writes over a file.
+fn private_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = private_file(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 /// Makes the backup's own folder, which must not exist yet.
 fn new_folder(folder: &Path) -> Result<(), String> {
     if let Some(parent) = folder.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("create {}: {error}", parent.display()))?;
+        private_folders(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
     }
-    fs::create_dir(folder).map_err(|error| {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder).map_err(|error| {
         if error.kind() == io::ErrorKind::AlreadyExists {
             format!(
                 "{} already exists, and a backup never writes over another one",
@@ -513,6 +577,16 @@ fn new_folder(folder: &Path) -> Result<(), String> {
 /// When the reader has no Cobalt data, a file cannot be read or written, or
 /// the copy does not read back as written.
 pub fn from_volume(volume: &Path, folder: &Path) -> Result<Backup, String> {
+    from_volume_using(volume, folder, &crate::apps::usb::release_key()?)
+}
+
+/// [`from_volume`] with the key the reader's catalogs are checked against
+/// named, so a test can sign its own.
+pub(crate) fn from_volume_using(
+    volume: &Path,
+    folder: &Path,
+    key: &Ed25519PublicKey,
+) -> Result<Backup, String> {
     if !volume_has_owner_data(volume) {
         return Err(format!(
             "{} has no Cobalt data to back up",
@@ -521,7 +595,10 @@ pub fn from_volume(volume: &Path, folder: &Path) -> Result<Backup, String> {
     }
     new_folder(folder)?;
     let installation = volume.join(setup::INSTALL_FOLDER);
-    let mut progress = Progress::new(Arc::new(AtomicU64::new(owner_bytes(&installation))));
+    let listing = list_apps_on_volume(&installation);
+    let choices = choose_apps(&listing, key);
+    let skip = left_out(&listing, &choices);
+    let mut progress = Progress::new(Arc::new(AtomicU64::new(owner_bytes(&installation, &skip))));
     let mut entries = Vec::new();
     let mut folders = Vec::new();
     let mut links = Vec::new();
@@ -535,12 +612,15 @@ pub fn from_volume(volume: &Path, folder: &Path) -> Result<Backup, String> {
             let here = installation.join(&relative);
             let listing =
                 fs::read_dir(&here).map_err(|error| format!("read {}: {error}", here.display()))?;
-            fs::create_dir_all(folder.join(&relative))
+            private_folders(&folder.join(&relative))
                 .map_err(|error| format!("create {}: {error}", relative.display()))?;
             folders.push(slashed(&relative));
             for item in listing {
                 let item = item.map_err(|error| format!("read {}: {error}", here.display()))?;
                 let inner = relative.join(item.file_name());
+                if skip.contains(&slashed(&inner)) {
+                    continue;
+                }
                 let kind = item
                     .file_type()
                     .map_err(|error| format!("inspect {}: {error}", inner.display()))?;
@@ -564,25 +644,30 @@ pub fn from_volume(volume: &Path, folder: &Path) -> Result<Backup, String> {
             }
         }
     }
-    seal(folder, entries, folders, links_note(&links))
+    write_apps_list(folder, &choices)?;
+    let mut notes = links_note(&links);
+    notes.extend(programs_note(&choices));
+    seal(folder, entries, folders, notes)
 }
 
-/// How many bytes the owner folders of an installation hold, for the
-/// progress total. Read from file sizes alone, which is quick next to the
-/// copy; anything unreadable counts as nothing and the copy says why.
-fn owner_bytes(installation: &Path) -> u64 {
+/// How many bytes the owner folders of an installation hold, less what
+/// `skip` leaves out, for the progress total. Read from file sizes alone,
+/// which is quick next to the copy; anything unreadable counts as nothing
+/// and the copy says why.
+fn owner_bytes(installation: &Path, skip: &BTreeSet<String>) -> u64 {
     let mut total = 0;
-    let mut pending: Vec<PathBuf> = OWNER_FOLDERS
-        .iter()
-        .map(|owner| installation.join(owner))
-        .collect();
-    while let Some(here) = pending.pop() {
-        let Ok(listing) = fs::read_dir(&here) else {
+    let mut pending: Vec<PathBuf> = OWNER_FOLDERS.iter().map(PathBuf::from).collect();
+    while let Some(relative) = pending.pop() {
+        let Ok(listing) = fs::read_dir(installation.join(&relative)) else {
             continue;
         };
         for item in listing.flatten() {
+            let inner = relative.join(item.file_name());
+            if skip.contains(&slashed(&inner)) {
+                continue;
+            }
             match item.file_type() {
-                Ok(kind) if kind.is_dir() => pending.push(item.path()),
+                Ok(kind) if kind.is_dir() => pending.push(inner),
                 Ok(kind) if kind.is_file() => {
                     total += item.metadata().map_or(0, |meta| meta.len());
                 }
@@ -593,8 +678,290 @@ fn owner_bytes(installation: &Path) -> u64 {
     total
 }
 
+/// The app folders on a reader, as far as deciding what to copy needs:
+/// every entry under `apps`, what each folder holds, each folder's
+/// manifest, and the catalogs the reader's Store has cached.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct AppsListing {
+    /// Folders under `apps`, each with the names inside it.
+    folders: BTreeMap<String, Vec<String>>,
+    /// Anything else under `apps`, files and links, which is copied as it is.
+    others: Vec<String>,
+    /// Each folder's `manifest.json`, by folder name.
+    manifests: BTreeMap<String, Vec<u8>>,
+    /// Each cached catalog with its detached signature.
+    catalogs: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+/// The largest manifest or catalog read to decide. A catalog is tens of
+/// kilobytes; anything bigger is not one, and only costs its app a whole copy.
+const LISTED_FILE_LIMIT: u64 = 4 * 1024 * 1024;
+
+fn read_listed(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(LISTED_FILE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= LISTED_FILE_LIMIT).then_some(bytes)
+}
+
+fn list_apps_on_volume(installation: &Path) -> AppsListing {
+    let mut listing = AppsListing::default();
+    if let Ok(items) = fs::read_dir(installation.join("apps")) {
+        for item in items.flatten() {
+            // A name that is not text is never decided on, and so is copied
+            // whole like anything else nothing vouches for.
+            let Ok(name) = item.file_name().into_string() else {
+                continue;
+            };
+            if item.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let mut inside: Vec<String> = fs::read_dir(item.path())
+                    .map(|inner| {
+                        inner
+                            .flatten()
+                            .filter_map(|entry| entry.file_name().into_string().ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                inside.sort();
+                if let Some(bytes) = read_listed(&item.path().join("manifest.json")) {
+                    listing.manifests.insert(name.clone(), bytes);
+                }
+                listing.folders.insert(name, inside);
+            } else {
+                listing.others.push(name);
+            }
+        }
+    }
+    listing.others.sort();
+    if let Ok(items) = fs::read_dir(installation.join("store")) {
+        let mut caches: Vec<PathBuf> = items.flatten().map(|item| item.path()).collect();
+        caches.sort();
+        for cache in caches {
+            if let (Some(json), Some(signature)) = (
+                read_listed(&cache.join("catalog.json")),
+                read_listed(&cache.join("catalog.json.sig")),
+            ) {
+                listing.catalogs.push((json, signature));
+            }
+        }
+    }
+    listing
+}
+
+/// Every `(id, binary digest)` a catalog signed with `key` publishes.
+///
+/// A catalog whose signature does not verify vouches for nothing, so an app
+/// it lists is copied whole. The reader's Store checked these catalogs before
+/// caching them; checking again here means a file changed on the reader can
+/// never talk a backup into leaving a program out.
+fn published_builds(
+    catalogs: &[(Vec<u8>, Vec<u8>)],
+    key: &Ed25519PublicKey,
+) -> BTreeSet<(String, String)> {
+    let mut builds = BTreeSet::new();
+    for (json, signature) in catalogs {
+        let Some(signature) = std::str::from_utf8(signature)
+            .ok()
+            .and_then(|text| DetachedSignature::from_hex(text.trim_end_matches(['\r', '\n'])).ok())
+        else {
+            continue;
+        };
+        if kobo_app_store::verify(json, &signature, key).is_err() {
+            continue;
+        }
+        let Ok(catalog) = serde_json::from_slice::<Value>(json) else {
+            continue;
+        };
+        for entry in catalog
+            .get("entries")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let manifest = entry.get("manifest");
+            let field = |name: &str| manifest.and_then(|m| m.get(name)).and_then(Value::as_str);
+            if let (Some(id), Some(binary)) = (field("id"), field("binary_sha256")) {
+                builds.insert((id.to_owned(), binary.to_owned()));
+            }
+        }
+    }
+    builds
+}
+
+/// The copy an app keeps from before its last update, which a restore never
+/// needs: the Store has that build too, or the owner has the newer one.
+pub(crate) fn is_previous(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|extension| extension == "prev")
+}
+
+/// A manifest field fit for one column of [`APPS_LIST`], or `-`.
+fn column(value: Option<&str>) -> String {
+    value
+        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        .map_or_else(|| "-".to_owned(), str::to_owned)
+}
+
+/// What to do with each app folder: leave its program to the Store when a
+/// verified catalog publishes exactly the build installed, and otherwise
+/// copy it whole.
+fn choose_apps(listing: &AppsListing, key: &Ed25519PublicKey) -> Vec<AppChoice> {
+    let published = published_builds(&listing.catalogs, key);
+    listing
+        .folders
+        .keys()
+        .filter(|name| !is_previous(name))
+        .map(|name| {
+            let manifest = listing
+                .manifests
+                .get(name)
+                .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok());
+            let field = |wanted: &str| {
+                manifest
+                    .as_ref()
+                    .and_then(|m| m.get(wanted))
+                    .and_then(Value::as_str)
+            };
+            let store = match (field("id"), field("binary_sha256")) {
+                (Some(id), Some(binary)) => {
+                    id == name.as_str() && published.contains(&(id.to_owned(), binary.to_owned()))
+                }
+                _ => false,
+            };
+            AppChoice {
+                name: name.clone(),
+                version: column(field("version")),
+                binary_sha256: column(field("binary_sha256")),
+                store,
+            }
+        })
+        .collect()
+}
+
+/// The paths under the installation a backup leaves out: every app's copy
+/// from before its last update, and the program folder of each app the
+/// Store will send again. Everything else in a Store app's folder is kept.
+fn left_out(listing: &AppsListing, choices: &[AppChoice]) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = listing
+        .folders
+        .keys()
+        .filter(|name| is_previous(name))
+        .map(|name| format!("apps/{name}"))
+        .collect();
+    for choice in choices.iter().filter(|choice| choice.store) {
+        if listing
+            .folders
+            .get(&choice.name)
+            .is_some_and(|inside| inside.iter().any(|name| name == "bin"))
+        {
+            out.insert(format!("apps/{}/bin", choice.name));
+        }
+    }
+    out
+}
+
+/// What the reader is asked to send: every owner folder but `apps` whole,
+/// and `apps` named piece by piece around what [`left_out`] leaves out.
+fn copy_paths(listing: &AppsListing, skip: &BTreeSet<String>) -> Vec<String> {
+    let mut paths: Vec<String> = OWNER_FOLDERS
+        .iter()
+        .filter(|folder| **folder != "apps")
+        .map(|folder| (*folder).to_owned())
+        .collect();
+    paths.extend(listing.others.iter().map(|other| format!("apps/{other}")));
+    for (name, inside) in &listing.folders {
+        let folder = format!("apps/{name}");
+        if skip.contains(&folder) {
+            continue;
+        }
+        if inside
+            .iter()
+            .any(|item| skip.contains(&format!("{folder}/{item}")))
+        {
+            paths.extend(
+                inside
+                    .iter()
+                    .map(|item| format!("{folder}/{item}"))
+                    .filter(|path| !skip.contains(path)),
+            );
+        } else {
+            paths.push(folder);
+        }
+    }
+    paths
+}
+
+fn apps_text(choices: &[AppChoice]) -> String {
+    let mut text = String::new();
+    for choice in choices {
+        let _ = writeln!(
+            text,
+            "{}\t{}\t{}\t{}",
+            choice.name,
+            choice.version,
+            choice.binary_sha256,
+            if choice.store { "store" } else { "kept" }
+        );
+    }
+    text
+}
+
+/// Reads [`APPS_LIST`] back.
+///
+/// # Errors
+///
+/// For a line that is not four columns ending in `store` or `kept`, or names
+/// a folder that is not a plain name: a list that cannot be read is not one
+/// a restore should act on.
+pub(crate) fn parse_apps(text: &str) -> Result<Vec<AppChoice>, String> {
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let plain =
+                |name: &str| !name.is_empty() && name != "." && name != ".." && !name.contains('/');
+            match fields.as_slice() {
+                [name, version, binary, kind @ ("store" | "kept")] if plain(name) => {
+                    Ok(AppChoice {
+                        name: (*name).to_owned(),
+                        version: (*version).to_owned(),
+                        binary_sha256: (*binary).to_owned(),
+                        store: *kind == "store",
+                    })
+                }
+                _ => Err(format!(
+                    "{APPS_LIST} has a line that cannot be read: {line:?}"
+                )),
+            }
+        })
+        .collect()
+}
+
+fn write_apps_list(folder: &Path, choices: &[AppChoice]) -> Result<(), String> {
+    let path = folder.join(APPS_LIST);
+    write_private(&path, apps_text(choices).as_bytes())
+        .map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// Says how many programs were left for the Store, so the size of a backup
+/// next to the reader's own never reads as something missed.
+fn programs_note(choices: &[AppChoice]) -> Option<String> {
+    let left = choices.iter().filter(|choice| choice.store).count();
+    (left > 0).then(|| {
+        format!(
+            "The programs of {left} Store {} were not copied, because the Store publishes \
+             them; kobo restore installs them again.",
+            if left == 1 { "app" } else { "apps" }
+        )
+    })
+}
+
 /// A relative path with forward slashes, the same on every system.
-fn slashed(path: &Path) -> String {
+pub(crate) fn slashed(path: &Path) -> String {
     path.components()
         .map(|part| part.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
@@ -617,19 +984,114 @@ fn links_note(links: &[String]) -> Vec<String> {
     )]
 }
 
-/// The script the reader runs: the owner folders that exist, as one tar
-/// stream on standard output, with how many files they hold and how many
-/// bytes on standard error first.
+/// The script that tells this computer what is under the reader's `apps`
+/// and what its Store has cached, so the copy can be decided here.
+///
+/// The reader's `BusyBox` has no JSON reader worth trusting with the
+/// decision, so the manifests and catalogs come here as they are: a
+/// `file<TAB>path<TAB>size` line, then exactly that many bytes, then a
+/// newline. Folders and what is in them are one line each.
+fn listing_script() -> String {
+    format!(
+        "cd /mnt/onboard/{} 2>/dev/null || {{ echo 'kobo-backup: no-cobalt' >&2; exit 3; }}\n\
+         send() {{ printf 'file\\t%s\\t%s\\n' \"$1\" \"$(wc -c < \"$1\" | tr -d ' ')\"; cat \"$1\"; printf '\\n'; }}\n\
+         if [ -d apps ] && [ ! -L apps ]; then\n\
+         ls -A apps | while IFS= read -r entry; do\n\
+         if [ -d \"apps/$entry\" ] && [ ! -L \"apps/$entry\" ]; then\n\
+         printf 'dir\\t%s\\n' \"$entry\"\n\
+         ls -A \"apps/$entry\" | while IFS= read -r inner; do printf 'in\\t%s\\t%s\\n' \"$entry\" \"$inner\"; done\n\
+         [ -f \"apps/$entry/manifest.json\" ] && send \"apps/$entry/manifest.json\"\n\
+         else printf 'other\\t%s\\n' \"$entry\"; fi\n\
+         done\n\
+         fi\n\
+         for catalog in store/*/catalog.json; do\n\
+         [ -f \"$catalog\" ] && [ -f \"$catalog.sig\" ] || continue\n\
+         send \"$catalog\"; send \"$catalog.sig\"\n\
+         done\n\
+         exit 0\n",
+        setup::INSTALL_FOLDER
+    )
+}
+
+/// Reads what [`listing_script`] printed. Anything it cannot follow ends the
+/// reading there, and an app it never heard about is copied whole.
+fn parse_listing(output: &[u8]) -> AppsListing {
+    let mut listing = AppsListing::default();
+    let mut catalogs: BTreeMap<String, (Option<Vec<u8>>, Option<Vec<u8>>)> = BTreeMap::new();
+    let mut rest = output;
+    while !rest.is_empty() {
+        let end = rest
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .unwrap_or(rest.len());
+        let line = String::from_utf8_lossy(&rest[..end]).into_owned();
+        rest = rest.get(end + 1..).unwrap_or_default();
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["dir", name] => {
+                listing.folders.entry((*name).to_owned()).or_default();
+            }
+            ["in", name, inner] => listing
+                .folders
+                .entry((*name).to_owned())
+                .or_default()
+                .push((*inner).to_owned()),
+            ["other", name] => listing.others.push((*name).to_owned()),
+            ["file", path, size] => {
+                let Some(size) = size
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|size| *size <= rest.len())
+                else {
+                    break;
+                };
+                let (body, after) = rest.split_at(size);
+                rest = after.strip_prefix(b"\n").unwrap_or(after);
+                let body = body.to_vec();
+                if let Some(name) = path
+                    .strip_prefix("apps/")
+                    .and_then(|inner| inner.strip_suffix("/manifest.json"))
+                {
+                    listing.manifests.insert(name.to_owned(), body);
+                } else if let Some(cache) = path.strip_suffix("/catalog.json.sig") {
+                    catalogs.entry(cache.to_owned()).or_default().1 = Some(body);
+                } else if let Some(cache) = path.strip_suffix("/catalog.json") {
+                    catalogs.entry(cache.to_owned()).or_default().0 = Some(body);
+                }
+            }
+            _ => {}
+        }
+    }
+    for inside in listing.folders.values_mut() {
+        inside.sort();
+    }
+    listing.others.sort();
+    listing.catalogs = catalogs
+        .into_values()
+        .filter_map(|(json, signature)| Some((json?, signature?)))
+        .collect();
+    listing
+}
+
+/// Quoted for the reader's shell, whatever the name holds.
+pub(crate) fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The script that sends `paths`: those that exist, as one tar stream on
+/// standard output, with how many files they hold and how many bytes on
+/// standard error first.
 ///
 /// The bytes are summed from `ls -ln` sizes, which are exact. A `BusyBox`
 /// built without `find -exec ... {} +` gives nothing there, and then `du`
 /// stands in, rounded up to whole blocks, which is close enough for a
 /// progress bar.
-fn remote_script() -> String {
+fn copy_script(paths: &[String]) -> String {
+    let words: Vec<String> = paths.iter().map(|path| shell_word(path)).collect();
     format!(
         "cd /mnt/onboard/{} 2>/dev/null || {{ echo 'kobo-backup: no-cobalt' >&2; exit 3; }}\n\
          set --\n\
-         for folder in {}; do [ -d \"$folder\" ] && [ ! -L \"$folder\" ] && set -- \"$@\" \"$folder\"; done\n\
+         for path in {}; do [ -e \"$path\" ] && [ ! -L \"$path\" ] && set -- \"$@\" \"$path\"; done\n\
          [ $# -gt 0 ] || {{ echo 'kobo-backup: no-owner-data' >&2; exit 4; }}\n\
          echo \"kobo-backup: files=$(find \"$@\" -type f | wc -l)\" >&2\n\
          bytes=$(find \"$@\" -type f -exec ls -ln {{}} + 2>/dev/null | awk '{{s+=$5}} END {{printf \"%d\", s}}')\n\
@@ -637,14 +1099,19 @@ fn remote_script() -> String {
          echo \"kobo-backup: bytes=${{bytes:-0}}\" >&2\n\
          exec tar -cf - \"$@\"\n",
         setup::INSTALL_FOLDER,
-        OWNER_FOLDERS.join(" ")
+        words.join(" ")
     )
 }
 
+/// How long the reader may take to say what is under `apps`.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Copies the owner folders of a reader on Wi-Fi into `folder`, over SSH.
 ///
-/// The reader streams them as one tar archive, which is unpacked here as it
-/// arrives, only into owner folders, and hashed on the way to disk.
+/// The reader first says what apps it has and which catalogs vouch for them,
+/// and this computer decides what to leave out. Then it streams the rest as
+/// one tar archive, which is unpacked here as it arrives, only into owner
+/// folders, and hashed on the way to disk.
 ///
 /// # Errors
 ///
@@ -652,6 +1119,23 @@ fn remote_script() -> String {
 /// that is not a tar archive of owner folders, or the copy does not read
 /// back as written.
 pub fn over_ssh(remote: &str, folder: &Path) -> Result<Backup, String> {
+    let key = crate::apps::usb::release_key()?;
+    let listed = crate::run_remote_shell(remote, &listing_script(), LISTING_TIMEOUT)?;
+    if String::from_utf8_lossy(&listed.stderr).contains("kobo-backup: no-cobalt") {
+        return Err(
+            "Cobalt is not installed on that reader, so there is nothing to back up".into(),
+        );
+    }
+    if !listed.status.success() {
+        return Err(format!(
+            "the reader could not say what apps it has ({}): {}",
+            listed.status,
+            String::from_utf8_lossy(&listed.stderr).trim()
+        ));
+    }
+    let listing = parse_listing(&listed.stdout);
+    let choices = choose_apps(&listing, &key);
+    let paths = copy_paths(&listing, &left_out(&listing, &choices));
     let mut command = crate::remote_shell_command(remote);
     // A reader that falls asleep mid-copy would otherwise leave this waiting
     // on a connection that is never coming back.
@@ -668,7 +1152,7 @@ pub fn over_ssh(remote: &str, folder: &Path) -> Result<Backup, String> {
     let mut child = command
         .spawn()
         .map_err(|error| format!("start ssh: {error}"))?;
-    let script = remote_script();
+    let script = copy_script(&paths);
     let mut stdin = child.stdin.take().ok_or("ssh gave no input")?;
     let writer = thread::spawn(move || stdin.write_all(script.as_bytes()));
     let stderr = child.stderr.take().ok_or("ssh gave no error output")?;
@@ -715,7 +1199,9 @@ pub fn over_ssh(remote: &str, folder: &Path) -> Result<Backup, String> {
             said.trim()
         ));
     }
+    write_apps_list(folder, &choices)?;
     let mut notes = links_note(&links);
+    notes.extend(programs_note(&choices));
     if let Some(counted) = said
         .lines()
         .find_map(|line| line.strip_prefix("kobo-backup: files="))
@@ -808,7 +1294,7 @@ fn unpack(
                 let relative = owner_path(&name).ok_or_else(|| {
                     format!("the reader sent {name}, which is not in an owner folder")
                 })?;
-                fs::create_dir_all(folder.join(&relative))
+                private_folders(&folder.join(&relative))
                     .map_err(|error| format!("create {name}: {error}"))?;
                 folders.push(slashed(&relative));
             }
@@ -1021,10 +1507,12 @@ pub(crate) fn reader_source(
 #[cfg(test)]
 mod tests {
     use super::{
-        civil, destination, every_folder, field_size, from_volume, label, latest, owner_path,
-        parse_folders, parse_manifest, progress_line, seal, size_text, stamp, taken, unpack,
-        volume_has_owner_data, Entry, Progress, MANIFEST,
+        choose_apps, civil, copy_paths, destination, every_folder, field_size, from_volume, label,
+        latest, left_out, owner_path, parse_apps, parse_folders, parse_manifest, progress_line,
+        seal, size_text, stamp, taken, unpack, volume_has_owner_data, AppChoice, AppsListing,
+        Entry, Progress, MANIFEST,
     };
+    use kobo_app_store::{derive_public_key, sign, Ed25519PublicKey};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::AtomicU64;
@@ -1288,7 +1776,7 @@ mod tests {
         fs::write(installation.join("apps/feeds/state.json"), vec![1_u8; 1234]).expect("a");
         fs::create_dir_all(installation.join("sync")).expect("sync");
         fs::write(installation.join("sync/book one.epub"), vec![2_u8; 4321]).expect("b");
-        let script = super::remote_script()
+        let script = super::copy_script(&["apps".to_owned(), "sync".to_owned(), "data".to_owned()])
             .replace("/mnt/onboard/", &format!("{}/", base.to_string_lossy()));
         // macOS tar would add AppleDouble `._` entries, which the reader's
         // tar never writes and the unpacker rightly refuses.
@@ -1308,6 +1796,245 @@ mod tests {
         let super::Unpacked { entries, .. } =
             unpack(&output.stdout[..], &base.join("copy"), &mut quiet()).expect("archive");
         assert_eq!(entries.len(), 2);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    const SEED: [u8; 32] = [5; 32];
+
+    fn key() -> Ed25519PublicKey {
+        derive_public_key(&SEED).expect("fixture key")
+    }
+
+    /// A catalog cache entry publishing `builds`, signed by `seed`.
+    fn catalog(builds: &[(&str, &str)], seed: &[u8; 32]) -> (Vec<u8>, Vec<u8>) {
+        let entries: Vec<String> = builds
+            .iter()
+            .map(|(id, binary)| {
+                format!(r#"{{"manifest":{{"id":"{id}","binary_sha256":"{binary}"}}}}"#)
+            })
+            .collect();
+        let json = format!(
+            r#"{{"format_version":1,"entries":[{}]}}"#,
+            entries.join(",")
+        )
+        .into_bytes();
+        let signature = format!("{}\n", sign(&json, seed).expect("signature")).into_bytes();
+        (json, signature)
+    }
+
+    fn listing() -> AppsListing {
+        let mut listing = AppsListing::default();
+        for (name, inside) in [
+            ("feeds", vec!["bin", "manifest.json", "manifest.json.sig"]),
+            ("feeds.prev", vec!["bin", "manifest.json"]),
+            ("mine", vec!["bin", "manifest.json"]),
+            ("stale", vec!["bin", "manifest.json"]),
+        ] {
+            listing.folders.insert(
+                name.to_owned(),
+                inside.into_iter().map(str::to_owned).collect(),
+            );
+        }
+        listing.others.push("._feeds".to_owned());
+        listing.manifests.insert(
+            "feeds".to_owned(),
+            br#"{"id":"feeds","version":"1.2.0","binary_sha256":"aa"}"#.to_vec(),
+        );
+        listing.manifests.insert(
+            "mine".to_owned(),
+            br#"{"id":"mine","version":"0.1.0","binary_sha256":"bb"}"#.to_vec(),
+        );
+        listing.manifests.insert(
+            "stale".to_owned(),
+            br#"{"id":"stale","version":"0.9.0","binary_sha256":"old"}"#.to_vec(),
+        );
+        listing
+    }
+
+    #[test]
+    fn only_a_build_a_verified_catalog_publishes_has_its_program_left_out() {
+        let mut listing = listing();
+        listing
+            .catalogs
+            .push(catalog(&[("feeds", "aa"), ("stale", "new")], &SEED));
+        // A catalog that does not verify vouches for nothing, whatever it says.
+        listing.catalogs.push(catalog(&[("mine", "bb")], &[6; 32]));
+        let choices = choose_apps(&listing, &key());
+        let stored: Vec<(&str, bool)> = choices
+            .iter()
+            .map(|choice| (choice.name.as_str(), choice.store))
+            .collect();
+        assert_eq!(
+            stored,
+            [("feeds", true), ("mine", false), ("stale", false)],
+            "an older build than the Store has is kept whole, as is anything unsigned"
+        );
+        let skip = left_out(&listing, &choices);
+        assert_eq!(
+            skip.into_iter().collect::<Vec<_>>(),
+            ["apps/feeds.prev", "apps/feeds/bin"]
+        );
+        let paths = copy_paths(&listing, &left_out(&listing, &choices));
+        assert_eq!(
+            paths,
+            [
+                "secrets",
+                "trust",
+                "state",
+                "data",
+                "store",
+                "dictionaries",
+                "sync",
+                "apps/._feeds",
+                "apps/feeds/manifest.json",
+                "apps/feeds/manifest.json.sig",
+                "apps/mine",
+                "apps/stale",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_apps_list_reads_back_as_written_and_refuses_what_it_cannot_read() {
+        let choices = vec![
+            AppChoice {
+                name: "feeds".to_owned(),
+                version: "1.2.0".to_owned(),
+                binary_sha256: "aa".to_owned(),
+                store: true,
+            },
+            AppChoice {
+                name: "mine".to_owned(),
+                version: "-".to_owned(),
+                binary_sha256: "-".to_owned(),
+                store: false,
+            },
+        ];
+        assert_eq!(
+            parse_apps(&super::apps_text(&choices)).expect("read"),
+            choices
+        );
+        assert!(parse_apps("feeds\t1\taa\tmaybe\n").is_err());
+        assert!(parse_apps("../x\t1\taa\tkept\n").is_err());
+    }
+
+    #[test]
+    fn what_the_reader_says_about_its_apps_is_read_back_whole() {
+        let mut said = Vec::new();
+        said.extend_from_slice(b"dir\tfeeds\nin\tfeeds\tbin\nin\tfeeds\tmanifest.json\n");
+        let manifest = br#"{"id":"feeds","binary_sha256":"aa"}"#;
+        said.extend_from_slice(
+            format!("file\tapps/feeds/manifest.json\t{}\n", manifest.len()).as_bytes(),
+        );
+        said.extend_from_slice(manifest);
+        said.extend_from_slice(b"\nother\t._feeds\n");
+        let (json, signature) = catalog(&[("feeds", "aa")], &SEED);
+        for (path, body) in [
+            ("store/catalog/catalog.json", &json),
+            ("store/catalog/catalog.json.sig", &signature),
+        ] {
+            said.extend_from_slice(format!("file\t{path}\t{}\n", body.len()).as_bytes());
+            said.extend_from_slice(body);
+            said.push(b'\n');
+        }
+        let listing = super::parse_listing(&said);
+        assert_eq!(listing.folders["feeds"], ["bin", "manifest.json"]);
+        assert_eq!(listing.manifests["feeds"], manifest);
+        assert_eq!(listing.others, ["._feeds"]);
+        assert_eq!(listing.catalogs, [(json, signature)]);
+        assert!(choose_apps(&listing, &key())[0].store);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_folder_and_file_of_a_backup_is_readable_by_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = scratch("private");
+        let installation = base.join("volume/.adds/cobalt");
+        fs::create_dir_all(installation.join("secrets")).expect("secrets");
+        fs::write(installation.join("secrets/feeds.token"), b"token").expect("token");
+        fs::create_dir_all(installation.join("state/feeds")).expect("state");
+        fs::write(installation.join("state/feeds/read.json"), b"{}").expect("state");
+        let folder = base.join("elsewhere/N418/20261203T091507Z");
+        super::from_volume_using(&base.join("volume"), &folder, &key()).expect("backup");
+        let mut pending = vec![base.join("elsewhere")];
+        let mut seen = 0;
+        while let Some(here) = pending.pop() {
+            let mode = fs::metadata(&here).expect("folder").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", here.display());
+            for item in fs::read_dir(&here).expect("list").flatten() {
+                if item.file_type().expect("kind").is_dir() {
+                    pending.push(item.path());
+                } else {
+                    let mode = item.metadata().expect("file").permissions().mode() & 0o777;
+                    assert_eq!(mode, 0o600, "{}", item.path().display());
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, 4, "two files, the manifest and the apps list");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_reader_lists_its_apps_and_sends_all_but_the_programs_the_store_has() {
+        let base = scratch("listing-script");
+        let installation = base.join(".adds/cobalt");
+        let manifest = br#"{"id":"feeds","version":"1.2.0","binary_sha256":"aa"}"#;
+        let files: [(&str, &[u8]); 5] = [
+            ("apps/feeds/manifest.json", &manifest[..]),
+            ("apps/feeds/bin/kobo-feeds", b"program"),
+            ("apps/feeds.prev/bin/kobo-feeds", b"older program"),
+            ("apps/mine/bin/kobo-mine", b"mine"),
+            ("state/feeds/read.json", b"{}"),
+        ];
+        for (path, body) in files {
+            let path = installation.join(path);
+            fs::create_dir_all(path.parent().expect("parent")).expect("folders");
+            fs::write(path, body).expect("file");
+        }
+        let (json, signature) = catalog(&[("feeds", "aa")], &SEED);
+        fs::create_dir_all(installation.join("store/catalog")).expect("store");
+        fs::write(installation.join("store/catalog/catalog.json"), &json).expect("catalog");
+        fs::write(
+            installation.join("store/catalog/catalog.json.sig"),
+            &signature,
+        )
+        .expect("signature");
+        let here = |script: String| {
+            script.replace("/mnt/onboard/", &format!("{}/", base.to_string_lossy()))
+        };
+        let listed = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(here(super::listing_script()))
+            .output()
+            .expect("sh");
+        assert!(listed.status.success());
+        let listing = super::parse_listing(&listed.stdout);
+        let choices = choose_apps(&listing, &key());
+        let paths = copy_paths(&listing, &left_out(&listing, &choices));
+        let sent = std::process::Command::new("/bin/sh")
+            .env("COPYFILE_DISABLE", "1")
+            .arg("-c")
+            .arg(here(super::copy_script(&paths)))
+            .output()
+            .expect("sh");
+        assert!(sent.status.success());
+        let super::Unpacked { entries, .. } =
+            unpack(&sent.stdout[..], &base.join("copy"), &mut quiet()).expect("archive");
+        let mut copied: Vec<String> = entries.into_iter().map(|entry| entry.path).collect();
+        copied.sort();
+        assert_eq!(
+            copied,
+            [
+                "apps/feeds/manifest.json",
+                "apps/mine/bin/kobo-mine",
+                "state/feeds/read.json",
+                "store/catalog/catalog.json",
+                "store/catalog/catalog.json.sig",
+            ]
+        );
         let _ = fs::remove_dir_all(base);
     }
 }
