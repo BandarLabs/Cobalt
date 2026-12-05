@@ -1944,6 +1944,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-webbites"
+version = "0.3.50"
+dependencies = [
+ "kobo-bookview",
+ "kobo-doc",
+ "kobo-json",
+ "kobo-policy",
+ "kobo-protocol",
+ "kobo-read",
+ "kobo-sdk",
+ "kobo-ui",
+]
+
+[[package]]
 name = "kobo-wifi-trace"
 version = "0.3.55"
 dependencies = [
