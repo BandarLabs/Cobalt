@@ -1443,7 +1443,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-linkwarden"
-version = "0.3.55"
+version = "0.3.56"
 dependencies = [
  "kobo-bookview",
  "kobo-image",
