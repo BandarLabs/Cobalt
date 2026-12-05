@@ -61,6 +61,12 @@ impl Shelf {
         }
     }
 
+    /// The folder the shelf keeps its files in, when it has one.
+    #[must_use]
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
     /// A shelf that refuses everything, for a session with nowhere to write.
     #[must_use]
     pub const fn unavailable() -> Self {

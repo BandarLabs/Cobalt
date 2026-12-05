@@ -4697,6 +4697,15 @@ fn host_applications(
                             {
                                 tailscale.asked = true;
                             }
+                            // An export the owner made is copied where they
+                            // will look for it: the reader's own disk.
+                            if let kobo_protocol::StoreRequest::Save { key, value } = &request {
+                                if key == kobo_policy::exports::OFFER_KEY
+                                    && matches!(&result, kobo_protocol::StoreResult::Saved { .. })
+                                {
+                                    copy_export_to_disk(&apps[index], value, Path::new(LIBRARY));
+                                }
+                            }
                             reply(
                                 &mut apps[index],
                                 frame.request_id,
@@ -5119,6 +5128,32 @@ fn tell_launcher(
     }
     let list = notices.list(Path::new(LIBRARY), open, notice_mark);
     apps[index].send(Message::Notices(list))
+}
+
+/// Puts a readable copy of the export `app` just offered in the `Cobalt`
+/// folder on the reader's disk, in a folder named for the app, so the owner
+/// finds it when they connect the reader to a computer by USB.
+///
+/// The offer still goes to a paired computer as before; this copy is in
+/// addition to it, and failing to make it changes nothing else.
+fn copy_export_to_disk(app: &Hosted, offer: &[u8], disk: &Path) {
+    let Some(shelf) = app.shelf.root() else {
+        return;
+    };
+    let title = match app.name.as_str() {
+        "books" => "Books".to_owned(),
+        name => crate::app_store::installed(Path::new(COBALT_ROOT))
+            .ok()
+            .and_then(|installed| installed.into_iter().find(|entry| entry.id == name))
+            .map_or_else(|| name.to_owned(), |entry| entry.title),
+    };
+    let folder = disk
+        .join(kobo_policy::exports::DISK_FOLDER)
+        .join(kobo_policy::exports::disk_name(&title));
+    match kobo_policy::exports::copy_to_disk(offer, shelf, &folder) {
+        Ok(copy) => println!("export from {} copied to {}", app.name, copy.display()),
+        Err(error) => println!("export from {} not copied to the disk: {error}", app.name),
+    }
 }
 
 /// The mark a notice from `app` wears: a built-in application's own, else a
