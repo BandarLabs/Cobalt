@@ -289,6 +289,61 @@ struct ReaderPlaceTests {
         #expect(stage.asked.count == asked)
     }
 
+    @Test("What repair finds is shown with the reader, and its plan comes before the job that changes anything")
+    func repairPlanThenRepair() async {
+        let found = #""repair": [{"text": "The Cobalt entry in NickelMenu's folder is missing.", "fixable": true}], "backup": {"folder": "/Users/owner/.local/share/kobo/backups/N4181/20261203T091507Z", "taken": "2026-12-03T09:15:07Z", "bytes": 245300000}"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.53", more: found))),
+            "GET /api/repair": .json(200, #"{"found": ["The Cobalt entry in NickelMenu's folder is missing."], "lines": ["would copy your Cobalt data to this computer first, into /Users/owner/.local/share/kobo/backups/N4181/20261203T101500Z", "would write the Cobalt menu entry to .adds/nm/cobalt"]}"#),
+            "POST /api/reader/repair": .json(200, #"{"job": 5}"#),
+            "GET /api/job": .json(200, jobJSON(id: 5, title: "Repairing Cobalt", running: false, ok: "true", text: "Repaired.\n", next: 10)),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        #expect(store.chosen.reader?.repair == [RepairFinding(text: "The Cobalt entry in NickelMenu's folder is missing.", fixable: true)])
+        #expect(store.chosen.reader?.backup?.bytes == 245_300_000)
+        await store.openRepairPlan()
+        #expect(store.reader.repair?.plan.lines.count == 2)
+        let first = Said.planStep(store.reader.repair?.plan.lines.first)
+        #expect(first.hasPrefix("Copy your Cobalt data to this computer first"))
+        #expect(!stage.asked.contains { $0.method == "POST" })
+
+        await store.agreeToRepair()
+        #expect(store.reader.repair == nil)
+        #expect(store.reader.job?.again == .repair(volume: "/Volumes/KOBOeReader"))
+        await store.tick()
+        let scene = JobScene.scene(for: store.reader.job!, state: store.state, now: Date())
+        #expect(scene.heading == "Cobalt is repaired.")
+        #expect(scene.backedUp == nil)
+    }
+
+    @Test("A backup needs no plan, ends on where it went, and asks for no eject because it wrote nothing")
+    func backUpNow() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.53"))),
+            "POST /api/reader/backup": .json(200, #"{"job": 6}"#),
+            "GET /api/job": .json(200, jobJSON(id: 6, title: "Backing up the reader", running: false, ok: "true", text: "Copying 1840 files from the reader\nBacked up 245.3 MB (1840 files) to /Users/owner/.local/share/kobo/backups/N4181/20261203T091507Z\n", next: 120)),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        #expect(store.chosen.reader?.backup == nil)
+        #expect(store.chosen.reader?.repair == [])
+        await store.backUpReader()
+        #expect(store.reader.job?.again == .backup(volume: "/Volumes/KOBOeReader"))
+        #expect(stage.asked.contains { $0.method == "POST" && $0.path == "/api/reader/backup" })
+        await store.tick()
+        let scene = JobScene.scene(for: store.reader.job!, state: store.state, now: Date())
+        #expect(scene.phase == .done)
+        #expect(scene.heading.hasPrefix("Backed up 245.3 MB (1840 files) to "))
+        #expect(scene.heading.hasSuffix("20261203T091507Z."))
+        #expect(scene.backedUp == "/Users/owner/.local/share/kobo/backups/N4181/20261203T091507Z")
+        #expect(scene.connected == nil)
+    }
+
     @Test("A plan the server refuses is not shown, and its reason is")
     func refusedPlan() async {
         let reasons: [(String, Int, String)] = [

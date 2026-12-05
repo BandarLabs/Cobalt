@@ -185,23 +185,20 @@ pub const LISTING: &str = r#"{
 /// and not the other.
 fn stand_in_command(root: &Path) -> PathBuf {
     let program = root.join("kobo");
-    fs::write(
-        &program,
-        "#!/bin/sh\n\
+    let script = "#!/bin/sh\n\
          echo \"$*\" >> \"$0.log\"\n\
          input=$(cat)\n\
          [ -z \"$input\" ] || printf '%s' \"$input\" > \"$0.input\"\n\
          echo \"ran: $*\"\n\
          echo \"beside: $(ls | tr '\\n' ' ')\"\n\
          echo 'kobo: said on the error stream' >&2\n\
-         exit \"$(cat \"$0.status\" 2>/dev/null || echo 0)\"\n",
-    )
-    .expect("stand-in command");
+         exit \"$(cat \"$0.status\" 2>/dev/null || echo 0)\"\n";
+    // Written through `test_programs` on Unix, because tests start it while
+    // other tests are forking and a file still open for writing cannot run.
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("executable");
-    }
+    crate::test_programs::write(&program, script.as_bytes(), 0o755).expect("stand-in command");
+    #[cfg(not(unix))]
+    fs::write(&program, script).expect("stand-in command");
     program
 }
 
@@ -235,6 +232,7 @@ fn selected(host: &Arc<Mutex<Option<crate::InstalledHost>>>) -> super::api::Host
 /// catalog that publishes Almanac and Tide Table, a store that shows the
 /// same two with pictures of the first, a release to install, and a
 /// stand-in for the kobo command that records how it was run.
+#[allow(clippy::too_many_lines)]
 pub fn make_desk(name: &str) -> (Machine, Desk) {
     let root = std::env::temp_dir().join(format!("kobo-ui-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -313,6 +311,7 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
         network: Box::new(|| true),
         home: root.join("home"),
         config: root.join("config"),
+        backups: root.join("backups"),
         agent: crate::queue::Agent::pretend(&root.join("home")),
         host: selected(&host),
         report: Box::new(|| "a report with no paths in it\n".to_owned()),

@@ -104,9 +104,10 @@ fn scratch(name: &str) -> PathBuf {
     folder
 }
 
+/// Writes a stand-in through [`crate::test_programs`], because the tests
+/// start these scripts while other tests are forking.
 fn script(path: &Path, text: &str) {
-    fs::write(path, text).expect("stand-in");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("stand-in mode");
+    crate::test_programs::write(path, text.as_bytes(), 0o755).expect("stand-in");
 }
 
 fn leaked(text: String) -> &'static str {

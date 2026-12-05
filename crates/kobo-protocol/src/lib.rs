@@ -238,6 +238,15 @@ pub const LIBRARY_RANGE_VERSION: u8 = 18;
 /// next start.
 pub const WARMTH_VERSION: u8 = 18;
 
+/// The protocol whose runtime ends the session when Settings asks it to,
+/// [`DeviceRequest::ReturnToReader`].
+///
+/// On a tag of its own, as warmth is, so the version did not move. Settings
+/// ships with the runtime and sends it only from the button under a staged
+/// update, and a staged update takes over at the next start, so the Settings
+/// sending it always runs under the runtime it was built with.
+pub const RETURN_TO_READER_VERSION: u8 = 18;
+
 /// The protocol whose frames may mark a checked answer wrong: a crossword
 /// square in [`kobo_ui::CellTone::Struck`] and a puzzle digit that is
 /// [`kobo_ui::PencilMarkKind::WrongDigit`].
@@ -1532,6 +1541,16 @@ pub enum DeviceRequest {
     /// Answered as [`DeviceRequest::ReadWarmth`] is, with where the lamp
     /// then stands. Requires [`WARMTH_VERSION`].
     SetWarmth { percent: u8 },
+    /// End the whole Cobalt session and hand the reader back to Kobo, as
+    /// closing the launcher does.
+    ///
+    /// An application's [`Message::Exit`] only closes that application and
+    /// returns to the launcher, which is right everywhere except under a
+    /// staged update: there the owner has to leave Cobalt for the update to
+    /// take over, and a button that lands on the Apps tab leaves them looking
+    /// for the way out. Settings only, and never answered: the session ends
+    /// instead. Requires [`RETURN_TO_READER_VERSION`].
+    ReturnToReader,
     /// Report whether the Bluetooth controller is available and powered.
     ReadBluetooth,
     /// Power the Bluetooth controller on or off.
@@ -3559,6 +3578,10 @@ fn encode_device_request(
             return Err(ProtocolError::UnsupportedVersion(version));
         }
         DeviceRequest::ReadWarmth => output.push(64),
+        DeviceRequest::ReturnToReader if version < RETURN_TO_READER_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceRequest::ReturnToReader => output.push(66),
         DeviceRequest::SetWarmth { percent } if *percent <= 100 => {
             output.extend_from_slice(&[65, *percent]);
         }
@@ -4254,6 +4277,7 @@ fn decode_device_request(
             }
             Ok(DeviceRequest::SetWarmth { percent })
         }
+        66 if version >= RETURN_TO_READER_VERSION => Ok(DeviceRequest::ReturnToReader),
         _ => Err(ProtocolError::InvalidValue("device request")),
     }
 }

@@ -252,8 +252,7 @@ mod tests {
         let pidof = bin.join("pidof");
         // Cobalt and the app are running; no update is.
         let running = "#!/bin/sh\ncase \"$1\" in recovery-kobod) exit 1;; *) exit 0;; esac\n";
-        fs::write(&pidof, running).unwrap();
-        fs::set_permissions(&pidof, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_programs::write(&pidof, running.as_bytes(), 0o700).unwrap();
         // Resolve macOS /var symlinks: production rejects symlinked ancestors.
         let root = root.canonicalize().unwrap();
         let options = parse(&args()).unwrap();
@@ -310,15 +309,14 @@ mod tests {
         let previous = b"previous-account";
         fs::write(&account, previous).unwrap();
         let mv = bin.join("mv");
-        fs::write(&mv, "#!/bin/sh\nexit 1\n").unwrap();
-        fs::set_permissions(&mv, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_programs::write(&mv, b"#!/bin/sh\nexit 1\n", 0o700).unwrap();
         let failed = run();
         assert!(!failed.status.success());
         assert!(!failed.stdout.ends_with(b"ACCOUNT_CONNECTED\n"));
         assert_eq!(fs::read(&account).unwrap(), previous);
         assert!(!root.join(".server-account-setup.lock").exists());
         fs::remove_file(mv).unwrap();
-        fs::write(&pidof, "#!/bin/sh\nexit 0\n").unwrap();
+        crate::test_programs::write(&pidof, b"#!/bin/sh\nexit 0\n", 0o700).unwrap();
         assert_eq!(
             run().status.code(),
             Some(20),

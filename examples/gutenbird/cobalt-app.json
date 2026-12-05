@@ -3,11 +3,11 @@
   "display_name": "Gutenbird",
   "short_label": "Gutenbird",
   "summary": "Download free books from Project Gutenberg and other libraries, and read them offline.",
-  "version": "1.0.37",
+  "version": "1.0.38",
   "glyph": "book-download",
   "capabilities": [
     "network",
     "frontlight-control"
   ],
-  "release_notes": "Books that set their own line spacing read at normal spacing, not double spaced."
+  "release_notes": "Searching Project Gutenberg works again."
 }

@@ -94,6 +94,21 @@ public final class Client: Sendable {
         try await (change("/api/reader/remove", ["volume": .text(volume)]) as JobStarted).job
     }
 
+    /// What repair found on the reader and what it would change.
+    public func repairPlan(volume: String) async throws -> RepairPlan {
+        try await ask("/api/repair", ["volume": volume])
+    }
+
+    public func repairReader(volume: String) async throws -> Int {
+        try await (change("/api/reader/repair", ["volume": .text(volume)]) as JobStarted).job
+    }
+
+    /// Copies the reader's Cobalt data to this computer. Nothing on the
+    /// reader is written.
+    public func backUpReader(volume: String) async throws -> Int {
+        try await (change("/api/reader/backup", ["volume": .text(volume)]) as JobStarted).job
+    }
+
     public func eject(volume: String) async throws {
         let _: Ejected = try await change("/api/reader/eject", ["volume": .text(volume)])
     }

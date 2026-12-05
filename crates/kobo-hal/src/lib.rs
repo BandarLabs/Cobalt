@@ -36,6 +36,8 @@ pub mod keys;
 /// `device-write`, because it starts processes this program did not create.
 #[cfg(feature = "device-write")]
 pub mod network;
+/// NickelMenu's start window, which a session waits out before stopping Nickel.
+pub mod nickel_menu;
 pub mod observe;
 pub mod power_source;
 pub mod probe;

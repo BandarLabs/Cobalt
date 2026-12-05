@@ -1032,6 +1032,36 @@ impl Default for Limits {
     }
 }
 
+/// Holds the session back until NickelMenu has put its library's name back.
+///
+/// Stopping Nickel inside NickelMenu's start window leaves the menu switched
+/// off from the next boot, and with it the owner's way into Cobalt (see
+/// `kobo_hal::nickel_menu`). Polled rather than slept in one go, so a session
+/// started a few seconds into the window goes ahead the moment the rename
+/// lands instead of waiting out the whole bound.
+fn wait_for_nickel_menu(reader_pid: i32) {
+    use kobo_hal::nickel_menu::{process_age, state_in, wait_before_stopping, PLUGIN_DIRECTORY};
+    let plugins = Path::new(PLUGIN_DIRECTORY);
+    let mut announced = false;
+    loop {
+        let state = state_in(plugins);
+        let Some(age) = process_age(reader_pid) else {
+            return;
+        };
+        let Some(remaining) = wait_before_stopping(state, age) else {
+            return;
+        };
+        if !announced {
+            trace(&format!(
+                "launch: NickelMenu is still starting; waiting up to {} s before stopping the reader",
+                remaining.as_secs()
+            ));
+            announced = true;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(500)));
+    }
+}
+
 /// Runs `application` on the panel until it asks to leave, is left alone for
 /// `limits.idle`, or reaches `limits.ceiling`.
 ///
@@ -1083,6 +1113,7 @@ pub fn present(
 
     // Everything that can fail happens before the reader is stopped.
     let reader = Reader::find().map_err(|error| error.to_string())?;
+    wait_for_nickel_menu(reader.pid());
     let network = kobo_hal::network::Connection::capture();
     let state = PathBuf::from(format!("/tmp/kobo-session-{}", std::process::id()));
     #[allow(unused_mut)] // Windows has no mode bits to set.
@@ -3966,6 +3997,34 @@ fn host_applications(
                                 )?;
                             }
                         }
+                        // Settings asks for this from the button under a staged
+                        // update, which takes over only at the next start. The
+                        // session ends here as it does when the launcher is
+                        // closed, so the owner is back in the Kobo reader and one
+                        // menu tap from the new release, instead of on the Apps
+                        // tab looking for the way out. Every application is
+                        // stopped first, the launcher included, because nothing
+                        // after this loop stops what is still running.
+                        Message::DeviceRequest(kobo_protocol::DeviceRequest::ReturnToReader)
+                            if system_request_allowed(
+                                &apps[index].name,
+                                &kobo_protocol::DeviceRequest::ReturnToReader,
+                            ) =>
+                        {
+                            let asked = apps[index].name.clone();
+                            for app in apps.drain(..) {
+                                visited.push(format!(
+                                    "{} closed after {} screens",
+                                    app.name, app.painted
+                                ));
+                                stop_hosted(app);
+                            }
+                            return Ok(finish(
+                                &apps,
+                                &visited,
+                                &format!("{asked} asked to return to the reader"),
+                            ));
+                        }
                         Message::DeviceRequest(request) => {
                             let not_declared = !system_request_allowed(&apps[index].name, &request)
                                 || kobo_policy::request_capability(&request).is_some_and(
@@ -5091,7 +5150,8 @@ fn system_request_allowed(app: &str, request: &kobo_protocol::DeviceRequest) -> 
         | kobo_protocol::DeviceRequest::ReadUpdateChannel
         | kobo_protocol::DeviceRequest::SetUpdateChannel { .. }
         | kobo_protocol::DeviceRequest::ReadTimeZone
-        | kobo_protocol::DeviceRequest::SetTimeZone { .. } => app == "settings",
+        | kobo_protocol::DeviceRequest::SetTimeZone { .. }
+        | kobo_protocol::DeviceRequest::ReturnToReader => app == "settings",
         kobo_protocol::DeviceRequest::ListInstalledApps => matches!(app, "launcher" | "store"),
         kobo_protocol::DeviceRequest::MarkNoticesRead
         | kobo_protocol::DeviceRequest::ClearNotices

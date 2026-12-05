@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod account;
 mod apps;
 mod authorize;
+mod backup;
 mod beta_store_smoke;
 mod birds;
 mod books;
@@ -52,7 +53,9 @@ mod queue;
 mod readers;
 mod readlater;
 mod receipts;
+mod repair;
 mod report;
+mod restore;
 mod runtime_dev;
 mod server_secret;
 mod stream_demo;
@@ -71,6 +74,10 @@ mod steps;
 mod sync;
 mod tailnet;
 mod targets;
+// The stand-in programs tests start are shell scripts, so this is Unix-only
+// like the tests that use it.
+#[cfg(all(test, unix))]
+mod test_programs;
 mod ui;
 
 const DEVICE_PACKAGES: &[&str] = &["kobo-doctor", "kobod", "kobo-todo", "kobo-terminal"];
@@ -1421,6 +1428,9 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         ))),
         "build" => build_device(arguments.iter().any(|argument| is_device_flag(argument))),
         "doctor" => doctor(&arguments[1..]),
+        "backup" => backup::command(&arguments[1..]),
+        "repair" => repair::command(&arguments[1..]),
+        "restore" => restore::command(&arguments[1..]),
         "devices" => list_devices(&arguments[1..]),
         "app-link" => app_link_command(&arguments[1..]),
         "session" => dev_session(&arguments[1..]),
@@ -5838,6 +5848,12 @@ struct SetupOptions {
     /// Whether a short original welcome note joins the install, so the first
     /// reconnect shows something new to open. `--no-sample` skips it.
     sample: bool,
+    /// Whether the owner's Cobalt data is copied to this computer before
+    /// anything is written. Default on: setup and undo never delete owner
+    /// folders, but a reader can still fail in the middle of a write, and a
+    /// copy here is the one thing that survives that. `--no-backup` is for a
+    /// reader whose data is already backed up, or too large for this disk.
+    backup: bool,
 }
 
 /// What `kobo setup --help` says. It used to answer "unknown option" to the
@@ -5863,6 +5879,7 @@ commands like kobo frame push need no address and no pairing step.
   --no-wait          Do not wait for the reader to come back on Wi-Fi
   --menu, --no-menu  Add or skip the launcher's menu entry
   --no-sample        Skip the welcome note
+  --no-backup        Do not copy your Cobalt data to this computer first
   --release-dir PATH | --source  Install a verified release, or a source build
 
 kobo pair saves a reader again later, under a new name or from another computer.";
@@ -5871,7 +5888,7 @@ kobo pair saves a reader again later, under a new name or from another computer.
 const SETUP_OPTIONS: &str = "kobo setup [--volume PATH] [--undo] [--no-ssh] [--no-key] \
      [--no-eject] [--no-wait] [--menu] [--no-menu] [--dry-run] [--yes] \
      [--non-interactive] [--wait-for-reader] [--release-dir PATH] [--source] \
-     [--no-sample]";
+     [--no-sample] [--no-backup]";
 
 fn parse_setup(arguments: &[String]) -> Result<SetupOptions, String> {
     let mut options = SetupOptions {
@@ -5889,6 +5906,7 @@ fn parse_setup(arguments: &[String]) -> Result<SetupOptions, String> {
         enable_ssh: true,
         authorize_key: true,
         sample: true,
+        backup: true,
     };
     let mut index = 0;
     while index < arguments.len() {
@@ -5922,6 +5940,7 @@ fn parse_setup(arguments: &[String]) -> Result<SetupOptions, String> {
             "--no-ssh" => options.enable_ssh = false,
             "--no-key" => options.authorize_key = false,
             "--no-sample" => options.sample = false,
+            "--no-backup" => options.backup = false,
             "--dry-run" => options.dry_run = true,
             other => {
                 return Err(crate::console::usage(format!(
@@ -5989,6 +6008,14 @@ enum SetupPayload {
 }
 
 impl SetupPayload {
+    /// The Cobalt version this payload would install.
+    fn version(&self) -> &str {
+        match self {
+            Self::Source => env!("CARGO_PKG_VERSION"),
+            Self::Prebuilt { version, .. } => version,
+        }
+    }
+
     fn description(&self) -> String {
         match self {
             Self::Source => format!(
@@ -6190,10 +6217,16 @@ fn confirmed_setup(
             "noninteractive setup was not explicitly confirmed with --yes",
         ));
     }
-    // The prompt bypasses stdio so redirected input cannot approve a device
-    // write. /dev/tty is the Unix controlling terminal; CONIN$/CONOUT$ are
-    // the corresponding Windows console devices and fail closed when this
-    // process has no attached console.
+    ask_on_terminal()
+}
+
+/// Asks "Continue? [y/N]" on the terminal itself, never on standard input.
+///
+/// The prompt bypasses stdio so redirected input cannot approve a device
+/// write. /dev/tty is the Unix controlling terminal; CONIN$/CONOUT$ are the
+/// corresponding Windows console devices and fail closed when this process
+/// has no attached console.
+fn ask_on_terminal() -> Result<bool, String> {
     #[cfg(unix)]
     {
         let tty = fs::OpenOptions::new()
@@ -6286,6 +6319,7 @@ fn setup_device(arguments: &[String]) -> Result<(), String> {
     setup_device_with_confirmation(arguments, confirmed_setup)
 }
 
+#[allow(clippy::too_many_lines)]
 fn setup_device_with_confirmation(
     arguments: &[String],
     confirm: impl FnOnce(
@@ -6308,11 +6342,23 @@ fn setup_device_with_confirmation(
         setup_payload(&options)?
     };
     println!("{}", identified.found(&reader));
+    let kept = if options.mode == SetupMode::Undo {
+        None
+    } else {
+        setup::Kept::decide(
+            setup::installed_version(&reader.volume).as_deref(),
+            payload.version(),
+        )
+    };
 
     if options.dry_run {
         println!(
             "{}\nrelease: {}",
-            dry_run_plan(&options, &reader),
+            with_backup_line(
+                &options,
+                &reader,
+                plan_keeping(dry_run_plan(&options, &reader), kept.as_ref())
+            ),
             payload.description()
         );
         if let Some(note) = identified
@@ -6323,21 +6369,35 @@ fn setup_device_with_confirmation(
         }
         return Ok(());
     }
+    if let Some(kept) = &kept {
+        println!("\nSetup will leave Cobalt alone: {}.", kept.describe());
+    }
     if !confirm(&options, &reader, &identified, &payload)? {
         println!("Declined; nothing was written.");
         return Ok(());
     }
     reader_still_connected(&reader)?;
+    back_up_before_setup(&options, &reader)?;
     if options.mode == SetupMode::Undo {
         return undo_setup(&reader, options.eject);
     }
 
     // Built or fully verified before anything is written, so a failure leaves
-    // the reader exactly as it was rather than half set up.
-    let built = payload.into_built()?;
-    reader_still_connected(&reader)?;
-    let installed = setup::write_payload(&built.members, &reader.volume)?;
-    setup::verify_payload(&built.members, &reader.volume)?;
+    // the reader exactly as it was rather than half set up. A newer Cobalt on
+    // the reader is never replaced; only a missing launcher is put back, since
+    // without it the menu entry has nothing to start.
+    let installed = if kept.is_some() {
+        if !reader.volume.join(bootstrap::RELATIVE_PATH).is_file() {
+            bootstrap::install(&reader.volume)?;
+        }
+        0
+    } else {
+        let built = payload.into_built()?;
+        reader_still_connected(&reader)?;
+        let installed = setup::write_payload(&built.members, &reader.volume)?;
+        setup::verify_payload(&built.members, &reader.volume)?;
+        installed
+    };
     reader_still_connected(&reader)?;
     let ssh = options
         .enable_ssh
@@ -6369,6 +6429,7 @@ fn setup_device_with_confirmation(
         "{}",
         setup::Report {
             installed,
+            kept,
             ssh,
             key,
             settings,
@@ -6680,6 +6741,72 @@ fn run_remote_shell_by_key(remote: &str, script: &str) -> Result<RemoteShellOutp
         "ControlPath=none",
     ]);
     run_shell_session(command, script, SHELL_TIMEOUT)
+}
+
+/// Where setup would copy the owner's data before writing, when it would.
+fn setup_backup_folder(options: &SetupOptions, reader: &setup::Mounted) -> Option<PathBuf> {
+    if !options.backup || !backup::volume_has_owner_data(&reader.volume) {
+        return None;
+    }
+    let root = backup::root().ok()?;
+    Some(backup::destination(&root, &reader.serial, backup::now()))
+}
+
+/// A plan with the backup as its first step, when setup would take one.
+fn with_backup_line(options: &SetupOptions, reader: &setup::Mounted, plan: String) -> String {
+    match setup_backup_folder(options, reader) {
+        Some(folder) => format!("{}\n{plan}", repair::backup_line(&folder)),
+        None => plan,
+    }
+}
+
+/// Copies the owner's data off the reader before setup or undo writes.
+///
+/// A backup that fails stops setup before its first write, because the
+/// owner was told it would be there, and carrying on without it would make
+/// that untrue at exactly the moment it matters.
+fn back_up_before_setup(options: &SetupOptions, reader: &setup::Mounted) -> Result<(), String> {
+    let Some(folder) = setup_backup_folder(options, reader) else {
+        return Ok(());
+    };
+    println!("Copying your Cobalt data to this computer first.");
+    let copied = backup::from_volume(&reader.volume, &folder).map_err(|error| {
+        format!(
+            "The backup did not complete, so nothing was written to the reader: {error}\n\
+             Free some space on this computer and run this again, or pass --no-backup."
+        )
+    })?;
+    for note in &copied.notes {
+        println!("note: {note}");
+    }
+    println!("{}", copied.describe());
+    Ok(())
+}
+
+/// A plan line as a step for a person: without its "would", capitalised.
+fn plan_step(line: &str) -> String {
+    let text = line.trim();
+    let text = text.strip_prefix("would ").unwrap_or(text);
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
+}
+
+/// A dry-run plan with its first line replaced when a newer Cobalt is kept.
+///
+/// [`dry_run_plan`] always opens with the install line; keeping the reader's
+/// own installation changes only that line, so only that line is swapped.
+fn plan_keeping(plan: String, kept: Option<&setup::Kept>) -> String {
+    let Some(kept) = kept else {
+        return plan;
+    };
+    match plan.split_once('\n') {
+        Some((first, rest)) if first.starts_with("would install Cobalt into ") => {
+            format!("would leave Cobalt as it is: {}\n{rest}", kept.describe())
+        }
+        _ => plan,
+    }
 }
 
 /// What a run would do, without doing any of it.
@@ -9279,6 +9406,11 @@ Credentials an app asks for by name:
   trust set NAME --from PATH | list | remove NAME      A private HTTPS root
   report [--out FILE] [--include-paths]  A diagnostic snapshot to share with a helper
 
+Keep your Cobalt data and the way into Cobalt safe:
+  backup [--volume PATH]  Copy your Cobalt data off the reader to this computer
+  repair [--dry-run]     Find why Cobalt will not start from the menu, and fix it
+  restore [--from DIR]   Put a backup back on the reader, apps and all
+
 Build apps:
   new <name>             Create a Rust application
   dev [address]          Run this app in the browser simulator
@@ -9404,6 +9536,9 @@ fn reference_usage(command: &str) -> String {
         "drive" => return DRIVE_USAGE.to_owned(),
         "record" => return RECORD_USAGE.to_owned(),
         "shot" => return SHOT_USAGE.to_owned(),
+        "backup" => return backup::USAGE.to_owned(),
+        "repair" => return repair::USAGE.to_owned(),
+        "restore" => return restore::USAGE.to_owned(),
         _ => {}
     }
     let mut forms = Vec::new();
