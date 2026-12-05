@@ -28,11 +28,23 @@ pub const MAX_PIECES: usize = 200;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
     pub id: u32,
+    /// What the draft's first line calls it.
     pub title: String,
+    /// The name the writer gave it, which it goes by instead of its first
+    /// line.
+    pub name: Option<String>,
     pub words: usize,
     /// When it was last written in, in milliseconds since 1970. Zero when
     /// that is not known.
     pub updated: u64,
+}
+
+impl Entry {
+    /// What the draft is called on the list, on its page and on a copy.
+    #[must_use]
+    pub fn shown(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.title)
+    }
 }
 
 /// The drafts on the reader.
@@ -92,6 +104,9 @@ impl Shelf {
                     .and_then(Value::as_str)
                     .ok_or(record::Error::Corrupt)?
                     .to_owned(),
+                // Absent from a list saved before drafts could be renamed,
+                // which a release from then reads past.
+                name: entry.get("name").and_then(Value::as_str).map(str::to_owned),
                 words: number(entry, "words")
                     .and_then(|words| usize::try_from(words).ok())
                     .ok_or(record::Error::Corrupt)?,
@@ -109,12 +124,15 @@ impl Shelf {
             .entries
             .iter()
             .map(|entry| {
-                ObjectBuilder::new()
+                let mut record = ObjectBuilder::new()
                     .set("id", entry.id.to_string())
                     .set("title", entry.title.as_str())
                     .set("words", entry.words.to_string())
-                    .set("updated", entry.updated.to_string())
-                    .build()
+                    .set("updated", entry.updated.to_string());
+                if let Some(name) = &entry.name {
+                    record = record.set("name", name.as_str());
+                }
+                record.build()
             })
             .collect::<Vec<_>>();
         schema()
@@ -152,6 +170,7 @@ impl Shelf {
         self.entries.push(Entry {
             id,
             title: crate::manuscript::title_of(""),
+            name: None,
             words: 0,
             updated: now,
         });
@@ -170,6 +189,17 @@ impl Shelf {
             entry.words = words;
             entry.updated = now;
         }
+        changed
+    }
+
+    /// Gives a draft a name of the writer's, or takes it away so the draft
+    /// goes by its first line again. Returns whether the name changed.
+    pub fn rename(&mut self, id: u32, name: Option<String>) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        let changed = entry.name != name;
+        entry.name = name;
         changed
     }
 
@@ -195,6 +225,7 @@ impl Shelf {
                 self.entries.push(Entry {
                     id,
                     title: crate::manuscript::title_of(""),
+                    name: None,
                     words: 0,
                     updated: 0,
                 });

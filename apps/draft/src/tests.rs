@@ -19,6 +19,8 @@ struct Reader {
     queue: VecDeque<Command>,
     screen: Option<Screen>,
     orientation: Orientation,
+    /// Which way a sideways page lies, as the application last said.
+    turn: LandscapeTurn,
     listening: bool,
     watching: bool,
     /// What the reader's orientation sensor last said. `None` for a reader
@@ -50,6 +52,7 @@ impl Reader {
             queue: VecDeque::new(),
             screen: None,
             orientation: Orientation::Portrait,
+            turn: LandscapeTurn::Clockwise,
             listening: false,
             watching: false,
             sensor: None,
@@ -67,6 +70,7 @@ impl Reader {
         self.queue.clear();
         self.screen = None;
         self.orientation = Orientation::Portrait;
+        self.turn = LandscapeTurn::Clockwise;
         self.start();
     }
 
@@ -89,6 +93,10 @@ impl Reader {
                 }
                 Command::ListenForKeys(listening) => {
                     self.listening = listening;
+                    Vec::new()
+                }
+                Command::TurnSideways(turn) => {
+                    self.turn = turn;
                     Vec::new()
                 }
                 // Answered at once, as the runtime answers: with how the
@@ -135,6 +143,12 @@ impl Reader {
 
     fn tap(&mut self, name: &str) {
         let commands = self.runner.action(action_id(name));
+        self.run(commands);
+    }
+
+    /// Types into the runtime's text field the application has open.
+    fn type_into_field(&mut self, text: &str) {
+        let commands = self.runner.type_text(text);
         self.run(commands);
     }
 
@@ -1074,4 +1088,95 @@ fn a_very_long_draft_is_set_whole_and_written_on_at_its_end() {
         .last()
         .is_some_and(|last| last.ends_with(&format!("and then gold{CARET}"))));
     reader.assert_fits("the end of a very long draft");
+}
+
+#[test]
+fn a_draft_renamed_on_the_list_keeps_its_name_through_writing_and_a_restart() {
+    let mut reader = Reader::new();
+    reader.keys("The first line of a letter. ");
+    reader.back();
+    reader.tap("menu-0");
+    assert!(reader.says("Rename"));
+    reader.tap("rename-0");
+    assert!(reader.says("Draft name"));
+    reader.type_into_field("  Letter   to Ana ");
+    assert!(reader.says("Letter to Ana") && !reader.says("The first line of a letter."));
+    reader.assert_fits("the list with a renamed draft");
+    // The name stays when the first line changes, and is on the page and on
+    // the copy.
+    reader.tap("open-0");
+    reader.keys("More. ");
+    assert!(reader.says("Letter to Ana"));
+    reader.tap(PAGE_MORE);
+    reader.tap(COPY);
+    assert!(reader.says("Save a copy") && reader.says("Letter to Ana"));
+    reader.back();
+    reader.back();
+    reader.restart();
+    assert!(reader.says("Letter to Ana"));
+}
+
+#[test]
+fn renaming_a_draft_to_its_first_line_lets_it_follow_that_line_again() {
+    let mut reader = Reader::new();
+    reader.keys("Harbour notes. ");
+    reader.back();
+    reader.tap("menu-0");
+    reader.tap("rename-0");
+    reader.type_into_field("Notes");
+    assert!(reader.says("Notes") && !reader.says("Harbour notes."));
+    reader.tap("menu-0");
+    reader.tap("rename-0");
+    reader.type_into_field("Harbour notes.");
+    assert_eq!(
+        reader
+            .runner
+            .app()
+            .shelf
+            .get(0)
+            .and_then(|entry| entry.name.clone()),
+        None
+    );
+    // Back leaves the name as it was.
+    reader.tap("menu-0");
+    reader.tap("rename-0");
+    reader.back();
+    assert!(reader.says("Drafts") && reader.says("Harbour notes."));
+}
+
+#[test]
+fn a_sideways_page_can_lie_the_other_way_and_is_remembered_that_way() {
+    let mut reader = Reader::new();
+    reader.keys(&SENTENCE.repeat(2));
+    reader.tap(PAGE_MORE);
+    assert!(!reader.says("Turn the other way"), "only once sideways");
+    reader.tap(TURN);
+    reader.tap(PAGE_MORE);
+    assert!(reader.says("Turn upright") && reader.says("Turn the other way"));
+    assert_eq!(reader.turn, LandscapeTurn::Clockwise);
+    reader.tap(OTHER_WAY);
+    assert_eq!(reader.turn, LandscapeTurn::CounterClockwise);
+    assert_eq!(reader.orientation, Orientation::Landscape);
+    reader.assert_fits("sideways the other way");
+    reader.restart();
+    assert_eq!(reader.orientation, Orientation::Landscape);
+    assert_eq!(reader.turn, LandscapeTurn::CounterClockwise);
+    reader.tap(PAGE_MORE);
+    reader.tap(OTHER_WAY);
+    assert_eq!(reader.turn, LandscapeTurn::Clockwise);
+}
+
+#[test]
+fn a_reader_that_can_tell_how_it_is_held_is_never_told_which_way_to_lie() {
+    let mut reader = Reader::new();
+    reader.keys(&SENTENCE.repeat(2));
+    reader.tap(PAGE_MORE);
+    reader.tap(TURN);
+    reader.tap(PAGE_MORE);
+    reader.tap(OTHER_WAY);
+    reader.sensor = Some(Orientation::Landscape);
+    reader.restart();
+    assert_eq!(reader.turn, LandscapeTurn::Clockwise, "the sensor decides");
+    reader.tap(PAGE_MORE);
+    assert!(!reader.says("Turn the other way"));
 }
