@@ -322,7 +322,7 @@ fn usage(root: &Path) -> u64 {
 /// A filesystem that cannot be interrogated is treated as having room. The
 /// alternative is refusing every write on a device whose `statvfs` is not what
 /// we expected, which turns an unknown into an outage.
-fn room_for(root: &Path, wanted: u64) -> bool {
+pub(crate) fn room_for(root: &Path, wanted: u64) -> bool {
     // Up to the nearest directory that exists. `root` is created by the first
     // write, and the first write is exactly when this check matters -- asking
     // about a path that is not there yet answers "cannot tell", which would

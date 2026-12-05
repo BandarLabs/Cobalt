@@ -585,6 +585,19 @@ grep -F "Left $foreign_home/Applications/Cobalt.app as it was" "$WORK/app-foreig
 [ "$(cat "$foreign_home/Applications/Cobalt.app/Contents/Info.plist")" = "someone else" ]
 [ ! -e "$foreign_home/Applications/Cobalt.app/Contents/MacOS" ]
 
+# Nor is a Cobalt.app copied there by hand, though it is Cobalt's.
+by_hand_home=$WORK/home-app-by-hand
+mkdir -p "$by_hand_home/Applications/Cobalt.app/Contents"
+cp "$app_dir/Cobalt.app/Contents/Info.plist" "$by_hand_home/Applications/Cobalt.app/Contents/Info.plist"
+printf 'built from source\n' > "$by_hand_home/Applications/Cobalt.app/Contents/marker"
+run_install "$by_hand_home" "$with_app" --platform macos-arm64 > "$WORK/app-by-hand.out"
+grep -F "this installer did not put it there" "$WORK/app-by-hand.out" >/dev/null
+[ -f "$by_hand_home/Applications/Cobalt.app/Contents/marker" ]
+
+# The app opened from the Finder finds the launcher where the installer said.
+[ "$(cat "$app_home/Library/Application Support/Cobalt/kobo-launcher")" = \
+    "$app_home/data/kobo/launcher/kobo" ]
+
 # The other Mac gets its own archive, and Linux gets none.
 run_install "$WORK/home-app-intel" "$with_app" --platform macos-x86_64 >/dev/null
 case "$(cat "$WORK/home-app-intel/data/kobo/current")" in

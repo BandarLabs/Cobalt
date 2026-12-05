@@ -122,17 +122,18 @@ pub const DISK_FOLDER: &str = "Cobalt";
 /// checked against it, so neither a path nor a file name is ever taken from
 /// the app. An existing file is never replaced: the copy is the same file
 /// when the bytes are the same, and otherwise takes the next free name with
-/// a number after the title.
+/// a number after the title. Like a shelf write, it is refused when it would
+/// leave the stock reader's library less than [`kobo_protocol::SHELF_RESERVE`].
 ///
 /// # Errors
 /// Refuses an invalid offer, a shelf copy that is missing or does not match
-/// it, and a folder that cannot be written.
+/// it, a disk without room, and a folder that cannot be written.
 pub fn copy_to_disk(
     offer: &[u8],
     shelf: &std::path::Path,
     folder: &std::path::Path,
 ) -> Result<std::path::PathBuf, String> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     let offer = Offer::restore(offer)?;
     let source = shelf.join(&offer.digest);
     let metadata = std::fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
@@ -146,7 +147,6 @@ pub fn copy_to_disk(
     if !offer.matches(&bytes) {
         return Err("The saved copy does not match what was offered.".into());
     }
-    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     let stem = disk_name(&offer.title);
     let extension = offer.format.extension();
     for number in 1..=99 {
@@ -156,31 +156,79 @@ pub fn copy_to_disk(
             format!("{stem} {number}.{extension}")
         };
         let destination = folder.join(&name);
-        match std::fs::read(&destination) {
-            Ok(existing) if existing == bytes => return Ok(destination),
-            Ok(_) => continue,
+        match same_file(&destination, &bytes) {
+            Ok(true) => return Ok(destination),
+            Ok(false) => continue,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
-        let part = folder.join(format!(".{name}.part"));
-        let written = std::fs::File::create(&part)
-            .and_then(|mut file| {
-                file.write_all(&bytes)?;
-                file.sync_all()
-            })
-            .and_then(|()| std::fs::rename(&part, &destination));
-        if let Err(error) = written {
-            let _ = std::fs::remove_file(&part);
-            return Err(error.to_string());
+        if !crate::shelf::room_for(folder, bytes.len() as u64) {
+            return Err("The reader does not have room for another copy.".into());
         }
-        return Ok(destination);
+        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+        match publish(folder, &name, &bytes) {
+            Ok(()) => return Ok(destination),
+            // Taken since it was looked at, so the next name is tried.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.to_string()),
+        }
     }
     Err("There are too many copies with this name already.".into())
 }
 
+/// Whether the file at `path` holds exactly `bytes`, reading no more of it
+/// than that: a file put there by the owner can be any size.
+fn same_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<bool> {
+    use std::io::Read;
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_file() || metadata.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let mut existing = Vec::with_capacity(bytes.len());
+    std::fs::File::open(path)?
+        .take(bytes.len() as u64 + 1)
+        .read_to_end(&mut existing)?;
+    Ok(existing == bytes)
+}
+
+/// Writes `bytes` as `name` in `folder` without ever replacing a file.
+///
+/// The name is claimed first with an exclusive create, which fails if
+/// anything has it, and only then filled by renaming a finished copy over
+/// that empty claim, so the file never shows half written. The reader's FAT
+/// disk has no hard links, which would do both in one step.
+fn publish(folder: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let destination = folder.join(name);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&destination)?;
+    let part = folder.join(format!(".{name}.part"));
+    let written = std::fs::File::create(&part)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&part, &destination));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&destination);
+    }
+    written
+}
+
+/// Names Windows keeps for devices, which a file cannot be called whatever
+/// follows them.
+const RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 /// A title as a file or folder name the reader's FAT disk and any computer
 /// accept: no separators, reserved characters or control characters, not
-/// hidden, and no trailing dot or space, which Windows drops.
+/// hidden, no trailing dot or space, which Windows drops, and not a name
+/// Windows keeps for a device.
 #[must_use]
 pub fn disk_name(title: &str) -> String {
     let cleaned: String = title
@@ -196,13 +244,20 @@ pub fn disk_name(title: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let clipped: String = cleaned.trim_start_matches('.').chars().take(100).collect();
-    let trimmed = clipped.trim_end_matches(['.', ' ']).trim_start();
+    let visible = cleaned.trim_start_matches(['.', ' ']);
+    let clipped: String = visible.chars().take(100).collect();
+    let trimmed = clipped.trim_end_matches(['.', ' ']);
     if trimmed.is_empty() {
-        "Export".to_owned()
-    } else {
-        trimmed.to_owned()
+        return "Export".to_owned();
     }
+    let device = trimmed.split('.').next().unwrap_or(trimmed).trim_end();
+    if RESERVED
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(device))
+    {
+        return format!("Export {trimmed}");
+    }
+    trimmed.to_owned()
 }
 
 #[cfg(test)]
@@ -281,5 +336,47 @@ mod tests {
         assert_eq!(disk_name("ends with dots..."), "ends with dots");
         assert_eq!(disk_name("  \t "), "Export");
         assert_eq!(disk_name(&"x".repeat(300)).len(), 100);
+        assert_eq!(disk_name(".. .Notes"), "Notes", "never hidden");
+        assert_eq!(disk_name("con"), "Export con");
+        assert_eq!(disk_name("LPT1.draft"), "Export LPT1.draft");
+        assert_eq!(disk_name("Console"), "Console");
+    }
+
+    #[test]
+    fn a_large_file_of_the_owners_in_the_way_is_passed_by_unread() {
+        let root = folder("large");
+        let disk = root.join("Cobalt").join("Draft");
+        std::fs::create_dir_all(&disk).expect("the folder");
+        std::fs::write(disk.join("Notes.txt"), vec![b'x'; 1 << 20]).expect("the owner's file");
+        let offer = offered(&root, "Notes", b"one\n");
+        let copy = copy_to_disk(&offer, &root.join("shelf"), &disk).expect("a copy");
+        assert_eq!(copy, disk.join("Notes 2.txt"));
+        assert_eq!(
+            std::fs::metadata(disk.join("Notes.txt"))
+                .expect("kept")
+                .len(),
+            1 << 20
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_already_taken_is_never_written_over() {
+        let root = folder("claimed");
+        let disk = root.join("Cobalt").join("Draft");
+        std::fs::create_dir_all(&disk).expect("the folder");
+        std::fs::write(disk.join("Notes.txt"), b"theirs").expect("someone else's file");
+        assert_eq!(
+            publish(&disk, "Notes.txt", b"mine").map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::AlreadyExists)
+        );
+        assert_eq!(
+            std::fs::read(disk.join("Notes.txt")).expect("kept"),
+            b"theirs"
+        );
+        assert_eq!(
+            std::fs::read_dir(&disk).expect("the folder").count(),
+            1,
+            "no part left"
+        );
     }
 }
