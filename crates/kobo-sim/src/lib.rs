@@ -3783,6 +3783,20 @@ fn read_app_messages(
                 state.orientation = orientation;
                 state.commit_frame();
             }
+            Message::TurnSideways { turn } => {
+                // The simulator draws the logical page, which lies the same
+                // either way, so the request is only recorded.
+                let mut state = state
+                    .lock()
+                    .map_err(|_| io::Error::other("app state lock poisoned"))?;
+                state.record(format!(
+                    "sideways: {}",
+                    match turn {
+                        kobo_ui::LandscapeTurn::Clockwise => "clockwise",
+                        kobo_ui::LandscapeTurn::CounterClockwise => "counter-clockwise",
+                    }
+                ));
+            }
             Message::ListenForKeys { listening } => {
                 let mut state = state
                     .lock()

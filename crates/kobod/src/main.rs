@@ -977,6 +977,9 @@ fn serve_application(
             // Accepted and never answered with a key: a host socket has no
             // keyboard of the reader's to listen to.
             Message::ListenForKeys { .. } => {}
+            // Accepted: the preview draws the logical page, which lies the
+            // same whichever way the reader would turn it.
+            Message::TurnSideways { .. } => {}
             // Answered as a reader with no sensor answers: nothing here
             // can say which way up a host socket is being held.
             Message::WatchOrientation { watching } => {

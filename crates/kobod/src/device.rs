@@ -3873,6 +3873,12 @@ fn host_applications(
                                 })?;
                             }
                         }
+                        Message::TurnSideways { turn } => {
+                            // The page is drawn the new way the next time it
+                            // is sideways, which the application asks for
+                            // straight after when it is turning now.
+                            apps[index].landscape_turn = turn;
+                        }
                         Message::SetOrientation(orientation) => {
                             apps[index].orientation = orientation;
                             redraw_field(&mut apps[index]);
