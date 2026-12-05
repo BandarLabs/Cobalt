@@ -12,6 +12,7 @@ fn written(ejected: bool, waiting: bool) -> String {
     };
     let report = setup::Report {
         installed: 212,
+        kept: None,
         ssh: None,
         key: None,
         settings: Vec::new(),

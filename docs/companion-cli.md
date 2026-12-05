@@ -73,7 +73,7 @@ data:
 
 ![The Browser place: Chrome and Safari set up for Send to Kobo, Firefox not yet](media/desktop/mac-browser.png)
 
-![The Send place: a comic on its way to the reader, a field for a web article, and two articles waiting](media/desktop/mac-send.png)
+![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send.png)
 
 The window says what it finds when things are not as expected: a reader that
 is plugged in but has not been told to connect, a drive macOS will not let
@@ -82,7 +82,11 @@ cannot be reached, a reader unplugged in the middle of an install.
 
 On a Mac the window is the Cobalt app. The installer puts it in the same
 folder as the `kobo` binary, which is the only place `kobo ui` looks for it,
-and opening the app from the Dock starts `kobo ui` for itself. A Mac that
+and a copy in Applications (`/Applications`, or `~/Applications` when that
+is not writable), which every install and update replaces with the current
+release's app. Opening the app from Applications or the Dock starts
+`kobo ui` for itself. The installer never replaces a `Cobalt.app` in
+Applications that it did not put there. A Mac that
 was updated from a release older than the app has the command and not yet
 the app: `kobo ui` opens the page and says so, and `kobo update` adds the
 app. From a source checkout, `tools/build-macos-shell.sh` builds it.
@@ -123,6 +127,14 @@ running that command:
 | Send Now | `kobo queue send` |
 | Remove a waiting book or article | `kobo queue remove NUMBER` |
 | Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
+| List, add and remove a plugged-in reader's dictionaries (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` |
+| Connect an app's account, such as Home Panel's (Mac app) | `kobo connect APP` |
+| Update Cobalt on this computer (Mac app) | `kobo update` |
+| Check that a saved reader answers over Wi-Fi (Mac app) | `kobo wait --reader NAME --timeout 20` |
+| Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
+
+The five marked Mac app are in the Mac app's menus, its Reader place and its app pages.
+The page a browser shows does not have them yet.
 
 `kobo COMMAND --help` describes each one, and `kobo help` lists them all.
 

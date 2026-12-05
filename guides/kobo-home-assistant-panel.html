@@ -1,0 +1,47 @@
+<!--
+title: Turn a Kobo into a Home Assistant panel
+description: Use Home Panel to show and control up to twelve Home Assistant tiles on a Kobo, on a desk or on a wall.
+order: 70
+apps: homepanel
+readers: Not yet tried on a reader. Checked in the simulator.
+-->
+<p>Home Panel puts Home Assistant controls on a Kobo. It shows up to twelve tiles and refreshes them every ten seconds while the app is open. A tap turns a light on, runs a scene, or opens a sensor's readings.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo with Cobalt installed and on Wi-Fi.</li>
+  <li>A computer with the <code>kobo</code> command, and the reader set up from it once over USB with <code>kobo setup</code>.</li>
+  <li>The Home Panel app, from the Store on the reader.</li>
+  <li>A Home Assistant server reachable over HTTPS. Plain <code>http://</code> addresses do not work.</li>
+</ul>
+<p>HTTPS can come from Nabu Casa, or from a reverse proxy with a real certificate. If you use your own certificate authority, install its root on the reader first:</p>
+<pre><code>kobo trust set homeassistant --from ROOT.pem</code></pre>
+
+<h2>Connect Home Assistant</h2>
+<ol>
+  <li>In Home Assistant, open your profile page and create a long-lived access token.</li>
+  <li>On your computer, run the command below. It asks for the address and the token, checks them, and sets the panel up.</li>
+  <li>Open Home Panel on the reader, or tap <strong>Check again</strong> on its setup screen. That screen shows the command from the start.</li>
+</ol>
+<pre><code>kobo connect homepanel</code></pre>
+<p>On a Mac, the Mac app can connect the account too. It runs the same command.</p>
+<p>The token never appears in a URL, request body, log or the app's storage.</p>
+
+<shot src="homepanel/setup.png">Connecting Home Assistant</shot>
+
+<h2>Add tiles</h2>
+<ul>
+  <li><strong>Find a device.</strong> Browse or search devices by name, or type an entity ID.</li>
+  <li><strong>Tap to act.</strong> Lights, switches, scenes, scripts, automations and buttons act on a tap. Sensors and other entities open a detail screen.</li>
+  <li><strong>Climate.</strong> A climate tile shows the room and target temperature. It moves the target in half-degree steps and turns the unit on or off.</li>
+  <li><strong>Feedback.</strong> Each action shows a confirmation until the next one. A failure names the cause and the fix.</li>
+</ul>
+
+<shot src="homepanel/grid.png">Eight tiles, with the last refresh time</shot>
+
+<h2>Put it on a wall</h2>
+<p>In <strong>Settings</strong>, <strong>Wall panel</strong> switches to one large tile per row, for a reader mounted on a wall. <strong>Edit tiles</strong>, in the same place, removes and reorders tiles.</p>
+<p>If Home Assistant stops responding, the last readings stay on screen with the time of the last successful refresh.</p>
+
+<h2>What has not been tried yet</h2>
+<p>Home Panel has been checked in the simulator only. No run on a reader against a real Home Assistant server has been recorded yet, and nobody has reported a reader left running on a wall. If you try it, report it in the community.</p>

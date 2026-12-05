@@ -2896,7 +2896,9 @@ impl KoboApp for Settings {
             self.flip_auto_update(context, AUTO_APPS);
         } else if action == action_id(CLOSE) && matches!(self.update, UpdateFlow::Installed { .. })
         {
-            context.exit();
+            // Closing only Settings would land the owner on the Apps tab,
+            // still inside the Cobalt the staged release is waiting to replace.
+            context.device().return_to_reader();
         } else if action == action_id(TOGGLE) {
             match self.view {
                 View::Bluetooth if self.bluetooth_switching.is_none() => {
@@ -2987,6 +2989,13 @@ impl KoboApp for Settings {
         request: DeviceRequest,
         result: DeviceResult,
     ) {
+        // The runtime ends the session rather than answer this, so an answer
+        // is a host that refused or has no Kobo reader to go back to. Closing
+        // Settings is as much of the button's promise as is left to keep.
+        if matches!(request, DeviceRequest::ReturnToReader) {
+            context.exit();
+            return;
+        }
         if matches!(
             request,
             DeviceRequest::ReadTimeZone | DeviceRequest::SetTimeZone { .. }
@@ -5104,6 +5113,35 @@ mod tests {
                 ..
             } if *action == action_id(super::CLOSE) && label == "Close Cobalt"
         )));
+    }
+
+    /// The button says Close Cobalt, and the staged release only takes over
+    /// once Cobalt is gone, so it asks the runtime to end the session. Closing
+    /// only Settings, as it once did, left the owner on the Apps tab.
+    #[test]
+    fn closing_under_a_staged_update_asks_to_return_to_the_reader_and_closes_settings_if_refused() {
+        use kobo_sdk::{AppRunner, Command, DenyReason, DeviceRequest, DeviceResult};
+        let mut runner = AppRunner::new(Settings {
+            view: super::View::Update,
+            update: super::UpdateFlow::Installed {
+                version: "9.9.9".to_owned(),
+            },
+            ..Settings::default()
+        });
+        let closing = runner.action(action_id(super::CLOSE));
+        assert!(closing
+            .iter()
+            .any(|command| matches!(command, Command::Device(DeviceRequest::ReturnToReader))));
+        assert!(!closing
+            .iter()
+            .any(|command| matches!(command, Command::Exit)));
+
+        // A host that answers instead of ending the session has no Kobo
+        // reader to go back to, so Settings closes itself as the next best.
+        let refused = runner.device_result(DeviceResult::Denied(DenyReason::Unsupported));
+        assert!(refused
+            .iter()
+            .any(|command| matches!(command, Command::Exit)));
     }
 
     #[test]

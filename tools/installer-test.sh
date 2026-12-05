@@ -496,7 +496,8 @@ add_mac_app() {
     bundle=$directory/app-package/Cobalt.app
     mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" \
         "$bundle/Contents/_CodeSignature"
-    printf 'what the app is\n' > "$bundle/Contents/Info.plist"
+    printf '<key>CFBundleIdentifier</key>\n<string>io.github.bandarlabs.cobalt</string>\n' \
+        > "$bundle/Contents/Info.plist"
     # Left without its execute bit, as an archive made from an artifact
     # could leave it: the installer is what makes it a program.
     printf '#!/bin/sh\necho the Mac app\n' > "$bundle/Contents/MacOS/Cobalt"
@@ -565,6 +566,37 @@ app_dir=$app_home/data/kobo/hosts/$app_host
 # Installing the same release again finds the same host and leaves it.
 run_install "$app_home" "$with_app" --platform macos-arm64 >/dev/null
 [ "$(cat "$app_home/data/kobo/current")" = "$app_host" ]
+# A copy sits in Applications, where an owner looks for it, and installing
+# again replaces it with the current release's app.
+grep -F "Cobalt.app is in $app_home/Applications." "$WORK/app.out" >/dev/null
+[ "$("$app_home/Applications/Cobalt.app/Contents/MacOS/Cobalt")" = "the Mac app" ]
+printf 'stale\n' > "$app_home/Applications/Cobalt.app/Contents/Resources/Cobalt.icns"
+run_install "$app_home" "$with_app" --platform macos-arm64 >/dev/null
+cmp "$app_home/Applications/Cobalt.app/Contents/Resources/Cobalt.icns" \
+    "$app_dir/Cobalt.app/Contents/Resources/Cobalt.icns"
+[ -z "$(find "$app_home/Applications" -name '.Cobalt.app.new.*')" ]
+
+# A Cobalt.app the installer did not put there is never replaced.
+foreign_home=$WORK/home-app-foreign
+mkdir -p "$foreign_home/Applications/Cobalt.app/Contents"
+printf 'someone else\n' > "$foreign_home/Applications/Cobalt.app/Contents/Info.plist"
+run_install "$foreign_home" "$with_app" --platform macos-arm64 > "$WORK/app-foreign.out"
+grep -F "Left $foreign_home/Applications/Cobalt.app as it was" "$WORK/app-foreign.out" >/dev/null
+[ "$(cat "$foreign_home/Applications/Cobalt.app/Contents/Info.plist")" = "someone else" ]
+[ ! -e "$foreign_home/Applications/Cobalt.app/Contents/MacOS" ]
+
+# Nor is a Cobalt.app copied there by hand, though it is Cobalt's.
+by_hand_home=$WORK/home-app-by-hand
+mkdir -p "$by_hand_home/Applications/Cobalt.app/Contents"
+cp "$app_dir/Cobalt.app/Contents/Info.plist" "$by_hand_home/Applications/Cobalt.app/Contents/Info.plist"
+printf 'built from source\n' > "$by_hand_home/Applications/Cobalt.app/Contents/marker"
+run_install "$by_hand_home" "$with_app" --platform macos-arm64 > "$WORK/app-by-hand.out"
+grep -F "this installer did not put it there" "$WORK/app-by-hand.out" >/dev/null
+[ -f "$by_hand_home/Applications/Cobalt.app/Contents/marker" ]
+
+# The app opened from the Finder finds the launcher where the installer said.
+[ "$(cat "$app_home/Library/Application Support/Cobalt/kobo-launcher")" = \
+    "$app_home/data/kobo/launcher/kobo" ]
 
 # The other Mac gets its own archive, and Linux gets none.
 run_install "$WORK/home-app-intel" "$with_app" --platform macos-x86_64 >/dev/null
@@ -578,6 +610,7 @@ case "$linux_host" in
     *-app-*) printf 'Linux was given the Mac app\n' >&2; exit 1 ;;
 esac
 [ ! -e "$WORK/home-app-linux/data/kobo/hosts/$linux_host/Cobalt.app" ]
+[ ! -e "$WORK/home-app-linux/Applications" ]
 if grep -F "Mac app" "$WORK/app-linux.out" >/dev/null; then
     printf 'Linux was told about the Mac app\n' >&2
     exit 1

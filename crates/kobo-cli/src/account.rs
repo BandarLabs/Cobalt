@@ -184,6 +184,32 @@ pub(crate) const ACCOUNTS: &[Account] = &[
     },
 ];
 
+/// What a window asks for to connect an account, which is what this command
+/// asks for at a terminal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Form {
+    pub service: &'static str,
+    /// False for a service with one address, which nobody is asked for.
+    pub asks_server: bool,
+    pub server_example: &'static str,
+    /// True where the credential is a username and a password.
+    pub asks_username: bool,
+    /// Where the owner finds the token.
+    pub hint: &'static str,
+}
+
+impl Account {
+    pub(crate) const fn form(&self) -> Form {
+        Form {
+            service: self.service,
+            asks_server: self.fixed_server.is_none(),
+            server_example: self.server_example,
+            asks_username: matches!(self.auth, Auth::Basic),
+            hint: self.token_hint,
+        }
+    }
+}
+
 /// Read Later signs in with Wallabag's OAuth grant rather than a token, so it
 /// goes through `kobo readlater login`'s own flow.
 const READ_LATER: &[&str] = &["readlater", "read-later", "wallabag"];

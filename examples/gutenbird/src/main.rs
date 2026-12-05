@@ -65,21 +65,30 @@ use std::process::ExitCode;
 /// as a fault. The OPDS conformance catalog that used to sit here as well is
 /// gone for the same reason: it is a test of the protocol, full of placeholder
 /// books, and an owner who wants it can still add it by its address.
-const CATALOGS: &[(&str, &str, &str)] = &[
+///
+/// The fourth column is the search a catalog is known to answer, used only
+/// when the `OpenSearch` description its feed links to cannot be fetched or
+/// read. Gutenberg's feed still links to `catalog/osd-books.xml`, which began
+/// answering 404 in December 2026 while `ebooks/search.opds/` went on
+/// answering searches, so without this its search would read as missing.
+const CATALOGS: &[(&str, &str, &str, &str)] = &[
     (
         "Project Gutenberg",
         "https://www.gutenberg.org/ebooks.opds/",
         "Over 70,000 free books whose copyright has run out.",
+        "https://www.gutenberg.org/ebooks/search.opds/{?query}",
     ),
     (
         "Standard Ebooks",
         "https://standardebooks.org/feeds/atom/new-releases",
         "Free classics, carefully typeset and proofread.",
+        "",
     ),
     (
         "Open Library",
         "https://openlibrary.org/opds",
         "Free books from the Internet Archive.",
+        "",
     ),
 ];
 
@@ -248,6 +257,10 @@ struct Catalog {
     /// What the list says under the name: a line from [`CATALOGS`] for a
     /// built-in, nothing for a catalog the reader added.
     about: &'static str,
+    /// The search template from [`CATALOGS`] to fall back on when this
+    /// catalog's `OpenSearch` description cannot be fetched or read. Empty
+    /// for a catalog the reader added, which has nothing to fall back on.
+    known_search: &'static str,
 }
 
 impl Catalog {
@@ -259,7 +272,21 @@ impl Catalog {
             search: SearchState::Unknown,
             recent: Vec::new(),
             about: "",
+            known_search: "",
         }
+    }
+
+    /// The search [`CATALOGS`] says this catalog answers, for when its own
+    /// `OpenSearch` description is gone.
+    fn known_search(&self) -> Option<SearchWay> {
+        (!self.known_search.is_empty()).then(|| {
+            SearchWay::Direct(Link {
+                rel: vec![kobo_opds::Relation::Search],
+                href: self.known_search.to_owned(),
+                media_type: Some("application/atom+xml;profile=opds-catalog".to_owned()),
+                title: None,
+            })
+        })
     }
 
     /// The line under the name in the list of catalogs.
@@ -842,8 +869,9 @@ impl Default for Gutenbird {
             query: String::new(),
             catalogs: CATALOGS
                 .iter()
-                .map(|(name, root, about)| Catalog {
+                .map(|(name, root, about, known_search)| Catalog {
                     about,
+                    known_search,
                     ..Catalog::new(*name, *root, false)
                 })
                 .collect(),
@@ -1965,6 +1993,25 @@ impl Gutenbird {
             FeedPurpose::Push { catalog }
         };
         self.spawn_feed(context, url, purpose);
+    }
+
+    /// What a search does once a catalog's `OpenSearch` description could not
+    /// be fetched or read: run on the search [`CATALOGS`] knows for it, or
+    /// say the catalog has none.
+    fn description_unusable(
+        &mut self,
+        context: &mut Context,
+        catalog: usize,
+        query: &str,
+        federated: bool,
+    ) {
+        if let Some(way) = self.catalogs[catalog].known_search() {
+            self.catalogs[catalog].search = SearchState::Known(way.clone());
+            self.issue_search(context, catalog, query, &way, federated);
+        } else {
+            self.catalogs[catalog].search = SearchState::None;
+            self.search_unavailable(context, federated);
+        }
     }
 
     fn search_unavailable(&mut self, context: &mut Context, federated: bool) {
@@ -5055,8 +5102,7 @@ impl KoboApp for Gutenbird {
                         self.catalogs[catalog].search = SearchState::Known(way.clone());
                         self.issue_search(context, catalog, &query, &way, federated);
                     } else {
-                        self.catalogs[catalog].search = SearchState::None;
-                        self.search_unavailable(context, federated);
+                        self.description_unusable(context, catalog, &query, federated);
                     }
                 }
                 Awaiting::Book => self.took_book(context, &bytes),
@@ -5078,12 +5124,17 @@ impl KoboApp for Gutenbird {
                 }
                 Awaiting::DiscoverRoot {
                     catalog, federated, ..
-                }
-                | Awaiting::DiscoverDescription {
-                    catalog, federated, ..
                 } => {
                     self.catalogs[catalog].search = SearchState::None;
                     self.search_unavailable(context, federated);
+                }
+                Awaiting::DiscoverDescription {
+                    catalog,
+                    query,
+                    federated,
+                    ..
+                } => {
+                    self.description_unusable(context, catalog, &query, federated);
                 }
                 Awaiting::Feed(FeedPurpose::Federated { .. }, _) => {
                     self.advance_federated(context);
@@ -6741,6 +6792,54 @@ Please read this before you distribute or use this work.\n";
             asked.as_deref(),
             Some("https://example.org/search?query=second")
         );
+    }
+
+    #[test]
+    fn a_built_in_catalog_whose_search_description_is_gone_searches_where_it_is_known_to() {
+        let mut runner = AppRunner::new(Gutenbird::default());
+        assert_eq!(runner.app().catalogs[0].name, "Project Gutenberg");
+        {
+            let app = runner.app_mut();
+            let mut context = Context::default();
+            app.begin_search(&mut context, 0, "austen".to_owned(), false);
+        }
+        let fetched = |commands: &[Command]| {
+            commands.iter().find_map(|command| match command {
+                Command::Spawn {
+                    work: Task::Fetch { url, .. },
+                    ..
+                } => Some(url.clone()),
+                _ => None,
+            })
+        };
+        let task = runner.app().task.as_ref().map(|(id, _)| *id).unwrap();
+        let root = br#"<?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <id>https://www.gutenberg.org/ebooks.opds/</id>
+              <title>Project Gutenberg</title>
+              <updated>2026-12-05T00:00:00Z</updated>
+              <link rel="search" type="application/opensearchdescription+xml"
+                    href="https://www.gutenberg.org/catalog/osd-books.xml"/>
+            </feed>"#;
+        let commands = runner.task_outcome(task, TaskOutcome::Completed(root.to_vec()));
+        assert_eq!(
+            fetched(&commands).as_deref(),
+            Some("https://www.gutenberg.org/catalog/osd-books.xml")
+        );
+
+        let task = runner.app().task.as_ref().map(|(id, _)| *id).unwrap();
+        let commands = runner.task_outcome(task, TaskOutcome::Failed(TaskError::NotFound));
+        assert_eq!(
+            fetched(&commands).as_deref(),
+            Some("https://www.gutenberg.org/ebooks/search.opds/?query=austen")
+        );
+        assert!(runner.app().problem.is_none(), "{:?}", runner.app().problem);
+    }
+
+    #[test]
+    fn a_catalog_the_reader_added_has_no_search_to_fall_back_on() {
+        let added = Catalog::new("Mine", "https://example.org/opds", true);
+        assert_eq!(added.known_search(), None);
     }
 
     #[test]

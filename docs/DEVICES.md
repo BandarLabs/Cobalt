@@ -20,6 +20,7 @@ others. A branch that is not listed still runs, behind the notice.
 
 | Device | Exact tested identity | Evidence status | Installation status |
 |---|---|---|---|
+| Kobo Clara 2E | N506, code 386, firmware 4.38.23828, kernel 4.1.15 | Read-only doctor match complete. The measured device tree, framebuffer geometry, and pixel layout match Clara HD; the digitiser is instead a FocalTech fts_ts whose ranges span the full 1448 by 1072 panel. Touch transform measured on the owner's device from four corner taps, each decoded into the corner tapped. Owner-attended display stages `DISPLAY_ONLY_GC16`, `REVERSIBLE_PIXELS_GC16`, and `SCREEN_SNAPSHOT_RESTORE` pass; Cobalt launches, runs, and exits cleanly on the owner's device. Evidence on [PR #312](https://github.com/BandarLabs/Cobalt/pull/312) | Supported |
 | Kobo Clara BW | N365, code 391, firmware 4.45.23697, kernel 4.9.77 | Read-only probe and owner-attended display, touch, exit, and recovery tests complete | Fully tested |
 | Tolino Shine 5 (Kobo Clara BW conversion) | T302, code 391, firmware 4.45.23697, kernel 4.9.77 | Doctor matches Clara BW 391 hardware and software fields; owner-attended display, touch, power-button handback, exit, recovery, and Wi-Fi tests captured for maintainer review. Evidence on [issue #292](https://github.com/BandarLabs/Cobalt/issues/292) and [PR #293](https://github.com/BandarLabs/Cobalt/pull/293) | Read-only profile pending review |
 | Kobo Clara BW (2025 refresh) | P365, code 395, firmware 4.45.23697, kernel 4.9.77 | Read-only doctor matches the N365 panel, touch controller and ranges, firmware, and kernel exactly; write evidence inherited from the same official Clara BW product | Supported |
@@ -75,7 +76,7 @@ check to move a model into the table.
 | Family | Display driver | Examples | Status |
 |---|---|---|---|
 | MediaTek MT8110 / MT8113 | HWTCON | Clara BW, Clara Colour, Libra Colour, Elipsa 2E | Measured profiles above; other models in the family run provisionally |
-| i.MX6SLL | EPDC v2, 32-bit pixels | Clara HD, Libra H2O, Libra 2, Forma, Clara 2E | Clara HD, Libra H2O and Libra 2 are measured; the rest run provisionally |
+| i.MX6SLL | EPDC v2, 32-bit pixels | Clara HD, Libra H2O, Libra 2, Forma, Clara 2E | Clara HD, Clara 2E, Libra H2O and Libra 2 are measured; the rest run provisionally |
 | i.MX6ULL | EPDC v2, 32-bit pixels | Nia | Runs provisionally |
 | Allwinner | sunxi display engine | Elipsa, Sage | Not supported yet |
 | i.MX50 and i.MX6SL | EPDC v1, 16-bit pixels | Most readers released before the Clara HD | Not supported yet |

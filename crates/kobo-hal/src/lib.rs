@@ -28,10 +28,16 @@ pub mod gesture;
 pub mod gpio;
 #[cfg(feature = "device-write")]
 pub mod input;
+/// A keyboard connected to the reader, read without a grab. Not gated, for
+/// the reason [`gpio`] is not: listening to a keyboard takes nothing away
+/// from the stock reader, and the simulator types through the same decoder.
+pub mod keys;
 /// Putting the network back after a handoff. Available only with
 /// `device-write`, because it starts processes this program did not create.
 #[cfg(feature = "device-write")]
 pub mod network;
+/// NickelMenu's start window, which a session waits out before stopping Nickel.
+pub mod nickel_menu;
 pub mod observe;
 pub mod power_source;
 pub mod probe;

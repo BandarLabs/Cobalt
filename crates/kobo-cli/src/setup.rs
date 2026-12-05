@@ -61,7 +61,16 @@ const OTA_JOURNALS: [&str; 2] = [
     ".adds/.cobalt-update-transaction.new",
 ];
 const TRANSACTION_MARKER: &str = ".managed-complete";
-const OWNER_FOLDERS: &[&str] = &["secrets", "trust", "state", "data", "apps", "store"];
+pub(crate) const OWNER_FOLDERS: &[&str] = &[
+    "secrets",
+    "trust",
+    "state",
+    "data",
+    "apps",
+    "store",
+    "dictionaries",
+    "sync",
+];
 
 /// The firmware's own marker for a disabled SSH server.
 ///
@@ -1322,11 +1331,76 @@ pub fn is_wsl() -> bool {
             .is_ok_and(|value| value.to_ascii_lowercase().contains("microsoft"))
 }
 
+/// A Cobalt already on the reader that setup leaves exactly as it is.
+///
+/// Setup installs the release this computer has cached, and that cache was
+/// filled when the `kobo` command was first installed. A reader keeps
+/// updating itself after that, on Stable and even more so on Beta, so on any
+/// reader set up a second time the cache is usually older than what is
+/// installed. Writing it anyway would put the reader back months, and every
+/// app that names a newer minimum would stop opening until the reader updated
+/// itself again. So a newer installation is kept, and setup does only the
+/// parts that cannot go backwards: the menu, SSH, this computer's key and the
+/// settings.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Kept {
+    /// What the reader has.
+    pub installed: String,
+    /// What this computer would have written.
+    pub package: String,
+}
+
+impl Kept {
+    /// Decides whether a reader's installation is newer than the package.
+    ///
+    /// Equal versions are reinstalled, because a reinstall of the same
+    /// release is how a damaged installation is repaired.
+    #[must_use]
+    pub fn decide(installed: Option<&str>, package: &str) -> Option<Self> {
+        let installed = installed?;
+        (installed != package && kobo_app_store::cobalt_version_at_least(installed, package)).then(
+            || Self {
+                installed: installed.to_owned(),
+                package: package.to_owned(),
+            },
+        )
+    }
+
+    /// One line for the plan and the report.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        format!(
+            "kept Cobalt {} already on the reader, which is newer than this computer's {}; \
+             its program files and everything in {INSTALL_FOLDER} are untouched",
+            self.installed, self.package
+        )
+    }
+}
+
+/// The Cobalt version a mounted reader has installed, when it has one.
+///
+/// Read from the `VERSION` file every release writes. Anything that is not a
+/// plain dotted version is treated as no installation, so a damaged file
+/// leads to a reinstall rather than to a comparison against garbage.
+#[must_use]
+pub fn installed_version(volume: &Path) -> Option<String> {
+    let text = fs::read_to_string(volume.join(INSTALL_FOLDER).join("VERSION")).ok()?;
+    let version = text.trim();
+    let plain = !version.is_empty()
+        && version.len() <= 32
+        && version
+            .chars()
+            .all(|character| character.is_ascii_digit() || character == '.');
+    plain.then(|| version.to_owned())
+}
+
 /// What a completed setup did, in the order it did it.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     /// Files written into `.adds/cobalt`.
     pub installed: usize,
+    /// The newer Cobalt left in place instead, when the reader already had one.
+    pub kept: Option<Kept>,
     /// What became of the SSH server.
     pub ssh: Option<Ssh>,
     /// What became of this machine's key, when one was asked for.
@@ -1360,16 +1434,20 @@ impl Report {
     fn describe_with_firmware(&self, volume: &Path, firmware: Option<&str>) -> String {
         let mut text = String::new();
         let _ = writeln!(text, "\nSet up {}:", volume.display());
-        let _ = writeln!(
-            text,
-            "  · {} files installed into {INSTALL_FOLDER}",
-            self.installed
-        );
-        let _ = writeln!(
-            text,
-            "  · stable launcher installed at {}",
-            crate::bootstrap::RELATIVE_PATH
-        );
+        if let Some(kept) = &self.kept {
+            let _ = writeln!(text, "  · {}", kept.describe());
+        } else {
+            let _ = writeln!(
+                text,
+                "  · {} files installed into {INSTALL_FOLDER}",
+                self.installed
+            );
+            let _ = writeln!(
+                text,
+                "  · stable launcher installed at {}",
+                crate::bootstrap::RELATIVE_PATH
+            );
+        }
         if let Some(ssh) = self.ssh {
             let _ = writeln!(text, "  · {}", ssh.describe());
         }
@@ -2103,6 +2181,7 @@ mod tests {
     fn the_report_picks_the_paragraph_from_what_it_did() {
         let report = |menu, key| Report {
             installed: 19,
+            kept: None,
             ssh: Some(Ssh::Enabled),
             key,
             settings: Vec::new(),
@@ -2558,6 +2637,7 @@ mod tests {
     fn a_report_names_every_change_and_how_to_undo_them() {
         let report = Report {
             installed: 13,
+            kept: None,
             ssh: Some(Ssh::Enabled),
             key: None,
             settings: vec!["DeveloperSettings/ForceWifiOn".to_owned()],
@@ -2585,6 +2665,7 @@ mod tests {
         // does, and staging KoboRoot.tgz is the one case where it is not.
         let report = Report {
             installed: 13,
+            kept: None,
             ssh: Some(Ssh::Enabled),
             key: None,
             settings: Vec::new(),
@@ -2610,6 +2691,7 @@ mod tests {
         // partition would be the one untruth in this whole report.
         let report = Report {
             installed: 13,
+            kept: None,
             ssh: Some(Ssh::Enabled),
             key: Some(Ok((
                 crate::authorize::Key::Created,
@@ -2634,6 +2716,7 @@ mod tests {
     fn a_key_that_could_not_be_staged_says_what_to_do_about_it() {
         let report = Report {
             installed: 13,
+            kept: None,
             ssh: Some(Ssh::Enabled),
             key: Some(Ok((
                 crate::authorize::Key::Existing,
@@ -2659,6 +2742,7 @@ mod tests {
     fn a_key_that_failed_is_reported_without_failing_the_install() {
         let report = Report {
             installed: 13,
+            kept: None,
             ssh: Some(Ssh::Enabled),
             key: Some(Err("ssh-keygen refused".to_owned())),
             settings: Vec::new(),
@@ -2679,6 +2763,7 @@ mod tests {
     fn a_report_that_only_wrote_the_entry_keeps_the_claim() {
         let report = Report {
             installed: 13,
+            kept: None,
             ssh: Some(Ssh::Enabled),
             key: None,
             settings: Vec::new(),

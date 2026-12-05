@@ -8,9 +8,7 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.48
-Contents links: tap an entry on a book's own contents page to open that chapter.
-Lists in books: bullets and numbers are shown, and a list inside a list is indented.
-Subheads and boxes: a book's smaller headings are bold, and its boxed notes are set apart.
-Sections stay together: a short section no longer starts a page of its own.
-Go to page: enter the page number on a pad of digits.
+0.3.55
+Smaller backups: backups leave out Store app programs, which the Store can install again.
+Restore: kobo restore puts a backup back on the reader and reads every file back.
+Backup notice: Notifications on the reader show when a backup was made and where it went.

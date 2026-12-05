@@ -110,8 +110,12 @@ public struct Computer: Decodable, Equatable, Sendable {
     public var uploadLimit: Int64?
     /// Whether this computer is on a network a reader could be found on.
     public var network: Bool?
+    /// The installation an update would replace. Absent where the kobo
+    /// command was not put there by the installer, and from a command too
+    /// old to say.
+    public var update: HostUpdate?
 
-    enum CodingKeys: String, CodingKey { case kobo, os, release, releaseProblem, ejects, uploadLimit, network }
+    enum CodingKeys: String, CodingKey { case kobo, os, release, releaseProblem, ejects, uploadLimit, network, update }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -122,7 +126,22 @@ public struct Computer: Decodable, Equatable, Sendable {
         ejects = try container.decodeIfPresent(Bool.self, forKey: .ejects) ?? false
         uploadLimit = try container.decodeIfPresent(Int64.self, forKey: .uploadLimit)
         network = try container.decodeIfPresent(Bool.self, forKey: .network)
+        update = (try? container.decodeIfPresent(HostUpdate.self, forKey: .update)) ?? nil
     }
+}
+
+/// The Cobalt installed on this computer, as the installer left it.
+public struct HostUpdate: Decodable, Equatable, Sendable {
+    /// The channel it follows, which an update from here keeps to.
+    public var channel: String
+    /// The release that is selected, which is the one a newly opened
+    /// window would be.
+    public var installed: String
+    /// Where the Mac app of that release is, when it has one.
+    public var app: String?
+    /// Whether the command that is answering is that release. It stops
+    /// being so when an update finishes under a window that is still open.
+    public var running: Bool
 }
 
 /// How the Cobalt on a reader compares with the release this computer has.
@@ -158,11 +177,16 @@ public struct Reader: Decodable, Equatable, Sendable, Identifiable {
     /// Where on this model's screen its menu is: "bottom right" or
     /// "top left".
     public var menuCorner: String?
+    /// The newest copy of the reader's Cobalt data on this computer.
+    public var backup: ReaderBackup?
+    /// What repair finds on the reader, in its own words. Empty when
+    /// nothing is wrong or the server is too old to look.
+    public var repair: [RepairFinding]
 
     public var id: String { volume }
 
     enum CodingKeys: String, CodingKey {
-        case volume, model, modelCode, firmware, supported, refusal, untested, standing, cobalt, cobaltProblem, freeBytes, writable, savedAs, menuCorner
+        case volume, model, modelCode, firmware, supported, refusal, untested, standing, cobalt, cobaltProblem, freeBytes, writable, savedAs, menuCorner, backup, repair
     }
 
     public init(from decoder: Decoder) throws {
@@ -184,12 +208,108 @@ public struct Reader: Decodable, Equatable, Sendable, Identifiable {
         writable = try container.decodeIfPresent(Bool.self, forKey: .writable)
         savedAs = try container.decodeIfPresent(String.self, forKey: .savedAs)
         menuCorner = try container.decodeIfPresent(String.self, forKey: .menuCorner)
+        backup = try container.decodeIfPresent(ReaderBackup.self, forKey: .backup)
+        repair = try container.decodeIfPresent([RepairFinding].self, forKey: .repair) ?? []
     }
 }
 
-/// The two queues the server runs work in. One job of each kind at a time.
+/// A copy of a reader's Cobalt data that `kobo backup` made on this
+/// computer: its folder, when it was taken and how much it holds.
+public struct ReaderBackup: Decodable, Equatable, Sendable {
+    public var folder: String
+    /// When it was taken, as 2026-12-03T09:15:00Z.
+    public var taken: String
+    public var bytes: Int64
+}
+
+/// Something repair found on a reader. Fixable when repair itself can put
+/// it right; the rest are for an install or for the owner.
+public struct RepairFinding: Decodable, Equatable, Sendable {
+    /// A name that stays put when the wording changes. Empty from a kobo
+    /// command older than the names.
+    public var kind: String
+    /// The sentence `kobo repair` prints in a terminal.
+    public var text: String
+    public var fixable: Bool
+
+    /// The sentence the window shows, in the window's own words where the
+    /// terminal's names a command.
+    public var said: String { RepairWords.sentence(kind: kind, text: text) }
+
+    enum CodingKeys: String, CodingKey { case kind, text, fixable }
+
+    public init(kind: String = "", text: String, fixable: Bool) {
+        self.kind = kind
+        self.text = text
+        self.fixable = fixable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        fixable = try container.decodeIfPresent(Bool.self, forKey: .fixable) ?? false
+    }
+}
+
+/// What repair found and what it would change, before it changes it.
+public struct RepairPlan: Decodable, Equatable, Sendable {
+    public var found: [String]
+    /// The name of each finding in `found`, in the same order. Empty from a
+    /// kobo command older than the names.
+    public var kinds: [String]
+    public var lines: [String]
+
+    /// What was found, in the window's own words.
+    public var said: [String] {
+        found.enumerated().map { index, text in
+            RepairWords.sentence(kind: index < kinds.count ? kinds[index] : "", text: text)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case found, kinds, lines }
+
+    public init(found: [String], kinds: [String] = [], lines: [String]) {
+        self.found = found
+        self.kinds = kinds
+        self.lines = lines
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        found = try container.decodeIfPresent([String].self, forKey: .found) ?? []
+        kinds = try container.decodeIfPresent([String].self, forKey: .kinds) ?? []
+        lines = try container.decodeIfPresent([String].self, forKey: .lines) ?? []
+    }
+}
+
+/// The window's words for what repair finds, where they differ from the
+/// terminal's.
+///
+/// `kobo repair` tells a terminal which command fixes what it cannot, and a
+/// person in the window has buttons for that instead. Only those findings
+/// are reworded; the rest read the same in both places, and a name the
+/// window does not know keeps the terminal's sentence.
+public enum RepairWords {
+    public static func sentence(kind: String, text: String) -> String {
+        switch kind {
+        case "program-incomplete":
+            return "Some of Cobalt's program files are missing. Installing Cobalt again from here puts them back and keeps your apps and their data."
+        case "nickelmenu-absent":
+            return "NickelMenu is not installed, so there is no menu to start Cobalt from. Installing Cobalt from here puts it back."
+        case "nickelmenu-maybe-removed":
+            // Installing from the window leaves NickelMenu alone once its
+            // marker is there, so the terminal is the honest way back.
+            return "A firmware update may have removed NickelMenu. If Cobalt is not in the reader's menu after a restart, run kobo setup --menu in a terminal to put it back."
+        default:
+            return text
+        }
+    }
+}
+
+/// The queues the server runs work in. One job of each kind at a time.
 public enum JobKind: String, Sendable {
-    case reader, send, other
+    case reader, send, computer, other
 
     init(named: String?) {
         self = JobKind(rawValue: named ?? "") ?? .other
@@ -272,6 +392,34 @@ public struct Plan: Decodable, Equatable, Sendable {
 
 public struct JobStarted: Decodable, Equatable, Sendable {
     public var job: Int
+}
+
+/// One dictionary on a reader, under the name it is listed and removed by.
+public struct ReaderDictionary: Decodable, Equatable, Sendable, Identifiable {
+    public var name: String
+    /// The language it answers for, as a code: en, pt-BR.
+    public var language: String
+    public var files: Int
+    public var bytes: Int64
+    /// How many of its files the reader will not load, being past its
+    /// limits.
+    public var unloaded: Int
+
+    public var id: String { name }
+}
+
+/// A reader's dictionaries, and how much of what the reader loads they
+/// take.
+public struct Dictionaries: Decodable, Equatable, Sendable {
+    public var dictionaries: [ReaderDictionary]
+    public var files: Int
+    public var bytes: Int64
+    public var mostFiles: Int
+    public var mostBytes: Int64
+}
+
+public struct ReportAnswer: Decodable, Equatable, Sendable {
+    public var text: String
 }
 
 public struct Ejected: Decodable, Equatable, Sendable {
@@ -486,6 +634,20 @@ public struct StoreLink: Decodable, Equatable, Sendable {
     public var url: String
 }
 
+/// What `kobo connect` asks for to connect an app's account, so that the
+/// window can ask the same things in a form.
+public struct AccountForm: Decodable, Equatable, Sendable {
+    /// The service the account is with: Home Assistant, Miniflux.
+    public var service: String
+    /// False for a service with one address, which nobody is asked for.
+    public var asksServer: Bool
+    public var serverExample: String
+    /// True where the account is a name and a password and not a token.
+    public var asksUsername: Bool
+    /// Where the owner finds the token.
+    public var hint: String
+}
+
 /// One thing to do before an app is of use, as `kobo apps setup` puts it.
 public struct SetupStep: Decodable, Equatable, Sendable {
     public var text: String
@@ -506,10 +668,12 @@ public struct StoreApp: Decodable, Equatable, Sendable, Identifiable {
     public var minimumCobaltVersion: String?
     public var access: [String]
     public var setup: [SetupStep]
+    /// Present for an app whose account can be connected from here.
+    public var account: AccountForm?
     public var shots: [Shot]
 
     enum CodingKeys: String, CodingKey {
-        case id, title, summary, needs, description, version, releaseNotes, minimumCobaltVersion, access, setup, shots
+        case id, title, summary, needs, description, version, releaseNotes, minimumCobaltVersion, access, setup, account, shots
     }
 
     public init(from decoder: Decoder) throws {
@@ -524,6 +688,7 @@ public struct StoreApp: Decodable, Equatable, Sendable, Identifiable {
         minimumCobaltVersion = try container.decodeIfPresent(String.self, forKey: .minimumCobaltVersion)
         access = try container.decodeIfPresent([String].self, forKey: .access) ?? []
         setup = try container.decodeIfPresent([SetupStep].self, forKey: .setup) ?? []
+        account = (try? container.decodeIfPresent(AccountForm.self, forKey: .account)) ?? nil
         shots = try container.decodeIfPresent([Shot].self, forKey: .shots) ?? []
     }
 }

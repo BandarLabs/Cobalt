@@ -1,0 +1,52 @@
+<!--
+title: Show your computer's terminal on a Kobo
+description: Share a terminal session from your computer to a Kobo with Paperterm, and type into it from either side.
+order: 50
+apps: paperterm
+readers: Kobo Clara BW, on the same Wi-Fi as a Mac. Read-only sessions of vim and top were streamed to it. Typing from the reader was checked in the simulator.
+-->
+<p>Paperterm shows a terminal session from your computer on the reader, and sends keys back. The shell, its programs and your credentials stay on the computer. Paperterm cannot run commands on the reader and does not save terminal output.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo with Cobalt and Paperterm, on the same Wi-Fi as your computer.</li>
+  <li>The <code>kobo</code> command on your computer.</li>
+</ul>
+
+<h2>Pair once</h2>
+<ol>
+  <li>Set up the reader over USB, if you have not already: <code>kobo setup</code>.</li>
+  <li>Run <code>kobo stream init</code>. There is nothing to type on the reader. The first time, close Cobalt and open it again afterwards so it trusts the computer. If you also use Sidekick or Deck, <code>kobo sidekick init</code> pairs all three at once.</li>
+  <li>Run <code>kobo stream terminal</code> and leave it open, then open Paperterm on the reader.</li>
+</ol>
+<p>If <code>init</code> cannot reach the reader, it prints an address and a six-character code to enter in Paperterm. <code>kobo stream pairing</code> shows them again. <code>kobo stream demo</code> is a connection check that runs no commands.</p>
+
+<h2>Share a session</h2>
+<pre><code>kobo stream terminal                   # your login shell
+kobo stream monitor                    # top
+kobo stream --interactive -- /bin/sh   # any command, with the full keyboard
+kobo stream --controls -- COMMAND      # navigation keys only
+kobo stream -- COMMAND                 # read only</code></pre>
+<p>You choose how much the reader can type, on the computer:</p>
+<ul>
+  <li><strong>Read only:</strong> the reader watches.</li>
+  <li><strong>Controls:</strong> arrows, Enter, Esc, y, n and Ctrl-C.</li>
+  <li><strong>Keyboard:</strong> a full on-screen keyboard. Tap <strong>Keyboard</strong> to open it and <strong>Close keys</strong> to hide it.</li>
+</ul>
+<p>Keep the computer awake while sharing. To stop, press <strong>Ctrl+]</strong> in the computer's terminal. Ctrl-C still goes to the shared program.</p>
+
+<h2>On the reader</h2>
+<ul>
+  <li><strong>The grid fits the screen.</strong> A Clara BW at the default text size shows 75 columns by 47 rows, or 75 by 25 with the keyboard open. Larger text means fewer columns.</li>
+  <li><strong>Only changed rows are redrawn.</strong></li>
+  <li><strong>A lost connection keeps the output.</strong> The last screen stays up under a <strong>Reconnecting</strong> notice.</li>
+  <li><strong>A key that may not have arrived pauses typing.</strong> Check the terminal, then choose <strong>Resume typing</strong>.</li>
+</ul>
+
+<shot src="paperterm.png">A shared session, with the keys open</shot>
+
+<h2>From another network</h2>
+<p>With Tailscale on the computer and on the reader, one pairing works at home and away. <code>kobo stream init</code> then gives the reader the computer's home address and its tailnet name, and Paperterm asks the one that answered last first. See <a href="../kobo-home-network/">Reach your own servers and computer from a Kobo</a>.</p>
+
+<h2>What has not been tried yet</h2>
+<p>On a Clara BW, read-only sessions of vim and top were streamed from a Mac on the same Wi-Fi. Typing from the reader has been checked in the simulator against a live session, but not yet on a reader. No reader has run Paperterm from another network yet.</p>

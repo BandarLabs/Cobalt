@@ -63,6 +63,9 @@ pub struct Desk {
     pub attached: Arc<Mutex<Option<usize>>>,
     /// The pictures the site publishes, by address, to add to or take from.
     pub pictures: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    /// The host the installer has selected. None until a test installs one,
+    /// which is a computer whose kobo command was built from source.
+    pub host: Arc<Mutex<Option<crate::InstalledHost>>>,
 }
 
 impl Drop for Desk {
@@ -176,24 +179,26 @@ pub const LISTING: &str = r#"{
 
 /// Writes the stand-in for the kobo command under `root`: a script that
 /// says how it was run, where, and what was beside it, then exits with the
-/// status the file beside it asks for.
+/// status the file beside it asks for. Anything it was handed on standard
+/// input is kept in a file of its own, apart from the record of its
+/// arguments, so a test can hold a secret to having arrived the one way
+/// and not the other.
 fn stand_in_command(root: &Path) -> PathBuf {
     let program = root.join("kobo");
-    fs::write(
-        &program,
-        "#!/bin/sh\n\
+    let script = "#!/bin/sh\n\
          echo \"$*\" >> \"$0.log\"\n\
+         input=$(cat)\n\
+         [ -z \"$input\" ] || printf '%s' \"$input\" > \"$0.input\"\n\
          echo \"ran: $*\"\n\
          echo \"beside: $(ls | tr '\\n' ' ')\"\n\
          echo 'kobo: said on the error stream' >&2\n\
-         exit \"$(cat \"$0.status\" 2>/dev/null || echo 0)\"\n",
-    )
-    .expect("stand-in command");
+         exit \"$(cat \"$0.status\" 2>/dev/null || echo 0)\"\n";
+    // Written through `test_programs` on Unix, because tests start it while
+    // other tests are forking and a file still open for writing cannot run.
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("executable");
-    }
+    crate::test_programs::write(&program, script.as_bytes(), 0o755).expect("stand-in command");
+    #[cfg(not(unix))]
+    fs::write(&program, script).expect("stand-in command");
     program
 }
 
@@ -216,10 +221,18 @@ fn picture_site(
     })
 }
 
+/// The host a desk's test has selected, read as the server reads it: afresh
+/// each time, so a test can install a release under a running server.
+fn selected(host: &Arc<Mutex<Option<crate::InstalledHost>>>) -> super::api::Host {
+    let host = Arc::clone(host);
+    Box::new(move || host.lock().expect("host").clone())
+}
+
 /// A computer made of folders: no readers until one is plugged in, a
 /// catalog that publishes Almanac and Tide Table, a store that shows the
 /// same two with pictures of the first, a release to install, and a
 /// stand-in for the kobo command that records how it was run.
+#[allow(clippy::too_many_lines)]
 pub fn make_desk(name: &str) -> (Machine, Desk) {
     let root = std::env::temp_dir().join(format!("kobo-ui-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -258,6 +271,7 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
         (picture_address("almanac.png"), picture(1072, 1448, 1)),
         (picture_address("almanac/moon.png"), picture(1072, 1448, 2)),
     ])));
+    let host: Arc<Mutex<Option<crate::InstalledHost>>> = Arc::default();
     let shopfront = Shopfront::from(MANIFESTS, LISTING).expect("fixture store");
     let kept = Pictures::open(root.join("cache"), shopfront.pictures());
     let machine = Machine {
@@ -297,7 +311,10 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
         network: Box::new(|| true),
         home: root.join("home"),
         config: root.join("config"),
+        backups: root.join("backups"),
         agent: crate::queue::Agent::pretend(&root.join("home")),
+        host: selected(&host),
+        report: Box::new(|| "a report with no paths in it\n".to_owned()),
         uploads: Mutex::default(),
         receiving: Mutex::default(),
         store: Mutex::default(),
@@ -315,6 +332,7 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
             blocked,
             attached,
             pictures,
+            host,
         },
     )
 }

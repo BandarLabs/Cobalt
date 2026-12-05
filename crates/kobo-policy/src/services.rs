@@ -21,6 +21,10 @@ use std::time::{Duration, Instant};
 /// reader with a warmth control publishes.
 pub const SIMULATED_WARMTH_STEPS: u8 = 11;
 
+/// The address of the keyboard the simulator can put within reach. See
+/// [`DeviceServices::with_keyboard_nearby`].
+pub const SIMULATED_KEYBOARD: &str = "00:11:22:33:44:66";
+
 /// Which hardware this build is actually allowed to operate.
 ///
 /// A capability that is not in this set is refused as unsupported, even when
@@ -122,6 +126,9 @@ pub struct DeviceServices {
     awake_held_for: Option<Duration>,
     wake_scheduled_in: Option<Duration>,
     bluetooth_enabled: bool,
+    /// A keyboard within reach of the simulated radio, and whether it is
+    /// paired and connected. `None` unless the simulator was asked for one.
+    keyboard: Option<(bool, bool)>,
     wifi_enabled: bool,
     connected_ssid: Option<String>,
     audio_state: AudioPlaybackState,
@@ -184,6 +191,20 @@ impl DeviceServices {
         .with_warmth_steps(Some(SIMULATED_WARMTH_STEPS))
     }
 
+    /// Puts a keyboard within reach of the simulated radio, unpaired.
+    ///
+    /// Only the simulator asks. The keyboard is found once Bluetooth is on,
+    /// pairs and connects when asked, and answers each of those the way the
+    /// reader's radio does, with the state everything is now in, so the path
+    /// an application takes to a keyboard can be walked off the reader. It
+    /// is not there unless asked for, so a screen that lists headphones
+    /// lists what it always did.
+    #[must_use]
+    pub fn with_keyboard_nearby(mut self, nearby: bool) -> Self {
+        self.keyboard = nearby.then_some((false, false));
+        self
+    }
+
     /// Models a warmth with this many settings, or one that cannot be set.
     ///
     /// A count the protocol could not carry is no warmth at all, which is
@@ -238,6 +259,7 @@ impl DeviceServices {
             awake_held_for: None,
             wake_scheduled_in: None,
             bluetooth_enabled: false,
+            keyboard: None,
             wifi_enabled: true,
             connected_ssid: None,
             audio_state: AudioPlaybackState::Idle,
@@ -396,8 +418,31 @@ impl DeviceServices {
                     DeviceResult::Denied(reason)
                 } else {
                     self.bluetooth_enabled = enabled;
+                    if !enabled {
+                        // A radio that is off holds no connections.
+                        if let Some((_, connected)) = self.keyboard.as_mut() {
+                            *connected = false;
+                        }
+                    }
                     self.bluetooth_state()
                 }
+            }
+            DeviceRequest::PairBluetooth { ref address }
+            | DeviceRequest::ConnectBluetooth { ref address }
+            | DeviceRequest::DisconnectBluetooth { ref address }
+            | DeviceRequest::ForgetBluetooth { ref address }
+                if address == SIMULATED_KEYBOARD
+                    && self.keyboard.is_some()
+                    && self.bluetooth_enabled
+                    && self.refusal(Capability::BluetoothControl).is_none() =>
+            {
+                // Paired by everything but forgetting, connected only by
+                // connecting.
+                self.keyboard = Some((
+                    !matches!(request, DeviceRequest::ForgetBluetooth { .. }),
+                    matches!(request, DeviceRequest::ConnectBluetooth { .. }),
+                ));
+                self.bluetooth_state()
             }
             DeviceRequest::PairBluetooth { .. }
             | DeviceRequest::ConnectBluetooth { .. }
@@ -482,7 +527,10 @@ impl DeviceServices {
             // them before a request reaches here.
             | DeviceRequest::MarkNoticesRead
             | DeviceRequest::ClearNotices
-            | DeviceRequest::OpenNotice { .. } => DeviceResult::Denied(DenyReason::Unsupported),
+            | DeviceRequest::OpenNotice { .. }
+            // Ending the session belongs to the runtime that runs it, which
+            // acts on the request before it reaches here and never answers.
+            | DeviceRequest::ReturnToReader => DeviceResult::Denied(DenyReason::Unsupported),
             request @ (DeviceRequest::ReadAutoUpdate
             | DeviceRequest::SetAutoUpdate { .. }
             | DeviceRequest::ReadUpdateChannel
@@ -753,13 +801,23 @@ impl DeviceServices {
                 // and the one path every audio application takes could not
                 // be tried off the reader.
                 devices: if self.bluetooth_enabled {
-                    vec![kobo_protocol::BluetoothDevice {
+                    let mut devices = vec![kobo_protocol::BluetoothDevice {
                         address: "00:11:22:33:44:55".to_owned(),
                         name: "Simulated headphones".to_owned(),
                         kind: kobo_protocol::BluetoothDeviceKind::Audio,
                         paired: true,
                         connected: true,
-                    }]
+                    }];
+                    if let Some((paired, connected)) = self.keyboard {
+                        devices.push(kobo_protocol::BluetoothDevice {
+                            address: SIMULATED_KEYBOARD.to_owned(),
+                            name: "Simulated keyboard".to_owned(),
+                            kind: kobo_protocol::BluetoothDeviceKind::Keyboard,
+                            paired,
+                            connected,
+                        });
+                    }
+                    devices
                 } else {
                     Vec::new()
                 },
@@ -1086,6 +1144,9 @@ pub fn request_capability(request: &DeviceRequest) -> Option<Capability> {
         // The time zone is the same kind of choice: one line in a file.
         | DeviceRequest::ReadTimeZone
         | DeviceRequest::SetTimeZone { .. }
+        // Leaving touches no radio and no file; who may ask is decided by
+        // the runtime, by identity, as for the update preferences above.
+        | DeviceRequest::ReturnToReader
         | DeviceRequest::SetSecret { .. }
         | DeviceRequest::SetServerSecret { .. }
         | DeviceRequest::CheckSecrets { .. }
@@ -1347,6 +1408,22 @@ mod tests {
                 sha256: "a".repeat(64),
             }),
             DeviceResult::Done
+        );
+    }
+
+    /// Only the runtime can end the session it runs, and it does so before a
+    /// request reaches the policy. Anything that does reach here is a host
+    /// with no session to end, and is told so rather than told it worked.
+    #[test]
+    fn returning_to_the_reader_is_never_answered_as_done_and_needs_no_capability() {
+        let mut services = DeviceServices::simulated();
+        assert_eq!(
+            services.handle(DeviceRequest::ReturnToReader),
+            DeviceResult::Denied(DenyReason::Unsupported)
+        );
+        assert_eq!(
+            super::request_capability(&DeviceRequest::ReturnToReader),
+            None
         );
     }
 

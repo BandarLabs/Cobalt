@@ -486,7 +486,7 @@ fn begins_with(path: &Path, signature: [u8; 4]) -> bool {
 /// that module belongs to the device binary. Like the runtime, this ignores
 /// what it does not recognise and treats a missing choice as the default, so
 /// a file written by a newer Cobalt still reads.
-fn channel_in(preferences: &str) -> UpdateChannel {
+pub(crate) fn channel_in(preferences: &str) -> UpdateChannel {
     let mut channel = UpdateChannel::Stable;
     for line in preferences.lines() {
         match line.trim() {

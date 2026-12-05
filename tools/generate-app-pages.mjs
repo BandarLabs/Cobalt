@@ -40,6 +40,7 @@ const screenshots = {
   chat: ["chat.png", "An answer displayed for touch-friendly reading on a Kobo"],
   crossword: ["crossword.png", "Crossword grid on a Kobo with an answer filled in, the current clue above it and every clue below it."],
   deck: ["deck.png", "Deck paired with a computer, showing Test, Format, Lint, Docs and Deploy command pads."],
+  draft: ["draft.png", "A page of a draft on a Kobo, the paragraph being written in black and the ones before it in grey."],
   fanshelf: ["fanshelf.png", "A followed work in Fanshelf naming its author, fandom, rating and chapter count, with a Download EPUB button."],
   fieldbook: ["fieldbook.png", "Fieldbook during an outing at Lake Merced, listing the birds logged so far with a Finish outing button."],
   flashcards: ["flashcards.png", "A Flashcards review showing the revealed answer with Again, Hard, Good and Easy rating buttons."],
@@ -98,6 +99,7 @@ const categories = {
   chat: "Developer",
   crossword: "Games",
   deck: "Devices",
+  draft: "Productivity",
   fanshelf: "Reading",
   fieldbook: "Productivity",
   flashcards: "Productivity",
@@ -438,11 +440,12 @@ const capabilitySentence = app => {
 };
 // Every page opens and closes the same way. The paths differ only by how far
 // below the site root the page sits.
-const masthead = up => `<header class="masthead">
+const masthead = (up, active = "apps") => `<header class="masthead">
   <div class="wrap">
     <a class="brand" href="${up}"><img src="${up}logo.svg" alt="Cobalt" width="81" height="34"></a>
     <nav class="top" aria-label="Main navigation">
-      <a class="active" href="${up}#apps">Apps</a>
+      <a${active === "apps" ? ' class="active"' : ""} href="${up}#apps">Apps</a>
+      <a${active === "guides" ? ' class="active"' : ""} href="${up}guides/">Guides</a>
       <a href="${up}install/">Install</a>
       <a href="${up}developers.html">Developers</a>
       <a href="${up}faq.html">FAQ</a>
@@ -647,11 +650,169 @@ ${footer("../../")}
   writeFileSync(output, html);
 }
 
+// A guide is one task somebody searches for, such as using a Kobo as an exit
+// node, written once in guides/ as the body of a page. Its opening comment
+// holds what the page needs around that body. The header, footer and links to
+// the apps it uses come from here, so a guide cannot drift from the rest of
+// the site, and an app it names that does not exist fails the build.
+const guideFields = ["title", "description", "order", "readers"];
+// A guide shows a screen with <shot src="tailscale/options.png">Caption</shot>,
+// naming a capture the app pages already publish, so the guides cost no new
+// images and show the same screens. Shots next to each other share a row. A
+// shot that names no capture fails the build rather than a reader's page.
+const guideShots = (file, body) =>
+  body.replace(/(?:<shot src="[^"]+">[^<]+<\/shot>\s*)+/g, run => {
+    const figures = [...run.matchAll(/<shot src="([^"]+)">([^<]+)<\/shot>/g)].map(([, src, text]) => {
+      const path = resolve(root, "docs/media/site/apps", src);
+      if (!existsSync(path)) throw new Error(`guides/${file} shows ${src}, which is not in docs/media/site/apps`);
+      const [width, height] = imageSize(path);
+      const caption = text.trim();
+      return `<figure><span class="panel-shot"><img src="../../media/site/apps/${src}" width="${width}" height="${height}" loading="lazy" alt="${caption}"></span><figcaption>${caption}</figcaption></figure>`;
+    });
+    return `<div class="guide-shots">\n${figures.join("\n")}\n</div>\n`;
+  });
+const readGuide = file => {
+  const source = readFileSync(resolve(root, "guides", file), "utf8");
+  const match = source.match(/^<!--\n([\s\S]*?)\n-->\n([\s\S]*)$/);
+  if (!match) throw new Error(`guides/${file} must open with a comment holding its fields`);
+  const fields = {};
+  for (const line of match[1].split("\n")) {
+    const at = line.indexOf(":");
+    if (at < 0) throw new Error(`guides/${file}: "${line}" is not a field`);
+    fields[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  for (const name of guideFields) {
+    if (!fields[name]) throw new Error(`guides/${file} has no ${name}`);
+  }
+  const known = new Map([...catalog.apps, ...systemApps].map(app => [app.id, app]));
+  const ids = (fields.apps ?? "").split(",").map(id => id.trim()).filter(Boolean);
+  const apps = ids.map(id => {
+    const app = known.get(id);
+    if (!app) throw new Error(`guides/${file} names ${id}, which is not an app`);
+    return app;
+  });
+  return {
+    slug: file.replace(/\.html$/, ""),
+    title: fields.title,
+    description: fields.description,
+    order: Number(fields.order),
+    readers: fields.readers,
+    apps,
+    body: guideShots(file, match[2].trim()).trim()
+  };
+};
+const guides = existsSync(resolve(root, "guides"))
+  ? readdirSync(resolve(root, "guides"))
+      .filter(file => file.endsWith(".html"))
+      .map(readGuide)
+      .sort((a, b) => a.order - b.order || a.slug.localeCompare(b.slug))
+  : [];
+const guideHead = (title, description, canonical) => `<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escape(title)}</title>
+<meta name="description" content="${escape(description)}">
+<link rel="canonical" href="${canonical}">
+<link rel="icon" href="../../logo.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Cobalt">
+<meta property="og:title" content="${escape(title)}">
+<meta property="og:description" content="${escape(description)}">
+<meta property="og:url" content="${canonical}">
+<meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${escape(title)}">
+<meta name="twitter:description" content="${escape(description)}">
+<meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">`;
+rmSync(resolve(root, "docs/guides"), { recursive: true, force: true });
+for (const guide of guides) {
+  const canonical = `https://bandarlabs.github.io/Cobalt/guides/${guide.slug}/`;
+  const appLinks = guide.apps
+    .map(app => `<a href="../../apps/${escape(app.id)}/">${escape(app.display_name)}</a>`)
+    .join(", ");
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+${guideHead(guide.title, guide.description, canonical)}
+<script type="application/ld+json">
+${jsonLd({
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    headline: guide.title,
+    description: guide.description,
+    url: canonical,
+    publisher: { "@type": "Organization", name: "Cobalt" }
+  })}
+</script>
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+${masthead("../../", "guides")}
+
+<main>
+  <div class="page-head wrap">
+    <p class="crumb"><a href="../">Guides</a></p>
+    <h1>${escape(guide.title)}</h1>
+    <p class="lede">${escape(guide.description)}</p>
+  </div>
+  <div class="wrap guide-body">
+    <article class="guide prose">
+${guide.body}
+    </article>
+    <dl class="guide-facts">
+      ${appLinks ? `<div><dt>Apps</dt><dd>${appLinks}</dd></div>` : ""}
+      <div><dt>Tried on</dt><dd>${escape(guide.readers)}</dd></div>
+    </dl>
+    ${community}
+  </div>
+</main>
+${footer("../../")}
+</body>
+</html>
+`;
+  const output = resolve(root, "docs/guides", guide.slug, "index.html");
+  mkdirSync(dirname(output), { recursive: true });
+  writeFileSync(output, html);
+}
+if (guides.length > 0) {
+  const canonical = "https://bandarlabs.github.io/Cobalt/guides/";
+  const title = "Kobo guides: what Cobalt can do on your e-reader";
+  const description = "Step-by-step guides for using a Kobo e-reader with Cobalt, from a Tailscale exit node to a Home Assistant panel.";
+  const items = guides.map(guide => `      <li><a href="${guide.slug}/"><b>${escape(guide.title)}</b><span class="says">${escape(guide.description)}</span></a></li>`).join("\n");
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+${guideHead(title, description, canonical).replaceAll("../../", "../").replace('content="article"', 'content="website"')}
+<link rel="stylesheet" href="../site.css">
+</head>
+<body>
+${masthead("../", "guides")}
+
+<main>
+  <div class="page-head wrap">
+    <h1>Guides</h1>
+    <p class="lede">One task per page, with the steps and what has been tried on a real reader.</p>
+  </div>
+  <div class="wrap guide-body">
+    <ul class="guide-list">
+${items}
+    </ul>
+    ${community}
+  </div>
+</main>
+${footer("../")}
+</body>
+</html>
+`;
+  writeFileSync(resolve(root, "docs/guides/index.html"), html);
+}
+
 const sitemapUrls = [
   "https://bandarlabs.github.io/Cobalt/",
   "https://bandarlabs.github.io/Cobalt/developers.html",
   "https://bandarlabs.github.io/Cobalt/faq.html",
   "https://bandarlabs.github.io/Cobalt/sdk.html",
+  ...(guides.length > 0 ? ["https://bandarlabs.github.io/Cobalt/guides/"] : []),
+  ...guides.map(guide => `https://bandarlabs.github.io/Cobalt/guides/${guide.slug}/`),
   ...[...catalog.apps, ...systemApps].map(
     app => `https://bandarlabs.github.io/Cobalt/apps/${app.id}/`
   )

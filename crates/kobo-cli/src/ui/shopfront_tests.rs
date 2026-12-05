@@ -109,6 +109,25 @@ fn the_store_this_command_is_built_with_shows_every_app_once_in_the_websites_gro
         .iter()
         .any(|step| step["command"] == "kobo secret set lichess --from token.txt"));
     assert!(lichess["release_notes"].is_string());
+    // An app `kobo connect` connects says what that command would ask for,
+    // and an app whose secret is typed under a name does not pretend to.
+    let panel = &answer["apps"]["homepanel"]["account"];
+    assert_eq!(panel["service"], "Home Assistant");
+    assert_eq!(panel["asks_server"], true);
+    assert_eq!(panel["asks_username"], false);
+    assert_eq!(
+        panel["server_example"],
+        "https://homeassistant.example:8123"
+    );
+    assert_eq!(
+        answer["apps"]["zotero-reader"]["account"]["asks_server"],
+        false
+    );
+    assert_eq!(
+        answer["apps"]["calibre-web"]["account"]["asks_username"],
+        true
+    );
+    assert!(lichess["account"].is_null());
     // Every listed picture is one this would agree to fetch.
     assert!(store.pictures().len() > 100);
     assert!(store.shows("lichess.png"));
@@ -133,6 +152,7 @@ fn an_app_says_what_its_manifest_says_and_no_more_than_it_says() {
                   "link": { "label": "Towns", "url": "https://example.org/towns" } },
                 { "text": "Save it.", "command": "kobo almanac town NAME", "link": null },
             ],
+            "account": null,
             "shots": [
                 { "name": "almanac.png", "caption": "The year on one screen", "width": 1072, "height": 1448 },
                 { "name": "almanac/moon.png", "caption": "Tonight's moon", "width": 1072, "height": 1448 },

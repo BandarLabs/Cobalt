@@ -432,9 +432,7 @@ mod tests {
                     ("nohup", "#!/bin/sh\nexit 0\n".to_owned()),
                 ] {
                     let path = folder.join("bin").join(program);
-                    fs::write(&path, body).expect("a stand-in");
-                    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-                        .expect("made runnable");
+                    crate::test_programs::write(&path, body.as_bytes(), 0o755).expect("a stand-in");
                 }
                 Self { folder }
             }

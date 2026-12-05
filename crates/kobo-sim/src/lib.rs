@@ -868,7 +868,11 @@ impl AppServer {
         )
         .with_library_roots(simulated_library_roots())
         .with_audio_opener(simulated_audio_opener(&name))
-        .with_warmth_steps(warmth_steps_for(&PROFILE));
+        .with_warmth_steps(warmth_steps_for(&PROFILE))
+        // A keyboard to find, pair and connect, for an application that
+        // has a screen for doing so. Typing never waits on it: the keys a
+        // route or the inspector sends arrive whether or not it is paired.
+        .with_keyboard_nearby(std::env::var_os("KOBO_SIM_KEYBOARD").is_some());
         initial.hardware.magnet_present =
             matches!(std::env::var("KOBO_MAGNET").as_deref(), Ok("1" | "present"));
         initial.observe_hardware();
@@ -1151,6 +1155,10 @@ fn is_picture_message(message: &Message) -> bool {
 }
 
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "separate facts about one simulated session, each read on its own"
+)]
 struct AppState {
     screen: Screen,
     /// The screen as the application drew it, before the shell added its way
@@ -1226,6 +1234,10 @@ struct AppState {
     /// The same field the device draws, from the same module, so a script
     /// that types here taps the keys a reader would.
     typing: Option<(u32, kobod::text_entry::Field)>,
+    /// Whether the application asked for the keys of a connected keyboard.
+    listening: bool,
+    /// Whether the application asked to be told how the reader is held.
+    watching_hold: bool,
     /// The runtime's notices, the same module and the same rules the device
     /// uses, over the simulator's own inbox. Opened on first use, so a
     /// session that never sees one never touches the folder.
@@ -1329,6 +1341,8 @@ impl AppState {
             terminal_open: false,
             page_keys: profile_facts().page_keys,
             typing: None,
+            listening: false,
+            watching_hold: false,
             notices: None,
             notice: None,
             notice_chores: NoticeChores::default(),
@@ -1566,6 +1580,27 @@ impl AppState {
             ));
         }
         value.to_json()
+    }
+
+    /// Replays a button or orientation event. Returns the page turn it
+    /// asked for, if it was a page key, and the report owed to an
+    /// application that asked how the reader is held, if it was turned.
+    fn pressed(&mut self, kind: &str, source: &str) -> io::Result<(Option<bool>, Option<Message>)> {
+        let held = self.input.way_up();
+        let turn = page_turn(&mut self.input, kind, source)?;
+        let orientation = self.input.way_up();
+        let turned =
+            (self.watching_hold && orientation != held).then_some(Message::Held { orientation });
+        Ok((turn, turned))
+    }
+
+    /// What a replayed gesture sends the application: one message for each
+    /// of its events that means something.
+    fn touched(&mut self, events: Vec<(kobo_hal::TouchEvent, bool)>) -> Vec<Message> {
+        events
+            .into_iter()
+            .filter_map(|(event, held)| self.input_event(event, held))
+            .collect()
     }
 
     fn input_event(&mut self, event: kobo_hal::TouchEvent, held: bool) -> Option<Message> {
@@ -2083,22 +2118,14 @@ impl AppSession {
             match kind {
                 "touch" => {
                     let events = state.input.touch(source, &POSE, millis)?;
-                    for (event, held) in events {
-                        if let Some(message) = state.input_event(event, held) {
-                            messages.push(message);
-                        }
-                    }
+                    messages.extend(state.touched(events));
                 }
                 "fixture-tap" => {
                     if !source.is_empty() {
                         return Err(io::Error::other("fixture-tap takes no arguments"));
                     }
                     let events = state.input.fixture_tap(&POSE, millis)?;
-                    for (event, held) in events {
-                        if let Some(message) = state.input_event(event, held) {
-                            messages.push(message);
-                        }
-                    }
+                    messages.extend(state.touched(events));
                 }
                 "tap" => {
                     let (x, y) = parse_touch(source.as_bytes())
@@ -2109,14 +2136,12 @@ impl AppSession {
                         &POSE,
                         millis,
                     )?;
-                    for (event, held) in events {
-                        if let Some(message) = state.input_event(event, held) {
-                            messages.push(message);
-                        }
-                    }
+                    messages.extend(state.touched(events));
                 }
                 "gpio" | "page" => {
-                    if let Some(forward) = page_turn(&mut state.input, kind, source)? {
+                    let (turn, turned) = state.pressed(kind, source)?;
+                    messages.extend(turned);
+                    if let Some(forward) = turn {
                         state.note_page_press();
                         let layout = state.screen.layout_with(
                             &profile_metrics().oriented(state.orientation),
@@ -2135,21 +2160,30 @@ impl AppSession {
                         }
                     }
                 }
+                "key" | "keys" | "press" => {
+                    messages.extend(key_presses(&mut state.input, kind, source)?);
+                }
                 "resync" => state.input.resynchronize(source)?,
                 _ => {
                     return Err(io::Error::other(
-                        "input expects touch, gpio, page or resync",
+                        "input expects touch, gpio, page, key, keys, press or resync",
                     ))
                 }
             }
-            state.record(format!("input: {command}"));
+            state.record(input_record(kind, command, messages.len()));
             if state.lifecycle == Lifecycle::Background {
                 messages.clear();
             }
             messages
         };
         for message in messages {
-            if self.taken_by_the_runtime(&message)? {
+            // How the reader is held is a fact about it and not something
+            // done to the panel, so no field or card takes it.
+            let report = matches!(message, Message::Held { .. });
+            if !report && self.taken_by_the_runtime(&message)? {
+                continue;
+            }
+            if matches!(message, Message::Key(_)) && !self.listening()? {
                 continue;
             }
             write_shared(
@@ -2162,6 +2196,18 @@ impl AppSession {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether the application asked for the keys of a connected keyboard.
+    ///
+    /// A key goes only to an application that asked. One that never did has
+    /// no reading for the frame.
+    fn listening(&self) -> io::Result<bool> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("app state lock poisoned"))?
+            .listening)
     }
 
     /// Gives `message` to the open text field, if there is one.
@@ -2184,6 +2230,7 @@ impl AppSession {
         };
         let step = match message {
             Message::Action { action } => field.press(*action),
+            Message::Key(press) => field.key(*press),
             _ => None,
         };
         let finished = match step {
@@ -2938,6 +2985,37 @@ impl AppSession {
 /// `page next` and `page back` press whichever key turns that way as the
 /// reader is held, so a route does not have to know that the forward key
 /// changes with the orientation. `gpio` takes the raw event, as before.
+/// The line the simulator's log keeps for one input command.
+///
+/// What is typed on a keyboard may be going into a field that hides it, a
+/// password or a token, and the log is read by whoever is debugging, kept in
+/// captures and attached to reports. So a keyboard command is recorded as
+/// how many keys it pressed and nothing of which, whether they were named,
+/// spelt out or given as raw events the text could be worked back from.
+fn input_record(kind: &str, command: &str, keys: usize) -> String {
+    match kind {
+        "key" | "keys" | "press" => format!("input: {kind}, {keys} keys"),
+        _ => format!("input: {command}"),
+    }
+}
+
+/// What a keyboard command types, as the messages a connected keyboard
+/// would send.
+///
+/// `key` replays raw events through the decoder the reader uses, so a route
+/// exercises the layout and the modifiers rather than assuming them. `keys`
+/// types a run of text a key at a time on that same keyboard. `press` is one
+/// key by name, for a browser whose own keyboard has already decided what
+/// was typed.
+fn key_presses(input: &mut input::Replay, kind: &str, source: &str) -> io::Result<Vec<Message>> {
+    let presses = match kind {
+        "key" => input.keys(source)?,
+        "keys" => input.type_keys(source)?,
+        _ => vec![input::parse_press(source)?],
+    };
+    Ok(presses.into_iter().map(Message::Key).collect())
+}
+
 fn page_turn(input: &mut input::Replay, kind: &str, source: &str) -> io::Result<Option<bool>> {
     if kind == "gpio" {
         return input.gpio(source);
@@ -3705,6 +3783,51 @@ fn read_app_messages(
                 state.orientation = orientation;
                 state.commit_frame();
             }
+            Message::TurnSideways { turn } => {
+                // The simulator draws the logical page, which lies the same
+                // either way, so the request is only recorded.
+                let mut state = state
+                    .lock()
+                    .map_err(|_| io::Error::other("app state lock poisoned"))?;
+                state.record(format!(
+                    "sideways: {}",
+                    match turn {
+                        kobo_ui::LandscapeTurn::Clockwise => "clockwise",
+                        kobo_ui::LandscapeTurn::CounterClockwise => "counter-clockwise",
+                    }
+                ));
+            }
+            Message::ListenForKeys { listening } => {
+                let mut state = state
+                    .lock()
+                    .map_err(|_| io::Error::other("app state lock poisoned"))?;
+                state.listening = listening;
+                state.record(format!(
+                    "keys: {}",
+                    if listening {
+                        "listening"
+                    } else {
+                        "not listening"
+                    }
+                ));
+            }
+            Message::WatchOrientation { watching } => {
+                let orientation = {
+                    let mut state = state
+                        .lock()
+                        .map_err(|_| io::Error::other("app state lock poisoned"))?;
+                    state.watching_hold = watching;
+                    state.input.way_up()
+                };
+                if watching {
+                    let report = Frame {
+                        version: kobo_protocol::VERSION,
+                        request_id: 0,
+                        message: Message::Held { orientation },
+                    };
+                    write_shared(writer, &report)?;
+                }
+            }
             // The simulator hosts exactly one application, so a launch is
             // reported rather than performed. Pretending it worked would hide
             // the handover from the developer, which is the interesting part.
@@ -3745,6 +3868,19 @@ fn read_app_messages(
             Message::Log { level, message } => note(state, &format!("{level:?}: {message}"))?,
             Message::DeviceRequest(request @ kobo_protocol::DeviceRequest::TypeText { .. }) => {
                 open_text_field(state, writer, name, request_id, &request)?;
+            }
+            // The simulator has no Kobo reader to hand back to, so Settings
+            // asking to leave Cobalt ends Settings, as an exit would, and the
+            // run carries on with whatever is behind it.
+            Message::DeviceRequest(kobo_protocol::DeviceRequest::ReturnToReader)
+                if name == "settings" =>
+            {
+                note(state, "settings asked to return to the reader")?;
+                tasks
+                    .lock()
+                    .map_err(|_| io::Error::other("simulator task lock poisoned"))?
+                    .shutdown();
+                return Ok(());
             }
             Message::DeviceRequest(request) => {
                 let scenario = current_scenario(state);
@@ -6895,3 +7031,6 @@ mod tests {
 
 #[cfg(test)]
 mod text_entry_tests;
+
+#[cfg(test)]
+mod key_tests;

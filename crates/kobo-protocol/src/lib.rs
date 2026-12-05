@@ -7,9 +7,9 @@ use std::io::{self, Read, Write};
 
 use kobo_ui::{
     Accent, ActionId, BannerLevel, BarAction, BarStyle, BottomAction, Caret, Cell, ControlState,
-    FieldKind, FontHandle, Freeform, Glyph, NavBar, Node, NodeId, Orientation, PageTurns, Percent,
-    PictureFormat, PictureHandle, Row, RowLead, RowState, Screen, Space, TextScale, Tile,
-    TilePicture, TileShape, TileState, TopBar, TransferFailure, MAX_BAR_ACTIONS,
+    FieldKind, FontHandle, Freeform, Glyph, LandscapeTurn, NavBar, Node, NodeId, Orientation,
+    PageTurns, Percent, PictureFormat, PictureHandle, Row, RowLead, RowState, Screen, Space,
+    TextScale, Tile, TilePicture, TileShape, TileState, TopBar, TransferFailure, MAX_BAR_ACTIONS,
     MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, MIN_NAV_DESTINATIONS,
 };
 use std::cmp::min;
@@ -238,6 +238,15 @@ pub const LIBRARY_RANGE_VERSION: u8 = 18;
 /// next start.
 pub const WARMTH_VERSION: u8 = 18;
 
+/// The protocol whose runtime ends the session when Settings asks it to,
+/// [`DeviceRequest::ReturnToReader`].
+///
+/// On a tag of its own, as warmth is, so the version did not move. Settings
+/// ships with the runtime and sends it only from the button under a staged
+/// update, and a staged update takes over at the next start, so the Settings
+/// sending it always runs under the runtime it was built with.
+pub const RETURN_TO_READER_VERSION: u8 = 18;
+
 /// The protocol whose frames may mark a checked answer wrong: a crossword
 /// square in [`kobo_ui::CellTone::Struck`] and a puzzle digit that is
 /// [`kobo_ui::PencilMarkKind::WrongDigit`].
@@ -251,6 +260,42 @@ pub const WARMTH_VERSION: u8 = 18;
 /// fine. The version did not move, and an application that marks its
 /// answers names the first release that draws the mark as its minimum.
 pub const STRUCK_MARK_VERSION: u8 = 18;
+
+/// The protocol whose runtime reports the keys of a connected keyboard:
+/// [`Message::ListenForKeys`], which an application sends to ask for them,
+/// and [`Message::Key`], which the runtime sends back.
+///
+/// On tags of their own, so the version did not move. The runtime sends a
+/// key only to the application in front, and only once that application has
+/// asked: one that never asked is never sent a frame it has no reading for,
+/// and what is typed for one application is not overheard by another. That
+/// is the whole of the permission, and it is the one the keys drawn on the
+/// panel already have, so there is no capability to declare.
+///
+/// A runtime from before these tags ends the session of an application that
+/// sends one, so a Store application that listens names the first release
+/// carrying them as its minimum.
+pub const KEYBOARD_VERSION: u8 = 18;
+
+/// The protocol whose runtime says how the reader is being held:
+/// [`Message::WatchOrientation`], which an application sends to ask, and
+/// [`Message::Held`], which the runtime sends back, once at the asking and
+/// again whenever the reader is turned.
+///
+/// On tags of their own, so the version did not move, and sent only to an
+/// application that asked, for the reason [`KEYBOARD_VERSION`] gives. A
+/// Store application that asks names the first release carrying them as its
+/// minimum.
+pub const HOLD_VERSION: u8 = 18;
+
+/// The protocol whose runtime turns a sideways page whichever way its
+/// application asks: [`Message::TurnSideways`].
+///
+/// On a tag of its own, so the version did not move. A runtime from before
+/// it ends the session of an application that sends it, so a Store
+/// application that sends it names the first release carrying it as its
+/// minimum.
+pub const SIDEWAYS_TURN_VERSION: u8 = 18;
 
 /// The fewest settings a warmth control is reported with: two ends and
 /// nothing between.
@@ -271,8 +316,11 @@ pub const SELECTED_GRID_VERSION: u8 = 13;
 mod board;
 pub mod channel;
 pub mod durability;
+mod keys;
 mod notices;
 mod pencil;
+
+pub use keys::{Key, KeyModifiers, KeyPress};
 
 pub use notices::{
     Notice, NoticeList, NoticeTarget, MAX_NOTICES, MAX_NOTICE_DETAIL_LEN, MAX_NOTICE_HEADING_LEN,
@@ -1064,6 +1112,62 @@ pub enum Message {
     OpenDocument {
         id: String,
     },
+    /// An application saying whether it wants the keys of a connected
+    /// keyboard, for as long as it is in front.
+    ///
+    /// Not listening is the default for an application that never sends
+    /// this, as portrait is for one that never sends
+    /// [`Message::SetOrientation`]. It is not answered: whether a keyboard is
+    /// connected changes while the application runs, and the keys arriving is
+    /// the only report of it worth having. Requires [`KEYBOARD_VERSION`].
+    ListenForKeys {
+        listening: bool,
+    },
+    /// An application saying whether it wants to be told how the reader is
+    /// held: upright or on its side.
+    ///
+    /// For an application that turns its page with the reader. Not watching
+    /// is the default. The runtime answers at once with [`Message::Held`],
+    /// so the application learns whether this reader can tell at all, and
+    /// again each time the answer changes. Requires [`HOLD_VERSION`].
+    WatchOrientation {
+        watching: bool,
+    },
+    /// How the reader is being held, as far as it has been able to tell.
+    ///
+    /// `None` until the reader has reported a way up in this session, which
+    /// a reader with no sensor for it never does. The runtime does not guess
+    /// from the model: a sensor is known to be there when it has spoken, so
+    /// an application offers its own switch until then and need not know one
+    /// reader from another.
+    ///
+    /// This reports and nothing more. The panel is turned by
+    /// [`Message::SetOrientation`], as it always was, so an application that
+    /// would rather stay as it is simply does not ask. Lying flat is not a
+    /// way up, and leaves the last answer standing. Requires
+    /// [`HOLD_VERSION`].
+    Held {
+        orientation: Option<Orientation>,
+    },
+    /// An application saying which way its page lies when it is sideways,
+    /// for a reader that cannot tell which way it is held.
+    ///
+    /// The page turns a quarter clockwise unless this says otherwise. An
+    /// owner whose stand or case holds the reader on its other side asks for
+    /// the other way, and a reader that does report how it is held turns the
+    /// page by that again the next time it is turned. Not answered. Requires
+    /// [`SIDEWAYS_TURN_VERSION`].
+    TurnSideways {
+        turn: LandscapeTurn,
+    },
+    /// A key was pressed on a keyboard connected to the reader.
+    ///
+    /// Unsolicited, the same shape as [`Message::PageTurn`], and sent only to
+    /// the application in front once it has asked to listen. While the
+    /// runtime's own text field is open the keys type into that field
+    /// instead, and the application hears the finished text as it would have
+    /// from the keys on the panel. Requires [`KEYBOARD_VERSION`].
+    Key(KeyPress),
 }
 
 /// The most bytes carried in one direction of a terminal in a single message.
@@ -1457,6 +1561,16 @@ pub enum DeviceRequest {
     /// Answered as [`DeviceRequest::ReadWarmth`] is, with where the lamp
     /// then stands. Requires [`WARMTH_VERSION`].
     SetWarmth { percent: u8 },
+    /// End the whole Cobalt session and hand the reader back to Kobo, as
+    /// closing the launcher does.
+    ///
+    /// An application's [`Message::Exit`] only closes that application and
+    /// returns to the launcher, which is right everywhere except under a
+    /// staged update: there the owner has to leave Cobalt for the update to
+    /// take over, and a button that lands on the Apps tab leaves them looking
+    /// for the way out. Settings only, and never answered: the session ends
+    /// instead. Requires [`RETURN_TO_READER_VERSION`].
+    ReturnToReader,
     /// Report whether the Bluetooth controller is available and powered.
     ReadBluetooth,
     /// Power the Bluetooth controller on or off.
@@ -2748,6 +2862,16 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
         }),
         Message::CoverChanged { magnet_present } => payload.push(u8::from(*magnet_present)),
         Message::PageTurn { forward } => payload.push(u8::from(*forward)),
+        Message::Key(press) => keys::push(&mut payload, press),
+        Message::ListenForKeys { listening } => payload.push(u8::from(*listening)),
+        Message::WatchOrientation { watching } => payload.push(u8::from(*watching)),
+        // Zero for a reader that has not said, then the orientation's own
+        // wire value plus one.
+        Message::Held { orientation } => payload.push(orientation.map_or(0, |held| held as u8 + 1)),
+        Message::TurnSideways { turn } => payload.push(match turn {
+            LandscapeTurn::Clockwise => 0,
+            LandscapeTurn::CounterClockwise => 1,
+        }),
     }
     debug_assert_eq!(payload.len(), payload_len);
     let mut bytes = Vec::with_capacity(HEADER_LEN + payload.len());
@@ -3364,11 +3488,34 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
             }
             Ok((42, encoded_string_len(id)?))
         }
-        Message::Notices(list) => {
-            let mut encoded = Vec::new();
-            notices::push_list(&mut encoded, list, version)?;
-            Ok((41, encoded.len()))
-        }
+        Message::Notices(list) => Ok((41, notices::encoded_len(list, version)?)),
+        Message::Key(_)
+        | Message::ListenForKeys { .. }
+        | Message::WatchOrientation { .. }
+        | Message::Held { .. }
+        | Message::TurnSideways { .. } => asked_for_layout(message, version),
+    }
+}
+
+/// The tag and length of the messages about a keyboard and about how the
+/// reader is held: what an application asks to be told, the telling, and
+/// which way a sideways page lies. They exist only from [`KEYBOARD_VERSION`],
+/// [`HOLD_VERSION`] and [`SIDEWAYS_TURN_VERSION`], which are the same
+/// protocol.
+fn asked_for_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
+    if version
+        < KEYBOARD_VERSION
+            .min(HOLD_VERSION)
+            .min(SIDEWAYS_TURN_VERSION)
+    {
+        return Err(ProtocolError::UnsupportedVersion(version));
+    }
+    match message {
+        Message::Key(press) => Ok((43, keys::encoded_len(press)?)),
+        Message::ListenForKeys { .. } => Ok((44, 1)),
+        Message::WatchOrientation { .. } => Ok((45, 1)),
+        Message::TurnSideways { .. } => Ok((47, 1)),
+        _ => Ok((46, 1)),
     }
 }
 
@@ -3462,6 +3609,10 @@ fn encode_device_request(
             return Err(ProtocolError::UnsupportedVersion(version));
         }
         DeviceRequest::ReadWarmth => output.push(64),
+        DeviceRequest::ReturnToReader if version < RETURN_TO_READER_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceRequest::ReturnToReader => output.push(66),
         DeviceRequest::SetWarmth { percent } if *percent <= 100 => {
             output.extend_from_slice(&[65, *percent]);
         }
@@ -4157,6 +4308,7 @@ fn decode_device_request(
             }
             Ok(DeviceRequest::SetWarmth { percent })
         }
+        66 if version >= RETURN_TO_READER_VERSION => Ok(DeviceRequest::ReturnToReader),
         _ => Err(ProtocolError::InvalidValue("device request")),
     }
 }
@@ -6315,6 +6467,29 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
             }
             Message::OpenDocument { id }
         }
+        43 if version >= KEYBOARD_VERSION => Message::Key(keys::read(&mut reader)?),
+        44 if version >= KEYBOARD_VERSION => Message::ListenForKeys {
+            listening: read_boolean(&mut reader, "listening for keys")?,
+        },
+        45 if version >= HOLD_VERSION => Message::WatchOrientation {
+            watching: read_boolean(&mut reader, "watching the orientation")?,
+        },
+        46 if version >= HOLD_VERSION => Message::Held {
+            orientation: match reader.u8()? {
+                0 => None,
+                held => Some(
+                    Orientation::from_wire(held - 1)
+                        .ok_or(ProtocolError::InvalidValue("held orientation"))?,
+                ),
+            },
+        },
+        47 if version >= SIDEWAYS_TURN_VERSION => Message::TurnSideways {
+            turn: match reader.u8()? {
+                0 => LandscapeTurn::Clockwise,
+                1 => LandscapeTurn::CounterClockwise,
+                _ => return Err(ProtocolError::InvalidValue("sideways turn")),
+            },
+        },
         tag @ (37..=40) if version >= SUSPEND_VERSION => {
             let generation = reader.u64()?;
             if generation == 0 {
@@ -9394,3 +9569,6 @@ mod library_range_tests;
 
 #[cfg(test)]
 mod accent_wire_tests;
+
+#[cfg(test)]
+mod key_tests;
