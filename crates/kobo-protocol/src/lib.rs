@@ -3492,26 +3492,29 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         Message::Key(_)
         | Message::ListenForKeys { .. }
         | Message::WatchOrientation { .. }
-        | Message::Held { .. } => asked_for_layout(message, version),
-        Message::TurnSideways { .. } if version < SIDEWAYS_TURN_VERSION => {
-            Err(ProtocolError::UnsupportedVersion(version))
-        }
-        Message::TurnSideways { .. } => Ok((47, 1)),
+        | Message::Held { .. }
+        | Message::TurnSideways { .. } => asked_for_layout(message, version),
     }
 }
 
 /// The tag and length of the messages about a keyboard and about how the
-/// reader is held: what an application asks to be told, and the telling.
-/// They exist only from [`KEYBOARD_VERSION`] and [`HOLD_VERSION`], which are
-/// the same protocol.
+/// reader is held: what an application asks to be told, the telling, and
+/// which way a sideways page lies. They exist only from [`KEYBOARD_VERSION`],
+/// [`HOLD_VERSION`] and [`SIDEWAYS_TURN_VERSION`], which are the same
+/// protocol.
 fn asked_for_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
-    if version < KEYBOARD_VERSION.min(HOLD_VERSION) {
+    if version
+        < KEYBOARD_VERSION
+            .min(HOLD_VERSION)
+            .min(SIDEWAYS_TURN_VERSION)
+    {
         return Err(ProtocolError::UnsupportedVersion(version));
     }
     match message {
         Message::Key(press) => Ok((43, keys::encoded_len(press)?)),
         Message::ListenForKeys { .. } => Ok((44, 1)),
         Message::WatchOrientation { .. } => Ok((45, 1)),
+        Message::TurnSideways { .. } => Ok((47, 1)),
         _ => Ok((46, 1)),
     }
 }

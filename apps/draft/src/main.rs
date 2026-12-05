@@ -1161,23 +1161,28 @@ impl Draft {
         }
     }
 
+    /// The field a draft's name is typed in, while it is open.
+    fn naming_action(&mut self, context: &mut Context, id: u32, action: ActionId) {
+        if action == ActionId::BACK {
+            self.name_entry.close();
+            self.renaming = None;
+        } else {
+            match self.name_entry.handle(action) {
+                Some(Typing::Submitted(name)) => {
+                    self.renaming = None;
+                    self.rename(context, id, &name);
+                }
+                Some(Typing::Changed) => {}
+                Some(_) => self.renaming = None,
+                None => return,
+            }
+        }
+        self.show(context);
+    }
+
     fn drafts_action(&mut self, context: &mut Context, action: ActionId) {
         if let Some(id) = self.renaming {
-            if action == ActionId::BACK {
-                self.name_entry.close();
-                self.renaming = None;
-            } else {
-                match self.name_entry.handle(action) {
-                    Some(Typing::Submitted(name)) => {
-                        self.renaming = None;
-                        self.rename(context, id, &name);
-                    }
-                    Some(Typing::Changed) => {}
-                    Some(_) => self.renaming = None,
-                    None => return,
-                }
-            }
-            self.show(context);
+            self.naming_action(context, id, action);
             return;
         }
         if self.deleting.is_some() {
