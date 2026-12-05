@@ -54,3 +54,8 @@ The token never reaches the app. The runtime holds it, binds it to the one
 server you entered, and the policy allows it only on read requests for the
 list, search and readable-copy routes. The app is AGPL-3.0 like the rest of
 Cobalt. Linkwarden is also AGPL-3.0; nothing from it is bundled.
+
+The listing images are native Cobalt renderer snapshots at Clara BW size, made
+with `tools/review-captures/apps/linkwarden/scenario.rs`. They show public-domain
+text (Henry David Thoreau, Walden, Project Gutenberg #205) fed to the unmodified
+app as sample Linkwarden replies. They are not device-test or simulator evidence.
