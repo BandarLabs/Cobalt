@@ -82,7 +82,11 @@ cannot be reached, a reader unplugged in the middle of an install.
 
 On a Mac the window is the Cobalt app. The installer puts it in the same
 folder as the `kobo` binary, which is the only place `kobo ui` looks for it,
-and opening the app from the Dock starts `kobo ui` for itself. A Mac that
+and a copy in Applications (`/Applications`, or `~/Applications` when that
+is not writable), which every install and update replaces with the current
+release's app. Opening the app from Applications or the Dock starts
+`kobo ui` for itself. The installer never replaces a `Cobalt.app` in
+Applications that it did not put there. A Mac that
 was updated from a release older than the app has the command and not yet
 the app: `kobo ui` opens the page and says so, and `kobo update` adds the
 app. From a source checkout, `tools/build-macos-shell.sh` builds it.
