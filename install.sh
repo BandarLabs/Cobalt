@@ -21,6 +21,7 @@ STAGE=
 HOST_NEW=
 CURRENT_NEW=
 COMMAND_NEW=
+APP_COPY_NEW=
 
 fail() {
     printf 'kobo installer: %s\n' "$*" >&2
@@ -41,6 +42,7 @@ cleanup() {
     [ -z "$HOST_NEW" ] || rm -rf "$HOST_NEW"
     [ -z "$CURRENT_NEW" ] || rm -f "$CURRENT_NEW"
     [ -z "$COMMAND_NEW" ] || rm -f "$COMMAND_NEW"
+    [ -z "$APP_COPY_NEW" ] || rm -rf "$APP_COPY_NEW"
 }
 trap cleanup EXIT HUP INT TERM
 
@@ -563,7 +565,7 @@ fi
 say "  Platform: $PLATFORM"
 say "  Host command: $TARGET"
 if [ -n "$APP_ASSET" ]; then
-    say "  Mac app: Cobalt.app, opened with 'kobo ui'"
+    say "  Mac app: Cobalt.app, in Applications and opened with 'kobo ui'"
 fi
 if [ "$CACHE_SETUP" = true ]; then
     say "  Stable setup package: $DEVICE_ASSET"
@@ -688,6 +690,48 @@ mv -f "$CURRENT_NEW" "$ROOT/current" ||
     fail "cannot atomically select host release $HOST_ID"
 CURRENT_NEW=
 fail_point after-selector
+
+# The app beside the command is where `kobo ui` finds it, in a folder nobody
+# browses, so a copy goes in Applications to be found and opened like any
+# other app. Every install and update puts the current release's app there,
+# so the copy and the command stay the same version. The installer replaces
+# only a copy it records having made: a Cobalt.app someone put there by hand
+# or built from source carries the same identifier and is left alone. Where
+# the launcher is goes in a file the app reads, because an app opened from
+# the Finder has none of the shell's variables to find the installation by.
+# Nothing here can fail an installation that has already been made.
+if [ -n "$APP_ASSET" ]; then
+    if [ "${KOBO_INSTALLER_TESTING:-0}" = 1 ]; then
+        applications=$HOME/Applications
+    elif [ -d /Applications ] && [ -w /Applications ]; then
+        applications=/Applications
+    else
+        applications=$HOME/Applications
+    fi
+    app_copy=$applications/Cobalt.app
+    app_record=$ROOT/app-copy
+    if { [ -e "$app_copy" ] || [ -L "$app_copy" ]; } &&
+        [ "$(cat "$app_record" 2>/dev/null)" != "$app_copy" ]; then
+        say "Left $app_copy as it was: this installer did not put it there. Open Cobalt with 'kobo ui'."
+    else
+        APP_COPY_NEW=$applications/.Cobalt.app.new.$$
+        rm -rf "$APP_COPY_NEW"
+        if mkdir -p "$applications" &&
+            cp -pR "$HOST_DIR/Cobalt.app" "$APP_COPY_NEW" &&
+            rm -rf "$app_copy" &&
+            mv "$APP_COPY_NEW" "$app_copy"; then
+            printf '%s\n' "$app_copy" > "$app_record"
+            say "Cobalt.app is in $applications."
+        else
+            say "Could not put Cobalt.app in $applications. Open Cobalt with 'kobo ui'."
+        fi
+        rm -rf "$APP_COPY_NEW"
+        APP_COPY_NEW=
+    fi
+    support="$HOME/Library/Application Support/Cobalt"
+    { mkdir -p "$support" &&
+        printf '%s\n' "$ROOT/launcher/kobo" > "$support/kobo-launcher"; } 2>/dev/null || true
+fi
 
 if [ "$HOST_UPDATE" != true ]; then
     COMMAND_NEW=$INSTALL_DIR/.kobo.new.$$

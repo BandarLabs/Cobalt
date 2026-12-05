@@ -6,115 +6,14 @@
 //! preparing an offer does not send content or change the owner's original.
 use crate::imports::{Format as ImportFormat, Import};
 use crate::{Context, Screen, ScreenBuilder, StoreResult};
-use kobo_json::{ObjectBuilder, Value};
 
-pub const OFFER_KEY: &str = "cobalt-export";
-pub const MAX_OFFER_BYTES: usize = 4096;
-pub const MAX_EXPORT_BYTES: usize = 32 * 1024 * 1024;
+pub use kobo_policy::exports::{Format, Offer, MAX_EXPORT_BYTES, MAX_OFFER_BYTES, OFFER_KEY};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Format {
-    Text,
-    Markdown,
-    Png,
-    Jpeg,
-}
-impl Format {
-    #[must_use]
-    pub const fn extension(self) -> &'static str {
-        match self {
-            Self::Text => "txt",
-            Self::Markdown => "md",
-            Self::Png => "png",
-            Self::Jpeg => "jpg",
-        }
-    }
-    const fn import(self) -> ImportFormat {
-        match self {
-            Self::Text => ImportFormat::Text,
-            Self::Markdown => ImportFormat::Markdown,
-            Self::Png | Self::Jpeg => ImportFormat::Image,
-        }
-    }
-}
-
-/// Metadata only. The digest is the sole shelf path a receiver may read.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Offer {
-    pub title: String,
-    pub format: Format,
-    pub digest: String,
-    pub bytes: usize,
-}
-fn schema() -> kobo_state::record::Schema {
-    kobo_state::record::Schema::new("cobalt.export", 1, MAX_OFFER_BYTES)
-        .expect("fixed export schema")
-}
-impl Offer {
-    fn encode(&self) -> Result<Vec<u8>, String> {
-        schema()
-            .encode(
-                &ObjectBuilder::new()
-                    .set("title", self.title.as_str())
-                    .set("format", self.format.extension())
-                    .set("sha256", self.digest.as_str())
-                    .set("bytes", self.bytes.to_string())
-                    .build(),
-            )
-            .map_err(|error| error.to_string())
-    }
-    /// Read metadata without accepting any path or filename from the app.
-    ///
-    /// # Errors
-    /// Refuses corrupt, newer, oversized or incomplete offers.
-    pub fn restore(bytes: &[u8]) -> Result<Self, String> {
-        let restored = schema()
-            .restore(Some(bytes), |_, _| {
-                Err(kobo_state::record::Error::MigrationUnavailable)
-            })
-            .map_err(|error| error.to_string())?
-            .ok_or("Choose Export in the app first.")?;
-        let field = |key| {
-            restored
-                .payload
-                .get(key)
-                .and_then(Value::as_str)
-                .ok_or("This export offer is incomplete.")
-        };
-        let format = match field("format")? {
-            "txt" => Format::Text,
-            "md" => Format::Markdown,
-            "png" => Format::Png,
-            "jpg" => Format::Jpeg,
-            _ => return Err("Update Cobalt to receive this file format.".into()),
-        };
-        let offer = Self {
-            title: field("title")?.into(),
-            format,
-            digest: field("sha256")?.into(),
-            bytes: field("bytes")?
-                .parse()
-                .map_err(|_| "The export size is invalid.")?,
-        };
-        if offer.title.is_empty()
-            || offer.title.len() > 256
-            || offer.title.chars().any(char::is_control)
-            || offer.digest.len() != 64
-            || !offer
-                .digest
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            || offer.bytes == 0
-            || offer.bytes > MAX_EXPORT_BYTES
-        {
-            return Err("This export offer is invalid.".into());
-        }
-        Ok(offer)
-    }
-    /// A receiver must verify all bytes before publishing a completed file.
-    #[must_use]
-    pub fn matches(&self, bytes: &[u8]) -> bool {
-        bytes.len() == self.bytes && kobo_net::sha256::hex_digest(bytes) == self.digest
+const fn import_format(format: Format) -> ImportFormat {
+    match format {
+        Format::Text => ImportFormat::Text,
+        Format::Markdown => ImportFormat::Markdown,
+        Format::Png | Format::Jpeg => ImportFormat::Image,
     }
 }
 
@@ -149,7 +48,7 @@ impl Export {
         if !valid {
             return Err("This file does not match the selected export format.".into());
         }
-        let copy = Import::new(title.trim(), format.import(), bytes)?;
+        let copy = Import::new(title.trim(), import_format(format), bytes)?;
         let receipt = copy.receipt();
         let offer = Offer {
             title: receipt.title.clone(),

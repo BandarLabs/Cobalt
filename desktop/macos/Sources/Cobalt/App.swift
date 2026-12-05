@@ -44,10 +44,16 @@ final class Launch {
         }
         server?.stop()
         server = nil
-        // The kobo command is installed in the same folder as the app. A
-        // development build has no such neighbour and may name one.
+        // The kobo command is installed in the same folder as the app. The
+        // installer's copy in Applications has no such neighbour and reaches
+        // the command through the installer's launcher, which runs the
+        // release that copy came from. A development build may name one.
         let command = environment["COBALT_UI_KOBO"].map { URL(fileURLWithPath: $0) }
-            ?? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("kobo")
+            ?? InstalledCommand.locate(
+                beside: Bundle.main.bundleURL,
+                environment: environment,
+                home: FileManager.default.homeDirectoryForCurrentUser
+            )
         do {
             let started = try await ServerProcess.start(command: command) { [weak self] said in
                 Task { @MainActor in self?.whenServerStops?(said) }

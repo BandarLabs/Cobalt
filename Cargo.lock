@@ -1598,6 +1598,7 @@ dependencies = [
  "kobo-json",
  "kobo-net",
  "kobo-protocol",
+ "kobo-state",
  "rusqlite",
 ]
 

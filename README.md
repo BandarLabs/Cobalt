@@ -182,9 +182,15 @@ Want an app that is not here? Add it to the
 
 `kobo ui` opens Cobalt in a window on your computer. It sets up a reader,
 installs, updates and removes apps over the cable, and sends files and web
-articles to the reader over Wi-Fi. On a Mac the window is a native app, which
-the installer puts beside the `kobo` command; elsewhere it is a page in your
-browser.
+articles to the reader over Wi-Fi. On a Mac the window is a native app;
+elsewhere it is a page in your browser.
+
+To get the Mac app, run the installer in Terminal. It puts Cobalt in
+Applications and installs the `kobo` command beside it:
+
+```sh
+curl -fsSL https://bandarlabs.github.io/Cobalt/install.sh | sh
+```
 
 <p align="center">
   <img src="docs/media/desktop/mac-apps.png" width="860" alt="The Cobalt Mac app on its Apps place, showing the apps on a Kobo Clara BW, each by a picture of its first screen">
