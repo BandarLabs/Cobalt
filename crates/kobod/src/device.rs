@@ -4119,7 +4119,13 @@ fn host_applications(
                                             kobo_protocol::DeviceResult::Denied(
                                                 kobo_protocol::DenyReason::Unsupported,
                                             ),
-                                            |bluetooth| bluetooth.set_enabled(*enabled),
+                                            // Turning on can restart the vendor
+                                            // service, which takes seconds.
+                                            |bluetooth| {
+                                                while_beating(watchdog, || {
+                                                    bluetooth.set_enabled(*enabled)
+                                                })
+                                            },
                                         )
                                     }
                                     kobo_protocol::DeviceRequest::ScanBluetooth => {
