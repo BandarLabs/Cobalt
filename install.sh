@@ -21,6 +21,7 @@ STAGE=
 HOST_NEW=
 CURRENT_NEW=
 COMMAND_NEW=
+APP_COPY_NEW=
 
 fail() {
     printf 'kobo installer: %s\n' "$*" >&2
@@ -41,6 +42,7 @@ cleanup() {
     [ -z "$HOST_NEW" ] || rm -rf "$HOST_NEW"
     [ -z "$CURRENT_NEW" ] || rm -f "$CURRENT_NEW"
     [ -z "$COMMAND_NEW" ] || rm -f "$COMMAND_NEW"
+    [ -z "$APP_COPY_NEW" ] || rm -rf "$APP_COPY_NEW"
 }
 trap cleanup EXIT HUP INT TERM
 
@@ -563,7 +565,7 @@ fi
 say "  Platform: $PLATFORM"
 say "  Host command: $TARGET"
 if [ -n "$APP_ASSET" ]; then
-    say "  Mac app: Cobalt.app, opened with 'kobo ui'"
+    say "  Mac app: Cobalt.app, in Applications and opened with 'kobo ui'"
 fi
 if [ "$CACHE_SETUP" = true ]; then
     say "  Stable setup package: $DEVICE_ASSET"
@@ -688,6 +690,42 @@ mv -f "$CURRENT_NEW" "$ROOT/current" ||
     fail "cannot atomically select host release $HOST_ID"
 CURRENT_NEW=
 fail_point after-selector
+
+# The app beside the command is where `kobo ui` finds it, in a folder nobody
+# browses, so a copy goes in Applications to be found and opened like any
+# other app. The copy finds the command through the managed launcher. Every
+# install and update puts the current release's app there, so the copy and
+# the command stay the same version. An app of that name the installer did
+# not put there is left alone, and nothing here can fail an installation
+# that has already been made.
+if [ -n "$APP_ASSET" ]; then
+    if [ "${KOBO_INSTALLER_TESTING:-0}" = 1 ]; then
+        applications=$HOME/Applications
+    elif [ -d /Applications ] && [ -w /Applications ]; then
+        applications=/Applications
+    else
+        applications=$HOME/Applications
+    fi
+    app_copy=$applications/Cobalt.app
+    if [ -L "$app_copy" ] || { [ -e "$app_copy" ] &&
+        ! grep -F '<string>io.github.bandarlabs.cobalt</string>' \
+            "$app_copy/Contents/Info.plist" >/dev/null 2>&1; }; then
+        say "Left $app_copy as it was: it is not Cobalt's app. Open Cobalt with 'kobo ui'."
+    else
+        APP_COPY_NEW=$applications/.Cobalt.app.new.$$
+        rm -rf "$APP_COPY_NEW"
+        if mkdir -p "$applications" &&
+            cp -pR "$HOST_DIR/Cobalt.app" "$APP_COPY_NEW" &&
+            rm -rf "$app_copy" &&
+            mv "$APP_COPY_NEW" "$app_copy"; then
+            say "Cobalt.app is in $applications."
+        else
+            say "Could not put Cobalt.app in $applications. Open Cobalt with 'kobo ui'."
+        fi
+        rm -rf "$APP_COPY_NEW"
+        APP_COPY_NEW=
+    fi
+fi
 
 if [ "$HOST_UPDATE" != true ]; then
     COMMAND_NEW=$INSTALL_DIR/.kobo.new.$$
