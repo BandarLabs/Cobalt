@@ -555,6 +555,7 @@ fn new_folder(folder: &Path) -> Result<(), String> {
     if let Some(parent) = folder.parent() {
         private_folders(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
     }
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
