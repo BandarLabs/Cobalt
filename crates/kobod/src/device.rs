@@ -1674,7 +1674,10 @@ pub fn present(
             drop(teardown);
             let _ignored = fs::remove_dir_all(&state);
             let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-            return request_clean_reboot(menu.as_ref()).map(|()| {
+            // No witness here: the reader may have loaded NickelMenu and then
+            // failed, and nothing shows that this start was a healthy one, so
+            // NickelMenu's own failsafe is left to decide.
+            return request_clean_reboot(None).map(|()| {
                 format!(
                     "{summary}; typeface {typeface}; the reader did not restart ({error}), so a clean reboot was requested"
                 )
@@ -1812,7 +1815,7 @@ fn restore_reader_wifi(was_online: bool, within: Duration, wifi_trace: &mut Trac
 /// NickelMenu's start window, and the reader would come back with its menu
 /// switched off. The witnessed library's name is put back first, which is
 /// only ever the rename NickelMenu itself was about to make.
-fn request_clean_reboot(menu: Option<&kobo_hal::nickel_menu::Witness>) -> Result<(), String> {
+pub fn request_clean_reboot(menu: Option<&kobo_hal::nickel_menu::Witness>) -> Result<(), String> {
     if let Some(menu) = menu {
         let plugins = Path::new(kobo_hal::nickel_menu::PLUGIN_DIRECTORY);
         if menu.restore(plugins) == kobo_hal::nickel_menu::Restored::PutBack {

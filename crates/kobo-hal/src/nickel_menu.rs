@@ -210,7 +210,7 @@ impl Witness {
         if Identity::of(&failsafe) != Some(self.identity) {
             return Restored::LeftAlone;
         }
-        if fs::rename(&failsafe, &library).is_err() {
+        if put_back(&failsafe, &library).is_err() {
             return Restored::LeftAlone;
         }
         // The rename is only as durable as the directory entry, and the next
@@ -220,6 +220,19 @@ impl Witness {
         }
         Restored::PutBack
     }
+}
+
+/// Gives `failsafe` the name `library`, refusing if anything holds that name.
+///
+/// A rename replaces whatever is at the destination, so a library an
+/// installer put there between the check and the rename would be lost under
+/// the old one. A hard link fails when the name is taken, which makes the
+/// check and the move one step, and only then is the failsafe name removed.
+/// Both names are in one directory on one filesystem, so the link cannot fail
+/// for crossing a device.
+fn put_back(failsafe: &Path, library: &Path) -> std::io::Result<()> {
+    fs::hard_link(failsafe, library)?;
+    fs::remove_file(failsafe)
 }
 
 #[cfg(test)]
@@ -360,6 +373,25 @@ mod tests {
         fs::write(plugins.join(FAILSAFE), b"another build").expect("other file");
         assert_eq!(witness.restore(&plugins), Restored::LeftAlone);
         assert_eq!(state_in(&plugins), MenuState::Failsafe);
+        let _ = fs::remove_dir_all(plugins);
+    }
+
+    /// A library that appears under the name between the check and the move
+    /// is never replaced: the move refuses and both files stay as they are.
+    #[test]
+    fn putting_back_never_replaces_a_library_that_took_the_name_meanwhile() {
+        let plugins = directory("witness-race");
+        fs::write(plugins.join(FAILSAFE), b"witnessed").expect("failsafe");
+        fs::write(plugins.join(LIBRARY), b"installed meanwhile").expect("library");
+        assert!(super::put_back(&plugins.join(FAILSAFE), &plugins.join(LIBRARY)).is_err());
+        assert_eq!(
+            fs::read(plugins.join(LIBRARY)).expect("read"),
+            b"installed meanwhile"
+        );
+        assert_eq!(
+            fs::read(plugins.join(FAILSAFE)).expect("read"),
+            b"witnessed"
+        );
         let _ = fs::remove_dir_all(plugins);
     }
 
