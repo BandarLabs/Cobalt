@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.56
-Copies on the reader: a copy an app saves for your computer is also put in the Cobalt folder on the reader.
-Bluetooth retry: Bluetooth that does not come on is started afresh once before it gives up.
-Sideways either way: an app can lay a sideways page on its other side, and Draft does.
-Mac app: the installer puts Cobalt in Applications.
+0.3.57
+Clara BW exit: leaving Cobalt on a Clara BW restarts the reader cleanly, and its menu stays on.
+Readers on Wi-Fi: the Mac app finds saved readers on Wi-Fi, even after they take a new address.
+Linkwarden: a new app for reading the links you save in Linkwarden.
+Preprints: a Latest mailing view, searches that match all your words, and sorting by relevance.
