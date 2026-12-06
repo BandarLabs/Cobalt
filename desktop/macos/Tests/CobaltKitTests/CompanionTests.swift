@@ -1249,6 +1249,29 @@ struct FirstRunTests {
         #expect(store.saved.map(\.name) == ["bedside"])
     }
 
+    @Test("Saved readers are looked for on Wi-Fi: each row says where it answered or that it did not, at most once a minute unless asked again")
+    func savedReadersOnWifi() async throws {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: #""saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]"#)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": "192.168.1.11"}, {"name": "study", "address": null, "moved_from": null}], "saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.lookForSavedReaders()
+        #expect(store.reader.onWifi["clara"] == .at("192.168.1.23"))
+        #expect(store.reader.onWifi["study"] == .missing)
+
+        // Opening the place again a moment later does not search again.
+        let asked = stage.asked.count
+        await store.lookForSavedReaders()
+        #expect(stage.asked.count == asked)
+        // Look Again does.
+        await store.lookForSavedReaders(again: true)
+        #expect(stage.asked.count == asked + 1)
+    }
+
     @Test("The words of a first install are the owner's: no paths, no script names, and never a command to type")
     func ownersWords() {
         let all = FirstRun.plan(undo: false) + FirstRun.plan(undo: true) + FirstRun.connectCauses + FirstRun.onTheReader(menuCorner: "top left")

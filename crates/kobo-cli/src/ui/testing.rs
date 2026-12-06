@@ -309,6 +309,7 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
         blocked: Box::new(move || kept_out.lock().expect("blocked").clone()),
         attached: Box::new(move || *on_the_bus.lock().expect("attached")),
         network: Box::new(|| true),
+        locate: Box::new(Vec::new),
         home: root.join("home"),
         config: root.join("config"),
         backups: root.join("backups"),

@@ -31,6 +31,18 @@ public struct ReaderDesk: Equatable, Sendable {
     /// Something that went well and is worth a line: a reader ejected.
     public var notice = ""
     public var ejecting = false
+    /// Where each saved reader is on Wi-Fi, by name, since it was last
+    /// looked for.
+    public var onWifi: [String: WifiPlace] = [:]
+    /// When the saved readers were last looked for.
+    public var lookedAt: Date?
+}
+
+/// Where a saved reader stands on Wi-Fi.
+public enum WifiPlace: Equatable, Sendable {
+    case looking
+    case at(String)
+    case missing
 }
 
 public struct AppsDesk: Equatable, Sendable {
@@ -482,6 +494,34 @@ public final class Companion: ObservableObject {
         do {
             state?.saved = try await client.renameReader(name, to: wanted)
         } catch {
+            reader.error = heard(error).sentence
+        }
+    }
+
+    /// Looks for every saved reader on this Wi-Fi.
+    ///
+    /// Asked by itself when the Reader place opens with nothing plugged in,
+    /// at most once a minute, and by Look Again whenever the owner likes. A
+    /// reader that took a new address is found by its serial and saved at
+    /// it, so commands and sends reach it again too.
+    public func lookForSavedReaders(again: Bool = false) async {
+        guard let client, !saved.isEmpty else { return }
+        if reader.onWifi.values.contains(.looking) { return }
+        if !again, let last = reader.lookedAt, now().timeIntervalSince(last) < 60 { return }
+        reader.lookedAt = now()
+        for link in saved where reader.onWifi[link.name] == nil || again {
+            reader.onWifi[link.name] = .looking
+        }
+        do {
+            let answer = try await client.findSavedReaders()
+            state?.saved = answer.saved
+            var places: [String: WifiPlace] = [:]
+            for found in answer.found {
+                places[found.name] = found.address.map(WifiPlace.at) ?? .missing
+            }
+            reader.onWifi = places
+        } catch {
+            reader.onWifi = [:]
             reader.error = heard(error).sentence
         }
     }

@@ -58,6 +58,20 @@ public struct SavedAnswer: Decodable, Equatable, Sendable {
     public var saved: [SavedLink]
 }
 
+/// Where a saved reader answered on Wi-Fi, or that it did not.
+public struct FoundReader: Decodable, Equatable, Sendable {
+    public var name: String
+    /// The address it answers from now; none when it was not found.
+    public var address: String?
+    /// The address it was saved at before, when it has moved.
+    public var movedFrom: String?
+}
+
+public struct FoundAnswer: Decodable, Equatable, Sendable {
+    public var found: [FoundReader]
+    public var saved: [SavedLink]
+}
+
 /// How far a first install has got, as the server sees it.
 public enum SetupStage: String, Sendable {
     case writing, eject, finding, securing, ready

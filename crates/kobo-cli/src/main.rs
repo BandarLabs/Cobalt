@@ -9356,7 +9356,7 @@ Getting started:
                          computer's key, and save the reader for the commands
                          below (run with no options to be asked)
   pair [NAME]            Save or rename a reader that is already on Wi-Fi
-  readers [list] | rename NAME NEW_NAME | forget NAME | eject
+  readers [list] | find | rename NAME NEW_NAME | forget NAME | eject
                          The readers saved on this computer
   apps [search WORD | setup APP]  Find apps and read their setup steps
   apps installed | available | install APP... | remove APP
