@@ -43,8 +43,9 @@ Browse and search arXiv preprints, and read them on your Kobo.
   there are more, and adds the next hundred to the end of the list.
   The button at the foot of a listing cycles its reach between **Any time**,
   **Latest mailing**, **This week** and **Last 30 days**. **Latest mailing** is
-  the new submissions and cross-lists in arXiv's newest announcement, the same
-  papers as arXiv's "new" page, and it works at the weekend too.
+  the new submissions and cross-lists in arXiv's newest announcement, read from
+  the subject's "new" page, and it works at the weekend too. For a search it is
+  the submission window behind that announcement.
 
 ## Permissions
 

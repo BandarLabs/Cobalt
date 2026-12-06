@@ -53,6 +53,50 @@ fn html_base() -> String {
     std::env::var("ARXIV_HTML_BASE").unwrap_or_else(|_| "https://arxiv.org/html".to_owned())
 }
 
+/// Where arXiv's subject listings live, overridable for the same reason.
+fn list_base() -> String {
+    std::env::var("ARXIV_LIST_BASE").unwrap_or_else(|_| "https://arxiv.org/list".to_owned())
+}
+
+/// The ceiling on a subject's "new" page. It carries every abstract in the
+/// mailing, which for the busiest subjects is well over a megabyte.
+const ANNOUNCED_BYTES: u32 = 4 * 1024 * 1024;
+
+/// The papers a subject's "new" page announces, in its order: the new
+/// submissions, then the cross-lists. Replacements are left out, since
+/// they are papers the reader has seen before.
+fn announced_ids(html: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for section in html.split("<h3>").skip(1) {
+        let heading = section.split("</h3>").next().unwrap_or_default();
+        if !(heading.starts_with("New submissions") || heading.starts_with("Cross")) {
+            continue;
+        }
+        for link in section.split("/abs/").skip(1) {
+            let id: String = link
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-'))
+                .collect();
+            if !id.is_empty() && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+/// An arXiv identifier without its version, "2612.04711" for "2612.04711v2".
+fn unversioned(id: &str) -> &str {
+    match id.rfind('v') {
+        Some(at)
+            if at > 0 && id[at + 1..].bytes().all(|b| b.is_ascii_digit()) && at + 1 < id.len() =>
+        {
+            &id[..at]
+        }
+        _ => id,
+    }
+}
+
 /// How many papers one listing fetch asks for.
 ///
 /// A busy subject announces several hundred papers a day, so a fetch has to
@@ -683,6 +727,13 @@ struct Arxiv {
     asked: usize,
     /// How many mailings back "Latest mailing" has stepped, past empty ones.
     mailing_back: u8,
+    /// When the listing in hand was first asked for. Every later batch,
+    /// retry and step back reckons from this, so a listing that straddles
+    /// an announcement still pages through one mailing.
+    listing_at: u64,
+    /// The papers a subject's newest mailing announced, read from its "new"
+    /// page. Their details are fetched from the API a batch at a time.
+    announced: Vec<String>,
     /// The first paper of a batch that has just been added, so the listing
     /// opens on the page where the new papers start.
     reveal: Option<usize>,
@@ -983,34 +1034,85 @@ impl Arxiv {
     /// subject means.
     fn ask_listing(&mut self, context: &mut Context, query: Query, offset: usize) {
         if offset == 0 {
+            // A new question. What was on screen answered the old one, so
+            // it goes now: kept, a failure would leave Older papers asking
+            // the new question for more of the old answer.
+            self.papers.clear();
+            self.total = 0;
+            self.offset = 0;
             self.mailing_back = 0;
+            self.listing_at = seconds();
+            self.announced.clear();
         }
         self.fetch_listing(context, query, offset);
     }
 
-    /// The moment the listing is asked about: now, or for a mailing that
-    /// came back empty, just before the announcement of the one it skipped.
+    /// The moment the listing is asked about: when it was first asked for,
+    /// or for a mailing that came back empty, just before the announcement
+    /// of the one it skipped.
     fn listing_moment(&self) -> u64 {
-        let mut at = seconds();
+        let mut at = self.listing_at;
         for _ in 0..self.mailing_back {
             at = mailing(at).announced.saturating_sub(1);
         }
         at
     }
 
+    /// Whether this listing is a subject's newest mailing, which is read
+    /// from what arXiv announced rather than from submission dates.
+    ///
+    /// A paper's submission date is not when it was announced: one held
+    /// for moderation, or submitted just before a cutoff, is announced a
+    /// mailing later, and an old paper can be cross-listed today. On a busy
+    /// subject the date window missed about one paper in ten. A search has
+    /// no announcement page, so it keeps the date window.
+    fn reads_announcement(&self, query: &Query) -> bool {
+        self.window == Window::Mailing && matches!(query, Query::Subject { .. })
+    }
+
     fn fetch_listing(&mut self, context: &mut Context, query: Query, offset: usize) {
-        let url = format!(
-            "{}?search_query={}&start={offset}&max_results={PAGE}\
-             &sortBy=submittedDate&sortOrder=descending",
-            api_base(),
-            query.expression(self.window, self.listing_moment())
-        );
+        let (url, max_bytes) = match &query {
+            Query::Subject { code, .. }
+                if self.reads_announcement(&query) && self.announced.is_empty() =>
+            {
+                (
+                    format!("{}/{}/new?skip=0&show=2000", list_base(), escape_path(code)),
+                    ANNOUNCED_BYTES,
+                )
+            }
+            _ if self.reads_announcement(&query) => {
+                let batch: Vec<&str> = self
+                    .announced
+                    .iter()
+                    .skip(offset)
+                    .take(PAGE)
+                    .map(String::as_str)
+                    .collect();
+                (
+                    format!(
+                        "{}?id_list={}&start=0&max_results={PAGE}",
+                        api_base(),
+                        batch.join(",")
+                    ),
+                    LISTING_BYTES,
+                )
+            }
+            _ => (
+                format!(
+                    "{}?search_query={}&start={offset}&max_results={PAGE}\
+                     &sortBy=submittedDate&sortOrder=descending",
+                    api_base(),
+                    query.expression(self.window, self.listing_moment())
+                ),
+                LISTING_BYTES,
+            ),
+        };
         self.trouble = None;
         self.listing_offline = false;
         match context.spawn_retrying(Task::Fetch {
             url,
             offset: 0,
-            max_bytes: LISTING_BYTES,
+            max_bytes,
             credential: None,
             headers: Vec::new(),
         }) {
@@ -1755,7 +1857,30 @@ impl Arxiv {
             self.trouble = Some("arXiv sent something unreadable.".to_owned());
             return;
         };
-        let Results { papers, total } = atom::parse(text);
+        let announcing = self
+            .query
+            .as_ref()
+            .is_some_and(|query| self.reads_announcement(query));
+        if announcing && self.announced.is_empty() {
+            self.announced = announced_ids(text);
+            return;
+        }
+        let Results {
+            mut papers,
+            mut total,
+        } = atom::parse(text);
+        if announcing {
+            total = u32::try_from(self.announced.len()).unwrap_or(u32::MAX);
+            // The API answers a list of identifiers in an order of its own,
+            // so the batch is put back into the announcement's.
+            papers.sort_by_key(|paper| {
+                let id = unversioned(&paper.id);
+                self.announced
+                    .iter()
+                    .position(|announced| announced == id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
         if papers.is_empty() && self.asked > 0 {
             // Asked past the end. The papers already on screen are still the
             // right ones, so they stay rather than being replaced by nothing.
@@ -1778,11 +1903,22 @@ impl Arxiv {
     /// Steps back past an empty mailing, and moves the page to a batch that
     /// has just been added.
     fn after_listing(&mut self, context: &mut Context) {
+        let announcing = self
+            .query
+            .as_ref()
+            .is_some_and(|query| self.reads_announcement(query));
+        if announcing && !self.announced.is_empty() && self.papers.is_empty() && self.asked == 0 {
+            // The announcement is in hand; now the details of its first batch.
+            if let Some(query) = self.query.clone() {
+                self.fetch_listing(context, query, 0);
+            }
+            return;
+        }
         let empty = self.papers.is_empty() && self.trouble.is_none() && self.asked == 0;
         // A holiday has no announcement, and arXiv's index can trail the
         // announcement by a while, so an empty newest mailing means the
         // one before it, up to a few back.
-        if empty && self.window == Window::Mailing && self.mailing_back < 3 {
+        if empty && self.window == Window::Mailing && !announcing && self.mailing_back < 3 {
             if let Some(query) = self.query.clone() {
                 self.mailing_back += 1;
                 self.fetch_listing(context, query, 0);
@@ -5075,23 +5211,127 @@ mod tests {
         );
     }
 
-    /// An empty newest mailing, from a holiday or an index that has not
-    /// caught up, asks for the mailing before it instead of showing nothing.
+    /// A subject's newest mailing is the papers its "new" page announced,
+    /// new submissions then cross-lists, fetched by identifier. Submission
+    /// dates miss papers held for moderation and old papers cross-listed
+    /// today.
     #[test]
-    fn an_empty_latest_mailing_steps_back_to_the_one_before() {
+    fn a_subjects_latest_mailing_is_what_arxiv_announced() {
         let mut runner = AppRunner::new(Arxiv {
             window: Window::Mailing,
             ..Arxiv::default()
         });
         runner.start();
         let commands = runner.action(action_id("subject-0"));
+        let page = fetched_url(&commands).expect("no announcement was asked for");
+        assert!(
+            page.contains("/list/") && page.ends_with("/new?skip=0&show=2000"),
+            "{page}"
+        );
+        let html = "<h3>Showing new listings for Friday, 4 December 2026</h3>\
+            <h3>New submissions (showing 2 of 2 entries)</h3>\
+            <a href =\"/abs/2612.00002\">arXiv:2612.00002</a>\
+            <a href =\"/abs/2612.00001\">arXiv:2612.00001</a>\
+            <a href =\"/abs/2612.00002\">other</a>\
+            <h3>Cross submissions (showing 1 of 1 entries)</h3>\
+            <a href =\"/abs/math/0601001\">arXiv:math/0601001</a>\
+            <h3>Replacement submissions (showing 1 of 1 entries)</h3>\
+            <a href =\"/abs/2611.09999\">arXiv:2611.09999</a>";
+        let first = runner.app().task.expect("no announcement in flight").0;
+        let commands = runner.task_outcome(first, TaskOutcome::Completed(html.as_bytes().to_vec()));
+        let details = fetched_url(&commands).expect("the announced papers were not fetched");
+        assert!(
+            details.contains("id_list=2612.00002,2612.00001,math/0601001&"),
+            "{details}"
+        );
+        let second = runner.app().task.expect("no details in flight").0;
+        let answer = "<feed xmlns=\"http://www.w3.org/2005/Atom\">\
+            <entry><id>http://arxiv.org/abs/math/0601001v3</id><title>Cross</title></entry>\
+            <entry><id>http://arxiv.org/abs/2612.00001v1</id><title>Second</title></entry>\
+            <entry><id>http://arxiv.org/abs/2612.00002v2</id><title>First</title></entry>\
+            </feed>";
+        runner.task_outcome(second, TaskOutcome::Completed(answer.as_bytes().to_vec()));
+        let titles: Vec<&str> = runner
+            .app()
+            .papers
+            .iter()
+            .map(|paper| paper.title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            ["First", "Second", "Cross"],
+            "not in the announcement's order"
+        );
+        assert_eq!(runner.app().total, 3, "the total is the announcement's");
+    }
+
+    /// A search has no announcement page, so its latest mailing is a
+    /// submission window, and an empty one, from a holiday or an index that
+    /// has not caught up, steps back to the mailing before.
+    #[test]
+    fn an_empty_latest_mailing_search_steps_back_to_the_one_before() {
+        let mut runner = AppRunner::new(Arxiv {
+            window: Window::Mailing,
+            saved: vec!["qubits".to_owned()],
+            ..Arxiv::default()
+        });
+        runner.start();
+        let _ = runner.action(action_id(SAVED));
+        let commands = runner.action(action_id(&format!("{SSEARCH}0")));
         let newest = fetched_url(&commands).expect("no listing was asked for");
+        assert!(newest.contains("submittedDate"), "{newest}");
         let first = runner.app().task.expect("no listing in flight").0;
         let commands = runner.task_outcome(first, TaskOutcome::Completed(atom_batch(0, 0, 0)));
         let before = fetched_url(&commands).expect("an empty mailing asked for nothing more");
         assert_ne!(newest, before);
         assert_eq!(runner.app().mailing_back, 1);
         assert!(before.contains("start=0"), "{before}");
+    }
+
+    /// Every batch of one listing reckons from when it was first asked for,
+    /// so a listing that straddles an announcement pages through one mailing.
+    #[test]
+    fn older_papers_ask_about_the_same_moment_as_the_first_batch() {
+        let mut runner = AppRunner::new(Arxiv {
+            window: Window::Mailing,
+            saved: vec!["qubits".to_owned()],
+            ..Arxiv::default()
+        });
+        runner.start();
+        let _ = runner.action(action_id(SAVED));
+        let _ = runner.action(action_id(&format!("{SSEARCH}0")));
+        let first = runner.app().task.expect("no listing in flight").0;
+        runner.task_outcome(first, TaskOutcome::Completed(atom_batch(250, 0, PAGE)));
+        // As if the first batch had been asked for on a Sunday morning and
+        // Older papers pressed after that evening's announcement.
+        let asked = days_from_civil(2026, 12, 6) * DAY + 8 * HOUR;
+        runner.app_mut().listing_at = asked;
+        let before = runner.app().listing_moment();
+        let commands = runner.action(action_id(MORE));
+        let url = fetched_url(&commands).expect("Older papers asked for nothing");
+        assert_eq!(runner.app().listing_moment(), before);
+        assert!(url.contains(&format!("start={PAGE}")), "{url}");
+        let window = Window::Mailing
+            .clause(asked)
+            .expect("a mailing has a clause");
+        assert!(url.contains(&escape(&window)), "{url}");
+    }
+
+    /// A new question that fails leaves no answer to the old one behind for
+    /// Older papers to add to.
+    #[test]
+    fn a_new_listing_clears_the_old_one_before_it_arrives() {
+        let mut runner = AppRunner::new(Arxiv::default());
+        runner.start();
+        let _ = runner.action(action_id("subject-0"));
+        let first = runner.app().task.expect("no listing in flight").0;
+        runner.task_outcome(first, TaskOutcome::Completed(atom_batch(250, 0, PAGE)));
+        let _ = runner.action(action_id(WINDOW));
+        assert!(runner.app().papers.is_empty());
+        let second = runner.app().task.expect("no listing in flight").0;
+        runner.task_outcome(second, TaskOutcome::Failed(TaskError::Offline));
+        assert!(runner.app().papers.is_empty());
+        assert_eq!(runner.app().total, 0);
     }
 
     /// Changing the window asks the question again rather than filtering what
@@ -5114,12 +5354,20 @@ mod tests {
             _ => None,
         });
         let url = asked.expect("changing the window asked for nothing");
+        assert!(url.ends_with("/new?skip=0&show=2000"), "{url}");
+
+        let first = runner.app().task.expect("no announcement in flight").0;
+        runner.task_outcome(first, TaskOutcome::Failed(TaskError::Offline));
+        let commands = runner.action(action_id(WINDOW));
+        assert_eq!(runner.app().window, Window::Week);
+        let url = fetched_url(&commands).expect("changing the window asked for nothing");
         assert!(url.contains("submittedDate"), "{url}");
         assert!(
             url.contains("start=0"),
             "the window kept an old offset: {url}"
         );
     }
+
     /// The titles of a screen's rows, top to bottom.
     fn row_titles(screen: &kobo_sdk::Screen) -> Vec<String> {
         let mut titles = Vec::new();
