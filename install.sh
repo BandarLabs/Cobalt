@@ -414,7 +414,6 @@ if [ "$HOST_UPDATE" != true ]; then
     BOOTSTRAP_SOURCE=$STAGE/verified-install.sh
     case "$0" in
         sh|-sh|bash|-bash|dash|-dash|*/sh|*/bash|*/dash)
-            say "Bootstrap note: piped shell input is trusted through HTTPS; downloaded artifacts remain signature-verified."
             download "$BASE_URL/install.sh" "$BOOTSTRAP_SOURCE" ||
                 fail "cannot download the stable updater"
             ;;
