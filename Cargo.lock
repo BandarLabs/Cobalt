@@ -984,6 +984,7 @@ dependencies = [
  "kobo-read",
  "kobo-sdk",
  "kobo-xml",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1439,6 +1440,20 @@ dependencies = [
  "kobo-sdk",
  "kobo-ui",
  "shakmaty",
+]
+
+[[package]]
+name = "kobo-linkwarden"
+version = "0.3.56"
+dependencies = [
+ "kobo-bookview",
+ "kobo-image",
+ "kobo-json",
+ "kobo-net",
+ "kobo-protocol",
+ "kobo-read",
+ "kobo-sdk",
+ "kobo-ui",
 ]
 
 [[package]]
