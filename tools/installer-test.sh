@@ -351,6 +351,46 @@ expect_failure "host update command conflict" env \
     sh "$host_update_home/data/kobo/hosts/$selected/updater.sh" \
     --host-update --channel beta
 
+# A beta update takes the newest beta that is published, never only the
+# version the branch names: between a release merge and its publish the branch
+# is ahead, and asking for its manifest then found nothing.
+discover_home=$WORK/home-beta-discovery
+run_install "$discover_home" "$stable" --platform linux-x86_64 >/dev/null
+releases=$WORK/beta-releases
+mkdir -p "$releases/download"
+make_release "$releases/download/beta-v0.3.6" 0.3.6 beta beta-published
+cat > "$releases.atom" <<'EOF'
+<feed>
+<entry><link rel="alternate" href="https://github.com/x/y/releases/tag/v0.3.3"/></entry>
+<entry><link rel="alternate" href="https://github.com/x/y/releases/tag/beta-v0.3.6"/></entry>
+<entry><link rel="alternate" href="https://github.com/x/y/releases/tag/app-catalog-beta"/></entry>
+</feed>
+EOF
+printf '[workspace.package]\nversion = "0.3.7"\n' > "$WORK/beta-branch.toml"
+run_beta_discovery() {
+    selected=$(cat "$discover_home/data/kobo/current")
+    HOME=$discover_home \
+    XDG_DATA_HOME=$discover_home/data \
+    XDG_CACHE_HOME=$discover_home/cache \
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    KOBO_INSTALLER_TESTING=1 \
+    KOBO_INSTALLER_RELEASES_ROOT="file://$releases" \
+    KOBO_INSTALLER_BETA_MANIFEST="file://$WORK/beta-branch.toml" \
+    sh "$discover_home/data/kobo/hosts/$selected/updater.sh" \
+        --host-update --channel beta --platform linux-x86_64
+}
+run_beta_discovery >/dev/null
+[ "$("$discover_home/.local/bin/kobo")" = beta-published ]
+# Once the branch's version is published, it is the one taken, even before
+# the feed lists it.
+make_release "$releases/download/beta-v0.3.7" 0.3.7 beta beta-newest
+run_beta_discovery >/dev/null
+[ "$("$discover_home/.local/bin/kobo")" = beta-newest ]
+# With nothing reachable the update says so, not that a manifest is missing.
+rm "$releases.atom" "$WORK/beta-branch.toml"
+expect_failure "beta update with nothing published reachable" run_beta_discovery
+grep -F "no published beta release could be reached" "$WORK/failure.out" >/dev/null
+
 # Clean install, update, and idempotent rerun.
 home=$WORK/home-clean
 run_install "$home" "$stable" --platform linux-x86_64

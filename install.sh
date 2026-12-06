@@ -14,6 +14,8 @@ YES=false
 NONINTERACTIVE=false
 FORCE_CONFLICT=false
 BASE_URL=${KOBO_INSTALLER_BASE_URL:-}
+RELEASES_ROOT=${KOBO_INSTALLER_RELEASES_ROOT:-https://github.com/$REPOSITORY/releases}
+BETA_BRANCH_MANIFEST=${KOBO_INSTALLER_BETA_MANIFEST:-https://raw.githubusercontent.com/$REPOSITORY/beta/Cargo.toml}
 PLATFORM=
 LOCK=
 LOCK_HELD=false
@@ -224,6 +226,37 @@ download() {
     fi
 }
 
+# The newest beta that is actually published, by version number.
+#
+# The beta branch names its next version the moment a release is merged,
+# and the release itself is published about forty minutes later, so asking
+# for the branch's version in between found no manifest and the update
+# failed. Every beta named in the releases feed is a candidate, with the
+# branch's version among them for a feed that has not caught up, and the
+# newest whose manifest can be fetched wins. Nothing here is trusted beyond
+# picking a version: the manifest it names is verified as always.
+newest_published_beta() {
+    feed=$STAGE/releases.atom
+    branch=$STAGE/beta-Cargo.toml
+    : > "$STAGE/beta-candidates"
+    if download "$RELEASES_ROOT.atom" "$feed" 2>/dev/null; then
+        sed -n 's#.*releases/tag/beta-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*#\1#p' "$feed" \
+            >> "$STAGE/beta-candidates"
+    fi
+    if download "$BETA_BRANCH_MANIFEST" "$branch" 2>/dev/null; then
+        sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"$/\1/p' "$branch" \
+            >> "$STAGE/beta-candidates"
+    fi
+    for candidate in $(sort -u "$STAGE/beta-candidates" | sort -t. -k1,1nr -k2,2nr -k3,3nr); do
+        if download "$RELEASES_ROOT/download/beta-v$candidate/cobalt-host-manifest.txt" \
+            "$STAGE/beta-probe" 2>/dev/null; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | awk '{print $1}'
@@ -249,17 +282,14 @@ fail_point() {
 
 if [ -z "$BASE_URL" ]; then
     if [ "$HOST_UPDATE" = true ] && [ "$CHANNEL" = beta ] && [ -z "$VERSION" ]; then
-        beta_manifest=$STAGE/Cargo.toml
-        download "https://raw.githubusercontent.com/$REPOSITORY/beta/Cargo.toml" "$beta_manifest" ||
-            fail "cannot discover the current beta version"
-        VERSION=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' "$beta_manifest")
-        [ -n "$VERSION" ] || fail "beta branch does not declare one workspace version"
+        VERSION=$(newest_published_beta) ||
+            fail "no published beta release could be reached; check the connection and try again"
     fi
     if [ -n "$VERSION" ]; then
         if [ "$CHANNEL" = beta ]; then tag=beta-v$VERSION; else tag=v$VERSION; fi
-        BASE_URL=https://github.com/$REPOSITORY/releases/download/$tag
+        BASE_URL=$RELEASES_ROOT/download/$tag
     else
-        BASE_URL=https://github.com/$REPOSITORY/releases/latest/download
+        BASE_URL=$RELEASES_ROOT/latest/download
     fi
 fi
 
