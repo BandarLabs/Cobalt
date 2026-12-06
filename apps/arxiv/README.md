@@ -39,9 +39,12 @@ Browse and search arXiv preprints, and read them on your Kobo.
 - **Save this search** and **Follow this subject** add shortcuts to **Saved**.
   Followed subjects also sit at the top of the first screen.
 - The bar over a paper shows its title.
-- Results come 25 at a time. **Older papers** appears when there are more.
+- Results come 100 at a time. **Older papers** appears on the last page when
+  there are more, and adds the next hundred to the end of the list.
   The button at the foot of a listing cycles its reach between **Any time**,
-  **This week** and **Last 30 days**.
+  **Latest mailing**, **This week** and **Last 30 days**. **Latest mailing** is
+  the new submissions and cross-lists in arXiv's newest announcement, the same
+  papers as arXiv's "new" page, and it works at the weekend too.
 
 ## Permissions
 
