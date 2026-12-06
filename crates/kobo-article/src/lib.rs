@@ -141,6 +141,8 @@ pub enum Refusal {
     NotAWebPage(&'static str),
     /// No block of readable text was found.
     NotAnArticle,
+    /// The site answered with a check for people instead of the page.
+    Blocked,
     /// Most of what was found sits in menus, side notes or forms, which a
     /// book leaves out, so what would be saved is not the article.
     MostlyLeftOut,
@@ -181,6 +183,10 @@ impl std::fmt::Display for Refusal {
             Self::NotAnArticle => out.write_str(
                 "No article was found on this page. It may be a home page, a list of links, \
                  or a page that only fills itself in with scripts.",
+            ),
+            Self::Blocked => out.write_str(
+                "The site answered with a check for people instead of the page, so it could \
+                 not be read here.",
             ),
             Self::MostlyLeftOut => out.write_str(
                 "Most of this page's text is in menus, side notes or forms, which a book \
@@ -338,10 +344,43 @@ pub fn fetch_page(address: &str, fetch: &dyn Fetch) -> Result<WebPage, Refusal> 
             timeout: Duration::from_secs(60),
         })
         .map_err(Refusal::Unreachable)?;
+    let html = page_text(&answer.body)?;
+    if is_a_check_for_people(&html) {
+        return Err(Refusal::Blocked);
+    }
     Ok(WebPage {
-        html: page_text(&answer.body)?,
+        html,
         address: answer.address,
     })
+}
+
+/// Marks the services that stand between a site and a download leave on the
+/// page they send instead of the one asked for.
+const CHECK_MARKS: [&str; 10] = [
+    "<title>just a moment...</title>",
+    "cf-chl",
+    "challenge-platform",
+    "attention required! | cloudflare",
+    "enable javascript and cookies to continue",
+    "verify you are human",
+    "px-captcha",
+    "_incapsula_resource",
+    "ddos-guard",
+    "captcha-delivery.com",
+];
+
+/// Whether a page is a check for people rather than the page itself.
+///
+/// Such a page is small and says what it is in a handful of fixed ways. Only
+/// a small page is asked, so an article that mentions a captcha is never
+/// taken for one, and saying "no article was found" about a page that was
+/// never sent left the owner looking for something wrong with the page.
+fn is_a_check_for_people(html: &str) -> bool {
+    if html.len() > 64 * 1024 {
+        return false;
+    }
+    let lower = html.to_ascii_lowercase();
+    CHECK_MARKS.iter().any(|mark| lower.contains(mark))
 }
 
 /// Said with a book of an abstract page whose paper could not be had.
@@ -914,6 +953,45 @@ fn fetch_pictures(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers every page with the same body.
+    struct Serves(&'static str);
+
+    impl Fetch for Serves {
+        fn fetch(&self, request: &Request<'_>) -> Result<Answer, String> {
+            Ok(Answer {
+                body: self.0.as_bytes().to_vec(),
+                address: request.address.to_owned(),
+            })
+        }
+    }
+
+    /// A check for people sent in place of the page is said to be one, not
+    /// called a page with no article on it.
+    #[test]
+    fn a_check_for_people_is_named_for_what_it_is() {
+        let check = "<!DOCTYPE html><html><head><title>Just a moment...</title></head>\
+                     <body><div id=\"challenge-platform\"></div></body></html>";
+        assert_eq!(fetch_page(PAGE, &Serves(check)), Err(Refusal::Blocked));
+        assert!(Refusal::Blocked.to_string().contains("check for people"));
+        // An ordinary page is fetched as it was.
+        let page = "<html><head><title>Tides</title></head><body><p>The tide.</p></body></html>";
+        assert_eq!(
+            fetch_page(PAGE, &Serves(page)).map(|page| page.html.len()),
+            Ok(page.len())
+        );
+    }
+
+    /// A long article that happens to mention a captcha is not taken for one.
+    #[test]
+    fn an_article_about_captchas_is_not_a_check_for_people() {
+        let mut long = String::from("<html><body><h1>On captchas</h1><p>verify you are human</p>");
+        while long.len() < 70 * 1024 {
+            long.push_str(&paragraph(1));
+        }
+        long.push_str("</body></html>");
+        assert!(!is_a_check_for_people(&long));
+    }
 
     const PAGE: &str = "https://example.org/essays/tides";
 
