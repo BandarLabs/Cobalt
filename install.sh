@@ -14,8 +14,14 @@ YES=false
 NONINTERACTIVE=false
 FORCE_CONFLICT=false
 BASE_URL=${KOBO_INSTALLER_BASE_URL:-}
-RELEASES_ROOT=${KOBO_INSTALLER_RELEASES_ROOT:-https://github.com/$REPOSITORY/releases}
-BETA_BRANCH_MANIFEST=${KOBO_INSTALLER_BETA_MANIFEST:-https://raw.githubusercontent.com/$REPOSITORY/beta/Cargo.toml}
+RELEASES_ROOT=https://github.com/$REPOSITORY/releases
+BETA_BRANCH_MANIFEST=https://raw.githubusercontent.com/$REPOSITORY/beta/Cargo.toml
+# Where releases are looked for can be moved only by the installer's own
+# tests, which point it at a folder of fixture releases.
+if [ "${KOBO_INSTALLER_TESTING:-0}" = 1 ]; then
+    RELEASES_ROOT=${KOBO_INSTALLER_RELEASES_ROOT:-$RELEASES_ROOT}
+    BETA_BRANCH_MANIFEST=${KOBO_INSTALLER_BETA_MANIFEST:-$BETA_BRANCH_MANIFEST}
+fi
 PLATFORM=
 LOCK=
 LOCK_HELD=false
