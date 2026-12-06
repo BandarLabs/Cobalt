@@ -11,6 +11,7 @@
         "fanshelf",
         "gutenbird",
         "hn",
+        "linkwarden",
         "panels",
         "readeck",
         "readlater",
@@ -614,6 +615,20 @@
       {
         "name": "lichess/candidate.png",
         "caption": "A rated rapid game found and ready to open",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "linkwarden": [
+      {
+        "name": "linkwarden/inbox.png",
+        "caption": "Linkwarden inbox on a Kobo listing saved articles with their site, collection and tags.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "linkwarden/reader.png",
+        "caption": "The opening of Thoreau's Walden, a public-domain text, open in the Linkwarden reader on a Kobo.",
         "width": 1072,
         "height": 1448
       }

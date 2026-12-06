@@ -91,6 +91,7 @@ members = [
     "apps/post",
     "apps/pubquiz",
     "apps/readlater",
+    "apps/linkwarden",
     "apps/readeck",
     "apps/rss-miniflux",
     "apps/sudoku",
