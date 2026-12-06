@@ -430,6 +430,9 @@ pub const CLARA_BW_391: DeviceProfile = DeviceProfile {
     kernel_release: "4.9.77",
     write_ready: true,
     leftover_radio_daemons: &["/usr/bin/wmt_launcher"],
+    // Measured on 2026-12-06 on firmware 4.46.23852: Nickel started a second
+    // time in one boot resets this device about five seconds later.
+    hand_back: HandBack::Reboot,
     // Measured on the device on 2026-09-02: preserving Nickel's detached
     // supplicant kept SSH alive throughout Cobalt's panel session, but the
     // restarted reader launched a replacement. Reaping the exact captured
@@ -526,6 +529,7 @@ pub const CLARA_BW_395: DeviceProfile = DeviceProfile {
     // leftover process for `wlan0`, leaving Wi-Fi down until a reboot. This
     // profile was left at `false` when the reap landed for the N365, so the
     // fix never ran on the refreshed hardware that needed it just as much.
+    hand_back: HandBack::RestartReader,
     reap_nickel_supplicant: true,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -598,6 +602,7 @@ pub const CLARA_HD_376: DeviceProfile = DeviceProfile {
     kernel_release: "4.1.15-00136-g12655eaaef89",
     write_ready: true,
     leftover_radio_daemons: &[],
+    hand_back: HandBack::RestartReader,
     reap_nickel_supplicant: false,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -620,6 +625,7 @@ pub const CLARA_COLOUR_393: DeviceProfile = DeviceProfile {
     serial_prefix: "N367",
     write_ready: true,
     leftover_radio_daemons: &[],
+    hand_back: HandBack::RestartReader,
     reap_nickel_supplicant: false,
     colour_panel: true,
     front_light: LightLayout::Aggregate,
@@ -678,6 +684,7 @@ pub const CLARA_2E_386: DeviceProfile = DeviceProfile {
     kernel_release: "4.1.15",
     write_ready: true,
     leftover_radio_daemons: &[],
+    hand_back: HandBack::RestartReader,
     reap_nickel_supplicant: false,
     colour_panel: false,
     ..CLARA_HD_376
@@ -743,6 +750,7 @@ pub const ELIPSA_2E_389: DeviceProfile = DeviceProfile {
     // N605 / 4.38.23697: issue #91 traces the detached owner colliding with
     // Nickel's replacement. The measured reap restores scanning/association.
     // This does not initialize the MediaTek driver or touch Bluetooth.
+    hand_back: HandBack::RestartReader,
     reap_nickel_supplicant: true,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -841,6 +849,7 @@ pub const LIBRA_2_388: DeviceProfile = DeviceProfile {
     // a normal hand-back, and the clean recovery after the leftover one was
     // killed during a live session.
     leftover_radio_daemons: &["/bin/wpa_supplicant"],
+    hand_back: HandBack::RestartReader,
     reap_nickel_supplicant: true,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -940,6 +949,7 @@ pub const LIBRA_COLOUR_390: DeviceProfile = DeviceProfile {
     // radio on i.MX6SLL; this is a MediaTek device whose Wi-Fi stack is shared
     // with Bluetooth and known to behave differently.
     leftover_radio_daemons: &[],
+    hand_back: HandBack::RestartReader,
     reap_nickel_supplicant: false,
     colour_panel: true,
     front_light: LightLayout::Aggregate,
@@ -954,6 +964,7 @@ pub const LIBRA_COLOUR_390_446: DeviceProfile = DeviceProfile {
     firmware_versions: &["4.46.23836"],
     write_ready: true,
     leftover_radio_daemons: &["/bin/wpa_supplicant"],
+    hand_back: HandBack::RestartReader,
     reap_nickel_supplicant: true,
     ..LIBRA_COLOUR_390
 };
@@ -1075,6 +1086,7 @@ pub const LIBRA_H2O_384: DeviceProfile = DeviceProfile {
     // is specific to its wpa_supplicant behaviour and this is older, different
     // firmware on the same SoC family.
     leftover_radio_daemons: &[],
+    hand_back: HandBack::RestartReader,
     reap_nickel_supplicant: false,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -1170,11 +1182,22 @@ pub const NIA_382: DeviceProfile = DeviceProfile {
     write_ready: true,
     // Unmeasured on this device.
     leftover_radio_daemons: &[],
+    hand_back: HandBack::RestartReader,
     reap_nickel_supplicant: false,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
     warmth: Warmth::Unmapped,
 };
+
+/// How a session gives the device back to the stock reader when it ends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HandBack {
+    /// Start Nickel again, which is the quickest way back.
+    RestartReader,
+    /// Sync and reboot, for a model whose reader cannot be started twice in
+    /// one boot.
+    Reboot,
+}
 
 pub const SUPPORTED_PROFILES: &[&DeviceProfile] = &[
     &CLARA_BW_391,
@@ -1578,6 +1601,21 @@ pub struct DeviceProfile {
     /// test; name a daemon for a device once the symptom and the fix are
     /// observed on it.
     pub leftover_radio_daemons: &'static [&'static str],
+    /// How a session gives the device back to the stock reader.
+    ///
+    /// On the Clara BW running firmware 4.46.23852, Nickel cannot be started a
+    /// second time in one boot. Measured on 2026-12-06: five hand-backs in a
+    /// row, one of them a plain restart of Nickel with no Cobalt code running
+    /// at all, and each reset the device about five seconds after Nickel
+    /// started, silently, with no kernel panic and the hardware watchdog in
+    /// either state. The reset lands inside NickelMenu's start window, so the
+    /// reader came back each time with its menu switched off and no way into
+    /// Cobalt. A synced reboot reaches the stock reader in about the same
+    /// time, keeps the menu, and cuts nothing off mid-write.
+    ///
+    /// Per profile, like every other measured fact here: models whose reader
+    /// restarts cleanly keep the faster hand-back.
+    pub hand_back: HandBack,
     /// Whether Nickel's leftover `wpa_supplicant` is stopped before hand-back.
     ///
     /// Independent of [`Self::leftover_radio_daemons`]: that list names every
@@ -2405,6 +2443,21 @@ fn compare_identity(blockers: &mut Vec<String>, name: &str, expected: &str, actu
 
 #[cfg(test)]
 mod tests {
+    /// Only the hardware measured resetting on a second Nickel start reboots
+    /// to hand back; every other model keeps the quicker restart.
+    #[test]
+    fn only_the_measured_clara_bw_hardware_reboots_to_hand_back() {
+        use super::{HandBack, CLARA_BW_391, SUPPORTED_PROFILES, TOLINO_SHINE_5_T302};
+        assert_eq!(CLARA_BW_391.hand_back, HandBack::Reboot);
+        // The same board under another name, built from the same profile.
+        assert_eq!(TOLINO_SHINE_5_T302.hand_back, HandBack::Reboot);
+        for profile in SUPPORTED_PROFILES {
+            if profile.id != CLARA_BW_391.id && profile.id != TOLINO_SHINE_5_T302.id {
+                assert_eq!(profile.hand_back, HandBack::RestartReader, "{}", profile.id);
+            }
+        }
+    }
+
     use super::{
         FramebufferController, LightLayout, PanelPose, PoseError, TouchMapping, TouchTransform,
         Warmth, MEDIATEK_BALANCE, SUPPORTED_PROFILES,

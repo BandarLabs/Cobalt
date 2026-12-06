@@ -621,6 +621,7 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
     } else {
         Ok(())
     };
+    let mut reboot_instead = false;
     match kobo_hal::probe_device() {
         // Recovery undoes what a session changed, and an owner can run a
         // session on a profile that is not yet write-ready, so the hardware
@@ -629,6 +630,7 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
             .or_else(|blockers| kobo_profile::claimed_profile(&snapshot).ok_or(blockers))
         {
             Ok(profile) => {
+                reboot_instead = profile.hand_back == kobo_profile::HandBack::Reboot;
                 light_recovery = kobo_hal::frontlight::Frontlight::recover(state)
                     .map_err(|error| format!("front light recovery failed: {error}"))
                     .map(|restored| {
@@ -656,6 +658,16 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
         Err(error) => println!(
             "could not probe the device while recovering the reader ({error}); restarting without radio cleanup"
         ),
+    }
+    // A model whose reader cannot be started twice in one boot is reset a few
+    // seconds after the attempt, inside NickelMenu's start window, and comes
+    // back with no menu. Recovery hands it back the way a session does there,
+    // with a synced reboot, once its own record is cleared.
+    if reboot_instead {
+        println!("this reader cannot start Nickel twice in one boot; rebooting cleanly");
+        println!("{}", complete_recovery(state, light_recovery)?);
+        device::request_clean_reboot(None)?;
+        return Ok(());
     }
     // The restart below is the operation that trips the SoC watchdog, and this
     // process is here precisely because the session that should have been
