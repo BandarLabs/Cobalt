@@ -587,8 +587,10 @@ public struct SendInfo: Decodable, Equatable, Sendable {
     /// Absent from a server that cannot send in the background at all.
     public var background: BackgroundSending?
     public var reached: Reached?
+    /// What was sent, and what could not be, newest first.
+    public var history: [SentItem]
 
-    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached }
+    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached, history }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -596,7 +598,26 @@ public struct SendInfo: Decodable, Equatable, Sendable {
         waiting = try container.decodeIfPresent([WaitingItem].self, forKey: .waiting) ?? []
         background = try container.decodeIfPresent(BackgroundSending.self, forKey: .background)
         reached = try container.decodeIfPresent(Reached.self, forKey: .reached)
+        history = try container.decodeIfPresent([SentItem].self, forKey: .history) ?? []
     }
+}
+
+/// One thing sent to the reader, or one that could not be.
+public struct SentItem: Decodable, Equatable, Sendable, Identifiable {
+    /// When, in seconds since 1970.
+    public var at: Int
+    public var title: String
+    /// The page it came from, for an article.
+    public var url: String?
+    public var site: String?
+    /// "article" or "book".
+    public var kind: String
+    /// "sent" or "failed".
+    public var outcome: String
+    /// Why it failed, or something worth saying about a send.
+    public var note: String?
+    public var id: String { "\(at)-\(outcome)-\(title)" }
+    public var failed: Bool { outcome == "failed" }
 }
 
 /// One of the reader's apps as somewhere a file could go.

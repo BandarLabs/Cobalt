@@ -65,6 +65,8 @@ pub struct Article {
     /// The file name it is saved under, before any number a clash adds.
     pub file_name: String,
     pub epub: Vec<u8>,
+    /// The page it was made from, kept so the history can link back to it.
+    pub url: Option<String>,
 }
 
 /// What a thing in the queue is, which decides the folder it lands in on
@@ -116,6 +118,7 @@ impl Held {
 pub struct Parcel {
     pub title: String,
     pub site: Option<String>,
+    pub url: Option<String>,
     pub file_name: String,
     pub held: Held,
     pub bytes: Vec<u8>,
@@ -128,6 +131,7 @@ impl Parcel {
             site: self.site,
             file_name: self.file_name,
             epub: self.bytes,
+            url: self.url,
         }
     }
 }
@@ -553,6 +557,8 @@ pub struct Waiting {
     pub reader: Option<String>,
     /// The SHA-256 of a book, so the same file sent twice waits once.
     pub(crate) digest: Option<String>,
+    /// The page an article was made from.
+    pub url: Option<String>,
 }
 
 impl Waiting {
@@ -589,6 +595,9 @@ impl Waiting {
         if let Some(digest) = &self.digest {
             record = record.set("sha256", digest.as_str());
         }
+        if let Some(url) = &self.url {
+            record = record.set("url", url.as_str());
+        }
         record.build().to_json()
     }
 }
@@ -610,6 +619,7 @@ pub fn enqueue(queue: &Path, article: &Article) -> Result<Waiting, String> {
         bytes: u64::try_from(article.epub.len()).unwrap_or(u64::MAX),
         reader: None,
         digest: None,
+        url: article.url.clone(),
     };
     write_whole(&waiting.file(queue), &article.epub)?;
     write_whole(
@@ -685,6 +695,7 @@ pub fn enqueue_book(queue: &Path, book: KeptBook<'_>) -> Result<Kept, String> {
         bytes: book.bytes,
         reader: book.reader.map(str::to_owned),
         digest: Some(book.digest.to_owned()),
+        url: None,
     };
     let file = waiting.file(queue);
     let partial = file.with_extension("writing");
@@ -744,6 +755,7 @@ pub fn waiting(queue: &Path) -> Vec<Waiting> {
                 bytes: 0,
                 reader: text("reader"),
                 digest: text("sha256"),
+                url: text("url"),
             };
             // A record without its file is a write that never finished, or
             // one whose file somebody took away; either way there is
@@ -771,6 +783,7 @@ fn load(queue: &Path, waiting: &Waiting) -> Option<Parcel> {
     Some(Parcel {
         title: waiting.title.clone(),
         site: waiting.site.clone(),
+        url: waiting.url.clone(),
         file_name: waiting.file_name.clone(),
         held: waiting.held,
         bytes: fs::read(waiting.file(queue)).ok()?,
@@ -999,6 +1012,7 @@ pub(crate) fn sync_only(
             Ok(Saved::New(_)) => {
                 forget(queue, entry);
                 left -= 1;
+                note_sent(queue, entry, None);
                 report.delivered.push(entry.title.clone());
                 report.books += usize::from(entry.held == Held::Book);
             }
@@ -1006,6 +1020,7 @@ pub(crate) fn sync_only(
             Ok(Saved::Already(_)) => {
                 forget(queue, entry);
                 left -= 1;
+                note_sent(queue, entry, Some("It was already on your Kobo."));
                 report.already.push(entry.id.clone());
             }
             Err(Missed::Away(reason)) => {
@@ -1037,6 +1052,16 @@ pub const AWAY: &str = "Your Kobo did not answer. It may be asleep or away from 
 /// How long a clip keeps sending before it leaves the rest for later. The
 /// owner, or a browser notification, is waiting on it.
 const SEND_PATIENCE: Duration = Duration::from_secs(60);
+
+/// Writes a landing into the history the Send page shows.
+fn note_sent(queue: &Path, entry: &Waiting, note: Option<&str>) {
+    use crate::sent_history::{record, Entry, Outcome};
+    let mut sent = Entry::now(&entry.title, entry.held.word(), Outcome::Sent);
+    sent.url.clone_from(&entry.url);
+    sent.site.clone_from(&entry.site);
+    sent.note = note.map(str::to_owned);
+    record(queue, &sent);
+}
 
 /// Where one clip ended up.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1178,6 +1203,7 @@ mod tests {
             site: Some("example.org".to_owned()),
             file_name: kobo_article::book::file_name(title),
             epub: format!("book of {title}").into_bytes(),
+            url: Some(format!("https://example.org/{title}")),
         }
     }
 

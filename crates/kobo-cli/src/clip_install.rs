@@ -351,12 +351,47 @@ pub fn safari_service(home: &Path) -> PathBuf {
     home.join("Library/Services/Send to Kobo.workflow")
 }
 
-/// The shell the Quick Action runs for each address Safari hands it.
+/// The shell the Quick Action runs with whatever Safari hands it.
+///
+/// Safari hands a service a link's address, a link's words, a selection, or
+/// nothing at all when the service is picked from its own menu, and the
+/// first version took only an input that was itself an address. Anything
+/// else did nothing, said nothing, and looked broken. Now every address in
+/// whatever arrives is sent; with none, the page Safari is showing is; and
+/// with no page either, a notification says what to do. Globbing is off, so
+/// the `?` and `*` in an address are never matched against files.
 pub fn safari_command(kobo: &Path) -> String {
+    let kobo = shell_quote(&kobo.to_string_lossy());
     format!(
-        "for page in \"$@\"; do\n  case \"$page\" in\n    http://*|https://*) {} clip \"$page\" --notify ;;\n  esac\ndone\n",
-        shell_quote(&kobo.to_string_lossy())
+        "set -f\n\
+         found=\n\
+         for given in \"$@\"; do\n\
+         \x20 for page in $(printf '%s\\n' \"$given\" | grep -Eo 'https?://[^[:space:]\"<>]+'); do\n\
+         \x20   found=1\n\
+         \x20   {kobo} clip \"$page\" --notify\n\
+         \x20 done\n\
+         done\n\
+         if [ -z \"$found\" ]; then\n\
+         \x20 page=$(osascript -e 'tell application \"Safari\" to get URL of front document' 2>/dev/null)\n\
+         \x20 case \"$page\" in\n\
+         \x20   http://*|https://*) {kobo} clip \"$page\" --notify ;;\n\
+         \x20   *) osascript -e 'display notification \"Right-click a link and choose Services, then Send to Kobo.\" with title \"Send to Kobo\"' ;;\n\
+         \x20 esac\n\
+         fi\n"
     )
+}
+
+/// The command a Quick Action should run: the installed launcher, which
+/// always starts the current release, when there is one beside this
+/// program's release folder. A release folder's own command stops being the
+/// current one at the next update.
+fn lasting_command(kobo: &Path) -> PathBuf {
+    kobo.parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .map(|root| root.join("launcher/kobo"))
+        .filter(|launcher| launcher.is_file())
+        .unwrap_or_else(|| kobo.to_owned())
 }
 
 fn xml(text: &str) -> String {
@@ -587,7 +622,7 @@ pub fn install(arguments: &[String]) -> Result<(), String> {
         }
         if *browser == Browser::Safari {
             let service = safari_service(&home);
-            for (name, text) in safari_files(&kobo) {
+            for (name, text) in safari_files(&lasting_command(&kobo)) {
                 write(&service.join(name), text.as_bytes())?;
             }
             // Services are read when the menu is next built; this asks for
@@ -919,7 +954,13 @@ mod tests {
     #[test]
     fn the_safari_service_clips_each_address_it_is_given_and_nothing_else() {
         let command = safari_command(Path::new("/opt/kobo"));
-        assert!(command.contains("http://*|https://*) '/opt/kobo' clip \"$page\" --notify"));
+        assert!(command.starts_with("set -f\n"), "{command}");
+        assert!(
+            command.contains("'/opt/kobo' clip \"$page\" --notify"),
+            "{command}"
+        );
+        assert!(command.contains("URL of front document"), "{command}");
+        assert!(command.contains("display notification"), "{command}");
         let [(info_name, info), (flow_name, flow)] = safari_files(Path::new("/opt/a&b/kobo"));
         assert_eq!(info_name, "Contents/Info.plist");
         assert!(info.contains("<string>Send to Kobo</string>"));

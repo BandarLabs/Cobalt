@@ -520,6 +520,19 @@ enum Scenarios {
         return answer
     }
 
+    /// Nothing waiting, and a history of what went and what did not.
+    private static var sendHistory: [String: Any] {
+        var answer = sendAnswer(waiting: [])
+        let now = Int(noon.timeIntervalSince1970)
+        answer["history"] = [
+            ["at": now - 120, "title": "https://hy.tencent.ai/research/hymath", "url": "https://hy.tencent.ai/research/hymath", "kind": "article", "outcome": "failed", "note": "The site answered with a check for people instead of the page, so it could not be read here."],
+            ["at": now - 900, "title": "Making Open-Source Models Reliable Research Assistants for Mathematicians", "url": "https://hy.tencent.ai/research/hymath", "site": "hy.tencent.ai", "kind": "article", "outcome": "sent"],
+            ["at": now - 7_200, "title": "Common kingfisher", "url": "https://en.wikipedia.org/wiki/Common_kingfisher", "site": "en.wikipedia.org", "kind": "article", "outcome": "sent", "note": "It was already on your Kobo."],
+            ["at": now - 90_000, "title": "Middlemarch", "kind": "book", "outcome": "sent"],
+        ] as [[String: Any]]
+        return answer
+    }
+
     private static var sendReady: StandIn.Reply { ok(sendAnswer(waiting: threeWaiting)) }
     private static var sendIdle: [String: StandIn.Reply] {
         ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(waiting: []))]
@@ -867,6 +880,7 @@ enum Scenarios {
                 desk.dropping = true
             }),
             Scenario(name: "send-nothing-waiting", place: .send, routes: sendIdle, act: { store, _ in await store.loadSend() }),
+            Scenario(name: "send-history", place: .send, routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendHistory)], act: { store, _ in await store.loadSend() }),
             Scenario(name: "send-background-on", place: .send, routes: with(sendBase, ["GET /api/send": ok(sendAnswer(waiting: threeWaiting, background: true))]), act: { store, _ in await store.loadSend() }),
             Scenario(name: "send-background-refused", place: .send, routes: with(sendBase, ["POST /api/send/background": refuse(500, "failed", "The system would not start background sending (launchctl bootstrap failed). Keep kobo queue watch running instead, or leave the Cobalt window open.")]), act: { store, _ in
                 await store.loadSend()
