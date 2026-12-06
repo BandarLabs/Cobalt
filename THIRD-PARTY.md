@@ -201,6 +201,7 @@ The example applications talk to services this project does not own.
 | `arxiv` | arXiv API and HTML papers | Public, unauthenticated |
 | `zotero-reader` | Zotero web API | Owner's account, using a runtime-held API key |
 | `readeck` | Readeck API | Owner-supplied HTTPS service using a runtime-held token |
+| `linkwarden` | Linkwarden REST API | Owner-supplied HTTPS service (Linkwarden Cloud or self-hosted) using a runtime-held access token; Linkwarden is AGPL-3.0 and no Linkwarden code or artwork is included |
 | `rss` | Feedsearch | Public; the search screen carries the attribution its terms ask for |
 | `calibre-web` | calibre-web or calibre content-server OPDS | Owner-supplied HTTPS service; optional HTTP Basic credential |
 | `fanshelf` | Archive of Our Own public work pages | Public, unauthenticated lookups with an identifying user agent |
