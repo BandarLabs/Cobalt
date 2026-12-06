@@ -24,6 +24,7 @@
 //! goes before either opening something or changing the query.
 
 mod atom;
+mod tex;
 
 use atom::{Paper, Results};
 use kobo_bookview::offline::{Heard, Keeper, NO_ROOM};

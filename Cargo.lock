@@ -984,6 +984,7 @@ dependencies = [
  "kobo-read",
  "kobo-sdk",
  "kobo-xml",
+ "unicode-normalization",
 ]
 
 [[package]]
