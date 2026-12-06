@@ -119,6 +119,12 @@ public final class Client: Sendable {
         try await (change("/api/reader/find", [:]) as JobStarted).job
     }
 
+    /// Looks for every saved reader on this Wi-Fi, and saves the address
+    /// any of them has moved to. Takes a few seconds.
+    public func findSavedReaders() async throws -> FoundAnswer {
+        try await change("/api/readers/find", [:])
+    }
+
     public func renameReader(_ name: String, to new: String) async throws -> [SavedLink] {
         try await (change("/api/readers/rename", ["name": .text(name), "to": .text(new)]) as SavedAnswer).saved
     }

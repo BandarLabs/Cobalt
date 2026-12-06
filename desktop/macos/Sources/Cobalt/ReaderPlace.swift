@@ -94,14 +94,31 @@ private struct NoReader: View {
                     }
                 }
             case .none, .present:
-                title("A reader", screen: .blank, present: false, headline: "No reader is connected.")
+                if let near = onWifi {
+                    title("A reader", screen: .blank, present: false, headline: "\(near) is on Wi-Fi.")
+                } else {
+                    title("A reader", screen: .blank, present: false, headline: "No reader is connected.")
+                }
                 if !store.reader.notice.isEmpty {
                     Note(store.reader.notice, kind: .done)
                 }
-                Prose("Plug in your Kobo with a cable that carries data and tap Connect on its screen.")
+                if onWifi != nil {
+                    Prose("Send reaches it over Wi-Fi. To install or update Cobalt, plug it in with a cable that carries data.")
+                } else {
+                    Prose("Plug in your Kobo with a cable that carries data and tap Connect on its screen.")
+                }
                 SavedReaders()
+                    .task { await store.lookForSavedReaders() }
             }
         }
+    }
+
+    /// The first saved reader found on Wi-Fi, by name.
+    private var onWifi: String? {
+        store.saved.first { link in
+            if case .at = store.reader.onWifi[link.name] { return true }
+            return false
+        }?.name
     }
 
     private func title(_ model: String, screen: ReaderDrawing.Screen, present: Bool, headline: String) -> some View {

@@ -236,6 +236,10 @@ struct SavedReaders: View {
                             Text("Connected")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
+                        } else if let place = store.reader.onWifi[link.name] {
+                            Text(wifi(place))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 8)
                         Button("Rename…") { Questions.askToRename(link.name, store: store) }
@@ -247,11 +251,27 @@ struct SavedReaders: View {
                     .padding(.vertical, 9)
                 }
                 Divider().overlay(Paper.rule)
-                Button("Add Another Reader") { desk.addingReader = true }
-                    .padding(.top, 12)
+                HStack(spacing: 10) {
+                    if store.saved.contains(where: { $0.volume == nil }) {
+                        Button("Look Again") { Task { await store.lookForSavedReaders(again: true) } }
+                            .disabled(store.reader.onWifi.values.contains(.looking))
+                            .help("Look for the saved readers on this Wi-Fi")
+                    }
+                    Button("Add Another Reader") { desk.addingReader = true }
+                }
+                .padding(.top, 12)
             }
             .padding(.top, 10)
         }
+    }
+}
+
+/// What a saved reader's row says about it on Wi-Fi.
+private func wifi(_ place: WifiPlace) -> String {
+    switch place {
+    case .looking: return "Looking on Wi-Fi…"
+    case .at(let address): return "On Wi-Fi at \(address)"
+    case .missing: return "Not found on this Wi-Fi"
     }
 }
 

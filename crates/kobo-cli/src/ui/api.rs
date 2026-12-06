@@ -126,6 +126,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "POST",
+        path: "/api/readers/find",
+        handle: find_saved_readers,
+    },
+    Route {
+        method: "POST",
         path: "/api/readers/rename",
         handle: rename_reader,
     },
@@ -288,6 +293,9 @@ pub type Attached = Box<dyn Fn() -> Option<usize> + Send + Sync>;
 /// looked for on.
 pub type Network = Box<dyn Fn() -> bool + Send + Sync>;
 
+/// How the saved readers are looked for on this network.
+pub type Locate = Box<dyn Fn() -> Vec<readers::Located> + Send + Sync>;
+
 /// How the installed host that is selected now is read.
 pub type Host = Box<dyn Fn() -> Option<crate::InstalledHost> + Send + Sync>;
 
@@ -325,6 +333,8 @@ pub struct Machine {
     pub blocked: Blocked,
     pub attached: Attached,
     pub network: Network,
+    /// Looks for every saved reader on this Wi-Fi and saves new addresses.
+    pub locate: Locate,
     pub home: PathBuf,
     /// The companion's own folder: saved readers, the clip queue, the
     /// extension.
@@ -434,6 +444,7 @@ impl Machine {
             blocked,
             attached: Box::new(surroundings::kobos_attached),
             network: Box::new(|| crate::connect::local_subnet().is_some()),
+            locate: Box::new(readers::find_all),
             home: kobo_abi::home_directory().unwrap_or_default(),
             config: delivery::config_root(),
             backups: crate::backup::root()?,
@@ -1046,6 +1057,27 @@ fn find_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         None,
         || {},
     )
+}
+
+/// `POST /api/readers/find`: looks for every saved reader on this Wi-Fi.
+///
+/// A reader takes a new address from the router whenever it pleases, and
+/// the window only ever looked at the cable, so a reader on the next desk
+/// read as no reader at all. This is the search every command already makes
+/// before it acts on a reader by name, asked for all of them at once, and it
+/// saves any address that changed. It takes a few seconds and changes
+/// nothing on a reader.
+fn find_saved_readers(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    if let Err(refusal) = request.json() {
+        return refusal;
+    }
+    let machine = &shared.machine;
+    let found: Vec<Value> = (machine.locate)()
+        .iter()
+        .map(readers::Located::json)
+        .collect();
+    let saved = arrival::saved(&saved_readers(machine), &(machine.readers)());
+    Response::ok(&json!({ "found": found, "saved": saved }))
 }
 
 /// `POST /api/readers/rename`: gives a saved reader another name.

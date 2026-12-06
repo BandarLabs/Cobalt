@@ -264,6 +264,7 @@ impl SavedReader {
 
 const USAGE: &str = "\
 usage: kobo readers [list] [--json]
+       kobo readers find [--json]
        kobo readers rename NAME NEW_NAME
        kobo readers forget NAME
        kobo readers eject [--volume PATH]
@@ -274,6 +275,11 @@ The readers saved on this computer, which commands reach by name with
   list     The saved readers, with the address each last answered from. This
            is what kobo readers prints with nothing after it. --json prints
            it for a program.
+  find     Look for each saved reader on this Wi-Fi and save the address it
+           answers from now, which is how a reader that took a new address
+           is found again. Only a network a reader has been seen on is
+           searched. A reader that is asleep or on another network is
+           reported as not found. --json prints it for a program.
   rename   Give a saved reader another name. Nothing on the reader changes,
            and it does not have to be awake.
   forget   Take a reader out of the ones saved here. The reader keeps Cobalt
@@ -310,6 +316,14 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         }
         ["--json"] | ["list", "--json"] => {
             list(true);
+            Ok(())
+        }
+        ["find"] => {
+            print_found(&find_all(), false);
+            Ok(())
+        }
+        ["find", "--json"] => {
+            print_found(&find_all(), true);
             Ok(())
         }
         ["rename", name, to] => {
@@ -353,6 +367,101 @@ fn not_saved(name: &str, why: Option<String>) -> String {
             )
         })
     })
+}
+
+/// Where one saved reader answered, or that it did not.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Located {
+    pub nickname: String,
+    /// The address it answers from now; none when it was not found.
+    pub address: Option<String>,
+    /// The address it was saved at before, when it has moved.
+    pub moved_from: Option<String>,
+}
+
+impl Located {
+    /// The answer as the window and `--json` are given it: names and
+    /// addresses, never a serial.
+    #[must_use]
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.nickname,
+            "address": self.address,
+            "moved_from": self.moved_from,
+        })
+    }
+}
+
+/// Looks for every saved reader on this network, saving any new address.
+///
+/// The same search a command makes before it acts on a reader by name: the
+/// saved addresses first, then, only on a network the reader has been seen
+/// on, every address that answers, matched by serial. Nothing is ever taken
+/// for the reader because it is the first Kobo found.
+#[must_use]
+pub fn find_all() -> Vec<Located> {
+    let store = Store::load(&store_path()).unwrap_or_default();
+    store
+        .readers
+        .iter()
+        .map(|reader| {
+            let before = reader.addresses.first().cloned();
+            let address = crate::targets::resolve_nickname_now(&reader.nickname).ok();
+            // A reader can answer at an address saved earlier but not first,
+            // and the search does not reorder those. Putting it first is what
+            // makes the next search start there and stop calling it moved.
+            if let Some(address) = &address {
+                let path = store_path();
+                if let Ok(mut fresh) = Store::load(&path) {
+                    fresh.remember(&reader.serial, address, None);
+                    let _ = fresh.save(&path);
+                }
+            }
+            Located {
+                nickname: reader.nickname.clone(),
+                moved_from: before
+                    .filter(|before| address.as_ref().is_some_and(|now| now != before)),
+                address,
+            }
+        })
+        .collect()
+}
+
+fn print_found(found: &[Located], as_json: bool) {
+    if as_json {
+        let readers: Vec<serde_json::Value> = found.iter().map(Located::json).collect();
+        crate::console::Console::print_json("readers", &serde_json::json!({ "readers": readers }));
+        return;
+    }
+    if found.is_empty() {
+        println!("No reader is saved. {}", crate::targets::SAVE_A_READER);
+        return;
+    }
+    for line in found_lines(found) {
+        println!("{line}");
+    }
+}
+
+/// One line per reader, names lined up.
+fn found_lines(found: &[Located]) -> Vec<String> {
+    let width = found
+        .iter()
+        .map(|reader| reader.nickname.chars().count())
+        .max()
+        .unwrap_or(0);
+    found
+        .iter()
+        .map(|reader| {
+            let name = format!("{:width$}", reader.nickname);
+            match (&reader.address, &reader.moved_from) {
+                (Some(address), Some(before)) => format!("{name}  {address}  (was {before})"),
+                (Some(address), None) => format!("{name}  {address}"),
+                (None, _) => format!(
+                    "{name}  not found on this Wi-Fi. Wake it, and check it is on the same network."
+                ),
+            }
+        })
+        .collect()
 }
 
 fn list(as_json: bool) {
@@ -523,6 +632,45 @@ pub fn resolve_saved(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `kobo readers find` prints: the address now, the one it moved
+    /// from, or that it was not found, with the names lined up.
+    #[test]
+    fn found_readers_say_where_they_are_and_where_they_were() {
+        let found = [
+            Located {
+                nickname: "clara".into(),
+                address: Some("192.168.1.23".into()),
+                moved_from: Some("192.168.1.11".into()),
+            },
+            Located {
+                nickname: "libra2".into(),
+                address: Some("192.168.1.40".into()),
+                moved_from: None,
+            },
+            Located {
+                nickname: "sage".into(),
+                address: None,
+                moved_from: None,
+            },
+        ];
+        assert_eq!(
+            found_lines(&found),
+            [
+                "clara   192.168.1.23  (was 192.168.1.11)",
+                "libra2  192.168.1.40",
+                "sage    not found on this Wi-Fi. Wake it, and check it is on the same network.",
+            ]
+        );
+        assert_eq!(
+            found[0].json(),
+            serde_json::json!({"name": "clara", "address": "192.168.1.23", "moved_from": "192.168.1.11"})
+        );
+        assert_eq!(
+            found[2].json(),
+            serde_json::json!({"name": "sage", "address": null, "moved_from": null})
+        );
+    }
 
     fn words(input: &[&str]) -> Vec<String> {
         input.iter().map(|&word| word.to_owned()).collect()
