@@ -1709,16 +1709,34 @@ impl TopBar {
 /// because they are different things: a bar says where you are among places
 /// you could be, and this says there is one way off this screen. A bar of one
 /// is refused everywhere else in this layer for exactly that reason.
+///
+/// It can hold a second control beside the first, for a list whose two
+/// controls belong together, such as what a list covers and the order it is
+/// in. Two at most: the band is one row, and a third would leave none of them
+/// wide enough to read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BottomAction {
     pub id: NodeId,
     pub action: BarAction,
+    /// A second control, drawn to the right of the first at the same width.
+    pub beside: Option<BarAction>,
 }
 
 impl BottomAction {
     #[must_use]
     pub const fn new(id: NodeId, action: BarAction) -> Self {
-        Self { id, action }
+        Self {
+            id,
+            action,
+            beside: None,
+        }
+    }
+
+    /// The same band, with `action` beside the first control.
+    #[must_use]
+    pub fn with_beside(mut self, action: BarAction) -> Self {
+        self.beside = Some(action);
+        self
     }
 }
 
@@ -3557,46 +3575,96 @@ fn layout_bottom_action(bottom: &BottomAction, metrics: &DisplayMetrics, layout:
     let y = top
         .saturating_add(rule)
         .saturating_add((band - rule - height) / 2);
+    match &bottom.beside {
+        None => layout_band_button(
+            bottom.id,
+            &bottom.action,
+            (margin, y, width, height),
+            false,
+            metrics,
+            layout,
+        ),
+        Some(beside) => {
+            // Two controls share the row at the same width, the gap between
+            // them the one a row of buttons keeps everywhere else.
+            let gap = metrics.space(Space::Small);
+            let each = max(1, (width - gap) / 2);
+            layout_band_button(
+                bottom.id,
+                &bottom.action,
+                (margin, y, each, height),
+                true,
+                metrics,
+                layout,
+            );
+            let right = margin + each + gap;
+            layout_band_button(
+                bottom.id,
+                beside,
+                (right, y, margin + width - right, height),
+                true,
+                metrics,
+                layout,
+            );
+        }
+    }
+}
+
+/// One control in the bottom band, with its mark beside the word, in the
+/// `(x, y, width, height)` it is given. `paired` is a control sharing the band.
+fn layout_band_button(
+    id: NodeId,
+    action: &BarAction,
+    (x, y, width, height): (i32, i32, i32, i32),
+    paired: bool,
+    metrics: &DisplayMetrics,
+    layout: &mut Layout,
+) {
     let inset = if legacy_typography() {
         16
     } else {
         metrics.tenth_mm(BUTTON_HORIZONTAL_PADDING_TENTH_MM)
     };
+    let side = height * 2 / 5;
+    let gap = metrics.space(Space::Small);
+    // Sharing the band, a mark takes its own room out of the word's, so a
+    // half-width control never draws its word under its mark. Alone it has
+    // the width for both, and the band is laid out exactly as it always was.
+    let marked = if paired && action.glyph.is_some() {
+        side + gap
+    } else {
+        0
+    };
     let label_width = if legacy_typography() {
-        width - 32
+        width - 32 - marked
     } else {
         width
             .saturating_sub(inset.saturating_mul(2))
+            .saturating_sub(marked)
             .min(metrics.readable_width())
     };
-    let label = one_line(&bottom.action.label, label_width, FontSize::Body);
+    let label = one_line(&action.label, max(1, label_width), FontSize::Body);
     layout.nodes.push(LayoutNode {
-        id: bottom.id,
+        id,
         rect: Rect {
-            x: margin,
+            x,
             y,
             width,
             height,
         },
-        kind: LayoutKind::Button(
-            bottom.action.action,
-            ControlState::Enabled,
-            Emphasis::Normal,
-        ),
+        kind: LayoutKind::Button(action.action, ControlState::Enabled, Emphasis::Normal),
         text_lines: vec![label.clone()],
     });
     // The mark sits beside the centred word rather than replacing it. A bar
     // this wide has room for both, and the band is often the only way off a
     // screen, so it is the last place to make somebody guess.
-    if let Some(glyph) = bottom.action.glyph {
+    if let Some(glyph) = action.glyph {
         let (text_width, _) = measure_text(&label, FontSize::Body);
-        let side = height * 2 / 5;
-        let gap = metrics.space(Space::Small);
-        let text_left = margin + (width - text_width) / 2;
+        let text_left = x + (width - text_width) / 2;
         layout.nodes.push(LayoutNode {
-            id: bottom.id,
+            id,
             rect: Rect {
-                x: text_left.saturating_sub(gap + side).max(margin),
+                x: text_left.saturating_sub(gap + side).max(x),
                 y: y + (height - side) / 2,
                 width: side,
                 height: side,

@@ -148,6 +148,45 @@ fn a_picker_names_its_value_and_ticks_it_in_the_menu() {
         .is_empty());
 }
 
+/// A picker in the bottom band sits beside the band's own control, names its
+/// value there, and opens its menu above it.
+#[test]
+fn a_bottom_picker_sits_beside_the_bands_control_and_opens_above_it() {
+    let options = [("newest", "Newest"), ("relevant", "Relevant")];
+    let shut = ScreenBuilder::new("list")
+        .bottom_action_marked("window", "Any time", kobo_ui::Glyph::Filter)
+        .bottom_picker("sort", "Sort", false, 1, options)
+        .build();
+    let band = shut.bottom_action.clone().expect("a band");
+    assert_eq!(band.action.label, "Any time");
+    assert_eq!(
+        band.beside.expect("a second control").label,
+        "Sort: Relevant"
+    );
+    assert!(shut.overlay.is_none());
+
+    let open = ScreenBuilder::new("list")
+        .bottom_action_marked("window", "Any time", kobo_ui::Glyph::Filter)
+        .bottom_picker("sort", "Sort", true, 1, options)
+        .build();
+    let metrics = Context::default().metrics();
+    let layout = open.layout_with(&metrics, &Chrome::default());
+    let sort = layout
+        .rect_of_action(action_id("sort"))
+        .expect("the sort control");
+    for name in ["newest", "relevant"] {
+        let option = layout.rect_of_action(action_id(name)).expect(name);
+        assert!(
+            option.y + option.height <= sort.y,
+            "{name} is not above the band"
+        );
+    }
+    assert!(open
+        .diagnostics(&metrics, &Chrome::default())
+        .issues
+        .is_empty());
+}
+
 #[test]
 fn a_command_never_wraps_inside_a_flag() {
     let screen = ScreenBuilder::new("setup")
