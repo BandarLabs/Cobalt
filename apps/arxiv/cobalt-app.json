@@ -8,6 +8,6 @@
   "capabilities": [
     "network"
   ],
-  "release_notes": "Latest mailing lists the papers in arXiv's newest announcement. Listings load 100 papers at a time, and Older papers adds to the list instead of replacing it. Names and titles typed with TeX accents and braces show as plain text.",
+  "release_notes": "Latest mailing shows arXiv's newest announcement. Listings load 100 papers and Older papers adds to them. Search matches all words, takes au: and ti:, and sorts by newest or relevance. TeX in names shows as text.",
   "page_description": "Browse the newest arXiv preprints in any category, grouped under arXiv's own headings, or search the archive, then read the abstract and the paper's HTML rendering on the panel instead of downloading a PDF. Keep preprints with their figures for offline reading on your Kobo. Preprints is an unofficial reader and is not affiliated with or endorsed by arXiv. Thank you to arXiv for use of its open access interoperability."
 }

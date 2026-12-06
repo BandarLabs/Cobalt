@@ -361,24 +361,72 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// Wraps a search in quotes when it is more than one word.
+/// The fields arXiv's search reads, written `au:hinton` or `ti:"capsule networks"`.
+const FIELDS: &[&str] = &["ti", "au", "abs", "co", "jr", "cat", "rn", "id", "all"];
+
+/// Whether a search is written in arXiv's own syntax: a field or an operator.
 ///
-/// arXiv reads an unquoted space as `OR`: `all:machine learning` comes back
-/// from the API as the query `all:machine OR all:learning`, which is every
-/// paper containing either word and is not what anybody typing two words
-/// meant. Quoting asks for the phrase, which is.
+/// Someone who types `au:hinton AND ti:capsule` knows the syntax and means
+/// it, so it goes to arXiv as typed. The operators are capitals, as arXiv
+/// writes them, so "salt and pepper noise" is still words.
+fn written_in_syntax(words: &str) -> bool {
+    words.split_whitespace().any(|token| {
+        matches!(token, "AND" | "OR" | "ANDNOT")
+            || FIELDS.iter().any(|field| {
+                token
+                    .trim_start_matches('(')
+                    .strip_prefix(field)
+                    .is_some_and(|rest| rest.starts_with(':'))
+            })
+    })
+}
+
+/// The `search_query` for words somebody typed.
 ///
-/// A quote somebody typed themselves is dropped rather than escaped. There is
-/// no escape for it in the API's syntax, and an unbalanced one turns the rest
-/// of the query into nonsense.
-fn phrase(words: &str) -> String {
-    let cleaned = words.replace('"', " ");
-    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    if cleaned.contains(' ') {
-        format!("\"{cleaned}\"")
+/// Plain words must all appear, in any order: `all:quantum AND all:error`.
+/// arXiv reads a bare space as `OR`, which was every paper with either word,
+/// and the phrase this used to send instead missed "error correction for
+/// quantum codes" when the search was "quantum error correction". Words in
+/// quotes stay a phrase. A search in arXiv's own syntax goes as typed.
+///
+/// A quote left open has no escape in the API's syntax and turns the rest of
+/// the query into nonsense, so an unbalanced one is dropped.
+fn search_terms(words: &str) -> String {
+    let words = if words.matches('"').count() % 2 == 1 {
+        words.replace('"', " ")
     } else {
-        cleaned
+        words.to_owned()
+    };
+    if written_in_syntax(&words) {
+        let typed = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        return escape(&typed).replace("%3A", ":");
     }
+    let mut terms: Vec<String> = Vec::new();
+    for (index, part) in words.split('"').enumerate() {
+        let inside_quotes = index % 2 == 1;
+        let pieces: Vec<&str> = part.split_whitespace().collect();
+        if pieces.is_empty() {
+            continue;
+        }
+        if inside_quotes {
+            terms.push(pieces.join(" "));
+        } else {
+            terms.extend(pieces.iter().map(|piece| (*piece).to_owned()));
+        }
+    }
+    terms
+        .iter()
+        .map(|term| {
+            // A phrase, or a word with a colon arXiv would read as a field,
+            // goes in quotes.
+            if term.contains([' ', ':']) {
+                format!("all:{}", escape(&format!("\"{term}\"")))
+            } else {
+                format!("all:{}", escape(term))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(&escape(" AND "))
 }
 
 /// What a listing is a listing of.
@@ -606,7 +654,7 @@ impl Query {
     fn expression(&self, window: Window, now: u64) -> String {
         let subject = match self {
             Self::Subject { code, .. } => format!("cat:{}", escape(code)),
-            Self::Words(words) => format!("all:{}", escape(&phrase(words))),
+            Self::Words(words) => search_terms(words),
         };
         // A window narrows whichever question was asked, so it is an AND
         // against the term rather than a term of its own.
@@ -779,6 +827,15 @@ struct Arxiv {
     /// Subject codes the reader follows, pinned to the top of the subject
     /// list in the order they were followed.
     followed: Vec<String>,
+    /// Whether the search on screen lists by relevance rather than newest
+    /// first.
+    relevant: bool,
+    /// The order a newly typed search lists in, the last one chosen.
+    prefer_relevant: bool,
+    /// The saved searches that list by relevance.
+    relevant_saved: Vec<String>,
+    /// Whether the sort menu is hanging from its chip.
+    sort_open: bool,
     saved_page: usize,
     /// Whether the saved list is removing rather than running: Manage turns
     /// every row into the removal of itself, and Done turns them back.
@@ -841,6 +898,13 @@ const LIBRARY_KEY: &str = "library";
 /// The store keys the saved searches and the followed subjects are written
 /// under.
 const SEARCHES_KEY: &str = "searches";
+/// The saved searches that list by relevance rather than newest first.
+///
+/// Kept apart from the list of searches, so a version of the app that does
+/// not know about order still reads every saved search.
+const RELEVANT_KEY: &str = "searches-relevant";
+/// The order a new search lists in: whichever was chosen last.
+const ORDER_KEY: &str = "search-order";
 const FOLLOWED_KEY: &str = "followed";
 
 /// How many saved searches and followed subjects each list holds. A saved
@@ -1014,6 +1078,9 @@ const SAVED: &str = "saved";
 const MANAGE: &str = "manage";
 const DONE: &str = "done";
 const SAVE_SEARCH: &str = "save-search";
+const SORT: &str = "sort";
+const SORT_NEWEST: &str = "sort-newest";
+const SORT_RELEVANT: &str = "sort-relevant";
 const FOLLOW: &str = "follow";
 const UNFOLLOW: &str = "unfollow";
 const SSEARCH: &str = "ssearch-";
@@ -1101,9 +1168,14 @@ impl Arxiv {
             _ => (
                 format!(
                     "{}?search_query={}&start={offset}&max_results={PAGE}\
-                     &sortBy=submittedDate&sortOrder=descending",
+                     &sortBy={}&sortOrder=descending",
                     api_base(),
-                    query.expression(self.window, self.listing_moment())
+                    query.expression(self.window, self.listing_moment()),
+                    if self.relevant && matches!(query, Query::Words(_)) {
+                        "relevance"
+                    } else {
+                        "submittedDate"
+                    }
                 ),
                 LISTING_BYTES,
             ),
@@ -1622,6 +1694,23 @@ impl Arxiv {
             .build()
     }
 
+    /// The sort dropdown above a search's results.
+    ///
+    /// A search can be read newest first or most relevant first. A subject
+    /// is a stream of new papers, where relevance has no meaning.
+    fn sort_picker(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        if !matches!(self.query, Some(Query::Words(_))) || self.papers.is_empty() {
+            return screen;
+        }
+        screen.picker(
+            SORT,
+            "Sort",
+            self.sort_open,
+            usize::from(self.relevant),
+            [(SORT_NEWEST, "Newest"), (SORT_RELEVANT, "Relevant")],
+        )
+    }
+
     fn listing(&self, context: &Context) -> Screen {
         let title = self
             .query
@@ -1656,6 +1745,7 @@ impl Arxiv {
         // one button is both the way to change the reach of the listing and
         // the only place that says what the reach currently is.
         let narrowing = (WINDOW, self.window.label(), Glyph::Filter);
+        screen = self.sort_picker(screen);
         if self.papers.is_empty() {
             return screen
                 .splash(
@@ -2208,8 +2298,53 @@ impl Arxiv {
             ));
             return;
         }
+        let words = words.clone();
         self.saved.insert(0, words.clone());
         context.store().save(SEARCHES_KEY, encode_list(&self.saved));
+        if self.relevant && !self.relevant_saved.contains(&words) {
+            self.relevant_saved.push(words);
+            self.save_relevant(context);
+        }
+    }
+
+    fn save_relevant(&mut self, context: &mut Context) {
+        self.relevant_saved
+            .retain(|words| self.saved.contains(words));
+        context
+            .store()
+            .save(RELEVANT_KEY, encode_list(&self.relevant_saved));
+    }
+
+    /// Lists the search on screen in the order chosen from the sort menu,
+    /// asking arXiv again from the first result.
+    fn choose_order(&mut self, context: &mut Context, relevant: bool) {
+        self.sort_open = false;
+        if relevant == self.relevant {
+            return;
+        }
+        self.relevant = relevant;
+        self.prefer_relevant = relevant;
+        context.store().save(
+            ORDER_KEY,
+            if relevant {
+                b"relevant".to_vec()
+            } else {
+                b"newest".to_vec()
+            },
+        );
+        let Some(Query::Words(words)) = self.query.clone() else {
+            return;
+        };
+        // A saved search is this listing, so it keeps the order chosen here.
+        if self.saved.contains(&words) {
+            self.relevant_saved.retain(|saved| saved != &words);
+            if relevant {
+                self.relevant_saved.push(words.clone());
+            }
+            self.save_relevant(context);
+        }
+        self.listing_page = 0;
+        self.ask_listing(context, Query::Words(words), 0);
     }
 
     /// Follows the listing's subject, pinning it to the top of the list.
@@ -2446,6 +2581,8 @@ impl KoboApp for Arxiv {
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(LIBRARY_KEY);
         context.store().load(SEARCHES_KEY);
+        context.store().load(RELEVANT_KEY);
+        context.store().load(ORDER_KEY);
         context.store().load(FOLLOWED_KEY);
         self.keeper.start(context);
         self.show(context);
@@ -2461,6 +2598,7 @@ impl KoboApp for Arxiv {
                     self.papers.clear();
                     self.group = None;
                     self.view = View::Listing;
+                    self.relevant = self.prefer_relevant;
                     self.ask_listing(context, Query::Words(typed), 0);
                 }
                 // Backing out of the keyboard is Back from the search, which
@@ -2507,6 +2645,18 @@ impl KoboApp for Arxiv {
                 self.show(context);
                 return;
             }
+        }
+
+        // The sort menu answers first while it is open: a tap that misses it
+        // arrives as Back and only closes it.
+        if self.sort_open || action == action_id(SORT) {
+            if action == action_id(SORT_NEWEST) || action == action_id(SORT_RELEVANT) {
+                self.choose_order(context, action == action_id(SORT_RELEVANT));
+            } else {
+                self.sort_open = action == action_id(SORT) && !self.sort_open;
+            }
+            self.show(context);
+            return;
         }
 
         if action == ActionId::BACK {
@@ -2775,10 +2925,12 @@ impl KoboApp for Arxiv {
                 if self.managing {
                     self.saved.remove(index);
                     context.store().save(SEARCHES_KEY, encode_list(&self.saved));
+                    self.save_relevant(context);
                     self.show(context);
                     return;
                 }
                 let words = self.saved[index].clone();
+                self.relevant = self.relevant_saved.contains(&words);
                 self.papers.clear();
                 self.group = None;
                 self.listing_page = 0;
@@ -2925,6 +3077,10 @@ impl KoboApp for Arxiv {
             } else if key == SEARCHES_KEY {
                 self.saved = value.as_deref().map(decode_list).unwrap_or_default();
                 self.show(context);
+            } else if key == RELEVANT_KEY {
+                self.relevant_saved = value.as_deref().map(decode_list).unwrap_or_default();
+            } else if key == ORDER_KEY {
+                self.prefer_relevant = value.as_deref() == Some(b"relevant".as_slice());
             } else if key == FOLLOWED_KEY {
                 self.followed = value.as_deref().map(decode_list).unwrap_or_default();
                 self.show(context);
@@ -3176,7 +3332,8 @@ mod tests {
         UNFOLLOW, WINDOW,
     };
     use super::{
-        civil, days_from_civil, eastern_behind, mailing, nth_sunday, DAY, HOUR, MORE, PAGE,
+        civil, days_from_civil, eastern_behind, mailing, nth_sunday, DAY, HOUR, MORE, ORDER_KEY,
+        PAGE, SORT, SORT_RELEVANT,
     };
     use super::{group_subjects, GROUP, GROUPS, LIBRARY, SUBJECT};
     use crate::atom::Paper;
@@ -4367,36 +4524,64 @@ mod tests {
         }
     }
 
-    /// Two words meant both words, not either.
+    /// Two words mean both words, in any order, not either and not only the
+    /// phrase.
     ///
     /// arXiv reads an unquoted space as `OR` -- the API echoes the query back
-    /// as `all:machine OR all:learning` -- so searching for two words used to
-    /// return every paper containing either of them, which reads as search
-    /// being broken.
+    /// as `all:machine OR all:learning` -- which reads as search being broken.
+    /// The phrase sent after that missed papers with the words in another
+    /// order.
     #[test]
-    fn a_search_for_two_words_asks_for_the_phrase_rather_than_either_word() {
+    fn a_search_for_two_words_asks_for_both_words() {
         let two = Query::Words("machine learning".into());
         assert_eq!(
             two.expression(Window::Any, 20_000),
-            "all:%22machine%20learning%22"
+            "all:machine%20AND%20all:learning"
         );
-        // One word needs no quoting, and quoting it would only make the URL
-        // longer and the query stricter than it was asked to be.
         assert_eq!(
             Query::Words("transformer".into()).expression(Window::Any, 20_000),
             "all:transformer"
         );
-        // Whatever somebody typed, the query has to stay balanced.
-        let hostile = Query::Words("say \"hello\" there".into()).expression(Window::Any, 20_000);
+        // Words in quotes stay a phrase, beside words that do not.
         assert_eq!(
-            hostile.matches("%22").count() % 2,
-            0,
-            "unbalanced: {hostile}"
+            Query::Words("\"error correction\" quantum".into()).expression(Window::Any, 0),
+            "all:%22error%20correction%22%20AND%20all:quantum"
         );
-        assert_eq!(hostile, "all:%22say%20hello%20there%22");
-        // And a window still narrows a phrase.
+        // A quote left open is dropped, so the query stays balanced.
+        let hostile = Query::Words("say \"hello there".into()).expression(Window::Any, 0);
+        assert_eq!(hostile, "all:say%20AND%20all:hello%20AND%20all:there");
+        // A colon arXiv would read as a field is quoted when it is not one.
+        assert_eq!(
+            Query::Words("BERT: revisited".into()).expression(Window::Any, 0),
+            "all:%22BERT%3A%22%20AND%20all:revisited"
+        );
+        // And a window still narrows the words.
         let narrowed = two.expression(Window::Week, 20_000 * DAY);
-        assert!(narrowed.starts_with("all:%22machine%20learning%22%20AND%20"));
+        assert!(narrowed.starts_with("all:machine%20AND%20all:learning%20AND%20"));
+    }
+
+    /// A search in arXiv's own syntax goes as typed, so `au:` and `ti:` and
+    /// the operators work for anyone who knows them.
+    #[test]
+    fn a_search_in_arxivs_syntax_goes_as_typed() {
+        assert_eq!(
+            Query::Words("au:hinton AND ti:capsule".into()).expression(Window::Any, 0),
+            "au:hinton%20AND%20ti:capsule"
+        );
+        assert_eq!(
+            Query::Words("abs:\"diffusion model\" ANDNOT cat:cs.CV".into())
+                .expression(Window::Any, 0),
+            "abs:%22diffusion%20model%22%20ANDNOT%20cat:cs.CV"
+        );
+        assert_eq!(
+            Query::Words("(au:smith OR au:jones)".into()).expression(Window::Any, 0),
+            "%28au:smith%20OR%20au:jones%29"
+        );
+        // Lower-case "and" is a word, not an operator.
+        assert_eq!(
+            Query::Words("salt and pepper".into()).expression(Window::Any, 0),
+            "all:salt%20AND%20all:and%20AND%20all:pepper"
+        );
     }
 
     #[test]
@@ -5335,6 +5520,71 @@ mod tests {
         assert_eq!(runner.app().total, 0);
     }
 
+    /// A search can be sorted from a dropdown above its results: Relevant asks
+    /// arXiv to rank, the choice carries to the next search, and a saved
+    /// search keeps the order it was saved with. A subject has no dropdown.
+    #[test]
+    fn a_search_sorts_by_relevance_from_its_dropdown() {
+        let mut runner = AppRunner::new(Arxiv {
+            saved: vec!["qubits".to_owned()],
+            ..Arxiv::default()
+        });
+        runner.start();
+        let _ = runner.action(action_id(SAVED));
+        let commands = runner.action(action_id(&format!("{SSEARCH}0")));
+        let url = fetched_url(&commands).expect("no search was asked for");
+        assert!(url.contains("sortBy=submittedDate"), "{url}");
+        let first = runner.app().task.expect("no search in flight").0;
+        runner.task_outcome(first, TaskOutcome::Completed(atom_batch(250, 0, PAGE)));
+        let screen = runner.app().listing(&runner.context());
+        assert!(
+            format!("{screen:?}").contains("Sort: Newest"),
+            "a search has no sort dropdown"
+        );
+
+        let _ = runner.action(action_id(SORT));
+        assert!(runner.app().sort_open);
+        let commands = runner.action(action_id(SORT_RELEVANT));
+        assert!(!runner.app().sort_open, "choosing did not close the menu");
+        let url = fetched_url(&commands).expect("choosing an order asked for nothing");
+        assert!(
+            url.contains("sortBy=relevance") && url.contains("start=0"),
+            "{url}"
+        );
+        assert!(runner.app().prefer_relevant);
+        assert_eq!(
+            runner.app().relevant_saved,
+            ["qubits"],
+            "the saved search forgot its order"
+        );
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            Command::Store(StoreRequest::Save { key, value }) if key == ORDER_KEY && value == b"relevant"
+        )));
+
+        // A tap that misses the open menu only closes it.
+        let _ = runner.action(action_id(SORT));
+        let commands = runner.action(ActionId::BACK);
+        assert!(!runner.app().sort_open);
+        assert_eq!(runner.app().view, View::Listing);
+        assert!(fetched_url(&commands).is_none());
+    }
+
+    #[test]
+    fn a_subject_listing_has_no_sort_dropdown() {
+        let mut runner = AppRunner::new(Arxiv::default());
+        runner.start();
+        let commands = runner.action(action_id("subject-0"));
+        assert!(fetched_url(&commands).is_some_and(|url| url.contains("sortBy=submittedDate")));
+        let first = runner.app().task.expect("no listing in flight").0;
+        runner.task_outcome(first, TaskOutcome::Completed(atom_batch(250, 0, PAGE)));
+        let screen = runner.app().listing(&runner.context());
+        assert!(
+            !format!("{screen:?}").contains("Sort:"),
+            "a subject offered a sort"
+        );
+    }
+
     /// Changing the window asks the question again rather than filtering what
     /// is already on the screen, because the window is part of the question.
     #[test]
@@ -5456,7 +5706,7 @@ mod tests {
                 Command::Spawn {
                     work: Task::Fetch { url, .. },
                     ..
-                } if url.contains("deep%20learning")
+                } if url.contains("all:deep%20AND%20all:learning")
             )),
             "the saved search asked arXiv for nothing"
         );
