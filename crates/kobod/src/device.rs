@@ -1062,6 +1062,32 @@ fn wait_for_nickel_menu(reader_pid: i32) {
     }
 }
 
+/// Stays until NickelMenu in the restarted reader has closed its start window.
+///
+/// Nothing is changed here; the session only does not end while the menu is
+/// still exposed, so nothing that follows it can catch the window open. It
+/// gives up at the window's bound, and a menu that has not closed by then is
+/// NickelMenu's own decision, which Cobalt leaves alone.
+fn wait_for_menu_window(menu: Option<&kobo_hal::nickel_menu::Witness>, reader_pid: i32) {
+    use kobo_hal::nickel_menu::{process_age, PLUGIN_DIRECTORY, WINDOW};
+    let Some(menu) = menu else {
+        return;
+    };
+    let plugins = Path::new(PLUGIN_DIRECTORY);
+    loop {
+        if menu.closed(plugins) {
+            return;
+        }
+        match process_age(reader_pid) {
+            Some(age) if age < WINDOW => thread::sleep(Duration::from_millis(500)),
+            _ => {
+                trace("NickelMenu did not close its start window in the restarted reader; left as it is");
+                return;
+            }
+        }
+    }
+}
+
 /// Runs `application` on the panel until it asks to leave, is left alone for
 /// `limits.idle`, or reaches `limits.ceiling`.
 ///
@@ -1114,6 +1140,11 @@ pub fn present(
     // Everything that can fail happens before the reader is stopped.
     let reader = Reader::find().map_err(|error| error.to_string())?;
     wait_for_nickel_menu(reader.pid());
+    // Taken now, while the menu that started this session is known to work,
+    // so the end of the session can undo its own interruption of NickelMenu
+    // and nothing else. See `kobo_hal::nickel_menu::Witness`.
+    let menu =
+        kobo_hal::nickel_menu::Witness::take(Path::new(kobo_hal::nickel_menu::PLUGIN_DIRECTORY));
     let network = kobo_hal::network::Connection::capture();
     let state = PathBuf::from(format!("/tmp/kobo-session-{}", std::process::id()));
     #[allow(unused_mut)] // Windows has no mode bits to set.
@@ -1534,6 +1565,15 @@ pub fn present(
              crash, and everything you have saved is already on the disk.",
             "Wi-Fi ownership could not be handed back safely",
         ))
+    } else if profile.hand_back == kobo_profile::HandBack::Reboot {
+        // Starting Nickel again on this model resets the device seconds later,
+        // inside NickelMenu's start window, and the reader comes back with no
+        // menu. See `DeviceProfile::hand_back`.
+        Some((
+            kobo_ui::Glyph::Reader,
+            "Leaving Cobalt restarts this reader. Everything you saved is already on the disk.",
+            "this reader cannot start Nickel twice in one boot",
+        ))
     } else {
         None
     };
@@ -1575,7 +1615,7 @@ pub fn present(
         drop(teardown);
         let _ignored = fs::remove_dir_all(&state);
         let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-        return request_clean_reboot().map(|()| {
+        return request_clean_reboot(menu.as_ref()).map(|()| {
             format!(
                 "{summary}; typeface {typeface}; {detail}, so a clean reboot was requested before returning to the stock reader"
             )
@@ -1618,7 +1658,7 @@ pub fn present(
         drop(teardown);
         let _ignored = fs::remove_dir_all(&state);
         let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-        return request_clean_reboot().map(|()| {
+        return request_clean_reboot(menu.as_ref()).map(|()| {
             format!(
                 "{summary}; typeface {typeface}; {running}, so a clean reboot was requested rather than a second reader"
             )
@@ -1634,7 +1674,7 @@ pub fn present(
             drop(teardown);
             let _ignored = fs::remove_dir_all(&state);
             let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-            return request_clean_reboot().map(|()| {
+            return request_clean_reboot(menu.as_ref()).map(|()| {
                 format!(
                     "{summary}; typeface {typeface}; the reader did not restart ({error}), so a clean reboot was requested"
                 )
@@ -1654,7 +1694,7 @@ pub fn present(
         drop(teardown);
         let _ignored = fs::remove_dir_all(&state);
         let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-        return request_clean_reboot().map(|()| {
+        return request_clean_reboot(menu.as_ref()).map(|()| {
             format!(
                 "{summary}; typeface {typeface}; several readers were running after the restart ({pids:?}), so a clean reboot was requested"
             )
@@ -1675,7 +1715,7 @@ pub fn present(
         drop(teardown);
         let _ignored = fs::remove_dir_all(&state);
         let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-        return request_clean_reboot().map(|()| {
+        return request_clean_reboot(menu.as_ref()).map(|()| {
             format!(
                 "{summary}; typeface {typeface}; the reader did not reclaim Wi-Fi, so a clean reboot was requested"
             )
@@ -1690,6 +1730,7 @@ pub fn present(
     // available that it is far enough along to survive being timed. Dropping
     // this guard would arm it too, on any early return or panic above.
     let rearmed = slack.rearm();
+    wait_for_menu_window(menu.as_ref(), restarted);
     watchdog.disarm();
     drop(teardown);
     let _ignored = fs::remove_dir_all(&state);
@@ -1766,7 +1807,20 @@ fn restore_reader_wifi(was_online: bool, within: Duration, wifi_trace: &mut Trac
 }
 
 /// Syncs user storage and requests the firmware's ordinary reboot path.
-fn request_clean_reboot() -> Result<(), String> {
+///
+/// A reboot seconds after this session started the reader again lands inside
+/// NickelMenu's start window, and the reader would come back with its menu
+/// switched off. The witnessed library's name is put back first, which is
+/// only ever the rename NickelMenu itself was about to make.
+fn request_clean_reboot(menu: Option<&kobo_hal::nickel_menu::Witness>) -> Result<(), String> {
+    if let Some(menu) = menu {
+        let plugins = Path::new(kobo_hal::nickel_menu::PLUGIN_DIRECTORY);
+        if menu.restore(plugins) == kobo_hal::nickel_menu::Restored::PutBack {
+            trace(
+                "NickelMenu was still starting; its library's name was put back before the reboot",
+            );
+        }
+    }
     let sync = Command::new("sync")
         .status()
         .map_err(|error| format!("start sync before Bluetooth reboot: {error}"))?;

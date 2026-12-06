@@ -138,6 +138,7 @@ pub fn profile_from_probe(
         // kill a supplicant that the reader still wanted, so the hand-back
         // reaps nothing and the worst case is Wi-Fi that needs a restart.
         leftover_radio_daemons: &[],
+        hand_back: crate::HandBack::RestartReader,
         reap_nickel_supplicant: false,
         // Claiming a Kaleido filter that is not there tints every page of a
         // monochrome reader, while missing one that is costs only colour. The
