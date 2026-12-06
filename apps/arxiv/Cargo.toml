@@ -13,6 +13,7 @@ kobo-html = { path = "../../crates/kobo-html" }
 kobo-read = { path = "../../crates/kobo-read" }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
 kobo-xml = { path = "../../crates/kobo-xml" }
+unicode-normalization = "0.1.24"
 
 [lints]
 workspace = true

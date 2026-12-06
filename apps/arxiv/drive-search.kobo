@@ -16,6 +16,16 @@ expect Save this search
 expect Any time
 clean
 shot search-results
+# A search sorts from a dropdown, newest first until Relevant is chosen.
+tap Sort: Newest
+wait-for Relevant
+clean
+shot search-sort-menu
+tap Relevant
+wait-idle 20000
+wait-for Sort: Relevant
+clean
+shot search-relevant
 tap Save this search
 wait-idle
 expect-missing Save this search
