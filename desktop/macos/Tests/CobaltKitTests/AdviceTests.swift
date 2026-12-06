@@ -327,6 +327,27 @@ struct SendingTests {
         #expect(Advice.age(since: nil, now: now) == "")
     }
 
+    @Test("Under something sent is what it was, where from and when; under something that failed, that it was not sent")
+    func sentFacts() throws {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let info = try Wire.decode(SendInfo.self, from: Data(#"""
+        {"readers": [], "waiting": [], "history": [
+          {"at": 999900, "title": "https://example.org/app", "url": "https://example.org/app", "kind": "article", "outcome": "failed", "note": "No article was found on this page."},
+          {"at": 989200, "title": "Tides", "url": "https://example.org/tides", "site": "example.org", "kind": "article", "outcome": "sent"},
+          {"at": 913600, "title": "Middlemarch", "kind": "book", "outcome": "sent", "note": "It was already on your Kobo."}
+        ]}
+        """#.utf8))
+        #expect(info.history.count == 3)
+        #expect(info.history[0].failed)
+        #expect(Advice.sentFacts(info.history[0], now: now) == "Not sent · 2 minutes ago")
+        #expect(Advice.sentFacts(info.history[1], now: now) == "Article · example.org · 3 hours ago")
+        #expect(info.history[1].url == "https://example.org/tides")
+        #expect(Advice.sentFacts(info.history[2], now: now) == "Book · 1 day ago")
+        // A server from before the history sends none, and that is no history.
+        let older = try Wire.decode(SendInfo.self, from: Data(#"{"readers": [], "waiting": []}"#.utf8))
+        #expect(older.history.isEmpty)
+    }
+
     @Test("Under a waiting thing are the facts that tell it from the next one, and only the ones that are known")
     func waitingFacts() {
         let now = Date(timeIntervalSince1970: 1_000_000)
