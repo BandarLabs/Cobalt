@@ -752,7 +752,12 @@ fail_point after-selector
 # the Finder has none of the shell's variables to find the installation by.
 # Nothing here can fail an installation that has already been made.
 if [ -n "$APP_ASSET" ]; then
-    if [ "${KOBO_INSTALLER_TESTING:-0}" = 1 ]; then
+    recorded_copy=$(cat "$ROOT/app-copy" 2>/dev/null || true)
+    if [ -n "$recorded_copy" ] && [ -d "$recorded_copy" ]; then
+        # The copy made before stays where it is, so updating it never
+        # leaves it behind for a second copy somewhere else.
+        applications=$(dirname "$recorded_copy")
+    elif [ "${KOBO_INSTALLER_TESTING:-0}" = 1 ]; then
         applications=$HOME/Applications
     elif [ -d /Applications ] && [ -w /Applications ]; then
         applications=/Applications
