@@ -172,6 +172,11 @@ Screenshots are from a Kobo Clara BW or its simulator.
 <td width="33%" valign="top"><a href="apps/vault/README.md"><img width="230" src="docs/media/site/apps/vault.png" alt="Vault home on a Kobo with eight notes and Browse, Tags, Recent and Search rows."></a><br><b><a href="apps/vault/README.md">Vault</a></b><br>Browse your notes by folder, tag, link, and backlink. Needs your computer.</td>
 <td width="33%" valign="top"><a href="apps/verses/README.md"><img width="230" src="docs/media/site/apps/verses.png" alt="William Blake's The Tiger in Verses, set in a spacious Kobo reading layout."></a><br><b><a href="apps/verses/README.md">Verses</a></b><br>Read a public-domain poem each day.</td>
 </tr>
+<tr>
+<td width="33%" valign="top"><a href="apps/webbites/README.md"><img width="230" src="docs/media/site/apps/store.png" alt="WebBites available from the signed Cobalt Apps Catalog"></a><br><b><a href="apps/webbites/README.md">WebBites</a></b><br>Read your WebBites RSS feeds and bookmarks. Sign in with a QR code.</td>
+<td></td>
+<td></td>
+</tr>
 </table>
 <!-- store-apps:end -->
 

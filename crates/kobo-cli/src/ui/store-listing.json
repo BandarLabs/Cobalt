@@ -17,6 +17,7 @@
         "rss",
         "rss-miniflux",
         "verses",
+        "webbites",
         "zotero-reader"
       ]
     },
@@ -1116,6 +1117,7 @@
         "height": 1448
       }
     ],
+    "webbites": [],
     "zotero-reader": [
       {
         "name": "zotero-reader.png",
