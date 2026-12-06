@@ -470,7 +470,7 @@ impl Linkwarden {
             screen = screen.empty_state(if self.search.is_some() {
                 "No readable matches in this batch. Turn back or forward to try another batch."
             } else {
-                "Your Linkwarden library has no links with a readable copy yet."
+                "The newest batch from Linkwarden has no links with a readable copy. Older links may have one: use Search to find them."
             });
         } else {
             let pages = self.pages(context);
@@ -587,6 +587,10 @@ impl Linkwarden {
         }
         self.cancel_requests(context);
         if let Some(search) = &mut self.search {
+            // The rows on screen belong to the last query; clear them so they
+            // never sit under this one, loading or after a failed request.
+            // The inbox is kept apart in `search.inbox`.
+            self.bookmarks.clear();
             search.query = query;
             search.cursor = None;
             search.next = None;
@@ -1068,6 +1072,12 @@ impl Linkwarden {
     fn reloaded(&mut self, context: &mut Context, loaded: Option<String>) {
         match loaded {
             Some(server) if self.server.as_ref() != Some(&server) => {
+                // An open article is saved and its reader closed before the
+                // server is replaced, so the old document, its pictures and
+                // their fetches do not outlive it.
+                if self.open.is_some() {
+                    self.close_article(context);
+                }
                 self.server_check = ServerCheck::Unchecked;
                 self.cancel_requests(context);
                 self.account.close();
@@ -1086,7 +1096,16 @@ impl Linkwarden {
             Some(_)
                 if self.view == View::Inbox && self.failure.is_some() && self.list.is_none() =>
             {
-                self.fetch_list(context, None, Go::Stay);
+                // Retry the batch that failed, as Refresh does, not the first.
+                self.fetch_list(context, self.here(), Go::Stay);
+            }
+            // The same server with a replaced token: nothing to reconfigure,
+            // so leave the connection screen and fetch with the new token.
+            Some(server) if self.view == View::Server && self.draft == server => {
+                self.server_check = ServerCheck::Unchecked;
+                self.account.close();
+                self.view = View::Inbox;
+                self.fetch_list(context, self.here(), Go::Stay);
             }
             None if self.view == View::Server => self.server_check = ServerCheck::FoundNothing,
             Some(_) | None => {}

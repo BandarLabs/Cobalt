@@ -1,5 +1,5 @@
 use super::*;
-use kobo_sdk::{AppRunner, Command, StoreError, StoreRequest};
+use kobo_sdk::{AppRunner, Command, StoreError, StoreRequest, TaskError};
 
 const ORIGIN: &str = "https://read.example";
 fn last_screen(commands: &[Command]) -> &Screen {
@@ -366,4 +366,113 @@ fn titles_lose_the_site_name_and_rows_show_collection_and_tags() {
     let parsed = parse_bookmark(&link).expect("bookmark");
     assert_eq!(parsed.title, "Mars");
     assert_eq!(parsed.summary, "en.wikipedia.org · #space #science");
+}
+
+#[test]
+fn a_second_search_clears_the_last_one_and_keeps_the_saved_inbox() {
+    let mut runner = loaded();
+    let (first, _) = {
+        let commands = search(&mut runner, "rust");
+        let (task, work) = spawned(&commands);
+        (task, work.clone())
+    };
+    runner.task_outcome(first, TaskOutcome::Completed(batch(3, true)));
+    assert_eq!(runner.app_mut().bookmarks.len(), 3);
+    let commands = search(&mut runner, "go");
+    assert!(
+        runner.app_mut().bookmarks.is_empty(),
+        "the last search's rows do not sit under the new query"
+    );
+    let (second, _) = spawned(&commands);
+    // A failed request leaves nothing of the old query behind either.
+    runner.task_outcome(second, TaskOutcome::Failed(TaskError::NoCredential));
+    assert!(runner.app_mut().bookmarks.is_empty());
+    assert_eq!(
+        runner.app_mut().search.as_ref().unwrap().inbox.len(),
+        3,
+        "the inbox saved before searching is kept apart"
+    );
+}
+
+#[test]
+fn an_empty_newest_batch_points_to_search_not_an_empty_library() {
+    let (mut runner, commands) = configured();
+    let commands = runner.task_outcome(
+        spawned(&commands).0,
+        TaskOutcome::Completed(batch(3, false)),
+    );
+    let text = format!("{:?}", last_screen(&commands));
+    assert!(text.contains("newest batch"), "{text}");
+    assert!(text.contains("Search"), "{text}");
+    assert!(!text.contains("library has no links"), "{text}");
+}
+
+#[test]
+fn a_server_change_while_reading_saves_and_closes_the_reader() {
+    let mut runner = loaded();
+    read(&mut runner);
+    assert_eq!(runner.app_mut().view, View::Reading);
+    let id = runner.app_mut().open.clone().unwrap();
+    let commands = runner.resume();
+    assert!(commands
+        .iter()
+        .any(|c| matches!(c, Command::Store(StoreRequest::Load { key }) if key == SERVER)));
+    let commands = runner.store_result(StoreResult::Loaded {
+        key: SERVER.into(),
+        value: Some(b"https://other.example".to_vec()),
+    });
+    assert!(
+        commands.iter().any(|c| matches!(c, Command::Store(StoreRequest::Save { key, .. }) if *key == place_key(ORIGIN, &id))),
+        "the position is saved under the old server"
+    );
+    let app = runner.app_mut();
+    assert_eq!(app.open, None);
+    assert_eq!(app.view, View::Inbox);
+    assert_eq!(app.server.as_deref(), Some("https://other.example"));
+}
+
+#[test]
+fn coming_back_after_a_failed_later_batch_retries_that_batch() {
+    let mut runner = loaded();
+    let commands = search(&mut runner, "rust");
+    runner.task_outcome(
+        spawned(&commands).0,
+        TaskOutcome::Completed(batch(50, true)),
+    );
+    runner.app_mut().search.as_mut().unwrap().cursor = Some(50);
+    let commands = runner.action(action_id("refresh"));
+    runner.task_outcome(
+        spawned(&commands).0,
+        TaskOutcome::Failed(TaskError::NoCredential),
+    );
+    assert!(runner.app_mut().failure.is_some());
+    runner.resume();
+    let commands = runner.store_result(StoreResult::Loaded {
+        key: SERVER.into(),
+        value: Some(ORIGIN.as_bytes().to_vec()),
+    });
+    let (_, work) = spawned(&commands);
+    assert!(
+        matches!(work, Task::Fetch { url, .. } if url.contains("cursor=50")),
+        "{work:?}"
+    );
+}
+
+#[test]
+fn a_replaced_token_on_the_same_server_leaves_the_connection_screen() {
+    let mut runner = loaded();
+    runner.action(action_id("settings"));
+    runner.action(action_id("server-address"));
+    assert_eq!(runner.app_mut().view, View::Server);
+    let commands = runner.action(action_id("check-again"));
+    assert!(commands
+        .iter()
+        .any(|c| matches!(c, Command::Store(StoreRequest::Load { key }) if key == SERVER)));
+    let commands = runner.store_result(StoreResult::Loaded {
+        key: SERVER.into(),
+        value: Some(ORIGIN.as_bytes().to_vec()),
+    });
+    assert_eq!(runner.app_mut().view, View::Inbox);
+    let (_, work) = spawned(&commands);
+    assert!(matches!(work, Task::Fetch { .. }));
 }
