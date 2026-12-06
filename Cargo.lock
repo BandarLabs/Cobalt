@@ -1443,6 +1443,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-linkwarden"
+version = "0.3.56"
+dependencies = [
+ "kobo-bookview",
+ "kobo-image",
+ "kobo-json",
+ "kobo-net",
+ "kobo-protocol",
+ "kobo-read",
+ "kobo-sdk",
+ "kobo-ui",
+]
+
+[[package]]
 name = "kobo-logicpack"
 version = "0.3.56"
 dependencies = [

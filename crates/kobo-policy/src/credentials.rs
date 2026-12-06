@@ -12,6 +12,8 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
+#[path = "linkwarden_credentials.rs"]
+mod linkwarden;
 #[path = "miniflux_credentials.rs"]
 mod miniflux;
 #[path = "post_credentials.rs"]
@@ -300,6 +302,8 @@ pub fn allowed_request_with_server(
         |server| {
             if app == "readeck" {
                 readeck::allowed(credential, server, url, usage, body, content_type)
+            } else if app == "linkwarden" {
+                linkwarden::allowed(credential, server, url, usage, body, content_type)
             } else if app == "readlater" {
                 readlater_server_allowed(credential, server, url, usage, body)
             } else if app == "rss-miniflux" {
