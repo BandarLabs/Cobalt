@@ -3038,16 +3038,22 @@ fn host_applications(
         let mut power = kobod::power::Power::default();
         let mut power_button = kobod::power::Button::default();
         // Sleeping under the session instead of handing the reader back to
-        // sleep. Only when the owner has chosen it and the kernel is one it
-        // was measured on; otherwise every sleep is a handback, as before.
+        // sleep. Only when the owner has chosen it and the reader is of a
+        // family it knows; otherwise every sleep is a handback, as before.
         let kernel_sleep = if kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT)) {
             let kernel = kobo_hal::sleep::KernelSleep::open();
             println!(
                 "{}",
-                if kernel.is_some() {
-                    "sleeping in place is on"
-                } else {
-                    "sleeping in place was chosen, but this reader cannot; it is handed back to sleep"
+                match kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family) {
+                    Some(kobo_hal::sleep::Family::MediaTek) => "sleeping in place is on",
+                    // Said in the log so a report from one of these readers
+                    // is read knowing it is the first.
+                    Some(kobo_hal::sleep::Family::Imx { .. }) => {
+                        "sleeping in place is on; it has not been tried on this kind of reader before"
+                    }
+                    None => {
+                        "sleeping in place was chosen, but this reader cannot; it is handed back to sleep"
+                    }
                 }
             );
             kernel
@@ -5238,7 +5244,9 @@ enum Slept {
 static RADIOS_RETURNING: AtomicBool = AtomicBool::new(false);
 
 /// How long the next sleep waits for the radios of the last one to settle.
-const RADIOS_RETURN_WAIT: Duration = Duration::from_secs(30);
+/// Long enough for an i.MX reader, where Wi-Fi comes back by loading its
+/// driver modules again before the reconnect is even asked for.
+const RADIOS_RETURN_WAIT: Duration = Duration::from_secs(60);
 
 /// How long Bluetooth may take to let go of its radio once switched off.
 const BLUETOOTH_RELEASE: Duration = Duration::from_secs(3);
@@ -5325,11 +5333,22 @@ fn sleep_here(
         std::thread::sleep(Duration::from_millis(100));
     }
     watchdog.beat();
+    // On i.MX the Bluetooth chip is attached by a program the runtime does
+    // not run, so once off it could not be brought back. Found before the
+    // sleeping picture goes up, so a reader that will hand back instead
+    // never shows it.
+    if matches!(kernel.family(), kobo_hal::sleep::Family::Imx { .. })
+        && kobo_hal::sleep::bluetooth_held() != Some(false)
+    {
+        return Slept::Failed(
+            "Bluetooth is on, and this reader could not bring it back after sleeping".to_owned(),
+        );
+    }
     if !picture_up {
         show_sleeping(display, whole_screen);
     }
     watchdog.beat();
-    let radio = kobo_hal::sleep::WifiRadio::open();
+    let radio = kernel.wifi_radio();
     let Some(wifi_powered) = radio
         .as_ref()
         .map_or(Some(false), kobo_hal::sleep::WifiRadio::powered)
