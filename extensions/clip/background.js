@@ -154,10 +154,23 @@ function captureSelection() {
   }
   // Addresses are made whole here, where the frame's own address is known:
   // the computer reads them against the page's, which a frame may not share.
-  for (const image of box.querySelectorAll("img[src]")) {
-    image.setAttribute("src", new URL(image.getAttribute("src"), document.baseURI).href);
-    image.removeAttribute("srcset");
+  const whole = address => {
+    try { return new URL(address, document.baseURI).href; } catch { return null; }
+  };
+  for (const [selector, attribute] of [["a[href]", "href"], ["img[src]", "src"], ["img[data-src]", "data-src"]]) {
+    for (const element of box.querySelectorAll(selector)) {
+      const made = whole(element.getAttribute(attribute));
+      if (made) element.setAttribute(attribute, made);
+      else element.removeAttribute(attribute);
+    }
   }
+  // Candidate lists would be read against the page too, and could win over
+  // the image's own address, so they go: the image keeps the one made whole.
+  for (const image of box.querySelectorAll("img")) {
+    image.removeAttribute("srcset");
+    image.removeAttribute("data-srcset");
+  }
+  for (const source of box.querySelectorAll("picture source")) source.remove();
   for (const element of box.querySelectorAll("script, template")) element.remove();
   if (!box.textContent.trim() && !box.querySelector("img")) return "";
   return box.innerHTML;

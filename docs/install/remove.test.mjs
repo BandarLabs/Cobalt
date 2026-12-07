@@ -126,3 +126,15 @@ test("a removal the system refuses is reported as not done", async () => {
   assert.equal(await version(drive), "0.3.58\n");
   assert.equal(ui.node("#remove-go").disabled, false);
 });
+
+test("a removal stopped part way keeps the version, so choosing the reader again offers the rest", async () => {
+  const drive = reader("KOBOeReader", new Set(["cobalt-launch.sh"]));
+  const ui = page([drive, drive]);
+  await ui.click("#remove-pick");
+  await ui.click("#remove-go");
+  assert.match(ui.node("#remove-result").innerHTML, /class="bad"/);
+  assert.equal(await version(drive), "0.3.58\n");
+
+  await ui.click("#remove-pick");
+  assert.equal(ui.node("#remove-go").disabled, false);
+});

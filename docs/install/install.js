@@ -705,8 +705,15 @@ async function writeToReader() {
     // attempt that failed after its archive was checked: writing it again
     // would change nothing, and refusing would send the owner off to restart
     // for no reason.
+    // Only an archive that is not there leaves the slot free. One that is
+    // there and cannot be read may still be another install's, and is never
+    // taken for nothing.
     let waiting = null;
-    try { waiting = await (await system.getFileHandle(SLOT_FILE)).getFile(); } catch { /* the slot is free */ }
+    try {
+      waiting = await (await system.getFileHandle(SLOT_FILE)).getFile();
+    } catch (error) {
+      if (!error || error.name !== "NotFoundError") throw error;
+    }
     let slot;
     if (waiting) {
       const same = waiting.size === bytes.length &&

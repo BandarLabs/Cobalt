@@ -660,6 +660,21 @@ test("another install waiting in the update slot is left there and named, not de
   assert.equal(ui.node("#write").disabled, false);
 });
 
+test("a waiting archive that cannot be read is left in place and the write stops", async () => {
+  const drive = reader({ ".kobo": { version: "N249000000000,4.1.15,4.38.23697\n", "KoboRoot.tgz": "another mod's pending update" } });
+  const system = await drive.getDirectoryHandle(".kobo");
+  const waiting = await system.getFileHandle("KoboRoot.tgz");
+  waiting.getFile = async () => { throw new DOMException("KoboRoot.tgz", "NotReadableError"); };
+  const ui = page(drive);
+  await ui.click("#pick");
+  await ui.click("#fetch");
+  await ui.click("#write");
+
+  assert.match(ui.node("#write-note").innerHTML, /class="bad"/);
+  assert.equal(system.has("KoboRoot.tgz"), true);
+  assert.equal(waiting.bytes.length, "another mod's pending update".length);
+});
+
 test("a full-length archive that reads back wrong is taken off rather than left for the next start", async () => {
   const drive = reader();
   const ui = page(drive);

@@ -632,7 +632,12 @@ pub fn enqueue(queue: &Path, article: &Article) -> Result<Waiting, String> {
         bytes: u64::try_from(article.epub.len()).unwrap_or(u64::MAX),
         reader: None,
         digest: None,
-        url: article.url.clone(),
+        // The queue keeps the address as the history does: the query the
+        // page may need, never a login or a fragment.
+        url: article
+            .url
+            .as_deref()
+            .map(crate::sent_history::kept_address),
     };
     write_whole(&waiting.file(queue), &article.epub)?;
     write_whole(
@@ -1205,26 +1210,19 @@ impl Claim {
         if !claim_is_stale(&marker) {
             return None;
         }
-        let breaking = queue.join(BREAKING);
-        if fs::create_dir(&breaking).is_err() {
-            // It is held for a moment only, so one this old was left by a
-            // process that stopped while holding it. The next sync goes on.
-            if age_of(&breaking).is_some_and(|age| age > Duration::from_secs(60)) {
-                let _ = fs::remove_dir(&breaking);
+        // Looked at again under the guard, which a holder letting its claim
+        // go also takes, so neither a claim made in the meantime nor one
+        // being let go is ever the one removed.
+        guarded(queue, || {
+            if claim_is_stale(&marker) {
+                let _ = fs::remove_file(marker.join(TOKEN));
+                let _ = fs::remove_dir(&marker);
+                Self::make(&marker, hold)
+            } else {
+                None
             }
-            return None;
-        }
-        // Looked at again now that nobody else can be taking it away, so a
-        // claim made in the meantime is never the one removed.
-        let taken = if claim_is_stale(&marker) {
-            let _ = fs::remove_file(marker.join(TOKEN));
-            let _ = fs::remove_dir(&marker);
-            Self::make(&marker, hold)
-        } else {
-            None
-        };
-        let _ = fs::remove_dir(&breaking);
-        taken
+        })
+        .flatten()
     }
 
     /// Makes the claim folder and writes the token into it, or finds the
@@ -1261,12 +1259,44 @@ impl Claim {
 impl Drop for Claim {
     fn drop(&mut self) {
         // A claim kept past its expiry may have been taken over, and the
-        // folder is then the new holder's to let go, not this one's.
-        if claim_token(&self.marker).is_some_and(|(id, _)| id == self.id) {
-            let _ = fs::remove_file(self.marker.join(TOKEN));
-            let _ = fs::remove_dir(&self.marker);
-        }
+        // folder is then the new holder's to let go, not this one's. The look
+        // and the removal happen under the guard a takeover holds, so a
+        // takeover cannot land between them.
+        let Some(queue) = self.marker.parent() else {
+            return;
+        };
+        let marker = &self.marker;
+        let id = &self.id;
+        guarded(queue, || {
+            if claim_token(marker).is_some_and(|(held, _)| &held == id) {
+                let _ = fs::remove_file(marker.join(TOKEN));
+                let _ = fs::remove_dir(marker);
+            }
+        });
     }
+}
+
+/// Runs `work` while holding the queue's takeover guard, waiting a few
+/// seconds for it at most, and answers `None` when it could not be had.
+///
+/// The guard is held for a moment only, so one older than a minute was left
+/// by a process that stopped while holding it, and is cleared.
+fn guarded<T>(queue: &Path, work: impl FnOnce() -> T) -> Option<T> {
+    let breaking = queue.join(BREAKING);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while fs::create_dir(&breaking).is_err() {
+        if age_of(&breaking).is_some_and(|age| age > Duration::from_secs(60)) {
+            let _ = fs::remove_dir(&breaking);
+            continue;
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let done = work();
+    let _ = fs::remove_dir(&breaking);
+    Some(done)
 }
 
 /// The name and expiry in a claim's token, when it has one that reads.
@@ -2320,6 +2350,19 @@ mod tests {
         assert_eq!(mode(&queue.join(format!("{}.json", kept.id))), 0o600);
         let book = keep_book(&queue, "Diary.epub", 10, None);
         assert_eq!(mode(&book.file(&queue)), 0o600, "not the source's own");
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_queued_article_keeps_its_query_but_never_a_login_or_a_fragment() {
+        let queue = scratch("queued-address");
+        let mut sent = article("Tides");
+        sent.url = Some("https://me:secret@example.org/tides?id=4#token=abc".to_owned());
+        let kept = enqueue(&queue, &sent).expect("queued");
+        let record = fs::read_to_string(queue.join(format!("{}.json", kept.id))).expect("record");
+        assert!(record.contains("example.org/tides?id=4"), "{record}");
+        assert!(!record.contains("secret"), "{record}");
+        assert!(!record.contains("token=abc"), "{record}");
         let _ = fs::remove_dir_all(&queue);
     }
 }

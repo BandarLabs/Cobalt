@@ -159,7 +159,10 @@ async function removeCobalt() {
     const install = await adds.getDirectoryHandle("cobalt");
     // Entry by entry, never the folder itself: removing .adds/cobalt would take
     // the owner's data with it, which is the one thing this must not do.
-    for (const entry of PAYLOAD_ENTRIES) {
+    // VERSION goes last of all, below. It is what says Cobalt is here, so a
+    // removal that stops part way must leave it, and choosing the reader
+    // again offers the rest of the removal rather than calling it done.
+    for (const entry of PAYLOAD_ENTRIES.filter(entry => entry !== "VERSION")) {
       await removeIfPresent(install, entry, { recursive: true });
     }
     await removeIfPresent(adds, "cobalt-launch.sh");
@@ -174,8 +177,15 @@ async function removeCobalt() {
     // wrote by hand is .adds/nm/menu and is not read, let alone written, and
     // NickelMenu itself stays because other mods are using it.
     let nm = null;
-    try { nm = await adds.getDirectoryHandle(MENU_SUBFOLDER); } catch { /* no menus at all */ }
+    try {
+      nm = await adds.getDirectoryHandle(MENU_SUBFOLDER);
+    } catch (error) {
+      // No menu folder means no menu entry. A folder that is there and
+      // refused would leave the entry behind, so that is a failure.
+      if (!error || error.name !== "NotFoundError") throw error;
+    }
     if (nm) await removeIfPresent(nm, MENU_FILE);
+    await removeIfPresent(install, "VERSION");
 
     // Said only once the reader itself no longer shows a version, since the
     // version file is what every later install and the runtime go by.
