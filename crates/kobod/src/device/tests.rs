@@ -1922,3 +1922,25 @@ fn a_calibration_screen_draws_its_one_dot_where_the_tap_is_expected() {
         );
     }
 }
+
+/// A reader left alone on a charger stays in Cobalt, and one whose owner
+/// presses the power button is handed back whatever it is plugged into.
+#[test]
+fn the_power_button_is_not_held_off_by_a_charger_a_cable_or_an_open_shell() {
+    let plugged = kobo_hal::power_source::Observation {
+        external: Some(true),
+        usb: Some(true),
+    };
+    assert_eq!(held_off_by(plugged, true, false), (true, true, true));
+    assert_eq!(held_off_by(plugged, true, true), (false, false, false));
+
+    // A supply that cannot be read still counts as a charger for a reader
+    // nobody is touching, as it did before.
+    let unknown = kobo_hal::power_source::Observation::default();
+    assert_eq!(held_off_by(unknown, false, false), (true, false, false));
+    let unplugged = kobo_hal::power_source::Observation {
+        external: Some(false),
+        usb: Some(false),
+    };
+    assert_eq!(held_off_by(unplugged, false, false), (false, false, false));
+}

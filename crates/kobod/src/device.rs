@@ -3194,7 +3194,7 @@ fn host_applications(
                     &apps,
                     navigation_millis,
                     kobod::power::SleepReason::Idle,
-                    power_conditions(&apps, touch, kobo_hal::power_source::read()),
+                    power_conditions(&apps, touch, kobo_hal::power_source::read(), false),
                 ) {
                     Ok(effect) => {
                         apply_power_effect(&mut apps, effect)?;
@@ -3468,6 +3468,7 @@ fn host_applications(
                                             &apps,
                                             touch,
                                             kobo_hal::power_source::read(),
+                                            true,
                                         ),
                                     ) {
                                         Ok(effect) => {
@@ -4919,7 +4920,10 @@ fn host_applications(
             }
             if power.state() == kobod::power::State::Preparing {
                 let source = kobo_hal::power_source::read();
-                let wake = if source.usb == Some(true) {
+                let pressed = power.reason() == Some(kobod::power::SleepReason::PowerButton);
+                let wake = if pressed {
+                    None
+                } else if source.usb == Some(true) {
                     Some(kobod::power::WakeReason::Usb)
                 } else if source.external == Some(true) {
                     Some(kobod::power::WakeReason::Charging)
@@ -4930,7 +4934,7 @@ fn host_applications(
                     apply_power_effect(&mut apps, effect)?;
                     last_activity = Instant::now();
                 }
-                let mut conditions = power_conditions(&apps, touch, source);
+                let mut conditions = power_conditions(&apps, touch, source, pressed);
                 if conditions.tasks_idle {
                     conditions.panel_idle = display.finish_pending().is_ok();
                 }
@@ -5016,22 +5020,52 @@ fn audio_library_source(id: &str) -> Option<kobo_hal::audio::Source> {
     })
 }
 
+/// What stands in the way of the reader being handed back.
+///
+/// `pressed` is the owner pressing the power button. A cable, a charger and
+/// an open shell are reasons not to put the kernel to sleep, and reasons to
+/// leave a reader alone that nobody has touched for an hour. They are not
+/// reasons to ignore the button: this host only ever hands the reader back,
+/// which a cable does not get in the way of, and a press that did nothing on
+/// a reader that was charging, or that had a shell left open behind another
+/// application, gave no sign of why. The applications still save first, and
+/// a touch in the middle of the press still holds it off.
 fn power_conditions(
     apps: &[Hosted],
     touch: &TouchSink,
     source: kobo_hal::power_source::Observation,
+    pressed: bool,
 ) -> kobod::power::Conditions {
+    let (charging, usb_attached, terminal_open) =
+        held_off_by(source, apps.iter().any(|app| app.shells.is_open()), pressed);
     kobod::power::Conditions {
-        charging: source.external != Some(false),
-        // This observation describes USB power, not mass-storage ownership.
-        // Unknown USB cannot authorize kernel sleep; this host only hands back.
-        usb_attached: source.usb == Some(true),
+        charging,
+        usb_attached,
         keep_awake_until: 0, // KeepAwake is not a declared native backend.
-        terminal_open: apps.iter().any(|app| app.shells.is_open()),
+        terminal_open,
         input_quiet: touch.1.is_quiet(),
         panel_idle: false, // Replaced only after the display completion fence.
         tasks_idle: apps.iter().all(|app| app.tasks.is_quiescent()),
     }
+}
+
+/// Whether a charger, a cable or an open shell holds a handback off, in that
+/// order. None of them holds off a press of the power button.
+fn held_off_by(
+    source: kobo_hal::power_source::Observation,
+    shell_open: bool,
+    pressed: bool,
+) -> (bool, bool, bool) {
+    if pressed {
+        return (false, false, false);
+    }
+    (
+        source.external != Some(false),
+        // This observation describes USB power, not mass-storage ownership.
+        // Unknown USB cannot authorize kernel sleep; this host only hands back.
+        source.usb == Some(true),
+        shell_open,
+    )
 }
 
 fn index_of(apps: &[Hosted], id: u64) -> Option<usize> {
