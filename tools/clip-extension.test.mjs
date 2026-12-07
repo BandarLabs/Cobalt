@@ -132,7 +132,7 @@ test("a click on the toolbar button reads the page in its tab and hands it to ko
   await settled();
   assert.equal(did.scripts.length, 1);
   assert.deepEqual(plain(did.scripts[0].target), { tabId: 7 });
-  assert.deepEqual(plain(did.scripts[0].args), [false]);
+  assert.equal(did.scripts[0].args, undefined);
   assert.equal(did.scripts[0].func.name, "capturePage");
   assert.deepEqual(plain(did.sent), [{ host: rustConstant("HOST_NAME"), message: PAGE }]);
   assert.equal(did.notices[0].title, "Sending to your Kobo");
@@ -162,11 +162,42 @@ test("the menu still sends the page, a selection or a link, the link without rea
   const { listeners, did } = loaded({ page: PAGE });
   listeners.installed();
   assert.deepEqual(did.menus.map(menu => menu.id), ["send-page", "send-link", "send-selection"]);
-  listeners.menu({ menuItemId: "send-selection", pageUrl: TAB.url }, TAB);
+  listeners.menu({ menuItemId: "send-selection", pageUrl: TAB.url, selectionText: "Spring tides" }, TAB);
   await settled();
-  assert.deepEqual(plain(did.scripts[0].args), [true]);
+  assert.equal(did.scripts[0].func.name, "captureSelection");
   listeners.menu({ menuItemId: "send-link", linkUrl: "https://example.org/other", linkText: "Other" }, TAB);
   await settled();
   assert.equal(did.scripts.length, 1);
   assert.deepEqual(plain(did.sent[1].message), { url: "https://example.org/other", title: "Other" });
+});
+
+test("a selection is read from the frame it was made in and sent as a selection of the page", async () => {
+  const { listeners, did } = loaded({ page: "<p>Spring tides</p>" });
+  listeners.menu({ menuItemId: "send-selection", pageUrl: TAB.url, frameId: 3, selectionText: "Spring tides" }, TAB);
+  await settled();
+  assert.deepEqual(plain(did.scripts[0].target), { tabId: 7, frameIds: [3] });
+  assert.deepEqual(plain(did.sent[0].message), {
+    kind: "selection", url: TAB.url, title: TAB.title, selection: "<p>Spring tides</p>"
+  });
+});
+
+test("a selection the frame cannot hand over is sent as the text the browser saw, never as the page", async () => {
+  for (const readable of [true, false]) {
+    const { listeners, did } = loaded({ page: "", readable });
+    listeners.menu({ menuItemId: "send-selection", pageUrl: TAB.url, frameId: 0, selectionText: "Neap <tides>" }, TAB);
+    await settled();
+    const message = plain(did.sent[0].message);
+    assert.equal(message.kind, "selection");
+    assert.equal(message.url, TAB.url);
+    assert.match(message.selection, /Neap &lt;tides&gt;/);
+    assert.equal(message.html, undefined);
+  }
+});
+
+test("with nothing selected the menu says so and sends nothing", async () => {
+  const { listeners, did } = loaded({ page: "" });
+  listeners.menu({ menuItemId: "send-selection", pageUrl: TAB.url, frameId: 0, selectionText: "" }, TAB);
+  await settled();
+  assert.equal(did.sent.length, 0);
+  assert.equal(did.notices.at(-1).message, "Nothing was selected.");
 });
