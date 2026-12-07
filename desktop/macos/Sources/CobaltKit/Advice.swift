@@ -262,6 +262,21 @@ public enum Advice {
     /// The facts under a waiting thing's name: what it is, how large, where
     /// it came from, which reader it is for when that is not the only one,
     /// and how long it has waited. Only what is known is said.
+    /// The line under something in the sent history: what it was, where
+    /// from, and when, or that it was not sent.
+    public static func sentFacts(_ item: SentItem, now: Date) -> String {
+        var facts: [String] = []
+        if item.failed {
+            facts.append("Not sent")
+        } else {
+            facts.append(item.kind == "book" ? "Book" : "Article")
+            if let site = item.site, !site.isEmpty { facts.append(site) }
+        }
+        let age = age(since: item.at, now: now)
+        if !age.isEmpty { facts.append(age) }
+        return facts.joined(separator: " · ")
+    }
+
     public static func waitingFacts(_ item: WaitingItem, readers: Int, now: Date) -> String {
         var facts: [String] = []
         switch item.kind {

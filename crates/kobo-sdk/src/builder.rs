@@ -1455,6 +1455,75 @@ impl ScreenBuilder {
         self
     }
 
+    /// A picker beside the bottom band's control: the current value on a
+    /// control of its own, and the other values in a menu that opens above it
+    /// while `open`.
+    ///
+    /// For a list with two controls that belong together, such as what it
+    /// covers and the order it is in. A picker above the list took a row of
+    /// its own on every page for one choice made once; beside the band's
+    /// control it costs the list nothing. Call it after
+    /// [`Self::bottom_action`] or [`Self::bottom_action_marked`]: with no
+    /// control in the band to sit beside, it takes the band alone.
+    #[must_use]
+    pub fn bottom_picker<I, N, L>(
+        mut self,
+        name: impl AsRef<str>,
+        label: impl Into<String>,
+        open: bool,
+        selected: usize,
+        options: I,
+    ) -> Self
+    where
+        I: IntoIterator<Item = (N, L)>,
+        N: AsRef<str>,
+        L: Into<String>,
+    {
+        let name = name.as_ref().to_owned();
+        let label = label.into();
+        let options: Vec<(String, String)> = options
+            .into_iter()
+            .map(|(option, text)| (option.as_ref().to_owned(), text.into()))
+            .collect();
+        let current = options
+            .get(selected)
+            .map_or_else(|| label.clone(), |(_, text)| format!("{label}: {text}"));
+        let action = BarAction::new(self.register(&name), current);
+        // Sitting beside one control is the point; a nav bar this replaces,
+        // or a second control already there, is lost and has to be said.
+        let crowded = self.nav_bar.is_some()
+            || self
+                .bottom_action
+                .as_ref()
+                .is_some_and(|bottom| bottom.beside.is_some());
+        let bottom = match self.bottom_action.take() {
+            Some(first) => first.with_beside(action),
+            None => BottomAction::new(self.next_id(), action),
+        };
+        if crowded {
+            let id = bottom.id;
+            self.warnings.push(LayoutIssue {
+                severity: DiagnosticSeverity::Warning,
+                node: Some(id),
+                kind: LayoutIssueKind::CollectionTruncated {
+                    collection: "bottom bar",
+                    provided: 2,
+                    visible: 1,
+                },
+                rect: None,
+            });
+        }
+        self.bottom_action = Some(bottom);
+        self.nav_bar = None;
+        if open {
+            self.popover(&name, move |menu| {
+                menu.choose(label, options).chosen(selected)
+            })
+        } else {
+            self
+        }
+    }
+
     /// Adds a grid of tiles. Columns are chosen from the panel's physical
     /// width, so the author never picks a count that is wrong on some device.
     #[must_use]

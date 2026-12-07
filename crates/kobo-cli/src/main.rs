@@ -57,6 +57,7 @@ mod repair;
 mod report;
 mod restore;
 mod runtime_dev;
+mod sent_history;
 mod server_secret;
 mod stream_demo;
 mod vault;
