@@ -71,15 +71,19 @@ each browser with where it stands and a button that opens that pane.
 
 These are the Mac app's places and an app's page, with sample data:
 
-![The Reader place: a Kobo Clara BW with its firmware, the Cobalt on it, free space, and two saved readers](media/desktop/mac-reader.png)
+![The reader's page: a Kobo Clara BW with its firmware, the Cobalt on it, the last backup, free space and the Keep Wi-Fi on switch](media/desktop/mac-reader-1600w.webp)
 
-![The Apps place: the apps on the reader, each by a picture of its first screen](media/desktop/mac-apps.png)
+![What installing Cobalt changes, said before anything is written, with Cancel and Install](media/desktop/mac-install-1600w.webp)
 
-![An app's page: Chess, with its first screen, what it does, its version and size, what it needs and an Install button](media/desktop/mac-app-page.png)
+![The Apps place: updates first, then the apps on the reader, then every Store app by group](media/desktop/mac-store-1600w.webp)
 
-![The Browser place: Chrome and Safari set up for Send to Kobo, Firefox not yet](media/desktop/mac-browser.png)
+![An app's Store page: Lichess, with its screens, what it does, what is new and its version and size](media/desktop/mac-store-lichess-1600w.webp)
 
-![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send.png)
+![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send-1600w.webp)
+
+![Send with the browsers below it: Chrome one step from set up, Firefox not set up, Safari set up](media/desktop/mac-send-browsers-1600w.webp)
+
+![Recently sent: an article that could not be read, two that landed, and a book](media/desktop/mac-send-history-1600w.webp)
 
 The window says what it finds when things are not as expected: a reader that
 is plugged in but has not been told to connect, a drive macOS will not let
