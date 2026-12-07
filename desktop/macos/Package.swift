@@ -6,8 +6,9 @@ import PackageDescription
 // format, the client, the words, and the record of what the owner is in the
 // middle of. Cobalt is the windows drawn from it. Nothing here depends on
 // anything but the system. The one thing the bundle carries beside the
-// executable and its list is the reader's book face, which the build script
-// copies in from where the reader's own build takes it.
+// executable and its list is the reader's book face, which the drawing of
+// a reader sets its screen in and the build script copies in from where the
+// reader's own build takes it.
 let package = Package(
     name: "Cobalt",
     platforms: [.macOS(.v13)],

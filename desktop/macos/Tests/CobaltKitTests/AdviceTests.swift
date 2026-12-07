@@ -218,7 +218,7 @@ struct ShelfTests {
     }
 }
 
-@Suite("What the Browser and Send places say")
+@Suite("What Send to Kobo and its browsers say")
 struct SendingTests {
     @Test("A browser's one step is split into what to do, what to pick and what to know")
     func browserSteps() {
@@ -407,13 +407,94 @@ struct SendingTests {
         #expect(Advice.runningJob([], kind: .reader) == nil)
     }
 
-    @Test("The window has four places, opens on Reader, and an unknown name is Reader too")
+    @Test("The window has three places, opens on Reader, and an unknown name is Reader too")
     func places() {
-        #expect(Place.allCases.map(\.rawValue) == ["reader", "apps", "browser", "send"])
+        #expect(Place.allCases.map(\.rawValue) == ["reader", "apps", "send"])
+        #expect(Place.allCases.map(\.title) == ["Reader", "Apps", "Send to Kobo"])
         #expect(Place(named: "") == .reader)
         #expect(Place(named: "apps") == .apps)
         #expect(Place(named: "send") == .send)
         #expect(Place(named: "settings") == .reader)
         #expect(Place(named: nil) == .reader)
+    }
+
+    @Test("A window last left on the place that set up browsers opens on Send, where they are listed now")
+    func theBrowserPlaceMoved() {
+        #expect(Place(named: "browser") == .send)
+    }
+}
+
+@Suite("What the window says around a place")
+struct ChromeTests {
+    let clara = readerWithCobalt("0.3.37", "current", #""saved_as": "kobo""#)
+    let libra = reader(volume: "/Volumes/KOBOeReader 1", model: "Kobo Libra 2")
+    let noon = Date(timeIntervalSince1970: 1_795_176_000)
+
+    @Test("The sidebar calls the reader by its model while one is chosen and Reader otherwise")
+    func namingTheReader() {
+        #expect(Chrome.readerTitle(.one(clara, among: [])) == "Kobo Clara BW")
+        #expect(Chrome.readerTitle(.none) == "Reader")
+        #expect(Chrome.readerTitle(.several([clara, libra])) == "Reader")
+    }
+
+    @Test("The line under the title says what the reader has, which reader apps are for, and when a send last arrived")
+    func subtitles() {
+        let plugged = state(#""readers": []"#)
+        let send: SendInfo = decoded(#"{"readers": [{"name": "kobo"}], "waiting": [], "reached": {"reader": "kobo", "at": 1795003200}}"#)
+        func line(_ place: Place, _ chosen: Chosen, connected: Bool = true, send: SendInfo? = nil) -> String {
+            Chrome.subtitle(for: place, connected: connected, state: plugged, chosen: chosen, send: send, now: noon)
+        }
+        #expect(line(.reader, .one(clara, among: [])) == "Cobalt 0.3.37")
+        #expect(line(.reader, .one(libra, among: [])) == "Cobalt not installed")
+        #expect(line(.reader, .one(reader(#""cobalt_problem": "It does not say which release it is.""#), among: [])) == "Cobalt damaged")
+        #expect(line(.reader, .none) == "")
+        #expect(line(.reader, .several([clara, libra])) == "")
+        #expect(line(.apps, .one(clara, among: [])) == "Kobo Clara BW")
+        #expect(line(.apps, .none) == "No reader connected")
+        #expect(line(.send, .none, send: send) == "Last reached 2 days ago")
+        #expect(line(.send, .none) == "")
+        // With no server there is nothing known to say.
+        #expect(line(.reader, .none, connected: false) == "")
+        #expect(Chrome.subtitle(for: .reader, connected: true, state: nil, chosen: .none, send: nil, now: noon) == "")
+    }
+
+    @Test("A plugged-in reader is said to be connected, with the name this computer sends to it by")
+    func connection() {
+        #expect(Chrome.connection(of: clara) == "Connected · Saved as “kobo”")
+        #expect(Chrome.connection(of: libra) == "Connected")
+    }
+
+    @Test("What is waiting is headed by the reader it waits for, and the name every first reader gets is not treated as a name")
+    func waitingHeading() {
+        func saved(_ names: [String]) -> [SavedReader] {
+            names.map { decoded(#"{"name": "\#($0)"}"#) }
+        }
+        #expect(Chrome.waitingHeading(readers: saved(["kobo"]), chosen: "kobo") == "Waiting for Your Kobo")
+        #expect(Chrome.waitingHeading(readers: saved(["study"]), chosen: "study") == "Waiting for “study”")
+        #expect(Chrome.waitingHeading(readers: saved(["kobo", "study"]), chosen: "study") == "Waiting")
+        #expect(Chrome.waitingHeading(readers: [], chosen: "") == "Waiting for a Reader")
+    }
+
+    @Test("A browser that still wants a folder picked in its own window is not called set up")
+    func browserStates() {
+        func browser(_ setUp: Bool, _ step: String = "") -> Browser {
+            let fields: [String: Any] = ["id": "chrome", "title": "Chrome", "set_up": setUp, "step": step]
+            let json = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data()
+            return decoded(String(decoding: json, as: UTF8.self))
+        }
+        #expect(Chrome.browserState(browser(false)) == "Not set up")
+        #expect(Chrome.browserState(browser(true)) == "Set up")
+        #expect(Chrome.browserState(browser(true, "Chrome: open chrome://extensions and pick\n  /Users/me/.config/kobo/clip/extension")) == "One step left")
+        // Safari's step is how to use it, with nothing left to do.
+        #expect(Chrome.browserState(browser(true, "Chrome: right-click a link and choose Services.\n  A full extension needs a signed app.")) == "Set up")
+    }
+
+    @Test("Each browser the server names has an application to take its icon from, and a new one has none")
+    func browserIcons() {
+        for id in ["chrome", "edge", "brave", "chromium", "firefox", "safari"] {
+            #expect(Chrome.browserBundle(id) != nil)
+        }
+        #expect(Chrome.browserBundle("safari") == "com.apple.Safari")
+        #expect(Chrome.browserBundle("lynx") == nil)
     }
 }

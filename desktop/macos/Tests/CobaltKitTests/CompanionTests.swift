@@ -744,7 +744,7 @@ struct AppsPlaceTests {
 }
 
 @MainActor
-@Suite("The Browser and Send places")
+@Suite("Send to Kobo, and the browsers it is set up in")
 struct SendPlaceTests {
     let base: [String: StandIn.Reply] = [
         "GET /api/state": .json(200, oneReaderState),
@@ -769,7 +769,7 @@ struct SendPlaceTests {
         ])
         let stage = StandIn.stage(board.script)
         defer { stage.close() }
-        let store = companion(stage, place: .browser)
+        let store = companion(stage, place: .send)
         await store.start()
         await store.loadBrowsers()
         let chrome = store.browser.list![0]

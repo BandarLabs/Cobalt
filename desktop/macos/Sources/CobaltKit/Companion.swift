@@ -1032,12 +1032,6 @@ public final class Companion: ObservableObject {
         }
     }
 
-    public func dismissSendJob() {
-        guard send.job?.running != true else { return }
-        send.job = nil
-        send.jobFor = nil
-    }
-
     // The working parts.
 
     private enum Slot: CaseIterable { case reader, apps, send, errand, connect, dictionary }

@@ -35,7 +35,7 @@ type them. See [The companion window](#the-companion-window).
 
 ## The companion window
 
-`kobo ui` opens Cobalt in a window with four places:
+`kobo ui` opens Cobalt in a window. It does four things:
 
 - **Reader** walks a new reader in, one step at a time: plug it in, tap
   Connect, read what installing changes, install, unplug, finish on the
@@ -47,12 +47,12 @@ type them. See [The companion window](#the-companion-window).
   model and firmware, the Cobalt on it and the release this computer would
   install, and offers to update or remove it. Readers saved on this computer
   are listed by name and can be renamed or forgotten.
-- **Apps** is a store. Every app is shown by a picture of its first screen
-  under the group the website lists it in, with what is on the reader first.
-  An app opens to a page with its pictures, what it does, its version and
-  size, what it needs, the access it asks for, what changed and its setup
-  steps, and installs, updates or removes it over the cable. The store can be
-  read with no reader plugged in.
+- **Apps** is a store. Every app is listed by a picture of its first screen,
+  its name and what it is for, under the group the website lists it in, with
+  updates and what is on the reader first. An app opens to a page with its
+  pictures, what it does, its version and size, what it needs, the access it
+  asks for, what changed and its setup steps, and installs, updates or
+  removes it over the cable. The store can be read with no reader plugged in.
 - **Browser** sets up Send to Kobo for each browser found on this computer
   and shows the one step left to take in the browser itself.
 - **Send** sends a file or a web article to the saved reader. A book or an
@@ -62,8 +62,14 @@ type them. See [The companion window](#the-companion-window).
   window is open, and with the window closed once Keep sending when Cobalt is
   closed is switched on.
 
-These are the four places in the Mac app, and an app's page, with sample
-data:
+On the page a browser shows, those are four places. The Mac app has three in
+its sidebar: the reader, by its model name while one is plugged in, **Apps**
+and **Send to Kobo**. What is set once is in its Settings window instead
+(Cobalt > Settings, or Command-comma): **Browsers** is what Browser does,
+and **General** has Keep sending when Cobalt is closed. Send to Kobo lists
+each browser with where it stands and a button that opens that pane.
+
+These are the Mac app's places and an app's page, with sample data:
 
 ![The Reader place: a Kobo Clara BW with its firmware, the Cobalt on it, free space, and two saved readers](media/desktop/mac-reader.png)
 

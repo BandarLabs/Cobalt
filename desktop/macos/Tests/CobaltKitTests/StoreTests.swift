@@ -119,6 +119,134 @@ struct StoreTests {
     }
 }
 
+@Suite("How the store is laid out")
+struct StoreLayoutTests {
+    let store: Store = decoded(storeJSON)
+    let onReader = readerWithCobalt("0.3.37", "current")
+
+    var front: Storefront {
+        let installed = [
+            app("rss", "Feeds", #""installed_version": "1.3.0", "version": "1.3.0""#),
+            app("vault", "Vault", #""installed_version": "1.1.0", "version": "1.1.0""#),
+        ]
+        let catalog = [
+            app("rss", "Feeds", #""installed_version": "1.3.0", "version": "1.4.0", "update_available": true, "bytes": 1900412"#),
+            app("vault", "Vault", #""installed_version": "1.1.0", "version": "1.1.0""#),
+            app("tide-table", "Tide Table", #""bytes": 388000"#),
+        ]
+        return Storefront.arrange(store: store, installed: installed, catalog: catalog, query: "")
+    }
+
+    @Test("The whole store leads with what can be updated and lists no app twice")
+    func everything() {
+        let sections = front.sections(in: .all)
+        #expect(sections.map(\.title) == ["Updates", "On This Reader", "Games"])
+        #expect(sections[0].entries.map(\.id) == ["rss"])
+        #expect(sections[1].entries.map(\.id) == ["vault"])
+        #expect(sections[2].entries.map(\.id) == ["tide-table"])
+    }
+
+    @Test("Asked for what is on the reader, an app with an update is there with the rest")
+    func onTheReader() {
+        let sections = front.sections(in: .onReader)
+        #expect(sections.map(\.title) == ["On This Reader"])
+        #expect(sections[0].entries.map(\.id) == ["rss", "vault"])
+    }
+
+    @Test("Asked for updates, only what can be updated is listed, and with none there is no section at all")
+    func updatesOnly() {
+        #expect(front.sections(in: .updates).flatMap(\.entries).map(\.id) == ["rss"])
+        let none = Storefront.arrange(store: store, installed: nil, catalog: nil, query: "")
+        #expect(none.sections(in: .updates).isEmpty)
+        #expect(none.sections(in: .onReader).isEmpty)
+        #expect(none.sections(in: .all).map(\.title) == ["Reading and listening", "Games"])
+    }
+
+    @Test("A cell offers the one thing its page would, and nothing with no reader to do it to")
+    func offers() {
+        let front = front
+        #expect(StoreWords.offer(for: front.entry("rss")!, reader: onReader, hasCatalog: true) == .update)
+        #expect(StoreWords.offer(for: front.entry("vault")!, reader: onReader, hasCatalog: true) == .installed)
+        #expect(StoreWords.offer(for: front.entry("tide-table")!, reader: onReader, hasCatalog: true) == .get)
+        #expect(StoreWords.offer(for: front.entry("tide-table")!, reader: nil, hasCatalog: false) == .none)
+        // A reader with no Cobalt has nothing to install an app into.
+        #expect(StoreWords.offer(for: front.entry("tide-table")!, reader: reader(), hasCatalog: false) == .none)
+
+        let ahead = Storefront.arrange(
+            store: store,
+            installed: [app("rss", "Feeds", #""installed_version": "1.3.0""#)],
+            catalog: [
+                app("rss", "Feeds", #""installed_version": "1.3.0", "version": "2.0.0", "update_available": true, "runs_on_this_reader": false, "minimum_cobalt_version": "0.4.0""#),
+                app("vault", "Vault", #""runs_on_this_reader": false, "minimum_cobalt_version": "0.4.0""#),
+                app("atlas", "Atlas", #""bytes": 412000000, "fits": false"#),
+            ],
+            query: ""
+        )
+        // An update this reader cannot run leaves the app as it is: installed.
+        #expect(StoreWords.offer(for: ahead.entry("rss")!, reader: onReader, hasCatalog: true) == .installed)
+        #expect(StoreWords.offer(for: ahead.entry("vault")!, reader: onReader, hasCatalog: true) == .none)
+        #expect(StoreWords.offer(for: ahead.entry("atlas")!, reader: onReader, hasCatalog: true) == .none)
+        // Known to the store and not in this reader's catalog.
+        #expect(StoreWords.offer(for: ahead.entry("tide-table")!, reader: onReader, hasCatalog: true) == .none)
+
+        // Each of those says why in the words a cell has room for, and an
+        // app with a button, or with a reason every app shares, says nothing.
+        #expect(StoreWords.cellNote(for: ahead.entry("vault")!, reader: onReader, hasCatalog: true) == "Needs Cobalt 0.4.0")
+        #expect(StoreWords.cellNote(for: ahead.entry("atlas")!, reader: onReader, hasCatalog: true) == "Not enough space")
+        #expect(StoreWords.cellNote(for: ahead.entry("tide-table")!, reader: onReader, hasCatalog: true) == "Not offered")
+        #expect(StoreWords.cellNote(for: ahead.entry("tide-table")!, reader: onReader, hasCatalog: false) == "")
+        #expect(StoreWords.cellNote(for: ahead.entry("rss")!, reader: onReader, hasCatalog: true) == "")
+        #expect(StoreWords.cellNote(for: front.entry("tide-table")!, reader: onReader, hasCatalog: true) == "")
+        #expect(StoreWords.cellNote(for: ahead.entry("atlas")!, reader: nil, hasCatalog: true) == "")
+        #expect(StoreWords.cellNote(for: ahead.entry("atlas")!, reader: reader(), hasCatalog: true) == "")
+    }
+
+    @Test("An app's line of facts gives its version, what the reader has, its size and the Cobalt it needs")
+    func factsLine() {
+        let front = front
+        #expect(StoreWords.facts(front.entry("rss")!) == "Version 1.3.0 installed · 1.4.0 available · 1.9 MB · Needs Cobalt 0.3.0 or newer")
+        #expect(StoreWords.facts(front.entry("vault")!) == "Version 1.1.0 installed · Needs Cobalt 0.3.0 or newer")
+        #expect(StoreWords.facts(front.entry("tide-table")!) == "Version 1.0.0 · 388 KB · Needs Cobalt 0.3.0 or newer")
+        let unread = Storefront.arrange(store: store, installed: nil, catalog: nil, query: "")
+        #expect(StoreWords.facts(unread.entry("vault")!) == "Version 1.1.0")
+    }
+
+    @Test("An app's information lists what is known and leaves out what is not")
+    func information() {
+        let rows = StoreWords.information(front.entry("rss")!)
+        #expect(rows.map(\.label) == ["Version", "On this reader", "Size", "Requires", "Access"])
+        #expect(rows[0].values == ["1.4.0"])
+        #expect(rows[1].values == ["1.3.0"])
+        #expect(rows[2].values == ["1.9 MB"])
+        #expect(rows[3].values == ["Cobalt 0.3.0 or newer"])
+        #expect(rows[4].values == ["Use the network."])
+        let unread = Storefront.arrange(store: store, installed: nil, catalog: nil, query: "")
+        #expect(StoreWords.information(unread.entry("vault")!).map(\.label) == ["Version"])
+    }
+
+    @Test("An empty scope says why it is empty: nothing matched, no reader to ask, or nothing of the kind on it")
+    func nothingToShow() {
+        let one = Chosen.one(onReader, among: [])
+        #expect(StoreWords.nothing(in: .all, query: " spreadsheet ", chosen: one, hasCatalog: true) == "No app matches “spreadsheet”.")
+        #expect(StoreWords.nothing(in: .updates, query: "tide", chosen: .none, hasCatalog: false) == "No app matches “tide”.")
+        #expect(StoreWords.nothing(in: .onReader, query: "", chosen: .none, hasCatalog: false) == "No reader is connected.")
+        #expect(StoreWords.nothing(in: .updates, query: "", chosen: .several([onReader, reader()]), hasCatalog: false) == "No reader is chosen.")
+        #expect(StoreWords.nothing(in: .onReader, query: "", chosen: .one(reader(), among: []), hasCatalog: false) == "Cobalt is not on this reader.")
+        #expect(StoreWords.nothing(in: .onReader, query: "", chosen: one, hasCatalog: true) == "No apps are on this reader.")
+        #expect(StoreWords.nothing(in: .updates, query: "", chosen: one, hasCatalog: true) == "Every app on this reader is up to date.")
+        #expect(StoreWords.nothing(in: .updates, query: "", chosen: one, hasCatalog: false) == "Updates are not known without the app catalog.")
+    }
+
+    @Test("The store is two or three cells across in the window's usual sizes, one when narrow and never more than four")
+    func columns() {
+        #expect(StoreWords.columns(across: 860) == 3)
+        #expect(StoreWords.columns(across: 580) == 2)
+        #expect(StoreWords.columns(across: 400) == 1)
+        #expect(StoreWords.columns(across: 120) == 1)
+        #expect(StoreWords.columns(across: 2400) == 4)
+    }
+}
+
 @MainActor
 @Suite("The store and its pictures")
 struct StorePicturesTests {

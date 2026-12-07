@@ -1,0 +1,90 @@
+import Foundation
+
+/// What the window says about itself around the place that is open: the
+/// name the sidebar gives the reader, and the line under the window's title.
+///
+/// The sidebar used to end in two lines of small text that said which reader
+/// was plugged in. A sidebar is a list of places and nothing else, so the
+/// same facts are now carried by the things a window already has. The reader
+/// is named where the reader is listed, and what is true of it is said under
+/// the title of whichever place is open.
+public enum Chrome {
+    /// The reader's place is called by the reader's own name while one is
+    /// plugged in, the way a disk is in the Finder. With none, or with
+    /// several and none chosen, there is no one name to give it.
+    public static func readerTitle(_ chosen: Chosen) -> String {
+        chosen.reader?.model ?? Place.reader.title
+    }
+
+    /// The line under the title. It says what the reader has, which reader
+    /// the apps are for, or when a send last arrived, and says nothing while
+    /// there is no server to have told it or the place is saying it already.
+    public static func subtitle(for place: Place, connected: Bool, state: ServerState?, chosen: Chosen, send: SendInfo?, now: Date) -> String {
+        guard connected, state != nil else { return "" }
+        switch place {
+        case .reader:
+            // With no reader, or several to choose from, the place itself
+            // says so in the middle of the window, and a second saying of
+            // it an inch above would be the same words twice.
+            guard case .one(let reader, _) = chosen else { return "" }
+            return cobalt(on: reader)
+        case .apps:
+            switch chosen {
+            case .none: return "No reader connected"
+            case .several(let readers): return "\(readers.count) readers connected"
+            case .one(let reader, _): return reader.model
+            }
+        case .send:
+            guard let send, !send.readers.isEmpty, let reached = send.reached else { return "" }
+            return Advice.lastReached(reached, readers: send.readers.count, now: now)
+        }
+    }
+
+    /// The Cobalt on a reader in the fewest words that are still the truth
+    /// about it.
+    public static func cobalt(on reader: Reader) -> String {
+        if let problem = reader.cobaltProblem, !problem.isEmpty { return "Cobalt damaged" }
+        guard let cobalt = reader.cobalt else { return "Cobalt not installed" }
+        return "Cobalt \(cobalt.cobaltVersion)"
+    }
+
+    /// What stands under a plugged-in reader's name: that it is connected,
+    /// and the name this computer sends to it by when it has one.
+    public static func connection(of reader: Reader) -> String {
+        guard let name = reader.savedAs, !name.isEmpty else { return "Connected" }
+        return "Connected · Saved as “\(name)”"
+    }
+
+    /// The heading over what is waiting to be sent. A reader the owner named
+    /// is called by that name. The name every first reader is saved under is
+    /// "kobo", which at the head of a list reads as a word and not a name.
+    public static func waitingHeading(readers: [SavedReader], chosen: String) -> String {
+        guard !readers.isEmpty else { return "Waiting for a Reader" }
+        if readers.count > 1 { return "Waiting" }
+        let name = readers[0].name
+        return name.lowercased() == "kobo" ? "Waiting for Your Kobo" : "Waiting for “\(name)”"
+    }
+
+    /// Where a browser stands, in the two or three words its row has room
+    /// for. A browser that has been set up and still wants a folder picked
+    /// in its own window is not finished, and the row says so.
+    public static func browserState(_ browser: Browser) -> String {
+        guard browser.setUp else { return "Not set up" }
+        return Advice.browserStep(browser.step, title: browser.title).paths.isEmpty ? "Set up" : "One step left"
+    }
+
+    /// The application a browser's row borrows its icon from. The server
+    /// names browsers by short ids of its own, and the system knows them by
+    /// these. One it has not heard of gets a plain symbol.
+    public static func browserBundle(_ id: String) -> String? {
+        switch id {
+        case "safari": return "com.apple.Safari"
+        case "chrome": return "com.google.Chrome"
+        case "chromium": return "org.chromium.Chromium"
+        case "edge": return "com.microsoft.edgemac"
+        case "brave": return "com.brave.Browser"
+        case "firefox": return "org.mozilla.firefox"
+        default: return nil
+        }
+    }
+}

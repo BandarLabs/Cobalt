@@ -2,8 +2,8 @@ import AppKit
 import CobaltKit
 import SwiftUI
 
-/// Every state the window can be in, each with the answers a server would
-/// have to give for the window to get there.
+/// Every state the app can be in, each with the answers a server would
+/// have to give for it to get there.
 ///
 /// A scenario is a script for the stand-in server and, where the state is
 /// reached by doing something, the same calls the owner's clicks make. What
@@ -31,6 +31,8 @@ enum Scenarios {
         var actOnStage: (@MainActor (Companion, StandIn.Stage) async -> Void)?
         /// The sheet this state is, when it is a question and not a place.
         var question: (@MainActor (Companion) -> NSAlert?)?
+        /// Which of the app's surfaces the state is a state of.
+        var surface: Surface = .window
 
         /// The same state with one route answering otherwise, and the
         /// errand it was opened on started against that answer.
@@ -89,6 +91,15 @@ enum Scenarios {
             await actOnStage?(store, stage)
             return Staged(store: store, desk: desk, stage: stage)
         }
+    }
+
+    /// What is drawn for a state. Most are the window. The rest are the
+    /// things the window is not: the sheet that connects an app to an
+    /// account, and a pane of Settings.
+    enum Surface: Equatable {
+        case window
+        case connectSheet
+        case settings(SettingsWindow.Tab)
     }
 
     @MainActor
@@ -525,8 +536,8 @@ enum Scenarios {
         var answer = sendAnswer(waiting: [])
         let now = Int(noon.timeIntervalSince1970)
         answer["history"] = [
-            ["at": now - 120, "title": "https://hy.tencent.ai/research/hymath", "url": "https://hy.tencent.ai/research/hymath", "kind": "article", "outcome": "failed", "note": "The site answered with a check for people instead of the page, so it could not be read here."],
-            ["at": now - 900, "title": "Making Open-Source Models Reliable Research Assistants for Mathematicians", "url": "https://hy.tencent.ai/research/hymath", "site": "hy.tencent.ai", "kind": "article", "outcome": "sent"],
+            ["at": now - 120, "title": "https://tides.example.org/tables/2026", "url": "https://tides.example.org/tables/2026", "kind": "article", "outcome": "failed", "note": "The site answered with a check for people instead of the page, so it could not be read here."],
+            ["at": now - 900, "title": "How the Tide Tables Are Made, and Why They Are Sometimes Wrong", "url": "https://tides.example.org/how-the-tables-are-made", "site": "tides.example.org", "kind": "article", "outcome": "sent"],
             ["at": now - 7_200, "title": "Common kingfisher", "url": "https://en.wikipedia.org/wiki/Common_kingfisher", "site": "en.wikipedia.org", "kind": "article", "outcome": "sent", "note": "It was already on your Kobo."],
             ["at": now - 90_000, "title": "Middlemarch", "kind": "book", "outcome": "sent"],
         ] as [[String: Any]]
@@ -559,7 +570,7 @@ enum Scenarios {
 
     // The states.
 
-    static var all: [Scenario] { reader + work + firstRun + apps + browserAndSend + errands + window }
+    static var all: [Scenario] { reader + work + firstRun + apps + send + errands + settings + window }
 
     /// The installation an update would replace, as the server reports it:
     /// selected and running, or selected by an update that has just
@@ -605,7 +616,7 @@ enum Scenarios {
                 await store.connect(server: "https://homeassistant.example:8123", username: "", token: "a long-lived token")
             }
             drift = seconds
-        })
+        }, surface: .connectSheet)
     }
 
     private static func shelved(_ dictionaries: [[String: Any]]) -> StandIn.Reply {
@@ -811,6 +822,14 @@ enum Scenarios {
         }
     }
 
+    /// The store with one of the toolbar's three choices made.
+    private static func scoped(_ scope: StoreScope) -> @MainActor (Companion, Desk) async -> Void {
+        { store, desk in
+            await loaded()(store, desk)
+            desk.scope = scope
+        }
+    }
+
     private static func page(_ id: String, _ more: (@MainActor (Companion) async -> Void)? = nil) -> @MainActor (Companion, Desk) async -> Void {
         loaded { store in
             for shot in store.store.store?.apps[id]?.shots ?? [] { await store.loadShot(shot.name) }
@@ -838,6 +857,11 @@ enum Scenarios {
             Scenario(name: "store-catalog-integrity", place: .apps, routes: with(appsBase, ["POST /api/apps/catalog": refuse(502, "integrity", "The app catalog was fetched and its signature does not match the key Cobalt was built with, so it was not used.")]), act: loaded()),
             Scenario(name: "store-reader-unreadable", place: .apps, routes: with(appsBase, ["GET /api/apps": refuse(500, "failed", "The apps on the reader could not be read: .adds/cobalt/apps is not a folder.")]), act: loaded()),
             Scenario(name: "store-without-store", place: .apps, routes: with(appsBase, ["GET /api/store": refuse(404, "not_found", "There is nothing at that address.")]), act: loaded()),
+            Scenario(name: "store-on-reader", place: .apps, routes: appsBase, act: scoped(.onReader)),
+            Scenario(name: "store-updates", place: .apps, routes: appsBase, act: scoped(.updates)),
+            Scenario(name: "store-updates-none", place: .apps, routes: with(appsBase, ["POST /api/apps/catalog": onReader]), act: scoped(.updates)),
+            Scenario(name: "store-on-reader-none", place: .apps, routes: with(appsBase, ["GET /api/apps": ok(["apps": [] as [Any]]), "POST /api/apps/catalog": ok(["apps": [entry("crossword", "Crossword", summaries["crossword"]!, "2.1.0", bytes: 2_310_000)]])]), act: scoped(.onReader)),
+            Scenario(name: "store-on-reader-no-reader", place: .apps, routes: ["GET /api/state": state(), "GET /api/store": storeAnswer], act: scoped(.onReader)),
             Scenario(name: "store-search", place: .apps, routes: appsBase, act: loaded { store in store.search("puzzle") }),
             Scenario(name: "store-no-match", place: .apps, routes: appsBase, act: loaded { store in store.search("spreadsheet") }),
             Scenario(name: "store-installing", place: .apps, routes: with(appsBase, ["POST /api/apps/install": ok(["job": 5]), "GET /api/job": job(5, "Installing apps", running: true, text: "Backgammon 1.0.1: installed\nFeeds 1.4.0: fetching\n")]), act: loaded { store in await store.installApps(["backgammon", "rss"]) }),
@@ -861,18 +885,8 @@ enum Scenarios {
         ]
     }
 
-    private static var browserAndSend: [Scenario] {
+    private static var send: [Scenario] {
         [
-            Scenario(name: "browser-none", place: .browser, routes: ["GET /api/state": withCobalt, "GET /api/browsers": ok(["browsers": [] as [Any]])], act: { store, _ in await store.loadBrowsers() }),
-            Scenario(name: "browser-list", place: .browser, routes: ["GET /api/state": withCobalt, "GET /api/browsers": ok(["browsers": [browser("chrome", "Chrome", setUp: true, step: chromeStep), browser("firefox", "Firefox", setUp: false), browser("safari", "Safari", setUp: true, step: safariStep)]])], act: { store, _ in await store.loadBrowsers() }),
-            Scenario(name: "browser-removed", place: .browser, routes: ["GET /api/state": withCobalt, "GET /api/browsers": ok(["browsers": [browser("chrome", "Chrome", setUp: false), browser("safari", "Safari", setUp: false)]]), "POST /api/browsers/remove": ok(["browsers": [browser("chrome", "Chrome", setUp: false), browser("safari", "Safari", setUp: false)], "said": "Removed."])], act: { store, _ in
-                await store.loadBrowsers()
-                if let chrome = store.browser.list?.first { await store.change(browser: chrome, setUp: false) }
-            }),
-            Scenario(name: "browser-failed", place: .browser, routes: ["GET /api/state": withCobalt, "GET /api/browsers": ok(["browsers": [browser("chrome", "Chrome", setUp: false), browser("safari", "Safari", setUp: false)]]), "POST /api/browsers/setup": refuse(500, "failed", "Send to Kobo could not be added to Chrome. This computer did not allow a change to the folder Chrome keeps its extensions in.")], act: { store, _ in
-                await store.loadBrowsers()
-                if let chrome = store.browser.list?.first { await store.change(browser: chrome, setUp: true) }
-            }),
             Scenario(name: "send-empty", place: .send, routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: [], waiting: [], reached: nil))], act: { store, _ in await store.loadSend() }),
             Scenario(name: "send-ready", place: .send, routes: sendBase, act: { store, _ in await store.loadSend() }),
             Scenario(name: "send-dropping", place: .send, routes: sendBase, act: { store, desk in
@@ -880,12 +894,18 @@ enum Scenarios {
                 desk.dropping = true
             }),
             Scenario(name: "send-nothing-waiting", place: .send, routes: sendIdle, act: { store, _ in await store.loadSend() }),
+            // The browsers are set up in Settings. The place sending is
+            // done from says where each one stands, or that there is none.
+            Scenario(name: "send-browsers", place: .send, routes: with(sendBase, ["GET /api/browsers": ok(["browsers": [browser("chrome", "Chrome", setUp: true, step: chromeStep), browser("firefox", "Firefox", setUp: false), browser("safari", "Safari", setUp: true, step: safariStep)]])]), act: { store, _ in
+                await store.loadSend()
+                await store.loadBrowsers()
+            }),
+            Scenario(name: "send-browsers-none", place: .send, routes: with(sendIdle, ["GET /api/browsers": ok(["browsers": [] as [Any]])]), act: { store, _ in
+                await store.loadSend()
+                await store.loadBrowsers()
+            }),
             Scenario(name: "send-history", place: .send, routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendHistory)], act: { store, _ in await store.loadSend() }),
             Scenario(name: "send-background-on", place: .send, routes: with(sendBase, ["GET /api/send": ok(sendAnswer(waiting: threeWaiting, background: true))]), act: { store, _ in await store.loadSend() }),
-            Scenario(name: "send-background-refused", place: .send, routes: with(sendBase, ["POST /api/send/background": refuse(500, "failed", "The system would not start background sending (launchctl bootstrap failed). Keep kobo queue watch running instead, or leave the Cobalt window open.")]), act: { store, _ in
-                await store.loadSend()
-                await store.setBackgroundSending(true)
-            }),
             Scenario(name: "send-removed", place: .send, routes: with(sendBase, ["POST /api/send/forget": ok(sendAnswer(waiting: Array(threeWaiting.dropLast())))]), act: { store, _ in
                 await store.loadSend()
                 if let last = store.send.info?.waiting.last { await store.forget(waiting: last) }
@@ -954,6 +974,60 @@ enum Scenarios {
             Scenario(name: "send-queue-landed", place: .send, routes: with(sendIdle, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending what is waiting", running: false, ok: true, text: "Landed on \"kobo\": 1 article and 2 books.\n  The Tides of the Severn Estuary\n  Middlemarch\n  Field Guide to Estuary Birds\n", kind: "send", volume: nil)]), act: { store, _ in
                 await store.loadSend()
                 await store.sendQueue()
+            }),
+        ]
+    }
+
+    private static func browsers(_ name: String, _ found: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
+        Scenario(
+            name: name,
+            routes: with(["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(waiting: [])), "GET /api/browsers": found], more),
+            act: { store, _ in
+                await store.loadBrowsers()
+                await act?(store)
+            },
+            surface: .settings(.browsers)
+        )
+    }
+
+    private static func general(_ name: String, state answer: StandIn.Reply? = nil, send: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
+        Scenario(
+            name: name,
+            routes: with(["GET /api/state": answer ?? state([reader(standing: "current", cobalt: "0.3.37")], update: installed()), "GET /api/send": send], more),
+            act: { store, _ in
+                await store.loadSend()
+                await act?(store)
+            },
+            surface: .settings(.general)
+        )
+    }
+
+    /// The Settings window, a pane at a time.
+    private static var settings: [Scenario] {
+        let none = ok(["browsers": [] as [Any]])
+        let two = ok(["browsers": [browser("chrome", "Chrome", setUp: false), browser("safari", "Safari", setUp: false)]])
+        return [
+            general("settings-general", send: ok(sendAnswer(waiting: []))),
+            general("settings-general-background-on", send: ok(sendAnswer(waiting: [], background: true))),
+            general("settings-general-background-refused", send: ok(sendAnswer(waiting: [])), more: ["POST /api/send/background": refuse(500, "failed", "The system would not start background sending (launchctl bootstrap failed). Keep kobo queue watch running instead, or leave the Cobalt window open.")], act: { store in
+                await store.setBackgroundSending(true)
+            }),
+            // A kobo command from before sending could go on with the
+            // window closed, and one that was not put there by the
+            // installer: neither choice can be made, and both say so.
+            general("settings-general-older-command", state: withCobalt, send: ok(sendAnswer(waiting: [], background: nil))),
+            general("settings-general-unreadable", send: refuse(500, "failed", "The list of what is waiting could not be read.")),
+            browsers("settings-browsers-none", none),
+            browsers("settings-browsers-list", ok(["browsers": [browser("chrome", "Chrome", setUp: true, step: chromeStep), browser("firefox", "Firefox", setUp: false), browser("safari", "Safari", setUp: true, step: safariStep)]])),
+            Scenario(name: "settings-browsers-looking", routes: ["GET /api/state": withCobalt, "GET /api/browsers": .silence], act: { store, _ in
+                await midway { await store.loadBrowsers() }
+            }, surface: .settings(.browsers)),
+            browsers("settings-browsers-unreadable", refuse(500, "failed", "The browsers on this computer could not be listed.")),
+            browsers("settings-browsers-removed", two, more: ["POST /api/browsers/remove": ok(["browsers": [browser("chrome", "Chrome", setUp: false), browser("safari", "Safari", setUp: false)], "said": "Removed."])], act: { store in
+                if let chrome = store.browser.list?.first { await store.change(browser: chrome, setUp: false) }
+            }),
+            browsers("settings-browsers-failed", two, more: ["POST /api/browsers/setup": refuse(500, "failed", "Send to Kobo could not be added to Chrome. This computer did not allow a change to the folder Chrome keeps its extensions in.")], act: { store in
+                if let chrome = store.browser.list?.first { await store.change(browser: chrome, setUp: true) }
             }),
         ]
     }
