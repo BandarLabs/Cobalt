@@ -2130,7 +2130,7 @@ fn show_launch_screen(display: &DisplaySession, whole_screen: Rect) -> Result<Pa
 /// purpose: the owner needs to know what they will see next and that it is
 /// expected, and the reason is in the log for whoever asks. A paragraph about
 /// radios read as an apology for a fault.
-const RESTART_NOTICE: &str = "It opens in the Kobo reader. This is normal.";
+const RESTART_NOTICE: &str = "Exiting to the Kobo interface, then rebooting. This is normal.";
 
 /// Tells the reader a restart is coming, and that it is not a fault.
 ///
