@@ -6,7 +6,9 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Observation {
-    /// Any known battery charging/full or external supply online.
+    /// A cable supply online, or a battery that says it is charging. A
+    /// battery that only says it is full counts when no cable supply can be
+    /// read, and not otherwise. See [`read_from`].
     pub external: Option<bool>,
     /// A supply explicitly identified as USB reports online.
     /// This is cable power, not a claim that USB storage is mounted.
@@ -18,6 +20,16 @@ pub fn read() -> Observation {
     read_from(Path::new("/sys/class/power_supply"))
 }
 
+/// Reads every supply under `root`.
+///
+/// A gauge at a hundred percent goes on reporting `Full` after the cable is
+/// pulled, for as long as the charge stays there. Taken as external power,
+/// that made a reader that had just been charged look plugged in for hours:
+/// the power button and the idle timer were both refused as charging, and
+/// the session ran on to its ceiling. The cable's own supply changes the
+/// moment the cable does, so where one can be read it is believed and a full
+/// battery adds nothing. Only a reader whose driver publishes no cable supply
+/// at all still takes `Full` to mean a cable, as it always did.
 #[must_use]
 pub fn read_from(root: &Path) -> Observation {
     let Ok(entries) = fs::read_dir(root) else {
@@ -25,6 +37,8 @@ pub fn read_from(root: &Path) -> Observation {
     };
     let mut external = Vec::new();
     let mut usb = Vec::new();
+    let mut full = false;
+    let mut cable_read = false;
     for (index, entry) in entries.enumerate() {
         // A malformed fixture or driver must not turn polling into unbounded work.
         if index == 32 {
@@ -37,23 +51,32 @@ pub fn read_from(root: &Path) -> Observation {
         };
         let path = entry.path();
         match small_text(&path.join("type")).as_deref() {
-            Some("Battery") => external.push(match small_text(&path.join("status")).as_deref() {
-                Some("Charging" | "Full") => Some(true),
-                Some("Discharging" | "Not charging") => Some(false),
-                _ => None,
-            }),
+            Some("Battery") => match small_text(&path.join("status")).as_deref() {
+                Some("Charging") => external.push(Some(true)),
+                Some("Full") => full = true,
+                Some("Discharging" | "Not charging") => external.push(Some(false)),
+                _ => external.push(None),
+            },
             Some(kind) if kind == "USB" || kind.starts_with("USB_") => {
                 let online = online(&path);
+                cable_read |= online.is_some();
                 external.push(online);
                 usb.push(online);
             }
-            Some("Mains" | "Wireless") => external.push(online(&path)),
+            Some("Mains" | "Wireless") => {
+                let online = online(&path);
+                cable_read |= online.is_some();
+                external.push(online);
+            }
             // An unreadable or unfamiliar supply cannot prove absence.
             _ => {
                 external.push(None);
                 usb.push(None);
             }
         }
+    }
+    if full {
+        external.push(if cable_read { Some(false) } else { Some(true) });
     }
     Observation {
         external: any_observed(&external),
@@ -143,6 +166,45 @@ mod tests {
         assert_eq!(read_from(&root).external, Some(true));
         fs::write(battery.join("type"), "B".repeat(65)).unwrap();
         assert_eq!(read_from(&root), Observation::default());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A full gauge says `Full` with or without a cable, so the cable's own
+    /// supply is what says whether one is there.
+    #[test]
+    fn a_full_battery_with_the_cable_pulled_is_not_on_external_power() {
+        let root =
+            std::env::temp_dir().join(format!("cobalt-power-source-full-{}", std::process::id()));
+        let _ignored = fs::remove_dir_all(&root);
+        fs::create_dir(&root).unwrap();
+        let battery = root.join("battery");
+        fs::create_dir(&battery).unwrap();
+        fs::write(battery.join("type"), "Battery\n").unwrap();
+        fs::write(battery.join("status"), "Full\n").unwrap();
+        let port = root.join("usb");
+        fs::create_dir(&port).unwrap();
+        fs::write(port.join("type"), "USB\n").unwrap();
+
+        fs::write(port.join("online"), "0\n").unwrap();
+        assert_eq!(
+            read_from(&root),
+            Observation {
+                external: Some(false),
+                usb: Some(false)
+            }
+        );
+        fs::write(port.join("online"), "1\n").unwrap();
+        assert_eq!(
+            read_from(&root),
+            Observation {
+                external: Some(true),
+                usb: Some(true)
+            }
+        );
+        // A cable supply that cannot be read proves nothing, and the full
+        // battery is then all there is to go on.
+        fs::write(port.join("online"), "bad\n").unwrap();
+        assert_eq!(read_from(&root).external, Some(true));
         fs::remove_dir_all(root).unwrap();
     }
 }
