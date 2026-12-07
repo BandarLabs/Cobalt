@@ -81,6 +81,17 @@ enum Renderer {
                         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                         let file = directory.appendingPathComponent("\(scenario.name)-\(appearance).png")
                         defer { window.contentViewController = nil }
+                        if scenario.late != nil {
+                            // The window is up before its server. It is
+                            // laid out as it is then, so that whatever it
+                            // asks for on opening is asked for with nobody
+                            // to answer, and drawn once the server is there.
+                            for _ in 0..<60 where staged.store.link != .connected {
+                                window.layoutIfNeeded()
+                                window.displayIfNeeded()
+                                try await Task.sleep(nanoseconds: 50_000_000)
+                            }
+                        }
                         try await capture(window, scale: scale, to: file, whole: true)
                         written += 1
                         continue

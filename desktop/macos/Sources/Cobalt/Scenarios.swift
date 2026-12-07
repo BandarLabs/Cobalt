@@ -24,6 +24,10 @@ enum Scenarios {
         var lost: Lost?
         /// The connection is still being made when the state is drawn.
         var starting = false
+        /// How long the connection takes, in nanoseconds, for a state that
+        /// is about a window that was open before there was a server
+        /// behind it. The state is handed over at once, still starting.
+        var late: UInt64?
         /// What the owner did to get here.
         var act: (@MainActor (Companion, Desk) async -> Void)?
         /// The same, for a state that needs the server to change its mind
@@ -66,12 +70,16 @@ enum Scenarios {
             desk.rendering = rendering
             let lost = lost
             let starting = starting
+            let late = late
             // The clock stands still, so a count of seconds reads the same
             // in every image of a state.
             Scenarios.drift = 0
             let store = Companion(place: place, appVersion: appVersion, origin: origin, now: { Scenarios.noon.addingTimeInterval(Scenarios.drift) }) {
                 if starting {
                     try? await Task.sleep(nanoseconds: 3_600_000_000_000)
+                }
+                if let late {
+                    try? await Task.sleep(nanoseconds: late)
                 }
                 if let lost { return .failure(lost) }
                 return .success(stage.client(patience: Patience(everything: 3600)))
@@ -81,7 +89,9 @@ enum Scenarios {
             // gets.
             var unanswered = starting
             if case .silence = routes["GET /api/state"] { unanswered = true }
-            if unanswered {
+            if late != nil {
+                Task { await store.start() }
+            } else if unanswered {
                 Task { await store.start() }
                 try? await Task.sleep(nanoseconds: 250_000_000)
             } else {
@@ -1017,6 +1027,12 @@ enum Scenarios {
             // installer: neither choice can be made, and both say so.
             general("settings-general-older-command", state: withCobalt, send: ok(sendAnswer(waiting: [], background: nil))),
             general("settings-general-unreadable", send: refuse(500, "failed", "The list of what is waiting could not be read.")),
+            // Settings opened while the kobo command was still starting.
+            // Nothing is loaded for these by hand: each pane has to ask
+            // again by itself once the window has a server, or it stays as
+            // it was drawn first.
+            Scenario(name: "settings-general-opened-early", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], update: installed()), "GET /api/send": ok(sendAnswer(waiting: []))], late: 600_000_000, surface: .settings(.general)),
+            Scenario(name: "settings-browsers-opened-early", routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(waiting: [])), "GET /api/browsers": two], late: 600_000_000, surface: .settings(.browsers)),
             browsers("settings-browsers-none", none),
             browsers("settings-browsers-list", ok(["browsers": [browser("chrome", "Chrome", setUp: true, step: chromeStep), browser("firefox", "Firefox", setUp: false), browser("safari", "Safari", setUp: true, step: safariStep)]])),
             Scenario(name: "settings-browsers-looking", routes: ["GET /api/state": withCobalt, "GET /api/browsers": .silence], act: { store, _ in

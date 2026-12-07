@@ -469,6 +469,28 @@ public final class Companion: ObservableObject {
         }
     }
 
+    /// Whether there is a reader to look for: one an install has left to
+    /// be found, or one saved here.
+    public var canLookForReaders: Bool {
+        state?.awaiting == true || !saved.isEmpty
+    }
+
+    /// Looks for readers again, from outside the place that shows them.
+    ///
+    /// There are two searches and each has its own request. While an
+    /// install is waiting for its reader to turn up, the search is the one
+    /// that finishes it. Once nothing is waiting the server refuses that
+    /// one, and what the owner means is the readers saved here: where each
+    /// is on Wi-Fi now, which is also what saves a new address for one
+    /// that has moved.
+    public func lookForReaders() async {
+        if state?.awaiting == true {
+            await lookAgain()
+        } else {
+            await lookForSavedReaders(again: true)
+        }
+    }
+
     /// Ejects the reader an install has finished writing to and goes on to
     /// look for it, which is what the install would have done by itself
     /// had the system let it eject.

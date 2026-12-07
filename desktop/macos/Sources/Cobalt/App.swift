@@ -376,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @objc func lookForReaders(_ sender: Any?) {
         store.place = .reader
-        Task { await store.lookAgain() }
+        Task { await store.lookForReaders() }
     }
 
     @objc func installCobalt(_ sender: Any?) {
@@ -514,7 +514,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(addAnotherReader(_:)):
             return working && !readerBusy && !desk.addingReader
         case #selector(lookForReaders(_:)):
-            return working && !readerBusy
+            return working && !readerBusy && store.canLookForReaders
         default:
             return true
         }

@@ -187,7 +187,11 @@ struct GeneralSettings: View {
                 }
             }
         }
-        .task { await store.loadSend() }
+        // Settings can be opened before the kobo command has answered, and
+        // stays open while it is started again. A load asked for with no
+        // server behind the window comes back with nothing, so it is asked
+        // for again each time the window gets one.
+        .task(id: store.link == .connected) { await store.loadSend() }
     }
 
     @ViewBuilder
@@ -267,7 +271,9 @@ struct BrowserSettings: View {
                 }
             }
         }
-        .task { await store.loadBrowsers() }
+        // Asked for again each time the window gets a server, for the
+        // reason given in the General pane.
+        .task(id: store.link == .connected) { await store.loadBrowsers() }
     }
 }
 
