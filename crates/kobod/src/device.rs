@@ -5133,7 +5133,7 @@ fn host_applications(
                                 }
                             }
                             Slept::Rested(rested) => {
-                                println!("rested on the cable for {}", how_long(rested));
+                                println!("rested for {}", how_long(rested));
                                 slept = true;
                                 wake_watch.woke(
                                     u64::try_from(navigation_started.elapsed().as_millis())
@@ -5160,7 +5160,12 @@ fn host_applications(
                                 ));
                             }
                         }
+                        // A rest on a cable keeps the clock running for as
+                        // long as the reader lies there, a night of charging
+                        // included, and the press that ends it is the owner
+                        // back, so the session limit starts again from here.
                         last_activity = Instant::now();
+                        ceiling = last_activity + limits.ceiling;
                         continue;
                     }
                     if let Err(why) = in_place {
