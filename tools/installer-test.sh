@@ -638,6 +638,23 @@ grep -F "this installer did not put it there" "$WORK/app-by-hand.out" >/dev/null
 [ "$(cat "$app_home/Library/Application Support/Cobalt/kobo-launcher")" = \
     "$app_home/data/kobo/launcher/kobo" ]
 
+# An update that finds the command current still brings the copy in
+# Applications up to the current app: an older updater installs a release and
+# leaves that copy as it was, and saying "already current" left it there.
+run_app_update "$app_home" "$with_app" macos-arm64 > "$WORK/app-current.out"
+grep -F "already current" "$WORK/app-current.out" >/dev/null
+printf '<string>an earlier version</string>\n' \
+    > "$app_home/Applications/Cobalt.app/Contents/Info.plist"
+run_app_update "$app_home" "$with_app" macos-arm64 > "$WORK/app-behind.out"
+grep -F "Updating Cobalt.app in Applications" "$WORK/app-behind.out" >/dev/null
+cmp "$app_home/Applications/Cobalt.app/Contents/Info.plist" \
+    "$app_dir/Cobalt.app/Contents/Info.plist"
+# A copy the owner removed stays removed.
+rm -rf "$app_home/Applications/Cobalt.app"
+run_app_update "$app_home" "$with_app" macos-arm64 > "$WORK/app-removed.out"
+grep -F "already current" "$WORK/app-removed.out" >/dev/null
+[ ! -e "$app_home/Applications/Cobalt.app" ]
+
 # The other Mac gets its own archive, and Linux gets none.
 run_install "$WORK/home-app-intel" "$with_app" --platform macos-x86_64 >/dev/null
 case "$(cat "$WORK/home-app-intel/data/kobo/current")" in
