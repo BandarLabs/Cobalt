@@ -187,12 +187,7 @@ fn switch(apps: &mut [Hosted], front: u64, wanted: u64) -> io::Result<u64> {
             .state
             .lock()
             .map_err(|_| io::Error::other("app state unavailable"))?;
-        target.panel = std::mem::replace(&mut old.panel, crate::panel::PanelPreview::new());
-        target.hardware = old.hardware;
-        target.scenario = old.scenario;
-        target.observe_hardware();
-        old.back_offer.clear();
-        old.navigation.clear();
+        old.hand_over(&mut target);
     }
     apps[next].used = Instant::now();
     apps[next].session.send_lifecycle(Lifecycle::Foreground)?;

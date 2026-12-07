@@ -461,8 +461,18 @@ impl Switcher {
 
     /// Tells the switcher the time. Answers [`Outcome::Draw`] once, when the
     /// modifier has been held past the grace.
-    pub fn tick(&mut self, now: u64) -> Outcome {
-        if self.drawn || now.saturating_sub(self.opened) < GRACE_MILLIS {
+    ///
+    /// `quiet` is whether the host found nothing waiting to be read when it
+    /// last looked. A host that was busy while the grace ran out, painting
+    /// say, may be holding the release of the modifier unread, and drawing
+    /// the list ahead of reading it would spend the refresh a quick press is
+    /// promised it will not cost. So the list waits for the host to have read
+    /// everything it was sent. It does not wait for ever: keys and touches
+    /// that have nothing to do with it can keep a host from finding its
+    /// queue empty, and after one more grace the list is drawn regardless.
+    pub fn tick(&mut self, now: u64, quiet: bool) -> Outcome {
+        let waited = now.saturating_sub(self.opened);
+        if self.drawn || waited < GRACE_MILLIS || (!quiet && waited < 2 * GRACE_MILLIS) {
             return Outcome::Nothing;
         }
         self.drawn = true;
@@ -476,7 +486,11 @@ impl Switcher {
     /// up with a keyboard's repeat rate, and a selection that was still
     /// travelling after the key was let go would land somewhere nobody
     /// chose.
-    pub fn key(&mut self, press: KeyPress) -> Outcome {
+    ///
+    /// `metrics` are those the list is drawn for, because Up and Down move
+    /// between its rows and how many cards stand in a row is the panel's to
+    /// say.
+    pub fn key(&mut self, press: KeyPress, metrics: &DisplayMetrics) -> Outcome {
         if press.repeat {
             return Outcome::Nothing;
         }
@@ -484,6 +498,8 @@ impl Switcher {
             Key::Tab if press.modifiers.shift => self.step(false),
             Key::Tab | Key::Right => self.step(true),
             Key::Left => self.step(false),
+            Key::Down => self.row(true, metrics),
+            Key::Up => self.row(false, metrics),
             Key::Enter => Outcome::Switch(self.selected()),
             Key::Escape => Outcome::PutAway,
             _ => Outcome::Nothing,
@@ -522,13 +538,59 @@ impl Switcher {
             .map_or(Outcome::PutAway, |(entry, _)| Outcome::Switch(entry.id))
     }
 
+    /// Whether carrying out `outcome`, the answer to a key or to what is
+    /// held, puts a different screen on the panel: the list coming off it,
+    /// or another application coming forward.
+    ///
+    /// A finger that was already down when that happens was aimed at the
+    /// screen that has gone, so a host drops the rest of its gesture rather
+    /// than let it land on whatever is there when it lifts. Moving along the
+    /// list is not a different screen, and nor is putting away a list that
+    /// was never drawn.
+    #[must_use]
+    pub fn replaces_screen(&self, outcome: Outcome) -> bool {
+        match outcome {
+            Outcome::Nothing | Outcome::Draw => false,
+            Outcome::Switch(wanted) => self.drawn || wanted != self.front(),
+            Outcome::PutAway => self.drawn,
+        }
+    }
+
     fn step(&mut self, forward: bool) -> Outcome {
         let count = self.entries.len();
-        self.selected = if forward {
+        self.select(if forward {
             (self.selected + 1) % count
         } else {
             (self.selected + count - 1) % count
+        })
+    }
+
+    /// Moves to the card under or over the selected one, where the list is
+    /// laid out in rows. Unlike moving along the list this does not wrap:
+    /// Down on the bottom row going to the top would be a card nobody was
+    /// pointing at. A short last row has nothing under the end of the row
+    /// above it, and Down from there goes to the last card, which is the
+    /// nearest thing below.
+    fn row(&mut self, down: bool, metrics: &DisplayMetrics) -> Outcome {
+        let count = self.entries.len();
+        let across = Plan::fit(count, metrics).across;
+        let last_row = (count - 1) / across;
+        let wanted = if down {
+            if self.selected / across == last_row {
+                return Outcome::Nothing;
+            }
+            (self.selected + across).min(count - 1)
+        } else {
+            let Some(above) = self.selected.checked_sub(across) else {
+                return Outcome::Nothing;
+            };
+            above
         };
+        self.select(wanted)
+    }
+
+    fn select(&mut self, wanted: usize) -> Outcome {
+        self.selected = wanted;
         if self.drawn {
             Outcome::Draw
         } else {

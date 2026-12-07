@@ -17,6 +17,10 @@ pub struct Replay {
     /// Nothing until then, as on a reader whose sensor has not spoken.
     way_up: Option<kobo_ui::Orientation>,
     raw_events: u64,
+    /// Whether a replayed gesture has begun and not ended.
+    finger_down: bool,
+    /// Set by [`Self::drop_gesture`] until that gesture ends.
+    dropping: bool,
 }
 impl Replay {
     pub fn new(pose: &PanelPose<'_>) -> Self {
@@ -27,6 +31,8 @@ impl Replay {
             way_up: None,
             forward_is_194: pose.rotation() % 4 == pose.profile().reference_rotation % 4,
             raw_events: 0,
+            finger_down: false,
+            dropping: false,
         }
     }
     pub fn touch(
@@ -42,7 +48,14 @@ impl Replay {
             .filter_map(|event| {
                 next.raw_events = next.raw_events.saturating_add(1);
                 let event = next.decoder.push(*event, pose)?;
-                Some((event, next.holds.observe(event, millis)))
+                let held = next.holds.observe(event, millis);
+                let ended = matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel);
+                next.finger_down = !ended;
+                if next.dropping {
+                    next.dropping = !ended;
+                    return None;
+                }
+                Some((event, held))
             })
             .collect::<Vec<_>>();
         if decoded
@@ -57,6 +70,13 @@ impl Replay {
         }
         *self = next;
         Ok(decoded)
+    }
+    /// Drops the rest of the gesture under way, if there is one, through the
+    /// finger lifting. For a key that put a different screen on the panel
+    /// while a finger was down: the finger was aimed at the screen that has
+    /// gone, and its lift is not a tap on the one that replaced it.
+    pub fn drop_gesture(&mut self) {
+        self.dropping = self.finger_down;
     }
     /// Replays raw keyboard events through the decoder the reader uses, and
     /// returns what they typed and what they left held, in order.

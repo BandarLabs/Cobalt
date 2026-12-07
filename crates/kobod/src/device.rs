@@ -3032,7 +3032,16 @@ fn host_applications(
         let mut pending_updates: Option<crate::autoupdate::Plan> = None;
         let mut power = kobod::power::Power::default();
         let mut power_button = kobod::power::Button::default();
-        let mut consume_wake_touch = false;
+        // Set to drop the rest of a gesture, through the finger lifting:
+        // one that woke the panel and was spent doing so, or one that was
+        // under way when a key put a different screen on the panel, whose
+        // lift would otherwise land on a screen the finger never chose.
+        let mut swallow_gesture = false;
+        let mut finger_down = false;
+        // Whether the last look at the queue found nothing in it, which the
+        // list of open applications waits for before it is drawn. See
+        // [`kobod::switcher::Switcher::tick`].
+        let mut quiet = false;
         // News for the owner, and the card announcing it. See
         // [`kobod::notices`]. The card is in `status.notice` while it is up.
         let mut notices = kobod::notices::Notices::open(&Path::new(COBALT_ROOT).join(NOTICES));
@@ -3280,8 +3289,11 @@ fn host_applications(
                 let outcome = if overtaken {
                     Outcome::PutAway
                 } else {
-                    open.tick(navigation_millis)
+                    open.tick(navigation_millis, quiet)
                 };
+                // The list going up or coming down under a finger that is
+                // already on the panel.
+                let replaces = outcome == Outcome::Draw || open.replaces_screen(outcome);
                 if outcome == Outcome::Draw {
                     // The list is mostly bare paper laid over whatever was
                     // there, which is the page that shows an old screen
@@ -3309,6 +3321,7 @@ fn host_applications(
                 if outcome != Outcome::Nothing {
                     lift_press(&mut pressed, &mut surface);
                     release_due = None;
+                    swallow_gesture |= replaces && finger_down;
                     front = settle_switcher(
                         outcome,
                         &mut apps,
@@ -3359,7 +3372,9 @@ fn host_applications(
                         .and_then(|open| open.due(navigation_millis))
                         .unwrap_or(BEAT_INTERVAL),
                 );
-            match events.recv_timeout(wait) {
+            let received = events.recv_timeout(wait);
+            quiet = matches!(received, Err(RecvTimeoutError::Timeout));
+            match received {
                 Ok(Event::Stopping(number)) => {
                     return Ok(finish(
                         &apps,
@@ -3440,8 +3455,10 @@ fn host_applications(
                         // gone, is for the switcher alone. Neither is the
                         // owner asking for anything, so neither wakes a
                         // sleeping panel or counts as using the reader. A
-                        // keyboard that goes away takes the list with it and
-                        // chooses nothing: nobody let go of anything.
+                        // keyboard that goes away with the modifier down
+                        // takes the list with it and chooses nothing: nobody
+                        // let go of anything. One that goes with nothing of
+                        // the kind held is never reported here at all.
                         KeyEvent::Held(_) | KeyEvent::Gone => {
                             let outcome = match (status.switcher.as_mut(), event) {
                                 (Some(open), KeyEvent::Held(modifiers)) => open.held(modifiers),
@@ -3451,6 +3468,11 @@ fn host_applications(
                             if outcome != Outcome::Nothing {
                                 lift_press(&mut pressed, &mut surface);
                                 release_due = None;
+                                swallow_gesture |= finger_down
+                                    && status
+                                        .switcher
+                                        .as_ref()
+                                        .is_some_and(|open| open.replaces_screen(outcome));
                                 front = settle_switcher(
                                     outcome,
                                     &mut apps,
@@ -3475,10 +3497,16 @@ fn host_applications(
                         continue;
                     };
                     if let Some(open) = status.switcher.as_mut() {
-                        let outcome = open.key(press);
+                        // Laid out as it is drawn: for the way the
+                        // application under it is held.
+                        let outcome = open.key(
+                            press,
+                            &crate::device_metrics().oriented(apps[index].orientation),
+                        );
                         if outcome != Outcome::Nothing {
                             lift_press(&mut pressed, &mut surface);
                             release_due = None;
+                            swallow_gesture |= finger_down && open.replaces_screen(outcome);
                             front = settle_switcher(
                                 outcome,
                                 &mut apps,
@@ -3510,6 +3538,7 @@ fn host_applications(
                                     back_offered.clear();
                                     lift_press(&mut pressed, &mut surface);
                                     release_due = None;
+                                    swallow_gesture |= finger_down && home_id != front;
                                     front = switch_to(
                                         &mut apps,
                                         front,
@@ -3555,6 +3584,7 @@ fn host_applications(
                                         if let Some(home_id) = id_of_path(&apps, &home) {
                                             lift_press(&mut pressed, &mut surface);
                                             release_due = None;
+                                            swallow_gesture |= finger_down && home_id != front;
                                             front = switch_to(
                                                 &mut apps,
                                                 front,
@@ -3713,13 +3743,14 @@ fn host_applications(
                 }
                 Ok(Event::Touch(event)) => {
                     last_activity = Instant::now();
+                    finger_down = !matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel);
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
-                        consume_wake_touch = true;
+                        swallow_gesture = true;
                     }
-                    if consume_wake_touch {
+                    if swallow_gesture {
                         if matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel) {
-                            consume_wake_touch = false;
+                            swallow_gesture = false;
                         }
                         continue;
                     }

@@ -668,6 +668,11 @@ pub struct AppServer {
     /// The scenario the simulated reader is in, which outlasts any one app
     /// on it. See [`AppState::join_reader`].
     scenario: Arc<Mutex<Scenario>>,
+    /// A request found waiting behind the one [`Self::try_serve_one`] just
+    /// served, kept for the next turn. Looking is how a turn learns whether
+    /// it has read everything it was sent, and a listener cannot be looked
+    /// at without taking what is there.
+    waiting: Mutex<Option<TcpStream>>,
 }
 
 impl AppServer {
@@ -722,6 +727,7 @@ impl AppServer {
             time,
             runtime_navigation: false,
             scenario: Arc::new(Mutex::new(Scenario::starting())),
+            waiting: Mutex::new(None),
         })
     }
 
@@ -960,18 +966,37 @@ impl AppServer {
     ///
     /// Returns an error when the listener itself stops accepting.
     pub fn try_serve_one(&self, session: &AppSession) -> io::Result<bool> {
-        if let Err(error) = session.tend_notices() {
+        let mut waiting = self
+            .waiting
+            .lock()
+            .map_err(|_| io::Error::other("waiting request unavailable"))?;
+        let stream = match waiting.take() {
+            Some(stream) => Some(stream),
+            None => self.accept_waiting()?,
+        };
+        let served = stream.is_some();
+        if let Some(stream) = stream {
+            stream.set_nonblocking(false)?;
+            if let Err(error) = session.handle_http(stream) {
+                report_dropped_request(&error);
+            }
+        }
+        // The chores come after the request and are told whether another is
+        // already behind it. The list of open applications is not drawn
+        // while one is: it may be the modifier being let go, and the device
+        // host likewise reads everything it was sent before it draws.
+        *waiting = self.accept_waiting()?;
+        if let Err(error) = session.tend(waiting.is_none()) {
             report_dropped_request(&error);
         }
+        Ok(served)
+    }
+
+    /// The next request, if one is waiting to be read.
+    fn accept_waiting(&self) -> io::Result<Option<TcpStream>> {
         match self.http.accept() {
-            Ok((stream, _)) => {
-                stream.set_nonblocking(false)?;
-                if let Err(error) = session.handle_http(stream) {
-                    report_dropped_request(&error);
-                }
-                Ok(true)
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Ok((stream, _)) => Ok(Some(stream)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -1634,6 +1659,14 @@ impl AppState {
     }
 
     fn input_event(&mut self, event: kobo_hal::TouchEvent, held: bool) -> Option<Message> {
+        // A finger that arrives before the list of open applications was
+        // drawn was aimed at the application, so the list gives way to it.
+        // Decided on the first thing the finger does and not when it lifts:
+        // a list left waiting would be drawn under the finger and the lift
+        // would choose from it.
+        if self.switcher.as_ref().is_some_and(|open| !open.drawn()) {
+            self.switcher = None;
+        }
         let kobo_hal::TouchEvent::Up { x, y } = event else {
             return None;
         };
@@ -1651,18 +1684,15 @@ impl AppState {
         );
         // While the list of open applications is drawn, a finger chooses
         // from it or dismisses it and the application underneath hears
-        // nothing. One that arrives before the list was drawn was aimed at
-        // the application, so the list gives way to it.
+        // nothing.
         if let Some(open) = self.switcher.take() {
-            if open.drawn() {
-                let layout = self
-                    .screen
-                    .layout_with(&physical.oriented(self.orientation), &self.chrome);
-                let outcome = open.touch(&layout, x, y);
-                self.switcher = Some(open);
-                self.settle_switcher(outcome);
-                return None;
-            }
+            let layout = self
+                .screen
+                .layout_with(&physical.oriented(self.orientation), &self.chrome);
+            let outcome = open.touch(&layout, x, y);
+            self.switcher = Some(open);
+            self.settle_switcher(outcome);
+            return None;
         }
         // Showing and hiding the bar is the shell's, and is answered before
         // anything is offered to the application: the band belongs to the way
@@ -2106,7 +2136,7 @@ impl AppState {
             }
             match (event, self.switcher.as_mut()) {
                 (KeyEvent::Press(press), Some(open)) => {
-                    let outcome = open.key(press);
+                    let outcome = open.key(press, &profile_metrics().oriented(self.orientation));
                     self.settle_switcher(outcome);
                 }
                 (KeyEvent::Held(modifiers), Some(open)) => {
@@ -2136,6 +2166,9 @@ impl AppState {
                             self.back_offer.clear();
                             self.navigation.clear();
                             self.navigation.push_back("launcher".into());
+                            if self.app_name != "launcher" {
+                                self.input.drop_gesture();
+                            }
                         }
                     }
                     None => heard.push(Message::Key(press)),
@@ -2154,6 +2187,14 @@ impl AppState {
     /// what is on the panel is never something nothing here is drawing.
     fn settle_switcher(&mut self, outcome: kobod::switcher::Outcome) {
         use kobod::switcher::Outcome;
+        // A finger already down was aimed at the screen this takes away.
+        if self
+            .switcher
+            .as_ref()
+            .is_some_and(|open| open.replaces_screen(outcome))
+        {
+            self.input.drop_gesture();
+        }
         let front = self.switcher.as_ref().map(kobod::switcher::Switcher::front);
         let wanted = match outcome {
             Outcome::Switch(id) if Some(id) != front => self
@@ -2184,7 +2225,11 @@ impl AppState {
     /// Draws the list once its shortcut has been held past the grace, and
     /// puts it away when what it lists is no longer what is running. Called
     /// on every turn of the runtime's loop.
-    fn tend_switcher(&mut self) {
+    ///
+    /// `quiet` is whether that turn found no request waiting, which the list
+    /// waits for before it is drawn: see [`kobod::switcher::Switcher::tick`].
+    /// A request already waiting may be the modifier being let go.
+    fn tend_switcher(&mut self, quiet: bool) {
         use kobod::switcher::Outcome;
         let Some(mut open) = self.switcher.take() else {
             return;
@@ -2201,11 +2246,14 @@ impl AppState {
         let outcome = if overtaken {
             Outcome::PutAway
         } else {
-            self.time
-                .now()
-                .map_or(Outcome::Nothing, |now| open.tick(now.monotonic_millis))
+            self.time.now().map_or(Outcome::Nothing, |now| {
+                open.tick(now.monotonic_millis, quiet)
+            })
         };
         if outcome == Outcome::Draw {
+            // The list goes up under a finger that was aimed at what it
+            // covers.
+            self.input.drop_gesture();
             // As on a reader: the list goes up on a clean refresh.
             self.panel.clean_next();
             if let Some(preview) = self.take_picture() {
@@ -2214,6 +2262,26 @@ impl AppState {
         }
         self.switcher = Some(open);
         self.settle_switcher(outcome);
+    }
+
+    /// Gives the application coming forward what belongs to the one reader
+    /// and to neither application: the panel and its history, the hardware,
+    /// and the state of the things that are pressed and touched.
+    ///
+    /// The last of those is what keeps a key honest across the change. Alt
+    /// held when its shortcut brought `target` forward is still held, so its
+    /// release has to reach the decoder that saw it go down, and when this
+    /// application comes back it must not find Alt where it left it. The
+    /// same goes for a finger that was down: the gesture ends on whichever
+    /// application is in front when it lifts.
+    fn hand_over(&mut self, target: &mut Self) {
+        target.panel = std::mem::replace(&mut self.panel, panel::PanelPreview::new());
+        target.hardware = self.hardware;
+        target.scenario = self.scenario;
+        target.input = self.input.clone();
+        target.observe_hardware();
+        self.back_offer.clear();
+        self.navigation.clear();
     }
 
     /// Takes the small picture of this application from the last frame it
@@ -2487,7 +2555,17 @@ impl AppSession {
         };
         match message {
             Some(Message::Action { action }) if action == ActionId::BACK => {
-                self.send_action(action)
+                self.send_action(action)?;
+                // Where the way back leaves for the launcher, a finger still
+                // down was aimed at the screen being left.
+                let mut state = self
+                    .state
+                    .lock()
+                    .map_err(|_| io::Error::other("app state lock poisoned"))?;
+                if !state.navigation.is_empty() {
+                    state.input.drop_gesture();
+                }
+                Ok(())
             }
             Some(message) => write_shared(
                 &self.writer,
@@ -2684,12 +2762,18 @@ impl AppSession {
     ///
     /// Returns an error when the application cannot be written to.
     pub fn tend_notices(&self) -> io::Result<()> {
+        self.tend(true)
+    }
+
+    /// One turn's chores: the notices, and the list of open applications,
+    /// which is told whether the turn found the queue of requests empty.
+    fn tend(&self, quiet: bool) -> io::Result<()> {
         let told = {
             let mut state = self
                 .state
                 .lock()
                 .map_err(|_| io::Error::other("app state lock poisoned"))?;
-            state.tend_switcher();
+            state.tend_switcher(quiet);
             state.tend_notices(Instant::now())
         };
         self.tell(told)

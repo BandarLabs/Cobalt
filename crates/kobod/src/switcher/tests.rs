@@ -101,7 +101,7 @@ fn in_the_runtimes_type() {
 fn held_open(running: Vec<Running<u32>>, front: u64) -> Switcher {
     in_the_runtimes_type();
     let mut switcher = Switcher::open(running, front, false, 1_000).expect("a switcher");
-    assert_eq!(switcher.tick(1_000 + GRACE_MILLIS), Outcome::Draw);
+    assert_eq!(switcher.tick(1_000 + GRACE_MILLIS, true), Outcome::Draw);
     switcher
 }
 
@@ -109,6 +109,14 @@ fn tab(modifiers: KeyModifiers) -> KeyPress {
     KeyPress {
         key: Key::Tab,
         modifiers,
+        repeat: false,
+    }
+}
+
+fn arrow(key: Key) -> KeyPress {
+    KeyPress {
+        key,
+        modifiers: ALT,
         repeat: false,
     }
 }
@@ -210,11 +218,11 @@ fn opened_backwards_the_selection_starts_on_the_last_card() {
 fn tab_moves_the_selection_on_and_wraps_past_the_last_card() {
     let mut switcher = held_open(several(2), BOOKS);
     assert_eq!(switcher.selected(), DRAFT);
-    assert_eq!(switcher.key(tab(ALT)), Outcome::Draw);
+    assert_eq!(switcher.key(tab(ALT), &CLARA_BW_METRICS), Outcome::Draw);
     assert_eq!(switcher.selected(), LAUNCHER);
-    assert_eq!(switcher.key(tab(ALT)), Outcome::Draw);
+    assert_eq!(switcher.key(tab(ALT), &CLARA_BW_METRICS), Outcome::Draw);
     assert_eq!(switcher.selected(), BOOKS);
-    assert_eq!(switcher.key(tab(COMMAND)), Outcome::Draw);
+    assert_eq!(switcher.key(tab(COMMAND), &CLARA_BW_METRICS), Outcome::Draw);
     assert_eq!(switcher.selected(), DRAFT);
 }
 
@@ -222,25 +230,29 @@ fn tab_moves_the_selection_on_and_wraps_past_the_last_card() {
 fn shift_with_tab_moves_the_selection_back_and_wraps_past_the_first_card() {
     let mut switcher = held_open(several(2), BOOKS);
     let back = KeyModifiers { shift: true, ..ALT };
-    assert_eq!(switcher.key(tab(back)), Outcome::Draw);
+    assert_eq!(switcher.key(tab(back), &CLARA_BW_METRICS), Outcome::Draw);
     assert_eq!(switcher.selected(), BOOKS);
-    assert_eq!(switcher.key(tab(back)), Outcome::Draw);
+    assert_eq!(switcher.key(tab(back), &CLARA_BW_METRICS), Outcome::Draw);
     assert_eq!(switcher.selected(), LAUNCHER);
 }
 
 #[test]
 fn the_arrows_move_the_selection_the_way_they_point() {
     let mut switcher = held_open(several(2), BOOKS);
-    let arrow = |key| KeyPress {
-        key,
-        modifiers: ALT,
-        repeat: false,
-    };
-    assert_eq!(switcher.key(arrow(Key::Right)), Outcome::Draw);
+    assert_eq!(
+        switcher.key(arrow(Key::Right), &CLARA_BW_METRICS),
+        Outcome::Draw
+    );
     assert_eq!(switcher.selected(), LAUNCHER);
-    assert_eq!(switcher.key(arrow(Key::Left)), Outcome::Draw);
+    assert_eq!(
+        switcher.key(arrow(Key::Left), &CLARA_BW_METRICS),
+        Outcome::Draw
+    );
     assert_eq!(switcher.selected(), DRAFT);
-    assert_eq!(switcher.key(arrow(Key::Left)), Outcome::Draw);
+    assert_eq!(
+        switcher.key(arrow(Key::Left), &CLARA_BW_METRICS),
+        Outcome::Draw
+    );
     assert_eq!(switcher.selected(), BOOKS);
 }
 
@@ -251,7 +263,7 @@ fn a_key_the_keyboard_is_repeating_moves_nothing() {
         repeat: true,
         ..tab(ALT)
     };
-    assert_eq!(switcher.key(repeated), Outcome::Nothing);
+    assert_eq!(switcher.key(repeated, &CLARA_BW_METRICS), Outcome::Nothing);
     assert_eq!(switcher.selected(), DRAFT);
 }
 
@@ -259,7 +271,7 @@ fn a_key_the_keyboard_is_repeating_moves_nothing() {
 fn enter_switches_to_the_selected_application() {
     let mut switcher = held_open(several(2), BOOKS);
     assert_eq!(
-        switcher.key(KeyPress::plain(Key::Enter)),
+        switcher.key(KeyPress::plain(Key::Enter), &CLARA_BW_METRICS),
         Outcome::Switch(DRAFT)
     );
 }
@@ -267,21 +279,27 @@ fn enter_switches_to_the_selected_application() {
 #[test]
 fn escape_puts_the_list_away_without_switching() {
     let mut switcher = held_open(several(2), BOOKS);
-    let _ = switcher.key(tab(ALT));
-    assert_eq!(switcher.key(KeyPress::plain(Key::Escape)), Outcome::PutAway);
+    let _ = switcher.key(tab(ALT), &CLARA_BW_METRICS);
+    assert_eq!(
+        switcher.key(KeyPress::plain(Key::Escape), &CLARA_BW_METRICS),
+        Outcome::PutAway
+    );
 }
 
 #[test]
 fn a_key_that_means_nothing_here_is_swallowed() {
     let mut switcher = held_open(several(2), BOOKS);
-    assert_eq!(switcher.key(KeyPress::character('q')), Outcome::Nothing);
+    assert_eq!(
+        switcher.key(KeyPress::character('q'), &CLARA_BW_METRICS),
+        Outcome::Nothing
+    );
     assert_eq!(switcher.selected(), DRAFT);
 }
 
 #[test]
 fn letting_go_of_the_modifier_switches_to_the_selected_application() {
     let mut switcher = held_open(several(2), BOOKS);
-    let _ = switcher.key(tab(ALT));
+    let _ = switcher.key(tab(ALT), &CLARA_BW_METRICS);
     assert_eq!(switcher.held(KeyModifiers::NONE), Outcome::Switch(LAUNCHER));
 }
 
@@ -301,7 +319,10 @@ fn letting_go_of_shift_or_of_one_of_two_modifiers_keeps_the_list_open() {
 #[test]
 fn a_press_let_go_inside_the_grace_switches_without_the_list_being_drawn() {
     let mut switcher = Switcher::open(several(2), BOOKS, false, 1_000).expect("a switcher");
-    assert_eq!(switcher.tick(1_000 + GRACE_MILLIS - 1), Outcome::Nothing);
+    assert_eq!(
+        switcher.tick(1_000 + GRACE_MILLIS - 1, true),
+        Outcome::Nothing
+    );
     assert!(!switcher.drawn());
     assert_eq!(switcher.held(KeyModifiers::NONE), Outcome::Switch(DRAFT));
     assert!(!switcher.drawn());
@@ -319,23 +340,177 @@ fn a_modifier_still_held_when_the_grace_runs_out_draws_the_list_once() {
         Some(std::time::Duration::from_millis(GRACE_MILLIS - 100))
     );
     assert_eq!(switcher.due(5_000), Some(std::time::Duration::ZERO));
-    assert_eq!(switcher.tick(1_000 + GRACE_MILLIS), Outcome::Draw);
+    assert_eq!(switcher.tick(1_000 + GRACE_MILLIS, true), Outcome::Draw);
     assert!(switcher.drawn());
     assert_eq!(switcher.due(1_000 + GRACE_MILLIS), None);
-    assert_eq!(switcher.tick(9_000), Outcome::Nothing);
+    assert_eq!(switcher.tick(9_000, true), Outcome::Nothing);
+}
+
+#[test]
+fn a_host_that_has_not_read_all_it_was_sent_waits_one_more_grace_and_no_longer() {
+    // The release of the modifier may be among what is unread, and a list
+    // drawn ahead of it would be the refresh a quick press does not cost.
+    let mut switcher = Switcher::open(several(2), BOOKS, false, 1_000).expect("a switcher");
+    assert_eq!(switcher.tick(1_000 + GRACE_MILLIS, false), Outcome::Nothing);
+    assert_eq!(
+        switcher.tick(1_000 + 2 * GRACE_MILLIS - 1, false),
+        Outcome::Nothing
+    );
+    assert!(!switcher.drawn());
+    // The release, read at last, switches with nothing having been drawn.
+    assert_eq!(
+        switcher.clone().held(KeyModifiers::NONE),
+        Outcome::Switch(DRAFT)
+    );
+    // Other things arriving cannot hold the list off for ever.
+    assert_eq!(
+        switcher.clone().tick(1_000 + 2 * GRACE_MILLIS, false),
+        Outcome::Draw
+    );
+    // And a host that finds its queue empty draws as soon as it does.
+    assert_eq!(switcher.tick(1_000 + GRACE_MILLIS + 5, true), Outcome::Draw);
+    assert!(switcher.drawn());
+}
+
+#[test]
+fn a_quiet_host_still_draws_nothing_inside_the_grace() {
+    let mut switcher = Switcher::open(several(2), BOOKS, false, 1_000).expect("a switcher");
+    assert_eq!(
+        switcher.tick(1_000 + GRACE_MILLIS - 1, true),
+        Outcome::Nothing
+    );
+}
+
+#[test]
+fn up_and_down_move_between_two_rows_of_cards_and_stop_at_the_top_and_bottom() {
+    // Terminal in front, then Books, Draft and Home: two rows of two on an
+    // upright six inch panel.
+    let mut switcher = held_open(several(3), TERMINAL);
+    let layout = laid_out(&switcher, &CLARA_BW_METRICS);
+    assert_eq!(rows_of(&layout, 4), [[0, 1], [2, 3]]);
+    assert_eq!(switcher.selected(), BOOKS);
+
+    assert_eq!(
+        switcher.key(arrow(Key::Up), &CLARA_BW_METRICS),
+        Outcome::Nothing
+    );
+    assert_eq!(switcher.selected(), BOOKS);
+    assert_eq!(
+        switcher.key(arrow(Key::Down), &CLARA_BW_METRICS),
+        Outcome::Draw
+    );
+    assert_eq!(switcher.selected(), LAUNCHER);
+    assert_eq!(
+        switcher.key(arrow(Key::Down), &CLARA_BW_METRICS),
+        Outcome::Nothing
+    );
+    assert_eq!(switcher.selected(), LAUNCHER);
+    assert_eq!(
+        switcher.key(arrow(Key::Left), &CLARA_BW_METRICS),
+        Outcome::Draw
+    );
+    assert_eq!(switcher.selected(), DRAFT);
+    assert_eq!(
+        switcher.key(arrow(Key::Up), &CLARA_BW_METRICS),
+        Outcome::Draw
+    );
+    assert_eq!(switcher.selected(), TERMINAL);
+}
+
+#[test]
+fn up_and_down_do_nothing_where_the_cards_stand_in_one_row() {
+    // The same four, on the same panel held sideways, are one row.
+    let sideways = CLARA_BW_METRICS.oriented(Orientation::Landscape);
+    let mut switcher = held_open(several(3), TERMINAL);
+    assert_eq!(rows_of(&laid_out(&switcher, &sideways), 4).len(), 1);
+    for key in [Key::Down, Key::Up] {
+        assert_eq!(switcher.key(arrow(key), &sideways), Outcome::Nothing);
+        assert_eq!(switcher.selected(), BOOKS);
+    }
+    // Three on the upright panel are one row too.
+    let mut switcher = held_open(several(2), BOOKS);
+    for key in [Key::Down, Key::Up] {
+        assert_eq!(
+            switcher.key(arrow(key), &CLARA_BW_METRICS),
+            Outcome::Nothing
+        );
+        assert_eq!(switcher.selected(), DRAFT);
+    }
+}
+
+#[test]
+fn down_from_above_a_short_last_row_goes_to_the_last_card() {
+    // A panel too narrow for three cards beside each other puts the third
+    // alone on a second row, with nothing directly under the second.
+    let narrow = DisplayMetrics {
+        width: 640,
+        height: 1448,
+        ..CLARA_BW_METRICS
+    };
+    let mut switcher = held_open(several(2), BOOKS);
+    assert_eq!(
+        rows_of(&laid_out(&switcher, &narrow), 3),
+        [vec![0, 1], vec![2]]
+    );
+    assert_eq!(switcher.selected(), DRAFT);
+
+    assert_eq!(switcher.key(arrow(Key::Down), &narrow), Outcome::Draw);
+    assert_eq!(switcher.selected(), LAUNCHER);
+    assert_eq!(switcher.key(arrow(Key::Down), &narrow), Outcome::Nothing);
+    assert_eq!(switcher.key(arrow(Key::Up), &narrow), Outcome::Draw);
+    assert_eq!(switcher.selected(), BOOKS);
+    assert_eq!(switcher.key(arrow(Key::Down), &narrow), Outcome::Draw);
+    assert_eq!(switcher.selected(), LAUNCHER);
+}
+
+#[test]
+fn a_repeating_arrow_moves_no_row_and_rows_move_before_the_list_is_drawn() {
+    let mut switcher = Switcher::open(several(3), TERMINAL, false, 0).expect("a switcher");
+    let repeated = KeyPress {
+        repeat: true,
+        ..arrow(Key::Down)
+    };
+    assert_eq!(switcher.key(repeated, &CLARA_BW_METRICS), Outcome::Nothing);
+    assert_eq!(switcher.selected(), BOOKS);
+    // Not drawn yet, so there is nothing to draw again, but the selection
+    // is where the list will show it.
+    assert_eq!(
+        switcher.key(arrow(Key::Down), &CLARA_BW_METRICS),
+        Outcome::Nothing
+    );
+    assert_eq!(switcher.selected(), LAUNCHER);
+}
+
+#[test]
+fn only_what_takes_a_screen_off_the_panel_is_said_to_replace_it() {
+    // Before the list is drawn the application is still on the panel, so
+    // putting the list away or choosing that same application changes
+    // nothing a finger could be resting on.
+    let waiting = Switcher::open(several(2), BOOKS, false, 0).expect("a switcher");
+    assert!(!waiting.replaces_screen(Outcome::Nothing));
+    assert!(!waiting.replaces_screen(Outcome::PutAway));
+    assert!(!waiting.replaces_screen(Outcome::Switch(BOOKS)));
+    assert!(waiting.replaces_screen(Outcome::Switch(DRAFT)));
+
+    // Once it is drawn, everything but moving along it does.
+    let shown = held_open(several(2), BOOKS);
+    assert!(!shown.replaces_screen(Outcome::Draw));
+    assert!(shown.replaces_screen(Outcome::PutAway));
+    assert!(shown.replaces_screen(Outcome::Switch(BOOKS)));
+    assert!(shown.replaces_screen(Outcome::Switch(DRAFT)));
 }
 
 #[test]
 fn tab_pressed_again_inside_the_grace_moves_the_selection_without_drawing() {
     let mut switcher = Switcher::open(several(2), BOOKS, false, 1_000).expect("a switcher");
-    assert_eq!(switcher.key(tab(ALT)), Outcome::Nothing);
+    assert_eq!(switcher.key(tab(ALT), &CLARA_BW_METRICS), Outcome::Nothing);
     assert_eq!(switcher.held(KeyModifiers::NONE), Outcome::Switch(LAUNCHER));
 }
 
 #[test]
 fn a_clock_that_reads_earlier_than_the_press_draws_nothing() {
     let mut switcher = Switcher::open(several(2), BOOKS, false, 1_000).expect("a switcher");
-    assert_eq!(switcher.tick(10), Outcome::Nothing);
+    assert_eq!(switcher.tick(10, true), Outcome::Nothing);
     assert_eq!(
         switcher.due(10),
         Some(std::time::Duration::from_millis(GRACE_MILLIS))
@@ -718,7 +893,7 @@ fn only_the_selected_card_has_a_bar_of_ink_and_the_others_have_paper() {
         [bar(&switcher, 0), bar(&switcher, 1), bar(&switcher, 2)],
         [paper.clone(), ink.clone(), paper.clone()]
     );
-    let _ = switcher.key(tab(ALT));
+    let _ = switcher.key(tab(ALT), &CLARA_BW_METRICS);
     assert_eq!(
         [bar(&switcher, 0), bar(&switcher, 1), bar(&switcher, 2)],
         [paper.clone(), paper, ink]
@@ -747,7 +922,7 @@ fn the_renderer_finds_nothing_wrong_with_the_list() {
 fn the_screen_is_the_same_screen_wherever_the_selection_is() {
     let mut switcher = held_open(several(3), TERMINAL);
     let before = switcher.screen(&CLARA_BW_METRICS);
-    let _ = switcher.key(tab(ALT));
+    let _ = switcher.key(tab(ALT), &CLARA_BW_METRICS);
     assert_eq!(switcher.screen(&CLARA_BW_METRICS), before);
 }
 
@@ -796,7 +971,7 @@ fn planned_move(running: Vec<Running<u32>>, front: u64, metrics: &DisplayMetrics
 
     let count = switcher.ids().count();
     for _ in 0..count {
-        assert_eq!(switcher.key(tab(ALT)), Outcome::Draw);
+        assert_eq!(switcher.key(tab(ALT), &CLARA_BW_METRICS), Outcome::Draw);
         let next = drawn(&switcher, metrics);
         let transition = planner.plan(&next).expect("a change");
         assert!(!transition.full);

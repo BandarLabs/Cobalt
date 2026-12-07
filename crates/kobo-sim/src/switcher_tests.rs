@@ -10,7 +10,7 @@ use kobo_frame_plan::PanelWaveform;
 use kobo_hal::keys::KeyEvent;
 use kobo_protocol::{Frame, Key, KeyModifiers, KeyPress, Message, VERSION};
 use kobo_ui::{ActionId, LayoutKind, NodeId, Screen, TopBar};
-use kobod::switcher::{Running, GRACE_MILLIS, HOME};
+use kobod::switcher::{Running, Switcher, GRACE_MILLIS, HOME};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -77,7 +77,7 @@ fn pass(state: &mut AppState, millis: u64) {
         .time
         .change(&format!("advance {millis}"))
         .expect("a later time");
-    state.tend_switcher();
+    state.tend_switcher(true);
 }
 
 fn names(state: &AppState) -> Vec<String> {
@@ -277,7 +277,7 @@ fn the_list_is_put_away_when_an_application_on_it_has_ended() {
     held_open(&mut state);
     state.running.remove(1);
     state.hosted.remove(1);
-    state.tend_switcher();
+    state.tend_switcher(true);
     assert!(state.switcher.is_none());
     assert!(state.navigation.is_empty());
 }
@@ -382,4 +382,265 @@ fn a_screen_that_asked_for_no_keys_is_paged_and_left_from_the_keyboard() {
     drop(session);
     drop(server);
     std::fs::remove_dir_all(root).ok();
+}
+
+/// Where the Todo card stands once the list is drawn over Draft, found on a
+/// state of its own so the one under test is left as it was.
+fn todo_card() -> (u32, u32) {
+    let mut state = draft_in_front();
+    held_open(&mut state);
+    let name = state
+        .screen
+        .layout_with(&profile_metrics(), &state.chrome)
+        .nodes
+        .into_iter()
+        .find(|node| node.text_lines == ["Todo"])
+        .expect("the card")
+        .rect;
+    (
+        u32::try_from(name.x + 20).expect("a point"),
+        u32::try_from(name.y - 100).expect("a point"),
+    )
+}
+
+/// A finger landing at a point of the panel, and nothing more of its
+/// gesture.
+fn finger_down(state: &mut AppState, (x, y): (u32, u32)) -> Vec<Message> {
+    let (x, y) = POSE.display_to_touch(x, y).expect("a point on the panel");
+    let at = now(state);
+    let events = state
+        .input
+        .touch(&format!("3 47 0;3 57 1;3 53 {x};3 54 {y};0 0 0"), &POSE, at)
+        .expect("a finger down");
+    state.touched(events)
+}
+
+/// That finger lifting where it landed. Returns how many events of it were
+/// left to act on, and what they sent the application.
+fn finger_up(state: &mut AppState) -> (usize, Vec<Message>) {
+    let at = now(state);
+    let events = state
+        .input
+        .touch("3 57 -1;0 0 0", &POSE, at)
+        .expect("a finger up");
+    (events.len(), state.touched(events))
+}
+
+fn raw_keys(state: &mut AppState, source: &str) -> Vec<KeyEvent> {
+    state.input.keys(source).expect("keys")
+}
+
+#[test]
+fn a_finger_that_lands_inside_the_grace_takes_the_list_away_before_it_is_drawn() {
+    let card = todo_card();
+    let mut state = draft_in_front();
+    let at = now(&state);
+    assert!(state.keyed(vec![tab(ALT)], at).is_empty());
+    assert!(state.switcher.is_some());
+
+    assert!(finger_down(&mut state, card).is_empty());
+    assert!(
+        state.switcher.is_none(),
+        "the list gives way as the finger lands, not when it lifts"
+    );
+    // The grace running out with the finger still down draws nothing, so
+    // the lift has no card under it to choose.
+    pass(&mut state, GRACE_MILLIS);
+    assert!(!state.listing());
+    let (left, _) = finger_up(&mut state);
+    assert_eq!(left, 1, "the lift is the application's own");
+    assert!(state.navigation.is_empty());
+}
+
+#[test]
+fn a_modifier_let_go_after_another_application_came_forward_is_not_left_held() {
+    let mut draft = draft_in_front();
+    let mut todo = AppState {
+        runtime_navigation: true,
+        app_name: "todo".into(),
+        ..AppState::default()
+    };
+    // Three requests, as a keyboard sends them: Alt and Tab down, Enter,
+    // and only then Alt up, by which time Todo is in front.
+    let events = raw_keys(&mut draft, "1 56 1;1 15 1;1 15 0");
+    assert_eq!(events, [KeyEvent::Held(ALT), tab(ALT)]);
+    let at = now(&draft);
+    assert!(draft.keyed(events, at).is_empty());
+    let events = raw_keys(&mut draft, "1 28 1;1 28 0");
+    assert!(draft.keyed(events, at).is_empty());
+    assert_eq!(draft.navigation, ["todo"]);
+    draft.hand_over(&mut todo);
+
+    // The release reaches the decoder that saw Alt go down.
+    assert_eq!(
+        raw_keys(&mut todo, "1 56 0"),
+        [KeyEvent::Held(KeyModifiers::NONE)]
+    );
+    assert_eq!(
+        raw_keys(&mut todo, "1 30 1;1 30 0"),
+        [KeyEvent::Press(KeyPress::character('a'))]
+    );
+    // And Draft, brought back, does not find Alt where it left it.
+    todo.hand_over(&mut draft);
+    assert_eq!(
+        raw_keys(&mut draft, "1 30 1;1 30 0"),
+        [KeyEvent::Press(KeyPress::character('a'))]
+    );
+}
+
+#[test]
+fn a_turn_that_found_a_request_waiting_holds_the_list_off_for_one_more_grace() {
+    let mut state = draft_in_front();
+    let paints = state.paints;
+    let at = now(&state);
+    assert!(state.keyed(vec![tab(ALT)], at).is_empty());
+    state
+        .time
+        .change(&format!("advance {GRACE_MILLIS}"))
+        .expect("a later time");
+    // Something was waiting to be read, and it may be the release.
+    state.tend_switcher(false);
+    assert!(!state.listing());
+    let at = now(&state);
+    state.keyed(vec![KeyEvent::Held(KeyModifiers::NONE)], at);
+    assert_eq!(state.navigation, ["todo"]);
+    assert_eq!(state.paints, paints, "the list was never drawn");
+
+    // Requests that are not the release cannot hold it off for ever.
+    let mut state = draft_in_front();
+    let at = now(&state);
+    assert!(state.keyed(vec![tab(ALT)], at).is_empty());
+    state
+        .time
+        .change(&format!("advance {}", 2 * GRACE_MILLIS - 1))
+        .expect("a later time");
+    state.tend_switcher(false);
+    assert!(!state.listing());
+    state.time.change("advance 1").expect("a later time");
+    state.tend_switcher(false);
+    assert!(state.listing());
+}
+
+#[test]
+fn a_finger_already_down_when_the_list_is_drawn_chooses_nothing_as_it_lifts() {
+    let card = todo_card();
+    let mut state = draft_in_front();
+    assert!(finger_down(&mut state, card).is_empty());
+    held_open(&mut state);
+
+    let (left, heard) = finger_up(&mut state);
+    assert_eq!(left, 0, "the rest of that gesture is dropped");
+    assert!(heard.is_empty());
+    assert!(state.listing(), "the list is still up");
+    assert!(state.navigation.is_empty());
+
+    // The next finger is a new gesture and chooses as any does.
+    assert!(finger_down(&mut state, card).is_empty());
+    let (left, _) = finger_up(&mut state);
+    assert_eq!(left, 1);
+    assert_eq!(state.navigation, ["todo"]);
+}
+
+#[test]
+fn a_finger_down_when_a_key_changes_application_does_not_land_on_the_next_one() {
+    let mut draft = draft_in_front();
+    let mut todo = AppState {
+        runtime_navigation: true,
+        app_name: "todo".into(),
+        ..AppState::default()
+    };
+    assert!(finger_down(&mut draft, (300, 700)).is_empty());
+    let at = now(&draft);
+    draft.keyed(
+        vec![
+            KeyEvent::Held(ALT),
+            tab(ALT),
+            KeyEvent::Held(KeyModifiers::NONE),
+        ],
+        at,
+    );
+    assert_eq!(draft.navigation, ["todo"]);
+    draft.hand_over(&mut todo);
+
+    let (left, heard) = finger_up(&mut todo);
+    assert_eq!(left, 0, "the lift was aimed at the screen that has gone");
+    assert!(heard.is_empty());
+    assert!(finger_down(&mut todo, (300, 700)).is_empty());
+    assert_eq!(finger_up(&mut todo).0, 1, "the next gesture is whole");
+}
+
+#[test]
+fn a_finger_down_when_a_key_puts_the_list_away_does_not_land_on_what_was_under_it() {
+    let mut state = draft_in_front();
+    held_open(&mut state);
+    assert!(finger_down(&mut state, (300, 700)).is_empty());
+    let at = now(&state);
+    state.keyed(vec![KeyEvent::Press(KeyPress::plain(Key::Escape))], at);
+    assert!(state.switcher.is_none());
+    assert_eq!(finger_up(&mut state).0, 0);
+
+    // Moving along the list is the same screen, so a finger on it stays
+    // one that chooses.
+    let card = todo_card();
+    let mut state = draft_in_front();
+    held_open(&mut state);
+    assert!(finger_down(&mut state, card).is_empty());
+    let at = now(&state);
+    state.keyed(vec![tab(ALT)], at);
+    assert_eq!(finger_up(&mut state).0, 1);
+    assert_eq!(state.navigation, ["todo"]);
+}
+
+#[test]
+fn down_and_up_move_between_the_rows_of_four_cards() {
+    let mut state = draft_in_front();
+    // Used after Todo and before Draft.
+    let used = state.running[1].used + Duration::from_millis(500);
+    state.hosted.push("books".into());
+    state.running.push(Running {
+        id: 4,
+        title: "Books".to_owned(),
+        used,
+        home: false,
+        preview: None,
+    });
+    held_open(&mut state);
+    // Draft in front, then Books and Todo by when they were used, then the
+    // launcher: two rows of two on the upright panel.
+    assert_eq!(names(&state), ["Draft", "Books", "Todo", HOME]);
+    let selected = |state: &AppState| state.switcher.as_ref().map(Switcher::selected);
+    assert_eq!(selected(&state), Some(4));
+
+    let at = now(&state);
+    let paints = state.paints;
+    state.keyed(vec![KeyEvent::Press(KeyPress::plain(Key::Down))], at);
+    assert_eq!(selected(&state), Some(1), "the launcher, under Books");
+    assert_eq!(state.paints, paints + 1);
+    let moved = state.panel.last.as_ref().expect("a refresh");
+    assert!(!moved.full);
+    assert!(moved
+        .regions
+        .iter()
+        .all(|update| update.waveform == PanelWaveform::Du));
+
+    state.keyed(vec![KeyEvent::Press(KeyPress::plain(Key::Down))], at);
+    assert_eq!(selected(&state), Some(1), "there is no row below");
+    assert_eq!(state.paints, paints + 1);
+    state.keyed(
+        vec![
+            KeyEvent::Press(KeyPress::plain(Key::Left)),
+            KeyEvent::Press(KeyPress::plain(Key::Up)),
+        ],
+        at,
+    );
+    assert_eq!(selected(&state), Some(3), "Draft, over Todo");
+}
+
+#[test]
+fn the_page_lets_go_only_when_neither_alt_nor_command_is_still_down() {
+    // The browser says on a key coming up which modifiers are still held,
+    // and the page posts a release only when it says neither of the two.
+    assert!(super::SHELL.contains(
+        r#"(event.key!=="Alt"&&event.key!=="Meta")||event.altKey||event.metaKey)return;typing=typing.then(()=>post("/input","release"))"#
+    ));
 }

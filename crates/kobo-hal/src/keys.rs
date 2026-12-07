@@ -186,9 +186,73 @@ pub enum KeyEvent {
     /// The whole set rather than the one key that moved, so a host that
     /// missed an event is put right by the next one, and so the two keys of
     /// a pair read as one: the second shift going down changes nothing.
+    /// From [`Keyboards`] it is what is held on any keyboard, for the reason
+    /// [`Together`] gives.
     Held(KeyModifiers),
-    /// The keyboard went away, and whatever was held on it with it.
+    /// A keyboard went away with a shortcut's modifier held on it, so the
+    /// release that would have ended the shortcut is not coming.
     Gone,
+}
+
+/// What is held on every connected keyboard, as one account for the host.
+///
+/// Each keyboard knows only its own keys, and a host that heard each of them
+/// separately would take Shift pressed on a second keyboard for the first
+/// one letting go of Alt, and a second keyboard switching off for the first
+/// one leaving. So what the host hears is held is what is held on any of
+/// them, and it hears that a keyboard has gone only when the keyboard was
+/// holding Alt or Command, the two a shortcut is held open with. One that
+/// leaves with nothing of the kind down takes nothing with it.
+///
+/// What a press carries is untouched by this: a letter is still raised only
+/// by the Shift of the keyboard it was typed on.
+#[derive(Debug, Default)]
+pub struct Together {
+    /// Each keyboard that has said anything, by the number its reader was
+    /// given, with what it last said it holds.
+    held: Vec<(u64, KeyModifiers)>,
+}
+
+impl Together {
+    /// Takes one keyboard's account of what it holds, and returns what the
+    /// host is to be told: what is held across all of them, if that changed.
+    pub fn held(&mut self, keyboard: u64, modifiers: KeyModifiers) -> Option<KeyEvent> {
+        let before = self.all();
+        match self.held.iter_mut().find(|(known, _)| *known == keyboard) {
+            Some((_, held)) => *held = modifiers,
+            None => self.held.push((keyboard, modifiers)),
+        }
+        let after = self.all();
+        (after != before).then_some(KeyEvent::Held(after))
+    }
+
+    /// Forgets a keyboard that went away, and returns what the host is to be
+    /// told of it: that it went, if it took a shortcut's modifier with it,
+    /// and otherwise what is still held if its going changed that.
+    pub fn gone(&mut self, keyboard: u64) -> Option<KeyEvent> {
+        let before = self.all();
+        let own = self
+            .held
+            .iter()
+            .position(|(known, _)| *known == keyboard)
+            .map_or(KeyModifiers::NONE, |index| self.held.swap_remove(index).1);
+        if own.alt || own.command {
+            return Some(KeyEvent::Gone);
+        }
+        let after = self.all();
+        (after != before).then_some(KeyEvent::Held(after))
+    }
+
+    fn all(&self) -> KeyModifiers {
+        self.held
+            .iter()
+            .fold(KeyModifiers::NONE, |all, (_, held)| KeyModifiers {
+                shift: all.shift || held.shift,
+                control: all.control || held.control,
+                alt: all.alt || held.alt,
+                command: all.command || held.command,
+            })
+    }
 }
 
 /// Turns the keys a keyboard reports into what was typed.
@@ -467,20 +531,27 @@ impl Keyboards {
     pub fn watch() -> Self {
         let (sender, events) = mpsc::channel();
         let open: Arc<Mutex<BTreeSet<PathBuf>>> = Arc::default();
-        thread::spawn(move || loop {
-            let found = std::fs::read_to_string(DEVICES)
-                .map(|content| keyboards_from(&content, usize::BITS))
-                .unwrap_or_default();
-            for path in found {
-                let fresh = open
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(path.clone());
-                if fresh {
-                    read_keyboard(&path, &sender, &open);
+        let together: Arc<Mutex<Together>> = Arc::default();
+        thread::spawn(move || {
+            // A number for each keyboard as it is found, because a path is
+            // given again to whatever connects next.
+            let mut found_so_far = 0_u64;
+            loop {
+                let found = std::fs::read_to_string(DEVICES)
+                    .map(|content| keyboards_from(&content, usize::BITS))
+                    .unwrap_or_default();
+                for path in found {
+                    let fresh = open
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(path.clone());
+                    if fresh {
+                        found_so_far += 1;
+                        read_keyboard(&path, found_so_far, &sender, &open, &together);
+                    }
                 }
+                thread::sleep(RESCAN);
             }
-            thread::sleep(RESCAN);
         });
         Self {
             events: Some(events),
@@ -495,7 +566,13 @@ impl Keyboards {
 }
 
 /// Reads one keyboard on a thread of its own until it goes away.
-fn read_keyboard(path: &Path, sender: &Sender<KeyEvent>, open: &Arc<Mutex<BTreeSet<PathBuf>>>) {
+fn read_keyboard(
+    path: &Path,
+    number: u64,
+    sender: &Sender<KeyEvent>,
+    open: &Arc<Mutex<BTreeSet<PathBuf>>>,
+    together: &Arc<Mutex<Together>>,
+) {
     // A node listed a moment before it can be opened is tried again at the
     // next scan, which is why a failure forgets the path rather than
     // keeping it.
@@ -507,6 +584,7 @@ fn read_keyboard(path: &Path, sender: &Sender<KeyEvent>, open: &Arc<Mutex<BTreeS
     };
     let sender = sender.clone();
     let open = Arc::clone(open);
+    let together = Arc::clone(together);
     let path = path.to_path_buf();
     thread::spawn(move || {
         let mut decoder = Decoder::default();
@@ -524,10 +602,20 @@ fn read_keyboard(path: &Path, sender: &Sender<KeyEvent>, open: &Arc<Mutex<BTreeS
                         input::key_is_pressed(&device, code).unwrap_or(false)
                     });
                 }
-                let Some(event) = event else {
-                    continue;
+                let sent = match event {
+                    None => continue,
+                    // Sent with the account still held, so two keyboards
+                    // changing at once are heard in the order they were
+                    // counted.
+                    Some(KeyEvent::Held(modifiers)) => {
+                        let mut together = together.lock().unwrap_or_else(PoisonError::into_inner);
+                        together
+                            .held(number, modifiers)
+                            .map_or(Ok(()), |event| sender.send(event))
+                    }
+                    Some(event) => sender.send(event),
                 };
-                if sender.send(event).is_err() {
+                if sent.is_err() {
                     return;
                 }
             }
@@ -535,9 +623,12 @@ fn read_keyboard(path: &Path, sender: &Sender<KeyEvent>, open: &Arc<Mutex<BTreeS
         open.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&path);
-        // Said last, and whatever was held: the release of a key that was
-        // down when the keyboard slept is not coming.
-        let _ignored = sender.send(KeyEvent::Gone);
+        // Said last: the release of a key that was down when the keyboard
+        // slept is not coming.
+        let mut together = together.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(event) = together.gone(number) {
+            let _ignored = sender.send(event);
+        }
     });
 }
 
@@ -887,5 +978,76 @@ B: KEY=1680 0 0 10000000
             .join("\n\n");
         assert!(keyboards_from(&without, 32).is_empty());
         assert!(keyboards_from("", 32).is_empty());
+    }
+
+    const ALT: KeyModifiers = KeyModifiers {
+        alt: true,
+        ..KeyModifiers::NONE
+    };
+    const SHIFT: KeyModifiers = KeyModifiers {
+        shift: true,
+        ..KeyModifiers::NONE
+    };
+
+    #[test]
+    fn shift_on_a_second_keyboard_does_not_let_go_of_alt_held_on_the_first() {
+        let mut together = Together::default();
+        assert_eq!(together.held(1, ALT), Some(KeyEvent::Held(ALT)));
+
+        let both = KeyModifiers { shift: true, ..ALT };
+        assert_eq!(together.held(2, SHIFT), Some(KeyEvent::Held(both)));
+        assert_eq!(
+            together.held(2, KeyModifiers::NONE),
+            Some(KeyEvent::Held(ALT))
+        );
+
+        assert_eq!(
+            together.held(1, KeyModifiers::NONE),
+            Some(KeyEvent::Held(KeyModifiers::NONE))
+        );
+    }
+
+    #[test]
+    fn a_modifier_already_held_on_another_keyboard_is_not_news() {
+        let mut together = Together::default();
+        assert_eq!(together.held(1, ALT), Some(KeyEvent::Held(ALT)));
+        assert_eq!(together.held(2, ALT), None);
+        assert_eq!(together.held(1, KeyModifiers::NONE), None);
+        assert_eq!(
+            together.held(2, KeyModifiers::NONE),
+            Some(KeyEvent::Held(KeyModifiers::NONE))
+        );
+    }
+
+    #[test]
+    fn a_keyboard_that_leaves_holding_no_shortcut_takes_nothing_with_it() {
+        let mut together = Together::default();
+        assert_eq!(together.held(1, ALT), Some(KeyEvent::Held(ALT)));
+
+        // One that never said anything, and one that had Shift down: the
+        // first is no news at all and the second only that Shift is up.
+        assert_eq!(together.gone(2), None);
+        let both = KeyModifiers { shift: true, ..ALT };
+        assert_eq!(together.held(3, SHIFT), Some(KeyEvent::Held(both)));
+        assert_eq!(together.gone(3), Some(KeyEvent::Held(ALT)));
+    }
+
+    #[test]
+    fn a_keyboard_that_leaves_holding_alt_or_command_is_said_to_have_gone() {
+        let command = KeyModifiers {
+            command: true,
+            ..KeyModifiers::NONE
+        };
+        for held in [ALT, command] {
+            let mut together = Together::default();
+            let _ = together.held(1, held);
+            let _ = together.held(2, SHIFT);
+            assert_eq!(together.gone(1), Some(KeyEvent::Gone));
+            // What it held went with it.
+            assert_eq!(
+                together.held(2, KeyModifiers::NONE),
+                Some(KeyEvent::Held(KeyModifiers::NONE))
+            );
+        }
     }
 }
