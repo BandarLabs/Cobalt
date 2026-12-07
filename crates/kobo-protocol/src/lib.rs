@@ -297,6 +297,14 @@ pub const HOLD_VERSION: u8 = 18;
 /// minimum.
 pub const SIDEWAYS_TURN_VERSION: u8 = 18;
 
+/// Version whose bottom band can hold a second control beside the first.
+///
+/// A flag value of its own, so the version did not move. A runtime from
+/// before it refuses the screen of an application that sends it, so a Store
+/// application that puts two controls in the band names the first release
+/// carrying it as its minimum.
+pub const BOTTOM_PAIR_VERSION: u8 = 18;
+
 /// The fewest settings a warmth control is reported with: two ends and
 /// nothing between.
 pub const MIN_WARMTH_STEPS: u8 = 2;
@@ -5446,6 +5454,13 @@ fn encoded_screen_len(
         if screen.nav_bar.is_none() {
             add_encoded_len(&mut length, 4)?;
             add_encoded_len(&mut length, encoded_bar_action_len(&bottom.action)?)?;
+            if let Some(beside) = bottom
+                .beside
+                .as_ref()
+                .filter(|_| version >= BOTTOM_PAIR_VERSION)
+            {
+                add_encoded_len(&mut length, encoded_bar_action_len(beside)?)?;
+            }
         }
     }
     for node in &screen.nodes {
@@ -6658,9 +6673,16 @@ fn encode_screen(
     // reserved band was measured for.
     match &screen.bottom_action {
         Some(bottom) if screen.nav_bar.is_none() => {
-            output.push(1);
+            let beside = bottom
+                .beside
+                .as_ref()
+                .filter(|_| version >= BOTTOM_PAIR_VERSION);
+            output.push(if beside.is_some() { 2 } else { 1 });
             push_u32(output, bottom.id.0);
             encode_bar_action(output, &bottom.action, version)?;
+            if let Some(beside) = beside {
+                encode_bar_action(output, beside, version)?;
+            }
         }
         _ => output.push(0),
     }
@@ -8208,6 +8230,11 @@ fn decode_screen(
             NodeId(reader.u32()?),
             decode_bar_action(reader, version)?,
         )),
+        2 if version >= BOTTOM_PAIR_VERSION => {
+            let id = NodeId(reader.u32()?);
+            let first = decode_bar_action(reader, version)?;
+            Some(BottomAction::new(id, first).with_beside(decode_bar_action(reader, version)?))
+        }
         _ => return Err(ProtocolError::InvalidValue("bottom action flag")),
     };
     let page_turns = match reader.u8()? {
@@ -9569,6 +9596,8 @@ mod library_range_tests;
 
 #[cfg(test)]
 mod accent_wire_tests;
+#[cfg(test)]
+mod bottom_pair_tests;
 
 #[cfg(test)]
 mod key_tests;

@@ -1694,15 +1694,18 @@ impl Arxiv {
             .build()
     }
 
-    /// The sort dropdown above a search's results.
+    /// The sort control beside the date control in a search's bottom band.
     ///
     /// A search can be read newest first or most relevant first. A subject
-    /// is a stream of new papers, where relevance has no meaning.
+    /// is a stream of new papers, where relevance has no meaning. Above the
+    /// results it took a row of every page for a choice made once; beside
+    /// the date it costs the list nothing, and the two controls that decide
+    /// what the list is sit together.
     fn sort_picker(&self, screen: ScreenBuilder) -> ScreenBuilder {
         if !matches!(self.query, Some(Query::Words(_))) || self.papers.is_empty() {
             return screen;
         }
-        screen.picker(
+        screen.bottom_picker(
             SORT,
             "Sort",
             self.sort_open,
@@ -1745,7 +1748,6 @@ impl Arxiv {
         // one button is both the way to change the reach of the listing and
         // the only place that says what the reach currently is.
         let narrowing = (WINDOW, self.window.label(), Glyph::Filter);
-        screen = self.sort_picker(screen);
         if self.papers.is_empty() {
             return screen
                 .splash(
@@ -1826,8 +1828,8 @@ impl Arxiv {
             }
             _ => {}
         }
-        screen
-            .bottom_action_marked(narrowing.0, narrowing.1, narrowing.2)
+        let screen = screen.bottom_action_marked(narrowing.0, narrowing.1, narrowing.2);
+        self.sort_picker(screen)
             .page_turns(LIST_BACK, LIST_NEXT)
             .page_position(page_number(page), page_total(pages.len()))
             .build()
