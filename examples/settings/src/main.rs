@@ -6,8 +6,8 @@ use kobo_sdk::keyboard::{Keyboard, Pressed};
 use kobo_sdk::{
     action_id, ActionId, BandAlign, BannerLevel, BatteryDetail, BluetoothDevice, Context,
     DenyReason, DeviceError, DeviceIdentity, DeviceRequest, DeviceResult, FieldKind, Glyph,
-    Heartbeat, KoboApp, RowLead, Screen, ScreenBuilder, SlotWidth, Task, TaskError, TaskId,
-    TaskOutcome, UpdateChannel, WifiNetwork,
+    Heartbeat, KoboApp, RowLead, Screen, ScreenBuilder, SlotWidth, StoreResult, Task, TaskError,
+    TaskId, TaskOutcome, UpdateChannel, WifiNetwork,
 };
 use std::process::ExitCode;
 
@@ -33,6 +33,10 @@ const CLOSE: &str = "close";
 const TOGGLE: &str = "toggle";
 const AUTO_COBALT: &str = "auto-cobalt";
 const AUTO_APPS: &str = "auto-apps";
+/// The sleep switch on the Battery page, and the key its choice is kept
+/// under in Settings' own saved state. The runtime reads that key at each
+/// sleep, so the switch needs no request of its own.
+const SLEEP_IN_PLACE: &str = "sleep-in-place";
 /// The two answers of the update channel list. Choosing the one that is not
 /// current asks for confirmation first; choosing the current one does nothing.
 const CHANNEL_STABLE: &str = "channel-stable";
@@ -139,6 +143,26 @@ const fn auto_update_summaries(cobalt: bool, apps: bool) -> (&'static str, &'sta
     )
 }
 
+/// The line under the sleep switch: what happens now with it as it is, as
+/// the automatic-update switches say.
+const fn sleep_summary(on: bool) -> &'static str {
+    if on {
+        "Sleeps without leaving Cobalt"
+    } else {
+        "Goes back to the Kobo reader to sleep"
+    }
+}
+
+/// Reads the kept choice the way the runtime does: `on` in any case, with
+/// space around it, and nothing else, is on.
+fn sleep_chosen(kept: Option<&[u8]>) -> bool {
+    kept.is_some_and(|bytes| {
+        String::from_utf8_lossy(bytes)
+            .trim()
+            .eq_ignore_ascii_case("on")
+    })
+}
+
 const fn channel_name(channel: UpdateChannel) -> &'static str {
     match channel {
         UpdateChannel::Stable => "Stable",
@@ -179,6 +203,18 @@ enum View {
     TimeZone,
     /// One region's cities, by its place in `REGIONS`.
     TimeZoneCities(usize),
+}
+
+/// Where the last tap on the sleep switch stands.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum SleepSave {
+    #[default]
+    Settled,
+    /// Its save has not been answered. Further taps wait for it, so a
+    /// refusal can only ever undo one tap.
+    Saving,
+    /// The save was refused and the switch went back.
+    Refused,
 }
 
 /// What Settings knows of the owner's time zone.
@@ -595,6 +631,11 @@ struct Settings {
     selected_ssid: Option<String>,
     password: Keyboard,
     battery: Option<BatteryDetail>,
+    /// Whether the reader sleeps under Cobalt. `None` until the saved state
+    /// has answered, so the switch is drawn from what is kept rather than a
+    /// guess a tap would then contradict.
+    sleep_in_place: Option<bool>,
+    sleep_save: SleepSave,
     light: LightState,
     light_step: Option<LightStep>,
     warmth: WarmthState,
@@ -679,7 +720,7 @@ impl Settings {
             View::Bluetooth => self.bluetooth_for(context),
             View::Wifi => self.wifi_for(context),
             View::WifiPassword => self.wifi_password(),
-            View::Battery => self.battery(),
+            View::Battery => self.battery_for(context),
             View::Light => self.light_for(context),
             View::About => self.about_for(context),
             View::Update => self.update_for(context),
@@ -1737,10 +1778,43 @@ impl Settings {
         })
     }
 
+    /// The Battery page as this panel can hold it.
+    ///
+    /// The details list gives up its own last rows where the panel is
+    /// short. Only at the largest sizes held sideways, under a refusal, is
+    /// that not enough once the sleep switch is there, and then the headings
+    /// go, the switch's first: its name and the readings' names already say
+    /// what they are.
+    fn battery_for(&self, context: &Context) -> Screen {
+        let metrics = context.metrics();
+        let mut screen = self.battery_shaped(0);
+        if self.sleep_in_place.is_none() {
+            return screen;
+        }
+        for given_up in 1..=2 {
+            if !screen
+                .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
+                .has_errors()
+            {
+                break;
+            }
+            screen = self.battery_shaped(given_up);
+        }
+        screen
+    }
+
+    #[cfg(test)]
+    fn battery(&self) -> Screen {
+        self.battery_for(&Context::default())
+    }
+
     /// Only the readings this gauge actually publishes reach the screen. A
     /// reader whose driver is thinner gets a shorter list, which is honest,
-    /// rather than a column of dashes.
-    fn battery(&self) -> Screen {
+    /// rather than a column of dashes. The first `given_up` of the headings
+    /// [`Self::battery_for`] can do without are left out.
+    fn battery_shaped(&self, given_up: usize) -> Screen {
+        let sleep_header = given_up < 1;
+        let details_header = given_up < 2;
         // No refresh mark in the bar. The gauge is read when this screen
         // opens and again whenever Settings comes back to the front, so a
         // mark that read it a third time only asked the owner to do the
@@ -1758,15 +1832,21 @@ impl Settings {
         // Under a refusal nothing is being read, so the page does not say so.
         let Some(detail) = &self.battery else {
             if trouble.is_some() {
-                return screen.build();
+                return self.sleep_switch(screen, sleep_header).build();
             }
-            return screen.text("Reading the battery.").build();
+            return self
+                .sleep_switch(screen.text("Reading the battery."), sleep_header)
+                .build();
         };
         if let Some(percent) = detail.percent {
             screen = screen
                 .section_with_value("Charge", format!("{percent}%"))
                 .progress(percent);
         }
+        // Above the details rather than under them: their list gives up
+        // rows at the foot of a panel held sideways, and a switch below it
+        // would be pushed off instead.
+        screen = self.sleep_switch(screen, sleep_header);
         let mut facts: Vec<(String, String)> = Vec::new();
         let mut fact = |name: &str, value: Option<String>| {
             if let Some(value) = value {
@@ -1798,9 +1878,49 @@ impl Settings {
         if facts.is_empty() {
             screen = screen.text("This reader publishes nothing else about its battery.");
         } else {
-            screen = screen.section("Details").facts(facts);
+            if details_header {
+                screen = screen.section("Details");
+            }
+            screen = screen.facts(facts);
         }
         screen.build()
+    }
+
+    /// The sleep switch under a heading of its own, as the automatic-update
+    /// switches have. Drawn whether or not the gauge answered, because the
+    /// choice does not depend on it.
+    fn sleep_switch(&self, mut screen: ScreenBuilder, header: bool) -> ScreenBuilder {
+        let Some(on) = self.sleep_in_place else {
+            return screen;
+        };
+        let summary = if self.sleep_save == SleepSave::Refused {
+            "Could not be saved"
+        } else {
+            sleep_summary(on)
+        };
+        if header {
+            screen = screen.section("Sleep");
+        }
+        screen.toggle(SLEEP_IN_PLACE, "Sleep in Cobalt", summary, on)
+    }
+
+    /// Turns the sleep switch and keeps the new choice. The switch moves on
+    /// the tap, as the radio switches do, and goes back if the save is
+    /// refused.
+    fn flip_sleep_in_place(&mut self, context: &mut Context) {
+        let Some(on) = self.sleep_in_place else {
+            return;
+        };
+        if self.sleep_save == SleepSave::Saving {
+            return;
+        }
+        let target = !on;
+        self.sleep_in_place = Some(target);
+        self.sleep_save = SleepSave::Saving;
+        context
+            .store()
+            .save(SLEEP_IN_PLACE, if target { "on" } else { "off" });
+        self.show(context);
     }
 
     /// One line for the home row: the level and the warmth, or why there
@@ -2853,6 +2973,7 @@ impl KoboApp for Settings {
         } else if action == action_id(BATTERY) {
             self.view = View::Battery;
             context.device().read_battery_detail();
+            context.store().load(SLEEP_IN_PLACE);
             self.show(context);
         } else if action == action_id(LIGHT) {
             self.view = View::Light;
@@ -2894,6 +3015,8 @@ impl KoboApp for Settings {
             self.flip_auto_update(context, AUTO_COBALT);
         } else if action == action_id(AUTO_APPS) {
             self.flip_auto_update(context, AUTO_APPS);
+        } else if action == action_id(SLEEP_IN_PLACE) && self.view == View::Battery {
+            self.flip_sleep_in_place(context);
         } else if action == action_id(CLOSE) && matches!(self.update, UpdateFlow::Installed { .. })
         {
             // Closing only Settings would land the owner on the Apps tab,
@@ -3118,6 +3241,34 @@ impl KoboApp for Settings {
             // Answered above, before anything else looks at it.
             | DeviceResult::TimeZone { .. }
             | DeviceResult::Text(_) => {}
+        }
+        self.show(context);
+    }
+
+    /// A choice that cannot be read draws no switch, as an update choice the
+    /// runtime would not read draws none.
+    fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key != SLEEP_IN_PLACE {
+            return;
+        }
+        if let StoreResult::Loaded { value, .. } = result {
+            self.sleep_in_place = Some(sleep_chosen(value.as_deref()));
+            if self.sleep_save == SleepSave::Refused {
+                self.sleep_save = SleepSave::Settled;
+            }
+            self.show(context);
+        }
+    }
+
+    fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key != SLEEP_IN_PLACE {
+            return;
+        }
+        if matches!(result, StoreResult::Saved { .. }) {
+            self.sleep_save = SleepSave::Settled;
+        } else {
+            self.sleep_in_place = self.sleep_in_place.map(|on| !on);
+            self.sleep_save = SleepSave::Refused;
         }
         self.show(context);
     }
@@ -7765,6 +7916,247 @@ mod tests {
             Some("5 of 10".to_owned())
         );
         assert!(settings.trouble.is_none());
+    }
+
+    /// The sleep switch's label, line and position, or nothing where the
+    /// page draws no switch.
+    fn sleep_switch(screen: &kobo_sdk::Screen) -> Option<(String, String, bool)> {
+        screen.nodes.iter().find_map(|node| match node {
+            Node::Toggle {
+                action,
+                label,
+                summary,
+                on,
+                ..
+            } if *action == action_id(super::SLEEP_IN_PLACE) => {
+                Some((label.clone(), summary.clone(), *on))
+            }
+            _ => None,
+        })
+    }
+
+    /// What Settings asked its saved state to keep since the last look.
+    fn saved(context: &mut kobo_sdk::Context) -> Vec<(String, String)> {
+        context
+            .take_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Save { key, value }) => {
+                    Some((key, String::from_utf8_lossy(&value).into_owned()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn saved_answer() -> kobo_sdk::StoreResult {
+        kobo_sdk::StoreResult::Saved {
+            key: super::SLEEP_IN_PLACE.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_sleep_switch_saves_on_and_off_in_the_settings_store() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::BATTERY));
+        assert!(context.take_commands().iter().any(|command| matches!(
+            command,
+            kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Load { key })
+                if key == "sleep-in-place"
+        )));
+        settings.on_load(
+            &mut context,
+            super::SLEEP_IN_PLACE,
+            kobo_sdk::StoreResult::Loaded {
+                key: super::SLEEP_IN_PLACE.to_owned(),
+                value: None,
+            },
+        );
+        assert_eq!(
+            sleep_switch(&settings.battery()),
+            Some((
+                "Sleep in Cobalt".to_owned(),
+                "Goes back to the Kobo reader to sleep".to_owned(),
+                false
+            ))
+        );
+
+        settings.on_action(&mut context, action_id(super::SLEEP_IN_PLACE));
+        assert_eq!(
+            saved(&mut context),
+            [("sleep-in-place".to_owned(), "on".to_owned())]
+        );
+        settings.on_save(&mut context, super::SLEEP_IN_PLACE, saved_answer());
+        assert_eq!(
+            sleep_switch(&settings.battery()).map(|switch| (switch.1, switch.2)),
+            Some(("Sleeps without leaving Cobalt".to_owned(), true))
+        );
+
+        settings.on_action(&mut context, action_id(super::SLEEP_IN_PLACE));
+        assert_eq!(
+            saved(&mut context),
+            [("sleep-in-place".to_owned(), "off".to_owned())]
+        );
+        settings.on_save(&mut context, super::SLEEP_IN_PLACE, saved_answer());
+        assert_eq!(
+            sleep_switch(&settings.battery()).map(|switch| switch.2),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn the_sleep_switch_waits_for_the_kept_choice_before_being_drawn() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings {
+            view: View::Battery,
+            ..Settings::default()
+        };
+        let mut context = kobo_sdk::Context::default();
+        assert_eq!(sleep_switch(&settings.battery()), None);
+        // A tap that reached a switch not yet drawn keeps nothing.
+        settings.on_action(&mut context, action_id(super::SLEEP_IN_PLACE));
+        assert!(saved(&mut context).is_empty());
+        // Nor does a choice that could not be read draw one.
+        settings.on_load(
+            &mut context,
+            super::SLEEP_IN_PLACE,
+            kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
+        );
+        assert_eq!(sleep_switch(&settings.battery()), None);
+        settings.on_load(
+            &mut context,
+            super::SLEEP_IN_PLACE,
+            kobo_sdk::StoreResult::Loaded {
+                key: super::SLEEP_IN_PLACE.to_owned(),
+                value: Some(b"on\n".to_vec()),
+            },
+        );
+        assert_eq!(
+            sleep_switch(&settings.battery()).map(|switch| switch.2),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_refused_save_puts_the_sleep_switch_back_and_says_so() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings {
+            view: View::Battery,
+            sleep_in_place: Some(false),
+            ..Settings::default()
+        };
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::SLEEP_IN_PLACE));
+        assert_eq!(saved(&mut context).len(), 1);
+        // A second tap before the first is answered keeps nothing more.
+        settings.on_action(&mut context, action_id(super::SLEEP_IN_PLACE));
+        assert!(saved(&mut context).is_empty());
+        settings.on_save(
+            &mut context,
+            super::SLEEP_IN_PLACE,
+            kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::TooFull),
+        );
+        assert_eq!(
+            sleep_switch(&settings.battery()).map(|switch| (switch.1, switch.2)),
+            Some(("Could not be saved".to_owned(), false))
+        );
+        // The next tap tries again, and its line says what is true once kept.
+        settings.on_action(&mut context, action_id(super::SLEEP_IN_PLACE));
+        assert_eq!(
+            saved(&mut context),
+            [("sleep-in-place".to_owned(), "on".to_owned())]
+        );
+        assert_eq!(
+            sleep_switch(&settings.battery()).map(|switch| switch.1),
+            Some("Sleeps without leaving Cobalt".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_kept_choice_is_read_the_way_the_runtime_reads_it() {
+        for (kept, on) in [
+            (None, false),
+            (Some(&b"on"[..]), true),
+            (Some(&b" ON\n"[..]), true),
+            (Some(&b"off"[..]), false),
+            (Some(&b"onward"[..]), false),
+            (Some(&b""[..]), false),
+            (Some(&[0xff, 0xfe][..]), false),
+        ] {
+            assert_eq!(super::sleep_chosen(kept), on, "{kept:?}");
+        }
+    }
+
+    #[test]
+    fn the_battery_page_keeps_the_sleep_switch_in_reach_at_every_size() {
+        for metrics in every_size_and_pose() {
+            let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+            for (on, trouble) in [
+                (false, None),
+                (
+                    true,
+                    Some("Something else is using that right now. Try again in a moment."),
+                ),
+            ] {
+                let settings = Settings {
+                    view: View::Battery,
+                    sleep_in_place: Some(on),
+                    trouble: trouble.map(|words| (Topic::Battery, words.to_owned())),
+                    battery: Some(BatteryDetail {
+                        percent: Some(28),
+                        status: Some("Discharging".to_owned()),
+                        health: Some("Good".to_owned()),
+                        technology: Some("Li-ion".to_owned()),
+                        decidegrees: Some(290),
+                        microvolts: Some(3_720_000),
+                        microamps: Some(-180_000),
+                        charge_now: Some(420_000),
+                        charge_full: Some(1_480_000),
+                        charge_full_design: Some(1_500_000),
+                    }),
+                    ..Settings::default()
+                };
+                let screen = settings.battery_for(&context);
+                fits(&screen, metrics, "Battery with the sleep switch");
+                let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+                let drawn = |words: &str| {
+                    layout
+                        .nodes
+                        .iter()
+                        .any(|node| node.text_lines.iter().any(|line| line == words))
+                };
+                let summary = super::sleep_summary(on);
+                assert!(drawn(summary), "{summary:?} is cut on {metrics:?}");
+                assert!(
+                    layout
+                        .rect_of_action(action_id(super::SLEEP_IN_PLACE))
+                        .is_some(),
+                    "the switch is out of reach on {metrics:?}"
+                );
+                // The details give way at the foot, never the first of them.
+                assert!(drawn("Status"), "{metrics:?}");
+                // Held upright at the size a reader starts at, nothing gives way.
+                if metrics == CLARA_BW_METRICS {
+                    assert!(drawn("Sleep") && drawn("Details") && drawn("Charge when new"));
+                }
+            }
+            // Where the gauge has not answered, the switch is there all the
+            // same: the choice does not wait on a reading.
+            let reading = Settings {
+                view: View::Battery,
+                sleep_in_place: Some(false),
+                ..Settings::default()
+            }
+            .battery_for(&context);
+            fits(
+                &reading,
+                metrics,
+                "Battery being read with the sleep switch",
+            );
+            assert!(sleep_switch(&reading).is_some());
+        }
     }
 }
 

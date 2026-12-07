@@ -228,6 +228,12 @@ const START_GRACE: Duration = Duration::from_secs(45);
 /// which meant the panel was taken away from somebody in the middle of using
 /// it. It is now a backstop rather than a policy: a session ends when the
 /// reader asks to go back, or when nothing has happened for [`IDLE_LIMIT`].
+///
+/// It counts from the owner's last touch or key, not from the start. Counted
+/// from the start it ended a session two hours in however busy the owner was,
+/// so somebody writing for an evening was put back in the reader mid-sentence.
+/// What it is for is a session that keeps itself awake with nobody there, an
+/// application repainting forever, and that has no owner touching it.
 const MAX_SESSION: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long the panel may sit with nothing happening before the reader gets it
 /// back.
@@ -1026,7 +1032,8 @@ enum Event {
 pub struct Limits {
     /// Ends the session when nothing has happened for this long.
     pub idle: Duration,
-    /// Ends the session however busy it is.
+    /// Ends the session this long after the owner last touched it, however
+    /// busy its applications keep it.
     pub ceiling: Duration,
 }
 
@@ -1866,6 +1873,29 @@ fn describe(limit: Duration) -> String {
     match seconds % 60 {
         0 => format!("{minutes} minute"),
         rest => format!("{minutes} minute {rest} second"),
+    }
+}
+
+/// A length of time as a sentence says it: "50 seconds", "1 minute",
+/// "2 hours 5 minutes". [`describe`] is the other form, the one that goes in
+/// front of a noun ("the 60 minute session limit"), and read as a length on
+/// its own it said "slept in place for 50 second".
+fn how_long(span: Duration) -> String {
+    let counted = |count: u64, unit: &str| {
+        if count == 1 {
+            format!("1 {unit}")
+        } else {
+            format!("{count} {unit}s")
+        }
+    };
+    let seconds = span.as_secs();
+    let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match (hours, minutes) {
+        (0, 0) => counted(rest, "second"),
+        (0, _) if rest == 0 => counted(minutes, "minute"),
+        (0, _) => format!("{} {}", counted(minutes, "minute"), counted(rest, "second")),
+        (_, 0) => counted(hours, "hour"),
+        _ => format!("{} {}", counted(hours, "hour"), counted(minutes, "minute")),
     }
 }
 
@@ -3042,6 +3072,31 @@ fn host_applications(
         // list of open applications waits for before it is drawn. See
         // [`kobod::switcher::Switcher::tick`].
         let mut quiet = false;
+        // Sleeping under the session instead of handing the reader back to
+        // sleep. Only when the owner has chosen it and the reader is of a
+        // family it knows; otherwise every sleep is a handback, as before.
+        let kernel_sleep = if kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT)) {
+            let kernel = kobo_hal::sleep::KernelSleep::open();
+            println!(
+                "{}",
+                match kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family) {
+                    Some(kobo_hal::sleep::Family::MediaTek) => "sleeping in place is on",
+                    // Said in the log so a report from one of these readers
+                    // is read knowing it is the first.
+                    Some(kobo_hal::sleep::Family::Imx { .. }) => {
+                        "sleeping in place is on; it has not been tried on this kind of reader before"
+                    }
+                    None => {
+                        "sleeping in place was chosen, but this reader cannot; it is handed back to sleep"
+                    }
+                }
+            );
+            kernel
+        } else {
+            None
+        };
+        let mut in_place_spent = false;
+        let mut wake_watch = kobod::power::WakeWatch::default();
         // News for the owner, and the card announcing it. See
         // [`kobod::notices`]. The card is in `status.notice` while it is up.
         let mut notices = kobod::notices::Notices::open(&Path::new(COBALT_ROOT).join(NOTICES));
@@ -3171,6 +3226,7 @@ fn host_applications(
             // background application has no standing to react to it.
             if let Some(sensor) = cover.as_mut() {
                 if let Some(magnet) = sensor.poll() {
+                    wake_watch.owner();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Cover) {
                         apply_power_effect(&mut apps, effect)?;
                         last_activity = now;
@@ -3224,7 +3280,7 @@ fn host_applications(
                     &apps,
                     navigation_millis,
                     kobod::power::SleepReason::Idle,
-                    power_conditions(&apps, touch, kobo_hal::power_source::read()),
+                    power_conditions(&apps, touch, kobo_hal::power_source::read(), false),
                 ) {
                     Ok(effect) => {
                         apply_power_effect(&mut apps, effect)?;
@@ -3232,6 +3288,29 @@ fn host_applications(
                     Err(reason) => {
                         trace(&format!("idle handback deferred: {reason:?}"));
                         last_activity = now;
+                    }
+                }
+            }
+            // A reader that woke from sleeping in place with nobody there goes
+            // back to sleep soon, rather than after the idle limit.
+            if let Some(again) = wake_watch.due(navigation_millis) {
+                if again == kobod::power::Again::GiveUp {
+                    println!("the reader kept waking with nobody there; it is handed back to sleep from now on");
+                    in_place_spent = true;
+                }
+                if power.state() == kobod::power::State::Awake {
+                    trace("woke with nobody there; sleeping again");
+                    match begin_power(
+                        &mut power,
+                        &apps,
+                        navigation_millis,
+                        kobod::power::SleepReason::Idle,
+                        power_conditions(&apps, touch, kobo_hal::power_source::read(), false),
+                    ) {
+                        Ok(effect) => {
+                            apply_power_effect(&mut apps, effect)?;
+                        }
+                        Err(reason) => trace(&format!("sleeping again deferred: {reason:?}")),
                     }
                 }
             }
@@ -3489,6 +3568,8 @@ fn host_applications(
                         }
                     };
                     last_activity = Instant::now();
+                    ceiling = last_activity + limits.ceiling;
+                    wake_watch.owner();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
                         continue;
@@ -3614,6 +3695,18 @@ fn host_applications(
                     }
                 }
                 Ok(Event::Gpio(event)) => {
+                    // A page key is somebody reading. The power button is
+                    // left to its own arm, which first asks whether the
+                    // press is the one that woke the reader.
+                    if matches!(
+                        event,
+                        GpioEvent::Button {
+                            button: gpio::Button::Page193 | gpio::Button::Page194,
+                            pressed: true,
+                        }
+                    ) {
+                        wake_watch.owner();
+                    }
                     last_activity = Instant::now();
                     // Every application that asked hears a new way up, in
                     // front or not: it is a fact about the reader rather
@@ -3662,9 +3755,18 @@ fn host_applications(
                             button: gpio::Button::Power,
                             pressed,
                         } => {
-                            match power_button
-                                .event(pressed, power.state() != kobod::power::State::Awake)
-                            {
+                            // The press that woke a reader asleep in place
+                            // arrives once it is awake. Spent on waking, as
+                            // a press during preparation is, so its release
+                            // does not put the reader straight back to sleep.
+                            let waking = pressed && wake_watch.waking_press(navigation_millis);
+                            if pressed {
+                                wake_watch.owner();
+                            }
+                            match power_button.event(
+                                pressed,
+                                waking || power.state() != kobod::power::State::Awake,
+                            ) {
                                 Some(kobod::power::ButtonAction::Wake) => {
                                     if let Some(effect) =
                                         power.wake(kobod::power::WakeReason::PowerButton)
@@ -3682,6 +3784,7 @@ fn host_applications(
                                             &apps,
                                             touch,
                                             kobo_hal::power_source::read(),
+                                            true,
                                         ),
                                     ) {
                                         Ok(effect) => {
@@ -3744,6 +3847,8 @@ fn host_applications(
                 Ok(Event::Touch(event)) => {
                     last_activity = Instant::now();
                     finger_down = !matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel);
+                    ceiling = last_activity + limits.ceiling;
+                    wake_watch.owner();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
                         swallow_gesture = true;
@@ -4429,7 +4534,8 @@ fn host_applications(
                                     | kobo_protocol::DeviceRequest::ScanWifi
                                     | kobo_protocol::DeviceRequest::JoinWifi { .. }
                                     | kobo_protocol::DeviceRequest::DisconnectWifi
-                                        if !network_settled.load(AtomicOrdering::Acquire) =>
+                                        if !network_settled.load(AtomicOrdering::Acquire)
+                                            || RADIOS_RETURNING.load(AtomicOrdering::Acquire) =>
                                     {
                                         kobo_protocol::DeviceResult::Denied(
                                             kobo_protocol::DenyReason::Busy,
@@ -5209,22 +5315,160 @@ fn host_applications(
             }
             if power.state() == kobod::power::State::Preparing {
                 let source = kobo_hal::power_source::read();
-                let wake = if source.usb == Some(true) {
-                    Some(kobod::power::WakeReason::Usb)
-                } else if source.external == Some(true) {
-                    Some(kobod::power::WakeReason::Charging)
-                } else {
-                    None
-                };
+                let pressed = power.reason() == Some(kobod::power::SleepReason::PowerButton);
+                let wake = woken_by(source, pressed);
                 if let Some(effect) = wake.and_then(|reason| power.wake(reason)) {
                     apply_power_effect(&mut apps, effect)?;
                     last_activity = Instant::now();
                 }
-                let mut conditions = power_conditions(&apps, touch, source);
+                let mut conditions = power_conditions(&apps, touch, source, pressed);
                 if conditions.tasks_idle {
                     conditions.panel_idle = display.finish_pending().is_ok();
                 }
-                if let Some(effect) = power.poll(navigation_millis, conditions, false) {
+                let in_place = kobod::power::may_sleep_in_place(
+                    kernel_sleep.is_some(),
+                    in_place_spent,
+                    apps.iter().any(|app| app.shells.is_open()),
+                    kobo_hal::battery::detail()
+                        .and_then(|detail| detail.status)
+                        .as_deref(),
+                    source.external,
+                    source.usb,
+                )
+                .and_then(|()| kept_reachable());
+                // A cable, or the owner keeping the reader reachable, rules
+                // out the kernel's sleep but not resting, so neither sends
+                // the reader back to sleep under the stock software; on a
+                // Clara BW that is a restart.
+                let stays = matches!(
+                    in_place,
+                    Ok(())
+                        | Err(kobod::power::InPlace::NotOnBattery
+                            | kobod::power::InPlace::WifiKeptOn
+                            | kobod::power::InPlace::KeptAwake)
+                );
+                if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
+                    if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
+                        (effect, kernel_sleep.as_ref())
+                    {
+                        if !power.entered(generation) {
+                            continue;
+                        }
+                        // On a cable the kernel is not asked at all: suspending
+                        // a MediaTek reader there is reported to hang it, and
+                        // with the battery being charged there is nothing a
+                        // real sleep would save. Nor while the owner keeps the
+                        // reader reachable, since sleeping takes it off the
+                        // network. The reader rests instead, and once neither
+                        // holds while it rests, it goes on to sleep properly.
+                        let rested = if free_to_sleep() {
+                            None
+                        } else {
+                            Some(rest_here(
+                                display,
+                                whole_screen,
+                                frontlight,
+                                watchdog,
+                                &events,
+                                &sender,
+                            ))
+                        };
+                        let slept_here = match rested {
+                            Some(Rested::Woke(rested)) => Slept::Rested(rested),
+                            Some(Rested::Stopping) => Slept::Wanted,
+                            None | Some(Rested::Free) => sleep_here(
+                                kernel,
+                                display,
+                                whole_screen,
+                                rested.is_some(),
+                                wifi.as_ref(),
+                                bluetooth.as_ref(),
+                                frontlight,
+                                watchdog,
+                                &events,
+                                &sender,
+                            ),
+                        };
+                        if !matches!(slept_here, Slept::Failed(_)) {
+                            // The sleeping picture is still on the panel, and
+                            // the planner believes the session's last frame
+                            // is. Forgetting that makes this one paint the
+                            // whole panel, and the status band is read again
+                            // first so the clock and battery are not the ones
+                            // from before the sleep.
+                            panel.forget();
+                            status.refresh();
+                            repaint(
+                                &mut apps,
+                                front,
+                                display,
+                                whole_screen,
+                                &mut surface,
+                                &mut panel,
+                                &home,
+                                &mut status,
+                            )?;
+                        }
+                        match slept_here {
+                            Slept::Woke(asleep, owner) => {
+                                println!("slept in place for {}", how_long(asleep));
+                                slept = true;
+                                wake_watch.woke(
+                                    u64::try_from(navigation_started.elapsed().as_millis())
+                                        .unwrap_or(u64::MAX),
+                                );
+                                if owner {
+                                    wake_watch.owner();
+                                }
+                                // Which of the kernel's wake sources woke it
+                                // is not known yet when the applications are
+                                // told, so they hear that the kernel did.
+                                if let Some(effect) = power.wake(kobod::power::WakeReason::Backend)
+                                {
+                                    apply_power_effect(&mut apps, effect)?;
+                                }
+                            }
+                            Slept::Rested(rested) => {
+                                println!("rested for {}", how_long(rested));
+                                slept = true;
+                                wake_watch.woke(
+                                    u64::try_from(navigation_started.elapsed().as_millis())
+                                        .unwrap_or(u64::MAX),
+                                );
+                                wake_watch.owner();
+                                if let Some(effect) = power.wake(kobod::power::WakeReason::Backend)
+                                {
+                                    apply_power_effect(&mut apps, effect)?;
+                                }
+                            }
+                            Slept::Wanted => {
+                                trace("the reader was used before it slept; staying awake");
+                                if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
+                                    apply_power_effect(&mut apps, effect)?;
+                                }
+                            }
+                            Slept::Failed(why) => {
+                                println!("could not sleep in place ({why}); handing back to sleep");
+                                return Ok(finish(
+                                    &apps,
+                                    &visited,
+                                    "saved app work; returning power ownership to the reader",
+                                ));
+                            }
+                        }
+                        // A rest on a cable keeps the clock running for as
+                        // long as the reader lies there, a night of charging
+                        // included, and the press that ends it is the owner
+                        // back, so the session limit starts again from here.
+                        last_activity = Instant::now();
+                        ceiling = last_activity + limits.ceiling;
+                        continue;
+                    }
+                    if let Err(why) = in_place {
+                        if kernel_sleep.is_some() {
+                            trace(&format!("not sleeping in place: {why:?}"));
+                        }
+                    }
                     if apply_power_effect(&mut apps, effect)? {
                         return Ok(finish(
                             &apps,
@@ -5244,8 +5488,11 @@ fn host_applications(
     result
 }
 
-/// Device entry remains reader handback until a kernel/profile combination is
-/// physically validated. The same SDK barrier still protects outstanding saves.
+/// Carries out a power decision. Entering kernel sleep is not one of them:
+/// the loop does that itself through `sleep_here`, where the radios, the
+/// light and the queued input are to hand, and only when the owner has
+/// chosen it on a reader where it was measured. Reaching it here would mean
+/// that choice was skipped.
 fn apply_power_effect(apps: &mut [Hosted], effect: kobod::power::Effect) -> Result<bool, String> {
     use kobod::power::Effect;
     trace(&format!("power effect {effect:?}"));
@@ -5268,10 +5515,485 @@ fn apply_power_effect(apps: &mut [Hosted], effect: kobod::power::Effect) -> Resu
         }
         Effect::Handback { .. } => return Ok(true),
         Effect::Enter { .. } => {
-            return Err("Kernel suspend has not been validated for this reader.".into())
+            return Err("Kernel sleep was decided without a sleep backend.".into())
         }
     }
     Ok(false)
+}
+
+/// How a sleep in place ended.
+enum Slept {
+    /// The kernel slept this long and woke, and whether the owner had
+    /// already touched, typed or pressed a button by the time it was awake.
+    Woke(Duration, bool),
+    /// On a cable the kernel was never asked: the reader rested, showing the
+    /// sleeping picture with the light off, for this long, until the power
+    /// button woke it.
+    Rested(Duration),
+    /// Somebody used the reader before the kernel was asked.
+    Wanted,
+    /// The radios would not go off or the kernel kept refusing. The reader is
+    /// handed back to sleep instead, as it was before sleeping in place.
+    Failed(String),
+}
+
+/// Whether radios switched off for a sleep are still being brought back.
+///
+/// The bringing back runs on a thread of its own so the panel answers the
+/// moment the reader wakes. Until it is done, a switch thrown in Settings
+/// would race it, and could be undone by it, so radio requests are answered
+/// busy meanwhile, as they are while the session's network recovery runs;
+/// and the next sleep waits for it rather than have it power a radio back
+/// on under the kernel.
+static RADIOS_RETURNING: AtomicBool = AtomicBool::new(false);
+
+/// How long the next sleep waits for the radios of the last one to settle.
+/// Long enough for an i.MX reader, where Wi-Fi comes back by loading its
+/// driver modules again before the reconnect is even asked for.
+const RADIOS_RETURN_WAIT: Duration = Duration::from_secs(60);
+
+/// How long Bluetooth may take to let go of its radio once switched off.
+const BLUETOOTH_RELEASE: Duration = Duration::from_secs(3);
+
+/// What a sleep switched off and has to put back.
+struct Switched {
+    radio: Option<kobo_hal::sleep::WifiRadio>,
+    /// The chip was powered. It is powered again on waking whatever the
+    /// owner's switch says, because the switch needs the interface there to
+    /// work at all.
+    wifi_powered: bool,
+    /// The owner's own Wi-Fi switch was on: only then is the interface
+    /// raised and the supplicant asked to reconnect.
+    wifi_enabled: bool,
+    bluetooth_enabled: bool,
+}
+
+impl Switched {
+    fn restore(
+        self,
+        wifi: Option<kobo_hal::wifi::Wifi>,
+        bluetooth: Option<kobo_hal::bluetooth::Bluetooth>,
+    ) {
+        if let (true, Some(radio)) = (self.wifi_powered, self.radio) {
+            match radio.power_up() {
+                Ok(()) => {
+                    if let (true, Some(wifi)) = (self.wifi_enabled, wifi) {
+                        reconnect_after_sleep(&wifi);
+                    }
+                }
+                Err(error) => trace(&format!("Wi-Fi did not come back after sleep: {error}")),
+            }
+        }
+        if let (true, Some(bluetooth)) = (self.bluetooth_enabled, bluetooth) {
+            let _ = bluetooth.set_enabled(true);
+        }
+    }
+}
+
+/// Puts the kernel to sleep with the session still holding the panel, and
+/// returns once it has woken.
+///
+/// The applications have already saved. Both halves of the shared radio go
+/// off first and are proved off, because either one left on wakes the kernel
+/// within milliseconds; a radio whose state cannot be read counts as on, and
+/// the reader is handed back to sleep instead. The front light goes off so a
+/// reader asleep in a bag is not lit. The sleeping picture goes up first, and
+/// the caller repaints the session's screen once the reader is awake.
+///
+/// Before every request to the kernel the cable is looked for again, because
+/// suspending this chip on a cable is reported to hang it, and the seconds
+/// spent switching radios off are long enough to plug one in. A developer
+/// session that starts holding the reader awake in those seconds stops the
+/// sleep the same way.
+///
+/// Everything comes back on a thread of its own once the kernel returns, so
+/// the panel answers the owner at once while Wi-Fi takes its two seconds.
+///
+/// Input or a request to stop that arrives on the way down abandons the
+/// sleep. Input waiting once the reader is awake again is the owner waking
+/// it, and is spent on that.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate piece of hardware"
+)]
+fn sleep_here(
+    kernel: &kobo_hal::sleep::KernelSleep,
+    display: &DisplaySession,
+    whole_screen: Rect,
+    picture_up: bool,
+    wifi: Option<&kobo_hal::wifi::Wifi>,
+    bluetooth: Option<&kobo_hal::bluetooth::Bluetooth>,
+    frontlight: Option<&kobo_hal::frontlight::Frontlight>,
+    watchdog: &Watchdog,
+    events: &mpsc::Receiver<Event>,
+    sender: &Sender<Event>,
+) -> Slept {
+    let waited = Instant::now();
+    while RADIOS_RETURNING.load(AtomicOrdering::Acquire) {
+        if waited.elapsed() >= RADIOS_RETURN_WAIT {
+            return Slept::Failed("the radios from the last sleep had not come back".to_owned());
+        }
+        watchdog.beat();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    watchdog.beat();
+    // On i.MX the Bluetooth chip is attached by a program the runtime does
+    // not run, so once off it could not be brought back. Found before the
+    // sleeping picture goes up, so a reader that will hand back instead
+    // never shows it.
+    if matches!(kernel.family(), kobo_hal::sleep::Family::Imx { .. })
+        && kobo_hal::sleep::bluetooth_held() != Some(false)
+    {
+        return Slept::Failed(
+            "Bluetooth is on, and this reader could not bring it back after sleeping".to_owned(),
+        );
+    }
+    if !picture_up {
+        show_sleeping(display, whole_screen);
+    }
+    watchdog.beat();
+    let radio = kernel.wifi_radio();
+    let Some(wifi_powered) = radio
+        .as_ref()
+        .map_or(Some(false), kobo_hal::sleep::WifiRadio::powered)
+    else {
+        return Slept::Failed("the Wi-Fi radio's state could not be read".to_owned());
+    };
+    let switched = Switched {
+        wifi_enabled: wifi_powered
+            && wifi.is_some_and(|wifi| {
+                matches!(
+                    wifi.state(),
+                    kobo_protocol::DeviceResult::Wifi { enabled: true, .. }
+                )
+            }),
+        bluetooth_enabled: bluetooth.is_some_and(|bluetooth| {
+            matches!(
+                bluetooth.state(),
+                kobo_protocol::DeviceResult::Bluetooth { enabled: true, .. }
+            )
+        }),
+        radio,
+        wifi_powered,
+    };
+    let light = frontlight.and_then(kobo_hal::frontlight::Frontlight::percent);
+    let comes_back = {
+        let wifi = wifi.cloned();
+        let bluetooth = bluetooth.cloned();
+        move |switched: Switched| {
+            RADIOS_RETURNING.store(true, AtomicOrdering::Release);
+            std::thread::spawn(move || {
+                switched.restore(wifi, bluetooth);
+                RADIOS_RETURNING.store(false, AtomicOrdering::Release);
+            })
+        }
+    };
+    if let Err(why) = radios_down(&switched, wifi, bluetooth, watchdog) {
+        let _ = comes_back(switched).join();
+        return Slept::Failed(why);
+    }
+    if let (Some(frontlight), Some(_)) = (frontlight, light) {
+        let _ = frontlight.set(0);
+    }
+    trace("radios off; asking the kernel to sleep");
+    let slept = kernel.enter(
+        |pause| {
+            watchdog.beat();
+            std::thread::sleep(pause);
+            watchdog.beat();
+        },
+        || input_waiting(events, sender) || !on_battery() || kept_reachable().is_err(),
+    );
+    watchdog.beat();
+    if let (Some(frontlight), Some(percent)) = (frontlight, light) {
+        let _ = frontlight.set(percent);
+    }
+    match slept {
+        Ok(asleep) => {
+            comes_back(switched);
+            Slept::Woke(asleep, input_waiting(events, sender))
+        }
+        Err(kobo_hal::sleep::SleepError::Interrupted) => {
+            comes_back(switched);
+            Slept::Wanted
+        }
+        Err(error) => {
+            let _ = comes_back(switched).join();
+            Slept::Failed(error.to_string())
+        }
+    }
+}
+
+/// How long Wi-Fi is given to take the reconnect and associate after a sleep.
+/// It took about two seconds when measured; the rest is for a busy network.
+const WIFI_RETURN: Duration = Duration::from_secs(20);
+
+/// Asks the supplicant to reconnect once the radio is back, and keeps asking
+/// until it has.
+///
+/// The supplicant refuses a reconnect while it still has the interface down
+/// as disabled, and it only notices the interface is back a moment after the
+/// interface reappears. A single request sent into that moment was refused,
+/// the refusal went unread, and because the sleep had told it to disconnect
+/// it then stayed disconnected: after a one-second sleep on a Clara BW, Wi-Fi
+/// read "searching" for the next half hour. So the request is repeated until
+/// it is taken, then the association is waited for, and a supplicant that
+/// took it and still has not associated gets the same recovery a session
+/// start does.
+fn reconnect_after_sleep(wifi: &kobo_hal::wifi::Wifi) {
+    let deadline = Instant::now() + WIFI_RETURN;
+    while matches!(
+        wifi.set_enabled(true),
+        kobo_protocol::DeviceResult::Failed(_)
+    ) {
+        if Instant::now() >= deadline {
+            trace("Wi-Fi would not take the reconnect after sleep");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    while !wifi.associated().unwrap_or(false) {
+        if Instant::now() >= deadline {
+            trace("Wi-Fi took the reconnect after sleep but did not associate; recovering");
+            if let Err(error) = wifi.recover_association() {
+                trace(&format!(
+                    "the Wi-Fi recovery after sleep was not accepted: {error:?}"
+                ));
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// How a rest on the cable ended.
+enum Rested {
+    /// The power button was pressed, after this long.
+    Woke(Duration),
+    /// The cable came out, or the hold keeping the reader reachable ended,
+    /// so it can now sleep properly.
+    Free,
+    /// The runtime was asked to stop, and the request is waiting for the
+    /// loop.
+    Stopping,
+}
+
+/// How many events for the loop a rest holds before it gives up and wakes,
+/// so an application that keeps talking cannot grow the queue without end.
+/// A resting reader's applications have been told it is going to sleep and
+/// are expected to be quiet.
+const REST_HOLD_LIMIT: usize = 4096;
+
+/// How often a rest looks at the cable and at what keeps the reader
+/// reachable.
+const REST_LOOK: Duration = Duration::from_secs(2);
+
+/// Rests without the kernel: the sleeping picture, the light off, touch and
+/// page buttons ignored, until the power button is pressed or the reader is
+/// free to sleep properly.
+///
+/// For a reader on a cable, because suspending a `MediaTek` reader there is
+/// reported to hang it, and the battery is being charged anyway. And for one
+/// the owner is keeping reachable, with always-on Wi-Fi or a developer hold,
+/// because sleeping would take it off the network. Before this, a press of
+/// the power button in either case handed the reader back to the stock
+/// software to sleep, which on a Clara BW meant restarting it, and a restart
+/// also dropped the hold it was meant to honour.
+///
+/// The loop is paused, as it is while the kernel sleeps. What arrives for it
+/// meanwhile other than input is held and given back in order when the rest
+/// ends. The press that ends it is used up here, and so is its release, so
+/// neither reaches the loop as a new request to sleep. The radios stay as
+/// they are, so a reader set to keep Wi-Fi on keeps it.
+fn rest_here(
+    display: &DisplaySession,
+    whole_screen: Rect,
+    frontlight: Option<&kobo_hal::frontlight::Frontlight>,
+    watchdog: &Watchdog,
+    events: &mpsc::Receiver<Event>,
+    sender: &Sender<Event>,
+) -> Rested {
+    show_sleeping(display, whole_screen);
+    let light = frontlight.and_then(kobo_hal::frontlight::Frontlight::percent);
+    if let (Some(frontlight), Some(_)) = (frontlight, light) {
+        let _ = frontlight.set(0);
+    }
+    trace("on a cable; resting instead of asking the kernel to sleep");
+    let started = Instant::now();
+    let mut kept = Vec::new();
+    let mut looked = Instant::now();
+    let ended = loop {
+        watchdog.beat();
+        match events.recv_timeout(Duration::from_millis(500)) {
+            Ok(Event::Gpio(GpioEvent::Button {
+                button: gpio::Button::Power,
+                pressed: true,
+            })) => {
+                let rested = started.elapsed();
+                let until = Instant::now() + Duration::from_secs(2);
+                while let Some(left) = until.checked_duration_since(Instant::now()) {
+                    match events.recv_timeout(left) {
+                        Ok(Event::Gpio(GpioEvent::Button {
+                            button: gpio::Button::Power,
+                            pressed: false,
+                        }))
+                        | Err(_) => break,
+                        Ok(Event::Touch(_) | Event::Key(_) | Event::Gpio(_)) => {}
+                        Ok(other) => kept.push(other),
+                    }
+                }
+                break Rested::Woke(rested);
+            }
+            Ok(Event::Touch(_) | Event::Key(_) | Event::Gpio(_))
+            | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Event::Stopping(number)) => {
+                kept.push(Event::Stopping(number));
+                break Rested::Stopping;
+            }
+            Ok(other) => {
+                kept.push(other);
+                if kept.len() >= REST_HOLD_LIMIT {
+                    trace("an application kept talking while the reader rested; waking");
+                    break Rested::Woke(started.elapsed());
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break Rested::Stopping,
+        }
+        if looked.elapsed() >= REST_LOOK {
+            looked = Instant::now();
+            if free_to_sleep() {
+                break Rested::Free;
+            }
+        }
+    };
+    if let (Some(frontlight), Some(percent)) = (frontlight, light) {
+        let _ = frontlight.set(percent);
+    }
+    for event in kept {
+        let _ = sender.send(event);
+    }
+    ended
+}
+
+/// Puts the sleeping picture on the panel and waits for it to land.
+///
+/// E Ink holds its last image without power, so this is what the reader shows
+/// for as long as it sleeps. It goes up before the radios go down rather than
+/// after, so the display driver has had the whole of that, and the settle that
+/// follows, to finish the update and power the panel off: the kernel on a
+/// MediaTek-chip reader refuses to suspend while the panel is still powered.
+///
+/// A fresh planner, as for the restart notice, so the whole panel is drawn
+/// rather than diffed against the session's last frame. A paint that fails
+/// is only logged: the reader still sleeps, showing what it showed before.
+fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
+    let mut surface = Surface::new(
+        usize::try_from(whole_screen.width).unwrap_or(0),
+        usize::try_from(whole_screen.height).unwrap_or(0),
+    );
+    kobo_ui::draw_sleeping(&mut surface, display.colour().is_some());
+    if let Err(why) =
+        Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)
+    {
+        trace(&format!("the sleeping picture was not shown: {why}"));
+        return;
+    }
+    let _ = display.finish_pending();
+}
+
+/// Switches off what `switched` found on, and proves it off.
+fn radios_down(
+    switched: &Switched,
+    wifi: Option<&kobo_hal::wifi::Wifi>,
+    bluetooth: Option<&kobo_hal::bluetooth::Bluetooth>,
+    watchdog: &Watchdog,
+) -> Result<(), String> {
+    match kobo_hal::sleep::bluetooth_held() {
+        Some(false) => {}
+        None => return Err("Bluetooth's state could not be read".to_owned()),
+        Some(true) => {
+            let Some(bluetooth) = bluetooth else {
+                return Err("Bluetooth is on and cannot be switched off here".to_owned());
+            };
+            if let kobo_protocol::DeviceResult::Failed(error) = bluetooth.set_enabled(false) {
+                return Err(format!("Bluetooth would not switch off: {error:?}"));
+            }
+            let asked = Instant::now();
+            while kobo_hal::sleep::bluetooth_held() != Some(false) {
+                if asked.elapsed() >= BLUETOOTH_RELEASE {
+                    return Err("Bluetooth kept its radio after switching off".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    watchdog.beat();
+    if let (true, Some(radio)) = (switched.wifi_powered, switched.radio.as_ref()) {
+        if let (true, Some(wifi)) = (switched.wifi_enabled, wifi) {
+            let _ = wifi.set_enabled(false);
+        }
+        radio
+            .power_down()
+            .map_err(|error| format!("Wi-Fi would not go off: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Whether the owner has set anything that keeps the reader reachable, read
+/// afresh. A file that cannot be read sets nothing.
+fn kept_reachable() -> Result<(), kobod::power::InPlace> {
+    kobod::power::kept_reachable(
+        &fs::read_to_string(kobod::power::READER_SETTINGS).unwrap_or_default(),
+        &fs::read_to_string(kobod::power::WAKE_LOCKS).unwrap_or_default(),
+    )
+}
+
+/// Whether the reader may sleep properly now: on its battery alone, with
+/// nothing the owner set keeping it reachable.
+fn free_to_sleep() -> bool {
+    on_battery() && kept_reachable().is_ok()
+}
+
+/// Whether the reader is still on its battery alone, read afresh.
+fn on_battery() -> bool {
+    let source = kobo_hal::power_source::read();
+    kobod::power::may_sleep_in_place(
+        true,
+        false,
+        false,
+        kobo_hal::battery::detail()
+            .and_then(|detail| detail.status)
+            .as_deref(),
+        source.external,
+        source.usb,
+    )
+    .is_ok()
+}
+
+/// Whether the owner has touched, typed or pressed a button, or the process
+/// has been asked to stop, since the loop last looked. Input is discarded;
+/// everything else waiting for the loop is put back for it, in order, the
+/// request to stop included: an application's frame or a stop must not be
+/// lost to a sleep, and a stop must not wait under a sleeping kernel.
+fn input_waiting(events: &mpsc::Receiver<Event>, sender: &Sender<Event>) -> bool {
+    let mut kept = Vec::new();
+    let mut input = false;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::Touch(_) | Event::Key(_) | Event::Gpio(GpioEvent::Button { .. }) => {
+                input = true;
+            }
+            Event::Stopping(number) => {
+                input = true;
+                kept.push(Event::Stopping(number));
+            }
+            other => kept.push(other),
+        }
+    }
+    for event in kept {
+        let _ = sender.send(event);
+    }
+    input
 }
 
 fn begin_power(
@@ -5306,21 +6028,70 @@ fn audio_library_source(id: &str) -> Option<kobo_hal::audio::Source> {
     })
 }
 
+/// What stands in the way of the reader being handed back.
+///
+/// `pressed` is the owner pressing the power button. A cable, a charger and
+/// an open shell are reasons not to put the kernel to sleep, and reasons to
+/// leave a reader alone that nobody has touched for an hour. They are not
+/// reasons to ignore the button: this host only ever hands the reader back,
+/// which a cable does not get in the way of, and a press that did nothing on
+/// a reader that was charging, or that had a shell left open behind another
+/// application, gave no sign of why. The applications still save first, and
+/// a touch in the middle of the press still holds it off.
 fn power_conditions(
     apps: &[Hosted],
     touch: &TouchSink,
     source: kobo_hal::power_source::Observation,
+    pressed: bool,
 ) -> kobod::power::Conditions {
+    let (charging, usb_attached, terminal_open) =
+        held_off_by(source, apps.iter().any(|app| app.shells.is_open()), pressed);
     kobod::power::Conditions {
-        charging: source.external != Some(false),
-        // This observation describes USB power, not mass-storage ownership.
-        // Unknown USB cannot authorize kernel sleep; this host only hands back.
-        usb_attached: source.usb == Some(true),
+        charging,
+        usb_attached,
         keep_awake_until: 0, // KeepAwake is not a declared native backend.
-        terminal_open: apps.iter().any(|app| app.shells.is_open()),
+        terminal_open,
         input_quiet: touch.1.is_quiet(),
         panel_idle: false, // Replaced only after the display completion fence.
         tasks_idle: apps.iter().all(|app| app.tasks.is_quiescent()),
+    }
+}
+
+/// Whether a charger, a cable or an open shell holds a handback off, in that
+/// order. None of them holds off a press of the power button.
+fn held_off_by(
+    source: kobo_hal::power_source::Observation,
+    shell_open: bool,
+    pressed: bool,
+) -> (bool, bool, bool) {
+    if pressed {
+        return (false, false, false);
+    }
+    (
+        source.external != Some(false),
+        // This observation describes USB power, not mass-storage ownership.
+        // Unknown USB cannot authorize kernel sleep; this host only hands back.
+        source.usb == Some(true),
+        shell_open,
+    )
+}
+
+/// What plugging the reader in does to a handback that is still waiting on
+/// its applications. A reader that was going idle has been picked up again,
+/// so the attempt is dropped and the applications are told why. A press of
+/// the power button is not undone by the cable it was pressed beside.
+fn woken_by(
+    source: kobo_hal::power_source::Observation,
+    pressed: bool,
+) -> Option<kobod::power::WakeReason> {
+    if pressed {
+        None
+    } else if source.usb == Some(true) {
+        Some(kobod::power::WakeReason::Usb)
+    } else if source.external == Some(true) {
+        Some(kobod::power::WakeReason::Charging)
+    } else {
+        None
     }
 }
 
@@ -7384,6 +8155,16 @@ impl Painter {
             frames: FramePlanner::new(width, height),
             clean_next: false,
         }
+    }
+
+    /// Forgets what is on the panel, so the next paint draws all of it.
+    ///
+    /// For a panel something else has drawn over since this painter last
+    /// painted, as the sleeping picture is: diffed against a frame that is no
+    /// longer there, the next paint would only redraw what changed and leave
+    /// the rest of the picture showing through.
+    fn forget(&mut self) {
+        self.frames.invalidate();
     }
 
     /// Asks the next paint to clean every region it repaints, for the paint

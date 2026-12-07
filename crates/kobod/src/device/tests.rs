@@ -2015,3 +2015,147 @@ fn a_finger_still_down_leaves_no_mark_when_a_key_changes_the_screen() {
     super::lift_press(&mut pressed, &mut surface);
     assert_eq!(surface.pixels, untouched.pixels);
 }
+
+/// A reader left alone on a charger stays in Cobalt, and one whose owner
+/// presses the power button is handed back whatever it is plugged into.
+#[test]
+fn the_power_button_is_not_held_off_by_a_charger_a_cable_or_an_open_shell() {
+    let plugged = kobo_hal::power_source::Observation {
+        external: Some(true),
+        usb: Some(true),
+    };
+    assert_eq!(held_off_by(plugged, true, false), (true, true, true));
+    assert_eq!(held_off_by(plugged, true, true), (false, false, false));
+
+    // A supply that cannot be read still counts as a charger for a reader
+    // nobody is touching, as it did before.
+    let unknown = kobo_hal::power_source::Observation::default();
+    assert_eq!(held_off_by(unknown, false, false), (true, false, false));
+    let unplugged = kobo_hal::power_source::Observation {
+        external: Some(false),
+        usb: Some(false),
+    };
+    assert_eq!(held_off_by(unplugged, false, false), (false, false, false));
+}
+
+/// The whole of a press on a plugged-in reader, as the host runs it: the
+/// attempt begins, the application saves, and the reader is handed back with
+/// the cable still in. The same reader left alone never begins, and an idle
+/// attempt that was already waiting when the cable went in is given up.
+#[test]
+fn a_press_on_a_plugged_in_reader_reaches_handback_and_an_idle_one_does_not() {
+    use kobod::power::{Conditions, Effect, Power, Refusal, SleepReason, State, WakeReason};
+
+    let plugged = kobo_hal::power_source::Observation {
+        external: Some(true),
+        usb: Some(true),
+    };
+    let conditions = |source, pressed, settled| {
+        let (charging, usb_attached, terminal_open) = held_off_by(source, true, pressed);
+        Conditions {
+            charging,
+            usb_attached,
+            keep_awake_until: 0,
+            terminal_open,
+            input_quiet: true,
+            panel_idle: settled,
+            tasks_idle: settled,
+        }
+    };
+
+    let mut power = Power::default();
+    let begun = power.begin(
+        &[7],
+        0,
+        SleepReason::PowerButton,
+        conditions(plugged, true, false),
+    );
+    assert_eq!(begun, Ok(Effect::Prepare { generation: 1 }));
+    let pressed = power.reason() == Some(SleepReason::PowerButton);
+    assert_eq!(woken_by(plugged, pressed), None);
+    assert_eq!(
+        power.poll(10, conditions(plugged, pressed, false), false),
+        None
+    );
+    assert_eq!(power.acknowledge(7, 1, true), None);
+    assert_eq!(
+        power.poll(20, conditions(plugged, pressed, true), false),
+        Some(Effect::Handback { generation: 1 })
+    );
+    assert_eq!(power.state(), State::Handback);
+
+    let mut idle = Power::default();
+    assert_eq!(
+        idle.begin(
+            &[7],
+            0,
+            SleepReason::Idle,
+            conditions(plugged, false, false)
+        ),
+        Err(Refusal::Usb)
+    );
+    assert_eq!(idle.state(), State::Awake);
+
+    let unplugged = kobo_hal::power_source::Observation {
+        external: Some(false),
+        usb: Some(false),
+    };
+    let mut waiting = Power::default();
+    let mut quiet = conditions(unplugged, false, false);
+    quiet.terminal_open = false;
+    assert!(waiting.begin(&[7], 0, SleepReason::Idle, quiet).is_ok());
+    let pressed = waiting.reason() == Some(SleepReason::PowerButton);
+    assert_eq!(woken_by(plugged, pressed), Some(WakeReason::Usb));
+    assert_eq!(
+        woken_by(plugged, pressed).and_then(|reason| waiting.wake(reason)),
+        Some(Effect::Resume {
+            generation: 1,
+            reason: WakeReason::Usb
+        })
+    );
+    assert_eq!(waiting.state(), State::Awake);
+}
+
+#[test]
+fn the_press_waiting_when_the_reader_wakes_is_its_owner_and_nothing_else_is_lost() {
+    use super::{input_waiting, Event};
+    use kobo_hal::gpio::{Button, GpioEvent};
+    let (sender, events) = std::sync::mpsc::channel();
+    sender.send(Event::TaskReady).unwrap();
+    sender
+        .send(Event::Gpio(GpioEvent::Button {
+            button: Button::Power,
+            pressed: true,
+        }))
+        .unwrap();
+    sender.send(Event::AppGone(7)).unwrap();
+    assert!(input_waiting(&events, &sender));
+    assert!(matches!(events.try_recv(), Ok(Event::TaskReady)));
+    assert!(matches!(events.try_recv(), Ok(Event::AppGone(7))));
+    assert!(events.try_recv().is_err(), "the press itself is spent");
+    assert!(
+        !input_waiting(&events, &sender),
+        "nothing was waiting the second time"
+    );
+}
+
+#[test]
+fn a_request_to_stop_abandons_a_sleep_and_still_reaches_the_loop() {
+    use super::{input_waiting, Event};
+    let (sender, events) = std::sync::mpsc::channel();
+    sender.send(Event::Stopping(15)).unwrap();
+    assert!(input_waiting(&events, &sender));
+    assert!(matches!(events.try_recv(), Ok(Event::Stopping(15))));
+}
+
+#[test]
+fn how_long_a_reader_slept_is_said_in_plurals_as_a_sentence_says_it() {
+    use std::time::Duration;
+    let said = |seconds| super::how_long(Duration::from_secs(seconds));
+    assert_eq!(said(1), "1 second");
+    assert_eq!(said(50), "50 seconds");
+    assert_eq!(said(60), "1 minute");
+    assert_eq!(said(3272), "54 minutes 32 seconds");
+    assert_eq!(said(7200), "2 hours");
+    assert_eq!(said(7505), "2 hours 5 minutes");
+}
