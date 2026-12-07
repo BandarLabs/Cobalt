@@ -166,6 +166,7 @@ struct SendPlace: View {
                 }
             }
             WaitingList()
+            SentList()
                 .padding(.top, 8)
         }
         .task { await store.loadSend() }
@@ -267,6 +268,84 @@ private struct Tray<First: View, Second: View>: View {
         }
         .background(Paper.sheet, in: shape)
         .overlay(shape.strokeBorder(Paper.rule, lineWidth: 1))
+    }
+}
+
+/// What was sent to the reader, and what could not be, newest first.
+///
+/// Something sent from a browser that landed at once, or never landed, used
+/// to leave nothing here to say so. Each article links back to its page, so
+/// the one that could not be made into a book can be opened and sent again
+/// another way.
+private struct SentList: View {
+    @EnvironmentObject private var store: Companion
+    @State private var all = false
+
+    /// How many are shown before Show All.
+    private static let first = 10
+
+    var body: some View {
+        let history = store.send.info?.history ?? []
+        if !history.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Heading("Sent")
+                    Spacer(minLength: 8)
+                    if history.count > Self.first {
+                        Button(all ? "Show Fewer" : "Show All") { all.toggle() }
+                            .controlSize(.small)
+                    }
+                }
+                VStack(spacing: 0) {
+                    ForEach(all ? history : Array(history.prefix(Self.first))) { item in
+                        Divider().overlay(Paper.rule)
+                        row(item)
+                    }
+                    Divider().overlay(Paper.rule)
+                }
+            }
+            .padding(.top, 14)
+        }
+    }
+
+    @ViewBuilder
+    private func title(_ item: SentItem) -> some View {
+        if let address = item.url, let page = URL(string: address),
+           ["http", "https"].contains(page.scheme?.lowercased() ?? "") {
+            // Plain, with the colour given to the words, as the app's other
+            // links are: the window's button style otherwise draws each title
+            // in a button's outline.
+            Link(destination: page) {
+                Text(item.title)
+                    .font(Paper.serif(17))
+                    .foregroundStyle(Paper.link)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .buttonStyle(.plain)
+            .help(address)
+        } else {
+            Text(item.title)
+                .font(Paper.serif(17))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func row(_ item: SentItem) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            title(item)
+            Text(Advice.sentFacts(item, now: store.clock))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            if let note = item.note, !note.isEmpty {
+                Text(note)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 9)
     }
 }
 

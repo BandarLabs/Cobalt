@@ -1400,6 +1400,37 @@ fn a_web_address_is_sent_with_clip_and_anything_that_is_not_one_is_refused() {
     assert_eq!(desk.commands().last().expect("a run"), "queue send");
 }
 
+/// The Send place shows what was sent and what could not be, newest first,
+/// with the page each came from, so a send from a browser that landed at once
+/// or never landed is still accounted for.
+#[test]
+fn the_send_place_shows_what_was_sent_and_what_failed() {
+    use crate::sent_history::{record, Entry, Outcome};
+    let (running, desk) = running("history");
+    let page = running.open();
+    assert_eq!(page.get("/api/send").json()["history"], json!([]));
+
+    let queue = desk.root.join("config/clip/queue");
+    let mut sent = Entry::now("Tides", "article", Outcome::Sent);
+    sent.url = Some("https://example.org/tides".into());
+    sent.site = Some("example.org".into());
+    record(&queue, &sent);
+    let mut failed = Entry::now("https://example.org/app", "article", Outcome::Failed);
+    failed.url = Some("https://example.org/app".into());
+    failed.note = Some("No article was found on this page.".into());
+    record(&queue, &failed);
+
+    let history = page.get("/api/send").json()["history"].clone();
+    assert_eq!(history.as_array().map(Vec::len), Some(2));
+    assert_eq!(history[0]["outcome"], "failed");
+    assert_eq!(history[0]["note"], "No article was found on this page.");
+    assert_eq!(history[1]["title"], "Tides");
+    assert_eq!(history[1]["url"], "https://example.org/tides");
+    assert_eq!(history[1]["outcome"], "sent");
+    // Nothing in the history is taken for something waiting.
+    assert_eq!(page.get("/api/send").json()["waiting"], json!([]));
+}
+
 #[test]
 fn the_send_place_lists_the_saved_readers_and_what_is_waiting_for_one() {
     let (running, desk) = running("sending");

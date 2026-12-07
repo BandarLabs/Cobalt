@@ -1598,8 +1598,17 @@ fn send_answer(machine: &Machine) -> Value {
         .iter()
         .map(|reader| json!({ "name": reader.nickname, "paired": reader.paired }))
         .collect();
+    // What was sent, and what could not be, newest first, so a send from a
+    // browser that landed at once, or did not land at all, is still seen.
+    answer["history"] = crate::sent_history::recent(&queue_of(machine), HISTORY_SHOWN)
+        .iter()
+        .map(crate::sent_history::Entry::json)
+        .collect();
     answer
 }
+
+/// How many entries of the sent history the Send page is given.
+const HISTORY_SHOWN: usize = 50;
 
 /// `GET /api/send`: where a send can go and what is waiting to.
 fn sending(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
