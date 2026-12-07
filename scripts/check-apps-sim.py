@@ -283,6 +283,21 @@ RATE_LIMITED = re.compile(r'^task \d+ failed: RateLimited\(', re.MULTILINE)
 UNSETTLED = re.compile(r'app did not become idle within \d+ ms: (\{.*\})')
 
 
+def reads_a_site(route):
+    """Whether the route names a live site it reads on its first line.
+
+    Read from the route itself, so a route is judged the same however it
+    came to run: as the main route, after it, beside it, or asked for by
+    name.
+    """
+    if route is None or route.suffix != '.kobo':
+        return False
+    try:
+        return bool(route_directive(route)['needs'])
+    except (OSError, ValueError):
+        return False
+
+
 def waited_on_a_site(log):
     """Whether a failed run ran out of time with only a fetch still open.
 
@@ -481,7 +496,7 @@ def run_app(app, kobo, out, environment, timeout, bare=False, route_override=Non
                 result['reason'] = 'a site it reads was refusing requests as too many'
             # Only a route that names the sites it reads: elsewhere an open
             # fetch is as likely the app's own.
-            elif told and books.get('needs') and waited_on_a_site(told):
+            elif told and reads_a_site(route) and waited_on_a_site(told):
                 result['status'] = 'skipped'
                 result['reason'] = 'a site it reads was too slow to answer'
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:

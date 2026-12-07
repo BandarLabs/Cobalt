@@ -58,6 +58,18 @@ class SimulatorRunnerTests(unittest.TestCase):
         self.assertFalse(runner.waited_on_a_site(
             'kobo: line 25: wait-idle 20000: app did not become idle within 20000 ms: {broken\n'))
 
+    def test_a_route_reads_a_site_by_its_own_first_line_however_it_is_run(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            route = Path(temporary) / 'drive-search.kobo'
+            route.write_text('# sweep: --bare needs https://catalog.example/feed\nexpect Home\n')
+            self.assertTrue(runner.reads_a_site(route))
+            route.write_text('# sweep: --bare\nexpect Home\n')
+            self.assertFalse(runner.reads_a_site(route))
+            route.write_text('# sweep: needs catalog.example\n')
+            self.assertFalse(runner.reads_a_site(route))
+            self.assertFalse(runner.reads_a_site(Path(temporary) / 'missing.kobo'))
+            self.assertFalse(runner.reads_a_site(None))
+
     def test_a_route_names_a_site_it_reads_by_its_https_address(self):
         with tempfile.TemporaryDirectory() as temporary:
             route = Path(temporary) / 'drive-catalog.kobo'
