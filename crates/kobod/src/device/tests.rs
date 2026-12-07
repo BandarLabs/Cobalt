@@ -371,6 +371,7 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         started: std::time::Instant::now(),
         used: std::time::Instant::now(),
         typing: None,
+        asking_awake: None,
         listening: false,
         watching_hold: false,
     }];
@@ -518,6 +519,7 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         started: std::time::Instant::now(),
         used: std::time::Instant::now(),
         typing: None,
+        asking_awake: None,
         listening: false,
         watching_hold: false,
     };

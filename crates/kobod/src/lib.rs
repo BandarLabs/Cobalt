@@ -1,4 +1,5 @@
 pub mod app_store;
+pub mod awake;
 pub mod fonts;
 pub mod navigation;
 pub mod notices;
