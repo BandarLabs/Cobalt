@@ -4921,15 +4921,7 @@ fn host_applications(
             if power.state() == kobod::power::State::Preparing {
                 let source = kobo_hal::power_source::read();
                 let pressed = power.reason() == Some(kobod::power::SleepReason::PowerButton);
-                let wake = if pressed {
-                    None
-                } else if source.usb == Some(true) {
-                    Some(kobod::power::WakeReason::Usb)
-                } else if source.external == Some(true) {
-                    Some(kobod::power::WakeReason::Charging)
-                } else {
-                    None
-                };
+                let wake = woken_by(source, pressed);
                 if let Some(effect) = wake.and_then(|reason| power.wake(reason)) {
                     apply_power_effect(&mut apps, effect)?;
                     last_activity = Instant::now();
@@ -5066,6 +5058,25 @@ fn held_off_by(
         source.usb == Some(true),
         shell_open,
     )
+}
+
+/// What plugging the reader in does to a handback that is still waiting on
+/// its applications. A reader that was going idle has been picked up again,
+/// so the attempt is dropped and the applications are told why. A press of
+/// the power button is not undone by the cable it was pressed beside.
+fn woken_by(
+    source: kobo_hal::power_source::Observation,
+    pressed: bool,
+) -> Option<kobod::power::WakeReason> {
+    if pressed {
+        None
+    } else if source.usb == Some(true) {
+        Some(kobod::power::WakeReason::Usb)
+    } else if source.external == Some(true) {
+        Some(kobod::power::WakeReason::Charging)
+    } else {
+        None
+    }
 }
 
 fn index_of(apps: &[Hosted], id: u64) -> Option<usize> {
