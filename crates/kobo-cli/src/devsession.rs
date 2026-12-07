@@ -417,6 +417,13 @@ mod tests {
     }
 
     #[test]
+    fn the_wake_lock_is_the_one_the_runtime_will_not_sleep_through() {
+        // Sleeping in place steps aside while this lock is held, and finds it
+        // by this name.
+        assert_eq!(WAKE_LOCK_NAME, kobod::power::DEVELOPER_WAKE_LOCK);
+    }
+
+    #[test]
     fn wake_lock_scripts_are_ram_only_and_named() {
         let on = wake_lock_script(Switch::On);
         assert!(on.contains(&format!(

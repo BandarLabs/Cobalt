@@ -664,8 +664,18 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
     // back with no menu. Recovery hands it back the way a session does there,
     // with a synced reboot, once its own record is cleared.
     if reboot_instead {
-        println!("this reader cannot start Nickel twice in one boot; rebooting cleanly");
-        println!("{}", complete_recovery(state, light_recovery)?);
+        println!("starting Nickel twice in one boot can reset this reader; rebooting cleanly");
+        // A front light that could not be put back is reported and its
+        // recovery state kept, but it must not stop the reboot: nothing runs
+        // this recovery again, so returning early would leave the device with
+        // no reader at all until somebody held the power button down.
+        match &light_recovery {
+            Ok(()) => println!("{}", clear_session_files(state)),
+            Err(error) => println!(
+                "{error}; recovery state retained at {}; rebooting anyway",
+                state.display()
+            ),
+        }
         device::request_clean_reboot(None)?;
         return Ok(());
     }

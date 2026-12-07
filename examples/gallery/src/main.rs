@@ -3654,7 +3654,7 @@ mod tests {
         const BUILDER: &str = include_str!("../../../crates/kobo-sdk/src/builder.rs");
         // Not controls: they build, inspect or arrange, and there is nothing
         // for an eye to check.
-        const NOT_DRAWN: [(&str, &str); 10] = [
+        const NOT_DRAWN: [(&str, &str); 11] = [
             ("new", "starts a screen"),
             ("build", "ends one"),
             (
@@ -3679,6 +3679,11 @@ mod tests {
                 "the crossword on the boards page with a stroke through a letter, which a \
                  runtime before 0.3.44 refuses, and this reference has to open on every \
                  runtime it is installed on",
+            ),
+            (
+                "bottom_picker",
+                "a second control beside the bottom band's own, which a runtime before \
+                 0.3.58 cannot read, for the same reason",
             ),
         ];
         let drawn: String = SOURCE

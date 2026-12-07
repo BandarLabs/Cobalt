@@ -2736,6 +2736,46 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_earlier_copy_leaves_the_listing_to_measure_and_launch_to_roll_back() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        // Installed twice, so the first copy is kept beside the live one, as
+        // every update leaves it.
+        for _ in 0..2 {
+            install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        }
+        let apps = apps_root(&root);
+        assert!(apps.join("word-count.prev").is_dir());
+        let binary_path = app_binary(&root, "word-count");
+        let mut binary = fs::read(&binary_path).expect("binary");
+        binary[0] ^= 1;
+        fs::write(&binary_path, &binary).expect("flip one byte");
+
+        // The listing judges the live copy by its length, as it does every
+        // other, so it neither reads the bytes nor swaps the copies.
+        let listed = installed_using(&root, &key).expect("listing");
+        assert!(listed.iter().any(|app| app.id == "word-count"));
+        assert!(apps.join("word-count.prev").is_dir());
+        assert_eq!(fs::read(&binary_path).expect("still live"), binary);
+
+        // Launch reads them, finds the damage and puts the earlier copy back.
+        assert!(resolve_using(&root, "word-count", &key).is_ok());
+        assert_ne!(fs::read(&binary_path).expect("restored"), binary);
+        assert!(!apps.join("word-count.prev").exists());
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn an_install_reads_only_the_application_it_replaces() {
         let root = root();
         let seed = [9_u8; 32];
