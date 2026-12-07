@@ -1360,6 +1360,10 @@ pub(crate) fn make_private_folder(folder: &Path) -> std::io::Result<()> {
 
 /// Makes a file that was copied, and so took the permissions of its source,
 /// readable by this computer's owner alone where the file system can say so.
+///
+/// Elsewhere there is nothing to do, and the result stays so callers read
+/// the same on every system.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
 fn close_to_others(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
