@@ -3411,6 +3411,18 @@ fn host_applications(
                     }
                 }
                 Ok(Event::Gpio(event)) => {
+                    // A page key is somebody reading. The power button is
+                    // left to its own arm, which first asks whether the
+                    // press is the one that woke the reader.
+                    if matches!(
+                        event,
+                        GpioEvent::Button {
+                            button: gpio::Button::Page193 | gpio::Button::Page194,
+                            pressed: true,
+                        }
+                    ) {
+                        wake_watch.owner();
+                    }
                     last_activity = Instant::now();
                     // Every application that asked hears a new way up, in
                     // front or not: it is a fact about the reader rather
@@ -4194,7 +4206,8 @@ fn host_applications(
                                     | kobo_protocol::DeviceRequest::ScanWifi
                                     | kobo_protocol::DeviceRequest::JoinWifi { .. }
                                     | kobo_protocol::DeviceRequest::DisconnectWifi
-                                        if !network_settled.load(AtomicOrdering::Acquire) =>
+                                        if !network_settled.load(AtomicOrdering::Acquire)
+                                            || RADIOS_RETURNING.load(AtomicOrdering::Acquire) =>
                                     {
                                         kobo_protocol::DeviceResult::Denied(
                                             kobo_protocol::DenyReason::Busy,
@@ -4987,6 +5000,7 @@ fn host_applications(
                 let in_place = kobod::power::may_sleep_in_place(
                     kernel_sleep.is_some(),
                     in_place_spent,
+                    apps.iter().any(|app| app.shells.is_open()),
                     kobo_hal::battery::detail()
                         .and_then(|detail| detail.status)
                         .as_deref(),
@@ -5114,22 +5128,77 @@ enum Slept {
     Failed(String),
 }
 
+/// Whether radios switched off for a sleep are still being brought back.
+///
+/// The bringing back runs on a thread of its own so the panel answers the
+/// moment the reader wakes. Until it is done, a switch thrown in Settings
+/// would race it, and could be undone by it, so radio requests are answered
+/// busy meanwhile, as they are while the session's network recovery runs;
+/// and the next sleep waits for it rather than have it power a radio back
+/// on under the kernel.
+static RADIOS_RETURNING: AtomicBool = AtomicBool::new(false);
+
+/// How long the next sleep waits for the radios of the last one to settle.
+const RADIOS_RETURN_WAIT: Duration = Duration::from_secs(30);
+
+/// How long Bluetooth may take to let go of its radio once switched off.
+const BLUETOOTH_RELEASE: Duration = Duration::from_secs(3);
+
+/// What a sleep switched off and has to put back.
+struct Switched {
+    radio: Option<kobo_hal::sleep::WifiRadio>,
+    /// The chip was powered. It is powered again on waking whatever the
+    /// owner's switch says, because the switch needs the interface there to
+    /// work at all.
+    wifi_powered: bool,
+    /// The owner's own Wi-Fi switch was on: only then is the interface
+    /// raised and the supplicant asked to reconnect.
+    wifi_enabled: bool,
+    bluetooth_enabled: bool,
+}
+
+impl Switched {
+    fn restore(
+        self,
+        wifi: Option<kobo_hal::wifi::Wifi>,
+        bluetooth: Option<kobo_hal::bluetooth::Bluetooth>,
+    ) {
+        if let (true, Some(radio)) = (self.wifi_powered, self.radio) {
+            match radio.power_up() {
+                Ok(()) => {
+                    if let (true, Some(wifi)) = (self.wifi_enabled, wifi) {
+                        let _ = wifi.set_enabled(true);
+                    }
+                }
+                Err(error) => trace(&format!("Wi-Fi did not come back after sleep: {error}")),
+            }
+        }
+        if let (true, Some(bluetooth)) = (self.bluetooth_enabled, bluetooth) {
+            let _ = bluetooth.set_enabled(true);
+        }
+    }
+}
+
 /// Puts the kernel to sleep with the session still holding the panel, and
 /// returns once it has woken.
 ///
 /// The applications have already saved. Both halves of the shared radio go
 /// off first and are proved off, because either one left on wakes the kernel
-/// within milliseconds; the front light goes off so a reader asleep in a bag
-/// is not lit. The screen is left as it is, which on e-ink costs nothing.
+/// within milliseconds; a radio whose state cannot be read counts as on, and
+/// the reader is handed back to sleep instead. The front light goes off so a
+/// reader asleep in a bag is not lit. The screen is left as it is, which on
+/// e-ink costs nothing.
+///
+/// Before every request to the kernel the cable is looked for again, because
+/// suspending this chip on a cable is reported to hang it, and the seconds
+/// spent switching radios off are long enough to plug one in.
 ///
 /// Everything comes back on a thread of its own once the kernel returns, so
 /// the panel answers the owner at once while Wi-Fi takes its two seconds.
-/// Bluetooth comes back only if it was on.
 ///
-/// Input that arrives while the radios go down means the owner has changed
-/// their mind, and the sleep is abandoned. Input queued while the kernel was
-/// going down or coming back is discarded: it was made before the reader was
-/// awake to show what it would do.
+/// Input or a request to stop that arrives on the way down abandons the
+/// sleep. Input waiting once the reader is awake again is the owner waking
+/// it, and is spent on that.
 #[allow(
     clippy::too_many_arguments,
     reason = "each is a separate piece of hardware"
@@ -5143,65 +5212,57 @@ fn sleep_here(
     events: &mpsc::Receiver<Event>,
     sender: &Sender<Event>,
 ) -> Slept {
-    watchdog.beat();
-    let bluetooth_on = bluetooth.is_some_and(|bluetooth| {
-        matches!(
-            bluetooth.state(),
-            kobo_protocol::DeviceResult::Bluetooth { enabled: true, .. }
-        )
-    });
-    let radio = kobo_hal::sleep::WifiRadio::open();
-    let wifi_on = radio
-        .as_ref()
-        .is_some_and(kobo_hal::sleep::WifiRadio::powered);
-    let light = frontlight.and_then(kobo_hal::frontlight::Frontlight::percent);
-    let restore = {
-        let wifi = wifi.cloned();
-        let bluetooth = bluetooth.cloned();
-        let radio = radio.clone();
-        move || {
-            if let (true, Some(radio)) = (wifi_on, radio) {
-                match radio.power_up() {
-                    Ok(()) => {
-                        if let Some(wifi) = wifi {
-                            let _ = wifi.set_enabled(true);
-                        }
-                    }
-                    Err(error) => trace(&format!("Wi-Fi did not come back after sleep: {error}")),
-                }
-            }
-            if let (true, Some(bluetooth)) = (bluetooth_on, bluetooth) {
-                let _ = bluetooth.set_enabled(true);
-            }
-        }
-    };
-    let down = (|| {
-        if let (true, Some(bluetooth)) = (bluetooth_on, bluetooth) {
-            let _ = bluetooth.set_enabled(false);
-            if matches!(
-                bluetooth.state(),
-                kobo_protocol::DeviceResult::Bluetooth { enabled: true, .. }
-            ) {
-                return Err("Bluetooth stayed on".to_owned());
-            }
+    let waited = Instant::now();
+    while RADIOS_RETURNING.load(AtomicOrdering::Acquire) {
+        if waited.elapsed() >= RADIOS_RETURN_WAIT {
+            return Slept::Failed("the radios from the last sleep had not come back".to_owned());
         }
         watchdog.beat();
-        if let (true, Some(radio)) = (wifi_on, radio.as_ref()) {
-            if let Some(wifi) = wifi {
-                let _ = wifi.set_enabled(false);
-            }
-            radio
-                .power_down()
-                .map_err(|error| format!("Wi-Fi would not go off: {error}"))?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    watchdog.beat();
+    let radio = kobo_hal::sleep::WifiRadio::open();
+    let Some(wifi_powered) = radio
+        .as_ref()
+        .map_or(Some(false), kobo_hal::sleep::WifiRadio::powered)
+    else {
+        return Slept::Failed("the Wi-Fi radio's state could not be read".to_owned());
+    };
+    let switched = Switched {
+        wifi_enabled: wifi_powered
+            && wifi.is_some_and(|wifi| {
+                matches!(
+                    wifi.state(),
+                    kobo_protocol::DeviceResult::Wifi { enabled: true, .. }
+                )
+            }),
+        bluetooth_enabled: bluetooth.is_some_and(|bluetooth| {
+            matches!(
+                bluetooth.state(),
+                kobo_protocol::DeviceResult::Bluetooth { enabled: true, .. }
+            )
+        }),
+        radio,
+        wifi_powered,
+    };
+    let light = frontlight.and_then(kobo_hal::frontlight::Frontlight::percent);
+    let comes_back = {
+        let wifi = wifi.cloned();
+        let bluetooth = bluetooth.cloned();
+        move |switched: Switched| {
+            RADIOS_RETURNING.store(true, AtomicOrdering::Release);
+            std::thread::spawn(move || {
+                switched.restore(wifi, bluetooth);
+                RADIOS_RETURNING.store(false, AtomicOrdering::Release);
+            })
         }
-        Ok(())
-    })();
-    if let Err(why) = down {
-        restore();
+    };
+    if let Err(why) = radios_down(&switched, wifi, bluetooth, watchdog) {
+        let _ = comes_back(switched).join();
         return Slept::Failed(why);
     }
-    if let (Some(light), Some(_)) = (frontlight, light) {
-        let _ = light.set(0);
+    if let (Some(frontlight), Some(_)) = (frontlight, light) {
+        let _ = frontlight.set(0);
     }
     trace("radios off; asking the kernel to sleep");
     let slept = kernel.enter(
@@ -5210,7 +5271,7 @@ fn sleep_here(
             std::thread::sleep(pause);
             watchdog.beat();
         },
-        || input_waiting(events, sender),
+        || input_waiting(events, sender) || !on_battery(),
     );
     watchdog.beat();
     if let (Some(frontlight), Some(percent)) = (frontlight, light) {
@@ -5218,30 +5279,79 @@ fn sleep_here(
     }
     match slept {
         Ok(asleep) => {
-            std::thread::spawn(restore);
-            // Touch cannot wake the kernel in this sleep, and input from
-            // before it was checked for on the way down, so anything waiting
-            // now came from somebody waking it: usually the power button,
-            // whose press the kernel reports only once it is awake. It is
-            // spent on waking. Missing it here read a woken reader as one
-            // nobody had woken, and it went back to sleep under its owner.
+            comes_back(switched);
             Slept::Woke(asleep, input_waiting(events, sender))
         }
         Err(kobo_hal::sleep::SleepError::Interrupted) => {
-            std::thread::spawn(restore);
+            comes_back(switched);
             Slept::Wanted
         }
         Err(error) => {
-            restore();
+            let _ = comes_back(switched).join();
             Slept::Failed(error.to_string())
         }
     }
 }
 
-/// Whether the owner has touched, typed or pressed a button since the loop
-/// last looked, discarding what they did. Everything else waiting for the
-/// loop is put back for it, in order: an application's frame or a request to
-/// stop must not be lost to a sleep.
+/// Switches off what `switched` found on, and proves it off.
+fn radios_down(
+    switched: &Switched,
+    wifi: Option<&kobo_hal::wifi::Wifi>,
+    bluetooth: Option<&kobo_hal::bluetooth::Bluetooth>,
+    watchdog: &Watchdog,
+) -> Result<(), String> {
+    match kobo_hal::sleep::bluetooth_held() {
+        Some(false) => {}
+        None => return Err("Bluetooth's state could not be read".to_owned()),
+        Some(true) => {
+            let Some(bluetooth) = bluetooth else {
+                return Err("Bluetooth is on and cannot be switched off here".to_owned());
+            };
+            if let kobo_protocol::DeviceResult::Failed(error) = bluetooth.set_enabled(false) {
+                return Err(format!("Bluetooth would not switch off: {error:?}"));
+            }
+            let asked = Instant::now();
+            while kobo_hal::sleep::bluetooth_held() != Some(false) {
+                if asked.elapsed() >= BLUETOOTH_RELEASE {
+                    return Err("Bluetooth kept its radio after switching off".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    watchdog.beat();
+    if let (true, Some(radio)) = (switched.wifi_powered, switched.radio.as_ref()) {
+        if let (true, Some(wifi)) = (switched.wifi_enabled, wifi) {
+            let _ = wifi.set_enabled(false);
+        }
+        radio
+            .power_down()
+            .map_err(|error| format!("Wi-Fi would not go off: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Whether the reader is still on its battery alone, read afresh.
+fn on_battery() -> bool {
+    let source = kobo_hal::power_source::read();
+    kobod::power::may_sleep_in_place(
+        true,
+        false,
+        false,
+        kobo_hal::battery::detail()
+            .and_then(|detail| detail.status)
+            .as_deref(),
+        source.external,
+        source.usb,
+    )
+    .is_ok()
+}
+
+/// Whether the owner has touched, typed or pressed a button, or the process
+/// has been asked to stop, since the loop last looked. Input is discarded;
+/// everything else waiting for the loop is put back for it, in order, the
+/// request to stop included: an application's frame or a stop must not be
+/// lost to a sleep, and a stop must not wait under a sleeping kernel.
 fn input_waiting(events: &mpsc::Receiver<Event>, sender: &Sender<Event>) -> bool {
     let mut kept = Vec::new();
     let mut input = false;
@@ -5249,6 +5359,10 @@ fn input_waiting(events: &mpsc::Receiver<Event>, sender: &Sender<Event>) -> bool
         match event {
             Event::Touch(_) | Event::Key(_) | Event::Gpio(GpioEvent::Button { .. }) => {
                 input = true;
+            }
+            Event::Stopping(number) => {
+                input = true;
+                kept.push(Event::Stopping(number));
             }
             other => kept.push(other),
         }

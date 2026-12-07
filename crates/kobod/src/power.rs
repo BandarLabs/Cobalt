@@ -263,6 +263,10 @@ pub enum InPlace {
     /// Earlier sleeps kept ending with nobody there, so this session stopped
     /// trusting them.
     Spent,
+    /// A terminal is open. Its programs would be frozen mid-command, and the
+    /// shell's own guard against sleep is not overruled here, even by the
+    /// power button, which may still hand the reader back.
+    Terminal,
     /// The battery does not say it is discharging. Suspending a `MediaTek`
     /// reader on a cable is reported to hang its kernel, and a full battery
     /// on a charger and a charger holding for temperature both say something
@@ -280,6 +284,7 @@ pub enum InPlace {
 pub fn may_sleep_in_place(
     available: bool,
     spent: bool,
+    terminal_open: bool,
     battery_status: Option<&str>,
     external: Option<bool>,
     usb: Option<bool>,
@@ -288,6 +293,8 @@ pub fn may_sleep_in_place(
         Err(InPlace::NotHere)
     } else if spent {
         Err(InPlace::Spent)
+    } else if terminal_open {
+        Err(InPlace::Terminal)
     } else if battery_status != Some("Discharging") || external != Some(false) || usb == Some(true)
     {
         Err(InPlace::NotOnBattery)
@@ -569,27 +576,32 @@ mod tests {
 
     #[test]
     fn only_a_reader_that_says_it_is_discharging_with_no_cable_sleeps_in_place() {
-        let on_battery = |status| may_sleep_in_place(true, false, status, Some(false), Some(false));
+        let on_battery =
+            |status| may_sleep_in_place(true, false, false, status, Some(false), Some(false));
         assert_eq!(on_battery(Some("Discharging")), Ok(()));
         for status in [Some("Charging"), Some("Full"), Some("Not charging"), None] {
             assert_eq!(on_battery(status), Err(InPlace::NotOnBattery));
         }
         let discharging = Some("Discharging");
         assert_eq!(
-            may_sleep_in_place(true, false, discharging, None, None),
+            may_sleep_in_place(true, false, false, discharging, None, None),
             Err(InPlace::NotOnBattery)
         );
         assert_eq!(
-            may_sleep_in_place(true, false, discharging, Some(false), Some(true)),
+            may_sleep_in_place(true, false, false, discharging, Some(false), Some(true)),
             Err(InPlace::NotOnBattery)
         );
         assert_eq!(
-            may_sleep_in_place(false, false, discharging, Some(false), None),
+            may_sleep_in_place(false, false, false, discharging, Some(false), None),
             Err(InPlace::NotHere)
         );
         assert_eq!(
-            may_sleep_in_place(true, true, discharging, Some(false), None),
+            may_sleep_in_place(true, true, false, discharging, Some(false), None),
             Err(InPlace::Spent)
+        );
+        assert_eq!(
+            may_sleep_in_place(true, false, true, discharging, Some(false), None),
+            Err(InPlace::Terminal)
         );
     }
 

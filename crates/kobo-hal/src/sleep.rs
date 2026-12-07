@@ -43,6 +43,8 @@ const POWER: &str = "/sys/power";
 const UPTIME: &str = "/proc/uptime";
 const NETWORK: &str = "/sys/class/net";
 const WIFI_RADIO: &str = "/dev/wmtWifi";
+const BLUETOOTH_RADIO: &str = "/dev/stpbt";
+const PROCESSES: &str = "/proc";
 
 /// How long the deep-sleep flag is set before `mem` is written. The flag is a
 /// plain variable, so the wait is for the display and touch work that setting
@@ -233,10 +235,18 @@ impl WifiRadio {
         })
     }
 
-    /// Whether the interface is there, which is the radio being powered.
+    /// Whether a wireless interface is there, which is the radio being
+    /// powered, or `None` when the interfaces cannot be listed. Counted
+    /// rather than named: a second interface is still a powered radio, and
+    /// the lookup that names the one radio answers nothing for two.
     #[must_use]
-    pub fn powered(&self) -> bool {
-        crate::network::wireless_link_in(&self.network).is_some()
+    pub fn powered(&self) -> Option<bool> {
+        let entries = fs::read_dir(&self.network).ok()?;
+        let mut wireless = false;
+        for entry in entries {
+            wireless |= entry.ok()?.path().join("wireless").is_dir();
+        }
+        Some(wireless)
     }
 
     /// Powers the radio off and waits until the interface has gone, which is
@@ -248,7 +258,7 @@ impl WifiRadio {
     /// stays.
     pub fn power_down(&self) -> Result<(), RadioError> {
         self.write("0")?;
-        self.until(|radio| !radio.powered())
+        self.until(|radio| radio.powered() == Some(false))
     }
 
     /// Powers the radio on and waits until the interface is back.
@@ -259,7 +269,7 @@ impl WifiRadio {
     /// does not appear.
     pub fn power_up(&self) -> Result<(), RadioError> {
         self.write("1")?;
-        self.until(Self::powered)
+        self.until(|radio| radio.powered() == Some(true))
     }
 
     /// Written on a thread of its own, because a wedged chip is reported to
@@ -288,6 +298,42 @@ impl WifiRadio {
         }
         Ok(())
     }
+}
+
+/// Whether any process holds the chip's Bluetooth node open, which it does
+/// exactly while Bluetooth is powered: switched off through the vendor
+/// service, the node was measured closed by everyone. This is read from the
+/// kernel rather than asked of the service, whose answer cannot tell "off"
+/// from "did not answer". `None` when the processes cannot be listed.
+#[must_use]
+pub fn bluetooth_held() -> Option<bool> {
+    node_held_in(Path::new(PROCESSES), Path::new(BLUETOOTH_RADIO))
+}
+
+fn node_held_in(processes: &Path, node: &Path) -> Option<bool> {
+    if !node.exists() {
+        return Some(false);
+    }
+    for process in fs::read_dir(processes).ok()?.filter_map(Result::ok) {
+        let name = process.file_name();
+        if !name
+            .to_string_lossy()
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+        {
+            continue;
+        }
+        // A process that ends while it is being read holds nothing.
+        let Ok(descriptors) = fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        for descriptor in descriptors.filter_map(Result::ok) {
+            if fs::read_link(descriptor.path()).is_ok_and(|target| target == node) {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
 }
 
 #[cfg(test)]
@@ -396,7 +442,7 @@ mod tests {
         fs::create_dir_all(network.join("wlan0/wireless")).expect("an interface");
         fs::write(root.join("radio"), "").expect("a radio node");
         let radio = WifiRadio::open_in(&root.join("radio"), &network).expect("a radio");
-        assert!(radio.powered());
+        assert_eq!(radio.powered(), Some(true));
         let mover = {
             let network = network.clone();
             thread::spawn(move || {
@@ -407,7 +453,40 @@ mod tests {
         assert!(radio.power_down().is_ok());
         mover.join().expect("the mover finishes");
         assert_eq!(fs::read_to_string(root.join("radio")).unwrap(), "0");
-        assert!(!radio.powered());
+        assert_eq!(radio.powered(), Some(false));
+    }
+
+    #[test]
+    fn two_wireless_interfaces_are_a_powered_radio_and_an_unlistable_folder_is_unknown() {
+        let root = root("two");
+        let network = root.join("net");
+        fs::create_dir_all(network.join("wlan0/wireless")).expect("an interface");
+        fs::create_dir_all(network.join("p2p0/wireless")).expect("another");
+        fs::write(root.join("radio"), "").expect("a radio node");
+        let radio = WifiRadio::open_in(&root.join("radio"), &network).expect("a radio");
+        assert_eq!(radio.powered(), Some(true));
+        fs::remove_dir_all(&network).expect("the folder goes");
+        assert_eq!(radio.powered(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bluetooth_is_held_only_while_some_process_has_its_node_open() {
+        let root = root("held");
+        let node = root.join("stpbt");
+        let processes = root.join("proc");
+        fs::create_dir_all(processes.join("1052/fd")).expect("a process");
+        fs::create_dir_all(processes.join("self/fd")).expect("a link that is not a process");
+        assert_eq!(
+            node_held_in(&processes, &node),
+            Some(false),
+            "no node, nothing held"
+        );
+        fs::write(&node, "").expect("the node");
+        assert_eq!(node_held_in(&processes, &node), Some(false));
+        std::os::unix::fs::symlink(&node, processes.join("1052/fd/7")).expect("an open node");
+        assert_eq!(node_held_in(&processes, &node), Some(true));
+        assert_eq!(node_held_in(&root.join("missing"), &node), None);
     }
 
     #[test]

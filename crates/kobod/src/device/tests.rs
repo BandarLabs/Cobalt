@@ -2045,3 +2045,12 @@ fn the_press_waiting_when_the_reader_wakes_is_its_owner_and_nothing_else_is_lost
         "nothing was waiting the second time"
     );
 }
+
+#[test]
+fn a_request_to_stop_abandons_a_sleep_and_still_reaches_the_loop() {
+    use super::{input_waiting, Event};
+    let (sender, events) = std::sync::mpsc::channel();
+    sender.send(Event::Stopping(15)).unwrap();
+    assert!(input_waiting(&events, &sender));
+    assert!(matches!(events.try_recv(), Ok(Event::Stopping(15))));
+}
