@@ -276,20 +276,25 @@ impl LogoPlace {
 /// the first thing seen.
 const CHOSEN_LOGO_SHARE: f32 = 0.6;
 
-/// How far the logo's plate stands from the edge it is near, as a share of
-/// the panel's height, so it sits in the same place on every reader. The
+/// How far the logo and word stand from the edge they are near, as a share
+/// of the panel's height, so they sit in the same place on every reader. The
 /// two places mirror each other.
 const CHOSEN_EDGE_SHARE: f32 = 0.06;
 
+/// How thick the dark line around the logo and the word is, as a share of the
+/// panel's width: about three pixels on a Clara, and never less than two.
+const CHOSEN_OUTLINE_SHARE: f32 = 1.0 / 400.0;
+
 /// Puts the owner's own picture over the whole of `surface`, with the logo
-/// and the drawn picture's word on a dark plate near the edge `place` says,
-/// so a sleeping reader still says what it is and that it is asleep.
+/// and the drawn picture's word near the edge `place` says, so a sleeping
+/// reader still says what it is and that it is asleep.
 ///
-/// The plate is there because a light photograph would swallow the light
-/// lettering. Everything about it is a share of the panel, so it looks the
-/// same on every reader. Returns false, drawing nothing, when the picture
-/// was prepared for another panel size: the caller then draws the usual
-/// picture.
+/// Both sit straight on the picture, each inside a thin dark line, rather
+/// than on a plate: a plate reads as a box pasted over the photograph, while
+/// the line is all a light sky or snowfield needs to keep the light lettering
+/// from being swallowed. Everything is a share of the panel, so it looks the
+/// same on every reader. Returns false, drawing nothing, when the picture was
+/// prepared for another panel size: the caller then draws the usual picture.
 pub fn draw_chosen(
     surface: &mut Surface,
     picture: &ChosenPicture,
@@ -308,27 +313,39 @@ pub fn draw_chosen(
     let scale = width * CHOSEN_LOGO_SHARE / pixels(LOGO.0);
     let (logo_width, logo_height) = (whole(pixels(LOGO.0) * scale), whole(pixels(LOGO.1) * scale));
     let (across, tall) = measure_text_in(SLEEPING, FontSize::Body, Face::Text);
-    let pad = usize::try_from(tall).unwrap_or(0);
-    let gap = pad / 2;
-    let plate_size = (
-        logo_width + pad * 2,
-        logo_height + gap + usize::try_from(tall).unwrap_or(0) + pad * 2,
-    );
+    let tall = usize::try_from(tall).unwrap_or(0);
+    let gap = tall * 2 / 3;
+    let line = whole(width * CHOSEN_OUTLINE_SHARE).max(2);
     let edge = whole(height * CHOSEN_EDGE_SHARE);
-    let plate_top = match place {
+    let top = match place {
         LogoPlace::Top => edge,
-        LogoPlace::Bottom => surface.height.saturating_sub(edge + plate_size.1),
+        LogoPlace::Bottom => surface
+            .height
+            .saturating_sub(edge + logo_height + gap + tall),
     };
-    let plate_left = surface.width.saturating_sub(plate_size.0) / 2;
-    fill(surface, (plate_left, plate_top), plate_size, [SHADOW; 3]);
-    let logo_top = plate_top + pad;
-    draw_logo_at(surface, (plate_left + pad, logo_top), scale, colour);
-    let word_top = logo_top + logo_height + gap;
-    draw_word(
+    let left = surface.width.saturating_sub(logo_width) / 2;
+    fill(
         surface,
-        (i32::try_from(surface.width).unwrap_or(i32::MAX) - across) / 2,
-        i32::try_from(word_top).unwrap_or(i32::MAX),
+        (left.saturating_sub(line), top.saturating_sub(line)),
+        (logo_width + line * 2, logo_height + line * 2),
+        [SHADOW; 3],
     );
+    draw_logo_at(surface, (left, top), scale, colour);
+    let word = (
+        (i32::try_from(surface.width).unwrap_or(i32::MAX) - across) / 2,
+        i32::try_from(top + logo_height + gap).unwrap_or(i32::MAX),
+    );
+    // The dark line around the word is the word drawn dark at every offset
+    // within the line's reach, under the word itself.
+    let reach = i32::try_from(line).unwrap_or(2);
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            if (dx, dy) != (0, 0) && dx * dx + dy * dy <= reach * reach {
+                draw_word(surface, (word.0 + dx, word.1 + dy), SHADOW);
+            }
+        }
+    }
+    draw_word(surface, word, CAPTION);
     true
 }
 
@@ -538,11 +555,15 @@ fn draw_caption(surface: &mut Surface) {
     let width = i32::try_from(surface.width).unwrap_or(i32::MAX);
     let height = i32::try_from(surface.height).unwrap_or(i32::MAX);
     let (across, _) = measure_text_in(SLEEPING, FontSize::Body, Face::Text);
-    draw_word(surface, (width - across) / 2, height - height * 9 / 100);
+    draw_word(
+        surface,
+        ((width - across) / 2, height - height * 9 / 100),
+        CAPTION,
+    );
 }
 
 /// Writes the word with its top left at `(x, y)`.
-fn draw_word(surface: &mut Surface, x: i32, y: i32) {
+fn draw_word(surface: &mut Surface, (x, y): (i32, i32), grey: u8) {
     let panel = Rect {
         x: 0,
         y: 0,
@@ -556,7 +577,7 @@ fn draw_word(surface: &mut Surface, x: i32, y: i32) {
         y,
         FontSize::Body,
         Face::Text,
-        CAPTION,
+        grey,
         panel,
     );
 }
@@ -625,17 +646,20 @@ mod tests {
         assert_eq!(ChosenPicture::decode(b"CSP1"), None);
     }
 
-    /// The rows the dark plate covers in the middle column.
-    fn plate_rows(surface: &Surface) -> (usize, usize) {
-        let x = surface.width / 2;
+    /// The first and last rows anything is drawn on over a white picture.
+    fn marked_rows(surface: &Surface) -> (usize, usize) {
         let rows: Vec<usize> = (0..surface.height)
-            .filter(|y| surface.pixels[y * surface.width + x] != u8::MAX)
+            .filter(|y| {
+                surface.pixels[y * surface.width..(y + 1) * surface.width]
+                    .iter()
+                    .any(|grey| *grey != u8::MAX)
+            })
             .collect();
         (rows[0], rows[rows.len() - 1])
     }
 
     #[test]
-    fn a_chosen_picture_fills_the_panel_and_keeps_the_logo_and_word_on_a_dark_plate() {
+    fn a_chosen_picture_fills_the_panel_and_keeps_the_logo_and_word_inside_a_thin_dark_line() {
         let mut surface = Surface::new(CLARA.0, CLARA.1);
         assert!(draw_chosen(
             &mut surface,
@@ -643,19 +667,30 @@ mod tests {
             false,
             LogoPlace::Bottom
         ));
-        // The picture everywhere but the plate.
-        assert_eq!(grey_at(&surface, 0, 0), 255);
-        assert_eq!(grey_at(&surface, CLARA.0 - 1, CLARA.1 / 2), 255);
-        let (top, bottom) = plate_rows(&surface);
-        assert!(top > CLARA.1 / 2, "the plate is not near the bottom");
-        assert_eq!(grey_at(&surface, CLARA.0 / 2, top), SHADOW);
-        // The logo's band, and the word light on the dark under it.
+        let (top, bottom) = marked_rows(&surface);
+        assert!(top > CLARA.1 / 2, "the logo is not near the bottom");
+        // The picture shows everywhere beside the logo, with no plate around
+        // it: a row through the logo is white again a few pixels past its
+        // outline on each side.
+        let middle = (top + bottom) / 2;
+        let row = &surface.pixels[middle * CLARA.0..(middle + 1) * CLARA.0];
+        let logo_left = row.iter().position(|grey| *grey != u8::MAX).unwrap();
+        assert!(
+            logo_left > CLARA.0 / 8,
+            "something is drawn across the picture"
+        );
+        assert_eq!(grey_at(&surface, logo_left + 1, top + 1), SHADOW);
+        let line = (logo_left..).take_while(|x| grey_at(&surface, *x, middle) == SHADOW);
+        assert!((2..=4).contains(&line.count()), "the outline is not thin");
         let band = (top..bottom).any(|y| grey_at(&surface, CLARA.0 / 2, y) == GREY_BAND);
-        assert!(band, "no logo on the plate");
-        let word = (bottom - 60..bottom)
-            .flat_map(|y| surface.pixels[y * CLARA.0..(y + 1) * CLARA.0].to_vec())
-            .any(|grey| grey > 200 && grey < 255);
-        assert!(word, "no word under the logo");
+        assert!(band, "no logo");
+        // The word, light, with dark around it.
+        let foot = &surface.pixels[(bottom - 40) * CLARA.0..bottom * CLARA.0];
+        assert!(
+            foot.iter().any(|grey| *grey == CAPTION),
+            "no word under the logo"
+        );
+        assert!(foot.contains(&SHADOW), "the word has no dark line");
     }
 
     #[test]
@@ -674,10 +709,12 @@ mod tests {
             false,
             LogoPlace::Top
         ));
-        let (low_top, low_bottom) = plate_rows(&low);
-        let (high_top, high_bottom) = plate_rows(&high);
+        let (low_top, low_bottom) = marked_rows(&low);
+        let (high_top, high_bottom) = marked_rows(&high);
         assert_eq!(high_bottom - high_top, low_bottom - low_top);
-        assert!((CLARA.1 - 1 - low_bottom).abs_diff(high_top) <= 1);
+        // The word's outline reaches a little further down than the logo's
+        // reaches up, so the two mirror each other to within a few pixels.
+        assert!((CLARA.1 - 1 - low_bottom).abs_diff(high_top) <= 8);
     }
 
     #[test]
@@ -702,16 +739,16 @@ mod tests {
                 false,
                 LogoPlace::Bottom
             ));
-            let (top, _) = plate_rows(&surface);
-            let row = &surface.pixels[(top + 2) * width..(top + 3) * width];
-            let plate = row.iter().filter(|grey| **grey != 255).count();
+            let (top, bottom) = marked_rows(&surface);
+            let row = &surface.pixels[(top + 6) * width..(top + 7) * width];
+            let logo = row.iter().filter(|grey| **grey != 255).count();
             // Between three fifths and seven tenths of the width.
             assert!(
-                plate * 10 >= width * 6 && plate * 10 < width * 7,
-                "{plate} of {width}"
+                logo * 10 >= width * 6 && logo * 10 < width * 7,
+                "{logo} of {width}"
             );
-            let edge = height - 1 - plate_rows(&surface).1;
-            assert!(edge.abs_diff(height * 6 / 100) <= 1, "{edge} on {height}");
+            let edge = height - 1 - bottom;
+            assert!(edge.abs_diff(height * 6 / 100) <= 8, "{edge} on {height}");
         }
     }
 
