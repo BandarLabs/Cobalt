@@ -2022,3 +2022,26 @@ fn a_press_on_a_plugged_in_reader_reaches_handback_and_an_idle_one_does_not() {
     );
     assert_eq!(waiting.state(), State::Awake);
 }
+
+#[test]
+fn the_press_waiting_when_the_reader_wakes_is_its_owner_and_nothing_else_is_lost() {
+    use super::{input_waiting, Event};
+    use kobo_hal::gpio::{Button, GpioEvent};
+    let (sender, events) = std::sync::mpsc::channel();
+    sender.send(Event::TaskReady).unwrap();
+    sender
+        .send(Event::Gpio(GpioEvent::Button {
+            button: Button::Power,
+            pressed: true,
+        }))
+        .unwrap();
+    sender.send(Event::AppGone(7)).unwrap();
+    assert!(input_waiting(&events, &sender));
+    assert!(matches!(events.try_recv(), Ok(Event::TaskReady)));
+    assert!(matches!(events.try_recv(), Ok(Event::AppGone(7))));
+    assert!(events.try_recv().is_err(), "the press itself is spent");
+    assert!(
+        !input_waiting(&events, &sender),
+        "nothing was waiting the second time"
+    );
+}

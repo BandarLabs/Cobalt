@@ -239,9 +239,11 @@ impl Power {
     }
 }
 
-/// Where the owner's choice to sleep in place is kept, under Cobalt's folder.
-/// A file of its own, so writing it cannot disturb any other setting.
-pub const SLEEP_IN_PLACE_FILE: &str = "state/power/sleep-in-place";
+/// Where the owner's choice to sleep in place is kept, under Cobalt's folder:
+/// a key in the Settings application's own saved state, so Settings can
+/// switch it without a new runtime request, the way Tailscale's switches
+/// reach the runtime. The folder's name is one no published app may take.
+pub const SLEEP_IN_PLACE_FILE: &str = "state/settings/sleep-in-place";
 
 /// Whether the owner has chosen to have the reader sleep under Cobalt rather
 /// than be handed back to sleep. Off unless the file says `on`, because it

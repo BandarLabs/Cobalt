@@ -5009,13 +5009,16 @@ fn host_applications(
                             &events,
                             &sender,
                         ) {
-                            Slept::Woke(asleep) => {
+                            Slept::Woke(asleep, owner) => {
                                 println!("slept in place for {}", describe(asleep));
                                 slept = true;
                                 wake_watch.woke(
                                     u64::try_from(navigation_started.elapsed().as_millis())
                                         .unwrap_or(u64::MAX),
                                 );
+                                if owner {
+                                    wake_watch.owner();
+                                }
                                 // Which of the kernel's wake sources woke it
                                 // is not known yet when the applications are
                                 // told, so they hear that the kernel did.
@@ -5101,8 +5104,9 @@ fn apply_power_effect(apps: &mut [Hosted], effect: kobod::power::Effect) -> Resu
 
 /// How a sleep in place ended.
 enum Slept {
-    /// The kernel slept this long and woke.
-    Woke(Duration),
+    /// The kernel slept this long and woke, and whether the owner had
+    /// already touched, typed or pressed a button by the time it was awake.
+    Woke(Duration, bool),
     /// Somebody used the reader before the kernel was asked.
     Wanted,
     /// The radios would not go off or the kernel kept refusing. The reader is
@@ -5215,8 +5219,13 @@ fn sleep_here(
     match slept {
         Ok(asleep) => {
             std::thread::spawn(restore);
-            let _ = input_waiting(events, sender);
-            Slept::Woke(asleep)
+            // Touch cannot wake the kernel in this sleep, and input from
+            // before it was checked for on the way down, so anything waiting
+            // now came from somebody waking it: usually the power button,
+            // whose press the kernel reports only once it is awake. It is
+            // spent on waking. Missing it here read a woken reader as one
+            // nobody had woken, and it went back to sleep under its owner.
+            Slept::Woke(asleep, input_waiting(events, sender))
         }
         Err(kobo_hal::sleep::SleepError::Interrupted) => {
             std::thread::spawn(restore);
