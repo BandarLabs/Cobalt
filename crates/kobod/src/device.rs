@@ -5191,7 +5191,9 @@ enum Slept {
 static RADIOS_RETURNING: AtomicBool = AtomicBool::new(false);
 
 /// How long the next sleep waits for the radios of the last one to settle.
-const RADIOS_RETURN_WAIT: Duration = Duration::from_secs(30);
+/// Long enough for an i.MX reader, where Wi-Fi comes back by loading its
+/// driver modules again before the reconnect is even asked for.
+const RADIOS_RETURN_WAIT: Duration = Duration::from_secs(60);
 
 /// How long Bluetooth may take to let go of its radio once switched off.
 const BLUETOOTH_RELEASE: Duration = Duration::from_secs(3);
