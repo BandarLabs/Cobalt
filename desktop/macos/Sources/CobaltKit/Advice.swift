@@ -361,9 +361,9 @@ public enum Advice {
     }
 }
 
-/// The four places, in the order the sidebar lists them.
+/// The three places, in the order the sidebar lists them.
 public enum Place: String, CaseIterable, Identifiable, Sendable {
-    case reader, apps, browser, send
+    case reader, apps, send
 
     public var id: String { rawValue }
 
@@ -371,14 +371,19 @@ public enum Place: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .reader: return "Reader"
         case .apps: return "Apps"
-        case .browser: return "Browser"
-        case .send: return "Send"
+        case .send: return "Send to Kobo"
         }
     }
 
     /// The place a saved name stands for. Anything unrecognised is Reader,
-    /// which is where the window opens.
+    /// which is where the window opens. Setting up a browser was a place of
+    /// its own until it moved into Settings, and a window last left there
+    /// opens on Send, which is where the browsers are now listed.
     public init(named: String?) {
+        if named == "browser" {
+            self = .send
+            return
+        }
         self = Place(rawValue: named ?? "") ?? .reader
     }
 }

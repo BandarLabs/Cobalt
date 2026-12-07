@@ -704,8 +704,8 @@ fn an_install_says_where_it_has_got_to_and_other_jobs_say_nothing_of_the_kind() 
 }
 
 /// The window asks where the saved readers are on Wi-Fi and is told each
-/// one's address now, the one it moved from, or that it was not found,
-/// beside the saved list, and never a serial.
+/// one's address now, the one it moved from, and its battery, or that it
+/// was not found, beside the saved list, and never a serial.
 #[test]
 fn saved_readers_are_looked_for_on_wifi_by_name() {
     let (mut machine, desk) = make_desk("find-saved");
@@ -715,11 +715,16 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
                 nickname: "kobo".into(),
                 address: Some("192.168.1.23".into()),
                 moved_from: Some("192.168.1.11".into()),
+                battery: Some(crate::connect::Battery {
+                    percent: 64,
+                    charging: false,
+                }),
             },
             crate::readers::Located {
                 nickname: "kitchen".into(),
                 address: None,
                 moved_from: None,
+                battery: None,
             },
         ]
     });
@@ -732,8 +737,11 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
     assert_eq!(
         reply.json()["found"],
         json!([
-            { "name": "kobo", "address": "192.168.1.23", "moved_from": "192.168.1.11" },
-            { "name": "kitchen", "address": null, "moved_from": null },
+            {
+                "name": "kobo", "address": "192.168.1.23", "moved_from": "192.168.1.11",
+                "battery": { "percent": 64, "charging": false },
+            },
+            { "name": "kitchen", "address": null, "moved_from": null, "battery": null },
         ])
     );
     assert_eq!(

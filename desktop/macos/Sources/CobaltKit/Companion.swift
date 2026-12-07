@@ -45,7 +45,11 @@ public struct ReaderDesk: Equatable, Sendable {
 /// Where a saved reader stands on Wi-Fi.
 public enum WifiPlace: Equatable, Sendable {
     case looking
-    case at(String)
+    /// It answered at this address, with its battery as it was then. The
+    /// battery is kept here and nowhere else, so looking again clears it
+    /// with the address and a reading is never shown after the look it
+    /// came from.
+    case at(String, battery: Battery? = nil)
     case missing
 }
 
@@ -481,6 +485,28 @@ public final class Companion: ObservableObject {
         }
     }
 
+    /// Whether there is a reader to look for: one an install has left to
+    /// be found, or one saved here.
+    public var canLookForReaders: Bool {
+        state?.awaiting == true || !saved.isEmpty
+    }
+
+    /// Looks for readers again, from outside the place that shows them.
+    ///
+    /// There are two searches and each has its own request. While an
+    /// install is waiting for its reader to turn up, the search is the one
+    /// that finishes it. Once nothing is waiting the server refuses that
+    /// one, and what the owner means is the readers saved here: where each
+    /// is on Wi-Fi now, which is also what saves a new address for one
+    /// that has moved.
+    public func lookForReaders() async {
+        if state?.awaiting == true {
+            await lookAgain()
+        } else {
+            await lookForSavedReaders(again: true)
+        }
+    }
+
     /// Ejects the reader an install has finished writing to and goes on to
     /// look for it, which is what the install would have done by itself
     /// had the system let it eject.
@@ -529,7 +555,7 @@ public final class Companion: ObservableObject {
             state?.saved = answer.saved
             var places: [String: WifiPlace] = [:]
             for found in answer.found {
-                places[found.name] = found.address.map(WifiPlace.at) ?? .missing
+                places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery) } ?? .missing
             }
             reader.onWifi = places
         } catch {
@@ -1076,12 +1102,6 @@ public final class Companion: ObservableObject {
         } catch {
             send.backgroundProblem = heard(error).sentence
         }
-    }
-
-    public func dismissSendJob() {
-        guard send.job?.running != true else { return }
-        send.job = nil
-        send.jobFor = nil
     }
 
     // The working parts.

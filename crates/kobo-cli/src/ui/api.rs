@@ -1076,7 +1076,9 @@ fn find_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 /// read as no reader at all. This is the search every command already makes
 /// before it acts on a reader by name, asked for all of them at once, and it
 /// saves any address that changed. It takes a few seconds and changes
-/// nothing on a reader.
+/// nothing on a reader. Each reader found comes with its battery, read in
+/// the login that found it, which is the only time this computer can know
+/// it: nothing on a reader's disk says it.
 fn find_saved_readers(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     if let Err(refusal) = request.json() {
         return refusal;

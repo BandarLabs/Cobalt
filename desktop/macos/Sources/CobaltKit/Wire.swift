@@ -65,6 +65,27 @@ public struct FoundReader: Decodable, Equatable, Sendable {
     public var address: String?
     /// The address it was saved at before, when it has moved.
     public var movedFrom: String?
+    /// Its battery, read in the login that found it. None when it was not
+    /// found, when it reports no battery, and from a kobo command too old
+    /// to ask.
+    public var battery: Battery?
+}
+
+/// What a reader's battery said when it was found on Wi-Fi.
+///
+/// Nothing on a reader plugged in by cable says how charged it is, so this
+/// is only ever known for a reader that answered on Wi-Fi, and only as of
+/// that answer.
+public struct Battery: Decodable, Equatable, Sendable {
+    /// Charge remaining, 0 to 100.
+    public var percent: Int
+    /// Taking power from a cable, which a full battery on one still is.
+    public var charging: Bool
+
+    public init(percent: Int, charging: Bool) {
+        self.percent = percent
+        self.charging = charging
+    }
 }
 
 public struct FoundAnswer: Decodable, Equatable, Sendable {
