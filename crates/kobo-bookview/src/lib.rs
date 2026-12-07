@@ -1855,7 +1855,12 @@ mod tests {
     }
 
     fn illustrated(plate: &[u8]) -> Document {
-        let mut blocks = prose(12);
+        illustrated_after(plate, 12)
+    }
+
+    /// A book of `paragraphs` paragraphs with one plate after them.
+    fn illustrated_after(plate: &[u8], paragraphs: usize) -> Document {
+        let mut blocks = prose(paragraphs);
         blocks.push(Block::Picture {
             name: "plate.png".to_owned(),
             alt: "Four rabbits".to_owned(),
@@ -2006,14 +2011,28 @@ mod tests {
         let mut context = Context::default();
         let metrics = context.metrics();
 
-        let bare = Document {
-            blocks: prose(12),
-            ..Document::default()
+        // As many paragraphs as fill a page, so that the plate has nowhere
+        // to go but another one. With room left under the words a plate is
+        // set a little smaller to stay with them, and the count of pages
+        // would then say nothing about whether it had been measured.
+        let pages = |paragraphs| {
+            let bare = Document {
+                blocks: prose(paragraphs),
+                ..Document::default()
+            };
+            Reader::open(bare, Memory::default(), &metrics).page_count()
         };
-        let without = Reader::open(bare, Memory::default(), &metrics).page_count();
+        let full = (1..200)
+            .find(|paragraphs| pages(paragraphs + 1) > 1)
+            .expect("no number of paragraphs filled a page");
+        let without = pages(full);
 
         let mut view = BookView::new();
-        view.open(&mut context, illustrated(&plate), Memory::default());
+        view.open(
+            &mut context,
+            illustrated_after(&plate, full),
+            Memory::default(),
+        );
 
         assert_eq!(
             view.queued(),
