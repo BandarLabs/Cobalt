@@ -664,7 +664,7 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
     // back with no menu. Recovery hands it back the way a session does there,
     // with a synced reboot, once its own record is cleared.
     if reboot_instead {
-        println!("this reader cannot start Nickel twice in one boot; rebooting cleanly");
+        println!("starting Nickel twice in one boot can reset this reader; rebooting cleanly");
         println!("{}", complete_recovery(state, light_recovery)?);
         device::request_clean_reboot(None)?;
         return Ok(());
