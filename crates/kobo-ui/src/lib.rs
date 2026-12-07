@@ -14,7 +14,7 @@
 mod board;
 mod loading;
 mod notice;
-pub use loading::{draw_loading, LOADING_DOTS};
+pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
 pub use wallpaper::{draw_sleeping, SLEEPING};
 pub mod keyboard;

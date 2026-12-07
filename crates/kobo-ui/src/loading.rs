@@ -1,67 +1,68 @@
 //! The dots under the logo while Cobalt starts.
 //!
-//! On a cold start the launcher's first screen can take ten seconds or more to
-//! arrive, and until it does the panel shows the logo and nothing else. A still
-//! picture held that long reads as a reader that has stopped, so three dots
-//! fill in one at a time under it, the way a progress light blinks, to say
-//! that work is going on.
+//! Until the launcher's first screen arrives the panel shows the logo and
+//! nothing else, and a still picture held for more than a moment reads as a
+//! reader that has stopped. So a row of three light dots goes under it and one
+//! of them at a time turns black, moving along the row and starting again, to
+//! say that work is going on.
 //!
 //! Each step changes only the dots, so the runtime can send the panel that one
 //! small rectangle with a partial update instead of redrawing the screen. The
-//! version goes under them, a plain fact that a photograph of a problem then
-//! carries with it.
+//! version goes at the foot a little later, a plain fact that a photograph of
+//! a problem then carries with it.
 
 use super::{draw_text_in, measure_text_in, tone, Face, FontSize, Rect, Surface};
 
 /// How many dots there are.
 pub const LOADING_DOTS: usize = 3;
 
-/// A dot not yet filled in. Light enough to read as a place for a dot rather
-/// than as a dot, dark enough to be seen on the paper.
-const EMPTY: u8 = 204;
+/// A dot that is not the current one. Light enough to read as the row rather
+/// than as a mark, dark enough to be seen on the paper.
+const RESTING: u8 = 204;
 
 /// The version line's grey: a caption, quieter than anything the launcher
 /// will put on the panel.
 const VERSION_TONE: u8 = tone::MUTED;
 
-/// Draws the dots, `filled` of them inked from the left, and `version` under
-/// them, centred in `space`. Returns the rectangle it drew in, which is the
-/// whole of what changes from one step to the next.
-pub fn draw_loading(surface: &mut Surface, space: Rect, filled: usize, version: &str) -> Rect {
+/// Draws the row of dots centred in `space`, the one at `current` in ink and
+/// the others light. Returns the rectangle it drew in, which is the whole of
+/// what changes from one step to the next.
+pub fn draw_loading(surface: &mut Surface, space: Rect, current: usize) -> Rect {
     let (diameter, gap) = dot_size(surface.width);
     let row = diameter * 3 + gap * 2;
     let left = space.x + (space.width - row) / 2;
-    let (_, line) = measure_text_in(version, FontSize::Caption, Face::Text);
-    let below = diameter * 2;
-    let total = diameter + below + line;
-    let top = space.y + (space.height - total) / 2;
+    let top = space.y + (space.height - diameter) / 2;
     for index in 0..LOADING_DOTS {
-        let tone = if index < filled { tone::INK } else { EMPTY };
+        let tone = if index == current { tone::INK } else { RESTING };
         let x = left + i32::try_from(index).unwrap_or(0) * (diameter + gap);
         draw_dot(surface, x, top, diameter, tone);
     }
-    let (across, _) = measure_text_in(version, FontSize::Caption, Face::Text);
-    let text_top = top + diameter + below;
-    let area = Rect {
-        x: space.x,
+    Rect {
+        x: left,
         y: top,
-        width: space.width,
-        height: total,
+        width: row,
+        height: diameter,
+    }
+}
+
+/// Writes `version` centred just above the foot of the panel. Returns the
+/// rectangle it drew in.
+pub fn draw_loading_version(surface: &mut Surface, version: &str) -> Rect {
+    let width = i32::try_from(surface.width).unwrap_or(i32::MAX);
+    let height = i32::try_from(surface.height).unwrap_or(i32::MAX);
+    let (across, line) = measure_text_in(version, FontSize::Caption, Face::Text);
+    let area = Rect {
+        x: 0,
+        y: height - line - height * 3 / 100,
+        width,
+        height: line,
     };
-    // Cleared first so a step never draws over the last one's antialiasing.
-    surface.fill_rect(
-        Rect {
-            y: text_top,
-            height: line,
-            ..area
-        },
-        tone::PAPER,
-    );
+    surface.fill_rect(area, tone::PAPER);
     draw_text_in(
         surface,
         version,
-        space.x + (space.width - across) / 2,
-        text_top,
+        (width - across) / 2,
+        area.y,
         FontSize::Caption,
         Face::Text,
         VERSION_TONE,
@@ -130,43 +131,47 @@ mod tests {
         }
     }
 
-    fn painted(filled: usize) -> (Surface, Rect) {
+    fn blank() -> Surface {
         let mut surface = Surface::new(CLARA.0, CLARA.1);
         surface.pixels.fill(tone::PAPER);
-        let area = draw_loading(&mut surface, space(), filled, "Version 0.3.60");
-        (surface, area)
+        surface
     }
 
-    fn dot_centre(area: Rect, index: i32) -> (i32, i32) {
+    fn grey(surface: &Surface, x: i32, y: i32) -> u8 {
+        surface.pixels[y as usize * surface.width + x as usize]
+    }
+
+    fn centre(area: Rect, index: i32) -> (i32, i32) {
         let (diameter, gap) = dot_size(CLARA.0);
-        let row = diameter * 3 + gap * 2;
-        let left = (CLARA.0 as i32 - row) / 2;
         (
-            left + index * (diameter + gap) + diameter / 2,
+            area.x + index * (diameter + gap) + diameter / 2,
             area.y + diameter / 2,
         )
     }
 
-    fn grey(surface: &Surface, (x, y): (i32, i32)) -> u8 {
-        surface.pixels[y as usize * surface.width + x as usize]
-    }
-
     #[test]
-    fn the_dots_fill_in_from_the_left_one_at_a_time() {
-        for filled in 0..=LOADING_DOTS {
-            let (surface, area) = painted(filled);
+    fn one_dot_at_a_time_is_black_and_the_others_rest() {
+        for current in 0..LOADING_DOTS {
+            let mut surface = blank();
+            let area = draw_loading(&mut surface, space(), current);
             for index in 0..LOADING_DOTS {
-                let expected = if index < filled { tone::INK } else { EMPTY };
-                let centre = dot_centre(area, i32::try_from(index).unwrap());
-                assert_eq!(grey(&surface, centre), expected, "dot {index} of {filled}");
+                let (x, y) = centre(area, i32::try_from(index).unwrap());
+                let expected = if index == current { tone::INK } else { RESTING };
+                assert_eq!(
+                    grey(&surface, x, y),
+                    expected,
+                    "dot {index} at step {current}"
+                );
             }
         }
     }
 
     #[test]
     fn every_step_changes_nothing_outside_the_rectangle_it_returns() {
-        let (first, area) = painted(0);
-        let (second, _) = painted(2);
+        let mut first = blank();
+        let area = draw_loading(&mut first, space(), 0);
+        let mut second = blank();
+        draw_loading(&mut second, space(), 2);
         for y in 0..CLARA.1 {
             for x in 0..CLARA.0 {
                 let index = y * CLARA.0 + x;
@@ -181,21 +186,41 @@ mod tests {
     }
 
     #[test]
-    fn the_dots_and_the_version_sit_inside_the_space_they_were_given() {
-        let (_, area) = painted(1);
+    fn the_dots_sit_in_the_middle_of_the_space_they_were_given() {
+        let mut surface = blank();
+        let area = draw_loading(&mut surface, space(), 1);
         let space = space();
-        assert!(area.y >= space.y && area.y + area.height <= space.y + space.height);
+        let above = area.y - space.y;
+        let below = space.y + space.height - (area.y + area.height);
+        assert!((above - below).abs() <= 1);
+        assert_eq!(area.x * 2 + area.width, space.width);
     }
 
     #[test]
     fn every_dot_pixel_is_one_of_the_panels_sixteen_greys() {
-        let (surface, area) = painted(1);
-        let (diameter, _) = dot_size(CLARA.0);
-        let rows = area.y as usize..(area.y + diameter) as usize;
-        for y in rows {
-            assert!(surface.pixels[y * CLARA.0..(y + 1) * CLARA.0]
-                .iter()
-                .all(|grey| grey % 17 == 0));
+        let mut surface = blank();
+        let area = draw_loading(&mut surface, space(), 1);
+        for y in area.y..area.y + area.height {
+            for x in area.x..area.x + area.width {
+                assert_eq!(grey(&surface, x, y) % 17, 0);
+            }
         }
+    }
+
+    #[test]
+    fn the_version_sits_just_above_the_foot_of_the_panel() {
+        let mut surface = blank();
+        let area = draw_loading_version(&mut surface, "Version 0.3.60");
+        let gap = CLARA.1 as i32 - (area.y + area.height);
+        assert!(
+            gap > 0 && gap < CLARA.1 as i32 / 20,
+            "{gap} pixels from the foot"
+        );
+        let inked = surface.pixels
+            [area.y as usize * CLARA.0..(area.y + area.height) as usize * CLARA.0]
+            .iter()
+            .filter(|grey| **grey < tone::PAPER)
+            .count();
+        assert!(inked > 20, "nothing written");
     }
 }
