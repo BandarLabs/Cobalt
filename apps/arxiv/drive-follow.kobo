@@ -1,4 +1,4 @@
-# sweep: --bare
+# sweep: --bare needs https://export.arxiv.org/api/query
 # A live subject listing pages, cycles its date window, and can be followed.
 # A followed subject leads the first screen and survives a restart, and
 # Saved can take it away again.

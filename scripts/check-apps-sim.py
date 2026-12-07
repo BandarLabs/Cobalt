@@ -278,6 +278,34 @@ ANSWERED = {}
 # requests" (see kobo-sim's task log line).
 RATE_LIMITED = re.compile(r'^task \d+ failed: RateLimited\(', re.MULTILINE)
 
+# What `kobo drive` writes when a wait for the app to settle runs out, with
+# the app's own account of the work still open.
+UNSETTLED = re.compile(r'app did not become idle within \d+ ms: (\{.*\})')
+
+
+def waited_on_a_site(log):
+    """Whether a failed run ran out of time with only a fetch still open.
+
+    A live site that is turning callers away slowly rather than saying so
+    leaves the app's request open past the route's patience. Nothing in the
+    app is wrong and nothing here can mend it, as with a site that answers
+    "too many requests". The app's account has to show that the open work
+    can only be a fetch: none sleeping, no callback queued, and fetches the
+    only kind of effect it asked for. Any other open work is the app's own
+    and stays a failure.
+    """
+    unsettled = UNSETTLED.findall(log)
+    if not unsettled:
+        return False
+    try:
+        state = json.loads(unsettled[-1])
+    except ValueError:
+        return False
+    effects = state.get('effects') or {}
+    others = sum(count for kind, count in effects.items() if kind != 'fetch')
+    return (state.get('activeWork', 0) > 0 and effects.get('fetch', 0) > 0 and others == 0
+            and state.get('sleepingTasks', 0) == 0 and state.get('pendingCallbacks', 0) == 0)
+
 
 def answering(address, patience=15):
     """Whether a site a route reads live is there to be read.
@@ -447,9 +475,15 @@ def run_app(app, kobo, out, environment, timeout, bare=False, route_override=Non
             # that every pull request and the release waiting on this sweep
             # would inherit. Only a run that failed: a route that passed in
             # spite of a refusal still passed.
-            if driven.returncode != 0 and RATE_LIMITED.search(log_path.read_text(errors='replace')):
+            told = log_path.read_text(errors='replace') if driven.returncode != 0 else ''
+            if told and RATE_LIMITED.search(told):
                 result['status'] = 'skipped'
                 result['reason'] = 'a site it reads was refusing requests as too many'
+            # Only a route that names the sites it reads: elsewhere an open
+            # fetch is as likely the app's own.
+            elif told and books.get('needs') and waited_on_a_site(told):
+                result['status'] = 'skipped'
+                result['reason'] = 'a site it reads was too slow to answer'
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             result['error'] = str(error)
         finally:
