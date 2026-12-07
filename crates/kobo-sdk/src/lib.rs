@@ -50,17 +50,17 @@ pub use kobo_ui::QuoteRole;
 /// words a size of their own with `Screen::with_text_scale`.
 pub use kobo_ui::TextScale;
 pub use kobo_ui::{
-    document_preview, stamp_format_badge, terminal_grid, terminal_grid_for, typographic_cover,
-    Accent, ActionId, BandAlign, BandSlot, BannerLevel, BarAction, BarStyle, BottomAction, Caret,
-    Cell, Chip, Chrome, ControlState, DiagnosticSeverity, DisplayMetrics, Emphasis, Fold,
-    FontHandle, Freeform, Glyph, InlineFormula, LandscapeTurn, LayoutIssue, LayoutIssueKind,
-    NavBar, Node, NodeId, Orientation, Overlay, OverlayKind, ParagraphAlignment,
-    ParagraphPresentation, Percent, PictureFormat, PictureHandle, ProseArea, RichTextSpan, Row,
-    RowLead, RowState, Screen, ScreenAccent, SlotWidth, Space, TableRow, TextHit, TextPresentation,
-    TextSelection, Tile, TilePicture, TileShape, TileState, TopBar, TransferFailure,
-    CLARA_BW_METRICS, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHIPS, MAX_CHOICE_OPTIONS, MAX_COLUMNS,
-    MAX_INLINE_FORMULAE, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_TABS, MAX_TERMINAL_COLUMNS,
-    MAX_TERMINAL_ROWS, TILE_BADGE_LIMIT,
+    document_preview, draw_sleeping, stamp_format_badge, terminal_grid, terminal_grid_for,
+    typographic_cover, Accent, ActionId, BandAlign, BandSlot, BannerLevel, BarAction, BarStyle,
+    BottomAction, Caret, Cell, Chip, ChosenPicture, Chrome, ControlState, DiagnosticSeverity,
+    DisplayMetrics, Emphasis, Fold, FontHandle, Freeform, Glyph, InlineFormula, LandscapeTurn,
+    LayoutIssue, LayoutIssueKind, LogoPlace, NavBar, Node, NodeId, Orientation, Overlay,
+    OverlayKind, ParagraphAlignment, ParagraphPresentation, Percent, PictureFormat, PictureHandle,
+    ProseArea, RichTextSpan, Row, RowLead, RowState, Screen, ScreenAccent, SlotWidth, Space,
+    Surface, TableRow, TextHit, TextPresentation, TextSelection, Tile, TilePicture, TileShape,
+    TileState, TopBar, TransferFailure, CLARA_BW_METRICS, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHIPS,
+    MAX_CHOICE_OPTIONS, MAX_COLUMNS, MAX_INLINE_FORMULAE, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_TABS,
+    MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, TILE_BADGE_LIMIT,
 };
 /// The runtime-drawn controls of protocol 16, and the limits that fix their
 /// footprints.

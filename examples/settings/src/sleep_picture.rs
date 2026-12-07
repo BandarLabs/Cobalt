@@ -1,0 +1,971 @@
+//! The picture a reader shows while it sleeps, chosen from the pictures
+//! already on it.
+//!
+//! The candidates are Cobalt's own drawn picture, the pictures the owner sent
+//! from a computer for this (kept on Settings' own shelf), and the photos on
+//! Frame's shelf, which the runtime lets Settings read and never write. A
+//! choice is prepared here, once, for this panel: covered to its size and
+//! reduced to its levels, then kept as one blob the runtime copies to the
+//! panel at every sleep. Sleep has to be quick and certain, and the runtime
+//! has no image decoder; Settings does the slow part while the owner watches.
+
+use kobo_sdk::{
+    action_id, ActionId, BannerLevel, ChosenPicture, Context, Glyph, LogoPlace, PictureHandle,
+    Screen, ScreenBuilder, ShelfDownload, ShelfProgress, ShelfUpload, StoreError, StoreResult,
+    Surface, Tile, TilePicture, TileShape, TileState,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The store key holding which picture was chosen: a blob name, or
+/// [`COBALT`] for the drawn one. Kept so the tick is on the right tile
+/// without reading the prepared picture back.
+pub const CHOICE: &str = "sleep-picture-choice";
+/// The blob the runtime reads at every sleep.
+pub const PREPARED: &str = "sleep-picture";
+/// Cobalt's own drawn picture, which needs no blob.
+pub const COBALT: &str = "cobalt";
+/// Pictures sent from a computer for this, on Settings' own shelf.
+pub const OWN_PREFIX: &str = "picture-";
+/// Frame's photos, as Settings' shelf shows them.
+pub const FRAME_PREFIX: &str = "frame.";
+/// The pictures Cobalt ships, as Settings' shelf shows them.
+pub const SHIPPED_PREFIX: &str = "cobalt.";
+/// The pictures Cobalt ships, in the order they are offered, with their
+/// titles. A file the release does not have is not offered.
+const SHIPPED: [(&str, &str); 5] = [
+    ("cobalt.great-wave.jpg", "The Great Wave"),
+    ("cobalt.earthrise.jpg", "Earthrise"),
+    ("cobalt.tetons-snake-river.jpg", "The Tetons"),
+    ("cobalt.durer-rhinoceros.jpg", "Rhinoceros"),
+    ("cobalt.dore-empyrean.jpg", "The Empyrean"),
+];
+/// Frame's list of its photos, for their names.
+const FRAME_MANIFEST: &str = "frame.manifest.v1";
+/// The largest picture read, the same bound Frame keeps on its photos.
+const MOST_BYTES: usize = 4 * 1024 * 1024;
+/// Tiles a page holds: two rows of three, each tall enough to see the
+/// picture it stands for. Under the fit and logo choices there is room for
+/// one row at that size, and smaller tiles would hide what they show.
+const PER_PAGE: usize = 6;
+const PER_PAGE_UNDER_CHOICES: usize = 3;
+/// The store key holding whether the owner's picture fills the panel or
+/// shows whole inside a border. Settings alone reads it, when it prepares.
+pub const FIT: &str = "sleep-picture-fit";
+/// The store key holding where the logo sits. The runtime reads it at every
+/// sleep, so moving the logo needs no new picture.
+pub const LOGO: &str = "sleep-picture-logo";
+const FIT_CHOICES: [(&str, Fit, &str); 2] = [
+    ("sleep-picture-fill", Fit::Fill, "Borderless"),
+    ("sleep-picture-whole", Fit::Whole, "With border"),
+];
+const LOGO_CHOICES: [(&str, LogoPlace, &str); 2] = [
+    ("sleep-picture-logo-top", LogoPlace::Top, "Towards top"),
+    (
+        "sleep-picture-logo-bottom",
+        LogoPlace::Bottom,
+        "Towards bottom",
+    ),
+];
+
+/// How the owner's picture meets the panel.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Fit {
+    /// Covers the panel, cropping what overhangs.
+    #[default]
+    Fill,
+    /// All of the picture inside a white border, the way Frame shows photos.
+    Whole,
+}
+
+impl Fit {
+    fn from_kept(kept: &[u8]) -> Self {
+        if kept.trim_ascii() == b"whole" {
+            Self::Whole
+        } else {
+            Self::Fill
+        }
+    }
+
+    const fn kept(self) -> &'static str {
+        match self {
+            Self::Fill => "fill",
+            Self::Whole => "whole",
+        }
+    }
+}
+
+/// The page's two turns.
+pub const PREVIOUS: &str = "sleep-picture-previous";
+pub const NEXT: &str = "sleep-picture-next";
+/// The first picture handle this page uses, clear of the rest of Settings.
+const FIRST_HANDLE: u32 = 0x5100;
+
+/// One picture the owner may choose.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Candidate {
+    /// The blob it is read from, or [`COBALT`].
+    name: String,
+    label: String,
+}
+
+/// What a shelf read in flight is for. Only one runs at a time: a refusal
+/// carries no name, so two in flight could not be told apart.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Reading {
+    Manifest,
+    Thumbnail(String),
+    Choosing(String),
+}
+
+#[derive(Debug, Default)]
+pub struct Picker {
+    /// Everything on offer, once the shelf has answered.
+    listed: Option<Vec<Candidate>>,
+    /// Frame's names for its photos, by photo id.
+    frame_names: BTreeMap<String, String>,
+    /// The chosen picture's blob name, or [`COBALT`]. `None` until read.
+    chosen: Option<String>,
+    page: usize,
+    thumbnails: BTreeMap<String, TilePicture>,
+    unreadable: BTreeSet<String>,
+    reading: Option<(Reading, ShelfDownload)>,
+    writing: Option<(String, ShelfUpload)>,
+    next_handle: u32,
+    trouble: Option<&'static str>,
+    fit: Fit,
+    logo: LogoPlace,
+    /// Whether the panel shows colour, from the device's identity. Until it
+    /// is known pictures are prepared in grey, which every panel can show.
+    pub colour: bool,
+}
+
+impl Picker {
+    /// Asks for everything the page shows. Called each time it opens, so
+    /// pictures sent since are there.
+    pub fn open(&mut self, context: &mut Context) {
+        self.page = 0;
+        self.listed = None;
+        self.trouble = None;
+        // The choices first: answers come back in order, so the fit is
+        // known before the first thumbnail is drawn for it.
+        context.store().load(CHOICE);
+        context.store().load(FIT);
+        context.store().load(LOGO);
+        context.shelf().list();
+    }
+
+    /// The line under the Battery page's row: the chosen picture's name.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        match self.chosen.as_deref() {
+            None | Some(COBALT) => "Cobalt".to_owned(),
+            Some(name) if name.starts_with(SHIPPED_PREFIX) => SHIPPED
+                .iter()
+                .find(|(shipped, _)| *shipped == name)
+                .map_or_else(|| "Cobalt".to_owned(), |(_, title)| (*title).to_owned()),
+            Some(name) => self
+                .listed
+                .as_ref()
+                .and_then(|listed| listed.iter().find(|candidate| candidate.name == name))
+                .map_or_else(
+                    || label_from_name(name, &self.frame_names),
+                    |candidate| candidate.label.clone(),
+                ),
+        }
+    }
+
+    /// Takes the store's answer about the choice. True when it was this
+    /// page's.
+    pub fn on_load(&mut self, key: &str, result: &StoreResult) -> bool {
+        let kept = match result {
+            StoreResult::Loaded {
+                value: Some(value), ..
+            } => Some(value.as_slice()),
+            _ => None,
+        };
+        if key == FIT {
+            self.fit = kept.map_or(Fit::Fill, Fit::from_kept);
+            return true;
+        }
+        if key == LOGO {
+            self.logo = LogoPlace::from_kept(kept);
+            return true;
+        }
+        if key != CHOICE {
+            return false;
+        }
+        self.chosen = Some(match result {
+            StoreResult::Loaded {
+                value: Some(value), ..
+            } => String::from_utf8_lossy(value).trim().to_owned(),
+            _ => COBALT.to_owned(),
+        });
+        self.turn_to_chosen();
+        true
+    }
+
+    /// Takes one shelf answer. True when it was this page's.
+    pub fn on_shelf(&mut self, context: &mut Context, result: &StoreResult) -> bool {
+        if let StoreResult::Shelf(blobs) = result {
+            self.take_list(context, blobs);
+            return true;
+        }
+        if let Some((name, mut upload)) = self.writing.take() {
+            match upload.advance(context, result) {
+                ShelfProgress::Elsewhere => self.writing = Some((name, upload)),
+                ShelfProgress::Moving { .. } => {
+                    self.writing = Some((name, upload));
+                    return true;
+                }
+                ShelfProgress::Done => {
+                    context.store().save(CHOICE, name.clone());
+                    let pages_changed = !self.offers_choices();
+                    self.chosen = Some(name);
+                    // Leaving Cobalt's picture puts the choices on the page
+                    // and shortens it; the chosen tile is kept in view. A
+                    // picture prepared again for a new fit moves nothing.
+                    if pages_changed {
+                        self.turn_to_chosen();
+                    }
+                    self.pump(context);
+                    return true;
+                }
+                ShelfProgress::Failed(_) => {
+                    self.trouble = Some("The picture could not be kept. The reader may be full.");
+                    self.pump(context);
+                    return true;
+                }
+            }
+        }
+        let Some((purpose, mut download)) = self.reading.take() else {
+            return false;
+        };
+        match download.advance(context, result) {
+            ShelfProgress::Elsewhere => {
+                self.reading = Some((purpose, download));
+                false
+            }
+            ShelfProgress::Moving { .. } => {
+                self.reading = Some((purpose, download));
+                true
+            }
+            ShelfProgress::Done => {
+                let bytes = download.take();
+                self.finish(context, purpose, &bytes);
+                self.pump(context);
+                true
+            }
+            ShelfProgress::Failed(error) => {
+                self.failed(purpose, error);
+                self.pump(context);
+                true
+            }
+        }
+    }
+
+    /// Answers a tap on this page. True when it was this page's.
+    pub fn on_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if action == action_id(PREVIOUS) {
+            self.page = self.shown_page().saturating_sub(1);
+            self.pump(context);
+            return true;
+        }
+        if let Some(fit) = FIT_CHOICES
+            .iter()
+            .find(|(name, _, _)| action == action_id(name))
+            .map(|(_, fit, _)| *fit)
+        {
+            if fit != self.fit && !self.busy() {
+                self.fit = fit;
+                context.store().save(FIT, fit.kept());
+                // Every thumbnail but Cobalt's own showed the other fit.
+                self.thumbnails.retain(|name, _| name == COBALT);
+                // The kept picture was prepared the other way: prepare it
+                // again from the original.
+                if let Some(name) = self.chosen.clone().filter(|name| name != COBALT) {
+                    self.trouble = None;
+                    self.reading = None;
+                    self.read(context, Reading::Choosing(name.clone()), name, MOST_BYTES);
+                }
+            }
+            return true;
+        }
+        if let Some(place) = LOGO_CHOICES
+            .iter()
+            .find(|(name, _, _)| action == action_id(name))
+            .map(|(_, place, _)| *place)
+        {
+            if place != self.logo {
+                self.logo = place;
+                context.store().save(LOGO, place.kept());
+            }
+            return true;
+        }
+        if action == action_id(NEXT) {
+            self.page = (self.page + 1).min(self.pages().saturating_sub(1));
+            self.pump(context);
+            return true;
+        }
+        let Some(candidate) = self
+            .listed
+            .iter()
+            .flatten()
+            .find(|candidate| action == action_id(&tile_action(&candidate.name)))
+            .cloned()
+        else {
+            return false;
+        };
+        self.choose(context, &candidate.name);
+        true
+    }
+
+    /// Whether a choice is being prepared.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.writing.is_some() || matches!(&self.reading, Some((Reading::Choosing(_), _)))
+    }
+
+    #[must_use]
+    pub fn screen(&self) -> Screen {
+        let mut screen = ScreenBuilder::new("settings-sleep-picture")
+            .top_bar("Sleep wallpaper")
+            .owns_back(true);
+        if let Some(trouble) = self.trouble {
+            screen = screen.banner(BannerLevel::Error, trouble);
+        }
+        let Some(listed) = &self.listed else {
+            return screen.text("Reading the pictures on this reader.").build();
+        };
+        let preparing = self.preparing();
+        let chosen = self.chosen.as_deref().unwrap_or(COBALT);
+        if self.offers_choices() {
+            let fit = FIT_CHOICES
+                .iter()
+                .position(|(_, fit, _)| *fit == self.fit)
+                .unwrap_or(usize::MAX);
+            let logo = LOGO_CHOICES
+                .iter()
+                .position(|(_, place, _)| *place == self.logo)
+                .unwrap_or(usize::MAX);
+            screen = screen
+                .section("Picture")
+                .segmented(fit, FIT_CHOICES.map(|(name, _, label)| (name, label)))
+                .section("Cobalt logo position")
+                .segmented(logo, LOGO_CHOICES.map(|(name, _, label)| (name, label)))
+                .section("Pictures");
+        }
+        let tiles = listed
+            .iter()
+            .skip(self.shown_page() * self.per_page())
+            .take(self.per_page())
+            .map(|candidate| {
+                let picture = self.thumbnails.get(&candidate.name).copied();
+                let state = if preparing == Some(candidate.name.as_str()) {
+                    TileState::Busy
+                } else if candidate.name == chosen {
+                    TileState::Held
+                } else if self.unreadable.contains(&candidate.name) {
+                    TileState::Unavailable
+                } else {
+                    TileState::Normal
+                };
+                (
+                    tile_action(&candidate.name),
+                    candidate.label.clone(),
+                    Glyph::Reader,
+                    move |tile: Tile| {
+                        let tile = tile.with_state(state);
+                        match picture {
+                            Some(picture) => tile.with_picture(picture),
+                            None => tile,
+                        }
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        screen = screen.tile_grid(TileShape::Portrait, tiles);
+        let pages = self.pages();
+        if pages > 1 {
+            screen = screen.page_turns(PREVIOUS, NEXT).page_position(
+                u16::try_from(self.shown_page() + 1).unwrap_or(u16::MAX),
+                u16::try_from(pages).unwrap_or(u16::MAX),
+            );
+        }
+        if listed.len() == 1 {
+            screen = screen.secondary(
+                "Send pictures from a computer with the Cobalt app or kobo sleep-picture add, or put photos in Frame.",
+            );
+        }
+        screen.build()
+    }
+
+    /// Whether the fit and logo choices are on the page: only for the
+    /// owner's own picture, since Cobalt's is drawn to the panel and has its
+    /// logo where it belongs.
+    fn offers_choices(&self) -> bool {
+        self.chosen
+            .as_deref()
+            .is_some_and(|chosen| chosen != COBALT)
+    }
+
+    /// Keeps the chosen tile in view when the pages change length under it.
+    fn turn_to_chosen(&mut self) {
+        let at = self
+            .listed
+            .iter()
+            .flatten()
+            .position(|candidate| Some(candidate.name.as_str()) == self.chosen.as_deref());
+        if let Some(at) = at {
+            self.page = at / self.per_page();
+        }
+    }
+
+    fn per_page(&self) -> usize {
+        if self.offers_choices() {
+            PER_PAGE_UNDER_CHOICES
+        } else {
+            PER_PAGE
+        }
+    }
+
+    /// The page being shown, kept inside the pages there are now: choosing
+    /// a picture of the owner's own makes the pages shorter.
+    fn shown_page(&self) -> usize {
+        self.page.min(self.pages() - 1)
+    }
+
+    fn pages(&self) -> usize {
+        self.listed
+            .as_ref()
+            .map_or(1, |listed| listed.len().div_ceil(self.per_page()).max(1))
+    }
+
+    fn preparing(&self) -> Option<&str> {
+        match (&self.reading, &self.writing) {
+            (Some((Reading::Choosing(name), _)), _) | (_, Some((name, _))) => Some(name),
+            _ => None,
+        }
+    }
+
+    fn take_list(&mut self, context: &mut Context, blobs: &[(String, u32)]) {
+        let mut listed = vec![Candidate {
+            name: COBALT.to_owned(),
+            label: "Cobalt".to_owned(),
+        }];
+        let has_manifest = blobs.iter().any(|(name, _)| name == FRAME_MANIFEST);
+        // Cobalt's own pictures next, in their order, so the choice on a
+        // reader with nothing else on it is still worth making.
+        listed.extend(
+            SHIPPED
+                .iter()
+                .filter(|(name, _)| blobs.iter().any(|(listed, _)| listed == name))
+                .map(|(name, title)| Candidate {
+                    name: (*name).to_owned(),
+                    label: (*title).to_owned(),
+                }),
+        );
+        let shipped = listed.len();
+        for (name, _) in blobs {
+            let own = name.starts_with(OWN_PREFIX) && is_picture(name);
+            let frame = name.starts_with(FRAME_PREFIX) && ends_with(name, ".png");
+            if own || frame {
+                listed.push(Candidate {
+                    name: name.clone(),
+                    label: label_from_name(name, &self.frame_names),
+                });
+            }
+        }
+        // The owner's own pictures before Frame's photos.
+        listed[shipped..].sort_by_key(|candidate| !candidate.name.starts_with(OWN_PREFIX));
+        self.listed = Some(listed);
+        self.turn_to_chosen();
+        if has_manifest && self.frame_names.is_empty() && self.reading.is_none() {
+            self.read(
+                context,
+                Reading::Manifest,
+                FRAME_MANIFEST.to_owned(),
+                64 * 1024,
+            );
+        }
+        self.pump(context);
+    }
+
+    /// Starts the next thumbnail this page needs, when nothing else is
+    /// reading or writing.
+    fn pump(&mut self, context: &mut Context) {
+        if self.reading.is_some() || self.writing.is_some() {
+            return;
+        }
+        let Some(listed) = &self.listed else {
+            return;
+        };
+        let wanted = listed
+            .iter()
+            .skip(self.shown_page() * self.per_page())
+            .take(self.per_page())
+            .map(|candidate| candidate.name.clone())
+            .find(|name| !self.thumbnails.contains_key(name) && !self.unreadable.contains(name));
+        match wanted {
+            Some(name) if name == COBALT => self.drawn_thumbnail(context),
+            Some(name) => self.read(context, Reading::Thumbnail(name.clone()), name, MOST_BYTES),
+            None => {}
+        }
+    }
+
+    fn read(&mut self, context: &mut Context, purpose: Reading, name: String, most: usize) {
+        let mut download = ShelfDownload::new(name).at_most(most);
+        download.start(context);
+        self.reading = Some((purpose, download));
+    }
+
+    fn choose(&mut self, context: &mut Context, name: &str) {
+        if self.busy() || self.chosen.as_deref() == Some(name) {
+            return;
+        }
+        self.trouble = None;
+        if name == COBALT {
+            context.shelf().remove(PREPARED);
+            context.store().save(CHOICE, COBALT);
+            self.chosen = Some(COBALT.to_owned());
+            self.turn_to_chosen();
+            return;
+        }
+        // A thumbnail on its way is dropped; it is read again afterwards.
+        self.reading = None;
+        self.read(
+            context,
+            Reading::Choosing(name.to_owned()),
+            name.to_owned(),
+            MOST_BYTES,
+        );
+    }
+
+    fn finish(&mut self, context: &mut Context, purpose: Reading, bytes: &[u8]) {
+        match purpose {
+            Reading::Manifest => {
+                self.frame_names = frame_names(bytes);
+                if let Some(listed) = &mut self.listed {
+                    for candidate in listed
+                        .iter_mut()
+                        .filter(|candidate| candidate.name != COBALT)
+                    {
+                        candidate.label = label_from_name(&candidate.name, &self.frame_names);
+                    }
+                }
+            }
+            Reading::Thumbnail(name) => match thumbnail(bytes, context, self.fit) {
+                Some((grey, width, height)) => {
+                    self.put_thumbnail(context, name, grey, width, height);
+                }
+                None => {
+                    self.unreadable.insert(name);
+                }
+            },
+            Reading::Choosing(name) => {
+                let metrics = context.metrics();
+                let prepared = prepare(
+                    bytes,
+                    (
+                        u32::try_from(metrics.width).unwrap_or(0),
+                        u32::try_from(metrics.height).unwrap_or(0),
+                    ),
+                    self.colour,
+                    self.fit,
+                    u32::try_from(metrics.screen_margin()).unwrap_or(0),
+                );
+                if let Some(picture) = prepared {
+                    let mut upload = ShelfUpload::new(PREPARED, picture.encode());
+                    upload.start(context);
+                    self.writing = Some((name, upload));
+                } else {
+                    self.unreadable.insert(name);
+                    self.trouble = Some("That picture could not be read.");
+                }
+            }
+        }
+    }
+
+    fn failed(&mut self, purpose: Reading, error: StoreError) {
+        match purpose {
+            Reading::Manifest => {}
+            Reading::Thumbnail(name) => {
+                self.unreadable.insert(name);
+            }
+            Reading::Choosing(name) => {
+                self.unreadable.insert(name);
+                self.trouble = Some(if error == StoreError::Missing {
+                    "That picture is no longer on the reader."
+                } else {
+                    "That picture could not be read."
+                });
+            }
+        }
+    }
+
+    /// Cobalt's own picture, drawn small: the same picture the reader shows,
+    /// drawn at the panel's size and then shrunk, so it looks like itself.
+    fn drawn_thumbnail(&mut self, context: &mut Context) {
+        let metrics = context.metrics();
+        let (width, height) = (metrics.width.max(1), metrics.height.max(1));
+        let mut surface = Surface::new(
+            usize::try_from(width).unwrap_or(1),
+            usize::try_from(height).unwrap_or(1),
+        );
+        // Drawn in grey: a thumbnail is a reminder of the picture, and grey
+        // is what every panel and every runtime takes.
+        kobo_sdk::draw_sleeping(&mut surface, false);
+        let small = kobo_image::Picture::from_grey(
+            u32::try_from(width).unwrap_or(1),
+            u32::try_from(height).unwrap_or(1),
+            surface.pixels,
+        )
+        .ok()
+        .and_then(|picture| {
+            let (box_width, box_height) = thumbnail_box(context);
+            picture.fit(box_width, box_height).ok()
+        });
+        match small {
+            Some(picture) => {
+                let (width, height) = (picture.width(), picture.height());
+                self.put_thumbnail(
+                    context,
+                    COBALT.to_owned(),
+                    picture.into_grey(),
+                    width,
+                    height,
+                );
+            }
+            None => {
+                self.unreadable.insert(COBALT.to_owned());
+            }
+        }
+        self.pump(context);
+    }
+
+    fn put_thumbnail(
+        &mut self,
+        context: &mut Context,
+        name: String,
+        grey: Vec<u8>,
+        width: u32,
+        height: u32,
+    ) {
+        let handle = PictureHandle(FIRST_HANDLE + self.next_handle);
+        self.next_handle = (self.next_handle + 1) % 0x100;
+        if let Some(picture) = context.put_picture(handle, width, height, grey) {
+            self.thumbnails.insert(name, picture);
+        } else {
+            self.unreadable.insert(name);
+        }
+    }
+}
+
+/// The action a tile sends: its blob's name, made into an action name.
+fn tile_action(name: &str) -> String {
+    format!("sleep-picture:{name}")
+}
+
+/// Whether `name` ends in `ending` in any case, as a computer may have named it.
+fn ends_with(name: &str, ending: &str) -> bool {
+    name.len() >= ending.len()
+        && name.as_bytes()[name.len() - ending.len()..].eq_ignore_ascii_case(ending.as_bytes())
+}
+
+fn is_picture(name: &str) -> bool {
+    [".png", ".jpg", ".jpeg"]
+        .iter()
+        .any(|ending| ends_with(name, ending))
+}
+
+/// What a tile is called: Frame's name for a photo where Frame has one,
+/// otherwise the file's name without its prefix and ending, with spaces
+/// where the name had dashes.
+fn label_from_name(name: &str, frame_names: &BTreeMap<String, String>) -> String {
+    if let Some((_, title)) = SHIPPED.iter().find(|(shipped, _)| *shipped == name) {
+        return (*title).to_owned();
+    }
+    let bare = name
+        .strip_prefix(OWN_PREFIX)
+        .or_else(|| name.strip_prefix(FRAME_PREFIX))
+        .unwrap_or(name);
+    let stem = bare.rsplit_once('.').map_or(bare, |(stem, _)| stem);
+    if name.starts_with(FRAME_PREFIX) {
+        if let Some(named) = frame_names.get(stem).filter(|named| !named.is_empty()) {
+            let named = named
+                .rsplit_once('.')
+                .map_or(named.as_str(), |(stem, _)| stem);
+            return named.to_owned();
+        }
+        return "Frame photo".to_owned();
+    }
+    let words = stem.replace(['-', '_'], " ");
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+/// Frame's names for its photos, from its manifest: a header line, then
+/// one line a photo of tab-separated id, digest, date, album and name.
+fn frame_names(manifest: &[u8]) -> BTreeMap<String, String> {
+    String::from_utf8_lossy(manifest)
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            Some(((*fields.first()?).to_owned(), (*fields.get(4)?).to_owned()))
+        })
+        .collect()
+}
+
+/// The box a thumbnail is fitted into: about a third of the panel each way,
+/// which is what a tile of three across has room for.
+fn thumbnail_box(context: &Context) -> (u32, u32) {
+    let metrics = context.metrics();
+    (
+        u32::try_from(metrics.width / 3).unwrap_or(1).max(1),
+        u32::try_from(metrics.height / 3).unwrap_or(1).max(1),
+    )
+}
+
+/// A small copy of what the panel would show: the panel's shape, covered
+/// or bordered as `fit` says, so the owner sees the crop or the border
+/// before choosing rather than after the reader sleeps.
+fn thumbnail(bytes: &[u8], context: &Context, fit: Fit) -> Option<(Vec<u8>, u32, u32)> {
+    let (width, height) = thumbnail_box(context);
+    let decoded = kobo_image::decode(bytes).ok()?;
+    let picture = match fit {
+        Fit::Fill => decoded.cover(width, height).ok()?,
+        Fit::Whole => {
+            // The border at the thumbnail's scale, so it keeps its share.
+            let panel = u32::try_from(context.metrics().width).unwrap_or(1).max(1);
+            let mat = u32::try_from(context.metrics().screen_margin()).unwrap_or(0) * width / panel;
+            bordered(&decoded, (width, height), mat.max(1)).ok()?
+        }
+    };
+    let (width, height) = (picture.width(), picture.height());
+    Some((picture.into_grey(), width, height))
+}
+
+/// Prepares `bytes` as the sleeping picture of a `width` by `height` panel:
+/// covering it, or whole inside a white border `mat` wide, then the greys
+/// reduced to sixteen with the grain spread rather than banded, and on a
+/// colour panel each colour channel set on one of the sixteen steps it
+/// shows.
+#[must_use]
+pub fn prepare(
+    bytes: &[u8],
+    (width, height): (u32, u32),
+    colour: bool,
+    fit: Fit,
+    mat: u32,
+) -> Option<ChosenPicture> {
+    let decoded = if colour {
+        kobo_image::decode_colour(bytes)
+    } else {
+        kobo_image::decode(bytes)
+    }
+    .ok()?;
+    let mut picture = match fit {
+        Fit::Fill => decoded.cover(width, height).ok()?,
+        Fit::Whole => bordered(&decoded, (width, height), mat).ok()?,
+    };
+    picture.dither(16);
+    let colour = picture.colour().map(|plane| {
+        plane
+            .iter()
+            .map(|channel| (channel + 8) / 17 * 17)
+            .collect()
+    });
+    Some(ChosenPicture {
+        width: usize::try_from(picture.width()).ok()?,
+        height: usize::try_from(picture.height()).ok()?,
+        grey: picture.grey().to_vec(),
+        colour,
+    })
+}
+
+/// All of `picture`, centred on a white panel inside a border `mat` wide,
+/// the border widening on the sides the picture does not reach. The same
+/// border Frame puts round a photo, so the two look alike.
+fn bordered(
+    picture: &kobo_image::Picture,
+    (width, height): (u32, u32),
+    mat: u32,
+) -> Result<kobo_image::Picture, kobo_image::ImageError> {
+    let mat = mat.min(width / 4).min(height / 4);
+    let inner = picture.fit_enlarging(width - 2 * mat, height - 2 * mat)?;
+    let left = (width - inner.width()) / 2;
+    let top = (height - inner.height()) / 2;
+    let place = |source: &[u8], depth: usize| {
+        let row = width as usize * depth;
+        let mut canvas = vec![u8::MAX; row * height as usize];
+        let line = inner.width() as usize * depth;
+        for (y, source_row) in source.chunks_exact(line).enumerate() {
+            let at = (top as usize + y) * row + left as usize * depth;
+            canvas[at..at + line].copy_from_slice(source_row);
+        }
+        canvas
+    };
+    match inner.colour() {
+        Some(rgb) => kobo_image::Picture::from_rgb(width, height, place(rgb, 3)),
+        None => kobo_image::Picture::from_grey(width, height, place(inner.grey(), 1)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(width: u32, height: u32, grey: u8) -> Vec<u8> {
+        kobo_image::encode_png_grey(width, height, &vec![grey; (width * height) as usize]).unwrap()
+    }
+
+    #[test]
+    fn a_chosen_picture_is_prepared_at_the_panels_size_on_its_sixteen_greys() {
+        let picture =
+            prepare(&png(400, 300, 100), (1072, 1448), false, Fit::Fill, 47).expect("prepared");
+        assert_eq!((picture.width, picture.height), (1072, 1448));
+        assert!(picture.colour.is_none());
+        assert!(picture.grey.iter().all(|grey| grey % 17 == 0));
+    }
+
+    #[test]
+    fn a_whole_picture_keeps_a_white_border_round_it_and_fills_none_of_it() {
+        let picture =
+            prepare(&png(400, 300, 0), (1072, 1448), false, Fit::Whole, 47).expect("prepared");
+        assert_eq!((picture.width, picture.height), (1072, 1448));
+        let at = |x: usize, y: usize| picture.grey[y * 1072 + x];
+        // The border at every edge, wider above and below a wide picture.
+        assert_eq!(at(10, 724), u8::MAX);
+        assert_eq!(at(1061, 724), u8::MAX);
+        assert_eq!(at(536, 300), u8::MAX);
+        // The picture in the middle.
+        assert_eq!(at(536, 724), 0);
+    }
+
+    #[test]
+    fn moving_the_logo_keeps_the_choice_and_changing_the_fit_prepares_the_picture_again() {
+        let mut picker = Picker {
+            chosen: Some("picture-tree.jpg".to_owned()),
+            ..Picker::default()
+        };
+        let mut context = Context::default();
+        picker.on_shelf(
+            &mut context,
+            &StoreResult::Shelf(vec![("picture-tree.jpg".to_owned(), 10)]),
+        );
+        picker.reading = None;
+        let _ = context.take_commands();
+        assert!(picker.on_action(&mut context, action_id("sleep-picture-logo-top")));
+        let commands = context.take_commands();
+        assert_eq!(saves(&commands), [(LOGO.to_owned(), "top".to_owned())]);
+        assert!(!format!("{commands:?}").contains("ShelfRead"));
+        assert!(picker.on_action(&mut context, action_id("sleep-picture-whole")));
+        let commands = context.take_commands();
+        assert_eq!(saves(&commands), [(FIT.to_owned(), "whole".to_owned())]);
+        assert!(format!("{commands:?}").contains("ShelfRead"));
+        assert!(picker.busy());
+    }
+
+    fn saves(commands: &[kobo_sdk::Command]) -> Vec<(String, String)> {
+        commands
+            .iter()
+            .filter_map(|command| match command {
+                kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Save { key, value }) => {
+                    Some((key.clone(), String::from_utf8_lossy(value).into_owned()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_fit_and_logo_choices_show_only_for_the_owners_own_picture() {
+        let mut picker = Picker::default();
+        let mut context = Context::default();
+        picker.on_load(
+            CHOICE,
+            &StoreResult::Loaded {
+                key: CHOICE.to_owned(),
+                value: Some(b"cobalt".to_vec()),
+            },
+        );
+        picker.on_shelf(&mut context, &StoreResult::Shelf(Vec::new()));
+        assert!(!format!("{:?}", picker.screen()).contains("With border"));
+        picker.chosen = Some("picture-tree.jpg".to_owned());
+        let drawn = format!("{:?}", picker.screen());
+        assert!(drawn.contains("With border") && drawn.contains("Towards top"));
+    }
+
+    #[test]
+    fn something_that_is_not_a_picture_is_not_prepared() {
+        assert!(prepare(b"not a picture", (1072, 1448), false, Fit::Fill, 47).is_none());
+    }
+
+    #[test]
+    fn tiles_are_named_by_frame_where_it_has_a_name_and_by_the_file_otherwise() {
+        let names = frame_names(b"cobalt-frame-v1\nab12\tx\t2026\t\tHarbour at dusk.jpg\n");
+        assert_eq!(label_from_name("frame.ab12.png", &names), "Harbour at dusk");
+        assert_eq!(label_from_name("frame.cd34.png", &names), "Frame photo");
+        // Frame's names never rename the pictures Cobalt ships.
+        assert_eq!(
+            label_from_name("cobalt.great-wave.jpg", &names),
+            "The Great Wave"
+        );
+        assert_eq!(
+            label_from_name("picture-kitchen-window.jpg", &names),
+            "Kitchen window"
+        );
+    }
+
+    #[test]
+    fn cobalts_pictures_come_first_then_the_owners_then_frames() {
+        let mut picker = Picker::default();
+        let mut context = Context::default();
+        picker.on_shelf(
+            &mut context,
+            &StoreResult::Shelf(vec![
+                ("cobalt.earthrise.jpg".to_owned(), 10),
+                ("cobalt.great-wave.jpg".to_owned(), 10),
+                ("cobalt.unknown.jpg".to_owned(), 10),
+                ("frame.ab12.png".to_owned(), 10),
+                ("frame.fit.v1".to_owned(), 10),
+                ("picture-tree.jpg".to_owned(), 10),
+                ("sleep-picture".to_owned(), 10),
+            ]),
+        );
+        let names: Vec<&str> = picker
+            .listed
+            .iter()
+            .flatten()
+            .map(|candidate| candidate.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "cobalt",
+                "cobalt.great-wave.jpg",
+                "cobalt.earthrise.jpg",
+                "picture-tree.jpg",
+                "frame.ab12.png"
+            ]
+        );
+    }
+
+    #[test]
+    fn choosing_cobalt_removes_the_prepared_picture_and_keeps_the_choice() {
+        let mut picker = Picker {
+            chosen: Some("picture-tree.jpg".to_owned()),
+            ..Picker::default()
+        };
+        let mut context = Context::default();
+        picker.on_shelf(&mut context, &StoreResult::Shelf(Vec::new()));
+        let _ = context.take_commands();
+        assert!(picker.on_action(&mut context, action_id(&tile_action(COBALT))));
+        let commands = format!("{:?}", context.take_commands());
+        assert!(commands.contains("ShelfRemove"), "{commands}");
+        assert!(commands.contains("sleep-picture-choice"), "{commands}");
+        assert_eq!(picker.summary(), "Cobalt");
+    }
+}

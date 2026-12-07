@@ -1741,6 +1741,7 @@ name = "kobo-settings"
 version = "0.3.59"
 dependencies = [
  "kobo-app-store",
+ "kobo-image",
  "kobo-json",
  "kobo-policy",
  "kobo-sdk",

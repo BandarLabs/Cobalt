@@ -115,6 +115,31 @@ fn app_data_root(name: &str) -> PathBuf {
     Path::new(DATA_ROOT).join(name)
 }
 
+/// The prefix Frame's photos carry on Settings' shelf.
+const SETTINGS_FRAME_WINDOW: &str = "frame.";
+
+/// The prefix the pictures Cobalt ships carry on Settings' shelf.
+const SETTINGS_SHIPPED_WINDOW: &str = "cobalt.";
+
+/// Where the release puts the pictures it ships, under [`COBALT_ROOT`].
+const SHIPPED_WALLPAPERS: &str = "wallpapers";
+
+/// The blob on Settings' shelf that holds the owner's sleeping picture,
+/// prepared for this panel when it was chosen.
+const SLEEPING_PICTURE: &str = "sleep-picture";
+
+/// The owner's own sleeping picture, if they chose one and it is readable.
+/// Read at every sleep rather than kept, so a choice made a moment ago is
+/// the one shown and a removed one is not.
+fn chosen_sleeping_picture(settings_shelf: &Path) -> Option<kobo_ui::ChosenPicture> {
+    let path = kobo_policy::shelf::Shelf::new(settings_shelf).published_path(SLEEPING_PICTURE)?;
+    kobo_ui::ChosenPicture::decode(&fs::read(path).ok()?)
+}
+
+/// Where Settings keeps the owner's choice of where the logo sits on their
+/// picture, under [`COBALT_ROOT`].
+const SLEEPING_LOGO_FILE: &str = "state/settings/sleep-picture-logo";
+
 /// The panel metrics a screen is drawn and hit-tested with.
 ///
 /// A screen may ask for a text size other than the reader's own, a reader
@@ -5749,7 +5774,18 @@ fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    kobo_ui::draw_sleeping(&mut surface, display.colour().is_some());
+    let colour = display.colour().is_some();
+    let chosen = chosen_sleeping_picture(&app_data_root("settings"));
+    if !chosen.as_ref().is_some_and(|picture| {
+        let place = kobo_ui::LogoPlace::from_kept(
+            fs::read(Path::new(COBALT_ROOT).join(SLEEPING_LOGO_FILE))
+                .ok()
+                .as_deref(),
+        );
+        kobo_ui::draw_chosen(&mut surface, picture, colour, place)
+    }) {
+        kobo_ui::draw_sleeping(&mut surface, colour);
+    }
     if let Err(why) =
         Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)
     {
@@ -6649,7 +6685,18 @@ fn start_application(
         // the one place a reinstall does not wipe. An application that never
         // saves creates nothing here.
         store: kobo_policy::store::Store::new(Path::new(STATE_ROOT).join(&name)),
-        shelf: kobo_policy::shelf::Shelf::new(shelf_root),
+        shelf: if name == "settings" {
+            // Settings offers Frame's photos and the pictures Cobalt ships
+            // as the sleeping picture, so it reads both, and only reads them.
+            kobo_policy::shelf::Shelf::new(shelf_root)
+                .with_window(SETTINGS_FRAME_WINDOW, Path::new(DATA_ROOT).join("frame"))
+                .with_window(
+                    SETTINGS_SHIPPED_WINDOW,
+                    Path::new(COBALT_ROOT).join(SHIPPED_WALLPAPERS),
+                )
+        } else {
+            kobo_policy::shelf::Shelf::new(shelf_root)
+        },
         name,
         path: path.to_path_buf(),
         jail,

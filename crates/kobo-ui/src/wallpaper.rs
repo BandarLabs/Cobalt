@@ -171,6 +171,177 @@ pub fn draw_sleeping(surface: &mut Surface, colour: bool) {
     draw_caption(surface);
 }
 
+/// The first bytes of a chosen sleeping picture, and its version.
+const CHOSEN_MAGIC: [u8; 4] = *b"CSP1";
+
+/// A picture the owner chose to show while the reader sleeps, already the
+/// panel's size and already on the panel's levels: sixteen greys, and on a
+/// colour panel colours whose channels are multiples of seventeen.
+///
+/// It is prepared when it is chosen, by Settings or by the computer, never
+/// when the reader goes to sleep. Sleep has to be quick and certain, and the
+/// runtime has no image decoder of its own: copying prepared pixels is the
+/// one thing that cannot fail half way or take seconds on a single core.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChosenPicture {
+    pub width: usize,
+    pub height: usize,
+    /// One byte a pixel, row by row.
+    pub grey: Vec<u8>,
+    /// Three bytes a pixel, for a colour panel. A picture without it shows
+    /// in grey on any panel.
+    pub colour: Option<Vec<u8>>,
+}
+
+impl ChosenPicture {
+    /// The bytes kept on the reader: the magic, the width and the height as
+    /// little-endian `u16`, a byte saying whether colour follows, the grey
+    /// plane, then the colour plane if there is one.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let colour = self.colour.as_deref().unwrap_or_default();
+        let mut bytes = Vec::with_capacity(9 + self.grey.len() + colour.len());
+        bytes.extend_from_slice(&CHOSEN_MAGIC);
+        bytes.extend_from_slice(&u16::try_from(self.width).unwrap_or(0).to_le_bytes());
+        bytes.extend_from_slice(&u16::try_from(self.height).unwrap_or(0).to_le_bytes());
+        bytes.push(u8::from(self.colour.is_some()));
+        bytes.extend_from_slice(&self.grey);
+        bytes.extend_from_slice(colour);
+        bytes
+    }
+
+    /// Reads [`Self::encode`]'s bytes back. Anything that is not exactly
+    /// that, a truncated file included, is no picture, so a bad file costs
+    /// the owner their own picture for one sleep and never a broken screen.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let header = bytes.get(..9)?;
+        if header[..4] != CHOSEN_MAGIC {
+            return None;
+        }
+        let width = usize::from(u16::from_le_bytes([header[4], header[5]]));
+        let height = usize::from(u16::from_le_bytes([header[6], header[7]]));
+        let has_colour = match header[8] {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let area = width.checked_mul(height).filter(|area| *area > 0)?;
+        let body = &bytes[9..];
+        let expected = if has_colour { area * 4 } else { area };
+        if body.len() != expected {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            grey: body[..area].to_vec(),
+            colour: has_colour.then(|| body[area..].to_vec()),
+        })
+    }
+}
+
+/// Where the logo sits on the owner's own picture.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LogoPlace {
+    /// Near the top edge.
+    Top,
+    /// Near the bottom edge, where the drawn picture writes its word.
+    #[default]
+    Bottom,
+}
+
+impl LogoPlace {
+    /// The kept choice, `top` or `bottom`. Anything else, or nothing, is
+    /// the bottom, so a damaged file moves the logo at worst.
+    #[must_use]
+    pub fn from_kept(kept: Option<&[u8]>) -> Self {
+        match kept.map(<[u8]>::trim_ascii) {
+            Some(b"top") => Self::Top,
+            _ => Self::Bottom,
+        }
+    }
+
+    #[must_use]
+    pub const fn kept(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
+/// How much of the panel's width the logo takes on the owner's picture: a
+/// little smaller than on the drawn picture, which is all logo, and still
+/// the first thing seen.
+const CHOSEN_LOGO_SHARE: f32 = 0.6;
+
+/// How far the logo's plate stands from the edge it is near, as a share of
+/// the panel's height, so it sits in the same place on every reader. The
+/// two places mirror each other.
+const CHOSEN_EDGE_SHARE: f32 = 0.06;
+
+/// Puts the owner's own picture over the whole of `surface`, with the logo
+/// and the drawn picture's word on a dark plate near the edge `place` says,
+/// so a sleeping reader still says what it is and that it is asleep.
+///
+/// The plate is there because a light photograph would swallow the light
+/// lettering. Everything about it is a share of the panel, so it looks the
+/// same on every reader. Returns false, drawing nothing, when the picture
+/// was prepared for another panel size: the caller then draws the usual
+/// picture.
+pub fn draw_chosen(
+    surface: &mut Surface,
+    picture: &ChosenPicture,
+    colour: bool,
+    place: LogoPlace,
+) -> bool {
+    if picture.width != surface.width
+        || picture.height != surface.height
+        || picture.grey.len() != surface.pixels.len()
+    {
+        return false;
+    }
+    surface.pixels.copy_from_slice(&picture.grey);
+    surface.chroma = if colour { picture.colour.clone() } else { None };
+    let (width, height) = (pixels(surface.width), pixels(surface.height));
+    let scale = width * CHOSEN_LOGO_SHARE / pixels(LOGO.0);
+    let (logo_width, logo_height) = (whole(pixels(LOGO.0) * scale), whole(pixels(LOGO.1) * scale));
+    let (across, tall) = measure_text_in(SLEEPING, FontSize::Body, Face::Text);
+    let pad = usize::try_from(tall).unwrap_or(0);
+    let gap = pad / 2;
+    let plate_size = (
+        logo_width + pad * 2,
+        logo_height + gap + usize::try_from(tall).unwrap_or(0) + pad * 2,
+    );
+    let edge = whole(height * CHOSEN_EDGE_SHARE);
+    let plate_top = match place {
+        LogoPlace::Top => edge,
+        LogoPlace::Bottom => surface.height.saturating_sub(edge + plate_size.1),
+    };
+    let plate_left = surface.width.saturating_sub(plate_size.0) / 2;
+    fill(surface, (plate_left, plate_top), plate_size, [SHADOW; 3]);
+    let logo_top = plate_top + pad;
+    draw_logo_at(surface, (plate_left + pad, logo_top), scale, colour);
+    let word_top = logo_top + logo_height + gap;
+    draw_word(
+        surface,
+        (i32::try_from(surface.width).unwrap_or(i32::MAX) - across) / 2,
+        i32::try_from(word_top).unwrap_or(i32::MAX),
+    );
+    true
+}
+
+/// A length in whole pixels.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "lengths here are positive and a few thousand pixels at most"
+)]
+fn whole(length: f32) -> usize {
+    length.round().max(0.0) as usize
+}
+
 /// The lit atoms, and where the light falls on them.
 struct Field {
     /// An atom's radius in pixels.
@@ -310,14 +481,23 @@ fn draw_logo(surface: &mut Surface, colour: bool) {
         (LOGO.0 * unit + border * 2, LOGO.1 * unit + border * 2),
         [SHADOW; 3],
     );
+    draw_logo_at(surface, (left, top), pixels(unit), colour);
+}
+
+/// Draws the logo with its top left at `(left, top)`, `scale` pixels to a
+/// logo unit. Each edge is rounded to a pixel on its own, so at a scale
+/// that is not whole the strokes differ by a pixel at most and every edge
+/// is still sharp.
+fn draw_logo_at(surface: &mut Surface, (left, top): (usize, usize), scale: f32, colour: bool) {
     let band = if colour { COBALT_BLUE } else { [GREY_BAND; 3] };
     let ink = if colour { COBALT_BLUE } else { [0; 3] };
     let paper = [u8::MAX; 3];
+    let at = |units: usize| whole(pixels(units) * scale);
     let mut put = |(x, y, across, down): (usize, usize, usize, usize), rgb| {
         fill(
             surface,
-            (left + x * unit, top + y * unit),
-            (across * unit, down * unit),
+            (left + at(x), top + at(y)),
+            (at(x + across) - at(x), at(y + down) - at(y)),
             rgb,
         );
     };
@@ -358,21 +538,26 @@ fn draw_caption(surface: &mut Surface) {
     let width = i32::try_from(surface.width).unwrap_or(i32::MAX);
     let height = i32::try_from(surface.height).unwrap_or(i32::MAX);
     let (across, _) = measure_text_in(SLEEPING, FontSize::Body, Face::Text);
-    let whole = Rect {
+    draw_word(surface, (width - across) / 2, height - height * 9 / 100);
+}
+
+/// Writes the word with its top left at `(x, y)`.
+fn draw_word(surface: &mut Surface, x: i32, y: i32) {
+    let panel = Rect {
         x: 0,
         y: 0,
-        width,
-        height,
+        width: i32::try_from(surface.width).unwrap_or(i32::MAX),
+        height: i32::try_from(surface.height).unwrap_or(i32::MAX),
     };
     draw_text_in(
         surface,
         SLEEPING,
-        (width - across) / 2,
-        height - height * 9 / 100,
+        x,
+        y,
         FontSize::Body,
         Face::Text,
         CAPTION,
-        whole,
+        panel,
     );
 }
 
@@ -411,6 +596,165 @@ mod tests {
             "the corners are not darker"
         );
         assert!(mean(CLARA.0 - 60, CLARA.1 - 60) < beside_the_logo / 2);
+    }
+
+    fn chosen(colour: bool) -> ChosenPicture {
+        let area = CLARA.0 * CLARA.1;
+        ChosenPicture {
+            width: CLARA.0,
+            height: CLARA.1,
+            grey: vec![255; area],
+            colour: colour.then(|| vec![255; area * 3]),
+        }
+    }
+
+    #[test]
+    fn a_chosen_picture_survives_being_kept_and_a_damaged_one_is_no_picture() {
+        for colour in [false, true] {
+            let picture = chosen(colour);
+            let bytes = picture.encode();
+            assert_eq!(ChosenPicture::decode(&bytes), Some(picture));
+            assert_eq!(ChosenPicture::decode(&bytes[..bytes.len() - 1]), None);
+            let mut extra = bytes.clone();
+            extra.push(0);
+            assert_eq!(ChosenPicture::decode(&extra), None);
+            let mut wrong = bytes;
+            wrong[0] = b'X';
+            assert_eq!(ChosenPicture::decode(&wrong), None);
+        }
+        assert_eq!(ChosenPicture::decode(b"CSP1"), None);
+    }
+
+    /// The rows the dark plate covers in the middle column.
+    fn plate_rows(surface: &Surface) -> (usize, usize) {
+        let x = surface.width / 2;
+        let rows: Vec<usize> = (0..surface.height)
+            .filter(|y| surface.pixels[y * surface.width + x] != u8::MAX)
+            .collect();
+        (rows[0], rows[rows.len() - 1])
+    }
+
+    #[test]
+    fn a_chosen_picture_fills_the_panel_and_keeps_the_logo_and_word_on_a_dark_plate() {
+        let mut surface = Surface::new(CLARA.0, CLARA.1);
+        assert!(draw_chosen(
+            &mut surface,
+            &chosen(false),
+            false,
+            LogoPlace::Bottom
+        ));
+        // The picture everywhere but the plate.
+        assert_eq!(grey_at(&surface, 0, 0), 255);
+        assert_eq!(grey_at(&surface, CLARA.0 - 1, CLARA.1 / 2), 255);
+        let (top, bottom) = plate_rows(&surface);
+        assert!(top > CLARA.1 / 2, "the plate is not near the bottom");
+        assert_eq!(grey_at(&surface, CLARA.0 / 2, top), SHADOW);
+        // The logo's band, and the word light on the dark under it.
+        let band = (top..bottom).any(|y| grey_at(&surface, CLARA.0 / 2, y) == GREY_BAND);
+        assert!(band, "no logo on the plate");
+        let word = (bottom - 60..bottom)
+            .flat_map(|y| surface.pixels[y * CLARA.0..(y + 1) * CLARA.0].to_vec())
+            .any(|grey| grey > 200 && grey < 255);
+        assert!(word, "no word under the logo");
+    }
+
+    #[test]
+    fn the_logo_at_the_top_stands_as_far_from_the_top_as_it_does_from_the_bottom() {
+        let mut low = Surface::new(CLARA.0, CLARA.1);
+        let mut high = Surface::new(CLARA.0, CLARA.1);
+        assert!(draw_chosen(
+            &mut low,
+            &chosen(false),
+            false,
+            LogoPlace::Bottom
+        ));
+        assert!(draw_chosen(
+            &mut high,
+            &chosen(false),
+            false,
+            LogoPlace::Top
+        ));
+        let (low_top, low_bottom) = plate_rows(&low);
+        let (high_top, high_bottom) = plate_rows(&high);
+        assert_eq!(high_bottom - high_top, low_bottom - low_top);
+        assert!((CLARA.1 - 1 - low_bottom).abs_diff(high_top) <= 1);
+    }
+
+    #[test]
+    fn the_logo_takes_the_same_share_of_every_panel() {
+        for (width, height) in [
+            (1072, 1448),
+            (1264, 1680),
+            (1404, 1872),
+            (758, 1024),
+            (1680, 1264),
+        ] {
+            let mut surface = Surface::new(width, height);
+            let picture = ChosenPicture {
+                width,
+                height,
+                grey: vec![255; width * height],
+                colour: None,
+            };
+            assert!(draw_chosen(
+                &mut surface,
+                &picture,
+                false,
+                LogoPlace::Bottom
+            ));
+            let (top, _) = plate_rows(&surface);
+            let row = &surface.pixels[(top + 2) * width..(top + 3) * width];
+            let plate = row.iter().filter(|grey| **grey != 255).count();
+            // Between three fifths and seven tenths of the width.
+            assert!(
+                plate * 10 >= width * 6 && plate * 10 < width * 7,
+                "{plate} of {width}"
+            );
+            let edge = height - 1 - plate_rows(&surface).1;
+            assert!(edge.abs_diff(height * 6 / 100) <= 1, "{edge} on {height}");
+        }
+    }
+
+    #[test]
+    fn a_kept_logo_place_is_read_back_and_anything_else_is_the_bottom() {
+        assert_eq!(LogoPlace::from_kept(Some(b"top\n")), LogoPlace::Top);
+        assert_eq!(
+            LogoPlace::from_kept(Some(LogoPlace::Bottom.kept().as_bytes())),
+            LogoPlace::Bottom
+        );
+        assert_eq!(LogoPlace::from_kept(Some(b"sideways")), LogoPlace::Bottom);
+        assert_eq!(LogoPlace::from_kept(None), LogoPlace::Bottom);
+    }
+
+    #[test]
+    fn a_picture_prepared_for_another_panel_is_not_drawn() {
+        let mut surface = Surface::new(1264, 1680);
+        assert!(!draw_chosen(
+            &mut surface,
+            &chosen(false),
+            false,
+            LogoPlace::Bottom
+        ));
+        assert!(surface.pixels.iter().all(|grey| *grey == surface.pixels[0]));
+    }
+
+    #[test]
+    fn colour_is_shown_only_on_a_panel_that_shows_it() {
+        let mut surface = Surface::new(CLARA.0, CLARA.1);
+        assert!(draw_chosen(
+            &mut surface,
+            &chosen(true),
+            false,
+            LogoPlace::Top
+        ));
+        assert!(surface.chroma.is_none());
+        assert!(draw_chosen(
+            &mut surface,
+            &chosen(true),
+            true,
+            LogoPlace::Top
+        ));
+        assert!(surface.chroma.is_some());
     }
 
     #[test]
