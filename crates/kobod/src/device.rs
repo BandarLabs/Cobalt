@@ -228,6 +228,12 @@ const START_GRACE: Duration = Duration::from_secs(45);
 /// which meant the panel was taken away from somebody in the middle of using
 /// it. It is now a backstop rather than a policy: a session ends when the
 /// reader asks to go back, or when nothing has happened for [`IDLE_LIMIT`].
+///
+/// It counts from the owner's last touch or key, not from the start. Counted
+/// from the start it ended a session two hours in however busy the owner was,
+/// so somebody writing for an evening was put back in the reader mid-sentence.
+/// What it is for is a session that keeps itself awake with nobody there, an
+/// application repainting forever, and that has no owner touching it.
 const MAX_SESSION: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long the panel may sit with nothing happening before the reader gets it
 /// back.
@@ -1019,7 +1025,8 @@ enum Event {
 pub struct Limits {
     /// Ends the session when nothing has happened for this long.
     pub idle: Duration,
-    /// Ends the session however busy it is.
+    /// Ends the session this long after the owner last touched it, however
+    /// busy its applications keep it.
     pub ceiling: Duration,
 }
 
@@ -3410,6 +3417,7 @@ fn host_applications(
                 // ever heard of one.
                 Ok(Event::Key(press)) => {
                     last_activity = Instant::now();
+                    ceiling = last_activity + limits.ceiling;
                     wake_watch.owner();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
@@ -3624,6 +3632,7 @@ fn host_applications(
                 }
                 Ok(Event::Touch(event)) => {
                     last_activity = Instant::now();
+                    ceiling = last_activity + limits.ceiling;
                     wake_watch.owner();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
@@ -5130,7 +5139,7 @@ fn host_applications(
                                 }
                             }
                             Slept::Rested(rested) => {
-                                println!("rested on the cable for {}", how_long(rested));
+                                println!("rested for {}", how_long(rested));
                                 slept = true;
                                 wake_watch.woke(
                                     u64::try_from(navigation_started.elapsed().as_millis())
@@ -5157,7 +5166,12 @@ fn host_applications(
                                 ));
                             }
                         }
+                        // A rest on a cable keeps the clock running for as
+                        // long as the reader lies there, a night of charging
+                        // included, and the press that ends it is the owner
+                        // back, so the session limit starts again from here.
                         last_activity = Instant::now();
+                        ceiling = last_activity + limits.ceiling;
                         continue;
                     }
                     if let Err(why) = in_place {

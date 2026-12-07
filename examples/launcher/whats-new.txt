@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.58
-Send to Kobo: pages that need a browser to show text are read in one.
-Sent list: the Mac app lists what was sent and what failed.
-Preprints: sort sits beside the date, below search results.
-Updates: kobo update also updates the Mac app.
+0.3.59
+Sleep in Cobalt: switched on in Settings, Battery, the power button sleeps without leaving Cobalt.
+Sleeping picture: a Cobalt picture shows while the reader sleeps, in colour on colour readers.
+On a cable: the reader rests on that picture instead of restarting, and sleeps once unplugged.
+Long sessions: two hours of writing or reading no longer sends you back to the Kobo reader.
