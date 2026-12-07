@@ -3498,14 +3498,17 @@ fn host_applications(
                         "{} exited after {} screens",
                         gone.name, gone.painted
                     ));
-                    stop_hosted(gone);
                     if id == front {
                         // The first application ending ends the session: there
                         // is nothing behind it but the reader.
                         let Some(home_id) = id_of_path(&apps, &home) else {
+                            stop_hosted(gone);
                             return Ok(finish(&apps, &visited, "the launcher exited"));
                         };
-                        front = switch_to(
+                        // The launcher is drawn before what is left of the
+                        // application is cleared away. See the same order
+                        // where an application closes itself.
+                        let shown = switch_to(
                             &mut apps,
                             front,
                             home_id,
@@ -3515,7 +3518,11 @@ fn host_applications(
                             &mut panel,
                             &home,
                             &mut status,
-                        )?;
+                        );
+                        stop_hosted(gone);
+                        front = shown?;
+                    } else {
+                        stop_hosted(gone);
                     }
                 }
                 // Typing is somebody using the reader, so it restarts the
@@ -5027,15 +5034,22 @@ fn host_applications(
                                 gone.name, gone.painted
                             ));
                             let was_front = gone.id == front;
-                            stop_hosted(gone);
                             if ending {
+                                stop_hosted(gone);
                                 return Ok(finish(&apps, &visited, "the launcher was closed"));
                             }
                             if was_front {
                                 let Some(home_id) = id_of_path(&apps, &home) else {
+                                    stop_hosted(gone);
                                     return Ok(finish(&apps, &visited, "the launcher is gone"));
                                 };
-                                front = switch_to(
+                                // The launcher is drawn first and the
+                                // application cleared away after. Stopping it
+                                // joins its tasks, waits for the process to
+                                // end and removes its jail, and an application
+                                // that closes itself on Back held the panel on
+                                // its own last screen for all of that.
+                                let shown = switch_to(
                                     &mut apps,
                                     front,
                                     home_id,
@@ -5045,7 +5059,11 @@ fn host_applications(
                                     &mut panel,
                                     &home,
                                     &mut status,
-                                )?;
+                                );
+                                stop_hosted(gone);
+                                front = shown?;
+                            } else {
+                                stop_hosted(gone);
                             }
                         }
                         Message::Launch { name: wanted } => {
@@ -6163,7 +6181,7 @@ fn app_link_result(
     result.unwrap_or_else(kobo_protocol::DeviceResult::Failed)
 }
 
-/// What this build is running on, read from the hardware right now.
+/// What this build is running on, as the hardware itself reports it.
 ///
 /// `None` when the probe finds no matching profile, which is what happens on
 /// a development host; the policy's simulator answer stands there, and its
@@ -6171,7 +6189,23 @@ fn app_link_result(
 /// come from the same files the startup identification read, so a value that
 /// is missing here was missing there too and is shown as absent rather than
 /// invented.
+///
+/// Probed once and kept. None of it can change while the runtime is up, and
+/// the launcher asks every time it is handed the panel, so probing each time
+/// walked sysfs, queried the framebuffer and opened the touch node on the one
+/// thread that answers touches, right after every return to the launcher. A
+/// probe that fails is not kept, so a reader that could not be read at first
+/// is asked again.
 fn read_identity() -> Option<kobo_protocol::DeviceIdentity> {
+    static KEPT: std::sync::OnceLock<kobo_protocol::DeviceIdentity> = std::sync::OnceLock::new();
+    if let Some(identity) = KEPT.get() {
+        return Some(identity.clone());
+    }
+    let identity = probe_identity()?;
+    Some(KEPT.get_or_init(|| identity).clone())
+}
+
+fn probe_identity() -> Option<kobo_protocol::DeviceIdentity> {
     let snapshot = kobo_hal::probe_device().ok()?;
     let profile = kobo_profile::identify_profile(&snapshot)?;
     Some(kobo_protocol::DeviceIdentity {

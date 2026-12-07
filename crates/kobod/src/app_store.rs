@@ -571,7 +571,7 @@ pub fn resolve_launch(root: &Path, id: &str) -> Result<PathBuf, String> {
         if safe_directory(&directory)
             .map_err(|error| format!("read application {id}: {error:?}"))?
         {
-            let manifest = read_installed_manifest(&directory, id, &key)
+            let manifest = read_installed_or_kept(root, &directory, id, &key)
                 .map_err(|error| format!("installed application {id} is invalid: {error:?}"))?;
             return Ok(app_binary(root, manifest.id()));
         }
@@ -630,7 +630,7 @@ fn resolve_checked(
     let directory = apps_root(root).join(id);
     if safe_directory(&directory).map_err(|error| format!("read application {id}: {error:?}"))? {
         let manifest = match check {
-            Check::Full => read_installed_manifest(&directory, id, key),
+            Check::Full => read_installed_or_kept(root, &directory, id, key),
             Check::Listing => read_listed_manifest(&directory, id, key),
         }
         .map_err(|error| format!("installed application {id} is invalid: {error:?}"))?;
@@ -680,16 +680,30 @@ fn admit_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<Admitted
         return Err(format!("no application named {id} is installed"));
     }
     let invalid = |error: DeviceError| format!("installed application {id} is invalid: {error:?}");
-    let manifest = read_signed_manifest(&directory, id, key).map_err(invalid)?;
-    let binary = fs::read(app_binary(root, id))
-        .map_err(|error| invalid(installed_component_read_error(&error)))?;
-    if !binary_matches(&manifest, &binary) {
-        return Err(invalid(DeviceError::Integrity));
+    let read = || -> Result<Admitted, DeviceError> {
+        let manifest = read_signed_manifest(&directory, id, key)?;
+        let binary = fs::read(app_binary(root, id))
+            .map_err(|error| installed_component_read_error(&error))?;
+        if !binary_matches(&manifest, &binary) {
+            return Err(DeviceError::Integrity);
+        }
+        Ok(Admitted {
+            declared: manifest.declared_capabilities().clone(),
+            binary,
+        })
+    };
+    match read() {
+        Ok(admitted) => Ok(admitted),
+        // The bytes are wrong under the right length, or would not be read
+        // at all, neither of which recovery looks for. The version an update
+        // kept is run instead when it verifies, so a binary that rotted on
+        // the card costs the owner one version and not the application. With
+        // no such copy the first failure is what is reported.
+        Err(failure) => match restore_kept_copy(root, id, key) {
+            Ok(true) => read().map_err(invalid),
+            _ => Err(invalid(failure)),
+        },
     }
-    Ok(Admitted {
-        declared: manifest.declared_capabilities().clone(),
-        binary,
-    })
 }
 
 #[cfg(test)]
@@ -1158,13 +1172,13 @@ fn installed_manifest_checked(
     if !kobo_protocol::valid_app_id(id) || kobo_app_store::is_public_reserved_app_id(id) {
         return Err(DeviceError::InvalidInput);
     }
-    recover_interrupted_transaction_checked(root, id, key, check)?;
+    recover_interrupted_transaction(root, id, key)?;
     let directory = apps_root(root).join(id);
     if !safe_directory(&directory)? {
         return Err(DeviceError::NotFound);
     }
     match check {
-        Check::Full => read_installed_manifest(&directory, id, key),
+        Check::Full => read_installed_or_kept(root, &directory, id, key),
         Check::Listing => read_listed_manifest(&directory, id, key),
     }
 }
@@ -1244,26 +1258,6 @@ fn recover_interrupted_transaction(
     id: &str,
     key: &Ed25519PublicKey,
 ) -> Result<(), DeviceError> {
-    recover_interrupted_transaction_checked(root, id, key, Check::Full)
-}
-
-/// Puts back a verified earlier copy when the live folder is missing or does
-/// not pass `check`.
-///
-/// A listing asks with [`Check::Listing`], so a live folder beside a kept
-/// previous copy is judged the way the listing judges every other folder:
-/// signature, manifest and binary length. Every update keeps the copy it
-/// replaced, so with the full check the launcher's first listing read and
-/// hashed every installed binary, about ten seconds on a single-core reader
-/// before its first screen. A binary damaged without changing its length is
-/// still caught, by the full check launch makes before running it, which
-/// recovers from the earlier copy at that point.
-fn recover_interrupted_transaction_checked(
-    root: &Path,
-    id: &str,
-    key: &Ed25519PublicKey,
-    check: Check,
-) -> Result<(), DeviceError> {
     let apps = apps_root(root);
     let current = apps.join(id);
     let removed = apps.join(format!("{id}.removed"));
@@ -1286,14 +1280,30 @@ fn recover_interrupted_transaction_checked(
     if !safe_directory(&removed)? && !safe_directory(&apps.join(format!("{id}.prev")))? {
         return Ok(());
     }
-    let current_holds = safe_directory(&current)?
-        && match check {
-            Check::Full => read_installed_manifest(&current, id, key).is_ok(),
-            Check::Listing => read_listed_manifest(&current, id, key).is_ok(),
-        };
-    if current_holds {
+    // A kept copy beside the live folder is the ordinary state of every
+    // application that has been updated, not a sign of trouble: an update
+    // leaves the version it replaced there until the next one. What an
+    // interrupted install or removal leaves is a live folder that is missing,
+    // because both rename it away whole and neither writes into it. So a live
+    // folder with its signed manifest and a binary of the signed length is a
+    // finished transaction, and it is measured, not read. Hashing it here
+    // read every updated application's whole binary each time the launcher
+    // came back to the panel, on the one thread that also answers touches.
+    // A binary whose bytes have changed under the right length is still
+    // caught, by the callers that are about to run it or replace it.
+    if safe_directory(&current)? && read_listed_manifest(&current, id, key).is_ok() {
         return Ok(());
     }
+    restore_kept_copy(root, id, key).map(|_| ())
+}
+
+/// Puts a kept copy back in place of the live folder, when one verifies.
+///
+/// The copy is hashed in full first, since it is about to be believed over
+/// what is installed. Answers whether a copy was restored.
+fn restore_kept_copy(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<bool, DeviceError> {
+    let apps = apps_root(root);
+    let current = apps.join(id);
     for suffix in ["removed", "prev"] {
         let candidate = apps.join(format!("{id}.{suffix}"));
         if safe_directory(&candidate)? && read_installed_manifest(&candidate, id, key).is_ok() {
@@ -1302,10 +1312,35 @@ fn recover_interrupted_transaction_checked(
             for stale_suffix in ["removed", "prev"] {
                 remove_directory(&apps.join(format!("{id}.{stale_suffix}")))?;
             }
-            return Ok(());
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
+}
+
+/// The live package's manifest with its binary read and hashed, falling back
+/// to a kept copy when the live one fails.
+///
+/// Recovery only measures the live binary, so this is where one whose bytes
+/// no longer match is found. The copy an update kept is then worth one more
+/// look before the application is called broken, which is what recovery did
+/// when it hashed everything itself.
+fn read_installed_or_kept(
+    root: &Path,
+    directory: &Path,
+    id: &str,
+    key: &Ed25519PublicKey,
+) -> Result<Manifest, DeviceError> {
+    match read_installed_manifest(directory, id, key) {
+        Ok(manifest) => Ok(manifest),
+        // Whatever went wrong, wrong bytes or a card that would not give
+        // them up, a kept copy that verifies is better than the failure.
+        // With none, the failure is the answer.
+        Err(failure) => match restore_kept_copy(root, id, key) {
+            Ok(true) => read_installed_manifest(directory, id, key),
+            _ => Err(failure),
+        },
+    }
 }
 
 fn stage_and_swap(
@@ -2577,6 +2612,126 @@ mod tests {
         binary.pop();
         fs::write(&binary_path, &binary).expect("truncate");
         assert_eq!(installed_using(&root, &key), Err(DeviceError::Integrity));
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    /// The copy an update keeps sits beside every application that has been
+    /// updated, so it cannot be what sends a listing off to read binaries.
+    #[test]
+    fn an_updated_application_is_listed_without_its_binary_being_read() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        for _ in 0..2 {
+            install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        }
+        let apps = apps_root(&root);
+        assert!(apps.join("word-count.prev").is_dir());
+
+        // Broken in the one way only reading the bytes would find. A listing
+        // that hashed the binary would put the kept copy back in its place.
+        let binary_path = app_binary(&root, "word-count");
+        let mut binary = fs::read(&binary_path).expect("binary");
+        binary[0] ^= 1;
+        fs::write(&binary_path, &binary).expect("flip one byte");
+
+        let listed = installed_using(&root, &key).expect("listing reads only the length");
+        assert!(listed.iter().any(|app| app.id == "word-count"));
+        assert!(apps.join("word-count.prev").is_dir());
+        assert_eq!(fs::read(&binary_path).expect("binary"), binary);
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    /// Launch hashes what it runs, so launch is where a binary that changed
+    /// under the right length is found, and the kept copy is run instead.
+    #[test]
+    fn an_updated_application_whose_bytes_changed_is_opened_from_the_kept_copy() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        for _ in 0..2 {
+            install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        }
+        let binary_path = app_binary(&root, "word-count");
+        let whole = fs::read(&binary_path).expect("binary");
+        let mut broken = whole.clone();
+        broken[0] ^= 1;
+        fs::write(&binary_path, &broken).expect("flip one byte");
+
+        let admitted = admit_using(&root, "word-count", &key).expect("the kept copy is admitted");
+        assert_eq!(admitted.binary, whole);
+        assert!(!apps_root(&root).join("word-count.prev").exists());
+
+        // With no copy kept there is nothing to fall back on, and the broken
+        // binary is refused as it always was.
+        fs::write(&binary_path, &broken).expect("flip one byte again");
+        assert!(admit_using(&root, "word-count", &key)
+            .err()
+            .is_some_and(|why| why.contains("invalid")));
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    /// A binary that cannot be read at all is as much a reason to fall back
+    /// as one whose bytes are wrong.
+    #[cfg(unix)]
+    #[test]
+    fn an_updated_application_that_cannot_be_read_is_opened_from_the_kept_copy() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        for _ in 0..2 {
+            install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        }
+        let binary_path = app_binary(&root, "word-count");
+        let whole = fs::read(&binary_path).expect("binary");
+
+        // A folder where the binary should be has no length recovery would
+        // accept, so stand in for a failed read with a file of the right
+        // length that this process may not open.
+        fs::set_permissions(&binary_path, fs::Permissions::from_mode(0o000)).expect("lock");
+        if fs::read(&binary_path).is_ok() {
+            // Root reads through any mode, and then there is no failure here
+            // to fall back from.
+            let _ignored = fs::remove_dir_all(root);
+            return;
+        }
+
+        let admitted = admit_using(&root, "word-count", &key).expect("the kept copy is admitted");
+        assert_eq!(admitted.binary, whole);
+        assert_eq!(
+            installed_manifest(&root, "word-count", &key)
+                .expect("the restored copy verifies")
+                .version(),
+            "1.0.0"
+        );
         let _ignored = fs::remove_dir_all(root);
     }
 
