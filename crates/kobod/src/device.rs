@@ -1573,13 +1573,13 @@ pub fn present(
             "Wi-Fi ownership could not be handed back safely",
         ))
     } else if profile.hand_back == kobo_profile::HandBack::Reboot {
-        // Starting Nickel again on this model resets the device seconds later,
-        // inside NickelMenu's start window, and the reader comes back with no
-        // menu. See `DeviceProfile::hand_back`.
+        // Starting Nickel again can reset the device seconds later, inside
+        // NickelMenu's start window, and the reader comes back with no menu.
+        // See `DeviceProfile::hand_back`.
         Some((
             kobo_ui::Glyph::Reader,
             "Leaving Cobalt restarts this reader. Everything you saved is already on the disk.",
-            "this reader cannot start Nickel twice in one boot",
+            "starting Nickel twice in one boot can reset this reader",
         ))
     } else {
         None
