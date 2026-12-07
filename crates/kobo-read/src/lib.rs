@@ -2339,16 +2339,19 @@ impl Reader {
         let Some(page) = self.pages.get(self.page) else {
             return Vec::new();
         };
-        let (Some(first), Some(last)) = (page.first(), page.last()) else {
-            return Vec::new();
-        };
-        let (from, to) = (first.block, last.block);
+        // By the blocks that are on the page, and not by the first and the
+        // last of them: a picture that waited for this page stands among
+        // blocks that come after it in the book, so the two ends of a page
+        // do not bound what is on it. Taken as a range, a page that ended
+        // on such a picture's caption had its ends the wrong way round and
+        // offered none of its links.
+        let here: BTreeSet<Locator> = page.iter().map(|piece| piece.block).collect();
         let mut found: Vec<(String, usize)> = Vec::new();
         for link in &self.document.links {
             let Ok(at) = Locator::try_from(link.block) else {
                 continue;
             };
-            if at < from || at > to {
+            if !here.contains(&at) {
                 continue;
             }
             let Some(block) = self.document.destination(link) else {
@@ -3468,6 +3471,27 @@ impl Waiting {
     }
 }
 
+/// A block the page turned in the middle of while a picture waited, to be
+/// taken up again once the picture is on the new page.
+struct BrokenOff {
+    block: usize,
+    /// How many of its lines are on the pages before.
+    placed: usize,
+    /// How far into the block its styled runs have been handed out.
+    source_at: usize,
+}
+
+/// Whether the piece about to be placed comes under a piece of another
+/// block, and so is set apart from it as the seam between the two asks.
+///
+/// The first lines of a block do, and so does the rest of a block taken up
+/// again under a picture that waited for this page: the layout draws the
+/// air between a caption and the words under it, so the page has to be
+/// charged for it.
+fn follows_another(last: Option<&Piece>, block: Locator, placed: usize) -> bool {
+    placed == 0 || last.is_some_and(|last| last.block != block)
+}
+
 /// Whether the block at `at` is prose that may be read on into while a
 /// picture waits for the next page.
 ///
@@ -3774,6 +3798,48 @@ fn force_page_break(pages: &mut Vec<Vec<Piece>>, page: &mut Vec<Piece>, used: &m
     }
 }
 
+/// A stretch of a piece's text that is a stretch of its block as written.
+struct Run {
+    /// Where it starts in the piece's text.
+    within: usize,
+    /// Where it starts in the block.
+    source: usize,
+    length: usize,
+}
+
+/// Where the words of a piece are in the block they came from, looking
+/// forward from `from`.
+///
+/// Prose is one stretch: the piece is the block's own text between two
+/// offsets. A piece packed as lines (`lines` says where it starts) is one
+/// stretch for each line, because the line breaks in it are not the
+/// block's. Nothing when a stretch is not found, which means the piece did
+/// not come from this text as it stands.
+fn runs_in_source(source: &str, from: usize, text: &str, lines: Option<usize>) -> Option<Vec<Run>> {
+    if lines.is_none() {
+        let start = from + source.get(from..)?.find(text)?;
+        return Some(vec![Run {
+            within: 0,
+            source: start,
+            length: text.len(),
+        }]);
+    }
+    let mut at = from;
+    let mut within = 0;
+    let mut runs = Vec::new();
+    for line in text.split('\n') {
+        let start = at + source.get(at..)?.find(line)?;
+        runs.push(Run {
+            within,
+            source: start,
+            length: line.len(),
+        });
+        at = start + line.len();
+        within += line.len() + 1;
+    }
+    Some(runs)
+}
+
 fn decorate_annotation_ranges(
     document: &Document,
     annotations: &BTreeMap<AnnotationId, Annotation>,
@@ -3789,9 +3855,14 @@ fn decorate_annotation_ranges(
             continue;
         };
         let cursor = cursors.entry(piece.block).or_default();
-        let Some(relative) = source
-            .get(*cursor..)
-            .and_then(|rest| rest.find(&piece.text))
+        // A piece that was told where it starts when it was packed is a
+        // listing's: its lines are the book's words, but the breaks between
+        // them are the wrapper's, so the piece as a whole is nowhere in the
+        // block to be found. Each of its lines is, from where it starts.
+        let known = piece
+            .source_offset
+            .and_then(|start| usize::try_from(start).ok());
+        let Some(runs) = runs_in_source(source, known.unwrap_or(*cursor), &piece.text, known)
         else {
             // This piece could not be placed in its block. Leaving the cursor
             // where it is would let a later piece match text this one already
@@ -3801,8 +3872,10 @@ fn decorate_annotation_ranges(
             *cursor = source.len();
             continue;
         };
-        let piece_from = *cursor + relative;
-        let piece_to = piece_from + piece.text.len();
+        let (Some(first), Some(last)) = (runs.first(), runs.last()) else {
+            continue;
+        };
+        let (piece_from, piece_to) = (first.source, last.source + last.length);
         *cursor = piece_to;
         piece.source_offset = u32::try_from(piece_from).ok();
         let mut ranges = Vec::new();
@@ -3822,10 +3895,15 @@ fn decorate_annotation_ranges(
             } else {
                 source.len()
             };
-            let start = from.max(piece_from);
-            let end = to.min(piece_to);
-            if start < end {
-                ranges.push((start - piece_from, end - piece_from));
+            for run in &runs {
+                let start = from.max(run.source);
+                let end = to.min(run.source + run.length);
+                if start < end {
+                    ranges.push((
+                        run.within + (start - run.source),
+                        run.within + (end - run.source),
+                    ));
+                }
             }
         }
         if !ranges.is_empty() {
@@ -4232,9 +4310,16 @@ fn paginate(
     // The blocks of a picture that has waited long enough, to be packed
     // before the book is read any further.
     let mut due: VecDeque<usize> = VecDeque::new();
+    // The block a page turned in the middle of while a picture waited, and
+    // how much of it was on the pages before. The picture is set at the head
+    // of the new page and the block is taken up again under it. Waiting for
+    // the block to end instead put the picture after the last line of it,
+    // which for a paragraph or a listing several pages long was several
+    // pages from where the book had it.
+    let mut broken_off: Option<BrokenOff> = None;
     let mut next = 0_usize;
 
-    loop {
+    'blocks: loop {
         // A picture that waited is set once the page has turned, and before
         // anything that the words around it must not be carried across: a
         // heading, a table, another picture, the end of the book.
@@ -4245,9 +4330,13 @@ fn paginate(
                 waiting = Some((figure, since));
             }
         }
-        let (index, late) = match due.pop_front() {
-            Some(index) => (index, true),
-            None => (next, false),
+        let (index, late, resumed) = match (due.pop_front(), broken_off.take()) {
+            (Some(index), unfinished) => {
+                broken_off = unfinished;
+                (index, true, None)
+            }
+            (None, Some(part)) => (part.block, true, Some(part)),
+            (None, None) => (next, false, None),
         };
         let Some(block) = document.blocks.get(index) else {
             break;
@@ -4591,9 +4680,15 @@ fn paginate(
         if kind == Kind::Listing {
             let Some(text) = block.text() else { continue };
             let lines = kobo_ui::command_lines(text, area.width, metrics);
-            let mut placed = 0;
+            // Where each line starts in the listing as the book wrote it.
+            // The lines are not the book's: a long one is broken, the spaces
+            // it broke at are dropped, and so the piece made of them cannot
+            // be looked for in the block afterwards as prose is. Its place
+            // is written down here, where it is known.
+            let starts = line_offsets(text, &lines);
+            let mut placed = resumed.as_ref().map_or(0, |part| part.placed);
             while placed < lines.len() {
-                let seam = if placed == 0 {
+                let seam = if follows_another(page.last(), index, placed) {
                     seam_height(document, page.last(), index, kind, metrics, gap)
                 } else {
                     0
@@ -4620,6 +4715,15 @@ fn paginate(
                     if pages.len() >= MAX_PAGES {
                         return (pages, true);
                     }
+                    if let Some((figure, _)) = waiting.take() {
+                        due.extend(figure.blocks());
+                        broken_off = Some(BrokenOff {
+                            block: index_of(index),
+                            placed,
+                            source_at: 0,
+                        });
+                        continue 'blocks;
+                    }
                     continue;
                 }
                 used += lead + kobo_ui::command_block_height(take, metrics);
@@ -4630,7 +4734,10 @@ fn paginate(
                     spans: Vec::new(),
                     formulae: Vec::new(),
                     presentation: kobo_ui::ParagraphPresentation::default(),
-                    source_offset: None,
+                    source_offset: starts
+                        .as_deref()
+                        .and_then(|starts| starts.get(placed))
+                        .and_then(|(start, _)| u32::try_from(*start).ok()),
                     row: None,
                     plate_mm: None,
                 });
@@ -4761,10 +4868,11 @@ fn paginate(
         }
 
         let offsets = line_offsets(text, &lines);
-        let mut placed = 0;
-        let mut source_at = 0usize;
+        let (mut placed, mut source_at) = resumed
+            .as_ref()
+            .map_or((0, 0), |part| (part.placed, part.source_at));
         while placed < lines.len() {
-            let seam = if placed == 0 {
+            let seam = if follows_another(page.last(), index, placed) {
                 seam_height(document, page.last(), index, kind, metrics, gap)
             } else {
                 0
@@ -4868,6 +4976,17 @@ fn paginate(
                 used = 0;
                 if pages.len() >= MAX_PAGES {
                     return (pages, true);
+                }
+                if placed < lines.len() {
+                    if let Some((figure, _)) = waiting.take() {
+                        due.extend(figure.blocks());
+                        broken_off = Some(BrokenOff {
+                            block: index_of(index),
+                            placed,
+                            source_at,
+                        });
+                        continue 'blocks;
+                    }
                 }
                 continue;
             }
@@ -9693,6 +9812,296 @@ mod article_tests {
             .map(|(_, block)| *block)
             .collect();
         assert!(read.windows(2).all(|pair| pair[0] < pair[1]), "{read:?}");
+    }
+
+    /// A listing of `lines` lines, each too long for the column, so that
+    /// the wrapper breaks every one of them.
+    fn long_lined_listing(lines: usize) -> String {
+        (0..lines)
+            .map(|line| {
+                format!(
+                    "let reading_{line} = tide_gauge.height_at(station_{line}, hour_{line}) \
+                     + correction_for(pressure_{line}, wind_{line});"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn fixed_pitch_at(block: usize) -> BTreeMap<usize, RichBlock> {
+        std::iter::once((
+            block,
+            styled(BlockStyle {
+                fixed_pitch: true,
+                ..BlockStyle::default()
+            }),
+        ))
+        .collect()
+    }
+
+    /// Twenty paragraphs, a picture with no room under them and its
+    /// caption, then `after`: the picture is block 20 and `after` starts at
+    /// block 22.
+    fn story_with_a_picture_that_waits(after: Vec<Block>) -> Vec<Block> {
+        let mut blocks = paragraphs(20);
+        blocks.push(plate("tall.jpg"));
+        blocks.push(Block::Caption("A cathedral tower at dawn.".into()));
+        blocks.extend(after);
+        blocks
+    }
+
+    #[test]
+    fn a_picture_that_waits_heads_the_next_page_though_the_paragraph_after_it_runs_on_for_pages() {
+        let long = (0..1500)
+            .map(|word| format!("word{word}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut after = vec![Block::Paragraph(long.clone())];
+        after.extend(paragraphs(3));
+        let mut reader = with_pictures(
+            Document {
+                blocks: story_with_a_picture_that_waits(after),
+                ..Document::default()
+            },
+            &[("tall.jpg", 600, 4000)],
+        );
+        let pages = pages_drawn(&mut reader);
+        let holding: Vec<usize> = pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.iter().any(|piece| piece.block == 22))
+            .map(|(number, _)| number)
+            .collect();
+        assert!(
+            holding.len() >= 3 && holding[0] == 0,
+            "the paragraph starts under the story and runs over several pages: {holding:?}"
+        );
+        let kinds: Vec<(Kind, Locator)> = pages[1]
+            .iter()
+            .map(|piece| (piece.kind, piece.block))
+            .collect();
+        assert_eq!(
+            kinds[..3],
+            [(Kind::Picture, 20), (Kind::Caption, 21), (Kind::Body, 22)],
+            "the picture heads the page after the one it had no room on"
+        );
+        // And the paragraph it came into the middle of is all there, once
+        // and in order.
+        let read: Vec<&str> = pages
+            .iter()
+            .flatten()
+            .filter(|piece| piece.block == 22)
+            .flat_map(|piece| piece.text.split_whitespace())
+            .collect();
+        assert_eq!(read, long.split_whitespace().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_picture_that_waits_heads_the_next_page_though_the_listing_after_it_runs_on_for_pages() {
+        let listing = (0..150)
+            .map(|line| format!("let line_{line} = {line};"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut reader = with_pictures(
+            Document {
+                blocks: story_with_a_picture_that_waits(vec![Block::Preformatted(listing)]),
+                rich: fixed_pitch_at(22),
+                ..Document::default()
+            },
+            &[("tall.jpg", 600, 4000)],
+        );
+        let pages = pages_drawn(&mut reader);
+        assert!(
+            pages[0].iter().any(|piece| piece.block == 22),
+            "the listing starts under the story"
+        );
+        assert!(pages.len() >= 4, "and runs over several pages");
+        let kinds: Vec<(Kind, Locator)> = pages[1]
+            .iter()
+            .map(|piece| (piece.kind, piece.block))
+            .collect();
+        assert_eq!(
+            kinds[..3],
+            [
+                (Kind::Picture, 20),
+                (Kind::Caption, 21),
+                (Kind::Listing, 22)
+            ],
+            "the picture heads the page after the one it had no room on"
+        );
+        let lines: Vec<&str> = pages
+            .iter()
+            .flatten()
+            .filter(|piece| piece.block == 22)
+            .flat_map(|piece| piece.text.lines())
+            .collect();
+        assert_eq!(lines.len(), 150, "every line of the listing, once");
+        assert!(
+            lines
+                .iter()
+                .enumerate()
+                .all(|(line, text)| *text == format!("let line_{line} = {line};")),
+            "and in order"
+        );
+    }
+
+    /// A story whose picture waits, with a link in an early paragraph, in
+    /// the picture's caption, in the paragraph after it and in a late one.
+    fn story_with_links() -> Reader {
+        let link = |block: usize, text: &str| kobo_doc::Link {
+            block,
+            text: text.into(),
+            target: format!("note-{block}"),
+        };
+        let mut after = vec![Block::Paragraph(
+            "The first reading is in the appendix.".into(),
+        )];
+        after.extend(paragraphs(40));
+        let mut blocks = story_with_a_picture_that_waits(after);
+        blocks[21] = Block::Caption("A cathedral tower at dawn, from the survey.".into());
+        let document = Document {
+            links: vec![
+                link(3, "number 3"),
+                link(21, "the survey"),
+                link(22, "the appendix"),
+                link(40, "number 17"),
+            ],
+            anchors: [3, 21, 22, 40]
+                .into_iter()
+                .map(|block| (format!("note-{block}"), 60))
+                .collect(),
+            blocks,
+            ..Document::default()
+        };
+        with_pictures(document, &[("tall.jpg", 600, 4000)])
+    }
+
+    fn links_offered(reader: &Reader) -> Vec<String> {
+        reader
+            .links_here()
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect()
+    }
+
+    #[test]
+    fn a_page_offers_the_links_of_the_blocks_on_it_and_of_no_block_it_read_past() {
+        let mut reader = story_with_links();
+        // The first page reads on past the picture, which is not on it, so
+        // neither is the link in its caption.
+        assert_eq!(links_offered(&reader), ["number 3", "the appendix"]);
+        assert!(reader.forward());
+        assert!(
+            links_offered(&reader).contains(&"the survey".to_owned()),
+            "the caption's link is offered on the page the caption is on"
+        );
+    }
+
+    #[test]
+    fn a_page_whose_last_block_comes_before_its_first_in_the_book_still_offers_its_links() {
+        let mut reader = story_with_links();
+        // Prose, then the picture that waited and its caption.
+        let piece = |block: Locator| {
+            reader
+                .pages
+                .iter()
+                .flatten()
+                .find(|piece| piece.block == block)
+                .cloned()
+                .expect("the block is on some page")
+        };
+        reader.pages = vec![vec![piece(22), piece(20), piece(21)]];
+        reader.page = 0;
+        assert_eq!(links_offered(&reader), ["the survey", "the appendix"]);
+    }
+
+    #[test]
+    fn a_place_in_a_listing_whose_lines_were_broken_is_kept_through_closing_and_resizing() {
+        let listing = long_lined_listing(60);
+        let document = Document {
+            blocks: vec![
+                Block::Paragraph("Before the listing.".into()),
+                Block::Preformatted(listing.clone()),
+                Block::Paragraph("After the listing.".into()),
+            ],
+            rich: fixed_pitch_at(1),
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document.clone(), Memory::default(), &panel());
+        let pages = pages_drawn(&mut reader);
+        let fragments: Vec<&Piece> = pages
+            .iter()
+            .flatten()
+            .filter(|piece| piece.kind == Kind::Listing)
+            .collect();
+        assert!(fragments.len() >= 3, "the listing runs over several pages");
+        assert!(
+            fragments
+                .iter()
+                .any(|piece| piece.text.lines().count() > piece.text.matches("let ").count()),
+            "its lines are broken to fit the column"
+        );
+        // Every fragment knows where in the listing it starts.
+        let mut before = None;
+        for piece in &fragments {
+            let start = piece
+                .source_offset
+                .and_then(|start| usize::try_from(start).ok())
+                .expect("a fragment of the listing knows where it starts");
+            let first = piece.text.lines().next().unwrap_or_default();
+            assert!(listing[start..].starts_with(first), "{start}: {first}");
+            assert!(before < Some(start), "each starts after the one before");
+            before = Some(start);
+        }
+
+        // Left on the third page of it, the book opens there again.
+        let mut reader = Reader::open(document.clone(), Memory::default(), &panel());
+        assert!(reader.forward() && reader.forward());
+        let left = reader.page().to_vec();
+        let memory = reader.memory().clone();
+        assert_eq!((memory.at, left[0].kind), (1, Kind::Listing));
+        assert!(memory.within > 0, "the place is inside the listing");
+        let reopened = Reader::open(document.clone(), memory.clone(), &panel());
+        assert_eq!(reopened.page(), left.as_slice());
+
+        // And at a larger size it opens on the page that holds those lines,
+        // which is not the first page of the listing.
+        let larger = Reader::open(
+            document,
+            Memory {
+                scale: kobo_ui::TextScale::Large,
+                ..memory.clone()
+            },
+            &panel(),
+        );
+        let shown = larger
+            .page()
+            .iter()
+            .find(|piece| piece.kind == Kind::Listing)
+            .and_then(|piece| piece.source_offset)
+            .expect("a page of the listing");
+        assert!(
+            shown > 0 && shown <= memory.within,
+            "{shown} against {}",
+            memory.within
+        );
+    }
+
+    #[test]
+    fn a_highlight_in_a_listing_lands_on_its_words_in_the_broken_lines() {
+        // The wrapper broke the line at the run of spaces and dropped them.
+        let source = "alpha beta   gamma delta";
+        let runs = super::runs_in_source(source, 0, "alpha beta\ngamma delta", Some(0))
+            .expect("both lines are in the listing");
+        let placed: Vec<(usize, usize, usize)> = runs
+            .iter()
+            .map(|run| (run.within, run.source, run.length))
+            .collect();
+        assert_eq!(placed, [(0, 0, 10), (11, 13, 11)]);
+        assert!(
+            super::runs_in_source(source, 0, "alpha beta\ngamma delta", None).is_none(),
+            "looked for as one stretch of prose, the piece is not there"
+        );
     }
 
     #[test]
