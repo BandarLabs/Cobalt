@@ -15640,6 +15640,9 @@ fn diagnose_layout(
     if let Some(bottom) = &screen.bottom_action {
         check_identifier(bottom.id, &mut identifiers, &mut issues);
         check_text_coverage(bottom.id, &bottom.action.label, Face::Text, &mut issues);
+        if let Some(beside) = &bottom.beside {
+            check_text_coverage(bottom.id, &beside.label, Face::Text, &mut issues);
+        }
     }
     for node in &nodes {
         check_identifier(node.id(), &mut identifiers, &mut issues);

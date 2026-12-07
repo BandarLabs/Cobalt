@@ -285,6 +285,8 @@ enum Floating {
     RowMenu(usize),
     /// The sort picker's menu, hanging from its chip.
     Sort,
+    /// The Rows page's sort menu, opening above the bottom band.
+    BandSort,
 }
 
 /// The orders the sort picker offers, by action and label.
@@ -401,6 +403,8 @@ struct Gallery {
     size: usize,
     /// Whether the long-labelled chip is on.
     long_chip: bool,
+    /// Whether the Rows page's band shows only what is unread.
+    band_unread: bool,
     /// Whether the folded replies on the Marks page are open.
     replies_open: bool,
     /// Whether the bookmark among the Fields page's controls is on.
@@ -464,6 +468,7 @@ impl Default for Gallery {
             chip: 0,
             size: 0,
             long_chip: false,
+            band_unread: false,
             replies_open: false,
             bookmarked: false,
             sort: 0,
@@ -1751,6 +1756,24 @@ impl Gallery {
                     "3,914",
                 ),
             ])
+            // What the list covers and the order it is in, side by side in the
+            // band: the two controls a list has, and no row given up for them.
+            .bottom_action_marked(
+                "band-filter",
+                if self.band_unread {
+                    "Unread"
+                } else {
+                    "Everything"
+                },
+                Glyph::Filter,
+            )
+            .bottom_picker(
+                "band-sort",
+                "Sort",
+                self.floating == Some(Floating::BandSort),
+                self.sort,
+                SORTS,
+            )
     }
 
     /// What the toolkit does with a label longer than the panel is wide.
@@ -2265,6 +2288,8 @@ impl Gallery {
             Some(Floating::Sheet)
         } else if action == action_id("open-confirm") {
             Some(Floating::Confirm)
+        } else if action == action_id("band-sort") {
+            (self.floating != Some(Floating::BandSort)).then_some(Floating::BandSort)
         } else if action == action_id("button-sort") {
             // The chip is the menu's handle both ways: a second tap on it puts
             // the menu away, as a tap anywhere else already does.
@@ -2308,6 +2333,8 @@ impl Gallery {
             self.size = (self.size + 1).min(2);
         } else if action == action_id("long-chip") {
             self.long_chip = !self.long_chip;
+        } else if action == action_id("band-filter") {
+            self.band_unread = !self.band_unread;
         } else if action == action_id("control-bookmark") {
             self.bookmarked = !self.bookmarked;
         } else if action == action_id("fold-replies") {

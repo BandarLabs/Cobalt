@@ -1489,10 +1489,31 @@ impl ScreenBuilder {
             .get(selected)
             .map_or_else(|| label.clone(), |(_, text)| format!("{label}: {text}"));
         let action = BarAction::new(self.register(&name), current);
-        self.bottom_action = Some(match self.bottom_action.take() {
+        // Sitting beside one control is the point; a nav bar this replaces,
+        // or a second control already there, is lost and has to be said.
+        let crowded = self.nav_bar.is_some()
+            || self
+                .bottom_action
+                .as_ref()
+                .is_some_and(|bottom| bottom.beside.is_some());
+        let bottom = match self.bottom_action.take() {
             Some(first) => first.with_beside(action),
             None => BottomAction::new(self.next_id(), action),
-        });
+        };
+        if crowded {
+            let id = bottom.id;
+            self.warnings.push(LayoutIssue {
+                severity: DiagnosticSeverity::Warning,
+                node: Some(id),
+                kind: LayoutIssueKind::CollectionTruncated {
+                    collection: "bottom bar",
+                    provided: 2,
+                    visible: 1,
+                },
+                rect: None,
+            });
+        }
+        self.bottom_action = Some(bottom);
         self.nav_bar = None;
         if open {
             self.popover(&name, move |menu| {

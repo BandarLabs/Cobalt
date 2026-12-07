@@ -188,6 +188,38 @@ fn a_bottom_picker_sits_beside_the_bands_control_and_opens_above_it() {
 }
 
 #[test]
+fn a_bottom_picker_says_so_when_it_pushes_something_off_the_band() {
+    let options = [("newest", "Newest"), ("relevant", "Relevant")];
+    let lost = |screen: &ScreenBuilder| {
+        screen.warnings().iter().any(|issue| {
+            matches!(
+                issue.kind,
+                kobo_ui::LayoutIssueKind::CollectionTruncated {
+                    collection: "bottom bar",
+                    ..
+                }
+            )
+        })
+    };
+
+    let paired = ScreenBuilder::new("list")
+        .bottom_action_marked("window", "Any time", kobo_ui::Glyph::Filter)
+        .bottom_picker("sort", "Sort", false, 0, options);
+    assert!(!lost(&paired), "a picker beside one control loses nothing");
+
+    let over_tabs = ScreenBuilder::new("list")
+        .nav_bar(0, [("home", "Home"), ("more", "More")])
+        .bottom_picker("sort", "Sort", false, 0, options);
+    assert!(lost(&over_tabs), "the tabs it replaced went unmentioned");
+
+    let third = ScreenBuilder::new("list")
+        .bottom_action_marked("window", "Any time", kobo_ui::Glyph::Filter)
+        .bottom_picker("sort", "Sort", false, 0, options)
+        .bottom_picker("view", "View", false, 0, [("list", "List")]);
+    assert!(lost(&third), "the control it replaced went unmentioned");
+}
+
+#[test]
 fn a_command_never_wraps_inside_a_flag() {
     let screen = ScreenBuilder::new("setup")
         .command("kobo flashcards stage collection.cobfc --kobo-root /Volumes/KOBOeReader/with/a/longer/path")
