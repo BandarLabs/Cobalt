@@ -5213,7 +5213,7 @@ impl Switched {
             match radio.power_up() {
                 Ok(()) => {
                     if let (true, Some(wifi)) = (self.wifi_enabled, wifi) {
-                        let _ = wifi.set_enabled(true);
+                        reconnect_after_sleep(&wifi);
                     }
                 }
                 Err(error) => trace(&format!("Wi-Fi did not come back after sleep: {error}")),
@@ -5340,6 +5340,48 @@ fn sleep_here(
             let _ = comes_back(switched).join();
             Slept::Failed(error.to_string())
         }
+    }
+}
+
+/// How long Wi-Fi is given to take the reconnect and associate after a sleep.
+/// It took about two seconds when measured; the rest is for a busy network.
+const WIFI_RETURN: Duration = Duration::from_secs(20);
+
+/// Asks the supplicant to reconnect once the radio is back, and keeps asking
+/// until it has.
+///
+/// The supplicant refuses a reconnect while it still has the interface down
+/// as disabled, and it only notices the interface is back a moment after the
+/// interface reappears. A single request sent into that moment was refused,
+/// the refusal went unread, and because the sleep had told it to disconnect
+/// it then stayed disconnected: after a one-second sleep on a Clara BW, Wi-Fi
+/// read "searching" for the next half hour. So the request is repeated until
+/// it is taken, then the association is waited for, and a supplicant that
+/// took it and still has not associated gets the same recovery a session
+/// start does.
+fn reconnect_after_sleep(wifi: &kobo_hal::wifi::Wifi) {
+    let deadline = Instant::now() + WIFI_RETURN;
+    while matches!(
+        wifi.set_enabled(true),
+        kobo_protocol::DeviceResult::Failed(_)
+    ) {
+        if Instant::now() >= deadline {
+            trace("Wi-Fi would not take the reconnect after sleep");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    while !wifi.associated().unwrap_or(false) {
+        if Instant::now() >= deadline {
+            trace("Wi-Fi took the reconnect after sleep but did not associate; recovering");
+            if let Err(error) = wifi.recover_association() {
+                trace(&format!(
+                    "the Wi-Fi recovery after sleep was not accepted: {error:?}"
+                ));
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 
