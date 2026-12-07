@@ -1,4 +1,4 @@
-# sweep: --bare
+# sweep: --bare needs https://export.arxiv.org/api/query
 # A typed search lists matches, can be saved, and the saved search reruns
 # from Saved after a restart.
 wait-for Preprints
