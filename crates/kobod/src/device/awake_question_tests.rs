@@ -50,10 +50,10 @@ fn answer(client: &mut std::os::unix::net::UnixStream, request_id: u32) -> Devic
 fn ok_lets_the_application_keep_the_reader_awake_and_answers_it_once() {
     let (mut app, mut client, root) = hosted("frame");
     let mut holds = kobod::awake::Holds::default();
-    ask_to_keep_awake(&mut app, 7, 960).unwrap();
+    ask_to_keep_awake(&mut app, 7, 960);
     let drawn = format!("{:?}", visible(&app));
-    assert!(drawn.contains("Turn off sleep?"));
-    assert!(drawn.contains("Sleep will be off while Frame is in use."));
+    assert!(drawn.contains("Turn off auto-sleep?"));
+    assert!(drawn.contains("Auto-sleep will be off while Frame is in use."));
     assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_OK)), Tap::Redraw);
     assert_eq!(
         answer(&mut client, 7),
@@ -68,7 +68,7 @@ fn ok_lets_the_application_keep_the_reader_awake_and_answers_it_once() {
 fn cancel_leaves_sleep_as_it_was_and_says_no_to_the_application() {
     let (mut app, mut client, root) = hosted("tailscale");
     let mut holds = kobod::awake::Holds::default();
-    ask_to_keep_awake(&mut app, 3, 3600).unwrap();
+    ask_to_keep_awake(&mut app, 3, 3600);
     assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_CANCEL)), Tap::Redraw);
     assert_eq!(
         answer(&mut client, 3),
@@ -83,26 +83,49 @@ fn cancel_leaves_sleep_as_it_was_and_says_no_to_the_application() {
 fn a_tap_beside_the_answers_leaves_the_question_up() {
     let (mut app, _client, root) = hosted("birds");
     let mut holds = kobod::awake::Holds::default();
-    ask_to_keep_awake(&mut app, 5, 60).unwrap();
+    ask_to_keep_awake(&mut app, 5, 60);
     assert_eq!(tap(&mut app, &mut holds, None), Tap::Handled);
     assert!(app.asking_awake.is_some());
     let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn a_second_ask_while_the_first_is_up_answers_the_first_as_no() {
-    let (mut app, mut client, root) = hosted("musicstand");
-    ask_to_keep_awake(&mut app, 1, 600).unwrap();
-    ask_to_keep_awake(&mut app, 2, 600).unwrap();
+fn asks_renewed_while_the_question_is_up_join_it_and_share_the_answer() {
+    let (mut app, mut client, root) = hosted("birds");
+    let mut holds = kobod::awake::Holds::default();
+    ask_to_keep_awake(&mut app, 1, 60);
+    let first = format!("{:?}", visible(&app));
+    ask_to_keep_awake(&mut app, 2, 90);
+    assert_eq!(
+        format!("{:?}", visible(&app)),
+        first,
+        "the question stays put"
+    );
+    assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_OK)), Tap::Redraw);
     assert_eq!(
         answer(&mut client, 1),
-        DeviceResult::Denied(DenyReason::PolicyRejected)
+        DeviceResult::Granted { seconds: 90 }
     );
     assert_eq!(
-        app.asking_awake
-            .as_ref()
-            .map(|question| question.request_id),
-        Some(2)
+        answer(&mut client, 2),
+        DeviceResult::Granted { seconds: 90 }
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_two_answers_sit_side_by_side_with_ok_trailing() {
+    let (mut app, _client, root) = hosted("frame");
+    ask_to_keep_awake(&mut app, 1, 60);
+    let screen = visible(&app).expect("the question is drawn");
+    let chrome = Chrome::for_screen(&screen, false, None);
+    let layout = screen.layout_with(&super::metrics_for(&screen), &chrome);
+    let ok = layout.rect_of_action(AWAKE_OK).expect("OK");
+    let cancel = layout.rect_of_action(AWAKE_CANCEL).expect("Cancel");
+    assert_eq!(ok.y, cancel.y, "one row");
+    assert!(
+        cancel.x + cancel.width < ok.x,
+        "a gap between them, Cancel first"
     );
     let _ = std::fs::remove_dir_all(root);
 }

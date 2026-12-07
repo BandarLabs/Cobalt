@@ -2707,7 +2707,8 @@ enum TextField {
 
 /// A keep-awake request waiting for the owner's answer.
 struct AwakeQuestion {
-    request_id: u32,
+    /// Every request waiting on the answer, in the order they came.
+    request_ids: Vec<u32>,
     seconds: u32,
     drawn: Screen,
 }
@@ -2736,19 +2737,33 @@ fn awake_question_screen(app_title: &str, behind: Option<&Screen>) -> Screen {
                 text: kobod::awake::question(app_title),
                 links: Vec::new(),
             },
-            kobo_ui::Node::Button {
+            // Side by side at the same width, the way out first and the
+            // filled answer trailing, as the platform's confirm sets them.
+            kobo_ui::Node::Band {
                 id: kobo_ui::NodeId(u32::MAX - 6),
-                action: AWAKE_OK,
-                label: "OK".to_owned(),
-                state: kobo_ui::ControlState::Enabled,
-                emphasis: kobo_ui::Emphasis::Primary,
-            },
-            kobo_ui::Node::Button {
-                id: kobo_ui::NodeId(u32::MAX - 5),
-                action: AWAKE_CANCEL,
-                label: "Cancel".to_owned(),
-                state: kobo_ui::ControlState::Enabled,
-                emphasis: kobo_ui::Emphasis::Normal,
+                align: kobo_ui::BandAlign::Middle,
+                slots: vec![
+                    kobo_ui::BandSlot::new(
+                        kobo_ui::SlotWidth::Fill,
+                        vec![kobo_ui::Node::Button {
+                            id: kobo_ui::NodeId(u32::MAX - 5),
+                            action: AWAKE_CANCEL,
+                            label: "Cancel".to_owned(),
+                            state: kobo_ui::ControlState::Enabled,
+                            emphasis: kobo_ui::Emphasis::Normal,
+                        }],
+                    ),
+                    kobo_ui::BandSlot::new(
+                        kobo_ui::SlotWidth::Fill,
+                        vec![kobo_ui::Node::Button {
+                            id: kobo_ui::NodeId(u32::MAX - 4),
+                            action: AWAKE_OK,
+                            label: "OK".to_owned(),
+                            state: kobo_ui::ControlState::Enabled,
+                            emphasis: kobo_ui::Emphasis::Primary,
+                        }],
+                    ),
+                ],
             },
         ],
     }));
@@ -2771,26 +2786,23 @@ fn app_title(app: &Hosted) -> String {
         )
 }
 
-/// Puts the keep-awake question up for `app`. An earlier question still
-/// open is answered as declined first, so every request is answered once.
-fn ask_to_keep_awake(app: &mut Hosted, request_id: u32, seconds: u32) -> Result<(), String> {
-    if let Some(previous) = app.asking_awake.take() {
-        reply(
-            app,
-            previous.request_id,
-            Message::DeviceResult(kobo_protocol::DeviceResult::Denied(
-                kobo_protocol::DenyReason::PolicyRejected,
-            )),
-        )?;
+/// Puts the keep-awake question up for `app`. An application that asks
+/// again while the question is up, as one renewing on a timer does, joins
+/// the question already there: it stays where the owner is about to tap,
+/// and every request is answered with the owner's one answer.
+fn ask_to_keep_awake(app: &mut Hosted, request_id: u32, seconds: u32) {
+    if let Some(question) = app.asking_awake.as_mut() {
+        question.request_ids.push(request_id);
+        question.seconds = question.seconds.max(seconds);
+        return;
     }
     let drawn = awake_question_screen(&app_title(app), app.screen.as_ref());
     trace(&format!("{} asked to keep the reader awake", app.name));
     app.asking_awake = Some(AwakeQuestion {
-        request_id,
+        request_ids: vec![request_id],
         seconds,
         drawn,
     });
-    Ok(())
 }
 
 /// Routes one touch on the keep-awake question. A tap anywhere but its two
@@ -2841,9 +2853,11 @@ fn answer_awake(
         }
         _ => return Ok(Tap::Handled),
     };
-    let request_id = question.request_id;
+    let request_ids = question.request_ids.clone();
     app.asking_awake = None;
-    reply(app, request_id, Message::DeviceResult(result))?;
+    for request_id in request_ids {
+        reply(app, request_id, Message::DeviceResult(result.clone()))?;
+    }
     Ok(Tap::Redraw)
 }
 
@@ -4487,7 +4501,7 @@ fn host_applications(
                                                 &mut apps[index],
                                                 frame.request_id,
                                                 seconds,
-                                            )?;
+                                            );
                                             None
                                         }
                                     }

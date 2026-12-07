@@ -78,13 +78,13 @@ impl Holds {
 }
 
 /// The question's title.
-pub const TITLE: &str = "Turn off sleep?";
+pub const TITLE: &str = "Turn off auto-sleep?";
 
 /// The question, naming the application that asks.
 #[must_use]
 pub fn question(app: &str) -> String {
     format!(
-        "Sleep will be off while {app} is in use. The power button still puts the reader to sleep."
+        "Auto-sleep will be off while {app} is in use. The power button still puts the reader to sleep."
     )
 }
 
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn the_question_names_the_application_and_the_way_to_sleep_anyway() {
         let asked = question("Frame");
-        assert!(asked.starts_with("Sleep will be off while Frame is in use."));
+        assert!(asked.starts_with("Auto-sleep will be off while Frame is in use."));
         assert!(asked.contains("power button"));
     }
 }
