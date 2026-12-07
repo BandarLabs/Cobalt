@@ -5029,7 +5029,8 @@ fn host_applications(
                         .as_deref(),
                     source.external,
                     source.usb,
-                );
+                )
+                .and_then(|()| kept_reachable());
                 if let Some(effect) = power.poll(navigation_millis, conditions, in_place.is_ok()) {
                     if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
                         (effect, kernel_sleep.as_ref())
@@ -5237,7 +5238,9 @@ impl Switched {
 ///
 /// Before every request to the kernel the cable is looked for again, because
 /// suspending this chip on a cable is reported to hang it, and the seconds
-/// spent switching radios off are long enough to plug one in.
+/// spent switching radios off are long enough to plug one in. A developer
+/// session that starts holding the reader awake in those seconds stops the
+/// sleep the same way.
 ///
 /// Everything comes back on a thread of its own once the kernel returns, so
 /// the panel answers the owner at once while Wi-Fi takes its two seconds.
@@ -5321,7 +5324,7 @@ fn sleep_here(
             std::thread::sleep(pause);
             watchdog.beat();
         },
-        || input_waiting(events, sender) || !on_battery(),
+        || input_waiting(events, sender) || !on_battery() || kept_reachable().is_err(),
     );
     watchdog.beat();
     if let (Some(frontlight), Some(percent)) = (frontlight, light) {
@@ -5447,6 +5450,15 @@ fn radios_down(
             .map_err(|error| format!("Wi-Fi would not go off: {error}"))?;
     }
     Ok(())
+}
+
+/// Whether the owner has set anything that keeps the reader reachable, read
+/// afresh. A file that cannot be read sets nothing.
+fn kept_reachable() -> Result<(), kobod::power::InPlace> {
+    kobod::power::kept_reachable(
+        &fs::read_to_string(kobod::power::READER_SETTINGS).unwrap_or_default(),
+        &fs::read_to_string(kobod::power::WAKE_LOCKS).unwrap_or_default(),
+    )
 }
 
 /// Whether the reader is still on its battery alone, read afresh.
