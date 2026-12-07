@@ -263,6 +263,17 @@ newest_published_beta() {
     return 1
 }
 
+# Whether the copy of the app this installer put in Applications differs from
+# the app the current release installed. Only a copy it recorded making is
+# compared, and a copy the owner has since removed is not brought back.
+applications_copy_is_behind() {
+    recorded=$(cat "$ROOT/app-copy" 2>/dev/null) || return 1
+    [ -n "$recorded" ] && [ -d "$recorded" ] || return 1
+    installed_app=$ROOT/hosts/$current_host/Cobalt.app/Contents/Info.plist
+    [ -f "$installed_app" ] || return 1
+    ! cmp -s "$recorded/Contents/Info.plist" "$installed_app"
+}
+
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | awk '{print $1}'
@@ -397,6 +408,11 @@ if [ "$HOST_UPDATE" = true ] &&
     if [ -n "$APP_ASSET" ] && [ -n "$current_host" ] &&
         [ ! -d "$ROOT/hosts/$current_host/Cobalt.app" ]; then
         say "kobo $VERSION is current. Adding the Mac app, which this installation does not have yet."
+    elif [ -n "$APP_ASSET" ] && [ -n "$current_host" ] && applications_copy_is_behind; then
+        # An updater from before the copy in Applications existed installs
+        # the release and its app but leaves that copy as it was. This one
+        # puts it right, where it would otherwise say nothing needed doing.
+        say "kobo $VERSION is current. Updating Cobalt.app in Applications, which was left at an earlier version."
     else
         say "kobo $VERSION is already current on the $CHANNEL channel."
         exit 0
@@ -736,7 +752,12 @@ fail_point after-selector
 # the Finder has none of the shell's variables to find the installation by.
 # Nothing here can fail an installation that has already been made.
 if [ -n "$APP_ASSET" ]; then
-    if [ "${KOBO_INSTALLER_TESTING:-0}" = 1 ]; then
+    recorded_copy=$(cat "$ROOT/app-copy" 2>/dev/null || true)
+    if [ -n "$recorded_copy" ] && [ -d "$recorded_copy" ]; then
+        # The copy made before stays where it is, so updating it never
+        # leaves it behind for a second copy somewhere else.
+        applications=$(dirname "$recorded_copy")
+    elif [ "${KOBO_INSTALLER_TESTING:-0}" = 1 ]; then
         applications=$HOME/Applications
     elif [ -d /Applications ] && [ -w /Applications ]; then
         applications=/Applications

@@ -536,10 +536,10 @@ enum Scenarios {
         var answer = sendAnswer(waiting: [])
         let now = Int(noon.timeIntervalSince1970)
         answer["history"] = [
-            ["at": now - 120, "title": "https://tides.example.org/tables/2026", "url": "https://tides.example.org/tables/2026", "kind": "article", "outcome": "failed", "note": "The site answered with a check for people instead of the page, so it could not be read here."],
-            ["at": now - 900, "title": "How the Tide Tables Are Made, and Why They Are Sometimes Wrong", "url": "https://tides.example.org/how-the-tables-are-made", "site": "tides.example.org", "kind": "article", "outcome": "sent"],
-            ["at": now - 7_200, "title": "Common kingfisher", "url": "https://en.wikipedia.org/wiki/Common_kingfisher", "site": "en.wikipedia.org", "kind": "article", "outcome": "sent", "note": "It was already on your Kobo."],
-            ["at": now - 90_000, "title": "Middlemarch", "kind": "book", "outcome": "sent"],
+            ["id": "h0", "at": now - 120, "title": "https://tides.example.org/tables/2026", "url": "https://tides.example.org/tables/2026", "kind": "article", "outcome": "failed", "note": "The site answered with a check for people instead of the page, so it could not be read here."],
+            ["id": "h1", "at": now - 900, "title": "How the Tide Tables Are Made, and Why They Are Sometimes Wrong", "url": "https://tides.example.org/how-the-tables-are-made", "site": "tides.example.org", "kind": "article", "outcome": "sent"],
+            ["id": "h2", "at": now - 7_200, "title": "Common kingfisher", "url": "https://en.wikipedia.org/wiki/Common_kingfisher", "site": "en.wikipedia.org", "kind": "article", "outcome": "sent", "note": "It was already on your Kobo."],
+            ["id": "h3", "at": now - 90_000, "title": "Middlemarch", "kind": "book", "outcome": "sent"],
         ] as [[String: Any]]
         return answer
     }

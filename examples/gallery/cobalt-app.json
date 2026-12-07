@@ -4,10 +4,10 @@
   "short_label": "Components",
   "summary": "See every Cobalt UI component on the device in one reference app.",
   "minimum_cobalt_version": "0.3.14",
-  "version": "1.0.25",
+  "version": "1.0.26",
   "glyph": "chart",
   "capabilities": [
     "network"
   ],
-  "release_notes": "Its check of every control now covers the struck crossword letter, which needs Cobalt 0.3.44 and so is not drawn here."
+  "release_notes": "Its check of every control now covers the picker beside the bottom band, which needs Cobalt 0.3.58 and so is not drawn here."
 }

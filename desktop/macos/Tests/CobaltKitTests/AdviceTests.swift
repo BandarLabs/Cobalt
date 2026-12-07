@@ -332,9 +332,9 @@ struct SendingTests {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let info = try Wire.decode(SendInfo.self, from: Data(#"""
         {"readers": [], "waiting": [], "history": [
-          {"at": 999900, "title": "https://example.org/app", "url": "https://example.org/app", "kind": "article", "outcome": "failed", "note": "No article was found on this page."},
-          {"at": 989200, "title": "Tides", "url": "https://example.org/tides", "site": "example.org", "kind": "article", "outcome": "sent"},
-          {"at": 913600, "title": "Middlemarch", "kind": "book", "outcome": "sent", "note": "It was already on your Kobo."}
+          {"id": "a", "at": 999900, "title": "https://example.org/app", "url": "https://example.org/app", "kind": "article", "outcome": "failed", "note": "No article was found on this page."},
+          {"id": "b", "at": 989200, "title": "Tides", "url": "https://example.org/tides", "site": "example.org", "kind": "article", "outcome": "sent"},
+          {"id": "c", "at": 913600, "title": "Middlemarch", "kind": "book", "outcome": "sent", "note": "It was already on your Kobo."}
         ]}
         """#.utf8))
         #expect(info.history.count == 3)

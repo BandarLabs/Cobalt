@@ -51,6 +51,9 @@ impl Outcome {
 /// One entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
+    /// Names this entry and no other, so two sent in the same second with
+    /// the same title are still two rows.
+    pub id: String,
     /// When it happened, in seconds since 1970.
     pub at: u64,
     pub title: String,
@@ -69,6 +72,7 @@ impl Entry {
     #[must_use]
     pub fn now(title: &str, kind: &str, outcome: Outcome) -> Self {
         Self {
+            id: fresh_id(),
             at: seconds_now(),
             title: title.to_owned(),
             url: None,
@@ -81,6 +85,7 @@ impl Entry {
 
     fn line(&self) -> String {
         let mut record = kobo_json::ObjectBuilder::new()
+            .set("id", self.id.as_str())
             .set("at", self.at.to_string())
             .set("title", self.title.as_str())
             .set("kind", self.kind.as_str())
@@ -105,8 +110,12 @@ impl Entry {
                 .and_then(kobo_json::Value::as_str)
                 .map(str::to_owned)
         };
+        let at: u64 = text("at")?.parse().ok()?;
         Some(Self {
-            at: text("at")?.parse().ok()?,
+            // A line from before entries had their own name is named by its
+            // place in the file, which is enough to keep two rows apart.
+            id: text("id").unwrap_or_default(),
+            at,
             title: text("title")?,
             url: text("url"),
             site: text("site"),
@@ -120,6 +129,7 @@ impl Entry {
     #[must_use]
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
+            "id": self.id,
             "at": self.at,
             "title": self.title,
             "url": self.url,
@@ -129,6 +139,21 @@ impl Entry {
             "note": self.note,
         })
     }
+}
+
+/// A name no other entry has: the moment to the nanosecond, the process, and
+/// a count within it.
+fn fresh_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!(
+        "{nanos}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 fn seconds_now() -> u64 {
@@ -153,10 +178,60 @@ pub fn record(queue: &Path, entry: &Entry) {
         return;
     }
     let file = path(queue);
+    // Held across the append and the trim. Without it one writer could read
+    // the file to trim it, another could append, and the first could then
+    // put back its older copy over the other's line. Waited for briefly;
+    // a writer that cannot have it still appends and leaves the trim.
+    let held = Lock::take(&queue.join(LOCK));
     if let Ok(mut out) = OpenOptions::new().create(true).append(true).open(&file) {
         let _ = writeln!(out, "{}", entry.line());
     }
-    trim(&file);
+    if held.is_some() {
+        trim(&file);
+    }
+}
+
+/// The lock beside the history, a file that exists while it is held.
+const LOCK: &str = "sent-history.lock";
+
+/// A held history lock, given back when dropped.
+struct Lock(PathBuf);
+
+impl Lock {
+    /// Waits up to two seconds for the lock. One older than half a minute was
+    /// left by a writer that stopped and is taken over.
+    fn take(path: &Path) -> Option<Self> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .is_ok()
+            {
+                return Some(Self(path.to_owned()));
+            }
+            let stale = fs::metadata(path)
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age > std::time::Duration::from_secs(30));
+            if stale {
+                let _ = fs::remove_file(path);
+                continue;
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// Keeps the newest [`KEEP`] lines, rewriting the file only when it has
@@ -182,9 +257,19 @@ pub fn recent(queue: &Path, limit: usize) -> Vec<Entry> {
     let Ok(text) = fs::read_to_string(path(queue)) else {
         return Vec::new();
     };
-    text.lines()
+    let lines: Vec<&str> = text.lines().collect();
+    lines
+        .iter()
+        .enumerate()
         .rev()
-        .filter_map(Entry::read)
+        .filter_map(|(place, line)| {
+            Entry::read(line).map(|mut entry| {
+                if entry.id.is_empty() {
+                    entry.id = format!("line-{place}");
+                }
+                entry
+            })
+        })
         .take(limit.min(KEEP))
         .collect()
 }
@@ -230,6 +315,55 @@ mod tests {
         let back = recent(&queue, usize::MAX);
         assert_eq!(back.len(), KEEP);
         assert_eq!(back[0].title, format!("Paper {}", KEEP + KEEP / 4 + 4));
+        let _ = fs::remove_dir_all(queue);
+    }
+
+    /// Two entries in the same second with the same title are still two.
+    #[test]
+    fn every_entry_has_a_name_of_its_own() {
+        let queue = folder("ids");
+        let first = Entry::now("Tides", "article", Outcome::Sent);
+        let second = Entry::now("Tides", "article", Outcome::Sent);
+        assert_ne!(first.id, second.id);
+        record(&queue, &first);
+        record(&queue, &second);
+        // A line written before entries had names is named by its place.
+        fs::write(
+            path(&queue),
+            fs::read_to_string(path(&queue)).expect("read")
+                + "{\"at\":\"5\",\"title\":\"Old\",\"kind\":\"book\",\"outcome\":\"sent\"}\n",
+        )
+        .expect("old line");
+        let back = recent(&queue, 10);
+        let ids: Vec<&str> = back.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[0], "line-2");
+        assert!(ids[1] != ids[2]);
+        assert!(!queue.join(LOCK).exists(), "the lock was left behind");
+        let _ = fs::remove_dir_all(queue);
+    }
+
+    /// Writers in several threads lose none of each other's lines.
+    #[test]
+    fn writers_at_the_same_time_lose_nothing() {
+        let queue = folder("together");
+        let threads: Vec<_> = (0..4)
+            .map(|writer| {
+                let queue = queue.clone();
+                std::thread::spawn(move || {
+                    for number in 0..20 {
+                        record(
+                            &queue,
+                            &Entry::now(&format!("{writer}-{number}"), "article", Outcome::Sent),
+                        );
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("writer");
+        }
+        assert_eq!(recent(&queue, usize::MAX).len(), 80);
         let _ = fs::remove_dir_all(queue);
     }
 
