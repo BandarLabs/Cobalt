@@ -270,8 +270,65 @@ pub enum InPlace {
     /// The battery does not say it is discharging. Suspending a `MediaTek`
     /// reader on a cable is reported to hang its kernel, and a full battery
     /// on a charger and a charger holding for temperature both say something
-    /// other than discharging.
+    /// other than discharging. The runtime rests the reader instead, without
+    /// the kernel, so this one alone does not hand it back.
     NotOnBattery,
+    /// The owner asked the stock reader to keep Wi-Fi on, with `kobo session
+    /// --wifi-always-on`, so the reader stays reachable. Sleeping in place
+    /// switches Wi-Fi off and would take it off the network for as long as it
+    /// slept, which is the one thing that switch is for. The runtime rests
+    /// the reader instead, without the kernel, radios left on.
+    WifiKeptOn,
+    /// A developer session holds the reader awake with a kernel wake lock,
+    /// through `kobo session --keep-awake` or `--hold`. The kernel would
+    /// refuse every request to sleep, so the radios would go down for nothing.
+    /// The runtime rests the reader instead, which keeps the hold.
+    KeptAwake,
+}
+
+/// Where the stock reader keeps its settings, among them the developer
+/// switch `kobo session --wifi-always-on` sets.
+pub const READER_SETTINGS: &str = "/mnt/onboard/.kobo/Kobo/Kobo eReader.conf";
+
+/// The kernel's list of wake locks taken from userspace.
+pub const WAKE_LOCKS: &str = "/sys/power/wake_lock";
+
+/// The wake lock a developer session takes. The command line names it too,
+/// and the two must agree.
+pub const DEVELOPER_WAKE_LOCK: &str = "kobo-sdk-dev";
+
+/// Whether something the owner set to keep the reader reachable rules out
+/// sleeping in place, from the stock reader's settings and the kernel's wake
+/// locks as read. The reader then rests without the kernel, radios left as
+/// they are, so neither setting means anything different with sleep in place
+/// switched on and the power button never restarts the reader over one.
+///
+/// # Errors
+///
+/// [`InPlace`] naming which.
+pub fn kept_reachable(settings: &str, wake_locks: &str) -> Result<(), InPlace> {
+    if wake_locks
+        .split_whitespace()
+        .any(|lock| lock == DEVELOPER_WAKE_LOCK)
+    {
+        return Err(InPlace::KeptAwake);
+    }
+    let mut developer = false;
+    for line in settings.lines().map(str::trim) {
+        if let Some(section) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            developer = section == "DeveloperSettings";
+        } else if developer {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == "ForceWifiOn" && value.trim().eq_ignore_ascii_case("true") {
+                    return Err(InPlace::WifiKeptOn);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether this sleep may happen in place. Only a battery that says, in so
@@ -660,5 +717,23 @@ mod tests {
         assert!(power.wake(WakeReason::Scheduled).is_some());
         assert_eq!(power.wake(WakeReason::PowerButton), None);
         assert_eq!(power.last_wake(), Some(WakeReason::Scheduled));
+    }
+
+    #[test]
+    fn wifi_kept_on_for_the_owner_or_a_developer_wake_lock_rules_out_sleeping_in_place() {
+        assert_eq!(kept_reachable("", ""), Ok(()));
+        let kept = "[PowerOptions]\nAutoOffMinutes=0\n\n[DeveloperSettings]\nEnableDebugServices=true\nForceWifiOn=true\n";
+        assert_eq!(kept_reachable(kept, ""), Err(InPlace::WifiKeptOn));
+        assert_eq!(
+            kept_reachable("[DeveloperSettings]\nForceWifiOn=false\n", ""),
+            Ok(())
+        );
+        // The same key under another section is not the developer switch.
+        assert_eq!(kept_reachable("[Other]\nForceWifiOn=true\n", ""), Ok(()));
+        assert_eq!(
+            kept_reachable("", "PowerManagerService kobo-sdk-dev\n"),
+            Err(InPlace::KeptAwake)
+        );
+        assert_eq!(kept_reachable("", "kobo-sdk-devices\n"), Ok(()));
     }
 }

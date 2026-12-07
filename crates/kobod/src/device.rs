@@ -5035,25 +5035,61 @@ fn host_applications(
                         .as_deref(),
                     source.external,
                     source.usb,
+                )
+                .and_then(|()| kept_reachable());
+                // A cable, or the owner keeping the reader reachable, rules
+                // out the kernel's sleep but not resting, so neither sends
+                // the reader back to sleep under the stock software; on a
+                // Clara BW that is a restart.
+                let stays = matches!(
+                    in_place,
+                    Ok(())
+                        | Err(kobod::power::InPlace::NotOnBattery
+                            | kobod::power::InPlace::WifiKeptOn
+                            | kobod::power::InPlace::KeptAwake)
                 );
-                if let Some(effect) = power.poll(navigation_millis, conditions, in_place.is_ok()) {
+                if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
                     if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
                         (effect, kernel_sleep.as_ref())
                     {
                         if !power.entered(generation) {
                             continue;
                         }
-                        let slept_here = sleep_here(
-                            kernel,
-                            display,
-                            whole_screen,
-                            wifi.as_ref(),
-                            bluetooth.as_ref(),
-                            frontlight,
-                            watchdog,
-                            &events,
-                            &sender,
-                        );
+                        // On a cable the kernel is not asked at all: suspending
+                        // a MediaTek reader there is reported to hang it, and
+                        // with the battery being charged there is nothing a
+                        // real sleep would save. Nor while the owner keeps the
+                        // reader reachable, since sleeping takes it off the
+                        // network. The reader rests instead, and once neither
+                        // holds while it rests, it goes on to sleep properly.
+                        let rested = if free_to_sleep() {
+                            None
+                        } else {
+                            Some(rest_here(
+                                display,
+                                whole_screen,
+                                frontlight,
+                                watchdog,
+                                &events,
+                                &sender,
+                            ))
+                        };
+                        let slept_here = match rested {
+                            Some(Rested::Woke(rested)) => Slept::Rested(rested),
+                            Some(Rested::Stopping) => Slept::Wanted,
+                            None | Some(Rested::Free) => sleep_here(
+                                kernel,
+                                display,
+                                whole_screen,
+                                rested.is_some(),
+                                wifi.as_ref(),
+                                bluetooth.as_ref(),
+                                frontlight,
+                                watchdog,
+                                &events,
+                                &sender,
+                            ),
+                        };
                         if !matches!(slept_here, Slept::Failed(_)) {
                             // The sleeping picture is still on the panel, and
                             // the planner believes the session's last frame
@@ -5088,6 +5124,19 @@ fn host_applications(
                                 // Which of the kernel's wake sources woke it
                                 // is not known yet when the applications are
                                 // told, so they hear that the kernel did.
+                                if let Some(effect) = power.wake(kobod::power::WakeReason::Backend)
+                                {
+                                    apply_power_effect(&mut apps, effect)?;
+                                }
+                            }
+                            Slept::Rested(rested) => {
+                                println!("rested on the cable for {}", how_long(rested));
+                                slept = true;
+                                wake_watch.woke(
+                                    u64::try_from(navigation_started.elapsed().as_millis())
+                                        .unwrap_or(u64::MAX),
+                                );
+                                wake_watch.owner();
                                 if let Some(effect) = power.wake(kobod::power::WakeReason::Backend)
                                 {
                                     apply_power_effect(&mut apps, effect)?;
@@ -5173,6 +5222,10 @@ enum Slept {
     /// The kernel slept this long and woke, and whether the owner had
     /// already touched, typed or pressed a button by the time it was awake.
     Woke(Duration, bool),
+    /// On a cable the kernel was never asked: the reader rested, showing the
+    /// sleeping picture with the light off, for this long, until the power
+    /// button woke it.
+    Rested(Duration),
     /// Somebody used the reader before the kernel was asked.
     Wanted,
     /// The radios would not go off or the kernel kept refusing. The reader is
@@ -5245,7 +5298,9 @@ impl Switched {
 ///
 /// Before every request to the kernel the cable is looked for again, because
 /// suspending this chip on a cable is reported to hang it, and the seconds
-/// spent switching radios off are long enough to plug one in.
+/// spent switching radios off are long enough to plug one in. A developer
+/// session that starts holding the reader awake in those seconds stops the
+/// sleep the same way.
 ///
 /// Everything comes back on a thread of its own once the kernel returns, so
 /// the panel answers the owner at once while Wi-Fi takes its two seconds.
@@ -5261,6 +5316,7 @@ fn sleep_here(
     kernel: &kobo_hal::sleep::KernelSleep,
     display: &DisplaySession,
     whole_screen: Rect,
+    picture_up: bool,
     wifi: Option<&kobo_hal::wifi::Wifi>,
     bluetooth: Option<&kobo_hal::bluetooth::Bluetooth>,
     frontlight: Option<&kobo_hal::frontlight::Frontlight>,
@@ -5288,7 +5344,9 @@ fn sleep_here(
             "Bluetooth is on, and this reader could not bring it back after sleeping".to_owned(),
         );
     }
-    show_sleeping(display, whole_screen);
+    if !picture_up {
+        show_sleeping(display, whole_screen);
+    }
     watchdog.beat();
     let radio = kernel.wifi_radio();
     let Some(wifi_powered) = radio
@@ -5340,7 +5398,7 @@ fn sleep_here(
             std::thread::sleep(pause);
             watchdog.beat();
         },
-        || input_waiting(events, sender) || !on_battery(),
+        || input_waiting(events, sender) || !on_battery() || kept_reachable().is_err(),
     );
     watchdog.beat();
     if let (Some(frontlight), Some(percent)) = (frontlight, light) {
@@ -5402,6 +5460,115 @@ fn reconnect_after_sleep(wifi: &kobo_hal::wifi::Wifi) {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// How a rest on the cable ended.
+enum Rested {
+    /// The power button was pressed, after this long.
+    Woke(Duration),
+    /// The cable came out, or the hold keeping the reader reachable ended,
+    /// so it can now sleep properly.
+    Free,
+    /// The runtime was asked to stop, and the request is waiting for the
+    /// loop.
+    Stopping,
+}
+
+/// How many events for the loop a rest holds before it gives up and wakes,
+/// so an application that keeps talking cannot grow the queue without end.
+/// A resting reader's applications have been told it is going to sleep and
+/// are expected to be quiet.
+const REST_HOLD_LIMIT: usize = 4096;
+
+/// How often a rest looks at the cable and at what keeps the reader
+/// reachable.
+const REST_LOOK: Duration = Duration::from_secs(2);
+
+/// Rests without the kernel: the sleeping picture, the light off, touch and
+/// page buttons ignored, until the power button is pressed or the reader is
+/// free to sleep properly.
+///
+/// For a reader on a cable, because suspending a `MediaTek` reader there is
+/// reported to hang it, and the battery is being charged anyway. And for one
+/// the owner is keeping reachable, with always-on Wi-Fi or a developer hold,
+/// because sleeping would take it off the network. Before this, a press of
+/// the power button in either case handed the reader back to the stock
+/// software to sleep, which on a Clara BW meant restarting it, and a restart
+/// also dropped the hold it was meant to honour.
+///
+/// The loop is paused, as it is while the kernel sleeps. What arrives for it
+/// meanwhile other than input is held and given back in order when the rest
+/// ends. The press that ends it is used up here, and so is its release, so
+/// neither reaches the loop as a new request to sleep. The radios stay as
+/// they are, so a reader set to keep Wi-Fi on keeps it.
+fn rest_here(
+    display: &DisplaySession,
+    whole_screen: Rect,
+    frontlight: Option<&kobo_hal::frontlight::Frontlight>,
+    watchdog: &Watchdog,
+    events: &mpsc::Receiver<Event>,
+    sender: &Sender<Event>,
+) -> Rested {
+    show_sleeping(display, whole_screen);
+    let light = frontlight.and_then(kobo_hal::frontlight::Frontlight::percent);
+    if let (Some(frontlight), Some(_)) = (frontlight, light) {
+        let _ = frontlight.set(0);
+    }
+    trace("on a cable; resting instead of asking the kernel to sleep");
+    let started = Instant::now();
+    let mut kept = Vec::new();
+    let mut looked = Instant::now();
+    let ended = loop {
+        watchdog.beat();
+        match events.recv_timeout(Duration::from_millis(500)) {
+            Ok(Event::Gpio(GpioEvent::Button {
+                button: gpio::Button::Power,
+                pressed: true,
+            })) => {
+                let rested = started.elapsed();
+                let until = Instant::now() + Duration::from_secs(2);
+                while let Some(left) = until.checked_duration_since(Instant::now()) {
+                    match events.recv_timeout(left) {
+                        Ok(Event::Gpio(GpioEvent::Button {
+                            button: gpio::Button::Power,
+                            pressed: false,
+                        }))
+                        | Err(_) => break,
+                        Ok(Event::Touch(_) | Event::Key(_) | Event::Gpio(_)) => {}
+                        Ok(other) => kept.push(other),
+                    }
+                }
+                break Rested::Woke(rested);
+            }
+            Ok(Event::Touch(_) | Event::Key(_) | Event::Gpio(_))
+            | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Event::Stopping(number)) => {
+                kept.push(Event::Stopping(number));
+                break Rested::Stopping;
+            }
+            Ok(other) => {
+                kept.push(other);
+                if kept.len() >= REST_HOLD_LIMIT {
+                    trace("an application kept talking while the reader rested; waking");
+                    break Rested::Woke(started.elapsed());
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break Rested::Stopping,
+        }
+        if looked.elapsed() >= REST_LOOK {
+            looked = Instant::now();
+            if free_to_sleep() {
+                break Rested::Free;
+            }
+        }
+    };
+    if let (Some(frontlight), Some(percent)) = (frontlight, light) {
+        let _ = frontlight.set(percent);
+    }
+    for event in kept {
+        let _ = sender.send(event);
+    }
+    ended
 }
 
 /// Puts the sleeping picture on the panel and waits for it to land.
@@ -5466,6 +5633,21 @@ fn radios_down(
             .map_err(|error| format!("Wi-Fi would not go off: {error}"))?;
     }
     Ok(())
+}
+
+/// Whether the owner has set anything that keeps the reader reachable, read
+/// afresh. A file that cannot be read sets nothing.
+fn kept_reachable() -> Result<(), kobod::power::InPlace> {
+    kobod::power::kept_reachable(
+        &fs::read_to_string(kobod::power::READER_SETTINGS).unwrap_or_default(),
+        &fs::read_to_string(kobod::power::WAKE_LOCKS).unwrap_or_default(),
+    )
+}
+
+/// Whether the reader may sleep properly now: on its battery alone, with
+/// nothing the owner set keeping it reachable.
+fn free_to_sleep() -> bool {
+    on_battery() && kept_reachable().is_ok()
 }
 
 /// Whether the reader is still on its battery alone, read afresh.
