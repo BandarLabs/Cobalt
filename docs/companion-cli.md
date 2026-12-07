@@ -280,8 +280,8 @@ the card refuses, such as `?` or `:`, is saved without them.
 browser's reader mode shows it, and sends it to your Kobo: the text,
 headings, lists, quotes, code, tables, and figures with their captions,
 without the menus, advertisements, share buttons, cookie notices and lists
-of other stories. The first page names the site, the author and the date,
-and gives the page's address.
+of other stories. The story starts on the first page, under its headline
+with the site, the author and the date, and ends with the page's address.
 
 For a page you saved from the browser, such as one you had to sign in to
 read, give the file and the address it came from:

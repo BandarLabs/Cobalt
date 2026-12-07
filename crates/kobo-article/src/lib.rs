@@ -15,8 +15,9 @@
 //!    needs, leaves out the furniture a page set inside the story itself,
 //!    and works out which copy of each picture to fetch.
 //! 3. [`picture`] converts the fetched pictures for the panel.
-//! 4. The pages are written with `kobo_doc::epub::write_publication`, with a
-//!    title page in front that says where the article came from.
+//! 4. The book is written with `kobo_doc::epub::write_publication`: one
+//!    page that opens with the headline and the lines round it, and closes
+//!    with where the article came from.
 //!
 //! Everything is bounded: the page, the number of pictures, the bytes and
 //! time spent on each, and the book. A page that cannot be made into a book
@@ -218,7 +219,7 @@ impl std::error::Error for Refusal {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Clipping {
     pub title: String,
-    /// The site it came from, as the book's title page names it.
+    /// The site it came from, as the line over the book's headline names it.
     pub site: Option<String>,
     /// A file name for the book, from its title.
     pub file_name: String,
@@ -495,16 +496,50 @@ pub fn clip_rendered(
     preferring_full_text(page, fetch, options, || clip(html, page, fetch, options))
 }
 
-/// Words in a picture address that mark a site's logo or a stand-in image,
-/// which some pages offer as their preview picture.
-const NOT_A_LEAD: [&str; 6] = [
+/// Words in a picture address that mark a site's logo, a stand-in image, or
+/// a card drawn for link previews with the title lettered on it, which some
+/// pages offer as their preview picture. None of them is a picture of the
+/// story.
+const NOT_A_LEAD: [&str; 16] = [
     "logo",
     "favicon",
     "placeholder",
     "default-",
     "fallback",
     "icon",
+    "avatar",
+    "social",
+    "opengraph",
+    "open_graph",
+    "open-graph",
+    "og-image",
+    "og_image",
+    "ogimage",
+    "-card.",
+    "_card.",
 ];
+
+/// The narrowest a preview picture may be and still open a book. A
+/// narrower one is a portrait of the writer or a badge, and is set small on
+/// the page it came from.
+const LEAD_WIDTH: u32 = 600;
+
+/// The narrowest a preview picture that is plainly a landscape may be, and
+/// how much wider than tall makes it one: three to two. A portrait or a
+/// badge is square or upright. A photograph cut wide for a card is the
+/// story's own picture served small, and a recipe without it has lost the
+/// one picture it had.
+const LANDSCAPE_LEAD: (u32, (u32, u32)) = (400, (3, 2));
+
+/// Whether a preview picture of this size opens a book: wide enough, wide
+/// and low enough, or tall enough to have been narrowed only by being
+/// fitted under the opening's ceiling of `room` pixels.
+fn opens_a_book(width: u32, height: u32, room: u32) -> bool {
+    let (narrowest, (wide, tall)) = LANDSCAPE_LEAD;
+    width >= LEAD_WIDTH
+        || height >= room
+        || (width >= narrowest && width.saturating_mul(tall) >= height.saturating_mul(wide))
+}
 
 /// "1 picture" or "3 pictures".
 fn pictures_word(count: usize) -> String {
@@ -568,6 +603,40 @@ fn is_list_of_links(page: extract::PageText, body: &body::Body) -> bool {
     page_is_mostly_links && kept.saturating_sub(linked) * 2 < said_plainly
 }
 
+/// The most letters a pictureless body may hold and still be weighed as a
+/// scrap: under two lines of a page.
+const SCRAP_LETTERS: usize = 100;
+
+/// How many times a scrap's letters the page has to say outside its menus
+/// before the scrap is taken for a leftover rather than the page's story.
+const SCRAP_SHARE: usize = 4;
+
+/// Whether what was found is a leftover line or two of a page that had no
+/// article to find.
+///
+/// A page that fills itself in with scripts arrives as a shell: a banner, a
+/// sign-in box, the labels of a search form. Once the boxes named as
+/// furniture are gone, what the extractor has left to choose from is a
+/// heading over the site's social links and the line saying who pays for
+/// it, and those two lines went out as a book under the story's title. They
+/// pass every other test: nothing in them is a link, and so little stood
+/// beside them that most of it was kept. So the measure is the page: a
+/// book of under two lines, with no picture, from a page that says several
+/// times as much elsewhere, is not that page's story. A short notice on a
+/// bare page is still a book, since it is most of what its page says.
+fn is_a_scrap(page: extract::PageText, body: &body::Body) -> bool {
+    let kept = body::letters_kept(&body.nodes);
+    kept < SCRAP_LETTERS && kept * SCRAP_SHARE < page.letters && !has_pictures(&body.nodes)
+}
+
+fn has_pictures(nodes: &[body::Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        body::Node::Text(_) => false,
+        body::Node::Element(element) => has_pictures(&element.children),
+        body::Node::Picture(_) => true,
+    })
+}
+
 /// The article rebuilt for a book, with its lead figure put back, and
 /// checked to be most of what the extractor found.
 ///
@@ -598,7 +667,16 @@ fn rebuilt_body(
     if let Some(figure) = &article.lead_figure {
         root.prepend_html(figure.as_str());
     }
-    let rebuild = |names| body::rebuild(&root, page, title, article.byline.as_deref(), names);
+    let rebuild = |names| {
+        body::rebuild(
+            &root,
+            page,
+            title,
+            article.byline.as_deref(),
+            article.dek.as_deref(),
+            names,
+        )
+    };
     // Weighed together. Names and kinds each taking a third leave a third,
     // and neither alone had taken more than it left, so a book of a third
     // of its article went out as whole.
@@ -613,13 +691,24 @@ fn rebuilt_body(
     if lost(&body) {
         return Err(Refusal::MostlyLeftOut);
     }
-    if is_list_of_links(article.page_text, &body) {
+    if is_list_of_links(article.page_text, &body) || is_a_scrap(article.page_text, &body) {
         return Err(Refusal::NotAnArticle);
     }
     Ok(body)
 }
 
-/// The page's preview picture, for the title page of an article that kept
+/// Who wrote the article: the page's own description of itself first, and
+/// failing that the lines the article printed above its first paragraph. A
+/// writer who gives the site their own name is named once, by the site.
+fn byline_of(article: &extract::Article, body: &body::Body, site: Option<&str>) -> Option<String> {
+    article
+        .byline
+        .clone()
+        .or_else(|| body.credit.clone())
+        .filter(|byline| !site.is_some_and(|site| site.trim().eq_ignore_ascii_case(byline.trim())))
+}
+
+/// The page's preview picture, for the opening of an article that kept
 /// no picture of its own. Often it is the story's main photograph; a site's
 /// logo offered in its place is recognised by name and passed over.
 fn lead_picture(
@@ -637,6 +726,7 @@ fn lead_picture(
     let wanted = body::Picture {
         address: lead.to_owned(),
         alt: String::new(),
+        opening: true,
     };
     let mut quiet = Vec::new();
     fetch_pictures(
@@ -649,6 +739,7 @@ fn lead_picture(
     )
     .pop()
     .flatten()
+    .filter(|ready| opens_a_book(ready.width, ready.height, opening_room(options.panel).1))
 }
 
 /// Lets pictures into `room` bytes in page order, the lead first, and
@@ -810,20 +901,23 @@ pub fn clip(
     // What the book says it was saved from, and what it is known by: the
     // same article reached under another name is the same book.
     let source = article.canonical.as_deref().unwrap_or(page);
+    let byline = byline_of(&article, &body, site.as_deref());
     let date = article
         .published
         .as_deref()
-        .map(|date| book::spoken_date(date, &language));
-    let title_page = |lead: Option<&str>| {
-        book::title_page(&book::TitlePage {
+        .map(|date| book::spoken_date(date, &language))
+        .or_else(|| body.dateline.clone());
+    let opening = |lead: Option<&str>| {
+        book::opening(&book::Opening {
             title: &title,
             site: site.as_deref(),
-            byline: article.byline.as_deref(),
+            dek: article.dek.as_deref(),
+            byline: byline.as_deref(),
             date: date.as_deref(),
-            source,
             lead,
         })
     };
+    let closing = book::closing(source);
 
     // Text first: it is the book. Pictures then join in page order for as
     // long as they fit.
@@ -831,10 +925,10 @@ pub fn clip(
         .as_ref()
         .map(|lead| format!("images/lead.{}", lead.extension));
     let all_names = picture_names(&prepared);
-    let mut text = title_page(lead_name.as_deref());
+    let mut text = opening(lead_name.as_deref());
     body::render_body(&body, &all_names, &mut text);
     // The package, navigation, style sheet and archive headers.
-    let text_bytes = text.len() + book::STYLESHEET.len() + 16 * 1024;
+    let text_bytes = text.len() + closing.len() + book::STYLESHEET.len() + 16 * 1024;
     if text_bytes > options.max_book_bytes {
         return Err(Refusal::BookTooLarge {
             bytes: text_bytes,
@@ -860,33 +954,29 @@ pub fn clip(
         .map(|(picture, name)| picture.as_ref().and(name))
         .collect();
     body::settle(&mut body.nodes, &names);
-    let mut article_xhtml = String::new();
-    body::render_body(&body, &names, &mut article_xhtml);
     let lead = lead.zip(lead_name);
-    let title_xhtml = title_page(lead.as_ref().map(|(_, name)| name.as_str()));
+    // One file: the opening, the story under it, and the closing line. A
+    // file of its own for the opening would be a page of its own.
+    let mut article_xhtml = opening(lead.as_ref().map(|(_, name)| name.as_str()));
+    body::render_body(&body, &names, &mut article_xhtml);
+    article_xhtml.push_str(&closing);
     let resources = picture_files(lead, prepared, &names, &article_xhtml);
     let pictures = resources.len();
 
     let epub = write_book(
         &Publication {
             title: title.clone(),
-            author: article.byline.clone(),
+            author: byline,
             language,
             publisher: site.clone(),
             date: article.published.clone(),
             source: Some(source.to_owned()),
             modified: modified_time(options),
             stylesheet: Some(book::STYLESHEET.to_owned()),
-            pages: vec![
-                Page {
-                    title: "Title page".to_owned(),
-                    body: title_xhtml,
-                },
-                Page {
-                    title: title.clone(),
-                    body: article_xhtml,
-                },
-            ],
+            pages: vec![Page {
+                title: title.clone(),
+                body: article_xhtml,
+            }],
             resources,
         },
         options.max_book_bytes,
@@ -930,6 +1020,23 @@ impl Allowance {
     }
 }
 
+/// The share of the panel's height the picture a story opens with may take,
+/// in hundredths.
+///
+/// The opening sets the headline, the standfirst and the credit above it,
+/// and the story is meant to start under it on the same page. A picture is
+/// placed whole or not at all, so one made to fill the panel went over to
+/// the second page and took the start of the story with it, leaving the
+/// first page a headline over white. Two fifths leaves room for a headline
+/// of three lines above it and the first lines of the story below.
+const OPENING_PICTURE_SHARE: u32 = 40;
+
+/// The room the picture a story opens with is fitted to.
+fn opening_room(panel: (u32, u32)) -> (u32, u32) {
+    let height = u64::from(panel.1) * u64::from(OPENING_PICTURE_SHARE) / 100;
+    (panel.0, u32::try_from(height).unwrap_or(panel.1).max(1))
+}
+
 fn fetch_pictures(
     pictures: &[body::Picture],
     page: &str,
@@ -965,8 +1072,12 @@ fn fetch_pictures(
             max_bytes: options.max_picture_bytes,
             timeout: options.picture_timeout.min(left),
         });
-        let ready = match answer
-            .map(|answer| picture::prepare(&answer.body, options.panel, options.colour))
+        let room = if wanted.opening {
+            opening_room(options.panel)
+        } else {
+            options.panel
+        };
+        let ready = match answer.map(|answer| picture::prepare(&answer.body, room, options.colour))
         {
             Ok(Ok(ready)) => Some(ready),
             // An icon or a tracking pixel is meant to be left out, and is not
@@ -1168,6 +1279,21 @@ mod tests {
             refusal.to_string(),
             "Most of this page's text is in menus, side notes or forms, which a book leaves out, \
              so the article could not be saved whole."
+        );
+    }
+
+    #[test]
+    fn a_preview_picture_opens_a_book_when_it_is_wide_or_a_small_landscape_and_not_when_it_is_a_badge(
+    ) {
+        let room = opening_room((1072, 1448)).1;
+        assert!(opens_a_book(1072, 561, room));
+        assert!(opens_a_book(440, 230, room), "a photograph cut for a card");
+        assert!(!opens_a_book(400, 400, room), "a portrait");
+        assert!(!opens_a_book(400, 300, room));
+        assert!(!opens_a_book(200, 100, room), "a badge");
+        assert!(
+            opens_a_book(300, room, room),
+            "a tall picture narrowed by the opening's ceiling"
         );
     }
 

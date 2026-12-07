@@ -406,6 +406,9 @@ pub enum TextAlignment {
 }
 
 /// Safe publisher styling that affects one reflowable block.
+// Four independent facts about a block, any of which may be true with any
+// other: where the page breaks round it, and how it is set.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlockStyle {
     pub alignment: TextAlignment,
@@ -418,6 +421,16 @@ pub struct BlockStyle {
     pub font_family: Option<String>,
     pub page_break_before: bool,
     pub page_break_after: bool,
+    /// The block is small print: a paragraph the document set wholly in
+    /// `<small>`, which is how a page writes a credit, a dateline or a note
+    /// of where something came from. Set smaller and quieter than the text,
+    /// so that it is not read as a sentence of it.
+    pub small_print: bool,
+    /// The block is a listing: its columns line up only in a face whose
+    /// characters are all one width. A poem keeps its lines too, but is set
+    /// in the face of the text, so the two cannot be told apart by the kind
+    /// of block alone.
+    pub fixed_pitch: bool,
 }
 
 impl Default for BlockStyle {
@@ -431,6 +444,8 @@ impl Default for BlockStyle {
             font_family: None,
             page_break_before: false,
             page_break_after: false,
+            small_print: false,
+            fixed_pitch: false,
         }
     }
 }
