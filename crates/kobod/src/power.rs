@@ -270,7 +270,8 @@ pub enum InPlace {
     /// The battery does not say it is discharging. Suspending a `MediaTek`
     /// reader on a cable is reported to hang its kernel, and a full battery
     /// on a charger and a charger holding for temperature both say something
-    /// other than discharging.
+    /// other than discharging. The runtime rests the reader instead, without
+    /// the kernel, so this one alone does not hand it back.
     NotOnBattery,
     /// The owner asked the stock reader to keep Wi-Fi on, with `kobo session
     /// --wifi-always-on`, so the reader stays reachable. Sleeping in place
