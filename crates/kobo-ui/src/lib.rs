@@ -14,8 +14,10 @@
 mod board;
 mod notice;
 pub use notice::notice_rect;
+pub use wallpaper::{draw_sleeping, SLEEPING};
 pub mod keyboard;
 mod pencil;
+mod wallpaper;
 pub use board::{BoardCell, BoardClue, BoardMark, BoardSurface};
 pub use pencil::{PencilBoard, PencilEdge, PencilMark, PencilMarkKind};
 

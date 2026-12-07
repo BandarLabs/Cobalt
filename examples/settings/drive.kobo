@@ -30,7 +30,15 @@ expect 72%
 expect Status
 expect Discharging
 expect-missing Reading the battery.
+expect Sleep in Cobalt
+expect Goes back to the Kobo reader to sleep
 shot settings-battery
+# The sleep switch keeps its choice in Settings' own saved state, where the
+# runtime reads it at each sleep, and moves on the tap.
+tap-id sleep-in-place
+wait-for Sleeps without leaving Cobalt
+tap-id sleep-in-place
+wait-for Goes back to the Kobo reader to sleep
 tap-id 4294967295
 wait-for Settings
 tap-paged Model and versions
