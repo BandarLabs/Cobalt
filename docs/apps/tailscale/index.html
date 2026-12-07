@@ -21,7 +21,7 @@
 <meta name="twitter:description" content="Put your Kobo on your Tailscale tailnet. Send books and articles to it from any network with kobo send and kobo clip, and reach your own servers from its apps. It runs while Cobalt is open, and can stay connected, act as an exit node and share your home network if you switch those on. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/tailscale.png">
 <meta name="twitter:image:alt" content="Tailscale connected on a Kobo, with the reader's tailnet name and address">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-vcWoMoi6oNMrx0duSALuv5ksjrFgsDXe4F2aIO1+6vc='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-Wos1efozCRWm3EDcKV2LgO2brJP8Ma3Rs3mOdT4rp4c='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
@@ -40,7 +40,7 @@
       "applicationSuite": "Cobalt",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "0.1.2",
+      "softwareVersion": "0.1.3",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -102,9 +102,9 @@
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/apps/tailscale">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>0.1.2</dd></div>
+        <div><dt>Version</dt><dd>0.1.3</dd></div>
         <div><dt>Needs</dt><dd>Cobalt 0.3.39 or newer</dd></div>
-        <div><dt>May use</dt><dd>Nothing beyond its own storage</dd></div>
+        <div><dt>May use</dt><dd>Keeping the screen on</dd></div>
       </dl>
     </div>
     <figure class="reader">
@@ -167,8 +167,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 0.1.2</h2>
-    <p>Once your tailnet has approved the reader as an exit node or its network as shared, the first screen has a Traffic line: how much it has received (Rx) and sent (Tx) since Tailscale last started. Needs a Cobalt newer than 0.3.40.</p>
+    <h2>New in 0.1.3</h2>
+    <p>Switching on the exit node or the shared network first asks whether auto-sleep may be off, since carrying traffic keeps the reader awake. Cancel leaves it off. Cobalt asks from 0.3.61.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>
