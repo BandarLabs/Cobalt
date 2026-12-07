@@ -1321,6 +1321,41 @@ struct FirstRunTests {
         #expect(stage.asked.count == asked + 1)
     }
 
+    @Test("A reader found on Wi-Fi keeps the battery its look read, and looking again clears it with the address")
+    func batteryFromTheLook() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}, {"name": "attic", "volume": null}]"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null, "battery": {"percent": 64, "charging": true}}, {"name": "study", "address": "192.168.1.40", "moved_from": null, "battery": null}, {"name": "attic", "address": "192.168.1.41", "moved_from": null}], "saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}, {"name": "attic", "volume": null}]}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.lookForSavedReaders()
+        #expect(store.reader.onWifi["clara"] == .at("192.168.1.23", battery: Battery(percent: 64, charging: true)))
+        // A reader that reports none, and a kobo command too old to ask.
+        #expect(store.reader.onWifi["study"] == .at("192.168.1.40"))
+        #expect(store.reader.onWifi["attic"] == .at("192.168.1.41"))
+
+        // The next look finds it asleep: the reading goes with the address.
+        board["POST /api/readers/find"] = .json(200, #"{"found": [{"name": "clara", "address": null, "moved_from": null, "battery": null}], "saved": [{"name": "clara", "volume": null}]}"#)
+        await store.lookForSavedReaders(again: true)
+        #expect(store.reader.onWifi["clara"] == .missing)
+    }
+
+    @Test("A battery is told in the plain words and the system symbol for its level")
+    func batteryWords() {
+        #expect(Chrome.battery(Battery(percent: 64, charging: false)) == "64%")
+        #expect(Chrome.battery(Battery(percent: 100, charging: true)) == "100%, charging")
+        let symbols = [0, 12, 13, 37, 38, 62, 63, 87, 88, 100].map { Chrome.batterySymbol(Battery(percent: $0, charging: false)) }
+        #expect(symbols == [
+            "battery.0percent", "battery.0percent", "battery.25percent", "battery.25percent", "battery.50percent",
+            "battery.50percent", "battery.75percent", "battery.75percent", "battery.100percent", "battery.100percent",
+        ])
+        #expect(Chrome.batterySymbol(Battery(percent: 20, charging: true)) == "battery.100percent.bolt")
+    }
+
     @Test("Look for Readers Again finishes a setup that is waiting for its reader, and after that looks for the saved readers on Wi-Fi")
     func lookingFromTheMenu() async {
         let found = #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": "192.168.1.11"}], "saved": [{"name": "clara", "volume": null}]}"#

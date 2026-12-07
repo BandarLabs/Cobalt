@@ -123,7 +123,7 @@ running that command:
 | Install, update or remove Cobalt on a plugged-in reader | `kobo setup`, `kobo setup --undo` |
 | Find the reader on Wi-Fi after installing | `kobo pair` |
 | List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
-| Find saved readers on this Wi-Fi after an address change | `kobo readers find` |
+| Find saved readers on this Wi-Fi after an address change, with each one's battery level | `kobo readers find` |
 | Eject the reader | `kobo readers eject` |
 | See, install, update and remove apps over the cable | `kobo apps installed`, `available`, `install APP...`, `remove APP` |
 | Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |

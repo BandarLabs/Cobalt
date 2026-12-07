@@ -702,6 +702,26 @@ enum Scenarios {
     }
 
     private static let linked: [[String: Any]] = [["name": "kobo", "volume": clara], ["name": "study", "volume": NSNull()]]
+    private static let twoSaved: [[String: Any]] = [["name": "kobo", "volume": NSNull()], ["name": "study", "volume": NSNull()]]
+
+    /// One saved reader as a look on Wi-Fi reports it: where it answered and
+    /// what its battery said, or that it did not answer.
+    private static func onWifi(_ name: String, at address: String? = nil, battery: [String: Any]? = nil) -> [String: Any] {
+        ["name": name, "address": address ?? NSNull(), "moved_from": NSNull(), "battery": battery ?? NSNull()]
+    }
+
+    /// Nothing plugged in, and of the two saved readers "kobo" answers on
+    /// Wi-Fi with this battery and "study" does not answer.
+    private static func wifi(_ name: String, battery: [String: Any]?) -> Scenario {
+        Scenario(
+            name: name,
+            routes: [
+                "GET /api/state": state(saved: twoSaved),
+                "POST /api/readers/find": ok(["found": [onWifi("kobo", at: "192.168.1.23", battery: battery), onWifi("study")], "saved": twoSaved]),
+            ],
+            act: { store, _ in await store.lookForSavedReaders() }
+        )
+    }
 
     private static var firstRun: [Scenario] {
         [
@@ -721,7 +741,12 @@ enum Scenarios {
             Scenario(name: "path-look-again-refused", routes: ["GET /api/state": state(saved: [], awaiting: true), "POST /api/reader/find": refuse(409, "busy", "Installing apps is still running. Wait for it to finish, then look again.")], act: { store, _ in await store.lookAgain() }),
             Scenario(name: "path-link", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: [])]),
             Scenario(name: "path-link-plan", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: []), "GET /api/plan": installPlan], act: { store, _ in await store.openPlan(undo: false) }),
-            Scenario(name: "reader-none-with-saved", routes: ["GET /api/state": state(saved: [["name": "kobo", "volume": NSNull()], ["name": "study", "volume": NSNull()]])]),
+            Scenario(name: "reader-none-with-saved", routes: ["GET /api/state": state(saved: twoSaved), "POST /api/readers/find": ok(["found": [onWifi("kobo"), onWifi("study")], "saved": twoSaved])], act: { store, _ in await store.lookForSavedReaders() }),
+            // A saved reader found on Wi-Fi, with what its battery said.
+            wifi("reader-wifi-battery", battery: ["percent": 64, "charging": false]),
+            wifi("reader-wifi-charging", battery: ["percent": 81, "charging": true]),
+            wifi("reader-wifi-battery-low", battery: ["percent": 7, "charging": false]),
+            wifi("reader-wifi-no-battery", battery: nil),
             Scenario(name: "reader-current-with-saved", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)]),
             Scenario(name: "reader-rename-refused", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "POST /api/readers/rename": refuse(409, "refused", "Another reader is already saved as “study”.")], act: { store, _ in await store.rename(saved: "kobo", to: "study") }),
             Scenario(name: "path-add-another", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)], act: { _, desk in desk.addingReader = true }),

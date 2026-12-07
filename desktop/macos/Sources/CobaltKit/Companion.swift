@@ -41,7 +41,11 @@ public struct ReaderDesk: Equatable, Sendable {
 /// Where a saved reader stands on Wi-Fi.
 public enum WifiPlace: Equatable, Sendable {
     case looking
-    case at(String)
+    /// It answered at this address, with its battery as it was then. The
+    /// battery is kept here and nowhere else, so looking again clears it
+    /// with the address and a reading is never shown after the look it
+    /// came from.
+    case at(String, battery: Battery? = nil)
     case missing
 }
 
@@ -539,7 +543,7 @@ public final class Companion: ObservableObject {
             state?.saved = answer.saved
             var places: [String: WifiPlace] = [:]
             for found in answer.found {
-                places[found.name] = found.address.map(WifiPlace.at) ?? .missing
+                places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery) } ?? .missing
             }
             reader.onWifi = places
         } catch {

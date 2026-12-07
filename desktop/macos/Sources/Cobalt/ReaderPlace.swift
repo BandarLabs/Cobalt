@@ -84,14 +84,14 @@ private struct NoReader: View {
         case .blocked(let volume):
             let advice = Privacy.blocked(volume: volume, origin: store.origin)
             EmptyState(advice.headline, message: advice.detail) {
-                ReaderDrawing(model: "", screen: .blank)
+                ReaderShell(screen: .blank)
             } actions: {
                 Button(advice.button) { NSWorkspace.shared.open(advice.settings) }
             }
         case .unconnected:
             Centred {
                 Masthead("The reader is plugged in but has not connected.", message: "Tap Connect on its screen, or unplug the cable and plug it in again if the question has gone.") {
-                    ReaderDrawing(model: "", screen: .connect)
+                    ReaderShell(screen: .connect)
                 }
                 TimelineView(.periodic(from: .now, by: 2)) { _ in
                     if store.connectStuck {
@@ -120,7 +120,7 @@ private struct NoReader: View {
         if store.saved.isEmpty {
             Centred {
                 Masthead(title, message: message) {
-                    ReaderDrawing(model: "", screen: .blank, present: false)
+                    ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
                 }
                 if !store.reader.notice.isEmpty {
                     Notice(store.reader.notice, kind: .done)
@@ -131,7 +131,7 @@ private struct NoReader: View {
         } else {
             Page {
                 Masthead(title, message: message) {
-                    ReaderDrawing(model: "", screen: .blank, present: false)
+                    ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
                 }
                 .padding(.top, 28)
                 .padding(.bottom, 4)
@@ -169,9 +169,9 @@ private struct SeveralReaders: View {
     var body: some View {
         Page {
             Masthead("\(readers.count) readers are connected.") {
-                HStack(alignment: .top, spacing: 14) {
+                HStack(alignment: .top, spacing: 20) {
                     ForEach(readers) { reader in
-                        ReaderDrawing(model: reader.model, screen: screen(of: reader))
+                        ReaderShell(screen: shellScreen(of: reader), width: 104)
                     }
                 }
             }
@@ -214,7 +214,7 @@ private struct OneReader: View {
         let advice = Advice.standing(of: reader, on: store.computer)
         Page {
             Masthead(reader.model, message: Chrome.connection(of: reader)) {
-                ReaderDrawing(model: reader.model, screen: screen(of: reader))
+                ReaderShell(screen: shellScreen(of: reader))
             }
             .padding(.top, 28)
             .padding(.bottom, 4)
@@ -395,16 +395,21 @@ struct SavedReaders: View {
             Section("Saved Readers") {
                 ForEach(store.saved) { link in
                     LabeledContent {
-                        Menu {
-                            choices(for: link)
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
+                        HStack(spacing: 14) {
+                            if let battery = battery(of: link) {
+                                BatteryLevel(battery: battery)
+                            }
+                            Menu {
+                                choices(for: link)
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .help("Rename or forget “\(link.name)”")
+                            .accessibilityLabel("Options for \(link.name)")
                         }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help("Rename or forget “\(link.name)”")
-                        .accessibilityLabel("Options for \(link.name)")
                     } label: {
                         Text(link.name)
                         if let status = status(of: link) {
@@ -432,14 +437,41 @@ struct SavedReaders: View {
         Button("Forget…", role: .destructive) { Questions.askToForget(link.name, store: store) }
     }
 
+    /// The battery the last look read, beside the address it read it at.
+    /// A reader plugged in is described by its cable, and its reading from
+    /// Wi-Fi is not shown, because it is from before the cable.
+    private func battery(of link: SavedLink) -> Battery? {
+        guard link.volume == nil, case .at(_, let battery) = store.reader.onWifi[link.name] else { return nil }
+        return battery
+    }
+
     private func status(of link: SavedLink) -> String? {
         if link.volume != nil { return "Connected" }
         switch store.reader.onWifi[link.name] {
         case .looking: return "Looking on Wi-Fi…"
-        case .at(let address): return "On Wi-Fi at \(address)"
+        case .at(let address, _): return "On Wi-Fi at \(address)"
         case .missing: return "Not found on this Wi-Fi"
         case nil: return nil
         }
+    }
+}
+
+/// A saved reader's battery as the row shows it: the system's symbol and the
+/// level, the way the system lists a device's battery beside its name.
+private struct BatteryLevel: View {
+    var battery: Battery
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: Chrome.batterySymbol(battery))
+                .imageScale(.large)
+            Text("\(battery.percent)%")
+                .monospacedDigit()
+        }
+        .foregroundStyle(.secondary)
+        .help("Battery \(Chrome.battery(battery)), when it was found on Wi-Fi")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Battery \(Chrome.battery(battery))")
     }
 }
 
@@ -452,7 +484,7 @@ struct AddReader: View {
 
     var body: some View {
         EmptyState("Add another reader", message: "Plug in the Kobo with a cable that carries data and tap Connect on its screen.") {
-            ReaderDrawing(model: "", screen: .blank, present: false)
+            ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
         } actions: {
             Button("Back") { desk.addingReader = false }
                 .keyboardShortcut(.cancelAction)

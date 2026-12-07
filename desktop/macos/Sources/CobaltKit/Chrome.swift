@@ -55,6 +55,26 @@ public enum Chrome {
         return "Connected · Saved as “\(name)”"
     }
 
+    /// A battery in the words its row has room for: "64%", or "64%,
+    /// charging".
+    public static func battery(_ battery: Battery) -> String {
+        battery.charging ? "\(battery.percent)%, charging" : "\(battery.percent)%"
+    }
+
+    /// The system's symbol for a battery at this level: the one with the
+    /// bolt while it charges, and otherwise the nearest of the five levels
+    /// the system draws.
+    public static func batterySymbol(_ battery: Battery) -> String {
+        if battery.charging { return "battery.100percent.bolt" }
+        switch battery.percent {
+        case ..<13: return "battery.0percent"
+        case ..<38: return "battery.25percent"
+        case ..<63: return "battery.50percent"
+        case ..<88: return "battery.75percent"
+        default: return "battery.100percent"
+        }
+    }
+
     /// The heading over what is waiting to be sent. A reader the owner named
     /// is called by that name. The name every first reader is saved under is
     /// "kobo", which at the head of a list reads as a word and not a name.
