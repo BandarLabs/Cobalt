@@ -447,6 +447,7 @@ fn send(arguments: &[String]) -> Result<(), String> {
         }
     };
     let mut problem = None;
+    let mut unconfirmed = false;
     for (reader, label, serial, unnamed) in visits {
         let report = delivery::sync_for(
             &queue,
@@ -470,16 +471,30 @@ fn send(arguments: &[String]) -> Result<(), String> {
         if report.problem.is_some() {
             problem.clone_from(&report.problem);
         }
+        unconfirmed |= report.unconfirmed > 0;
     }
     let left = delivery::waiting(&queue);
     if left.is_empty() {
         return Ok(());
     }
-    Err(format!(
+    Err(still_waiting(&left, problem, unconfirmed))
+}
+
+/// What `kobo queue send` says when something is still waiting.
+///
+/// A reader that answered but could not be asked which it is did not fall
+/// asleep, and saying it did would send the owner off to wake it.
+fn still_waiting(left: &[Waiting], problem: Option<String>, unconfirmed: bool) -> String {
+    let fallback = if unconfirmed {
+        delivery::UNCONFIRMED
+    } else {
+        delivery::AWAY
+    };
+    format!(
         "Still waiting for your Kobo: {}. {}",
-        delivery::waiting_words(&left),
-        problem.unwrap_or_else(|| delivery::AWAY.to_owned())
-    ))
+        delivery::waiting_words(left),
+        problem.unwrap_or_else(|| fallback.to_owned())
+    )
 }
 
 /// How the watcher reaches the network, so that what it does with the

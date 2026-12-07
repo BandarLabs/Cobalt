@@ -91,7 +91,7 @@ impl Entry {
             .set("kind", self.kind.as_str())
             .set("outcome", self.outcome.word());
         if let Some(url) = &self.url {
-            record = record.set("url", url.as_str());
+            record = record.set("url", kept_address(url));
         }
         if let Some(site) = &self.site {
             record = record.set("site", site.as_str());
@@ -174,7 +174,7 @@ pub fn record(queue: &Path, entry: &Entry) {
     if !queue.starts_with(std::env::temp_dir()) {
         return;
     }
-    if fs::create_dir_all(queue).is_err() {
+    if crate::clip_delivery::make_private_folder(queue).is_err() {
         return;
     }
     let file = path(queue);
@@ -183,7 +183,7 @@ pub fn record(queue: &Path, entry: &Entry) {
     // put back its older copy over the other's line. Waited for briefly;
     // a writer that cannot have it still appends and leaves the trim.
     let held = Lock::take(&queue.join(LOCK));
-    if let Ok(mut out) = OpenOptions::new().create(true).append(true).open(&file) {
+    if let Ok(mut out) = private_append(&file) {
         let _ = writeln!(out, "{}", entry.line());
     }
     if held.is_some() {
@@ -246,9 +246,63 @@ fn trim(file: &Path) {
     }
     let kept = lines[lines.len() - KEEP..].join("\n") + "\n";
     let temporary = file.with_extension("jsonl.new");
-    if fs::write(&temporary, kept).is_ok() {
+    let written = crate::clip_delivery::create_private(&temporary)
+        .and_then(|mut out| out.write_all(kept.as_bytes()));
+    if written.is_ok() {
         let _ = fs::rename(&temporary, file);
     }
+}
+
+/// Opens the history to add to it, readable by this computer's owner alone
+/// where the file system can say so. A history an older companion left open
+/// to everyone is closed as it is next written.
+fn private_append(file: &Path) -> std::io::Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        options.mode(0o600);
+        let out = options.open(file)?;
+        out.set_permissions(fs::Permissions::from_mode(0o600))?;
+        Ok(out)
+    }
+    #[cfg(not(unix))]
+    {
+        options.open(file)
+    }
+}
+
+/// The address as the history keeps it: everything the page needs to be
+/// opened again, and nothing that only the owner should see.
+///
+/// The query stays, because the window reopens a page from this address
+/// and some pages are known only by their query. A name and password before
+/// the host, and the fragment after the page, are taken off: the first is a
+/// secret, and a fragment is where some sign-ins leave their token, while
+/// neither changes which page is opened.
+pub(crate) fn kept_address(url: &str) -> String {
+    let url = url.split_once('#').map_or(url, |(page, _)| page);
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, after) = rest.split_at(end);
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}{after}")
+}
+
+/// What a page that never became a book is listed as: its host and path.
+///
+/// There is no title to show, since the page was never read, and the whole
+/// address would put whatever its query carries in the list.
+pub(crate) fn host_and_path(url: &str) -> String {
+    let page = kept_address(url);
+    let page = page.split_once('?').map_or(page.as_str(), |(page, _)| page);
+    let page = page.split_once("://").map_or(page, |(_, rest)| rest);
+    page.strip_suffix('/').unwrap_or(page).to_owned()
 }
 
 /// The newest entries first, at most `limit` of them.
@@ -377,5 +431,57 @@ mod tests {
                 .and_then(std::ffi::OsStr::to_str),
             Some("json")
         );
+    }
+
+    #[test]
+    fn the_history_keeps_the_query_but_never_a_password_or_a_fragment() {
+        assert_eq!(
+            kept_address("https://ann:secret@example.org/read?id=42#access_token=abc"),
+            "https://example.org/read?id=42"
+        );
+        assert_eq!(
+            kept_address("https://example.org/a@b?who=me@example.org"),
+            "https://example.org/a@b?who=me@example.org",
+            "an @ after the host is part of the page"
+        );
+        assert_eq!(
+            kept_address("https://ann@example.org"),
+            "https://example.org"
+        );
+        let queue = folder("scrubbed");
+        let mut sent = Entry::now("Tides", "article", Outcome::Sent);
+        sent.url = Some("https://ann:secret@example.org/tides?page=2#token".into());
+        record(&queue, &sent);
+        let back = recent(&queue, 1);
+        assert_eq!(
+            back[0].url.as_deref(),
+            Some("https://example.org/tides?page=2")
+        );
+        let _ = fs::remove_dir_all(queue);
+    }
+
+    #[test]
+    fn a_page_that_failed_is_listed_by_its_host_and_path_alone() {
+        assert_eq!(
+            host_and_path("https://ann:secret@example.org/app/page?token=abc#x"),
+            "example.org/app/page"
+        );
+        assert_eq!(host_and_path("https://example.org/"), "example.org");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_history_is_readable_by_the_owner_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let queue = folder("private");
+        fs::create_dir_all(&queue).expect("queue");
+        // A history an older companion left open to everyone.
+        fs::write(path(&queue), "").expect("seed");
+        fs::set_permissions(path(&queue), fs::Permissions::from_mode(0o644)).expect("open");
+        record(&queue, &Entry::now("Tides", "article", Outcome::Sent));
+        let mode = |file: &Path| fs::metadata(file).expect("there").permissions().mode() & 0o777;
+        assert_eq!(mode(&path(&queue)), 0o600);
+        assert_eq!(mode(&queue), 0o700);
+        let _ = fs::remove_dir_all(queue);
     }
 }
