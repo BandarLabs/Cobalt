@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.57
-Clara BW exit: leaving Cobalt on a Clara BW restarts the reader cleanly, and its menu stays on.
-Readers on Wi-Fi: the Mac app finds saved readers on Wi-Fi, even after they take a new address.
-Linkwarden: a new app for reading the links you save in Linkwarden.
-Preprints: a Latest mailing view, searches that match all your words, and sorting by relevance.
+0.3.58
+Send to Kobo: pages that need a browser to show text are read in one.
+Sent list: the Mac app lists what was sent and what failed.
+Preprints: sort sits beside the date, below search results.
+Updates: kobo update also updates the Mac app.
