@@ -281,6 +281,11 @@ private struct OneReader: View {
                 }
             }
             .disabled(store.reader.planning)
+            // The setting is changed over Wi-Fi under the name this computer
+            // saved the reader as, so a reader never saved has no switch.
+            if reader.cobalt != nil, let name = savedName {
+                KeepWifiOn(name: name)
+            }
             if reader.cobalt != nil {
                 Pointer(title: "Show the apps on this reader") { store.place = .apps }
                 if !store.dictionary.unknownToServer {
@@ -292,6 +297,10 @@ private struct OneReader: View {
     }
 
     private var linking: Bool { store.needsLinking(reader) }
+
+    private var savedName: String? {
+        reader.savedAs ?? store.saved.first { $0.volume == reader.volume }?.name
+    }
 
     private var facts: some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 4) {
@@ -331,6 +340,71 @@ private struct OneReader: View {
 
     private func plan(_ undo: Bool) {
         Task { await store.openPlan(undo: undo) }
+    }
+}
+
+/// Whether the Kobo reader keeps Wi-Fi on while the reader is idle in it.
+///
+/// Setup no longer turns this on, because Cobalt wakes back into itself and
+/// sends wait until the reader answers. An owner who wants sends to arrive
+/// while the reader sits in the Kobo reader can still choose it here. The
+/// state is read from the reader each time the page appears, and the switch
+/// only offers a change when that reading succeeded.
+struct KeepWifiOn: View {
+    @EnvironmentObject private var store: Companion
+    var name: String
+
+    private var setting: WifiSetting? { store.reader.wifi[name] }
+
+    private var read: ReaderWifi? {
+        if case .read(let wifi) = setting { return wifi }
+        return nil
+    }
+
+    private var busy: Bool {
+        store.reader.wifiChanging || setting == .reading
+    }
+
+    /// Why the switch cannot be changed now, in the words the place already
+    /// uses for a reader that does not answer.
+    private var reason: String? {
+        switch setting {
+        case .unread(let sentence): return sentence
+        case .read(let wifi) where !wifi.supported: return "This reader's firmware has no such setting."
+        case .read(let wifi) where wifi.on == nil: return "The reader answered, and the setting could not be read."
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Toggle(isOn: Binding(
+                get: { read?.on ?? false },
+                set: { on in Task { await store.setWifi(on, of: name) } }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Keep Wi-Fi on")
+                    Text("Lets sends arrive while the reader is idle in the Kobo reader. Uses more battery.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if read?.pendingRestart == true {
+                        Text("Takes effect the next time the Kobo reader starts.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .disabled(busy || read?.supported != true || read?.on == nil)
+            .help(reason ?? "")
+            if busy {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel(store.reader.wifiChanging ? "Changing the Wi-Fi setting" : "Reading the Wi-Fi setting")
+            }
+        }
+        .task(id: name) { await store.readWifi(of: name) }
     }
 }
 

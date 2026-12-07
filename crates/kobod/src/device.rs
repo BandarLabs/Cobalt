@@ -1312,6 +1312,7 @@ pub fn present(
         "launch: fonts installed after {} ms",
         launch_started.elapsed().as_millis()
     ));
+    restore_settings_setup_changed();
 
     wifi_trace.checkpoint(WifiTraceEvent::RecoveryBegin);
 
@@ -3124,10 +3125,22 @@ fn host_applications(
         let mut power = kobod::power::Power::default();
         let mut power_button = kobod::power::Button::default();
         // Sleeping under the session instead of handing the reader back to
-        // sleep. Only when the owner has chosen it and the reader is of a
-        // family it knows; otherwise every sleep is a handback, as before.
-        let kernel_sleep = if kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT)) {
-            let kernel = kobo_hal::sleep::KernelSleep::open();
+        // sleep. Only on a reader of a family it knows, and only when the
+        // owner chose it or, with no choice made, when that family is one it
+        // has been measured on; otherwise every sleep is a handback, as before.
+        let kernel = kobo_hal::sleep::KernelSleep::open();
+        let proven = matches!(
+            kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family),
+            Some(kobo_hal::sleep::Family::MediaTek)
+        );
+        if let Err(error) =
+            kobod::power::note_sleep_in_place_default(Path::new(COBALT_ROOT), proven)
+        {
+            trace(&format!(
+                "the sleep default was not noted for Settings: {error}"
+            ));
+        }
+        let kernel_sleep = if kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT), proven) {
             println!(
                 "{}",
                 match kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family) {
@@ -7262,6 +7275,32 @@ impl Drop for KeepBeating {
 fn timeline(line: &str) {
     println!("{line}");
     trace(line);
+}
+
+/// Puts back the Wi-Fi and sleep settings an older `kobo setup` changed, once
+/// per reader. See [`kobod::reader_settings`].
+///
+/// Most readers set up that way update over the air and never meet setup
+/// again, so the runtime is the one place that reaches them. It runs with the
+/// stock reader stopped, because the stock reader writes its settings file
+/// itself and could write its own copy over an edit made under it. It reads
+/// the file only when it next starts, so nothing changes for it until
+/// this session ends, and the runtime's own check for a reader kept on Wi-Fi
+/// reads the file afresh at each sleep and sees the change at once.
+fn restore_settings_setup_changed() {
+    match kobod::reader_settings::restore_after_setup(Path::new(LIBRARY)) {
+        Ok(None) => {}
+        Ok(Some(changed)) if changed.is_empty() => timeline(
+            "settings: the setup record is gone; the owner had already changed what it set",
+        ),
+        Ok(Some(changed)) => timeline(&format!(
+            "settings: put back what an earlier setup changed: {}",
+            changed.join(", ")
+        )),
+        Err(error) => timeline(&format!(
+            "settings: what an earlier setup changed was left as it is: {error}"
+        )),
+    }
 }
 
 /// Network recovery, running beside the session instead of in front of it.

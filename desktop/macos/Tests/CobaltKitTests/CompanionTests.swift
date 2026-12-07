@@ -576,6 +576,52 @@ struct ReaderPlaceTests {
         await removing.start()
         #expect(removing.quitQuestion?.detail == "It finishes by itself if you quit. Leave the reader plugged in until it has.")
     }
+
+    @Test("Keeping Wi-Fi on is read from the reader, changed with what it then says, and a reader that stops answering offers no change")
+    func keepingWifiOn() async throws {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37", more: #""saved_as": "kobo""#))),
+            "GET /api/reader/wifi": .json(200, #"{"on": false, "supported": true, "pending_restart": null}"#),
+            "POST /api/reader/wifi/set": .json(200, #"{"on": true, "supported": true, "pending_restart": true}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+
+        await store.readWifi(of: "kobo")
+        #expect(store.reader.wifi["kobo"] == .read(ReaderWifi(on: false, supported: true, pendingRestart: nil)))
+        #expect(stage.asked.last?.query == ["reader": "kobo"])
+
+        await store.setWifi(true, of: "kobo")
+        #expect(store.reader.wifi["kobo"] == .read(ReaderWifi(on: true, supported: true, pendingRestart: true)))
+        #expect(!store.reader.wifiChanging)
+        #expect(store.reader.error == "")
+        let body = try JSONSerialization.jsonObject(with: try #require(stage.asked.last).body) as? [String: AnyHashable]
+        #expect(body == ["on": true, "reader": "kobo"])
+
+        let silent = "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer."
+        board["POST /api/reader/wifi/set"] = .json(502, refusal("unreachable", silent))
+        await store.setWifi(false, of: "kobo")
+        #expect(store.reader.error == silent)
+        #expect(store.reader.wifi["kobo"] == .unread(silent))
+    }
+
+    @Test("A reader that does not answer when asked leaves the switch unread and the place without an error")
+    func wifiUnanswered() async {
+        let silent = "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer."
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37", more: #""saved_as": "kobo""#))),
+            "GET /api/reader/wifi": .json(502, refusal("unreachable", silent)),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.readWifi(of: "kobo")
+        #expect(store.reader.wifi["kobo"] == .unread(silent))
+        #expect(store.reader.error == "")
+    }
 }
 
 @MainActor

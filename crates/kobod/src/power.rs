@@ -245,20 +245,72 @@ impl Power {
 /// reach the runtime. The folder's name is one no published app may take.
 pub const SLEEP_IN_PLACE_FILE: &str = "state/settings/sleep-in-place";
 
-/// Whether the owner has chosen to have the reader sleep under Cobalt rather
-/// than be handed back to sleep. Off unless the file says `on`, because it
-/// is new and has been measured on one reader.
+/// Where the runtime tells Settings what sleeping in place does on this
+/// reader when the owner has not chosen, beside the choice itself. Settings
+/// cannot tell one family of reader from another, and without this its
+/// switch would show off on a reader that in fact sleeps in place.
+pub const SLEEP_IN_PLACE_DEFAULT_FILE: &str = "state/settings/sleep-in-place-default";
+
+/// What the owner chose for sleeping in place, when they chose: `on` or
+/// `off`, in any case and with space around it. Anything else, a missing
+/// file included, is no choice, and the reader's default applies.
 #[must_use]
-pub fn sleep_in_place_chosen(root: &std::path::Path) -> bool {
-    std::fs::read_to_string(root.join(SLEEP_IN_PLACE_FILE))
-        .is_ok_and(|text| text.trim().eq_ignore_ascii_case("on"))
+pub fn sleep_in_place_choice(root: &std::path::Path) -> Option<bool> {
+    let text = std::fs::read_to_string(root.join(SLEEP_IN_PLACE_FILE)).ok()?;
+    let word = text.trim();
+    if word.eq_ignore_ascii_case("on") {
+        Some(true)
+    } else if word.eq_ignore_ascii_case("off") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Whether the reader sleeps under Cobalt rather than being handed back to
+/// sleep. The owner's choice wins either way. Without one, `proven` decides:
+/// it is true for the `MediaTek` readers, where sleeping in place has been
+/// measured and owners were waking into the stock reader for nothing, and
+/// false for the i.MX readers, where it has not yet run on hardware.
+#[must_use]
+pub fn sleep_in_place_chosen(root: &std::path::Path, proven: bool) -> bool {
+    sleep_in_place_choice(root).unwrap_or(proven)
+}
+
+/// Tells Settings the default [`sleep_in_place_chosen`] uses on this reader,
+/// so its switch shows what the reader will do. Written only when it differs
+/// from what is there, because the book partition is flash and this runs at
+/// every session start.
+///
+/// # Errors
+///
+/// When the file cannot be written. The switch then shows off until a later
+/// session manages it, which is what it showed before there was a default.
+pub fn note_sleep_in_place_default(root: &std::path::Path, proven: bool) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let path = root.join(SLEEP_IN_PLACE_DEFAULT_FILE);
+    let word = if proven { "on" } else { "off" };
+    if std::fs::read_to_string(&path).is_ok_and(|text| text.trim() == word) {
+        return Ok(());
+    }
+    let folder = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(folder)?;
+    // Named the way Settings' own store names a write in progress, so the
+    // store never lists a half-written default as a key.
+    let temporary = folder.join(".sleep-in-place-default.writing");
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(word.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, &path)?;
+    kobo_protocol::durability::sync_directory(folder)
 }
 
 /// Why the kernel is not put to sleep in place this time. Each one sends the
 /// reader back to the stock software to sleep, as before.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InPlace {
-    /// The owner has not chosen it, or this reader cannot do it.
+    /// It is off here, by the owner's choice or this reader's default, or
+    /// this reader cannot do it.
     NotHere,
     /// Earlier sleeps kept ending with nobody there, so this session stopped
     /// trusting them.
@@ -619,16 +671,53 @@ mod tests {
     }
 
     #[test]
-    fn sleeping_in_place_is_off_until_the_owner_writes_on() {
-        let root = std::env::temp_dir().join(format!("kobo-sleep-choice-{}", std::process::id()));
+    fn without_a_choice_a_proven_reader_sleeps_in_place_and_an_untried_one_does_not() {
+        let root = std::env::temp_dir().join(format!("kobo-sleep-default-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        assert!(!sleep_in_place_chosen(&root));
+        assert!(sleep_in_place_chosen(&root, true));
+        assert!(!sleep_in_place_chosen(&root, false));
+        // Something that is neither word is no choice either.
         let file = root.join(SLEEP_IN_PLACE_FILE);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "off\n").unwrap();
-        assert!(!sleep_in_place_chosen(&root));
+        std::fs::write(&file, "onward\n").unwrap();
+        assert_eq!(sleep_in_place_choice(&root), None);
+        assert!(sleep_in_place_chosen(&root, true));
+        assert!(!sleep_in_place_chosen(&root, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_explicit_choice_wins_over_the_readers_default_either_way() {
+        let root = std::env::temp_dir().join(format!("kobo-sleep-choice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join(SLEEP_IN_PLACE_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, " OFF\n").unwrap();
+        assert!(!sleep_in_place_chosen(&root, true));
         std::fs::write(&file, "on\n").unwrap();
-        assert!(sleep_in_place_chosen(&root));
+        assert!(sleep_in_place_chosen(&root, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_is_told_the_default_and_it_is_rewritten_only_when_it_changes() {
+        let root = std::env::temp_dir().join(format!("kobo-sleep-told-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join(SLEEP_IN_PLACE_DEFAULT_FILE);
+        note_sleep_in_place_default(&root, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "on");
+        let written = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        note_sleep_in_place_default(&root, true).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            written
+        );
+        note_sleep_in_place_default(&root, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "off");
+        // The default never stands in for the owner's own choice.
+        assert!(!root.join(SLEEP_IN_PLACE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

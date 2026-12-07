@@ -36,6 +36,10 @@ public struct ReaderDesk: Equatable, Sendable {
     public var onWifi: [String: WifiPlace] = [:]
     /// When the saved readers were last looked for.
     public var lookedAt: Date?
+    /// What each saved reader last said about keeping Wi-Fi on, by name.
+    public var wifi: [String: WifiSetting] = [:]
+    /// A change to that setting has been asked for and not yet answered.
+    public var wifiChanging = false
 }
 
 /// Where a saved reader stands on Wi-Fi.
@@ -43,6 +47,14 @@ public enum WifiPlace: Equatable, Sendable {
     case looking
     case at(String)
     case missing
+}
+
+/// What is known of a reader's keep Wi-Fi on setting.
+public enum WifiSetting: Equatable, Sendable {
+    case reading
+    case read(ReaderWifi)
+    /// The reader could not be asked, with the sentence that says why.
+    case unread(String)
 }
 
 public struct AppsDesk: Equatable, Sendable {
@@ -523,6 +535,40 @@ public final class Companion: ObservableObject {
         } catch {
             reader.onWifi = [:]
             reader.error = heard(error).sentence
+        }
+    }
+
+    /// Asks a saved reader whether it keeps Wi-Fi on in the Kobo reader.
+    ///
+    /// A reader that does not answer is the usual case while it is on the
+    /// cable or asleep, so that is kept beside the setting and not put in
+    /// the place's error, which is for things the owner asked for.
+    public func readWifi(of name: String) async {
+        guard let client, !reader.wifiChanging, reader.wifi[name] != .reading else { return }
+        reader.wifi[name] = .reading
+        do {
+            reader.wifi[name] = .read(try await client.readerWifi(name))
+        } catch {
+            reader.wifi[name] = .unread(heard(error).sentence)
+        }
+    }
+
+    /// Turns keeping Wi-Fi on in the Kobo reader on or off, and keeps what
+    /// the reader says afterwards, which is also whether it still has to
+    /// restart to notice.
+    public func setWifi(_ on: Bool, of name: String) async {
+        guard let client, !reader.wifiChanging else { return }
+        reader.error = ""
+        reader.wifiChanging = true
+        defer { reader.wifiChanging = false }
+        do {
+            reader.wifi[name] = .read(try await client.setReaderWifi(on, reader: name))
+        } catch {
+            let failure = heard(error)
+            reader.error = failure.sentence
+            // What was read before no longer stands for a reader that has
+            // stopped answering, so the switch stops offering a change.
+            if failure.kind == .unreachable { reader.wifi[name] = .unread(failure.sentence) }
         }
     }
 
