@@ -330,7 +330,7 @@ pub fn draw_chosen(
         (logo_width + line * 2, logo_height + line * 2),
         [SHADOW; 3],
     );
-    draw_logo_at(surface, (left, top), scale, colour);
+    draw_logo_at(surface, (left, top), scale, colour, 0);
     let word = (
         (i32::try_from(surface.width).unwrap_or(i32::MAX) - across) / 2,
         i32::try_from(top + logo_height + gap).unwrap_or(i32::MAX),
@@ -498,14 +498,24 @@ fn draw_logo(surface: &mut Surface, colour: bool) {
         (LOGO.0 * unit + border * 2, LOGO.1 * unit + border * 2),
         [SHADOW; 3],
     );
-    draw_logo_at(surface, (left, top), pixels(unit), colour);
+    draw_logo_at(surface, (left, top), pixels(unit), colour, FRAME);
 }
 
 /// Draws the logo with its top left at `(left, top)`, `scale` pixels to a
 /// logo unit. Each edge is rounded to a pixel on its own, so at a scale
 /// that is not whole the strokes differ by a pixel at most and every edge
 /// is still sharp.
-fn draw_logo_at(surface: &mut Surface, (left, top): (usize, usize), scale: f32, colour: bool) {
+/// `frame` is how far the band reaches round the tile, in the logo's units:
+/// [`FRAME`] on the drawn picture, where the band is what separates the logo
+/// from the dark around it, and none on the owner's picture, where the thin
+/// dark line already does and a band as well reads as a thick border.
+fn draw_logo_at(
+    surface: &mut Surface,
+    (left, top): (usize, usize),
+    scale: f32,
+    colour: bool,
+    frame: usize,
+) {
     let band = if colour { COBALT_BLUE } else { [GREY_BAND; 3] };
     let ink = if colour { COBALT_BLUE } else { [0; 3] };
     let paper = [u8::MAX; 3];
@@ -520,7 +530,7 @@ fn draw_logo_at(surface: &mut Surface, (left, top): (usize, usize), scale: f32, 
     };
     put((0, 0, LOGO.0, LOGO.1), band);
     put(
-        (FRAME, FRAME, TILE_WIDTH - FRAME, LOGO.1 - FRAME * 2),
+        (frame, frame, TILE_WIDTH - frame, LOGO.1 - frame * 2),
         paper,
     );
     for letter in LETTERING {
@@ -740,8 +750,12 @@ mod tests {
                 LogoPlace::Bottom
             ));
             let (top, bottom) = marked_rows(&surface);
+            // From the outline's left edge to its right one: the white tile
+            // inside is part of the logo too.
             let row = &surface.pixels[(top + 6) * width..(top + 7) * width];
-            let logo = row.iter().filter(|grey| **grey != 255).count();
+            let first = row.iter().position(|grey| *grey != 255).unwrap();
+            let last = row.iter().rposition(|grey| *grey != 255).unwrap();
+            let logo = last + 1 - first;
             // Between three fifths and seven tenths of the width.
             assert!(
                 logo * 10 >= width * 6 && logo * 10 < width * 7,
