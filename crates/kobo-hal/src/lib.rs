@@ -46,6 +46,10 @@ pub mod probe;
 #[cfg(feature = "device-write")]
 pub mod reader;
 pub mod refresh;
+/// Putting the kernel to sleep under a running session. Behind
+/// `device-write`, because it powers the radio off and suspends the device.
+#[cfg(feature = "device-write")]
+pub mod sleep;
 /// Wi-Fi control through the firmware-owned supplicant.
 #[cfg(feature = "device-write")]
 pub mod wifi;
