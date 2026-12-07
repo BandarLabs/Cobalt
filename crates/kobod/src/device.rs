@@ -5232,8 +5232,8 @@ impl Switched {
 /// off first and are proved off, because either one left on wakes the kernel
 /// within milliseconds; a radio whose state cannot be read counts as on, and
 /// the reader is handed back to sleep instead. The front light goes off so a
-/// reader asleep in a bag is not lit. The screen is left as it is, which on
-/// e-ink costs nothing.
+/// reader asleep in a bag is not lit. The sleeping picture goes up first, and
+/// the caller repaints the session's screen once the reader is awake.
 ///
 /// Before every request to the kernel the cable is looked for again, because
 /// suspending this chip on a cable is reported to hang it, and the seconds
@@ -5249,7 +5249,6 @@ impl Switched {
     clippy::too_many_arguments,
     reason = "each is a separate piece of hardware"
 )]
-#[allow(clippy::too_many_arguments)]
 fn sleep_here(
     kernel: &kobo_hal::sleep::KernelSleep,
     display: &DisplaySession,
