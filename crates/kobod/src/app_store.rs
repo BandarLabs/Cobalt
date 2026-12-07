@@ -680,28 +680,30 @@ fn admit_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<Admitted
         return Err(format!("no application named {id} is installed"));
     }
     let invalid = |error: DeviceError| format!("installed application {id} is invalid: {error:?}");
-    let read = || -> Result<Option<Admitted>, DeviceError> {
+    let read = || -> Result<Admitted, DeviceError> {
         let manifest = read_signed_manifest(&directory, id, key)?;
         let binary = fs::read(app_binary(root, id))
             .map_err(|error| installed_component_read_error(&error))?;
-        Ok(binary_matches(&manifest, &binary).then(|| Admitted {
+        if !binary_matches(&manifest, &binary) {
+            return Err(DeviceError::Integrity);
+        }
+        Ok(Admitted {
             declared: manifest.declared_capabilities().clone(),
             binary,
-        }))
+        })
     };
-    if let Some(admitted) = read().map_err(invalid)? {
-        return Ok(admitted);
+    match read() {
+        Ok(admitted) => Ok(admitted),
+        // The bytes are wrong under the right length, or would not be read
+        // at all, neither of which recovery looks for. The version an update
+        // kept is run instead when it verifies, so a binary that rotted on
+        // the card costs the owner one version and not the application. With
+        // no such copy the first failure is what is reported.
+        Err(failure) => match restore_kept_copy(root, id, key) {
+            Ok(true) => read().map_err(invalid),
+            _ => Err(invalid(failure)),
+        },
     }
-    // The bytes are wrong under the right length, which recovery does not
-    // look for. The version an update kept is run instead when it verifies,
-    // so a binary that rotted on the card costs the owner one version and
-    // not the application.
-    if restore_kept_copy(root, id, key).map_err(invalid)? {
-        if let Some(admitted) = read().map_err(invalid)? {
-            return Ok(admitted);
-        }
-    }
-    Err(invalid(DeviceError::Integrity))
 }
 
 #[cfg(test)]
@@ -1330,10 +1332,14 @@ fn read_installed_or_kept(
     key: &Ed25519PublicKey,
 ) -> Result<Manifest, DeviceError> {
     match read_installed_manifest(directory, id, key) {
-        Err(DeviceError::Integrity) if restore_kept_copy(root, id, key)? => {
-            read_installed_manifest(directory, id, key)
-        }
-        other => other,
+        Ok(manifest) => Ok(manifest),
+        // Whatever went wrong, wrong bytes or a card that would not give
+        // them up, a kept copy that verifies is better than the failure.
+        // With none, the failure is the answer.
+        Err(failure) => match restore_kept_copy(root, id, key) {
+            Ok(true) => read_installed_manifest(directory, id, key),
+            _ => Err(failure),
+        },
     }
 }
 
@@ -2680,6 +2686,52 @@ mod tests {
         assert!(admit_using(&root, "word-count", &key)
             .err()
             .is_some_and(|why| why.contains("invalid")));
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    /// A binary that cannot be read at all is as much a reason to fall back
+    /// as one whose bytes are wrong.
+    #[cfg(unix)]
+    #[test]
+    fn an_updated_application_that_cannot_be_read_is_opened_from_the_kept_copy() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        for _ in 0..2 {
+            install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        }
+        let binary_path = app_binary(&root, "word-count");
+        let whole = fs::read(&binary_path).expect("binary");
+
+        // A folder where the binary should be has no length recovery would
+        // accept, so stand in for a failed read with a file of the right
+        // length that this process may not open.
+        fs::set_permissions(&binary_path, fs::Permissions::from_mode(0o000)).expect("lock");
+        if fs::read(&binary_path).is_ok() {
+            // Root reads through any mode, and then there is no failure here
+            // to fall back from.
+            let _ignored = fs::remove_dir_all(root);
+            return;
+        }
+
+        let admitted = admit_using(&root, "word-count", &key).expect("the kept copy is admitted");
+        assert_eq!(admitted.binary, whole);
+        assert_eq!(
+            installed_manifest(&root, "word-count", &key)
+                .expect("the restored copy verifies")
+                .version(),
+            "1.0.0"
+        );
         let _ignored = fs::remove_dir_all(root);
     }
 
