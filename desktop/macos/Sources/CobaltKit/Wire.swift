@@ -604,6 +604,8 @@ public struct SendInfo: Decodable, Equatable, Sendable {
 
 /// One thing sent to the reader, or one that could not be.
 public struct SentItem: Decodable, Equatable, Sendable, Identifiable {
+    /// Names this entry and no other.
+    public var id: String
     /// When, in seconds since 1970.
     public var at: Int
     public var title: String
@@ -616,7 +618,6 @@ public struct SentItem: Decodable, Equatable, Sendable, Identifiable {
     public var outcome: String
     /// Why it failed, or something worth saying about a send.
     public var note: String?
-    public var id: String { "\(at)-\(outcome)-\(title)" }
     public var failed: Bool { outcome == "failed" }
 }
 

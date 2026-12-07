@@ -369,18 +369,63 @@ const CHECK_MARKS: [&str; 10] = [
     "captcha-delivery.com",
 ];
 
+/// The most readable text a check for people carries: a line or two, and a
+/// button. A page with more to read than this is a page, whatever it quotes.
+const CHECK_TEXT_CHARS: usize = 600;
+
 /// Whether a page is a check for people rather than the page itself.
 ///
-/// Such a page is small and says what it is in a handful of fixed ways. Only
-/// a small page is asked, so an article that mentions a captcha is never
-/// taken for one, and saying "no article was found" about a page that was
-/// never sent left the owner looking for something wrong with the page.
+/// Such a page is small, has almost nothing to read, and says what it is in
+/// a handful of fixed ways. All three are asked, so an article that quotes
+/// "verify you are human" or writes about the services that ask it is never
+/// taken for one. Saying "no article was found" about a page that was never
+/// sent left the owner looking for something wrong with the page.
 fn is_a_check_for_people(html: &str) -> bool {
     if html.len() > 64 * 1024 {
         return false;
     }
     let lower = html.to_ascii_lowercase();
     CHECK_MARKS.iter().any(|mark| lower.contains(mark))
+        && readable_chars(&lower) <= CHECK_TEXT_CHARS
+}
+
+/// Roughly how much a page gives to read: the characters outside its tags,
+/// scripts and styles, with runs of space counted once.
+fn readable_chars(html: &str) -> usize {
+    let mut count = 0;
+    let mut rest = html;
+    let mut spaced = true;
+    while let Some(open) = rest.find('<') {
+        count += visible(&rest[..open], &mut spaced);
+        let after = &rest[open..];
+        let skipped = ["<script", "<style", "<noscript"].iter().find_map(|tag| {
+            after.starts_with(tag).then(|| {
+                let close = format!("</{}", &tag[1..]);
+                after
+                    .find(&close)
+                    .map_or(after.len(), |at| at + close.len())
+            })
+        });
+        let end = skipped.unwrap_or_else(|| after.find('>').map_or(after.len(), |at| at + 1));
+        rest = &after[end..];
+    }
+    count + visible(rest, &mut spaced)
+}
+
+fn visible(text: &str, spaced: &mut bool) -> usize {
+    let mut count = 0;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            if !*spaced {
+                count += 1;
+                *spaced = true;
+            }
+        } else {
+            count += 1;
+            *spaced = false;
+        }
+    }
+    count
 }
 
 /// Said with a book of an abstract page whose paper could not be had.
@@ -708,6 +753,12 @@ fn check_page(html: &str, page: &str) -> Result<(), Refusal> {
             limit: MAX_PAGE_BYTES,
         });
     }
+    // Asked of every page, downloaded or rendered: a browser that could not
+    // pass a check hands back the check, and that is no more an article than
+    // the one a download got.
+    if is_a_check_for_people(html) {
+        return Err(Refusal::Blocked);
+    }
     Ok(())
 }
 
@@ -979,6 +1030,36 @@ mod tests {
         assert_eq!(
             fetch_page(PAGE, &Serves(page)).map(|page| page.html.len()),
             Ok(page.len())
+        );
+    }
+
+    /// A short article that quotes the words a check uses is still an
+    /// article: it has far more to read than any check.
+    #[test]
+    fn a_short_article_quoting_a_check_is_still_an_article() {
+        let article = format!(
+            "<html><head><title>Bots</title></head><body><h1>Why sites ask you to \
+             verify you are human</h1>{}{}</body></html>",
+            paragraph(1),
+            paragraph(2).repeat(5)
+        );
+        assert!(article.len() < 64 * 1024);
+        assert!(!is_a_check_for_people(&article));
+        assert_eq!(
+            fetch_page(PAGE, &Serves(Box::leak(article.into_boxed_str()))).map(|_| ()),
+            Ok(())
+        );
+    }
+
+    /// A rendered page that is still a check is refused as one, not cut into
+    /// a book or called a page with no article.
+    #[test]
+    fn a_rendered_check_for_people_is_refused_as_one() {
+        let check = "<html><head><title>Just a moment...</title></head><body>\
+                     <p>Checking your browser</p><script>var cf_chl_opt={};</script></body></html>";
+        assert_eq!(
+            clip(check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::Blocked)
         );
     }
 
