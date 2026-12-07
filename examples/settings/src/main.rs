@@ -42,6 +42,21 @@ const SLEEP_IN_PLACE: &str = "sleep-in-place";
 /// of reader, `off` where it is not. Settings cannot tell the kinds apart
 /// itself, and the switch has to show what the reader will really do.
 const SLEEP_IN_PLACE_DEFAULT: &str = "sleep-in-place-default";
+/// How many minutes an untouched reader waits before it sleeps in place,
+/// kept beside the sleep switch. The runtime reads it again every few
+/// seconds, so a choice counts in the session it was made in.
+const SLEEP_AFTER: &str = "sleep-after";
+/// What the runtime waits when nothing is kept. Sleeping in place wakes on
+/// the same page, so a short wait costs the owner nothing.
+const SLEEP_AFTER_DEFAULT: u16 = 15;
+/// The waits Settings offers, each its own action. Four, so every one is in
+/// view at once on the narrowest panel.
+const SLEEP_AFTER_CHOICES: [(&str, u16, &str); 4] = [
+    ("sleep-after-5", 5, "5 min"),
+    ("sleep-after-15", 15, "15 min"),
+    ("sleep-after-30", 30, "30 min"),
+    ("sleep-after-60", 60, "1 hour"),
+];
 /// The two answers of the update channel list. Choosing the one that is not
 /// current asks for confirmation first; choosing the current one does nothing.
 const CHANNEL_STABLE: &str = "channel-stable";
@@ -152,10 +167,19 @@ const fn auto_update_summaries(cobalt: bool, apps: bool) -> (&'static str, &'sta
 /// the automatic-update switches say.
 const fn sleep_summary(on: bool) -> &'static str {
     if on {
-        "Sleeps without leaving Cobalt"
+        "Wakes on the same screen"
     } else {
         "Goes back to the Kobo reader to sleep"
     }
+}
+
+/// Reads a kept wait the way the runtime does: a whole number of minutes
+/// from one to two hours, with space around it. Anything else, nothing kept
+/// included, is the runtime's own wait.
+fn sleep_after_kept(kept: Option<&[u8]>) -> u16 {
+    kept.and_then(|kept| String::from_utf8_lossy(kept).trim().parse::<u16>().ok())
+        .filter(|minutes| (1..=120).contains(minutes))
+        .unwrap_or(SLEEP_AFTER_DEFAULT)
 }
 
 /// Reads a kept word the way the runtime does: `on` or `off` in any case,
@@ -662,6 +686,14 @@ struct Settings {
     /// what every reader did before there was a note.
     sleep_default: Option<bool>,
     sleep_save: SleepSave,
+    /// How long an untouched reader waits before it sleeps in place, in
+    /// minutes. `None` until the saved state has answered, for the same
+    /// reason as the switch.
+    sleep_after: Option<u16>,
+    /// The wait that was kept before the last tap, so a refused save can
+    /// put the control back.
+    sleep_after_kept: Option<u16>,
+    sleep_after_save: SleepSave,
     light: LightState,
     light_step: Option<LightStep>,
     warmth: WarmthState,
@@ -1919,7 +1951,9 @@ impl Settings {
         let Some(on) = self.sleep_in_place else {
             return screen;
         };
-        let summary = if self.sleep_save == SleepSave::Refused {
+        let summary = if self.sleep_save == SleepSave::Refused
+            || self.sleep_after_save == SleepSave::Refused
+        {
             "Could not be saved"
         } else {
             sleep_summary(on)
@@ -1927,7 +1961,42 @@ impl Settings {
         if header {
             screen = screen.section("Sleep");
         }
-        screen.toggle(SLEEP_IN_PLACE, "Sleep in Cobalt", summary, on)
+        screen = screen.toggle(SLEEP_IN_PLACE, "Stay in Cobalt when asleep", summary, on);
+        // Only while sleeping in place: a reader that goes back to the Kobo
+        // reader to sleep waits the hour leaving Cobalt deserves, and a
+        // choice that changed nothing would mislead.
+        let Some(minutes) = self.sleep_after.filter(|_| on) else {
+            return screen;
+        };
+        if header {
+            screen = screen.section("Sleep after");
+        }
+        // A wait set some other way than these four fills no segment rather
+        // than pretending to be the nearest.
+        let chosen = SLEEP_AFTER_CHOICES
+            .iter()
+            .position(|(_, choice, _)| *choice == minutes)
+            .unwrap_or(usize::MAX);
+        screen.segmented(
+            chosen,
+            SLEEP_AFTER_CHOICES.map(|(name, _, label)| (name, label)),
+        )
+    }
+
+    /// Keeps a new wait before sleeping. The segment moves on the tap and
+    /// goes back if the save is refused, as the switch above it does.
+    fn choose_sleep_after(&mut self, context: &mut Context, minutes: u16) {
+        if self.sleep_after.is_none()
+            || self.sleep_after == Some(minutes)
+            || self.sleep_after_save == SleepSave::Saving
+        {
+            return;
+        }
+        self.sleep_after_kept = self.sleep_after;
+        self.sleep_after = Some(minutes);
+        self.sleep_after_save = SleepSave::Saving;
+        context.store().save(SLEEP_AFTER, minutes.to_string());
+        self.show(context);
     }
 
     /// Turns the sleep switch and keeps the new choice. The switch moves on
@@ -3001,6 +3070,7 @@ impl KoboApp for Settings {
             context.device().read_battery_detail();
             context.store().load(SLEEP_IN_PLACE_DEFAULT);
             context.store().load(SLEEP_IN_PLACE);
+            context.store().load(SLEEP_AFTER);
             self.show(context);
         } else if action == action_id(LIGHT) {
             self.view = View::Light;
@@ -3044,6 +3114,13 @@ impl KoboApp for Settings {
             self.flip_auto_update(context, AUTO_APPS);
         } else if action == action_id(SLEEP_IN_PLACE) && self.view == View::Battery {
             self.flip_sleep_in_place(context);
+        } else if let Some(minutes) = SLEEP_AFTER_CHOICES
+            .iter()
+            .find(|(name, _, _)| action == action_id(name))
+            .map(|(_, minutes, _)| *minutes)
+            .filter(|_| self.view == View::Battery)
+        {
+            self.choose_sleep_after(context, minutes);
         } else if action == action_id(CLOSE) && matches!(self.update, UpdateFlow::Installed { .. })
         {
             // Closing only Settings would land the owner on the Apps tab,
@@ -3280,6 +3357,21 @@ impl KoboApp for Settings {
     /// shows off for a moment and then on.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         match (key, result) {
+            (SLEEP_AFTER, result) => {
+                // A refused read is the runtime's own wait too: the runtime
+                // reads the same file and falls back the same way.
+                self.sleep_after = Some(match result {
+                    StoreResult::Loaded { value, .. } => sleep_after_kept(value.as_deref()),
+                    _ => SLEEP_AFTER_DEFAULT,
+                });
+                if self.sleep_after_save == SleepSave::Refused {
+                    self.sleep_after_save = SleepSave::Settled;
+                }
+                if self.sleep_in_place.is_some() {
+                    self.show(context);
+                }
+                return;
+            }
             (SLEEP_IN_PLACE, StoreResult::Loaded { value, .. }) => {
                 self.sleep_choice = Some(
                     sleep_kept(value.as_deref()).map_or(SleepChoice::Unchosen, SleepChoice::Chosen),
@@ -3306,6 +3398,16 @@ impl KoboApp for Settings {
     }
 
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == SLEEP_AFTER {
+            if matches!(result, StoreResult::Saved { .. }) {
+                self.sleep_after_save = SleepSave::Settled;
+            } else {
+                self.sleep_after = self.sleep_after_kept;
+                self.sleep_after_save = SleepSave::Refused;
+            }
+            self.show(context);
+            return;
+        }
         if key != SLEEP_IN_PLACE {
             return;
         }
@@ -8018,6 +8120,137 @@ mod tests {
         }
     }
 
+    /// The segments of the wait before sleeping, by label and whether each
+    /// is filled. Empty where the page draws no such control.
+    fn sleep_after_segments(screen: &kobo_sdk::Screen) -> Vec<(String, bool)> {
+        let ours: Vec<kobo_sdk::ActionId> = super::SLEEP_AFTER_CHOICES
+            .iter()
+            .map(|(name, _, _)| action_id(name))
+            .collect();
+        screen
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Band { slots, .. } => Some(slots),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|slot| &slot.nodes)
+            .filter_map(|node| match node {
+                Node::Chips { chips, .. } => Some(chips),
+                _ => None,
+            })
+            .flatten()
+            .filter(|chip| ours.contains(&chip.action))
+            .map(|chip| (chip.label.clone(), chip.selected))
+            .collect()
+    }
+
+    /// The label of the filled segment, if the control is drawn with one.
+    fn sleep_after_filled(screen: &kobo_sdk::Screen) -> Option<String> {
+        sleep_after_segments(screen)
+            .into_iter()
+            .find(|(_, filled)| *filled)
+            .map(|(label, _)| label)
+    }
+
+    #[test]
+    fn the_wait_before_sleeping_is_fifteen_minutes_until_chosen_and_shows_only_while_sleeping_in_place(
+    ) {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::BATTERY));
+        let _ = context.take_commands();
+        load_sleep(
+            &mut settings,
+            &mut context,
+            super::SLEEP_IN_PLACE_DEFAULT,
+            Some("on"),
+        );
+        load_sleep(&mut settings, &mut context, super::SLEEP_IN_PLACE, None);
+        load_sleep(&mut settings, &mut context, super::SLEEP_AFTER, None);
+        assert_eq!(
+            sleep_after_filled(&settings.battery()).as_deref(),
+            Some("15 min")
+        );
+
+        settings.on_action(&mut context, action_id("sleep-after-5"));
+        assert_eq!(
+            saved(&mut context),
+            [("sleep-after".to_owned(), "5".to_owned())]
+        );
+        assert_eq!(
+            sleep_after_filled(&settings.battery()).as_deref(),
+            Some("5 min")
+        );
+        settings.on_save(
+            &mut context,
+            super::SLEEP_AFTER,
+            kobo_sdk::StoreResult::Saved {
+                key: super::SLEEP_AFTER.to_owned(),
+            },
+        );
+
+        // A refused save puts the segment back and says so under the switch.
+        settings.on_action(&mut context, action_id("sleep-after-60"));
+        assert_eq!(
+            saved(&mut context),
+            [("sleep-after".to_owned(), "60".to_owned())]
+        );
+        settings.on_save(
+            &mut context,
+            super::SLEEP_AFTER,
+            kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
+        );
+        assert_eq!(
+            sleep_after_filled(&settings.battery()).as_deref(),
+            Some("5 min")
+        );
+        assert_eq!(
+            sleep_switch(&settings.battery()).map(|switch| switch.1),
+            Some("Could not be saved".to_owned())
+        );
+
+        // A reader that goes back to the Kobo reader to sleep waits its own
+        // hour, so the choice is not offered there.
+        settings.on_action(&mut context, action_id(super::SLEEP_IN_PLACE));
+        assert!(sleep_after_segments(&settings.battery()).is_empty());
+    }
+
+    #[test]
+    fn a_wait_kept_some_other_way_fills_no_segment_and_a_bad_one_is_the_runtimes_own() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::BATTERY));
+        load_sleep(
+            &mut settings,
+            &mut context,
+            super::SLEEP_IN_PLACE_DEFAULT,
+            Some("on"),
+        );
+        load_sleep(&mut settings, &mut context, super::SLEEP_IN_PLACE, None);
+        load_sleep(
+            &mut settings,
+            &mut context,
+            super::SLEEP_AFTER,
+            Some("45\n"),
+        );
+        assert_eq!(sleep_after_segments(&settings.battery()).len(), 4);
+        assert_eq!(sleep_after_filled(&settings.battery()), None);
+        load_sleep(
+            &mut settings,
+            &mut context,
+            super::SLEEP_AFTER,
+            Some("a while"),
+        );
+        assert_eq!(
+            sleep_after_filled(&settings.battery()).as_deref(),
+            Some("15 min")
+        );
+    }
+
     #[test]
     fn the_sleep_switch_saves_on_and_off_in_the_settings_store() {
         use kobo_sdk::KoboApp;
@@ -8032,7 +8265,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(loads, ["sleep-in-place-default", "sleep-in-place"]);
+        assert_eq!(
+            loads,
+            ["sleep-in-place-default", "sleep-in-place", "sleep-after"]
+        );
         load_sleep(
             &mut settings,
             &mut context,
@@ -8043,7 +8279,7 @@ mod tests {
         assert_eq!(
             sleep_switch(&settings.battery()),
             Some((
-                "Sleep in Cobalt".to_owned(),
+                "Stay in Cobalt when asleep".to_owned(),
                 "Goes back to the Kobo reader to sleep".to_owned(),
                 false
             ))
@@ -8057,7 +8293,7 @@ mod tests {
         settings.on_save(&mut context, super::SLEEP_IN_PLACE, saved_answer());
         assert_eq!(
             sleep_switch(&settings.battery()).map(|switch| (switch.1, switch.2)),
-            Some(("Sleeps without leaving Cobalt".to_owned(), true))
+            Some(("Wakes on the same screen".to_owned(), true))
         );
 
         settings.on_action(&mut context, action_id(super::SLEEP_IN_PLACE));
@@ -8142,7 +8378,7 @@ mod tests {
         );
         assert_eq!(
             sleep_switch(&settings.battery()).map(|switch| switch.1),
-            Some("Sleeps without leaving Cobalt".to_owned())
+            Some("Wakes on the same screen".to_owned())
         );
     }
 
