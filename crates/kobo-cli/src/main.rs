@@ -5749,6 +5749,7 @@ fn build_package_bytes() -> Result<BuiltPackage, String> {
         include_str!("../../../licenses/SOURCE-Literata.md"),
         false,
     ));
+    members.extend(wallpaper_members());
     members.push(text_member(
         "VERSION",
         &format!("{}\n", env!("CARGO_PKG_VERSION")),
@@ -7346,6 +7347,50 @@ fn inspect_package(arguments: &[String]) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// The pictures a sleeping reader may show, all in the public domain, and
+/// where they came from. Kept small: every reader downloads them with every
+/// update.
+fn wallpaper_members() -> Vec<package::Member> {
+    let mut members: Vec<package::Member> = SHIPPED_WALLPAPERS
+        .iter()
+        .map(|(name, bytes)| package::Member {
+            path: format!("{}/wallpapers/{name}", package::INSTALL_ROOT),
+            bytes: bytes.to_vec(),
+            program: false,
+        })
+        .collect();
+    members.push(text_member(
+        "licenses/WALLPAPERS.md",
+        include_str!("../../../licenses/WALLPAPERS.md"),
+        false,
+    ));
+    members
+}
+
+/// The pictures the release ships for a sleeping reader, by file name.
+const SHIPPED_WALLPAPERS: [(&str, &[u8]); 5] = [
+    (
+        "great-wave.jpg",
+        include_bytes!("../../../assets/wallpapers/great-wave.jpg"),
+    ),
+    (
+        "earthrise.jpg",
+        include_bytes!("../../../assets/wallpapers/earthrise.jpg"),
+    ),
+    (
+        "tetons-snake-river.jpg",
+        include_bytes!("../../../assets/wallpapers/tetons-snake-river.jpg"),
+    ),
+    (
+        "durer-rhinoceros.jpg",
+        include_bytes!("../../../assets/wallpapers/durer-rhinoceros.jpg"),
+    ),
+    (
+        "dore-empyrean.jpg",
+        include_bytes!("../../../assets/wallpapers/dore-empyrean.jpg"),
+    ),
+];
 
 fn text_member(name: &str, contents: &str, program: bool) -> package::Member {
     package::Member {
