@@ -288,7 +288,7 @@ pub fn restore_after_setup(volume: &Path) -> Result<Option<Vec<String>>, String>
     let settings = read_limited(&settings_path, MAX_SETTINGS)?.unwrap_or_default();
     let (edited, changed) = put_back(&settings, &record)?;
     if edited != settings {
-        write_durably(&settings_path, &edited)?;
+        write_durably(&settings_path, &settings, &edited)?;
     }
     fs::remove_file(&record_path).map_err(|error| format!("remove the setup record: {error}"))?;
     if let Some(folder) = record_path.parent() {
@@ -314,14 +314,7 @@ fn clear_setup_fingerprint(volume: &Path) -> Result<Option<Vec<String>>, String>
     let Some(settings) = read_limited(&settings_path, MAX_SETTINGS)? else {
         return Ok(None);
     };
-    let forced = SETUP_APPLIED
-        .iter()
-        .map(|(section, key, applied)| {
-            setting_value(&settings, section, key).map(|value| value.as_deref() == Some(*applied))
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .all(|forced| forced);
+    let forced = holds_both_forced_values(&settings)?;
     let mut changed = Vec::new();
     if forced {
         let mut edited = settings.clone();
@@ -329,10 +322,45 @@ fn clear_setup_fingerprint(volume: &Path) -> Result<Option<Vec<String>>, String>
             edited = clear_setting(&edited, section, key);
             changed.push(format!("{section}/{key}"));
         }
-        write_durably(&settings_path, &edited)?;
+        write_durably(&settings_path, &settings, &edited)?;
     }
     mark_checked(volume)?;
     Ok(forced.then_some(changed))
+}
+
+/// Whether both settings hold the values an earlier setup forced.
+fn holds_both_forced_values(settings: &str) -> Result<bool, String> {
+    Ok(SETUP_APPLIED
+        .iter()
+        .map(|(section, key, applied)| {
+            setting_value(settings, section, key).map(|value| value.as_deref() == Some(*applied))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .all(|forced| forced))
+}
+
+/// Whether [`restore_after_setup`] would change anything on the reader whose
+/// book partition is at `volume`, for a dry run to say so without writing.
+///
+/// True when a record is waiting, and when a reader with no record and never
+/// checked still holds both forced values, which is the reader the cleanup
+/// without a record exists for.
+///
+/// # Errors
+///
+/// When the settings file cannot be read safely or a key appears twice.
+pub fn restore_pending(volume: &Path) -> Result<bool, String> {
+    if volume.join(SETUP_RECORD).exists() {
+        return Ok(true);
+    }
+    if volume.join(SETUP_CHECKED).exists() {
+        return Ok(false);
+    }
+    match read_limited(&volume.join(SETTINGS), MAX_SETTINGS)? {
+        Some(settings) => holds_both_forced_values(&settings),
+        None => Ok(false),
+    }
 }
 
 /// Leaves the marker that says this reader has been looked at.
@@ -373,7 +401,15 @@ fn flush(folder: &Path) -> Result<(), String> {
 }
 
 /// Writes `text` to a file beside `path`, flushes it, and renames it over.
-fn write_durably(path: &Path, text: &str) -> Result<(), String> {
+/// Writes `text` beside `path` and renames it over, provided the file still
+/// reads as `read_as`.
+///
+/// The owner can change these settings from the command line or the Mac app
+/// while this runs, and a rename made from what was read before their change
+/// would quietly undo it. So the file is read again just before the rename,
+/// and a file that moved is left alone, with the record kept, for the next
+/// look to decide from what is there then.
+fn write_durably(path: &Path, read_as: &str, text: &str) -> Result<(), String> {
     let parent = path.parent().ok_or("the settings file has no folder")?;
     let temporary = path.with_extension("cobalt-settings-new");
     match fs::symlink_metadata(&temporary) {
@@ -391,6 +427,13 @@ fn write_durably(path: &Path, text: &str) -> Result<(), String> {
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    if read_limited(path, MAX_SETTINGS)?.unwrap_or_default() != read_as {
+        let _ignored = fs::remove_file(&temporary);
+        return Err(format!(
+            "{} changed while its settings were being put back; left as it is",
+            path.display()
+        ));
+    }
     fs::rename(&temporary, path).map_err(|error| format!("{}: {error}", path.display()))?;
     flush(parent)
 }

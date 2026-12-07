@@ -6918,7 +6918,9 @@ fn dry_run_plan(options: &SetupOptions, reader: &setup::Mounted) -> String {
 /// Setup leaves them as the owner has them. Only a reader an older setup
 /// changed them on has anything to say here, and it is told they go back.
 fn describe_settings_plan(volume: &Path) -> String {
-    if volume.join(kobod::reader_settings::SETUP_RECORD).exists() {
+    // Unreadable settings are not a plan: the real run refuses them too, and
+    // says why, so the dry run promises nothing.
+    if kobod::reader_settings::restore_pending(volume).unwrap_or(false) {
         "would put back the reader's own Wi-Fi and sleep settings where an earlier setup\n\
          \x20 changed them and they are still as it left them\n"
             .to_owned()

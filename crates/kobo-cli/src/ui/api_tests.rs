@@ -1694,6 +1694,7 @@ fn a_saved_reader_is_checked_by_its_name_and_a_computer_with_none_saved_checks_n
 
 /// What `kobo session --status` prints about Wi-Fi always on, for the
 /// stand-in to print in its place.
+#[cfg(unix)]
 fn wifi_status(value: &str, supported: &str, pending: &str) -> String {
     format!(
         "wake_lock: \nForceWifiOn_supported: {supported}\nForceWifiOn: {value}\n\

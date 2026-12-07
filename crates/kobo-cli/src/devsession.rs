@@ -318,15 +318,16 @@ pub fn setting_script(setting: &Setting, switch: Switch) -> String {
         Switch::Off => (format!("grep -q '^{key}' \"$tmp\""), 1),
     };
     // A rewrite that changed nothing means the reader already holds the
-    // intended value, so there is nothing for a restart to pick up.
-    let marker = match switch {
-        Switch::On => format!(
-            "if [ \"$changed\" -gt 0 ]; then\n\
-             \x20 touch '{marker_path}'\n\
-             fi\n"
-        ),
-        Switch::Off => format!("rm -f '{marker_path}'\n"),
-    };
+    // intended value, so there is nothing for a restart to pick up. Turning
+    // a setting off is a change the running reader has not read either, so
+    // it marks a pending restart the same way: removing the marker instead
+    // made the status say it could not tell, and the window then had no
+    // reason to suggest the restart the change still needs.
+    let marker = format!(
+        "if [ \"$changed\" -gt 0 ]; then\n\
+         \x20 touch '{marker_path}'\n\
+         fi\n"
+    );
     // Removing a key is always allowed so recovery never depends on a probe.
     let support_gate = match switch {
         Switch::On => format!(
@@ -644,9 +645,10 @@ mod tests {
             );
         }
         let result = if status.success() {
+            // Either way: turning a setting off is as much a change the
+            // running reader has not read as turning it on.
             assert_eq!(
-                marker_present,
-                switch == Switch::On && changed_something,
+                marker_present, changed_something,
                 "the marker must record only a change the reader has not read yet"
             );
             assert_eq!(

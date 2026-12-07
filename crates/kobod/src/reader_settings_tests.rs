@@ -271,3 +271,49 @@ fn setting_then_clearing_returns_the_original() {
     assert!(cleared.contains("CurrentLocale=en_US"));
     assert!(!cleared.contains("ForceWifiOn"));
 }
+
+#[test]
+fn a_dry_run_hears_of_every_reader_the_real_run_would_change() {
+    let forced = "[DeveloperSettings]\nForceWifiOn=true\n\n[PowerOptions]\nAutoSleepMinutes=90\n";
+    let with_record = volume("pending-record", forced, Some(&record(None, None)));
+    assert!(restore_pending(&with_record).unwrap());
+    fs::remove_dir_all(with_record).unwrap();
+
+    // No record, never looked at, both values forced: the cleanup without a
+    // record would change it, so the dry run has to say so.
+    let fingerprint = volume("pending-fingerprint", forced, None);
+    assert!(restore_pending(&fingerprint).unwrap());
+    restore_after_setup(&fingerprint).unwrap();
+    fs::write(fingerprint.join(SETTINGS), forced).unwrap();
+    assert!(
+        !restore_pending(&fingerprint).unwrap(),
+        "a reader already looked at keeps what the owner set since"
+    );
+    fs::remove_dir_all(fingerprint).unwrap();
+
+    let only_wifi = volume(
+        "pending-one",
+        "[DeveloperSettings]\nForceWifiOn=true\n",
+        None,
+    );
+    assert!(!restore_pending(&only_wifi).unwrap());
+    fs::remove_dir_all(only_wifi).unwrap();
+}
+
+#[test]
+fn a_settings_file_changed_while_being_put_back_is_left_as_the_owner_made_it() {
+    let root = volume("moved", "[PowerOptions]\nAutoSleepMinutes=90\n", None);
+    let path = root.join(SETTINGS);
+    // Read as one thing, then the owner's own change lands before the rename.
+    let owners = "[PowerOptions]\nAutoSleepMinutes=30\n";
+    fs::write(&path, owners).unwrap();
+    let refused = write_durably(
+        &path,
+        "[PowerOptions]\nAutoSleepMinutes=90\n",
+        "[PowerOptions]\n",
+    );
+    assert!(refused.is_err());
+    assert_eq!(settings_on(&root), owners);
+    assert!(!path.with_extension("cobalt-settings-new").exists());
+    fs::remove_dir_all(root).unwrap();
+}
