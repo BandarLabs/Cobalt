@@ -2016,27 +2016,91 @@ fn draw_cobalt_logo(surface: &mut Surface, bounds: kobo_ui::Rect, colour_panel: 
     }
 }
 
+/// Where the logo sits on the opening screen: three fifths of the panel's
+/// shorter side across, in the middle.
+fn launch_logo(whole_screen: Rect) -> kobo_ui::Rect {
+    let panel_width = i32::try_from(whole_screen.width).unwrap_or(i32::MAX);
+    let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
+    let width = panel_width.min(panel_height).saturating_mul(3) / 5;
+    let height = width.saturating_mul(LOGO_HEIGHT) / LOGO_WIDTH;
+    kobo_ui::Rect {
+        x: (panel_width - width) / 2,
+        y: (panel_height - height) / 2,
+        width,
+        height,
+    }
+}
+
 fn launch_surface(whole_screen: Rect, colour_panel: bool) -> Surface {
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
     surface.pixels.fill(kobo_ui::tone::PAPER);
-    let panel_width = i32::try_from(whole_screen.width).unwrap_or(i32::MAX);
-    let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
-    let width = panel_width.min(panel_height).saturating_mul(3) / 5;
-    let height = width.saturating_mul(LOGO_HEIGHT) / LOGO_WIDTH;
-    draw_cobalt_logo(
-        &mut surface,
-        kobo_ui::Rect {
-            x: (panel_width - width) / 2,
-            y: (panel_height - height) / 2,
-            width,
-            height,
-        },
-        colour_panel,
-    );
+    draw_cobalt_logo(&mut surface, launch_logo(whole_screen), colour_panel);
     surface
+}
+
+/// How long the opening screen stays still before the dots appear. A start
+/// that finishes inside it never shows them, so a quick one looks as quick as
+/// it is.
+const LOADING_DELAY: Duration = Duration::from_secs(1);
+
+/// How long each step of the dots stays up.
+const LOADING_STEP: Duration = Duration::from_millis(500);
+
+/// The dots under the logo while the launcher prepares its first screen. See
+/// [`kobo_ui::draw_loading`].
+///
+/// Driven from the session loop rather than a thread of its own: the loop
+/// already wakes on time and owns the painter, and a second painter of the
+/// panel would have to agree with the first about what is on it.
+struct Loading {
+    /// The opening screen as it was painted, which the dots are drawn into.
+    frame: Surface,
+    /// The panel below the logo, where the dots are centred.
+    space: kobo_ui::Rect,
+    /// When the next step is due.
+    next: Instant,
+    /// How many dots the next step fills.
+    filled: usize,
+    version: String,
+}
+
+impl Loading {
+    fn new(whole_screen: Rect, colour_panel: bool) -> Self {
+        let logo = launch_logo(whole_screen);
+        let below = logo.y + logo.height;
+        let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
+        Self {
+            frame: launch_surface(whole_screen, colour_panel),
+            space: kobo_ui::Rect {
+                x: 0,
+                y: below,
+                width: logo.x * 2 + logo.width,
+                height: panel_height - below,
+            },
+            next: Instant::now() + LOADING_DELAY,
+            filled: 0,
+            version: format!("Version {}", env!("CARGO_PKG_VERSION")),
+        }
+    }
+
+    /// Draws the step that is due and sends the panel only the dots.
+    fn step(
+        &mut self,
+        panel: &mut Painter,
+        display: &DisplaySession,
+        whole_screen: Rect,
+    ) -> Result<(), String> {
+        let area = kobo_ui::draw_loading(&mut self.frame, self.space, self.filled, &self.version);
+        panel.paint_feedback(display, whole_screen, &self.frame, area)?;
+        self.filled = (self.filled + 1) % (kobo_ui::LOADING_DOTS + 1);
+        // From now rather than from the last deadline, so a panel slow to
+        // take one step does not have the next ones queued up behind it.
+        self.next = Instant::now() + LOADING_STEP;
+        Ok(())
+    }
 }
 
 /// Paints the first Cobalt-owned frame as soon as Nickel releases the panel.
@@ -2898,6 +2962,11 @@ fn host_applications(
     let mut apps: Vec<Hosted> = Vec::new();
     let mut next_id = 1_u64;
     let mut surface = Surface::new(whole_screen.width as usize, whole_screen.height as usize);
+    // The dots only go under a logo that is still on the panel. A reader
+    // that was asked to calibrate or to accept the notice has drawn over it.
+    let splash_up = launch_painter
+        .as_ref()
+        .is_some_and(|painter| painter.fits(&surface));
     let mut panel = match launch_painter {
         Some(painter) if painter.fits(&surface) => painter,
         _ => Painter::new(surface.width, surface.height),
@@ -3075,6 +3144,7 @@ fn host_applications(
         let mut notices = kobod::notices::Notices::open(&Path::new(COBALT_ROOT).join(NOTICES));
         let mut notice_up: Option<(Instant, kobod::notices::Opens)> = None;
         let mut notices_read_at: Option<Instant> = None;
+        let mut loading = splash_up.then(|| Loading::new(whole_screen, display.colour().is_some()));
         // Whether the reader has slept since the last card, so news that came
         // in meanwhile can say so.
         let mut slept = false;
@@ -3090,6 +3160,22 @@ fn host_applications(
             // the runtime is still serving the panel rather than merely that
             // the process has not been reaped.
             watchdog.beat();
+            if let Some(dots) = &mut loading {
+                // Anything else on the panel ends them: the launcher's first
+                // screen, which is what they were waiting for, or any other
+                // application's, a notice, or the reader going to sleep.
+                if apps.iter().any(|hosted| hosted.painted > 0)
+                    || notice_up.is_some()
+                    || power.state() != kobod::power::State::Awake
+                {
+                    loading = None;
+                } else if now >= dots.next {
+                    if let Err(error) = dots.step(&mut panel, display, whole_screen) {
+                        trace(&format!("the loading dots stopped: {error}"));
+                        loading = None;
+                    }
+                }
+            }
             if release_due.is_some_and(|(deadline, _)| now >= deadline) {
                 let (_, damage) = release_due.take().expect("release deadline existed");
                 panel.paint_feedback(display, whole_screen, &surface, damage)?;
@@ -3351,6 +3437,9 @@ fn host_applications(
                 }))
                 .min(notice_up.as_ref().map_or(BEAT_INTERVAL, |(until, _)| {
                     until.saturating_duration_since(now)
+                }))
+                .min(loading.as_ref().map_or(BEAT_INTERVAL, |dots| {
+                    dots.next.saturating_duration_since(now)
                 }));
             match events.recv_timeout(wait) {
                 Ok(Event::Stopping(number)) => {
