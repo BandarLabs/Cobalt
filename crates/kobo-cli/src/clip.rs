@@ -226,7 +226,11 @@ impl Source {
 pub(crate) fn note_failed(source: &Source, why: &str) {
     use super::sent_history::{record, Entry, Outcome};
     let page = source.page();
-    let mut failed = Entry::now(page, "article", Outcome::Failed);
+    let mut failed = Entry::now(
+        &super::sent_history::host_and_path(page),
+        "article",
+        Outcome::Failed,
+    );
     failed.url = Some(page.to_owned());
     failed.note = Some(why.to_owned());
     record(&delivery::queue_folder(), &failed);
@@ -535,10 +539,13 @@ fn sync(arguments: &[String]) -> Result<(), String> {
         }
     }
     if owed > 0 {
-        let reason = report.problem.as_deref().unwrap_or(
+        let short = if report.unconfirmed > 0 {
+            delivery::UNCONFIRMED
+        } else {
             "There was not the time for the larger books in one sync; kobo queue send takes \
-             as long as they need.",
-        );
+             as long as they need."
+        };
+        let reason = report.problem.as_deref().unwrap_or(short);
         return Err(format!(
             "{owed} still waiting for {}. {reason}",
             reader.label()

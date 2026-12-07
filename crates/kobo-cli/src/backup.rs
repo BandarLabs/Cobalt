@@ -75,7 +75,8 @@ pub const USAGE: &str = concat!(
     "  --device IP    A reader on Wi-Fi at this address, over SSH\n",
     "  --reader NAME  A reader saved on this computer, over SSH\n",
     "  --out DIR      Where to put the backup folder, instead of\n",
-    "                 ~/.local/share/kobo/backups/SERIAL/\n",
+    "                 ~/.local/share/kobo/backups/SERIAL/. Choose a disk that\n",
+    "                 keeps file permissions, or the backup cannot be private.\n",
     "\n",
     "With no reader named, it uses the one plugged in over USB, and otherwise the\n",
     "reader kobo setup saved."
@@ -334,11 +335,13 @@ pub fn latest(root: &Path, serial: &str) -> Option<Latest> {
         .collect();
     found.sort();
     let (taken, folder) = found.pop()?;
+    // A manifest that does not read still names the newest backup, with no
+    // size known. Passed over, a restore would quietly put back an older
+    // backup than the owner expects; named, the restore says why it refuses.
     let bytes = fs::read_to_string(folder.join(MANIFEST))
         .ok()
-        .map_or(0, |text| {
-            parse_manifest(&text).iter().map(|entry| entry.size).sum()
-        });
+        .and_then(|text| parse_manifest(&text).ok())
+        .map_or(0, |entries| entries.iter().map(|entry| entry.size).sum());
     Some(Latest {
         folder,
         taken,
@@ -397,16 +400,45 @@ fn every_folder(entries: &[Entry], named: Vec<String>) -> Vec<String> {
     folders.into_iter().collect()
 }
 
-pub(crate) fn parse_manifest(text: &str) -> Vec<Entry> {
-    text.lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(3, '\t');
-            let sha256 = fields.next()?.to_owned();
-            let size = fields.next()?.parse().ok()?;
-            let path = fields.next()?.to_owned();
-            Some(Entry { path, size, sha256 })
-        })
-        .collect()
+/// The files a manifest lists.
+///
+/// Every line must be a file or a folder line, and anything else stops the
+/// read. A file line passed over is a file a restore never checks and never
+/// puts back, while the folder it was in is still swapped for the backup's:
+/// a damaged size once let a restore empty a folder on the reader and then
+/// say that every file was read back.
+///
+/// # Errors
+///
+/// For a line that is neither, with its number and what it says.
+pub(crate) fn parse_manifest(text: &str) -> Result<Vec<Entry>, String> {
+    let mut entries = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.is_empty() || line.starts_with("-\tdir\t") {
+            continue;
+        }
+        let mut fields = line.splitn(3, '\t');
+        let sha256 = fields.next().filter(|digest| {
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        });
+        let size = fields
+            .next()
+            .filter(|size| size.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|size| size.parse::<u64>().ok());
+        let path = fields.next().filter(|path| !path.is_empty());
+        let (Some(sha256), Some(size), Some(path)) = (sha256, size, path) else {
+            return Err(format!("line {} cannot be read: {line:?}", index + 1));
+        };
+        entries.push(Entry {
+            path: path.to_owned(),
+            size,
+            sha256: sha256.to_owned(),
+        });
+    }
+    Ok(entries)
 }
 
 /// A path inside the backup, accepted only when every part of it is a plain
@@ -550,8 +582,18 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Makes the backup's own folder, which must not exist yet.
+/// Makes the backup's own folder, which must not exist yet, readable by this
+/// computer's user alone.
 fn new_folder(folder: &Path) -> Result<(), String> {
+    new_folder_kept_private(folder, keep_private)
+}
+
+/// [`new_folder`] with the step that makes the folder private named, so a
+/// test can show what happens when that step fails on any computer.
+fn new_folder_kept_private(
+    folder: &Path,
+    private: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     if let Some(parent) = folder.parent() {
         private_folders(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
     }
@@ -568,7 +610,84 @@ fn new_folder(folder: &Path) -> Result<(), String> {
         } else {
             format!("create {}: {error}", folder.display())
         }
+    })?;
+    // The folder is still empty here, so taking it away again loses nothing,
+    // and a backup that cannot be kept private is not made at all: it would
+    // hold the keys and accounts the owner gave their apps.
+    private(folder).map_err(|why| {
+        let _ = fs::remove_dir(folder);
+        format!(
+            "{} could not be made readable only by you ({why}), so nothing was copied. Put \
+             the backup on a disk that keeps file permissions.",
+            folder.display()
+        )
     })
+}
+
+/// On Unix the folder was made with mode 0700, so there is nothing more to do.
+#[cfg(not(windows))]
+#[allow(clippy::unnecessary_wraps)]
+fn keep_private(_folder: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// On Windows a new folder takes its permissions from the one it is in, so a
+/// backup put in a shared folder with --out would be readable by everybody
+/// who shares it. Its inherited entries are removed and this user alone is
+/// given it, and everything later written inside takes that from it.
+#[cfg(windows)]
+fn keep_private(folder: &Path) -> Result<(), String> {
+    let account = windows_account(
+        std::env::var("USERDOMAIN").ok().as_deref(),
+        std::env::var("USERNAME").ok().as_deref(),
+    )
+    .ok_or("USERNAME is not set")?;
+    // Named by its full path, so a program called icacls in the folder kobo
+    // was started from is never the one run.
+    let program = std::env::var_os("SystemRoot").map_or_else(
+        || PathBuf::from("icacls.exe"),
+        |root| PathBuf::from(root).join("System32").join("icacls.exe"),
+    );
+    let output = std::process::Command::new(&program)
+        .args(private_acl_arguments(folder, &account))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("run {}: {error}", program.display()))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let said = String::from_utf8_lossy(&output.stdout);
+        let said = said.trim();
+        Err(if said.is_empty() {
+            format!("icacls ended with {}", output.status)
+        } else {
+            said.to_owned()
+        })
+    }
+}
+
+/// The account a Windows backup folder is given to, as icacls names it:
+/// `DOMAIN\user`, or the bare user name when no domain is set.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_account(domain: Option<&str>, user: Option<&str>) -> Option<String> {
+    let user = user.filter(|user| !user.trim().is_empty())?;
+    Some(match domain.filter(|domain| !domain.trim().is_empty()) {
+        Some(domain) => format!("{domain}\\{user}"),
+        None => user.to_owned(),
+    })
+}
+
+/// What icacls is given to make `folder` private to `account`: the entries
+/// it took from the folder above are removed, and the account is given full
+/// control, passed on to every file and folder made inside it later.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn private_acl_arguments(folder: &Path, account: &str) -> Vec<std::ffi::OsString> {
+    vec![
+        folder.as_os_str().to_owned(),
+        "/inheritance:r".into(),
+        "/grant:r".into(),
+        format!("{account}:(OI)(CI)F").into(),
+    ]
 }
 
 /// Copies the owner folders of a reader plugged in over USB into `folder`.
@@ -1627,9 +1746,10 @@ pub(crate) fn reader_source(
 mod tests {
     use super::{
         choose_apps, civil, copy_paths, destination, every_folder, field_size, from_volume, label,
-        latest, left_out, owner_path, parse_apps, parse_folders, parse_manifest, progress_line,
-        seal, size_text, stamp, taken, unpack, volume_has_owner_data, AppChoice, AppsListing,
-        Entry, Progress, MANIFEST,
+        latest, left_out, new_folder_kept_private, owner_path, parse_apps, parse_folders,
+        parse_manifest, private_acl_arguments, progress_line, seal, size_text, stamp, taken,
+        unpack, volume_has_owner_data, windows_account, AppChoice, AppsListing, Entry, Progress,
+        MANIFEST,
     };
     use kobo_app_store::{derive_public_key, sign, Ed25519PublicKey};
     use std::fs;
@@ -1802,7 +1922,8 @@ mod tests {
             "program files are not the owner's"
         );
         let manifest =
-            parse_manifest(&fs::read_to_string(folder.join(MANIFEST)).expect("manifest"));
+            parse_manifest(&fs::read_to_string(folder.join(MANIFEST)).expect("manifest"))
+                .expect("a manifest kobo wrote reads back");
         assert_eq!(manifest.len(), 2);
         assert_eq!(manifest[0].path, "apps/feeds/state.json");
         assert_eq!(
@@ -1869,13 +1990,79 @@ mod tests {
 
     #[test]
     fn a_manifest_from_before_folders_were_listed_still_reads_and_lists_none() {
-        let old = "ab\t4\tapps/feeds/state.json\n";
-        assert_eq!(parse_manifest(old).len(), 1);
-        assert!(parse_folders(old).is_empty());
+        let digest = "0123456789abcdef".repeat(4);
+        let old = format!("{digest}\t4\tapps/feeds/state.json\n");
+        assert_eq!(parse_manifest(&old).expect("old manifest").len(), 1);
+        assert!(parse_folders(&old).is_empty());
         // And a folder line is no file to a kobo that reads only files.
-        let new = "ab\t4\tapps/feeds/state.json\n-\tdir\tapps\n";
-        assert_eq!(parse_manifest(new).len(), 1);
-        assert_eq!(parse_folders(new), ["apps"]);
+        let new = format!("{digest}\t4\tapps/feeds/state.json\n-\tdir\tapps\n");
+        assert_eq!(parse_manifest(&new).expect("new manifest").len(), 1);
+        assert_eq!(parse_folders(&new), ["apps"]);
+        // An empty backup, and an empty line, are nothing to refuse.
+        assert_eq!(parse_manifest(""), Ok(Vec::new()));
+        assert_eq!(parse_manifest("-\tdir\tsync\n\n"), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_backup_folder_that_cannot_be_made_private_is_taken_away_and_nothing_is_copied() {
+        let base = scratch("not-private");
+        let folder = base.join("shared/20261203T091507Z");
+        let refused = new_folder_kept_private(&folder, |_| Err("access is denied".to_owned()))
+            .expect_err("refused");
+        assert!(
+            refused.contains("could not be made readable only by you (access is denied)")
+                && refused.contains("nothing was copied"),
+            "{refused}"
+        );
+        assert!(!folder.exists(), "no empty folder is left behind");
+        new_folder_kept_private(&folder, |_| Ok(())).expect("made once it can be private");
+        assert!(folder.is_dir());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_windows_backup_folder_is_given_to_the_owner_alone_and_inherits_nothing() {
+        assert_eq!(
+            windows_account(Some("DESK"), Some("ada")).as_deref(),
+            Some("DESK\\ada")
+        );
+        assert_eq!(windows_account(None, Some("ada")).as_deref(), Some("ada"));
+        assert_eq!(
+            windows_account(Some(""), Some("ada")).as_deref(),
+            Some("ada")
+        );
+        assert_eq!(windows_account(Some("DESK"), None), None);
+        assert_eq!(windows_account(Some("DESK"), Some(" ")), None);
+        let folder = Path::new("shared").join("20261203T091507Z");
+        assert_eq!(
+            private_acl_arguments(&folder, "DESK\\ada"),
+            [
+                folder.as_os_str().to_owned(),
+                "/inheritance:r".into(),
+                "/grant:r".into(),
+                "DESK\\ada:(OI)(CI)F".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_manifest_line_that_is_neither_a_file_nor_a_folder_stops_the_read() {
+        let digest = "0123456789abcdef".repeat(4);
+        for broken in [
+            format!("{digest}\t4x\tsecrets/feeds.token"),
+            format!("{digest}\t-4\tsecrets/feeds.token"),
+            format!("{digest}\t+4\tsecrets/feeds.token"),
+            format!("{digest}\t4"),
+            format!("{digest}\t4\t"),
+            format!("{}\t4\tsecrets/feeds.token", digest.to_uppercase()),
+            format!("{}\t4\tsecrets/feeds.token", &digest[1..]),
+            "-\tfolder\tsync".to_owned(),
+            "a note somebody added".to_owned(),
+        ] {
+            let text = format!("{digest}\t4\tapps/feeds/state.json\n{broken}\n");
+            let refused = parse_manifest(&text).expect_err(&broken);
+            assert!(refused.starts_with("line 2 cannot be read"), "{refused}");
+        }
     }
 
     #[test]
