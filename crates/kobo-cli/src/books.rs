@@ -543,6 +543,16 @@ pub struct Destination {
 /// A refusal is different. A card with no room, or a file Books does not
 /// list, will be refused tomorrow as well, so it ends the send with the
 /// reason and nothing is kept to be refused again.
+/// Writes a book that landed into the history the Send page shows.
+fn note_book_sent(queue: &Path, wanted: &str, saved: &Saved) {
+    use crate::sent_history::{record, Entry, Outcome};
+    let mut sent = Entry::now(wanted, "book", Outcome::Sent);
+    if matches!(saved, Saved::Already(_)) {
+        sent.note = Some("It was already on your Kobo.".to_owned());
+    }
+    record(queue, &sent);
+}
+
 pub fn send(path: &Path, to: &Destination, queue: &Path) -> Result<Outcome, String> {
     if let Ok(Reader::Device(host)) = &to.reader {
         if !super::valid_device_host(host) {
@@ -587,6 +597,7 @@ pub fn send(path: &Path, to: &Destination, queue: &Path) -> Result<Outcome, Stri
             }
             match deliver(reader, &book, patience_for(book.len())) {
                 Ok(saved) => {
+                    note_book_sent(queue, &book.wanted(), &saved);
                     outcome.landed.push(Landed {
                         wanted: book.wanted(),
                         saved,

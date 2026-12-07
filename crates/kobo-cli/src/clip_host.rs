@@ -179,8 +179,10 @@ fn handle(bytes: &[u8], say: &mut dyn FnMut(&str)) -> String {
         bytes,
         say,
         |asked| {
-            let clipping = super::clip::make(&source_of(asked), &super::clip::reader_options())?;
-            Ok(super::clip::article_of(&clipping))
+            let source = source_of(asked);
+            let clipping = super::clip::make(&source, &super::clip::reader_options())
+                .inspect_err(|why| super::clip::note_failed(&source, why))?;
+            Ok(super::clip::article_of(&clipping, Some(source.page())))
         },
         |article| {
             delivery::send_now(
@@ -323,6 +325,7 @@ mod tests {
             site: None,
             file_name: "Tides.epub".to_owned(),
             epub: Vec::new(),
+            url: None,
         }
     }
 

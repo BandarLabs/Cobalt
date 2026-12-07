@@ -138,7 +138,11 @@ fn clip(arguments: &[String]) -> Result<String, String> {
         .as_deref()
         .map(|out| destination(Some(out)))
         .transpose()?;
-    let clipping = make(&request.source, &request.options)?;
+    let clipping = make(&request.source, &request.options).inspect_err(|why| {
+        if folder.is_none() {
+            note_failed(&request.source, why);
+        }
+    })?;
     let pictures = match clipping.pictures {
         1 => "1 picture".to_owned(),
         count => format!("{count} pictures"),
@@ -151,7 +155,7 @@ fn clip(arguments: &[String]) -> Result<String, String> {
             size(clipping.epub.len())
         )
     } else {
-        let article = article_of(&clipping);
+        let article = article_of(&clipping, Some(request.source.page()));
         let queue = delivery::queue_folder();
         let landing = if request.later {
             delivery::enqueue(&queue, &article)?;
@@ -190,14 +194,41 @@ fn clip(arguments: &[String]) -> Result<String, String> {
     Ok(said)
 }
 
-/// The clipped book as the queue and the reader take it.
-pub(crate) fn article_of(clipping: &kobo_article::Clipping) -> delivery::Article {
+/// The clipped book as the queue and the reader take it, with the page it
+/// came from.
+pub(crate) fn article_of(
+    clipping: &kobo_article::Clipping,
+    url: Option<&str>,
+) -> delivery::Article {
     delivery::Article {
         title: clipping.title.clone(),
         site: clipping.site.clone(),
         file_name: clipping.file_name.clone(),
         epub: clipping.epub.clone(),
+        url: url.map(str::to_owned),
     }
+}
+
+impl Source {
+    /// The page this source came from.
+    pub(crate) fn page(&self) -> &str {
+        match self {
+            Self::Address(address) => address,
+            Self::File { url, .. } | Self::Html { url, .. } | Self::Selection { url, .. } => url,
+        }
+    }
+}
+
+/// Writes a page that could not be made into a book, or not sent, into the
+/// history, so the Send page says what became of it where the browser said
+/// nothing.
+pub(crate) fn note_failed(source: &Source, why: &str) {
+    use super::sent_history::{record, Entry, Outcome};
+    let page = source.page();
+    let mut failed = Entry::now(page, "article", Outcome::Failed);
+    failed.url = Some(page.to_owned());
+    failed.note = Some(why.to_owned());
+    record(&delivery::queue_folder(), &failed);
 }
 
 /// Reads the page and makes the book.
@@ -218,10 +249,130 @@ pub(crate) fn make(
             eprintln!("Fetching {address}");
             // Read against wherever the address redirected to, so the page's
             // pictures and links resolve as they did in the browser.
-            kobo_article::clip_address(address, &fetch, options)
+            match kobo_article::clip_address(address, &fetch, options) {
+                Err(refusal) if a_browser_may_help(&refusal) => match page_in_a_browser(address) {
+                    None => Err(refusal),
+                    Some(Err(why)) => {
+                        eprintln!("The page could not be loaded as a browser would: {why}");
+                        Err(refusal)
+                    }
+                    Some(Ok((html, page))) => {
+                        kobo_article::clip_rendered(&html, &page, &fetch, options)
+                    }
+                },
+                answer => answer,
+            }
         }
     }
     .map_err(|refusal| said_of(&refusal))
+}
+
+/// Whether a browser might get the article where a download did not.
+///
+/// A page that fills itself in with scripts arrives as an empty frame, so
+/// it reads as no article, or as one that is mostly menus. A check for
+/// people, or a site that refuses or fails anything that is not a browser,
+/// is the same page kept from a download. A computer that is offline, or an
+/// address that is not a web page, a browser cannot help with.
+fn a_browser_may_help(refusal: &kobo_article::Refusal) -> bool {
+    use kobo_article::Refusal;
+    match refusal {
+        Refusal::NotAnArticle | Refusal::MostlyLeftOut | Refusal::Blocked => true,
+        Refusal::Unreachable(why) => !why.contains("offline"),
+        _ => false,
+    }
+}
+
+/// How long the page is given to load in the browser, beyond the app's own
+/// thirty seconds, before it is given up.
+const BROWSER_SECONDS: u64 = 45;
+
+/// The page as this computer's own browser engine shows it, and the address
+/// it ended at, when there is a browser to ask.
+///
+/// On a Mac that is the Cobalt app installed beside this program, which
+/// loads the page in `WebKit` with nothing shown and nothing kept. Elsewhere,
+/// or with no app, there is none, and the download's own answer stands.
+fn page_in_a_browser(address: &str) -> Option<Result<(String, String), String>> {
+    let reader = page_reader()?;
+    eprintln!("Loading it the way a browser would");
+    let out = std::env::temp_dir().join(format!("kobo-page-{}.html", std::process::id()));
+    let _ = fs::remove_file(&out);
+    let answer = run_page_reader(&reader, address, &out);
+    let page = answer.and_then(|ended_at| {
+        let bytes =
+            fs::read(&out).map_err(|error| format!("its page could not be read: {error}"))?;
+        let html = String::from_utf8_lossy(&bytes).into_owned();
+        let ended_at = if ended_at.is_empty() {
+            address.to_owned()
+        } else {
+            ended_at
+        };
+        Ok((html, ended_at))
+    });
+    let _ = fs::remove_file(&out);
+    Some(page)
+}
+
+/// The program that loads a page as a browser would, when there is one.
+fn page_reader() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("KOBO_PAGE_READER") {
+        return Some(PathBuf::from(path));
+    }
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let program = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let app = program.parent()?.join("Cobalt.app/Contents/MacOS/Cobalt");
+    app.is_file().then_some(app)
+}
+
+/// Runs the page reader and answers the address the page ended at.
+fn run_page_reader(reader: &Path, address: &str, out: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(reader)
+        .arg("--read-page")
+        .arg(address)
+        .arg("--out")
+        .arg(out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("the app could not be started: {error}"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(BROWSER_SECONDS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("the page took too long to load".to_owned());
+            }
+            Err(error) => return Err(format!("the app stopped answering: {error}")),
+        }
+    };
+    let mut said = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut said);
+    }
+    if status.success() {
+        return Ok(said.trim().to_owned());
+    }
+    let mut why = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut why);
+    }
+    let why = why.trim();
+    Err(if why.is_empty() {
+        "the page did not load".to_owned()
+    } else {
+        why.to_owned()
+    })
 }
 
 /// A refusal in the clipper's words, with the way forward when there is one.
@@ -231,10 +382,17 @@ pub(crate) fn make(
 /// file as it is. Saying only what the link was not left them to find that
 /// out.
 fn said_of(refusal: &kobo_article::Refusal) -> String {
+    use kobo_article::Refusal;
     match refusal {
-        kobo_article::Refusal::NotAWebPage("a PDF" | "an archive") => {
+        Refusal::NotAWebPage("a PDF" | "an archive") => {
             format!("{refusal} Save the file, then send it with kobo send FILE.")
         }
+        // A browser that shows the page can send what it shows, which no
+        // download here could get.
+        Refusal::Blocked | Refusal::NotAnArticle => format!(
+            "{refusal} Open it in Chrome, Edge, Brave or Firefox and use Send to Kobo there, \
+             which sends the page as you see it."
+        ),
         _ => refusal.to_string(),
     }
 }
