@@ -350,7 +350,7 @@ private struct OneReader: View {
 /// while the reader sits in the Kobo reader can still choose it here. The
 /// state is read from the reader each time the page appears, and the switch
 /// only offers a change when that reading succeeded.
-private struct KeepWifiOn: View {
+struct KeepWifiOn: View {
     @EnvironmentObject private var store: Companion
     var name: String
 
