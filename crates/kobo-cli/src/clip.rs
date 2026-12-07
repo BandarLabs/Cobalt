@@ -25,11 +25,12 @@ usage: kobo clip URL [--sim | --device IP | --reader NAME] [--colour] [--no-pict
 Makes a web article into an EPUB, as a browser's reader mode shows it: the
 text, headings, lists, tables, code, and figures with their captions, with
 the menus, advertisements, share buttons and cookie notices left out. The
-first page names the site, the author and the date, and links back to the
-page. Pictures are fitted to the reader's screen and turned grey; --colour
-keeps their colour, and --no-pictures leaves them out. An arXiv abstract
-page becomes a book of the paper itself where arXiv serves the paper as a
-web page, and of the abstract with a note where it does not.
+story starts on the first page, under its headline with the site, the
+author and the date, and ends with a link back to the page. Pictures are
+fitted to the reader's screen and turned grey; --colour keeps their colour,
+and --no-pictures leaves them out. An arXiv abstract page becomes a book of
+the paper itself where arXiv serves the paper as a web page, and of the
+abstract with a note where it does not.
 
 The book goes to your Kobo's Articles shelf, the saved reader unless a
 target is named. A reader that is asleep or away gets it later: it waits on

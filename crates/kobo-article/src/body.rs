@@ -52,7 +52,7 @@ const DROPPED_WORDS: [&str; 9] = [
 /// "Sharing" gives that chapter the id `sharing`. So what a word may take
 /// out depends on what the element is and holds, which [`Walk::furniture`]
 /// decides.
-const FURNITURE_WORDS: [&str; 31] = [
+const FURNITURE_WORDS: [&str; 39] = [
     "ad",
     "ads",
     "advert",
@@ -84,7 +84,54 @@ const FURNITURE_WORDS: [&str; 31] = [
     "modal",
     "editsection",
     "noprint",
+    "hatnote",
+    "navbox",
+    "ambox",
+    "toc",
+    "breadcrumb",
+    "breadcrumbs",
+    "sidebar",
+    "bio",
 ];
+
+/// Class spellings of what a page keeps out of sight or out of a reading
+/// aloud: a label written for screen readers, which the page never showed,
+/// and the parts a read-aloud tool is told to skip, which are the controls
+/// and hints around the story. Matched as text, since the spellings are
+/// hyphenated and a word-by-word match would take `only` for one.
+const UNREAD_MARKS: [&str; 7] = [
+    "sr-only",
+    "visually-hidden",
+    "visuallyhidden",
+    "screen-reader",
+    "screenreader",
+    "a11y-hidden",
+    "speechify-ignore",
+];
+
+/// ARIA roles that say an element is one of the page's own parts or
+/// controls rather than something to read, as `nav`, `aside`, `footer`,
+/// `form` and `dialog` say by being what they are.
+const FURNITURE_ROLES: [&str; 14] = [
+    "navigation",
+    "complementary",
+    "banner",
+    "contentinfo",
+    "search",
+    "form",
+    "dialog",
+    "alertdialog",
+    "menu",
+    "menubar",
+    "toolbar",
+    "tablist",
+    "tooltip",
+    "status",
+];
+
+/// The most letters a box built around a control may hold and still be
+/// taken for furniture: a line or two saying what the control is for.
+const CONTROL_BOX_LETTERS: usize = 240;
 
 /// Class and id spellings of a cookie notice. Matched as text rather than as
 /// words, because a recipe is entitled to a class called `cookie-recipe`.
@@ -98,7 +145,7 @@ const COOKIE_NOTICES: [&str; 5] = [
 
 /// Whole lines a page puts between paragraphs that say nothing about the
 /// story. Compared lowercased, without trailing punctuation.
-const FURNITURE_LINES: [&str; 16] = [
+const FURNITURE_LINES: [&str; 26] = [
     "advertisement",
     "advertisements",
     "ad",
@@ -115,7 +162,138 @@ const FURNITURE_LINES: [&str; 16] = [
     "share",
     "listen to this article",
     "copy link",
+    "press enter or click to view image in full size",
+    "click to enlarge",
+    "click to expand",
+    "tap to enlarge",
+    "enlarge this image",
+    "view image in fullscreen",
+    "toggle caption",
+    "hide caption",
+    "image unavailable",
+    "loading",
 ];
+
+/// Marks a writer sets alone on a line, three or more together, to part two
+/// sections of a piece.
+const ORNAMENTS: [char; 13] = [
+    '*', '-', '\u{2013}', '\u{2014}', '\u{2022}', '\u{b7}', '~', '_', '\u{2042}', '#', '\u{25c6}',
+    '\u{2766}', '\u{a7}',
+];
+
+/// Words that, in what a page calls an element, say it holds the writer's
+/// name and portrait rather than part of the story.
+const CREDIT_WORDS: [&str; 9] = [
+    "byline",
+    "author",
+    "authors",
+    "contributor",
+    "contributors",
+    "avatar",
+    "profile",
+    "bio",
+    "gravatar",
+];
+
+/// The most letters a block named for the writer may hold and still be
+/// taken for a credit. A name, a role and a sentence about them; an article
+/// wrapper whose class mentions its author holds the article.
+const CREDIT_LETTERS: usize = 300;
+
+/// Words in a picture's class that say it is not an illustration.
+const NOT_A_PICTURE_CLASSES: [&str; 8] = [
+    "icon", "avatar", "logo", "gravatar", "headshot", "userpic", "badge", "sprite",
+];
+
+/// How the description of a portrait set beside a name ends.
+const PORTRAIT_ALTS: [&str; 4] = [
+    "avatar",
+    "profile image",
+    "profile picture",
+    "profile photo",
+];
+
+/// Words in a picture's file name that say it is what a page draws where a
+/// picture will be, or between two things, rather than a picture: the grey
+/// box shown while the real one loads, and the clear image used as a gap.
+const STAND_INS: [&str; 9] = [
+    "placeholder",
+    "spacer",
+    "blank.",
+    "transparent.",
+    "1x1",
+    "pixel.",
+    "loading.",
+    "spinner",
+    "empty.",
+];
+
+/// A declared side under this is a rule, a strip of lettering or a gap, not
+/// an illustration, whatever the other side measures.
+const STRIP_SIDE: u32 = 24;
+
+/// The tallest a picture whose description only repeats the title may be
+/// declared and still be taken for the title drawn as lettering.
+const LETTERING_HEIGHT: u32 = 60;
+
+/// Attributes, besides the class and the id, that a page names an element's
+/// purpose in.
+const PURPOSE_ATTRIBUTES: [&str; 5] = ["class", "id", "itemprop", "data-testid", "data-component"];
+
+/// The most letters a paragraph may hold, apart from a control, for the
+/// control to be standing alone in it rather than sitting in a sentence.
+const BESIDE_A_CONTROL: usize = 20;
+
+/// The longest a line beside a picture may be and still be its caption or
+/// its credit rather than prose that happens to sit in the same box.
+const CAPTION_LETTERS: usize = 600;
+
+/// The most letters a cell of a table of facts holds. Past this a cell is
+/// a column of a page that was laid out with a table.
+const LAYOUT_CELL_LETTERS: usize = 1500;
+
+/// How a line asking the reader to keep in touch starts, and what it then
+/// has to mention to be one. Both are needed: a story may well tell its
+/// reader to subscribe to something.
+const KEEP_IN_TOUCH_STARTS: [&str; 12] = [
+    "sign up for",
+    "sign up to",
+    "subscribe to",
+    "subscribe for",
+    "subscribe now",
+    "follow us",
+    "follow me on",
+    "follow topics",
+    "join our",
+    "get our",
+    "get the latest",
+    "like us on",
+];
+const KEEP_IN_TOUCH_MENTIONS: [&str; 12] = [
+    "newsletter",
+    "inbox",
+    "email",
+    "e-mail",
+    "updates",
+    "mailing list",
+    "rss",
+    "twitter",
+    "facebook",
+    "instagram",
+    "youtube",
+    "whatsapp",
+];
+
+/// How often one picture may appear in an article before it is taken for a
+/// stand-in or an ornament. A page shows an illustration once, perhaps
+/// twice; the grey box it draws while pictures load, or the flourish
+/// between its sections, is the same file every time.
+const MOST_REPEATS: usize = 2;
+
+/// The widest a page may say it draws a picture, as a share of the window
+/// in hundredths, and still be drawing a portrait or an icon rather than
+/// an illustration.
+const ICON_WINDOW_SHARE: u32 = 15;
 
 /// How a line pointing at another story starts. Such a line is left out only
 /// when it is mostly link, so a sentence that starts "Related: the tide" and
@@ -211,6 +389,9 @@ impl Element {
 pub struct Picture {
     pub address: String,
     pub alt: String,
+    /// The picture stands above the first words of the story, so it shares
+    /// the first page with the opening and is kept short enough to.
+    pub opening: bool,
 }
 
 /// The rebuilt body.
@@ -222,6 +403,11 @@ pub struct Body {
     pub left_to_names: usize,
     /// Letters left out because they sat in a menu, a side note or a form.
     pub left_to_kind: usize,
+    /// The date the article printed above its first paragraph, as written,
+    /// for a page that says when it was published nowhere else.
+    pub dateline: Option<String>,
+    /// The writer the article named above its first paragraph, likewise.
+    pub credit: Option<String>,
 }
 
 struct Walk<'a> {
@@ -248,15 +434,17 @@ struct Walk<'a> {
 /// Rebuilds the article at `root` for a book.
 ///
 /// `page` is the address the page came from, which relative sources are
-/// resolved against. `title` and `byline` are what the title page will say,
-/// so that a heading or a credit line that only repeats them is not printed
-/// twice. `names` says whether classes and ids are believed.
+/// resolved against. `title`, `byline` and `dek` are what the opening will
+/// say, so that a heading, a credit line or a standfirst that only repeats
+/// them is not printed twice. `names` says whether classes and ids are
+/// believed.
 #[must_use]
 pub fn rebuild(
     root: &NodeRef<'_>,
     page: &str,
     title: &str,
     byline: Option<&str>,
+    dek: Option<&str>,
     names: Names,
 ) -> Body {
     let mut walk = Walk {
@@ -276,10 +464,70 @@ pub fn rebuild(
         pictures: walk.pictures,
         left_to_names: walk.left_to_names.get(),
         left_to_kind: walk.left_to_kind.get(),
+        dateline: None,
+        credit: None,
     };
+    drop_repeated_pictures(&mut body.nodes, body.pictures.len());
     tidy(&mut body.nodes);
-    drop_header_lines(&mut body.nodes, byline);
+    let header = drop_header_lines(&mut body.nodes, byline, dek);
+    body.dateline = header.dateline;
+    body.credit = header.credit;
+    mark_opening_pictures(&body.nodes, &mut body.pictures);
     body
+}
+
+/// Marks the pictures the story opens with: those in its first block, when
+/// that block is a picture or a figure rather than words.
+fn mark_opening_pictures(nodes: &[Node], pictures: &mut [Picture]) {
+    let first = match nodes.first() {
+        Some(Node::Picture(_)) => &nodes[..1],
+        Some(Node::Element(figure)) if figure.name == "figure" => figure.children.as_slice(),
+        _ => return,
+    };
+    let mut shown = vec![0; pictures.len()];
+    count_pictures(first, &mut shown);
+    for (picture, count) in pictures.iter_mut().zip(shown) {
+        picture.opening = count > 0;
+    }
+}
+
+/// How often each picture is shown.
+fn count_pictures(nodes: &[Node], shown: &mut [usize]) {
+    for node in nodes {
+        match node {
+            Node::Picture(index) => {
+                if let Some(count) = shown.get_mut(*index) {
+                    *count += 1;
+                }
+            }
+            Node::Element(element) => count_pictures(&element.children, shown),
+            Node::Text(_) => {}
+        }
+    }
+}
+
+fn without_pictures(nodes: &mut Vec<Node>, repeated: &[bool]) {
+    nodes.retain(|node| match node {
+        Node::Picture(index) => !repeated.get(*index).copied().unwrap_or(false),
+        _ => true,
+    });
+    for node in nodes {
+        if let Node::Element(element) = node {
+            without_pictures(&mut element.children, repeated);
+        }
+    }
+}
+
+/// Takes out a picture the article shows more often than [`MOST_REPEATS`]:
+/// a stand-in or an ornament, which no rule about names would recognise on
+/// a page that calls it something else.
+fn drop_repeated_pictures(nodes: &mut Vec<Node>, pictures: usize) {
+    let mut shown = vec![0; pictures];
+    count_pictures(nodes, &mut shown);
+    let repeated: Vec<bool> = shown.iter().map(|count| *count > MOST_REPEATS).collect();
+    if repeated.contains(&true) {
+        without_pictures(nodes, &repeated);
+    }
 }
 
 /// The text of nodes, for judging a line.
@@ -333,12 +581,50 @@ fn is_date_line(text: &str) -> bool {
     has_year && has_month && text.split_whitespace().count() <= 8
 }
 
-/// Leaves out the article's own header lines that the title page already
-/// says: a credit naming the author, a dateline, and a section label above
-/// the headline that is only a link. Only the lines before the story starts
-/// are looked at, so the same words later in the article are kept.
-fn drop_header_lines(nodes: &mut Vec<Node>, byline: Option<&str>) {
+/// What the article printed above its first paragraph and the opening may
+/// want to say, when the page's own description of itself left it out.
+#[derive(Debug, Default)]
+struct Header {
+    dateline: Option<String>,
+    credit: Option<String>,
+}
+
+/// How a line that tells the reader about the writer goes on after the
+/// writer's name.
+const BIO_VERBS: [&str; 8] = [
+    "is", "was", "writes", "covers", "reports", "has", "edits", "leads",
+];
+
+/// The longest line about the writer taken for one: a sentence or two.
+const BIO_LETTERS: usize = 320;
+
+/// Whether a short line is how long the article takes to read.
+fn is_reading_time(key: &str) -> bool {
+    let mut words = key.split(' ');
+    let counted = words
+        .next()
+        .is_some_and(|count| !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()));
+    let unit = words
+        .next()
+        .is_some_and(|unit| matches!(unit, "min" | "mins" | "minute" | "minutes"));
+    let rest: Vec<&str> = words.collect();
+    counted && unit && matches!(rest.as_slice(), [] | ["read"] | ["to", "read"])
+}
+
+/// Leaves out the article's own header lines that the opening already says:
+/// a credit naming the author and the line about them under it, a dateline,
+/// the standfirst, and a section label above the headline that is only a
+/// link. Only the lines before the story starts are looked at, so the same
+/// words later in the article are kept.
+///
+/// A dateline or a credit left out here is handed back, because on a page
+/// that describes itself nowhere else these lines are the only place the
+/// date and the writer are given.
+fn drop_header_lines(nodes: &mut Vec<Node>, byline: Option<&str>, dek: Option<&str>) -> Header {
     let byline = byline.map(comparable).filter(|byline| !byline.is_empty());
+    let dek = dek.map(comparable).filter(|dek| !dek.is_empty());
+    let mut header = Header::default();
+    let mut credited = false;
     let mut index = 0;
     while index < nodes.len() {
         let Node::Element(element) = &nodes[index] else {
@@ -356,20 +642,51 @@ fn drop_header_lines(nodes: &mut Vec<Node>, byline: Option<&str>) {
         let mut text = String::new();
         plain_text(&element.children, &mut text);
         let key = comparable(&text);
+        if dek.as_deref() == Some(key.as_str()) {
+            nodes.remove(index);
+            continue;
+        }
+        // The line about the writer: their name and what they do, or what
+        // they do alone, starting in lower case because the name above it
+        // was the start of the sentence.
+        let after_name = byline
+            .as_deref()
+            .and_then(|byline| key.strip_prefix(byline))
+            .and_then(|rest| rest.trim_start().split(' ').next())
+            .is_some_and(|verb| BIO_VERBS.contains(&verb));
+        let after_credit = credited && text.trim_start().starts_with(char::is_lowercase);
+        if key.len() <= BIO_LETTERS && (after_name || after_credit) {
+            nodes.remove(index);
+            continue;
+        }
         // The story has started.
         if key.len() > 120 {
             break;
         }
-        let credit = byline
+        let names_writer = byline
             .as_deref()
             .is_some_and(|byline| key.contains(byline) && key.len() <= byline.len() + 24);
+        let signed = byline.is_none()
+            && key.starts_with("by ")
+            && key.split(' ').count() <= 6
+            && !key.contains(['.', ':', '?']);
         let label = key.len() <= 40 && all_link(&element.children);
-        if credit || label || (key.len() <= 60 && is_date_line(&key)) {
+        let dated = key.len() <= 60 && is_date_line(&key);
+        if signed && header.credit.is_none() {
+            let name: String = collapse_whitespace(text.trim()).chars().skip(3).collect();
+            header.credit = Some(name.trim().to_owned());
+        }
+        if dated && header.dateline.is_none() {
+            header.dateline = Some(collapse_whitespace(text.trim()));
+        }
+        if names_writer || signed || label || dated || is_reading_time(&key) {
+            credited |= names_writer || signed;
             nodes.remove(index);
         } else {
             index += 1;
         }
     }
+    header
 }
 
 fn is_heading(name: &str) -> bool {
@@ -602,7 +919,17 @@ fn is_furniture_line(node: &NodeRef<'_>) -> bool {
     if key.is_empty() {
         return false;
     }
-    if FURNITURE_LINES.contains(&key.as_str()) {
+    if FURNITURE_LINES.contains(&key.as_str()) || is_reading_time(&key) {
+        return true;
+    }
+    if text.len() <= 240
+        && KEEP_IN_TOUCH_STARTS
+            .iter()
+            .any(|start| key.starts_with(start))
+        && KEEP_IN_TOUCH_MENTIONS
+            .iter()
+            .any(|mention| key.contains(mention))
+    {
         return true;
     }
     if ELSEWHERE_PREFIXES
@@ -712,6 +1039,435 @@ fn is_tracker(address: &str) -> bool {
     TRACKERS.iter().any(|tracker| lower.contains(tracker))
 }
 
+/// Whether an image names its picture somewhere other than `src`, as a
+/// page that loads pictures late does.
+pub(crate) fn names_a_source(image: &NodeRef<'_>) -> bool {
+    LAZY_SOURCES.iter().chain(SOURCE_SETS.iter()).any(|name| {
+        image
+            .attr(name)
+            .is_some_and(|value| !value.trim().is_empty())
+    })
+}
+
+/// Whether an address names a stand-in rather than a picture, going by its
+/// file name alone so that a folder called `placeholder` condemns nothing.
+fn is_stand_in(address: &str) -> bool {
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    let file = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    STAND_INS.iter().any(|word| file.contains(word))
+}
+
+/// Whether an address names the site's own mark, going by a whole word of
+/// its file name. A page sets its mark in the story to head a box asking
+/// for a subscription, and it came out as the first picture of the book,
+/// as large as a photograph. Asked only of a picture with nothing said
+/// about it: a story about a mark describes the one it shows.
+fn is_a_mark(address: &str) -> bool {
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    let file = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    file.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "logo" | "logos" | "wordmark" | "favicon"))
+}
+
+/// Whether an address is no picture of the story's, whatever is at it: a
+/// format the reader cannot draw, a counter, a stand-in for a picture that
+/// a script would have fetched, or the site's mark with nothing said of it.
+fn is_no_picture(address: &str, alt: &str) -> bool {
+    unreadable_format(address)
+        || is_tracker(address)
+        || is_stand_in(address)
+        || (alt.trim().is_empty() && is_a_mark(address))
+}
+
+/// Whether the page says it draws an image small: every width its `sizes`
+/// lists is a sliver of the window or a few pixels. An illustration is told
+/// to fill most of a column; a portrait beside a name is told to take a
+/// twelfth of the window.
+fn is_drawn_small(image: &NodeRef<'_>) -> bool {
+    let Some(sizes) = image.attr("sizes") else {
+        return false;
+    };
+    let mut any = false;
+    for entry in sizes.split(',') {
+        let Some(length) = entry.split_whitespace().last() else {
+            continue;
+        };
+        let small = if let Some(share) = length.strip_suffix("vw") {
+            share
+                .parse::<f64>()
+                .is_ok_and(|share| share <= f64::from(ICON_WINDOW_SHARE))
+        } else if let Some(pixels) = length.strip_suffix("px") {
+            pixels
+                .parse::<f64>()
+                .is_ok_and(|pixels| pixels < f64::from(ICON_SIDE))
+        } else {
+            false
+        };
+        if !small {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// Whether any element under `node` is one of `names`.
+fn holds(node: &NodeRef<'_>, names: &[&str]) -> bool {
+    node.descendants_it().any(|inner| {
+        inner
+            .node_name()
+            .is_some_and(|name| names.contains(&&*name))
+    })
+}
+
+/// Whether an element that is not itself a block has blocks inside it.
+///
+/// Old pages wrap a whole essay in a `font` or a `span`, and a page built
+/// from nested boxes may be handed over with paragraphs inside a paragraph.
+/// Read as a line, such a wrapper runs every paragraph in it together.
+fn holds_blocks(node: &NodeRef<'_>) -> bool {
+    node.descendants_it().any(|inner| {
+        inner.node_name().is_some_and(|name| {
+            is_heading(&name)
+                || matches!(
+                    &*name,
+                    "p" | "div"
+                        | "ul"
+                        | "ol"
+                        | "dl"
+                        | "table"
+                        | "pre"
+                        | "blockquote"
+                        | "figure"
+                        | "figcaption"
+                        | "hr"
+                        | "section"
+                        | "article"
+                )
+        })
+    })
+}
+
+/// The `code` element a block holds and nothing else, when it is a listing
+/// rather than a word of code in a sentence.
+///
+/// Not every page sets a listing in `pre`. Some write it as a `code`
+/// element in a figure or a box of its own and keep its lines with a style
+/// rule, which does not come along, and read as a line of prose the whole
+/// listing ran together on one line. A figure that holds only code is a
+/// listing however short; in a paragraph or a plain box it has to run over
+/// more than one line to be told from a sentence that is all code.
+fn lone_listing<'a>(node: &NodeRef<'a>, name: &str) -> Option<NodeRef<'a>> {
+    if !matches!(name, "figure" | "div" | "p") {
+        return None;
+    }
+    let mut found = None;
+    for child in node.children() {
+        if child.node_name().as_deref() == Some("code") {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(child);
+        } else if child.text().chars().any(char::is_alphanumeric)
+            || (child.is_element() && holds(&child, &["img", "pre"]))
+        {
+            // Anything said beside the code makes the block more than a
+            // listing. A mark with no letter or figure in it does not: the
+            // glyph of an icon face that labels the listing's language is
+            // a character on the page and says nothing.
+            return None;
+        }
+    }
+    found.filter(|code| {
+        let text = code.text();
+        let text = text.trim();
+        !text.is_empty() && (name == "figure" || text.contains('\n'))
+    })
+}
+
+/// Whether an element is marked as something to press.
+fn is_pressed(node: &NodeRef<'_>) -> bool {
+    node.attr("role")
+        .is_some_and(|role| role.trim().eq_ignore_ascii_case("button"))
+}
+
+/// Whether an element is a control: a thing to press or fill in, not to
+/// read. A tick box is left out of this, since a list of tasks is written
+/// with them and is still a list.
+fn is_control(node: &NodeRef<'_>, name: &str) -> bool {
+    match name {
+        "button" | "select" | "textarea" | "form" => true,
+        "input" => !node.attr("type").is_some_and(|kind| {
+            matches!(
+                kind.trim().to_ascii_lowercase().as_str(),
+                "checkbox" | "radio" | "hidden"
+            )
+        }),
+        _ => is_pressed(node) && !holds(node, &["img", "picture"]),
+    }
+}
+
+/// Whether a control has its paragraph or list item to itself, as against
+/// sitting in a sentence: a word that opens a note when pressed is still a
+/// word of the sentence.
+///
+/// Only the words set loose beside it count. A box that holds a paragraph
+/// and, after it, a button holds no sentence the button is a word of.
+fn stands_alone(control: &NodeRef<'_>) -> bool {
+    let own = letters(control);
+    let mut parent = control.parent();
+    while let Some(node) = parent {
+        if node.node_name().is_some_and(|name| is_block(&name)) {
+            let loose: usize = node
+                .children_it(false)
+                .filter(|child| !child.node_name().is_some_and(|name| is_block(&name)))
+                .map(|child| letters(&child))
+                .sum();
+            return loose < own + BESIDE_A_CONTROL;
+        }
+        parent = node.parent();
+    }
+    true
+}
+
+/// Whether a box is built around a control: a button with the line or two
+/// that says what it is for, as a page sets under a story to ask the reader
+/// to follow its writer. Nothing in such a box is the story's, and nothing
+/// in its name need say so.
+fn is_control_box(node: &NodeRef<'_>, name: &str) -> bool {
+    if !matches!(name, "div" | "section" | "ul" | "ol" | "li" | "header") {
+        return false;
+    }
+    let pressed = node.descendants_it().any(|inner| {
+        inner
+            .node_name()
+            .is_some_and(|inner_name| is_control(&inner, &inner_name))
+            && stands_alone(&inner)
+    });
+    pressed
+        && letters(node) <= CONTROL_BOX_LETTERS
+        && !holds(
+            node,
+            &[
+                "img",
+                "picture",
+                "pre",
+                "table",
+                "figure",
+                "blockquote",
+                "video",
+                "iframe",
+            ],
+        )
+}
+
+/// Whether what a page calls a block says it holds the writer's name, and
+/// the block is small enough to hold nothing else.
+fn is_credit_block(node: &NodeRef<'_>, name: &str) -> bool {
+    is_block(name)
+        && PURPOSE_ATTRIBUTES.iter().any(|attribute| {
+            node.attr(attribute).is_some_and(|value| {
+                words_of(&value).any(|word| CREDIT_WORDS.contains(&word.as_str()))
+            })
+        })
+        && letters(node) <= CREDIT_LETTERS
+}
+
+/// Whether a page keeps an element out of sight, or out of a reading aloud.
+fn is_unread(node: &NodeRef<'_>) -> bool {
+    if node.has_attr("hidden") || node.attr("aria-hidden").as_deref() == Some("true") {
+        return true;
+    }
+    if node.attr("class").is_some_and(|class| {
+        let class = class.to_ascii_lowercase();
+        UNREAD_MARKS.iter().any(|mark| class.contains(mark))
+    }) {
+        return true;
+    }
+    node.attr("style").is_some_and(|style| {
+        let style: String = style
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        style.contains("display:none") || style.contains("visibility:hidden")
+    })
+}
+
+/// Whether a class says the element is the line under a picture.
+fn names_a_caption(node: &NodeRef<'_>) -> bool {
+    node.attr("class").is_some_and(|class| {
+        words_of(&class)
+            .any(|word| matches!(word.as_str(), "caption" | "figcaption" | "thumbcaption"))
+    })
+}
+
+/// The pictures among nodes, however deep, in order.
+fn pictures_in(nodes: Vec<Node>, out: &mut Vec<Node>) {
+    for node in nodes {
+        match node {
+            Node::Picture(_) => out.push(node),
+            Node::Element(element) => pictures_in(element.children, out),
+            Node::Text(_) => {}
+        }
+    }
+}
+
+/// Sets a line under the picture that was just written, as its caption,
+/// and answers whether there was one to set it under.
+fn caption_joins(out: &mut Vec<Node>, line: &[Node]) -> bool {
+    let caption = || Node::Element(Element::new("figcaption", line.to_vec()));
+    match out.last_mut() {
+        Some(Node::Picture(_)) => {
+            let picture = out.pop().into_iter().collect::<Vec<_>>();
+            let mut figure = Element::new("figure", picture);
+            figure.children.push(caption());
+            out.push(Node::Element(figure));
+            true
+        }
+        Some(Node::Element(figure))
+            if figure.name == "figure"
+                && figure
+                    .children
+                    .iter()
+                    .any(|child| matches!(child, Node::Picture(_)))
+                && !figure.children.iter().any(
+                    |child| matches!(child, Node::Element(inner) if inner.name == "figcaption"),
+                ) =>
+        {
+            figure.children.push(caption());
+            true
+        }
+        // The same caption a second time: a page that sets it once for a
+        // narrow window and once for a wide one says it once to a reader.
+        Some(Node::Element(figure))
+            if figure.name == "figure"
+                && figure.children.iter().any(|child| {
+                    matches!(child, Node::Element(inner)
+                        if inner.name == "figcaption" && same_words(&inner.children, line))
+                }) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether two runs of inline content say the same words.
+fn same_words(one: &[Node], other: &[Node]) -> bool {
+    let said = |nodes: &[Node]| {
+        let mut text = String::new();
+        plain_text(nodes, &mut text);
+        comparable(&text)
+    };
+    let one = said(one);
+    !one.is_empty() && one == said(other)
+}
+
+/// Sorts what a figure holds into its pictures and the words beside them,
+/// and answers whether it held nothing else. A figure may as well frame a
+/// listing, a table or a quotation, and those are left as they were found.
+fn sort_figure(nodes: Vec<Node>, pictures: &mut Vec<Node>, words: &mut Vec<Node>) -> bool {
+    for node in nodes {
+        match node {
+            Node::Picture(_) => pictures.push(node),
+            Node::Text(_) => words.push(node),
+            Node::Element(element) => match element.name {
+                "br" => words.push(Node::Text(" ".to_owned())),
+                "p" => {
+                    words.push(Node::Text(" ".to_owned()));
+                    if !sort_figure(element.children, pictures, words) {
+                        return false;
+                    }
+                    words.push(Node::Text(" ".to_owned()));
+                }
+                "a" | "em" | "strong" | "small" | "code" | "sup" | "sub" => {
+                    if has_picture(&element.children) {
+                        if !sort_figure(element.children, pictures, words) {
+                            return false;
+                        }
+                    } else {
+                        words.push(Node::Element(element));
+                    }
+                }
+                _ => return false,
+            },
+        }
+    }
+    true
+}
+
+/// A figure with its pictures first and one caption under them.
+///
+/// Pages set the photographer's credit, and often the caption itself, as
+/// loose words beside the picture rather than in a `figcaption`. Left where
+/// they were they came out as a paragraph of body text above or below the
+/// picture, reading as part of the story. They are the caption when the
+/// figure has none, and run on after it as the credit when it has.
+fn arranged_figure(mut content: Vec<Node>, caption: Vec<Node>) -> Node {
+    // A figure whose picture and caption were found in boxes inside it has
+    // already been made, and is not wrapped in a second one.
+    content.retain(|node| !matches!(node, Node::Text(text) if text.trim().is_empty()));
+    // A line the figure says twice, once for a narrow window and once for
+    // a wide one, is said once. The first saying may already be the caption
+    // of a figure made of a box inside this one.
+    let mut lines: Vec<Vec<Node>> = vec![caption.clone()];
+    for node in &content {
+        if let Node::Element(inner) = node {
+            if inner.name == "figure" {
+                lines.extend(inner.children.iter().filter_map(|child| match child {
+                    Node::Element(said) if said.name == "figcaption" => Some(said.children.clone()),
+                    _ => None,
+                }));
+            }
+        }
+    }
+    content.retain(|node| match node {
+        Node::Element(line) if line.name == "p" => {
+            if lines.iter().any(|said| same_words(said, &line.children)) {
+                false
+            } else {
+                lines.push(line.children.clone());
+                true
+            }
+        }
+        _ => true,
+    });
+    if !has_content(&caption) && content.len() == 1 {
+        if let Some(Node::Element(inner)) = content.first() {
+            if inner.name == "figure" {
+                return content.remove(0);
+            }
+        }
+    }
+    let mut pictures = Vec::new();
+    let mut words = Vec::new();
+    let plain = sort_figure(content.clone(), &mut pictures, &mut words);
+    let mut said = String::new();
+    plain_text(&words, &mut said);
+    if !plain || pictures.is_empty() || said.len() > CAPTION_LETTERS {
+        let mut children = content;
+        if has_content(&caption) {
+            children.push(Node::Element(Element::new("figcaption", caption)));
+        }
+        return Node::Element(Element::new("figure", children));
+    }
+    let mut line = caption;
+    if has_content(&words) {
+        if has_content(&line) {
+            line.push(Node::Text(" ".to_owned()));
+            line.push(Node::Element(Element::new("small", words)));
+        } else {
+            line = words;
+        }
+    }
+    let mut children = pictures;
+    if has_content(&line) {
+        children.push(Node::Element(Element::new("figcaption", line)));
+    }
+    Node::Element(Element::new("figure", children))
+}
+
 impl Walk<'_> {
     /// Block context: inline runs are gathered into paragraphs.
     fn flow(&mut self, children: &[NodeRef<'_>], depth: usize) -> Vec<Node> {
@@ -745,6 +1501,15 @@ impl Walk<'_> {
             if is_block(&name) {
                 flush(&mut run, &mut out, wrap);
                 self.block(child, &name, depth + 1, &mut out);
+            } else if depth < MAX_DEPTH
+                && !matches!(name.as_str(), "img" | "picture" | "code" | "math")
+                && !is_pressed(child)
+                && holds_blocks(child)
+            {
+                // A wrapper that is not a block but holds some: its content
+                // without it, so that the paragraphs inside stay paragraphs.
+                flush(&mut run, &mut out, wrap);
+                out.extend(self.blocks(&child.children(), depth + 1, wrap));
             } else {
                 run.extend(self.inline(child, &name, depth + 1));
             }
@@ -762,15 +1527,40 @@ impl Walk<'_> {
             return true;
         }
         // Not counted as lost: what a page hides, the reader never saw.
-        if node.has_attr("hidden") || node.attr("aria-hidden").as_deref() == Some("true") {
+        if is_unread(node) {
             return true;
         }
-        if self.code == 0 && self.furniture(node, name) {
+        if self.code > 0 {
+            return false;
+        }
+        if self.is_a_part_of_the_page(node, name) {
+            self.left_to_kind
+                .set(self.left_to_kind.get() + letters(node));
+            return true;
+        }
+        if self.furniture(node, name)
+            || (self.names == Names::Trusted && is_credit_block(node, name))
+        {
             self.left_to_names
                 .set(self.left_to_names.get() + letters(node));
             return true;
         }
         false
+    }
+
+    /// Whether an element is one of the page's own working parts by what it
+    /// is, whatever it is called: it carries the role of a menu or a side
+    /// note, it is a control with a line to itself, or it is a box built
+    /// around one. A wrapper that holds most of the article is the story
+    /// whatever role it was given.
+    fn is_a_part_of_the_page(&self, node: &NodeRef<'_>, name: &str) -> bool {
+        if letters(node) * 2 > self.letters {
+            return false;
+        }
+        let role = node.attr("role").is_some_and(|role| {
+            FURNITURE_ROLES.contains(&role.trim().to_ascii_lowercase().as_str())
+        });
+        role || (is_control(node, name) && stands_alone(node)) || is_control_box(node, name)
     }
 
     /// Whether an element whose class or id names furniture is furniture.
@@ -821,6 +1611,32 @@ impl Walk<'_> {
         }
     }
 
+    /// Sets a block that is one thing whatever element holds it, and says
+    /// whether it did: a picture that opens larger when pressed, which is
+    /// the picture without the words that say how to press it, and a
+    /// listing written without the element a listing is written in.
+    fn set_apart(
+        &mut self,
+        node: &NodeRef<'_>,
+        name: &str,
+        children: &[NodeRef<'_>],
+        depth: usize,
+        out: &mut Vec<Node>,
+    ) -> bool {
+        if is_pressed(node) {
+            pictures_in(self.mixed(children, depth), out);
+            return true;
+        }
+        let Some(code) = lone_listing(node, name) else {
+            return false;
+        };
+        self.code += 1;
+        let text = preformatted(&code);
+        self.code -= 1;
+        out.push(Node::Element(Element::new("pre", vec![Node::Text(text)])));
+        true
+    }
+
     fn block(&mut self, node: &NodeRef<'_>, name: &str, depth: usize, out: &mut Vec<Node>) {
         if depth > MAX_DEPTH {
             out.push(Node::Element(Element::new(
@@ -830,19 +1646,29 @@ impl Walk<'_> {
             return;
         }
         let children = node.children();
+        if self.set_apart(node, name, &children, depth, out) {
+            return;
+        }
         match name {
             "p" | "summary" | "address" => {
                 if is_furniture_line(node) {
                     return;
                 }
+                if holds_blocks(node) {
+                    out.extend(self.flow(&children, depth));
+                    return;
+                }
                 let inline = self.phrasing(&children, depth);
+                if self.is_caption(node) && caption_joins(out, &inline) {
+                    return;
+                }
                 push_paragraph(inline, out);
             }
             heading if is_heading(heading) => {
                 if comparable(&node.text()) == self.title || is_furniture_line(node) {
                     return;
                 }
-                // The title page holds the one first-level heading.
+                // The headline is the one first-level heading.
                 let name = match heading {
                     "h1" | "h2" => "h2",
                     "h3" => "h3",
@@ -885,11 +1711,14 @@ impl Walk<'_> {
                     out.push(Node::Element(Element::new("pre", vec![Node::Text(text)])));
                 }
             }
-            "figure" => out.push(self.figure(node, depth)),
+            "figure" => out.extend(self.figure(node, depth)),
             "figcaption" | "caption" => {
-                // Met outside a figure or table: an ordinary line.
+                // Met outside a figure or table: the caption of the picture
+                // it follows, or an ordinary line.
                 let inline = self.phrasing(&children, depth);
-                push_paragraph(inline, out);
+                if !caption_joins(out, &inline) {
+                    push_paragraph(inline, out);
+                }
             }
             "table" => self.table(node, depth, out),
             "thead" | "tbody" | "tfoot" | "tr" | "th" | "td" => {
@@ -903,9 +1732,24 @@ impl Walk<'_> {
                 if is_furniture_line(node) {
                     return;
                 }
+                if self.is_caption(node) && !holds_blocks(node) && !holds(node, &["img"]) {
+                    let inline = self.phrasing(&children, depth);
+                    if !caption_joins(out, &inline) {
+                        push_paragraph(inline, out);
+                    }
+                    return;
+                }
                 out.extend(self.flow(&children, depth));
             }
         }
+    }
+
+    /// Whether a block is named as a caption on a page whose names are
+    /// believed, and is short enough to be one.
+    fn is_caption(&self, node: &NodeRef<'_>) -> bool {
+        self.names == Names::Trusted
+            && names_a_caption(node)
+            && node.text().len() <= CAPTION_LETTERS
     }
 
     fn list(&mut self, node: &NodeRef<'_>, ordered: bool, depth: usize) -> Node {
@@ -962,23 +1806,31 @@ impl Walk<'_> {
         Element::new("dl", terms)
     }
 
-    fn figure(&mut self, node: &NodeRef<'_>, depth: usize) -> Node {
+    fn figure(&mut self, node: &NodeRef<'_>, depth: usize) -> Option<Node> {
         let mut content = Vec::new();
-        let mut caption = None;
+        let mut caption = Vec::new();
         for child in node.children() {
             if child.node_name().as_deref() == Some("figcaption") {
                 // One line of caption, with a credit set in its own block
                 // run on after it rather than broken out as a paragraph.
                 let text = self.phrasing(&child.children(), depth + 1);
-                if has_content(&text) {
-                    caption = Some(Node::Element(Element::new("figcaption", text)));
+                if has_content(&text) && !same_words(&caption, &text) {
+                    if !caption.is_empty() {
+                        caption.push(Node::Text(" ".to_owned()));
+                    }
+                    caption.extend(text);
                 }
             } else {
                 content.extend(self.mixed(std::slice::from_ref(&child), depth + 1));
             }
         }
-        content.extend(caption);
-        Node::Element(Element::new("figure", content))
+        // A figure left holding one link and nothing else stood where the
+        // page loads a map or a chart, and the link is its stand-in. Set
+        // as a line of its own it reads as a caption with no picture.
+        if !has_picture(&content) && !has_content(&caption) && all_link(&content) {
+            return None;
+        }
+        Some(arranged_figure(content, caption))
     }
 
     fn table(&mut self, node: &NodeRef<'_>, depth: usize, out: &mut Vec<Node>) {
@@ -1000,14 +1852,23 @@ impl Walk<'_> {
             }
         }
         // A table of one column with no header is a page using a table for
-        // layout; its cells are the text, read in order.
+        // layout; its cells are the text, read in order. So is one with a
+        // single row, which sets things side by side rather than under
+        // headings, and one with a cell that holds a heading, another table
+        // or pages of text: a page built in the cells of a table keeps its
+        // story in one and its side column in the next, and read as a table
+        // the whole story was one cell of one row.
+        let plain = |cell: &NodeRef<'_>| cell.node_name().as_deref() == Some("td");
         let layout = rows.iter().all(|row| {
             let cells = cells(row);
-            cells.len() <= 1
-                && cells
-                    .iter()
-                    .all(|cell| cell.node_name().as_deref() == Some("td"))
-        });
+            cells.len() <= 1 && cells.iter().all(plain)
+        }) || (rows.len() == 1 && cells(&rows[0]).iter().all(plain))
+            || rows.iter().any(|row| {
+                cells(row).iter().any(|cell| {
+                    letters(cell) > LAYOUT_CELL_LETTERS
+                        || holds(cell, &["h1", "h2", "h3", "h4", "h5", "h6", "table"])
+                })
+            });
         if layout {
             for row in &rows {
                 for cell in cells(row) {
@@ -1092,6 +1953,11 @@ impl Walk<'_> {
             return vec![Node::Text(collapse_whitespace(&node.text()))];
         }
         let children = node.children();
+        if is_pressed(node) && holds(node, &["img", "picture"]) {
+            let mut pictures = Vec::new();
+            pictures_in(self.phrasing(&children, depth), &mut pictures);
+            return pictures;
+        }
         let wrap = |name: &'static str, children: Vec<Node>| {
             if has_content(&children) {
                 vec![Node::Element(Element::new(name, children))]
@@ -1205,10 +2071,22 @@ impl Walk<'_> {
         if words_of(&classes).any(|word| word == "emoji" || word == "smiley") {
             return (!alt.is_empty()).then_some(Node::Text(alt));
         }
-        if words_of(&classes).any(|word| matches!(word.as_str(), "icon" | "avatar" | "logo")) {
+        if words_of(&classes).any(|word| NOT_A_PICTURE_CLASSES.contains(&word.as_str())) {
             return None;
         }
-        if width.is_some_and(|width| width <= 2) || height.is_some_and(|height| height <= 2) {
+        let described = alt.to_lowercase();
+        if PORTRAIT_ALTS.iter().any(|end| described.ends_with(end)) || is_drawn_small(image) {
+            return None;
+        }
+        if width.is_some_and(|width| width < STRIP_SIDE)
+            || height.is_some_and(|height| height < STRIP_SIDE)
+        {
+            return None;
+        }
+        // The headline drawn as a picture of lettering, which the opening
+        // sets in type.
+        if height.is_some_and(|height| height <= LETTERING_HEIGHT) && comparable(&alt) == self.title
+        {
             return None;
         }
         let declared: Vec<u32> = [width, height].into_iter().flatten().collect();
@@ -1260,7 +2138,7 @@ impl Walk<'_> {
             .filter_map(|(source, width)| {
                 address::resolve(self.page, &source).map(|address| (address, width))
             })
-            .filter(|(address, _)| !unreadable_format(address) && !is_tracker(address))
+            .filter(|(address, _)| !is_no_picture(address, &alt))
             .collect();
         let large_enough = resolved
             .iter()
@@ -1276,7 +2154,11 @@ impl Walk<'_> {
             .iter()
             .position(|known| known.address == address);
         let index = known.unwrap_or_else(|| {
-            self.pictures.push(Picture { address, alt });
+            self.pictures.push(Picture {
+                address,
+                alt,
+                opening: false,
+            });
             self.pictures.len() - 1
         });
         Some(Node::Picture(index))
@@ -1325,11 +2207,65 @@ fn flush(run: &mut Vec<Node>, out: &mut Vec<Node>, wrap: bool) {
     }
 }
 
-/// Adds a paragraph, or the pictures alone when a paragraph held nothing
-/// else, so a picture is never set inside an empty line.
+/// Parts a line wherever it breaks twice in a row.
+///
+/// Two line breaks are how a page without paragraph markup ends a
+/// paragraph, and how a poem ends a verse. One break is a new line in the
+/// same paragraph and is left alone.
+fn split_at_breaks(inline: Vec<Node>) -> Vec<Vec<Node>> {
+    let mut parts = vec![Vec::new()];
+    let mut held: Vec<Node> = Vec::new();
+    let mut breaks = 0;
+    for node in inline {
+        let is_break = matches!(&node, Node::Element(element) if element.name == "br");
+        let is_space = matches!(&node, Node::Text(text) if text.trim().is_empty());
+        if is_break {
+            breaks += 1;
+            held.push(node);
+            continue;
+        }
+        if is_space && breaks > 0 {
+            held.push(node);
+            continue;
+        }
+        if breaks >= 2 {
+            held.clear();
+            parts.push(Vec::new());
+        }
+        breaks = 0;
+        if let Some(part) = parts.last_mut() {
+            part.append(&mut held);
+            part.push(node);
+        }
+    }
+    parts
+}
+
+/// Adds the paragraphs a line makes once it is parted at its double breaks.
 fn push_paragraph(inline: Vec<Node>, out: &mut Vec<Node>) {
+    for part in split_at_breaks(inline) {
+        push_one_paragraph(part, out);
+    }
+}
+
+/// Adds a paragraph, or the pictures alone when a paragraph held nothing
+/// else, so a picture is never set inside an empty line. A line of nothing
+/// but ornaments is a break between sections when there are three or more
+/// of them and nothing at all when there are fewer.
+fn push_one_paragraph(inline: Vec<Node>, out: &mut Vec<Node>) {
     if !has_content(&inline) {
         return;
+    }
+    if !has_picture(&inline) {
+        let mut text = String::new();
+        plain_text(&inline, &mut text);
+        let mut marks = text.chars().filter(|c| !c.is_whitespace());
+        if marks.clone().all(|mark| ORNAMENTS.contains(&mark)) {
+            if marks.nth(2).is_some() {
+                out.push(Node::Element(Element::new("hr", Vec::new())));
+            }
+            return;
+        }
     }
     let only_pictures = inline.iter().all(|node| match node {
         Node::Picture(_) => true,
@@ -1610,7 +2546,14 @@ mod tests {
         let document = dom_query::Document::from(html);
         let root = document.select("body");
         let root = *root.nodes().first().expect("a body");
-        rebuild(&root, PAGE, "The Story", Some("Jane Doe"), Names::Trusted)
+        rebuild(
+            &root,
+            PAGE,
+            "The Story",
+            Some("Jane Doe"),
+            Some("What the tide left behind."),
+            Names::Trusted,
+        )
     }
 
     fn written(html: &str) -> String {
@@ -1621,7 +2564,14 @@ mod tests {
         let document = dom_query::Document::from(html);
         let root = document.select("body");
         let root = *root.nodes().first().expect("a body");
-        written_from(&rebuild(&root, PAGE, "The Story", None, Names::Ignored))
+        written_from(&rebuild(
+            &root,
+            PAGE,
+            "The Story",
+            None,
+            None,
+            Names::Ignored,
+        ))
     }
 
     fn written_from(body: &Body) -> String {
@@ -1945,5 +2895,313 @@ mod tests {
     fn markup_characters_in_text_are_escaped() {
         let out = written("<body><p>a &lt; b &amp;&amp; c &gt; \"d\"</p></body>");
         assert_eq!(out, "<p>a &lt; b &amp;&amp; c &gt; &quot;d&quot;</p>\n");
+    }
+
+    #[test]
+    fn a_wrapper_that_holds_paragraphs_is_read_through_rather_than_run_together() {
+        let out = written(
+            "<body><span><p>One.</p><p>Two.</p></span><font><div>Three.</div><ul><li>Four</li></ul></font></body>",
+        );
+        assert_eq!(
+            out,
+            "<p>One.</p>\n<p>Two.</p>\n<p>Three.</p>\n<ul><li>Four</li>\n</ul>\n"
+        );
+    }
+
+    #[test]
+    fn two_line_breaks_in_a_row_end_a_paragraph() {
+        let out = written("<body><p>One.<br><br>Two.<br>Still two.<br> <br><br>Three.</p></body>");
+        assert_eq!(
+            out,
+            "<p>One.</p>\n<p>Two.<br/>Still two.</p>\n<p>Three.</p>\n"
+        );
+    }
+
+    #[test]
+    fn a_line_of_ornaments_becomes_a_rule_and_a_stray_dash_is_left_out() {
+        let out = written(
+            "<body><p>Before.</p><p>* * *</p><p>Between.</p><p>--</p><p>After.</p><p>\u{2014}</p><p>End.</p></body>",
+        );
+        assert_eq!(
+            out,
+            "<p>Before.</p>\n<hr/>\n<p>Between.</p>\n<p>After.</p>\n<p>End.</p>\n"
+        );
+    }
+
+    #[test]
+    fn a_reading_time_and_a_hint_for_enlarging_a_picture_are_not_the_story() {
+        let out = written(
+            "<body><p>9 min read</p><p>Press enter or click to view image in full size</p><p>Kept.</p><p>12 minutes</p><p>It was a 9 min read, she said.</p></body>",
+        );
+        assert_eq!(out, "<p>Kept.</p>\n<p>It was a 9 min read, she said.</p>\n");
+    }
+
+    #[test]
+    fn what_a_page_keeps_out_of_sight_is_left_out_and_a_class_that_only_resembles_the_mark_is_kept()
+    {
+        let out = written(
+            r#"<body><p>Kept.</p><span class="sr-only">Opens in a new window</span><p style="display: none">Gone.</p><div class="visually-hidden"><p>Image caption,</p></div><p class="only-child">Stays.</p><div style="visibility:hidden"><p>Gone too.</p></div></body>"#,
+        );
+        assert_eq!(out, "<p>Kept.</p>\n<p>Stays.</p>\n");
+    }
+
+    #[test]
+    fn a_box_built_around_a_button_is_left_out_and_a_button_among_the_story_is_not_a_box() {
+        let body = rebuilt(&format!(
+            r"<body><p>{PROSE}</p><div><p>Follow topics and authors from this story to see more like this in your personalised feed.</p><button>Follow</button></div><div><button>Play</button><p>{PROSE}</p><p>{PROSE}</p></div><p><button>Share</button></p></body>"
+        ));
+        let out = written_from(&body);
+        assert!(!out.contains("Follow topics"), "{out}");
+        assert_eq!(out.matches("The tide comes in").count(), 3, "{out}");
+        assert_eq!(out.matches("<p>").count(), 3, "{out}");
+        assert!(body.left_to_kind > 0);
+    }
+
+    #[test]
+    fn a_small_block_named_for_the_writer_is_left_out_and_a_long_one_is_the_story() {
+        let body = rebuilt(&format!(
+            r#"<body><p>{PROSE}</p><div class="author-bio"><img src="/jane.jpg" width="300" height="300"><p>Jane Doe is a reporter who covers the coast.</p></div><div class="author-notes"><p>{PROSE}</p><p>{PROSE}</p></div><p>{PROSE}</p></body>"#
+        ));
+        let out = written_from(&body);
+        assert!(!out.contains("reporter"), "{out}");
+        assert!(body.pictures.is_empty(), "the portrait went with the block");
+        assert_eq!(out.matches("The tide comes in").count(), 4, "{out}");
+    }
+
+    #[test]
+    fn a_picture_that_is_pressed_to_enlarge_keeps_the_picture_and_drops_the_hint() {
+        let out = written(
+            r#"<body><p>Before.</p><div role="button" tabindex="0"><img src="/harbour.jpg" width="800" height="500" alt="The harbour"><span>Press to zoom</span></div><p>After.</p></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<p>Before.</p>\n<figure><img src=\"images/0.jpg\" alt=\"The harbour\"/></figure>\n<p>After.</p>\n"
+        );
+    }
+
+    #[test]
+    fn a_figure_is_set_picture_first_with_loose_words_as_its_caption_or_credit() {
+        let out = written(
+            r#"<body><figure><span>Agency Pictures</span><img src="/harbour.jpg" width="800" height="500" alt="The harbour"><figcaption>Boats on the mud.</figcaption></figure><figure><img src="/boat.jpg" width="800" height="500" alt="A boat"><span>Agency Pictures</span></figure><figure><div><img src="/a.jpg" width="800" height="500"><img src="/b.jpg" width="800" height="500"></div><figcaption>Two views.</figcaption></figure></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<figure><img src=\"images/0.jpg\" alt=\"The harbour\"/><figcaption>Boats on the mud. <small>Agency Pictures</small></figcaption>\n</figure>\n\
+             <figure><img src=\"images/1.jpg\" alt=\"A boat\"/><figcaption>Agency Pictures</figcaption>\n</figure>\n\
+             <figure><img src=\"images/2.jpg\" alt=\"\"/><img src=\"images/3.jpg\" alt=\"\"/><figcaption>Two views.</figcaption>\n</figure>\n"
+        );
+    }
+
+    #[test]
+    fn a_line_marked_as_a_caption_joins_the_picture_before_it() {
+        let out = written(
+            r#"<body><p>Before.</p><img src="/harbour.jpg" width="800" height="500" alt="The harbour"><p class="caption-text">Boats on the mud.</p><p>After.</p><div><img src="/boat.jpg" width="800" height="500" alt="A boat"></div><div class="image-caption">A boat.</div></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<p>Before.</p>\n\
+             <figure><img src=\"images/0.jpg\" alt=\"The harbour\"/><figcaption>Boats on the mud.</figcaption>\n</figure>\n\
+             <p>After.</p>\n\
+             <figure><img src=\"images/1.jpg\" alt=\"A boat\"/><figcaption>A boat.</figcaption>\n</figure>\n"
+        );
+    }
+
+    #[test]
+    fn a_caption_with_no_picture_before_it_is_an_ordinary_line() {
+        let out = written(
+            r#"<body><p>Before.</p><p class="caption">A caption with nothing to caption.</p><figcaption>Stray.</figcaption></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<p>Before.</p>\n<p>A caption with nothing to caption.</p>\n<p>Stray.</p>\n"
+        );
+    }
+
+    #[test]
+    fn stand_ins_portraits_strips_and_lettering_are_not_pictures() {
+        let body = rebuilt(
+            r#"<body><p>Before.</p>
+            <img src="/static/grey-placeholder.png" width="800" height="500">
+            <img src="/img/spacer.gif" width="800" height="500">
+            <img class="author-avatar" src="/img/jane.jpg" width="800" height="500">
+            <img alt="Jane Doe profile image" src="/img/jane2.jpg" width="800" height="500">
+            <img src="/img/tiny.jpg" sizes="40px" srcset="/img/tiny.jpg 96w">
+            <img src="/img/small.jpg" sizes="(max-width: 600px) 10vw, 8vw">
+            <img src="/img/rule.png" width="900" height="12">
+            <img src="/img/title.png" alt="The Story" width="600" height="50">
+            <img src="/img/estuary-post-logo-sm.png" width="512" height="512" alt="">
+            <img src="/img/board-logo.png" width="512" height="512" alt="The harbour board's new mark">
+            <img src="/img/real.jpg" width="800" height="500">
+            <img src="/img/wide.jpg" sizes="100vw"></body>"#,
+        );
+        let kept: Vec<&str> = body
+            .pictures
+            .iter()
+            .map(|picture| picture.address.as_str())
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                "https://example.org/img/board-logo.png",
+                "https://example.org/img/real.jpg",
+                "https://example.org/img/wide.jpg"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_shown_three_times_is_an_ornament_and_one_shown_twice_is_kept() {
+        let out = written(
+            r#"<body><p>One.</p><img src="/flourish.png" width="300" height="80"><p>Two.</p><img src="/flourish.png" width="300" height="80"><p>Three.</p><img src="/flourish.png" width="300" height="80"><p>Four.</p><img src="/twice.png" width="300" height="80"><img src="/twice.png" width="300" height="80"></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<p>One.</p>\n<p>Two.</p>\n<p>Three.</p>\n<p>Four.</p>\n\
+             <figure><img src=\"images/1.jpg\" alt=\"\"/></figure>\n<figure><img src=\"images/1.jpg\" alt=\"\"/></figure>\n"
+        );
+    }
+
+    #[test]
+    fn the_standfirst_the_line_about_the_writer_and_the_reading_time_are_left_to_the_opening() {
+        let body = rebuilt(&format!(
+            r"<body><p>What the tide left behind.</p><p>By Jane Doe</p><p>Jane Doe is a reporter who covers the coast for the paper.</p><p>June 2, 2026</p><p>4 min read</p><p>{PROSE}</p><p>Jane Doe is a reporter who covers the coast for the paper.</p></body>"
+        ));
+        assert_eq!(
+            written_from(&body),
+            format!(
+                "<p>{PROSE}</p>\n<p>Jane Doe is a reporter who covers the coast for the paper.</p>\n"
+            ),
+            "the same line after the story has started is the story's"
+        );
+        assert_eq!(body.dateline.as_deref(), Some("June 2, 2026"));
+    }
+
+    #[test]
+    fn a_role_set_under_the_writers_name_goes_with_the_name() {
+        let out = written(&format!(
+            r"<body><p>By Jane Doe</p><p>science correspondent, the coast</p><p>{PROSE}</p></body>"
+        ));
+        assert_eq!(out, format!("<p>{PROSE}</p>\n"));
+    }
+
+    #[test]
+    fn a_page_that_names_its_writer_and_date_only_above_the_story_hands_them_back() {
+        let html = format!(r"<body><p>By Jane Doe</p><p>July 2023</p><p>{PROSE}</p></body>");
+        let document = dom_query::Document::from(html.as_str());
+        let root = document.select("body");
+        let root = *root.nodes().first().expect("a body");
+        let body = rebuild(&root, PAGE, "The Story", None, None, Names::Trusted);
+        assert_eq!(body.credit.as_deref(), Some("Jane Doe"));
+        assert_eq!(body.dateline.as_deref(), Some("July 2023"));
+        assert_eq!(written_from(&body), format!("<p>{PROSE}</p>\n"));
+    }
+
+    #[test]
+    fn a_line_asking_the_reader_to_keep_in_touch_is_left_out_and_a_sentence_about_subscribing_is_kept(
+    ) {
+        let out = written(&format!(
+            r"<body><p>{PROSE}</p><p>Sign up for our newsletter to get stories like this in your inbox.</p><p>Follow us on Twitter and Facebook.</p><p>Subscribe to the tide tables if you sail, the harbour master said.</p><p>{PROSE}</p></body>"
+        ));
+        assert_eq!(
+            out,
+            format!(
+                "<p>{PROSE}</p>\n<p>Subscribe to the tide tables if you sail, the harbour master said.</p>\n<p>{PROSE}</p>\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_note_pointing_elsewhere_and_a_box_of_related_pages_are_left_out_of_a_reference_article() {
+        let out = written(&format!(
+            r#"<body><div class="hatnote navigation-not-searchable">For other uses, see Tide (disambiguation).</div><p>{PROSE}</p><div class="navbox"><p>Related pages</p></div><p>{PROSE}</p><table class="ambox"><tr><td>This article needs more sources.</td></tr></table><p>{PROSE}</p></body>"#
+        ));
+        assert_eq!(out, format!("<p>{PROSE}</p>\n").repeat(3));
+    }
+
+    #[test]
+    fn only_the_pictures_a_story_opens_with_are_marked_as_its_opening() {
+        let opens = rebuilt(&format!(
+            r#"<body><figure><img src="/lead.jpg" width="800" height="500"><figcaption>The harbour.</figcaption></figure><p>{PROSE}</p><img src="/later.jpg" width="800" height="500"></body>"#
+        ));
+        let marks: Vec<bool> = opens
+            .pictures
+            .iter()
+            .map(|picture| picture.opening)
+            .collect();
+        assert_eq!(marks, [true, false]);
+
+        let words_first = rebuilt(&format!(
+            r#"<body><p>{PROSE}</p><img src="/later.jpg" width="800" height="500"></body>"#
+        ));
+        assert!(!words_first.pictures[0].opening);
+    }
+    #[test]
+    fn a_table_that_lays_out_a_page_is_read_as_the_page_and_a_table_of_facts_is_kept() {
+        let out = written(&format!(
+            r"<body><table><tr><td><h2>Tides</h2><p>{PROSE}</p><table><tr><th>Port</th><th>Range</th></tr><tr><td>North</td><td>4 m</td></tr><tr><td>South</td><td>2 m</td></tr></table><p>{PROSE}</p></td><td><p>Other pages</p></td></tr></table></body>"
+        ));
+        assert!(out.starts_with("<h2>Tides</h2>\n<p>The tide"), "{out}");
+        assert_eq!(out.matches("<table>").count(), 1, "{out}");
+        assert!(out.contains("<th>Port</th>\n<th>Range</th>"), "{out}");
+        assert!(out.contains("<td>South</td>\n<td>2 m</td>"), "{out}");
+        assert!(out.ends_with("<p>Other pages</p>\n"), "{out}");
+    }
+
+    #[test]
+    fn a_single_row_of_cells_sets_things_side_by_side_and_is_read_in_order() {
+        let out = written("<body><table><tr><td>Left.</td><td>Right.</td></tr></table></body>");
+        assert_eq!(out, "<p>Left.</p>\n<p>Right.</p>\n");
+    }
+    #[test]
+    fn a_caption_a_page_sets_twice_is_said_once() {
+        let out = written(
+            r#"<body><figure><div><img src="/harbour.jpg" width="800" height="500" alt="The harbour"></div><div class="narrow"><figcaption>Boats on the mud.</figcaption></div><div class="wide"><figcaption>Boats on the mud.</figcaption></div></figure><figure><img src="/boat.jpg" width="800" height="500" alt="A boat"><figcaption>A boat.</figcaption><figcaption>A boat.</figcaption></figure></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<figure><img src=\"images/0.jpg\" alt=\"The harbour\"/><figcaption>Boats on the mud.</figcaption>\n</figure>\n\
+             <figure><img src=\"images/1.jpg\" alt=\"A boat\"/><figcaption>A boat.</figcaption>\n</figure>\n"
+        );
+    }
+
+    #[test]
+    fn a_caption_said_inside_the_box_that_holds_the_picture_and_again_beside_it_is_said_once() {
+        // The first saying sits in the box with the picture, behind the
+        // control that shows it on a narrow window; the second beside the
+        // box, with the credit run on after it in both.
+        let out = written(
+            r#"<body><figure><div><img src="/harbour.jpg" width="800" height="500" alt="The harbour"><span><div><figcaption><span>Boats on the mud.</span> Photograph: A Photographer</figcaption></div></span></div><span><figcaption><span>Boats on the mud.</span> Photograph: A Photographer</figcaption></span></figure></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<figure><img src=\"images/0.jpg\" alt=\"The harbour\"/><figcaption>Boats on the mud. Photograph: A Photographer</figcaption>\n</figure>\n"
+        );
+    }
+
+    #[test]
+    fn a_figure_left_holding_only_a_link_is_the_stand_in_for_an_embed_and_is_left_out() {
+        let out = written(
+            r#"<body><p>Before.</p><figure><div></div><a href="https://example.org/map">Map of the harbour</a></figure><p>After.</p><figure><blockquote><p>A quotation set as a figure is kept.</p></blockquote></figure></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<p>Before.</p>\n<p>After.</p>\n<figure><blockquote><p>A quotation set as a figure is kept.</p>\n</blockquote>\n</figure>\n"
+        );
+    }
+
+    #[test]
+    fn code_set_alone_in_a_figure_or_over_several_lines_in_a_box_is_a_listing() {
+        let out = written(
+            "<body><figure class=\"code-block\"><span title=\"Rust\">\u{e68b}</span><code><b>let</b> x;\nx = 42;</code></figure>\
+             <figure><code>let y = 1;</code></figure>\
+             <div><code>first line\nsecond line</code></div>\
+             <p><code>cargo build</code></p>\
+             <p>Run <code>cargo build</code> first.</p></body>",
+        );
+        assert_eq!(
+            out,
+            "<pre>let x;\nx = 42;</pre>\n<pre>let y = 1;</pre>\n<pre>first line\nsecond line</pre>\n\
+             <p><code>cargo build</code></p>\n<p>Run <code>cargo build</code> first.</p>\n"
+        );
     }
 }

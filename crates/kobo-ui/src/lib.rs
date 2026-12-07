@@ -7302,8 +7302,26 @@ fn sets_true_italic(face: Face) -> bool {
         && with_typesetter(face, |typesetter| typesetter.has_italic(face)).unwrap_or(false)
 }
 
-/// The width of one run of a paragraph, in the cut its style is drawn in.
+/// The size a run of a paragraph set at `size` is drawn at: its own, or the
+/// small one a raised or lowered run is set in.
+const fn run_size(size: FontSize, styled: TextPresentation) -> FontSize {
+    if styled.superscript || styled.subscript {
+        FontSize::Caption
+    } else {
+        size
+    }
+}
+
+/// The width of one run of a paragraph, in the cut and at the size its
+/// style is drawn in.
+///
+/// A raised run is drawn small, and placed by the width it has small. It
+/// was placed by the width it would have had at the size of the text, which
+/// left a gap after every note's number wide enough to read as a space set
+/// twice. The line is still broken by the full width, which only ever asks
+/// for a little more room than the line then takes.
 fn measure_run_in(run: &str, size: FontSize, face: Face, styled: TextPresentation) -> i32 {
+    let size = run_size(size, styled);
     if styled.emphasis && sets_true_italic(face) {
         with_typesetter(face, |typesetter| {
             typesetter.measure_italic(run, size, face).0
@@ -9013,9 +9031,12 @@ fn layout_node(
                 // names its columns -- the reader repeats it at the top of
                 // every page a long table runs onto -- so each value below it
                 // can be written with the heading it sat under.
+                // A table that is only that row has no values to write its
+                // headings beside, and is drawn as the one row it is rather
+                // than as nothing.
                 let labels = rows
                     .first()
-                    .filter(|first| first.header)
+                    .filter(|first| first.header && rows.len() > 1)
                     .map_or(&[][..], |first| first.cells.as_slice());
                 let mut cursor = y;
                 for (index, row) in rows.iter().enumerate() {
@@ -14467,6 +14488,15 @@ fn wrap_ranges_from(
                 .map(|(offset, character)| offset + character.len_utf8())
                 .collect()
         });
+    // One measure for every question asked of a line, in the face and the
+    // styles it is drawn in. A word too long for its line used to be cut
+    // by the width it has in the interface face, whatever face was being
+    // set: a narrower face than the reading one, so the piece cut off was
+    // wider than the line it was cut for, and an address in a book or a
+    // command in a table cell ran over the margin or into the next column.
+    let fits = |from: usize, to: usize| {
+        measure_rich_range(text, from, to, size, face, spans, formulae, line_height)
+    };
     let mut lines: Vec<(usize, usize)> = Vec::new();
     let mut start = from;
     while start < text.len() {
@@ -14486,17 +14516,7 @@ fn wrap_ranges_from(
             };
             let candidate = text[start..visible_end].trim_end_matches(char::is_whitespace);
             let candidate_end = start + candidate.len();
-            if measure_rich_range(
-                text,
-                start,
-                candidate_end,
-                size,
-                face,
-                spans,
-                formulae,
-                line_height,
-            ) <= max_width
-            {
+            if fits(start, candidate_end) <= max_width {
                 best = Some((end, candidate_end));
                 if opportunity == BreakOpportunity::Mandatory {
                     lines.push((start, candidate_end));
@@ -14512,7 +14532,7 @@ fn wrap_ranges_from(
                 start = best_end;
             } else {
                 let forced_end =
-                    force_grapheme_break(text, start, visible_end, max_width, size, &graphemes);
+                    force_grapheme_break(text, start, visible_end, max_width, &graphemes, &fits);
                 lines.push((start, start + text[start..forced_end].trim_end().len()));
                 start = forced_end;
             }
@@ -14522,7 +14542,7 @@ fn wrap_ranges_from(
 
         if !emitted {
             let forced_end =
-                force_grapheme_break(text, start, text.len(), max_width, size, &graphemes);
+                force_grapheme_break(text, start, text.len(), max_width, &graphemes, &fits);
             lines.push((start, start + text[start..forced_end].trim_end().len()));
             start = forced_end;
         }
@@ -14600,14 +14620,14 @@ fn force_grapheme_break(
     start: usize,
     limit: usize,
     max_width: i32,
-    size: FontSize,
     graphemes: &[usize],
+    measure: &dyn Fn(usize, usize) -> i32,
 ) -> usize {
     let mut first = None;
     let mut best = None;
     for &end in graphemes.iter().filter(|&&end| end > start && end <= limit) {
         first.get_or_insert(end);
-        if measure_text(&text[start..end], size).0 <= max_width {
+        if measure(start, end) <= max_width {
             best = Some(end);
         } else {
             break;
@@ -16533,6 +16553,13 @@ fn validate_layout_nodes(layout: &Layout, metrics: &DisplayMetrics, issues: &mut
         }
         let style = match node.kind {
             LayoutKind::Quote(_, role) => Some((role.size(), role.face(layout.prose_face))),
+            // Held to the size and face a table's cells are wrapped and
+            // drawn in. Checked in the interface face, a cell that fitted
+            // its column in the book's face was reported as overflowing,
+            // and a page with a table on it was refused whole.
+            LayoutKind::TableCell | LayoutKind::TableHeaderCell => {
+                Some((FontSize::Body, layout.prose_face))
+            }
             _ => layout_text_style(node),
         };
         let Some((size, face)) = style else {
@@ -17636,21 +17663,27 @@ fn paint_layout(
                 tone::INK,
                 clip,
             ),
-            LayoutKind::TableCell => draw_lines(
+            // In the face the layout wrapped the cells in. They were drawn
+            // in the interface face whatever the column was set in, so on a
+            // reading screen a cell fitted to its column in the book's face
+            // was drawn in a wider one and ran into the column beside it.
+            LayoutKind::TableCell => draw_lines_in(
                 surface,
                 &node.text_lines,
                 node.rect.x,
                 node.rect.y,
                 FontSize::Body,
+                prose,
                 tone::INK,
                 clip,
             ),
-            LayoutKind::TableHeaderCell => draw_lines(
+            LayoutKind::TableHeaderCell => draw_lines_in(
                 surface,
                 &node.text_lines,
                 node.rect.x,
                 node.rect.y,
                 FontSize::Body,
+                prose,
                 tone::MUTED,
                 clip,
             ),
@@ -20499,6 +20532,57 @@ fn byline_height(measured: i32, _metrics: &DisplayMetrics) -> i32 {
     measured + 2 * (measured / 6)
 }
 
+/// How tall a paragraph set as a byline is drawn, given how many lines it
+/// wraps to in `face`.
+///
+/// For something that packs a page before it is laid out and sets small
+/// print this way. It has to charge the page what the layout will spend, or
+/// the last line of the page is the one that pays.
+#[must_use]
+pub fn byline_block_height(lines: usize, face: Face, metrics: &DisplayMetrics) -> i32 {
+    let size = QuoteRole::Byline.size();
+    let measured = i32::try_from(lines)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(size.line_height_in(QuoteRole::Byline.face(face)));
+    byline_height(measured, metrics)
+}
+
+/// The lines a command is drawn as in a column `width` wide.
+///
+/// The panel's own inset is taken off here, as the layout takes it off, so
+/// the caller passes the column and not the room inside the panel.
+#[must_use]
+pub fn command_lines(text: &str, width: i32, metrics: &DisplayMetrics) -> Vec<String> {
+    let (_, full_width) = quote_offsets(metrics, width, 0);
+    let inset = command_inset(metrics).0;
+    wrap_command(
+        text,
+        max(1, full_width - 2 * inset),
+        QuoteRole::Command.size(),
+    )
+}
+
+/// The most lines of a command whose panel is no taller than `room`.
+#[must_use]
+pub fn command_lines_within(room: i32, metrics: &DisplayMetrics) -> usize {
+    let line = QuoteRole::Command.size().line_height_in(Face::Mono).max(1);
+    let (_, above) = command_inset(metrics);
+    if room < MIN_TEXT_HEIGHT {
+        return 0;
+    }
+    usize::try_from(room.saturating_sub(2 * above) / line).unwrap_or(0)
+}
+
+/// How tall a command's panel is drawn, given how many lines it holds.
+#[must_use]
+pub fn command_block_height(lines: usize, metrics: &DisplayMetrics) -> i32 {
+    let size = QuoteRole::Command.size();
+    let measured = i32::try_from(lines)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(size.line_height_in(Face::Mono));
+    command_height(measured, metrics)
+}
+
 /// The paper between a command's panel and its words: beside them, and
 /// above and below them.
 ///
@@ -21697,10 +21781,18 @@ fn draw_rich_text(
     clip: Rect,
 ) {
     let line = FontSize::Body.line_height_in(face).max(1);
+    // A raised or lowered run is set small, inside the line it belongs to.
+    // It used to be drawn at the size of the text and moved a quarter of a
+    // line, which put the top of a note's number into the line above and
+    // made a paragraph with a citation in every sentence look as though its
+    // lines had been set at two different leadings. The layout places the
+    // run by the width it has at this size, so what follows it stands close.
+    let size = run_size(FontSize::Body, presentation);
     let vertical = if presentation.superscript {
-        -line / 4
+        -line / 16
     } else if presentation.subscript {
-        line / 5
+        line.saturating_sub(size.line_height_in(face))
+            .saturating_add(line / 12)
     } else {
         0
     };
@@ -21724,16 +21816,16 @@ fn draw_rich_text(
             }
         };
         if italic {
-            typesetter.draw_italic(text, rect.x, y, FontSize::Body, face, &mut plot);
+            typesetter.draw_italic(text, rect.x, y, size, face, &mut plot);
         } else {
-            typesetter.draw(text, rect.x, y, FontSize::Body, face, &mut plot);
+            typesetter.draw(text, rect.x, y, size, face, &mut plot);
         }
     })
     .is_none()
     {
-        draw_fallback_text(surface, text, rect.x, y, FontSize::Body, tone, clip);
+        draw_fallback_text(surface, text, rect.x, y, size, tone, clip);
         if presentation.strong {
-            draw_fallback_text(surface, text, rect.x + 1, y, FontSize::Body, tone, clip);
+            draw_fallback_text(surface, text, rect.x + 1, y, size, tone, clip);
         }
     }
     if presentation.underline {
