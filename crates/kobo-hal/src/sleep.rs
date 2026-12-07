@@ -43,7 +43,11 @@ const POWER: &str = "/sys/power";
 const UPTIME: &str = "/proc/uptime";
 const NETWORK: &str = "/sys/class/net";
 const WIFI_RADIO: &str = "/dev/wmtWifi";
-const BLUETOOTH_RADIO: &str = "/dev/stpbt";
+/// The chip's Bluetooth node under the vendor service, then the one the same
+/// chip has on firmware that runs the standard Linux Bluetooth stack instead.
+const BLUETOOTH_RADIOS: [&str; 2] = ["/dev/stpbt", "/dev/wmtBluetooth"];
+/// Where the standard stack lists a controller it has attached.
+const BLUETOOTH_CONTROLLERS: &str = "/sys/class/bluetooth";
 const PROCESSES: &str = "/proc";
 
 /// How long the deep-sleep flag is set before `mem` is written. The flag is a
@@ -305,9 +309,33 @@ impl WifiRadio {
 /// service, the node was measured closed by everyone. This is read from the
 /// kernel rather than asked of the service, whose answer cannot tell "off"
 /// from "did not answer". `None` when the processes cannot be listed.
+///
+/// Either node counts, because some firmware for the same chip runs the
+/// standard Linux Bluetooth stack on a node of another name, and watching only
+/// the first would read "off" there whatever the radio was doing. A controller
+/// that stack has attached counts as held too: whether it is powered is not
+/// something this can read, and a reader that stays awake because of it hands
+/// back to sleep as it always did, where one that guessed wrong would wake the
+/// moment it slept.
 #[must_use]
 pub fn bluetooth_held() -> Option<bool> {
-    node_held_in(Path::new(PROCESSES), Path::new(BLUETOOTH_RADIO))
+    bluetooth_held_in(
+        Path::new(PROCESSES),
+        &BLUETOOTH_RADIOS.map(Path::new),
+        Path::new(BLUETOOTH_CONTROLLERS),
+    )
+}
+
+fn bluetooth_held_in(processes: &Path, nodes: &[&Path], controllers: &Path) -> Option<bool> {
+    if fs::read_dir(controllers).is_ok_and(|mut listed| listed.next().is_some()) {
+        return Some(true);
+    }
+    for node in nodes {
+        if node_held_in(processes, node)? {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn node_held_in(processes: &Path, node: &Path) -> Option<bool> {
@@ -487,6 +515,35 @@ mod tests {
         std::os::unix::fs::symlink(&node, processes.join("1052/fd/7")).expect("an open node");
         assert_eq!(node_held_in(&processes, &node), Some(true));
         assert_eq!(node_held_in(&root.join("missing"), &node), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bluetooth_is_held_through_the_other_stacks_node_or_an_attached_controller() {
+        let root = root("stacks");
+        let vendor = root.join("stpbt");
+        let standard = root.join("wmtBluetooth");
+        let controllers = root.join("bluetooth");
+        let processes = root.join("proc");
+        fs::create_dir_all(processes.join("880/fd")).expect("a process");
+        fs::write(&standard, "").expect("the node");
+        let nodes = [vendor.as_path(), standard.as_path()];
+        assert_eq!(
+            bluetooth_held_in(&processes, &nodes, &controllers),
+            Some(false),
+            "nothing open and no controller"
+        );
+        std::os::unix::fs::symlink(&standard, processes.join("880/fd/4")).expect("an open node");
+        assert_eq!(
+            bluetooth_held_in(&processes, &nodes, &controllers),
+            Some(true)
+        );
+        fs::remove_file(processes.join("880/fd/4")).expect("closed again");
+        fs::create_dir_all(controllers.join("hci0")).expect("a controller");
+        assert_eq!(
+            bluetooth_held_in(&processes, &nodes, &controllers),
+            Some(true)
+        );
     }
 
     #[test]
