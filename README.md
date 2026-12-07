@@ -198,16 +198,16 @@ curl -fsSL https://bandarlabs.github.io/Cobalt/install.sh | sh
 ```
 
 <p align="center">
-  <img src="docs/media/desktop/mac-apps.png" width="860" alt="The Cobalt Mac app on its Apps place, showing the apps on a Kobo Clara BW, each by a picture of its first screen">
+  <img src="docs/media/desktop/mac-store-lichess-1600w.webp" width="860" alt="The Cobalt Mac app on the Store page for Lichess, with three of its screens, what it does, what is new and its version and size">
 </p>
 
 <p align="center">
-  <img src="docs/media/desktop/mac-app-page.png" width="860" alt="The Cobalt Mac app on the page for Chess, with the app's first screen, what it does, its version and size, what it needs and an Install button">
+  <img src="docs/media/desktop/mac-store-1600w.webp" width="860" alt="The Cobalt Mac app on its Apps place: updates first, then the apps on the reader, then every Store app by group, each with a picture of its first screen">
 </p>
 
 <p align="center">
-  <img src="docs/media/desktop/mac-send.png" width="860" alt="The Cobalt Mac app on its Send place, sending a comic to the reader, with a field for a web article, and an article and two books waiting for the reader"><br>
-  <sub>The Mac app in Cobalt 0.3.39, with sample data.</sub>
+  <img src="docs/media/desktop/mac-send-1600w.webp" width="860" alt="The Cobalt Mac app on its Send place, handing a comic to the reader, with a field for a web article and an article and two books waiting for the reader"><br>
+  <sub>The Mac app in Cobalt 0.3.60, with sample data.</sub>
 </p>
 
 [docs/companion-cli.md](docs/companion-cli.md#the-companion-window) describes

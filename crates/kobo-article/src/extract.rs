@@ -15,6 +15,9 @@ const MAX_ELEMENTS: usize = 200_000;
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Article {
     pub title: String,
+    /// The standfirst: the sentence or two a page sets under its headline
+    /// to say what the story is, when it marks one.
+    pub dek: Option<String>,
     pub byline: Option<String>,
     pub site: Option<String>,
     /// `YYYY-MM-DD`, when the page gave a date that could be read.
@@ -133,6 +136,354 @@ fn find_lead_figure(document: &Document) -> Option<String> {
         }
     }
     None
+}
+
+/// Elements that stand as blocks of their own among a run of text, and so
+/// end the paragraph before them without being part of one.
+const STANDS_ALONE: &str = "p, div, table, ul, ol, dl, blockquote, pre, hr, figure, \
+                            h1, h2, h3, h4, h5, h6, section, article, form";
+
+/// Makes paragraphs of text that is parted only by pairs of line breaks.
+///
+/// A page written before paragraph markup was usual, or by a tool that
+/// never learned it, runs its whole text inside one cell or one `font`
+/// element and ends each paragraph with two `<br>`. The extractor has a
+/// pass for this, and it goes wrong at the edges: a note's number set in an
+/// element of its own was left standing between two paragraphs, the bracket
+/// before a numbered note became a paragraph of one character, and a break
+/// before an element rather than before text was dropped, running an
+/// acknowledgement on from the last note. Doing it here, on the page as it
+/// was written and before anything else has rearranged it, leaves the
+/// extractor nothing to guess: every run between two double breaks becomes
+/// a paragraph, whatever it starts with, and a single break is left as the
+/// new line it is.
+fn part_at_double_breaks(document: &Document) {
+    let mut seen = std::collections::BTreeSet::new();
+    let parents: Vec<NodeRef<'_>> = document
+        .select("br")
+        .nodes()
+        .iter()
+        .filter_map(NodeRef::parent)
+        .filter(|parent| seen.insert(parent.id))
+        .collect();
+    for parent in parents {
+        if parent.is("pre, pre *, textarea, script, style") {
+            continue;
+        }
+        part_children_at_double_breaks(document, &parent);
+    }
+}
+
+/// Whether a node is only the space between two things: blank text, or a
+/// comment.
+fn is_blank(node: &NodeRef<'_>) -> bool {
+    node.is_comment() || (node.is_text() && node.text().trim().is_empty())
+}
+
+fn part_children_at_double_breaks(document: &Document, parent: &NodeRef<'_>) {
+    let mut runs: Vec<Vec<NodeRef<'_>>> = Vec::new();
+    let mut run: Vec<NodeRef<'_>> = Vec::new();
+    // The breaks met since the last words, and the blanks between them.
+    let mut held: Vec<NodeRef<'_>> = Vec::new();
+    let mut breaks = 0;
+    let mut doubles: Vec<NodeRef<'_>> = Vec::new();
+    for child in parent.children() {
+        if child.has_name("br") {
+            breaks += 1;
+            held.push(child);
+            continue;
+        }
+        if breaks > 0 && is_blank(&child) {
+            held.push(child);
+            continue;
+        }
+        if breaks >= 2 {
+            doubles.append(&mut held);
+            runs.push(std::mem::take(&mut run));
+        } else {
+            run.append(&mut held);
+        }
+        breaks = 0;
+        if child.is_element() && child.is(STANDS_ALONE) {
+            runs.push(std::mem::take(&mut run));
+        } else {
+            run.push(child);
+        }
+    }
+    if breaks >= 2 {
+        doubles.append(&mut held);
+    } else {
+        run.append(&mut held);
+    }
+    runs.push(run);
+    if doubles.is_empty() {
+        return;
+    }
+    for held in doubles {
+        held.remove_from_parent();
+    }
+    for run in runs {
+        let Some(first) = run.iter().find(|node| !is_blank(node)) else {
+            continue;
+        };
+        let paragraph = document.tree.new_element("p");
+        first.insert_before(&paragraph);
+        for node in &run {
+            paragraph.append_child(node);
+        }
+    }
+}
+
+/// The most letters a box named for furniture may hold and be taken out
+/// before extraction: a line or two.
+const NAMED_NOTE_LETTERS: usize = 300;
+
+/// Takes out the small boxes of words a page names as furniture.
+///
+/// The rebuild leaves these out by their names, and it never saw them. A
+/// box that holds only a line of words is rewritten by the extractor as a
+/// plain paragraph, and the class that said what it was goes with the box:
+/// the note at the head of a reference article pointing at another article
+/// of a similar name, and the line under the title saying which site this
+/// is, both came out as the story's opening paragraphs. Only a box with no
+/// blocks inside it and little in it is taken here, which no article is
+/// written in; anything larger keeps its name and is judged afterwards.
+fn drop_named_notes(document: &Document) {
+    for node in document.select("div, section, aside").nodes() {
+        if !crate::body::names_furniture(node) {
+            continue;
+        }
+        let holds_blocks = node
+            .element_children()
+            .iter()
+            .any(|child| child.is(STANDS_ALONE));
+        let size = letters(node);
+        if holds_blocks || size == 0 || size > NAMED_NOTE_LETTERS {
+            continue;
+        }
+        node.remove_from_parent();
+    }
+}
+
+/// Gives an `img` that names no source of its own the list its `picture`
+/// offers.
+///
+/// A page that serves each picture in several sizes writes them on the
+/// `source` elements and leaves the `img` between them bare. The extractor
+/// judges an `img` by its own attributes, takes a bare one for a stand-in
+/// that a script was going to fill, and removes it, and every picture of
+/// such an article went with it. With the list copied onto the `img`, it is
+/// kept, and the rebuild still reads every size the `picture` offers.
+fn adopt_picture_sources(document: &Document) {
+    for picture in document.select("picture").nodes() {
+        let children = picture.children();
+        let Some(image) = children
+            .iter()
+            .find(|child| child.node_name().as_deref() == Some("img"))
+        else {
+            continue;
+        };
+        let named = |attribute: &str| {
+            image
+                .attr(attribute)
+                .is_some_and(|value| !value.trim().is_empty() && !value.starts_with("data:"))
+        };
+        if named("src") || crate::body::names_a_source(image) {
+            continue;
+        }
+        let offered = children
+            .iter()
+            .filter(|child| child.node_name().as_deref() == Some("source"))
+            .find_map(|source| source.attr("srcset").or_else(|| source.attr("data-srcset")));
+        if let Some(offered) = offered {
+            image.set_attr("srcset", &offered);
+        }
+    }
+}
+
+/// Words that, in what a page calls an element, name the standfirst.
+const DEK_WORDS: [&str; 12] = [
+    "standfirst",
+    "dek",
+    "deck",
+    "subhead",
+    "subheadline",
+    "subtitle",
+    "strapline",
+    "teaser",
+    "summary",
+    "description",
+    "excerpt",
+    "tagline",
+];
+
+/// The fewest and the most letters a standfirst has. Shorter is a label;
+/// longer is the story's opening paragraphs under a class that happens to
+/// say "summary".
+const DEK_LETTERS: (usize, usize) = (20, 400);
+
+/// How many elements after the headline are looked at for a standfirst. It
+/// sits directly under the headline, with at most a byline, a date and a
+/// share bar between.
+const DEK_REACH: usize = 120;
+
+/// Whether what a page calls an element names a standfirst: its class, its
+/// id, or one of the attributes templates label their parts with.
+fn names_a_dek(node: &NodeRef<'_>) -> bool {
+    node.attrs().iter().any(|attribute| {
+        let name = &*attribute.name.local;
+        let labels = matches!(name, "class" | "id" | "itemprop") || name.starts_with("data-");
+        labels
+            && attribute.value.len() <= 200
+            && attribute
+                .value
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| {
+                    DEK_WORDS
+                        .iter()
+                        .any(|known| word.eq_ignore_ascii_case(known))
+                })
+    })
+}
+
+/// The standfirst set under one first-level heading, if the page marks one.
+fn dek_under(body: &NodeRef<'_>, headline: &NodeRef<'_>) -> Option<String> {
+    let mut passed = false;
+    let mut seen = 0;
+    for node in body.descendants_it() {
+        if !passed {
+            passed = node.id == headline.id;
+            continue;
+        }
+        if !node.is_element() {
+            continue;
+        }
+        seen += 1;
+        if seen > DEK_REACH {
+            break;
+        }
+        let name = node.node_name().unwrap_or_default();
+        if !matches!(
+            &*name,
+            "p" | "div" | "h2" | "h3" | "h4" | "span" | "section"
+        ) {
+            continue;
+        }
+        let letters = letters(&node);
+        if !names_a_dek(&node) {
+            // The story has started.
+            if &*name == "p" && letters >= 100 {
+                break;
+            }
+            continue;
+        }
+        let within = (DEK_LETTERS.0..=DEK_LETTERS.1).contains(&letters);
+        let plain = !node.descendants_it().any(|inner| {
+            inner.is("a, button, input, form, img, picture, svg, time, ul, ol, table")
+        });
+        let outside = !node
+            .ancestors_it(None)
+            .any(|ancestor| ancestor.is("nav, aside, footer, form, a, button"));
+        if within && plain && outside {
+            return cleaned(Some(node.text().to_string()));
+        }
+    }
+    None
+}
+
+/// The most first-level headings looked under for a standfirst. A page has
+/// one, or one for the site and one for the story.
+const MOST_HEADLINES: usize = 4;
+
+/// Finds the standfirsts a page sets under its headlines, each with the
+/// headline it stands under.
+///
+/// Only one the page marks as such, and only directly under a headline: the
+/// description a page gives link previews is as often a line written for a
+/// search engine as it is the standfirst, and every site has cards and
+/// footers whose classes say "description" too. The search starts at a
+/// first-level heading and ends at the story's first paragraph, which is as
+/// far as a standfirst is ever set from its headline.
+///
+/// Read before extraction, which takes the page apart, and matched to the
+/// title afterwards, since only extraction says which heading is the title.
+fn find_deks(document: &Document) -> Vec<(String, String)> {
+    let Some(body) = document.select("body").nodes().first().copied() else {
+        return Vec::new();
+    };
+    document
+        .select("h1")
+        .nodes()
+        .iter()
+        .take(MOST_HEADLINES)
+        .filter_map(|headline| {
+            let dek = dek_under(&body, headline)?;
+            Some((comparable(&headline.text()), dek))
+        })
+        .collect()
+}
+
+/// The standfirst that belongs to `title`: the one under the heading that
+/// says the title, or the only one the page has.
+fn dek_for(deks: &[(String, String)], title: &str) -> Option<String> {
+    let title = comparable(title);
+    let under_title = deks.iter().find(|(headline, _)| {
+        !title.is_empty() && (headline == &title || headline.contains(&title))
+    });
+    let ((Some((_, dek)), _) | (None, [(_, dek)])) = (under_title, deks) else {
+        return None;
+    };
+    (comparable(dek) != title).then(|| dek.clone())
+}
+
+/// The fewest words a printed headline has to have to stand in for the
+/// title. A shorter one is as likely the site's name set as a heading.
+const HEADLINE_WORDS: usize = 3;
+
+/// What the page prints as its first headings, of the first two levels. A
+/// manual sets the name of the work as its first-level heading on every
+/// page and the page's own name as the second, so the second is looked at
+/// too; [`headline_of`] takes neither unless the title repeats it.
+fn find_headlines(document: &Document) -> Vec<String> {
+    document
+        .select("h1, h2")
+        .nodes()
+        .iter()
+        .take(MOST_HEADLINES)
+        .filter_map(|headline| cleaned(Some(headline.text().to_string())))
+        .collect()
+}
+
+/// The headline the page prints, when the title it gives its window is
+/// that headline with more tacked on after it.
+///
+/// A manual or a reference page titles its window with the page, then the
+/// section, then the work it belongs to, and the site's name is not always
+/// among them to be recognised and cut. The headline printed on the page is
+/// what its writer called it, so when the title only repeats it and goes
+/// on, the headline is the title.
+fn headline_of(headlines: &[String], title: &str) -> Option<String> {
+    let said = comparable(title);
+    headlines
+        .iter()
+        .find(|headline| {
+            let printed = comparable(headline);
+            headline.split_whitespace().count() >= HEADLINE_WORDS
+                && said.strip_prefix(printed.as_str()).is_some_and(|rest| {
+                    SEPARATORS
+                        .iter()
+                        .any(|separator| rest.starts_with(separator))
+                })
+        })
+        .cloned()
+}
+
+/// Lowercased words with whitespace collapsed, for comparing two lines.
+fn comparable(text: &str) -> String {
+    text.split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn cleaned(value: Option<String>) -> Option<String> {
@@ -327,7 +678,7 @@ fn date_shown(published: Option<&str>, modified: Option<&str>) -> Option<String>
 }
 
 /// The title without the site's name tacked onto either end of it, as a
-/// page's `<title>` usually has it. The title page names the site already.
+/// page's `<title>` usually has it. The line above the headline names the site already.
 #[must_use]
 pub fn without_site(title: &str, site: Option<&str>) -> String {
     let Some(site) = site.map(str::trim).filter(|site| !site.is_empty()) else {
@@ -364,13 +715,35 @@ fn language_of(value: Option<String>) -> Option<String> {
     valid.then_some(value)
 }
 
-/// Bylines taken from metadata are sometimes a profile address.
+/// Words a page sets before the writer's name or the date, which are all
+/// that is left of a credit when the name was in an element of its own.
+const CREDIT_LABELS: [&str; 8] = [
+    "by",
+    "posted",
+    "on",
+    "written",
+    "published",
+    "author",
+    "words",
+    "from",
+];
+
+/// Bylines taken from metadata are sometimes a profile address, and one
+/// read off the page is sometimes only the label that stood before the
+/// name, or a line of contact details: none of them is who wrote it.
 fn byline_of(value: Option<String>) -> Option<String> {
     let value = cleaned(value)?;
-    if address::is_web_address(&value) || value.len() > 200 {
+    if address::is_web_address(&value) || value.len() > 200 || value.contains('@') {
         return None;
     }
-    Some(value)
+    let only_labels = value.split_whitespace().all(|word| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.is_empty()
+            || CREDIT_LABELS
+                .iter()
+                .any(|label| word.eq_ignore_ascii_case(label))
+    });
+    (!only_labels).then_some(value)
 }
 
 fn letters(node: &NodeRef<'_>) -> usize {
@@ -425,6 +798,11 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     let labels = labels(&document);
     let page_text = page_text(&document);
     lift_headings(&document);
+    part_at_double_breaks(&document);
+    adopt_picture_sources(&document);
+    let deks = find_deks(&document);
+    let headlines = find_headlines(&document);
+    drop_named_notes(&document);
     let lead_figure = find_lead_figure(&document);
     let mut readability = Readability::with_document(document, Some(page), Some(config))
         .map_err(|error| refusal(&error))?;
@@ -437,6 +815,11 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
         .as_deref()
         .and_then(|image| address::resolve(page, image));
     let site = site_of(&labels, page, article.site_name);
+    let title = without_site(
+        &cleaned(Some(article.title)).unwrap_or_default(),
+        site.as_deref(),
+    );
+    let title = headline_of(&headlines, &title).unwrap_or(title);
     // An organisation credited as the author is the publisher again, or a
     // wiki's "Contributors to" line: neither is a byline.
     let byline = byline_of(article.byline).filter(|byline| {
@@ -446,10 +829,8 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
             .any(|name| name.eq_ignore_ascii_case(byline))
     });
     Ok(Article {
-        title: without_site(
-            &cleaned(Some(article.title)).unwrap_or_default(),
-            site.as_deref(),
-        ),
+        dek: dek_for(&deks, &title),
+        title,
         byline,
         site,
         published: date_shown(
@@ -673,6 +1054,217 @@ mod tests {
                 letters: 12,
                 linked: 6
             }
+        );
+    }
+
+    /// A long enough run of sentences that the extractor takes the page it
+    /// is on for an article.
+    const SENTENCES: &str = "The tide comes in twice a day, pulled by the moon and, to a lesser \
+                             degree, by the sun, and the harbour fills and empties with it.";
+
+    #[test]
+    fn text_parted_by_pairs_of_line_breaks_becomes_paragraphs() {
+        let html = format!(
+            "<html><body><table><tr><td><font face=\"verdana\">First. {SENTENCES}<br><br>\
+             Second. {SENTENCES}<br>\n<br>Third, with one<br>line break inside. {SENTENCES}<br><br>\
+             [<a name=\"f1n\"><font color=\"#000000\">1</font></a>] A note. {SENTENCES}<br><br>\
+             <b>Thanks</b> to the harbour master. {SENTENCES}</font></td></tr></table></body></html>"
+        );
+        let document = Document::from(html.as_str());
+        part_at_double_breaks(&document);
+        let paragraphs: Vec<String> = document
+            .select("font > p")
+            .nodes()
+            .iter()
+            .map(|paragraph| paragraph.text().to_string())
+            .collect();
+        let starts: Vec<&str> = paragraphs
+            .iter()
+            .map(|text| text.split('.').next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                "First",
+                "Second",
+                "Third, with oneline break inside",
+                "[1] A note",
+                "Thanks to the harbour master"
+            ]
+        );
+        assert_eq!(
+            document.select("font > p br").length(),
+            1,
+            "a single break is a new line, and the pairs are gone"
+        );
+        assert_eq!(document.select("font > br").length(), 0);
+    }
+
+    #[test]
+    fn line_breaks_in_code_and_single_breaks_are_left_alone() {
+        let html =
+            "<html><body><pre>one<br><br>two</pre><p>An address<br>on two lines</p></body></html>";
+        let document = Document::from(html);
+        part_at_double_breaks(&document);
+        assert_eq!(document.select("pre br").length(), 2);
+        assert_eq!(document.select("pre p").length(), 0);
+        assert_eq!(document.select("p br").length(), 1);
+        assert_eq!(document.select("p p").length(), 0);
+    }
+
+    #[test]
+    fn a_block_between_two_runs_of_text_ends_one_paragraph_and_starts_the_next() {
+        let html = "<html><body><div>Before the list.<br><br>Still before.<ul><li>An item</li></ul>After the list.</div></body></html>";
+        let document = Document::from(html);
+        part_at_double_breaks(&document);
+        let paragraphs: Vec<String> = document
+            .select("div > p")
+            .nodes()
+            .iter()
+            .map(|paragraph| paragraph.text().to_string())
+            .collect();
+        assert_eq!(
+            paragraphs,
+            ["Before the list.", "Still before.", "After the list."]
+        );
+        assert_eq!(document.select("div > ul").length(), 1);
+    }
+
+    #[test]
+    fn a_bare_picture_is_given_the_sizes_its_sources_offer() {
+        let html = r#"<html><body><picture><source srcset="/wide.webp 640w, /wider.webp 1400w" type="image/webp"><source srcset="/wide.jpg 640w"><img alt="A harbour" width="700" height="400"></picture><picture><source srcset="/other.jpg 640w"><img src="/own.jpg"></picture></body></html>"#;
+        let document = Document::from(html);
+        adopt_picture_sources(&document);
+        let images = document.select("img");
+        let images = images.nodes();
+        assert_eq!(
+            images[0].attr("srcset").as_deref(),
+            Some("/wide.webp 640w, /wider.webp 1400w")
+        );
+        assert_eq!(images[1].attr("srcset"), None, "it names its own source");
+    }
+
+    #[test]
+    fn a_standfirst_marked_under_the_headline_is_found() {
+        let html = format!(
+            r#"<html><head><title>Tides</title></head><body><header><h1>Tides</h1>
+            <p class="article__standfirst">What the moon does to a harbour twice a day.</p>
+            <div class="byline">By Jane Doe</div></header>
+            <article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article>
+            <aside><p class="card-description">A line under some other story, far from the headline.</p></aside></body></html>"#
+        );
+        let article = extract(&html, "https://example.org/tides").expect("an article");
+        assert_eq!(
+            article.dek.as_deref(),
+            Some("What the moon does to a harbour twice a day.")
+        );
+    }
+
+    #[test]
+    fn a_description_that_is_not_under_the_headline_is_not_a_standfirst() {
+        let html = format!(
+            r#"<html><head><title>Tides</title><meta name="description" content="Tide tables, harbour news and more from the coast."></head><body><h1>Tides</h1>
+            <article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article>
+            <footer><p class="site-description">Tide tables, harbour news and more from the coast.</p></footer></body></html>"#
+        );
+        let article = extract(&html, "https://example.org/tides").expect("an article");
+        assert_eq!(article.dek, None);
+    }
+
+    #[test]
+    fn a_standfirst_with_a_link_or_a_label_for_a_standfirst_is_passed_over() {
+        let html = format!(
+            r#"<html><head><title>Tides</title></head><body><h1>Tides</h1>
+            <p class="summary">Updated</p>
+            <p class="summary">Read <a href="/more">more about the harbour</a> in our guide to the coast.</p>
+            <article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+        );
+        let article = extract(&html, "https://example.org/tides").expect("an article");
+        assert_eq!(article.dek, None);
+    }
+
+    #[test]
+    fn a_small_box_named_as_furniture_is_taken_out_before_its_name_is_lost() {
+        let html = format!(
+            r#"<html><head><title>Tides</title></head><body><h1>Tides</h1>
+            <div id="tagline" class="noprint">From the harbour almanac, the free tide table</div>
+            <article><div role="note" class="hatnote">For the film, see <a href="/film">Tides (film)</a>.</div>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+        );
+        let article = extract(&html, "https://example.org/tides").expect("an article");
+        assert!(
+            !article.content.contains("For the film"),
+            "{}",
+            article.content
+        );
+        assert!(!article.content.contains("almanac"), "{}", article.content);
+    }
+
+    #[test]
+    fn a_named_box_with_paragraphs_in_it_is_left_for_the_rebuild_to_judge() {
+        let html = format!(
+            r#"<html><body><div class="sidebar"><p>{SENTENCES}</p></div><div class="share">Share this</div><div class="story">Kept.</div></body></html>"#
+        );
+        let document = Document::from(html.as_str());
+        drop_named_notes(&document);
+        assert_eq!(document.select("div.sidebar").length(), 1);
+        assert_eq!(document.select("div.share").length(), 0);
+        assert_eq!(document.select("div.story").length(), 1);
+    }
+
+    #[test]
+    fn the_headline_a_page_prints_is_its_title_when_the_window_title_only_adds_to_it() {
+        let page = |title: &str, headline: &str| {
+            format!(
+                "<html><head><title>{title}</title></head><body><h1>{headline}</h1>\
+                 <article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"
+            )
+        };
+        let title = |title: &str, headline: &str| {
+            extract(&page(title, headline), "https://docs.example.org/tides")
+                .expect("an article")
+                .title
+        };
+        assert_eq!(
+            title("What is a tide? - The Harbour Book", "What is a tide?"),
+            "What is a tide?"
+        );
+        assert_eq!(
+            title("Reading a tide table - Charts | HB", "Reading a tide table"),
+            "Reading a tide table"
+        );
+        assert!(
+            title("Tides - a field guide to the coast", "Tides").contains("field guide"),
+            "a heading of a word or two may be the site's name"
+        );
+        // The work's name over every page, and the page's own under it.
+        let manual = "<html><head><title>What is a tide? - The Harbour Book</title></head><body>\
+                      <h1>The Harbour Book</h1><main><h2>What Is a Tide?</h2>"
+            .to_owned()
+            + &format!(
+                "<p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></main></body></html>"
+            );
+        assert_eq!(
+            extract(&manual, "https://docs.example.org/tides")
+                .expect("an article")
+                .title,
+            "What Is a Tide?"
+        );
+    }
+
+    #[test]
+    fn a_byline_that_is_only_a_label_or_a_line_of_contact_details_is_not_a_name() {
+        assert_eq!(byline_of(Some("by".into())), None);
+        assert_eq!(byline_of(Some("Posted on".into())), None);
+        assert_eq!(
+            byline_of(Some(
+                "Affiliation: The Harbour Email: jane@example.org".into()
+            )),
+            None
+        );
+        assert_eq!(
+            byline_of(Some("By Jane Doe".into())).as_deref(),
+            Some("By Jane Doe")
         );
     }
 

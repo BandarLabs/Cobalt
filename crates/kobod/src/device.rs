@@ -1290,7 +1290,7 @@ pub fn present(
                 "launch: opening screen painted after {} ms",
                 launch_started.elapsed().as_millis()
             ));
-            Some(painter)
+            Some((painter, Instant::now()))
         }
         Err(error) => {
             trace(&format!("launch screen unavailable: {error}"));
@@ -1312,6 +1312,7 @@ pub fn present(
         "launch: fonts installed after {} ms",
         launch_started.elapsed().as_millis()
     ));
+    restore_settings_setup_changed();
 
     wifi_trace.checkpoint(WifiTraceEvent::RecoveryBegin);
 
@@ -1573,13 +1574,13 @@ pub fn present(
             "Wi-Fi ownership could not be handed back safely",
         ))
     } else if profile.hand_back == kobo_profile::HandBack::Reboot {
-        // Starting Nickel again on this model resets the device seconds later,
-        // inside NickelMenu's start window, and the reader comes back with no
-        // menu. See `DeviceProfile::hand_back`.
+        // Starting Nickel again can reset the device seconds later, inside
+        // NickelMenu's start window, and the reader comes back with no menu.
+        // See `DeviceProfile::hand_back`.
         Some((
             kobo_ui::Glyph::Reader,
             "Leaving Cobalt restarts this reader. Everything you saved is already on the disk.",
-            "this reader cannot start Nickel twice in one boot",
+            "starting Nickel twice in one boot can reset this reader",
         ))
     } else {
         None
@@ -2016,27 +2017,104 @@ fn draw_cobalt_logo(surface: &mut Surface, bounds: kobo_ui::Rect, colour_panel: 
     }
 }
 
+/// Where the logo sits on the opening screen: three fifths of the panel's
+/// shorter side across, in the middle.
+fn launch_logo(whole_screen: Rect) -> kobo_ui::Rect {
+    let panel_width = i32::try_from(whole_screen.width).unwrap_or(i32::MAX);
+    let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
+    let width = panel_width.min(panel_height).saturating_mul(3) / 5;
+    let height = width.saturating_mul(LOGO_HEIGHT) / LOGO_WIDTH;
+    kobo_ui::Rect {
+        x: (panel_width - width) / 2,
+        y: (panel_height - height) / 2,
+        width,
+        height,
+    }
+}
+
 fn launch_surface(whole_screen: Rect, colour_panel: bool) -> Surface {
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
     surface.pixels.fill(kobo_ui::tone::PAPER);
-    let panel_width = i32::try_from(whole_screen.width).unwrap_or(i32::MAX);
-    let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
-    let width = panel_width.min(panel_height).saturating_mul(3) / 5;
-    let height = width.saturating_mul(LOGO_HEIGHT) / LOGO_WIDTH;
-    draw_cobalt_logo(
-        &mut surface,
-        kobo_ui::Rect {
-            x: (panel_width - width) / 2,
-            y: (panel_height - height) / 2,
-            width,
-            height,
-        },
-        colour_panel,
-    );
+    draw_cobalt_logo(&mut surface, launch_logo(whole_screen), colour_panel);
     surface
+}
+
+/// How long the logo stays on its own before the dots appear. Long enough
+/// that a start which is already done never shows them, short enough that a
+/// slow one is never seen standing still.
+const LOADING_DELAY: Duration = Duration::from_millis(400);
+
+/// How long each dot stays black before the next one takes over.
+const LOADING_STEP: Duration = Duration::from_millis(500);
+
+/// How long after the dots the version is written at the foot, so it follows
+/// them rather than arriving with them.
+const LOADING_VERSION_DELAY: Duration = Duration::from_secs(1);
+
+/// The dots under the logo while the launcher prepares its first screen. See
+/// [`kobo_ui::draw_loading`].
+///
+/// Driven from the session loop rather than a thread of its own: the loop
+/// already wakes on time and owns the painter, and a second painter of the
+/// panel would have to agree with the first about what is on it.
+struct Loading {
+    /// The opening screen as it was painted, which the dots are drawn into.
+    frame: Surface,
+    /// The panel below the logo, where the dots are centred.
+    space: kobo_ui::Rect,
+    /// When the next step is due.
+    next: Instant,
+    /// The dot the next step makes black.
+    current: usize,
+    /// When the version is due, until it has been written.
+    version_due: Option<Instant>,
+}
+
+impl Loading {
+    /// `shown` is when the logo went up, which the first step is timed from.
+    fn new(whole_screen: Rect, colour_panel: bool, shown: Instant) -> Self {
+        let logo = launch_logo(whole_screen);
+        let below = logo.y + logo.height;
+        let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
+        let first = shown + LOADING_DELAY;
+        Self {
+            frame: launch_surface(whole_screen, colour_panel),
+            space: kobo_ui::Rect {
+                x: 0,
+                y: below,
+                width: logo.x * 2 + logo.width,
+                height: panel_height - below,
+            },
+            next: first,
+            current: 0,
+            version_due: Some(first + LOADING_VERSION_DELAY),
+        }
+    }
+
+    /// Draws the step that is due and sends the panel only what changed.
+    fn step(
+        &mut self,
+        panel: &mut Painter,
+        display: &DisplaySession,
+        whole_screen: Rect,
+    ) -> Result<(), String> {
+        let area = kobo_ui::draw_loading(&mut self.frame, self.space, self.current);
+        panel.paint_feedback(display, whole_screen, &self.frame, area)?;
+        if self.version_due.is_some_and(|due| Instant::now() >= due) {
+            self.version_due = None;
+            let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+            let area = kobo_ui::draw_loading_version(&mut self.frame, &version);
+            panel.paint_feedback(display, whole_screen, &self.frame, area)?;
+        }
+        self.current = (self.current + 1) % kobo_ui::LOADING_DOTS;
+        // From now rather than from the last deadline, so a panel slow to
+        // take one step does not have the next ones queued up behind it.
+        self.next = Instant::now() + LOADING_STEP;
+        Ok(())
+    }
 }
 
 /// Paints the first Cobalt-owned frame as soon as Nickel releases the panel.
@@ -2871,7 +2949,7 @@ fn host_applications(
     watchdog: &Arc<Watchdog>,
     frontlight: Option<kobo_hal::frontlight::Frontlight>,
     network_settled: &AtomicBool,
-    launch_painter: Option<Painter>,
+    launch_painter: Option<(Painter, Instant)>,
     launch_started: Instant,
     sync_windows: &mut SyncWindows,
     tailscale: &mut TailscaleService,
@@ -2898,9 +2976,11 @@ fn host_applications(
     let mut apps: Vec<Hosted> = Vec::new();
     let mut next_id = 1_u64;
     let mut surface = Surface::new(whole_screen.width as usize, whole_screen.height as usize);
-    let mut panel = match launch_painter {
-        Some(painter) if painter.fits(&surface) => painter,
-        _ => Painter::new(surface.width, surface.height),
+    // The dots only go under a logo that is still on the panel. A reader
+    // that was asked to calibrate or to accept the notice has drawn over it.
+    let (mut panel, splash_shown) = match launch_painter {
+        Some((painter, shown)) if painter.fits(&surface) => (painter, Some(shown)),
+        _ => (Painter::new(surface.width, surface.height), None),
     };
     // Not `simulated()`. On the real panel that answered every battery read
     // with the same invented 72 percent, which is worse than refusing: an
@@ -3045,10 +3125,22 @@ fn host_applications(
         let mut power = kobod::power::Power::default();
         let mut power_button = kobod::power::Button::default();
         // Sleeping under the session instead of handing the reader back to
-        // sleep. Only when the owner has chosen it and the reader is of a
-        // family it knows; otherwise every sleep is a handback, as before.
-        let kernel_sleep = if kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT)) {
-            let kernel = kobo_hal::sleep::KernelSleep::open();
+        // sleep. Only on a reader of a family it knows, and only when the
+        // owner chose it or, with no choice made, when that family is one it
+        // has been measured on; otherwise every sleep is a handback, as before.
+        let kernel = kobo_hal::sleep::KernelSleep::open();
+        let proven = matches!(
+            kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family),
+            Some(kobo_hal::sleep::Family::MediaTek)
+        );
+        if let Err(error) =
+            kobod::power::note_sleep_in_place_default(Path::new(COBALT_ROOT), proven)
+        {
+            trace(&format!(
+                "the sleep default was not noted for Settings: {error}"
+            ));
+        }
+        let kernel_sleep = if kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT), proven) {
             println!(
                 "{}",
                 match kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family) {
@@ -3075,6 +3167,8 @@ fn host_applications(
         let mut notices = kobod::notices::Notices::open(&Path::new(COBALT_ROOT).join(NOTICES));
         let mut notice_up: Option<(Instant, kobod::notices::Opens)> = None;
         let mut notices_read_at: Option<Instant> = None;
+        let mut loading =
+            splash_shown.map(|shown| Loading::new(whole_screen, display.colour().is_some(), shown));
         // Whether the reader has slept since the last card, so news that came
         // in meanwhile can say so.
         let mut slept = false;
@@ -3090,6 +3184,22 @@ fn host_applications(
             // the runtime is still serving the panel rather than merely that
             // the process has not been reaped.
             watchdog.beat();
+            if let Some(dots) = &mut loading {
+                // Anything else on the panel ends them: the launcher's first
+                // screen, which is what they were waiting for, or any other
+                // application's, a notice, or the reader going to sleep.
+                if apps.iter().any(|hosted| hosted.painted > 0)
+                    || notice_up.is_some()
+                    || power.state() != kobod::power::State::Awake
+                {
+                    loading = None;
+                } else if now >= dots.next {
+                    if let Err(error) = dots.step(&mut panel, display, whole_screen) {
+                        trace(&format!("the loading dots stopped: {error}"));
+                        loading = None;
+                    }
+                }
+            }
             if release_due.is_some_and(|(deadline, _)| now >= deadline) {
                 let (_, damage) = release_due.take().expect("release deadline existed");
                 panel.paint_feedback(display, whole_screen, &surface, damage)?;
@@ -3351,6 +3461,9 @@ fn host_applications(
                 }))
                 .min(notice_up.as_ref().map_or(BEAT_INTERVAL, |(until, _)| {
                     until.saturating_duration_since(now)
+                }))
+                .min(loading.as_ref().map_or(BEAT_INTERVAL, |dots| {
+                    dots.next.saturating_duration_since(now)
                 }));
             match events.recv_timeout(wait) {
                 Ok(Event::Stopping(number)) => {
@@ -3385,14 +3498,17 @@ fn host_applications(
                         "{} exited after {} screens",
                         gone.name, gone.painted
                     ));
-                    stop_hosted(gone);
                     if id == front {
                         // The first application ending ends the session: there
                         // is nothing behind it but the reader.
                         let Some(home_id) = id_of_path(&apps, &home) else {
+                            stop_hosted(gone);
                             return Ok(finish(&apps, &visited, "the launcher exited"));
                         };
-                        front = switch_to(
+                        // The launcher is drawn before what is left of the
+                        // application is cleared away. See the same order
+                        // where an application closes itself.
+                        let shown = switch_to(
                             &mut apps,
                             front,
                             home_id,
@@ -3402,7 +3518,11 @@ fn host_applications(
                             &mut panel,
                             &home,
                             &mut status,
-                        )?;
+                        );
+                        stop_hosted(gone);
+                        front = shown?;
+                    } else {
+                        stop_hosted(gone);
                     }
                 }
                 // Typing is somebody using the reader, so it restarts the
@@ -4914,15 +5034,22 @@ fn host_applications(
                                 gone.name, gone.painted
                             ));
                             let was_front = gone.id == front;
-                            stop_hosted(gone);
                             if ending {
+                                stop_hosted(gone);
                                 return Ok(finish(&apps, &visited, "the launcher was closed"));
                             }
                             if was_front {
                                 let Some(home_id) = id_of_path(&apps, &home) else {
+                                    stop_hosted(gone);
                                     return Ok(finish(&apps, &visited, "the launcher is gone"));
                                 };
-                                front = switch_to(
+                                // The launcher is drawn first and the
+                                // application cleared away after. Stopping it
+                                // joins its tasks, waits for the process to
+                                // end and removes its jail, and an application
+                                // that closes itself on Back held the panel on
+                                // its own last screen for all of that.
+                                let shown = switch_to(
                                     &mut apps,
                                     front,
                                     home_id,
@@ -4932,7 +5059,11 @@ fn host_applications(
                                     &mut panel,
                                     &home,
                                     &mut status,
-                                )?;
+                                );
+                                stop_hosted(gone);
+                                front = shown?;
+                            } else {
+                                stop_hosted(gone);
                             }
                         }
                         Message::Launch { name: wanted } => {
@@ -6050,7 +6181,7 @@ fn app_link_result(
     result.unwrap_or_else(kobo_protocol::DeviceResult::Failed)
 }
 
-/// What this build is running on, read from the hardware right now.
+/// What this build is running on, as the hardware itself reports it.
 ///
 /// `None` when the probe finds no matching profile, which is what happens on
 /// a development host; the policy's simulator answer stands there, and its
@@ -6058,7 +6189,23 @@ fn app_link_result(
 /// come from the same files the startup identification read, so a value that
 /// is missing here was missing there too and is shown as absent rather than
 /// invented.
+///
+/// Probed once and kept. None of it can change while the runtime is up, and
+/// the launcher asks every time it is handed the panel, so probing each time
+/// walked sysfs, queried the framebuffer and opened the touch node on the one
+/// thread that answers touches, right after every return to the launcher. A
+/// probe that fails is not kept, so a reader that could not be read at first
+/// is asked again.
 fn read_identity() -> Option<kobo_protocol::DeviceIdentity> {
+    static KEPT: std::sync::OnceLock<kobo_protocol::DeviceIdentity> = std::sync::OnceLock::new();
+    if let Some(identity) = KEPT.get() {
+        return Some(identity.clone());
+    }
+    let identity = probe_identity()?;
+    Some(KEPT.get_or_init(|| identity).clone())
+}
+
+fn probe_identity() -> Option<kobo_protocol::DeviceIdentity> {
     let snapshot = kobo_hal::probe_device().ok()?;
     let profile = kobo_profile::identify_profile(&snapshot)?;
     Some(kobo_protocol::DeviceIdentity {
@@ -7162,6 +7309,32 @@ impl Drop for KeepBeating {
 fn timeline(line: &str) {
     println!("{line}");
     trace(line);
+}
+
+/// Puts back the Wi-Fi and sleep settings an older `kobo setup` changed, once
+/// per reader. See [`kobod::reader_settings`].
+///
+/// Most readers set up that way update over the air and never meet setup
+/// again, so the runtime is the one place that reaches them. It runs with the
+/// stock reader stopped, because the stock reader writes its settings file
+/// itself and could write its own copy over an edit made under it. It reads
+/// the file only when it next starts, so nothing changes for it until
+/// this session ends, and the runtime's own check for a reader kept on Wi-Fi
+/// reads the file afresh at each sleep and sees the change at once.
+fn restore_settings_setup_changed() {
+    match kobod::reader_settings::restore_after_setup(Path::new(LIBRARY)) {
+        Ok(None) => {}
+        Ok(Some(changed)) if changed.is_empty() => timeline(
+            "settings: the setup record is gone; the owner had already changed what it set",
+        ),
+        Ok(Some(changed)) => timeline(&format!(
+            "settings: put back what an earlier setup changed: {}",
+            changed.join(", ")
+        )),
+        Err(error) => timeline(&format!(
+            "settings: what an earlier setup changed was left as it is: {error}"
+        )),
+    }
 }
 
 /// Network recovery, running beside the session instead of in front of it.

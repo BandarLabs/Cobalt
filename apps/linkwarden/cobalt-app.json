@@ -3,9 +3,9 @@
   "display_name": "Linkwarden",
   "short_label": "Linkwarden",
   "summary": "Read and search the links you saved in Linkwarden. Needs an account.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "minimum_cobalt_version": "0.3.56",
-  "release_notes": "The Store page now says this is an unofficial client, not affiliated with or endorsed by Linkwarden.",
+  "release_notes": "Pictures fit the page with their captions under them, lists and subheads are set as the page sets them, and Go to page has a number pad.",
   "glyph": "folder",
   "capabilities": [
     "network",

@@ -30,7 +30,7 @@ api.runtime.onStartup.addListener(makeMenus);
 
 // Runs inside the page. It must stand alone: the browser copies its source
 // into the tab, so nothing outside it is in reach.
-function capturePage(wantSelection) {
+function capturePage() {
   const HIDDEN = "data-send-to-kobo-hidden";
   const live = document.documentElement;
   const marked = [];
@@ -64,20 +64,10 @@ function capturePage(wantSelection) {
   for (const source of copy.querySelectorAll("picture source")) source.remove();
   for (const element of copy.querySelectorAll(`[${HIDDEN}], script, template`)) element.remove();
 
-  let selection = "";
-  const chosen = getSelection();
-  if (wantSelection && chosen && chosen.rangeCount > 0) {
-    const box = document.createElement("div");
-    for (let index = 0; index < chosen.rangeCount; index += 1) {
-      box.appendChild(chosen.getRangeAt(index).cloneContents());
-    }
-    selection = box.innerHTML;
-  }
   return {
     url: location.href,
     title: document.title,
-    html: "<!DOCTYPE html>\n" + copy.outerHTML,
-    selection
+    html: "<!DOCTYPE html>\n" + copy.outerHTML
   };
 }
 
@@ -133,7 +123,7 @@ function isWebPage(url) {
 // Reads the page in `tab` as the owner sees it and sends it. The browser
 // lets the extension into a tab only for the moment the owner asks, by the
 // button, the shortcut or the menu, so this is called from nowhere else.
-function sendPage(tab, url, wantSelection) {
+function sendPage(tab, url) {
   if (!tab || !isWebPage(url)) {
     notify(`send-to-kobo-${Date.now()}`, "Could not send to your Kobo", "Only web pages can be sent.");
     return;
@@ -141,8 +131,7 @@ function sendPage(tab, url, wantSelection) {
   api.scripting
     .executeScript({
       target: { tabId: tab.id },
-      func: capturePage,
-      args: [wantSelection]
+      func: capturePage
     })
     .then(results => {
       const page = results && results[0] && results[0].result;
@@ -153,10 +142,98 @@ function sendPage(tab, url, wantSelection) {
     .catch(() => send({ url, title: tab.title || "" }));
 }
 
+// Runs inside the frame the owner selected in. It must stand alone, as
+// capturePage does. Returns the selection as HTML, or "" when nothing that
+// reads is selected.
+function captureSelection() {
+  const chosen = getSelection();
+  if (!chosen || chosen.rangeCount === 0) return "";
+  const box = document.createElement("div");
+  for (let index = 0; index < chosen.rangeCount; index += 1) {
+    box.appendChild(chosen.getRangeAt(index).cloneContents());
+  }
+  // Addresses are made whole here, where the frame's own address is known:
+  // the computer reads them against the page's, which a frame may not share.
+  const whole = address => {
+    try { return new URL(address, document.baseURI).href; } catch { return null; }
+  };
+  for (const [selector, attribute] of [["a[href]", "href"], ["img[src]", "src"], ["img[data-src]", "data-src"]]) {
+    for (const element of box.querySelectorAll(selector)) {
+      const made = whole(element.getAttribute(attribute));
+      if (made) element.setAttribute(attribute, made);
+      else element.removeAttribute(attribute);
+    }
+  }
+  // Candidate lists would be read against the page too, and could win over
+  // the image's own address, so they go: the image keeps the one made whole.
+  for (const image of box.querySelectorAll("img")) {
+    image.removeAttribute("srcset");
+    image.removeAttribute("data-srcset");
+  }
+  for (const source of box.querySelectorAll("picture source")) source.remove();
+  for (const element of box.querySelectorAll("script, template")) element.remove();
+  if (!box.textContent.trim() && !box.querySelector("img")) return "";
+  return box.innerHTML;
+}
+
+// The text the browser says was selected, as paragraphs of HTML. Used when
+// the frame cannot be read, so the owner still gets what they chose.
+function selectionTextAsHtml(text) {
+  return (text || "")
+    .split(/\n+/)
+    .map(line => line.trim())
+    .filter(line => line)
+    .map(line => {
+      const escaped = line
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+      return `<p>${escaped}</p>`;
+    })
+    .join("");
+}
+
+// Send selection to Kobo. Only ever the selection: a frame that cannot be
+// read falls back to the text the browser reports as selected, and with no
+// selection at all nothing is sent. Sending the page instead would put a
+// whole article on the reader when the owner chose two paragraphs.
+function sendSelection(info, tab) {
+  const url = info.pageUrl || (tab && tab.url);
+  if (!tab || !isWebPage(url)) {
+    notify(`send-to-kobo-${Date.now()}`, "Could not send to your Kobo", "Only web pages can be sent.");
+    return;
+  }
+  const title = tab.title || "";
+  const sendText = () => {
+    const selection = selectionTextAsHtml(info.selectionText);
+    if (!selection) {
+      notify(`send-to-kobo-${Date.now()}`, "Could not send to your Kobo", "Nothing was selected.");
+      return;
+    }
+    send({ kind: "selection", url, title, selection });
+  };
+  // The selection may be in a frame inside the page, and only that frame
+  // holds it.
+  const target = { tabId: tab.id };
+  if (typeof info.frameId === "number") target.frameIds = [info.frameId];
+  api.scripting
+    .executeScript({ target, func: captureSelection })
+    .then(results => {
+      const selection = results && results[0] && results[0].result;
+      if (selection) {
+        send({ kind: "selection", url, title, selection });
+      } else {
+        sendText();
+      }
+    })
+    .catch(sendText);
+}
+
 // One click on the toolbar button. The keyboard shortcut arrives here too:
 // the manifest binds it to the button, so there is one way in and the
 // browser's own shortcuts page is where the owner changes the keys.
-api.action.onClicked.addListener(tab => sendPage(tab, tab && tab.url, false));
+api.action.onClicked.addListener(tab => sendPage(tab, tab && tab.url));
 
 api.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "send-link") {
@@ -167,5 +244,9 @@ api.contextMenus.onClicked.addListener((info, tab) => {
     send({ url: info.linkUrl, title: info.linkText || info.selectionText || "" });
     return;
   }
-  sendPage(tab, info.pageUrl || (tab && tab.url), info.menuItemId === "send-selection");
+  if (info.menuItemId === "send-selection") {
+    sendSelection(info, tab);
+    return;
+  }
+  sendPage(tab, info.pageUrl || (tab && tab.url));
 });

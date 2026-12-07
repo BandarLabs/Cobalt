@@ -36,13 +36,29 @@ public struct ReaderDesk: Equatable, Sendable {
     public var onWifi: [String: WifiPlace] = [:]
     /// When the saved readers were last looked for.
     public var lookedAt: Date?
+    /// What each saved reader last said about keeping Wi-Fi on, by name.
+    public var wifi: [String: WifiSetting] = [:]
+    /// A change to that setting has been asked for and not yet answered.
+    public var wifiChanging = false
 }
 
 /// Where a saved reader stands on Wi-Fi.
 public enum WifiPlace: Equatable, Sendable {
     case looking
-    case at(String)
+    /// It answered at this address, with its battery as it was then. The
+    /// battery is kept here and nowhere else, so looking again clears it
+    /// with the address and a reading is never shown after the look it
+    /// came from.
+    case at(String, battery: Battery? = nil)
     case missing
+}
+
+/// What is known of a reader's keep Wi-Fi on setting.
+public enum WifiSetting: Equatable, Sendable {
+    case reading
+    case read(ReaderWifi)
+    /// The reader could not be asked, with the sentence that says why.
+    case unread(String)
 }
 
 public struct AppsDesk: Equatable, Sendable {
@@ -469,6 +485,28 @@ public final class Companion: ObservableObject {
         }
     }
 
+    /// Whether there is a reader to look for: one an install has left to
+    /// be found, or one saved here.
+    public var canLookForReaders: Bool {
+        state?.awaiting == true || !saved.isEmpty
+    }
+
+    /// Looks for readers again, from outside the place that shows them.
+    ///
+    /// There are two searches and each has its own request. While an
+    /// install is waiting for its reader to turn up, the search is the one
+    /// that finishes it. Once nothing is waiting the server refuses that
+    /// one, and what the owner means is the readers saved here: where each
+    /// is on Wi-Fi now, which is also what saves a new address for one
+    /// that has moved.
+    public func lookForReaders() async {
+        if state?.awaiting == true {
+            await lookAgain()
+        } else {
+            await lookForSavedReaders(again: true)
+        }
+    }
+
     /// Ejects the reader an install has finished writing to and goes on to
     /// look for it, which is what the install would have done by itself
     /// had the system let it eject.
@@ -517,12 +555,46 @@ public final class Companion: ObservableObject {
             state?.saved = answer.saved
             var places: [String: WifiPlace] = [:]
             for found in answer.found {
-                places[found.name] = found.address.map(WifiPlace.at) ?? .missing
+                places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery) } ?? .missing
             }
             reader.onWifi = places
         } catch {
             reader.onWifi = [:]
             reader.error = heard(error).sentence
+        }
+    }
+
+    /// Asks a saved reader whether it keeps Wi-Fi on in the Kobo reader.
+    ///
+    /// A reader that does not answer is the usual case while it is on the
+    /// cable or asleep, so that is kept beside the setting and not put in
+    /// the place's error, which is for things the owner asked for.
+    public func readWifi(of name: String) async {
+        guard let client, !reader.wifiChanging, reader.wifi[name] != .reading else { return }
+        reader.wifi[name] = .reading
+        do {
+            reader.wifi[name] = .read(try await client.readerWifi(name))
+        } catch {
+            reader.wifi[name] = .unread(heard(error).sentence)
+        }
+    }
+
+    /// Turns keeping Wi-Fi on in the Kobo reader on or off, and keeps what
+    /// the reader says afterwards, which is also whether it still has to
+    /// restart to notice.
+    public func setWifi(_ on: Bool, of name: String) async {
+        guard let client, !reader.wifiChanging else { return }
+        reader.error = ""
+        reader.wifiChanging = true
+        defer { reader.wifiChanging = false }
+        do {
+            reader.wifi[name] = .read(try await client.setReaderWifi(on, reader: name))
+        } catch {
+            let failure = heard(error)
+            reader.error = failure.sentence
+            // What was read before no longer stands for a reader that has
+            // stopped answering, so the switch stops offering a change.
+            if failure.kind == .unreachable { reader.wifi[name] = .unread(failure.sentence) }
         }
     }
 
@@ -1030,12 +1102,6 @@ public final class Companion: ObservableObject {
         } catch {
             send.backgroundProblem = heard(error).sentence
         }
-    }
-
-    public func dismissSendJob() {
-        guard send.job?.running != true else { return }
-        send.job = nil
-        send.jobFor = nil
     }
 
     // The working parts.

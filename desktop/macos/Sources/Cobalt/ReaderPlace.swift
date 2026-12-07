@@ -17,17 +17,19 @@ struct ReaderPlace: View {
             } else if desk.addingReader, store.state != nil {
                 AddReader()
             } else if store.state == nil {
-                Standstill(headline: "Looking for a reader.", detail: "", working: true) {}
+                EmptyState("Looking for a reader.") {
+                    ProgressView()
+                }
             } else if store.awaitingReader, store.chosen == .none {
                 // Cobalt was installed from here and the reader has not
                 // been found since. The window was closed in between, and
                 // this is where it was.
-                Pane {
-                    Text("The reader has not been found on Wi-Fi yet.")
-                        .font(Paper.serif(24))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                    LookAgain(stage: .notFound)
+                Flow("The reader has not been found on Wi-Fi yet.") {
+                    ReaderDrawing(model: "", screen: .blank, present: false)
+                } content: {
+                    LookAgainCauses(stage: .notFound)
+                } buttons: {
+                    LookAgainButtons(stage: .notFound)
                 }
             } else {
                 switch store.chosen {
@@ -35,13 +37,13 @@ struct ReaderPlace: View {
                     NoReader()
                 case .several(let readers):
                     SeveralReaders(readers: readers)
-                case .one(let reader, let among):
+                case .one(let reader, _):
                     if let open = store.reader.plan, open.volume == reader.volume {
                         PlanPane(reader: reader, plan: open.plan)
                     } else if let open = store.reader.repair, open.volume == reader.volume {
                         RepairPane(reader: reader, plan: open.plan)
                     } else {
-                        OneReader(reader: reader, among: !among.isEmpty)
+                        OneReader(reader: reader)
                     }
                 }
             }
@@ -78,37 +80,74 @@ private struct NoReader: View {
     @EnvironmentObject private var store: Companion
 
     var body: some View {
-        Pane {
-            switch Advice.absence(store.state) {
-            case .blocked(let volume):
-                let advice = Privacy.blocked(volume: volume, origin: store.origin)
-                title("A reader", screen: .blank, present: true, headline: advice.headline)
-                Prose(advice.detail)
+        switch Advice.absence(store.state) {
+        case .blocked(let volume):
+            let advice = Privacy.blocked(volume: volume, origin: store.origin)
+            EmptyState(advice.headline, message: advice.detail) {
+                ReaderShell(screen: .blank)
+            } actions: {
                 Button(advice.button) { NSWorkspace.shared.open(advice.settings) }
-            case .unconnected:
-                title("A reader", screen: .connect, present: true, headline: "The reader is plugged in but has not connected.")
-                Prose("Tap Connect on its screen, or unplug the cable and plug it in again if the question has gone.")
+            }
+        case .unconnected:
+            Centred {
+                Masthead("The reader is plugged in but has not connected.", message: "Tap Connect on its screen, or unplug the cable and plug it in again if the question has gone.") {
+                    ReaderShell(screen: .connect)
+                }
                 TimelineView(.periodic(from: .now, by: 2)) { _ in
                     if store.connectStuck {
                         SaidView(blocks: FirstRun.connectCauses.map { .item($0) })
+                            .frame(maxWidth: 440, alignment: .leading)
+                            .padding(.horizontal, Metrics.margin)
                     }
                 }
-            case .none, .present:
-                if let near = onWifi {
-                    title("A reader", screen: .blank, present: false, headline: "\(near) is on Wi-Fi.")
-                } else {
-                    title("A reader", screen: .blank, present: false, headline: "No reader is connected.")
+            }
+        case .none, .present:
+            absent
+                .task { await store.lookForSavedReaders() }
+        }
+    }
+
+    /// With nothing saved there is nothing but the picture and what to do,
+    /// in the middle of the pane. With readers saved the same picture heads
+    /// the list of them.
+    @ViewBuilder
+    private var absent: some View {
+        let near = onWifi
+        let title = near.map { "\($0) is on Wi-Fi." } ?? "No reader is connected."
+        let message = near == nil
+            ? "Plug in your Kobo with a cable that carries data and tap Connect on its screen."
+            : "Send reaches it over Wi-Fi. To install or update Cobalt, plug it in with a cable that carries data."
+        if store.saved.isEmpty {
+            Centred {
+                Masthead(title, message: message) {
+                    ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
                 }
                 if !store.reader.notice.isEmpty {
-                    Note(store.reader.notice, kind: .done)
+                    Notice(store.reader.notice, kind: .done)
+                        .frame(maxWidth: 440)
+                        .padding(.horizontal, Metrics.margin)
                 }
-                if onWifi != nil {
-                    Prose("Send reaches it over Wi-Fi. To install or update Cobalt, plug it in with a cable that carries data.")
-                } else {
-                    Prose("Plug in your Kobo with a cable that carries data and tap Connect on its screen.")
+            }
+        } else {
+            Page {
+                Masthead(title, message: message) {
+                    ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
                 }
-                SavedReaders()
-                    .task { await store.lookForSavedReaders() }
+                .padding(.top, 28)
+                .padding(.bottom, 4)
+                Sections {
+                    if !store.reader.notice.isEmpty || !store.reader.error.isEmpty {
+                        Section {
+                            if !store.reader.notice.isEmpty {
+                                Notice(store.reader.notice, kind: .done)
+                            }
+                            if !store.reader.error.isEmpty {
+                                Notice(store.reader.error, kind: .caution)
+                            }
+                        }
+                    }
+                    SavedReaders()
+                }
             }
         }
     }
@@ -120,17 +159,6 @@ private struct NoReader: View {
             return false
         }?.name
     }
-
-    private func title(_ model: String, screen: ReaderDrawing.Screen, present: Bool, headline: String) -> some View {
-        HStack(alignment: .center, spacing: 18) {
-            ReaderDrawing(model: model, screen: screen, present: present)
-            Text(headline)
-                .font(Paper.serif(24))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-        }
-        .padding(.bottom, 2)
-    }
 }
 
 /// Two readers or more: nothing is done until one is chosen.
@@ -139,31 +167,28 @@ private struct SeveralReaders: View {
     var readers: [Reader]
 
     var body: some View {
-        Pane {
-            Text("\(readers.count) readers are connected.")
-                .font(Paper.serif(24))
-                .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0) {
-                ForEach(readers) { reader in
-                    Divider().overlay(Paper.rule)
-                    HStack(alignment: .center, spacing: 14) {
-                        ReaderDrawing(model: reader.model, screen: screen(of: reader), scale: 0.66)
-                            .frame(width: 46)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(reader.model)
-                                .font(Paper.serif(17))
-                            Text(summary(of: reader))
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        Button("Choose") { store.choose(volume: reader.volume) }
-                            .accessibilityLabel("Choose the \(reader.model), \(diskName(of: reader))")
+        Page {
+            Masthead("\(readers.count) readers are connected.") {
+                HStack(alignment: .top, spacing: 20) {
+                    ForEach(readers) { reader in
+                        ReaderShell(screen: shellScreen(of: reader), width: 104)
                     }
-                    .padding(.vertical, 10)
                 }
-                Divider().overlay(Paper.rule)
+            }
+            .padding(.top, 28)
+            .padding(.bottom, 4)
+            Sections {
+                Section {
+                    ForEach(readers) { reader in
+                        LabeledContent {
+                            Button("Choose") { store.choose(volume: reader.volume) }
+                                .accessibilityLabel("Choose the \(reader.model), \(diskName(of: reader))")
+                        } label: {
+                            Text(reader.model)
+                            Text(summary(of: reader))
+                        }
+                    }
+                }
             }
         }
     }
@@ -172,8 +197,7 @@ private struct SeveralReaders: View {
     /// has in the Finder. The name and not where it is mounted, which is a
     /// path and means nothing to someone choosing between two readers.
     private func summary(of reader: Reader) -> String {
-        let cobalt = reader.cobalt.map { "Cobalt \($0.cobaltVersion)" } ?? "No Cobalt"
-        return "\(cobalt) · \(diskName(of: reader))"
+        "\(Chrome.cobalt(on: reader)) · \(diskName(of: reader))"
     }
 
     private func diskName(of reader: Reader) -> String {
@@ -181,133 +205,111 @@ private struct SeveralReaders: View {
     }
 }
 
-private func screen(of reader: Reader) -> ReaderDrawing.Screen {
-    if let cobalt = reader.cobalt { return .cobalt(cobalt.cobaltVersion) }
-    return .page
-}
-
 /// One reader: what it is, where it stands, and what can be done with it.
 private struct OneReader: View {
     @EnvironmentObject private var store: Companion
     var reader: Reader
-    var among: Bool
 
     var body: some View {
         let advice = Advice.standing(of: reader, on: store.computer)
-        let locked = reader.writable == false
-        Pane {
-            HStack(alignment: .top, spacing: 20) {
-                ReaderDrawing(model: reader.model, screen: screen(of: reader))
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(reader.model)
-                        .font(Paper.serif(28))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
-                    facts
-                }
+        Page {
+            Masthead(reader.model, message: Chrome.connection(of: reader)) {
+                ReaderShell(screen: shellScreen(of: reader))
             }
-            // A reader in order is its facts and its buttons. A sentence is
-            // added only when something cannot be done, and it is the reason.
-            if !advice.reason.isEmpty {
-                Note(advice.reason, kind: reader.cobaltProblem == nil ? .plain : .caution)
-            }
-            if linking {
-                Note("This computer has not been linked to this reader, so it cannot send to it.")
-            }
-            if advice.primary != nil, let untested = reader.untested, !untested.isEmpty {
-                Note(Said.sentence(untested))
-            }
-            if locked {
-                Note(Storage.readOnly, kind: .caution)
-            }
-            if let attached = store.state?.attached, attached > (store.state?.readers.count ?? 0) {
-                Note("Another Kobo is plugged in and has not connected. Tap Connect on its screen to see it here.")
-            }
-            // What repair found, unless the reader is already described as
-            // damaged above. One line is enough to say something is wrong;
-            // the plan says the rest.
-            if reader.cobaltProblem == nil, let finding = reader.repair.first(where: \.fixable) ?? reader.repair.first {
-                Note(finding.said, kind: .caution)
-            }
-            if !store.reader.error.isEmpty {
-                Note(store.reader.error, kind: .caution)
-            }
-            HStack(spacing: 10) {
-                switch advice.primary {
-                case .install:
-                    Button("Install Cobalt…") { plan(false) }
-                        .leading()
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(locked)
-                case .update:
-                    Button("Update to \(store.computer?.release ?? "")…") { plan(false) }
-                        .leading()
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(locked)
-                case nil:
-                    if linking {
-                        Button("Link This Computer…") { plan(false) }
-                            .leading()
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(locked)
+            .padding(.top, 28)
+            .padding(.bottom, 4)
+            Sections {
+                notices(advice)
+                about(advice)
+                // The setting is changed over Wi-Fi under the name this
+                // computer saved the reader as, so a reader never saved has
+                // no switch.
+                if reader.cobalt != nil, let name = savedName {
+                    Section {
+                        KeepWifiOn(name: name)
                     }
                 }
-                if advice.repair, !linking {
-                    Button("Install Again…") { plan(false) }
-                        .disabled(locked)
-                }
-                if reader.standing == .ahead, store.computer?.update?.running == true {
-                    Button("Update This Computer…") { store.open(errand: .update) }
-                        .leading()
-                        .keyboardShortcut(.defaultAction)
-                }
-                if advice.removable {
-                    Button("Remove Cobalt…") { plan(true) }
-                        .disabled(locked)
-                }
-                if reader.repair.contains(where: \.fixable) {
-                    Button("Repair…") { Task { await store.openRepairPlan() } }
-                        .disabled(locked)
-                }
-                if reader.cobalt != nil {
-                    // Reading only, so a reader mounted read-only can still
-                    // be backed up.
-                    Button("Back Up Now") { Task { await store.backUpReader() } }
-                }
-                if store.reader.planning {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Reading what would change")
-                }
-            }
-            .disabled(store.reader.planning)
-            if reader.cobalt != nil {
-                Pointer(title: "Show the apps on this reader") { store.place = .apps }
-                if !store.dictionary.unknownToServer {
+                if reader.cobalt != nil, !store.dictionary.unknownToServer {
                     DictionariesSection(reader: reader)
                 }
+                SavedReaders()
             }
-            SavedReaders()
         }
     }
 
     private var linking: Bool { store.needsLinking(reader) }
+    private var locked: Bool { reader.writable == false }
 
-    private var facts: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 4) {
+    private var savedName: String? {
+        reader.savedAs ?? store.saved.first { $0.volume == reader.volume }?.name
+    }
+
+    /// A reader in order is its facts and its buttons. A sentence is added
+    /// only when something cannot be done, and it is the reason.
+    @ViewBuilder
+    private func notices(_ advice: ReaderAdvice) -> some View {
+        let attached = store.state?.attached ?? 0
+        let another = attached > (store.state?.readers.count ?? 0)
+        // What repair found, unless the reader is already described as
+        // damaged. One line is enough to say something is wrong; the plan
+        // says the rest.
+        let finding = reader.cobaltProblem == nil ? (reader.repair.first(where: \.fixable) ?? reader.repair.first) : nil
+        let untested = advice.primary != nil ? (reader.untested ?? "") : ""
+        if !advice.reason.isEmpty || linking || !untested.isEmpty || locked || another || finding != nil || !store.reader.error.isEmpty {
+            Section {
+                if !advice.reason.isEmpty {
+                    Notice(advice.reason, kind: reader.cobaltProblem == nil ? .plain : .caution)
+                }
+                if linking {
+                    Notice("This computer has not been linked to this reader, so it cannot send to it.")
+                }
+                if !untested.isEmpty {
+                    Notice(Said.sentence(untested))
+                }
+                if locked {
+                    Notice(Storage.readOnly, kind: .caution)
+                }
+                if another {
+                    Notice("Another Kobo is plugged in and has not connected. Tap Connect on its screen to see it here.")
+                }
+                if let finding {
+                    Notice(finding.said, kind: .caution)
+                }
+                if !store.reader.error.isEmpty {
+                    Notice(store.reader.error, kind: .caution)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func about(_ advice: ReaderAdvice) -> some View {
+        Section("About") {
             if let firmware = reader.firmware, !firmware.isEmpty {
                 fact("Firmware", firmware)
             }
             fact("Cobalt", cobalt)
             fact("This computer has", store.computer?.release.map { "Cobalt \($0)" } ?? "No release")
             if reader.cobalt != nil || reader.backup != nil {
-                fact("Last backup", Advice.lastBackup(reader.backup))
+                LabeledContent("Last backup") {
+                    Text(Advice.lastBackup(reader.backup))
+                        .monospacedDigit()
+                    if reader.cobalt != nil {
+                        // Reading only, so a reader mounted read-only can
+                        // still be backed up.
+                        Button("Back Up Now") { Task { await store.backUpReader() } }
+                            .controlSize(.small)
+                            .disabled(store.reader.planning)
+                    }
+                }
             }
             if let free = reader.freeBytes {
                 fact("Free space", Advice.fileSize(free))
             }
+            if hasActions(advice) {
+                actions(advice)
+            }
         }
-        .font(.callout)
     }
 
     private var cobalt: String {
@@ -317,16 +319,73 @@ private struct OneReader: View {
     }
 
     private func fact(_ name: String, _ value: String) -> some View {
-        GridRow {
-            Text(name)
-                .foregroundStyle(.secondary)
-                .gridColumnAlignment(.leading)
+        LabeledContent(name) {
             Text(value)
                 .monospacedDigit()
-                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
-        .accessibilityElement(children: .combine)
+    }
+
+    private var updatesComputer: Bool {
+        reader.standing == .ahead && store.computer?.update?.running == true
+    }
+
+    private var repairs: Bool { reader.repair.contains(where: \.fixable) }
+
+    private func hasActions(_ advice: ReaderAdvice) -> Bool {
+        advice.primary != nil || linking || advice.repair || updatesComputer || advice.removable || repairs
+    }
+
+    /// What can be done to the reader, in one row at the foot of its facts.
+    /// The thing an owner most likely came to do is last and filled in, as
+    /// the button that carries on is in a sheet. Taking Cobalt off is first
+    /// and furthest from it.
+    private func actions(_ advice: ReaderAdvice) -> some View {
+        HStack(spacing: 8) {
+            if store.reader.planning {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Reading what would change")
+            }
+            Spacer(minLength: 0)
+            if advice.removable {
+                Button("Remove Cobalt…", role: .destructive) { plan(true) }
+                    .disabled(locked)
+            }
+            if repairs {
+                Button("Repair…") { Task { await store.openRepairPlan() } }
+                    .disabled(locked)
+            }
+            if advice.repair, !linking {
+                Button("Install Again…") { plan(false) }
+                    .disabled(locked)
+            }
+            switch advice.primary {
+            case .install:
+                Button("Install Cobalt…") { plan(false) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(locked)
+            case .update:
+                Button("Update to \(store.computer?.release ?? "")…") { plan(false) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(locked)
+            case nil:
+                if linking {
+                    Button("Link This Computer…") { plan(false) }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(locked)
+                }
+            }
+            if updatesComputer {
+                Button("Update This Computer…") { store.open(errand: .update) }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .disabled(store.reader.planning)
     }
 
     private func plan(_ undo: Bool) {
@@ -334,288 +393,233 @@ private struct OneReader: View {
     }
 }
 
-/// The dry run, shown before anything is written, with the one button that
-/// writes it.
-private struct PlanPane: View {
-    @EnvironmentObject private var store: Companion
-    var reader: Reader
-    var plan: Plan
-    @State private var starting = false
-
-    private var release: String { plan.release ?? store.computer?.release ?? "" }
-
-    private var linking: Bool { !plan.undo && store.needsLinking(reader) }
-
-    private var title: String {
-        plan.undo ? "What removing Cobalt changes" : linking ? "What linking this computer changes" : "What installing Cobalt \(release) changes"
-    }
-
-    /// The button says what will happen in the words the reader's standing
-    /// was described in, so installing the same release again is not called
-    /// an update.
-    private var verb: String {
-        if plan.undo { return "Remove Cobalt" }
-        if linking { return "Link This Computer" }
-        guard reader.cobalt != nil else { return "Install Cobalt \(release)" }
-        return reader.standing == .current ? "Install Again" : "Update to \(release)"
-    }
-
-    var body: some View {
-        Pane {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title)
-                    .font(Paper.serif(24))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                Text("On the \(reader.model).")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            // What it comes to, in the owner's words. The dry run's own
-            // lines name files and settings, and are there for whoever
-            // wants them and not in the way of whoever does not.
-            SaidView(blocks: FirstRun.plan(undo: plan.undo).map { .item($0) })
-            if !plan.undo {
-                Note(FirstRun.localNetworkAhead)
-            }
-            Folded(title: "Exactly what changes") {
-                PlanSteps(lines: plan.lines)
-            }
-            if let untested = plan.untested, !untested.isEmpty {
-                Note(Said.sentence(untested))
-            }
-            if !store.reader.error.isEmpty {
-                Note(store.reader.error, kind: .caution)
-            }
-            HStack(spacing: 10) {
-                Spacer()
-                if starting {
-                    ProgressView().controlSize(.small)
-                }
-                Button("Cancel", role: .cancel) { store.closePlan() }
-                    .keyboardShortcut(.cancelAction)
-                Button(verb) {
-                    starting = true
-                    Task {
-                        await store.agreeToPlan()
-                        starting = false
-                    }
-                }
-                .leading()
-                .keyboardShortcut(.defaultAction)
-                .disabled(starting)
-            }
-            .padding(.top, 4)
-        }
-    }
-}
-
-/// A dry run's own lines, numbered, as the plan steps they are.
-private struct PlanSteps: View {
-    var lines: [String]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(index + 1).")
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, alignment: .trailing)
-                    Text(Said.planStep(line))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-    }
-}
-
-/// What repair found and what it would change, with the one button that
-/// changes it. Laid out as the install plan is, so it reads the same.
-private struct RepairPane: View {
-    @EnvironmentObject private var store: Companion
-    var reader: Reader
-    var plan: RepairPlan
-    @State private var starting = false
-
-    var body: some View {
-        Pane {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("What repairing changes")
-                    .font(Paper.serif(24))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                Text("On the \(reader.model).")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            SaidView(blocks: plan.said.map { .item($0) })
-            Folded(title: "Exactly what changes") {
-                PlanSteps(lines: plan.lines)
-            }
-            if !store.reader.error.isEmpty {
-                Note(store.reader.error, kind: .caution)
-            }
-            HStack(spacing: 10) {
-                Spacer()
-                if starting {
-                    ProgressView().controlSize(.small)
-                }
-                Button("Cancel", role: .cancel) { store.closeRepairPlan() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Repair") {
-                    starting = true
-                    Task {
-                        await store.agreeToRepair()
-                        starting = false
-                    }
-                }
-                .leading()
-                .keyboardShortcut(.defaultAction)
-                .disabled(starting || plan.lines.isEmpty)
-            }
-            .padding(.top, 4)
-        }
-    }
-}
-
-/// A reader job: going, done, or failed with its reason.
+/// The readers this computer is linked to, each by the name it sends to.
 ///
-/// What it said is led by the steps for the owner once it has got to them,
-/// with the report of what it did folded away beneath, so that somebody
-/// waiting to be told what to do with the reader is told first.
-private struct JobPane: View {
+/// Each row ends in the round button with three dots that a row of known
+/// networks ends in, with the same two things under it: a new name, and
+/// forgetting. The same two are on the row's own menu.
+struct SavedReaders: View {
     @EnvironmentObject private var store: Companion
-    var job: FollowedJob
+    @EnvironmentObject private var desk: Desk
 
     var body: some View {
-        // The clock is read through TimelineView so the count of seconds
-        // moves while nothing else in the record is changing.
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let scene = JobScene.scene(for: job, state: store.state, now: store.clock)
-            if let setup = job.setup, setup.stage != .failed, setup.stage != .unknown, !job.failed || setup.stage != .writing {
-                SetupPane(job: job, scene: scene, setup: setup)
+        if !store.saved.isEmpty {
+            Section("Saved Readers") {
+                ForEach(store.saved) { link in
+                    LabeledContent {
+                        HStack(spacing: 14) {
+                            if let battery = battery(of: link) {
+                                BatteryLevel(battery: battery)
+                            }
+                            Menu {
+                                choices(for: link)
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .help("Rename or forget “\(link.name)”")
+                            .accessibilityLabel("Options for \(link.name)")
+                        }
+                    } label: {
+                        Text(link.name)
+                        if let status = status(of: link) {
+                            Text(status)
+                        }
+                    }
+                    .contextMenu { choices(for: link) }
+                    // The setting is read and changed over Wi-Fi, so only a
+                    // reader found there is asked. One plugged in has the
+                    // switch on its own page, above this list.
+                    if link.volume == nil, case .at = store.reader.onWifi[link.name] {
+                        KeepWifiOn(name: link.name)
+                    }
+                }
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    if store.saved.contains(where: { $0.volume == nil }) {
+                        Button("Look Again") { Task { await store.lookForSavedReaders(again: true) } }
+                            .disabled(store.reader.onWifi.values.contains(.looking))
+                            .help("Look for the saved readers on this Wi-Fi")
+                    }
+                    Button("Add Another Reader…") { desk.addingReader = true }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func choices(for link: SavedLink) -> some View {
+        Button("Rename…") { Questions.askToRename(link.name, store: store) }
+        Button("Forget…", role: .destructive) { Questions.askToForget(link.name, store: store) }
+    }
+
+    /// The battery the last look read, beside the address it read it at.
+    /// A reader plugged in is described by its cable, and its reading from
+    /// Wi-Fi is not shown, because it is from before the cable.
+    private func battery(of link: SavedLink) -> Battery? {
+        guard link.volume == nil, case .at(_, let battery) = store.reader.onWifi[link.name] else { return nil }
+        return battery
+    }
+
+    private func status(of link: SavedLink) -> String? {
+        if link.volume != nil { return "Connected" }
+        switch store.reader.onWifi[link.name] {
+        case .looking: return "Looking on Wi-Fi…"
+        case .at(let address, _): return "On Wi-Fi at \(address)"
+        case .missing: return "Not found on this Wi-Fi"
+        case nil: return nil
+        }
+    }
+}
+
+/// Whether the Kobo reader keeps Wi-Fi on while the reader is idle in it.
+///
+/// Setup no longer turns this on, because Cobalt wakes back into itself and
+/// sends wait until the reader answers. An owner who wants sends to arrive
+/// while the reader sits in the Kobo reader can still choose it here. The
+/// state is read from the reader each time the row appears, and the switch
+/// only offers a change when that reading succeeded.
+struct KeepWifiOn: View {
+    @EnvironmentObject private var store: Companion
+    var name: String
+
+    private static let title = "Keep Wi-Fi on"
+
+    private var setting: WifiSetting? { store.reader.wifi[name] }
+
+    private var read: ReaderWifi? {
+        if case .read(let wifi) = setting { return wifi }
+        return nil
+    }
+
+    /// Why the switch cannot be changed now, in the words the place already
+    /// uses for a reader that does not answer.
+    private var reason: String? {
+        switch setting {
+        case .unread(let sentence): return sentence
+        case .read(let wifi) where !wifi.supported: return "This reader's firmware has no such setting."
+        case .read(let wifi) where wifi.on == nil: return "The reader answered, and the setting could not be read."
+        default: return nil
+        }
+    }
+
+    /// What the switch does, and when a change is still waiting for the
+    /// Kobo reader to start, that too.
+    private var said: String {
+        let what = "Lets sends arrive while the reader is idle in the Kobo reader. Uses more battery."
+        guard read?.pendingRestart == true else { return what }
+        return what + " Takes effect the next time the Kobo reader starts."
+    }
+
+    var body: some View {
+        Group {
+            if setting == nil || setting == .reading {
+                LabeledContent(Self.title) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Reading the Wi-Fi setting")
+                }
             } else {
-              Pane {
-                Text(scene.heading)
-                    .font(Paper.serif(24))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                switch scene.phase {
-                case .running: running(scene)
-                case .done: done(scene)
-                case .failed: failed(scene)
+                Toggle(isOn: Binding(
+                    get: { read?.on ?? false },
+                    set: { on in Task { await store.setWifi(on, of: name) } }
+                )) {
+                    Text(Self.title)
+                    Text(reason ?? said)
                 }
-              }
+                .disabled(store.reader.wifiChanging || read?.supported != true || read?.on == nil)
             }
         }
+        .task(id: name) { await store.readWifi(of: name) }
     }
+}
 
-    @ViewBuilder
-    private func running(_ scene: JobScene) -> some View {
-        if let fraction = scene.fraction {
-            // A backup says how much it has copied, so its bar can.
-            ProgressView(value: fraction)
-                .progressViewStyle(.linear)
-                .tint(Paper.accent)
-                .accessibilityLabel(scene.heading)
-                .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
-        } else if scene.stages.isEmpty {
-            ProgressView()
-                .progressViewStyle(.linear)
-                .tint(Paper.accent)
-                .accessibilityLabel(scene.heading)
-        } else {
-            // Which of four things is happening, not a log of them.
-            StageList(stages: scene.stages)
+/// A saved reader's battery as the row shows it: the system's symbol and the
+/// level, the way the system lists a device's battery beside its name.
+private struct BatteryLevel: View {
+    var battery: Battery
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: Chrome.batterySymbol(battery))
+                .imageScale(.large)
+            Text("\(battery.percent)%")
+                .monospacedDigit()
         }
-        Text(scene.elapsed)
-            .font(.callout)
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .accessibilityLabel("Running for \(scene.elapsed)")
-        if !scene.waiting.isEmpty {
-            Prose(scene.waiting)
-        }
-        if !scene.pulled.isEmpty {
-            Note(scene.pulled, kind: .caution)
-        }
-        if !scene.quiet.isEmpty {
-            Note(scene.quiet)
-        }
-        if scene.turned, !scene.stages.isEmpty {
-            onTheReader
-        }
-        if !scene.said.isEmpty {
-            Folded(title: "Details") { SaidView(blocks: scene.said) }
-        }
+        .foregroundStyle(.secondary)
+        .help("Battery \(Chrome.battery(battery)), when it was found on Wi-Fi")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Battery \(Chrome.battery(battery))")
     }
+}
 
-    /// What to do with the reader after an install, in the owner's words.
-    /// A kobo command too old to report its stages still prints its own
-    /// account of these steps; that stays behind the disclosure with the
-    /// rest of what it said.
-    private var onTheReader: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Heading("On the reader")
-            SaidView(blocks: FirstRun.onTheReader(menuCorner: store.state?.readers.first { $0.volume == job.volume }?.menuCorner ?? store.lastMenuCorner).enumerated().map { .step($0.offset + 1, $0.element) })
-        }
-    }
+/// The first step of the path, shown to an owner who has asked to add a
+/// reader while another is plugged in or saved. It gives way by itself
+/// when a new reader appears.
+struct AddReader: View {
+    @EnvironmentObject private var store: Companion
+    @EnvironmentObject private var desk: Desk
 
-    @ViewBuilder
-    private func done(_ scene: JobScene) -> some View {
-        if let reader = scene.connected {
-            // A reader still mounted after a finished job has not seen what
-            // was written to it, and pulling the cable now can lose the end
-            // of it.
-            Note("The reader is still connected. Eject it before you unplug it.") {
-                if store.computer?.ejects == true {
-                    Button("Eject Now") { Task { await store.eject(volume: reader.volume) } }
-                        .disabled(store.reader.ejecting)
-                }
-            }
-        }
-        if !store.reader.notice.isEmpty {
-            Note(store.reader.notice, kind: .done)
-        }
-        if !store.reader.error.isEmpty {
-            Note(store.reader.error, kind: .caution)
-        }
-        if !scene.stages.isEmpty {
-            onTheReader
-        }
-        if !scene.said.isEmpty {
-            Folded(title: "Details") { SaidView(blocks: scene.said) }
-        }
-        // One button that carries on sits at the leading edge, as on the
-        // way in. Only a pair of choices goes to the far side, like the two
-        // under a plan.
-        HStack(spacing: 10) {
-            Button("Done") { Task { await store.dismissReaderJob() } }
-                .leading()
-                .keyboardShortcut(.defaultAction)
-            if let folder = scene.backedUp {
-                Button("Show in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func failed(_ scene: JobScene) -> some View {
-        Note(scene.reason, detail: scene.aftermath, kind: .caution)
-        Folded(title: "Details") { SaidView(blocks: scene.next) }
-        HStack(spacing: 10) {
-            Spacer()
-            Button("Back") { Task { await store.dismissReaderJob() } }
+    var body: some View {
+        EmptyState("Add another reader", message: "Plug in the Kobo with a cable that carries data and tap Connect on its screen.") {
+            ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
+        } actions: {
+            Button("Back") { desk.addingReader = false }
                 .keyboardShortcut(.cancelAction)
-            if job.again != nil {
-                Button("Try Again") { Task { await store.tryReaderJobAgain() } }
-                    .leading()
-                    .keyboardShortcut(.defaultAction)
-            }
+        }
+        .onChange(of: store.state?.readers.count ?? 0) { _ in desk.addingReader = false }
+    }
+}
+
+extension Companion {
+    /// Where the menu is on the reader last seen plugged in, kept for the
+    /// steps shown after it has been unplugged.
+    var lastMenuCorner: String? {
+        UserDefaults.standard.string(forKey: "menuCorner")
+    }
+}
+
+extension Questions {
+    static func renaming(_ name: String) -> (NSAlert, NSTextField) {
+        let alert = NSAlert()
+        alert.messageText = "Rename “\(name)”"
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(string: name)
+        field.frame = NSRect(x: 0, y: 0, width: 228, height: 22)
+        field.setAccessibilityLabel("New name")
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        return (alert, field)
+    }
+
+    static func forgetting(_ name: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Forget “\(name)”?"
+        alert.informativeText = "Cobalt stays on the reader. This computer stops sending to it."
+        alert.addButton(withTitle: "Forget")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        return alert
+    }
+
+    static func askToRename(_ name: String, store: Companion) {
+        let (alert, field) = renaming(name)
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        alert.beginSheetModal(for: window) { response in
+            let new = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard response == .alertFirstButtonReturn, !new.isEmpty, new != name else { return }
+            Task { await store.rename(saved: name, to: new) }
+        }
+    }
+
+    static func askToForget(_ name: String, store: Companion) {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        forgetting(name).beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { await store.forget(saved: name) }
         }
     }
 }
