@@ -60,9 +60,18 @@ const SLOWEST_COPY: u64 = 128 * 1024;
 const WORTH_A_LINE: u64 = 1024 * 1024;
 
 /// How many files one folder send takes. A shelf of five hundred is more than
-/// anybody reads from, and a bound keeps `kobo send ~` from walking a home
+/// anybody reads from, and a bound keeps `kobo send ~` from copying a home
 /// directory.
+///
+/// Only a file that goes to the reader or starts waiting for it is counted.
+/// Counted against every file looked at, a folder whose first five hundred
+/// were already on the reader sent nothing however often it was sent again.
 const MAX_FOLDER_FILES: usize = 500;
+
+/// How many files one folder send looks at, in name order. Each one already
+/// on the reader still costs a connection to find that out, so a send past
+/// this many would take longer than anybody waits at a window.
+const MAX_FOLDER_LOOKED: usize = 5_000;
 
 /// How deep below the folder named a send looks, the depth Books itself
 /// walks the card to.
@@ -531,6 +540,16 @@ pub struct Destination {
     pub serial: Option<String>,
 }
 
+/// Writes a book that landed into the history the Send page shows.
+fn note_book_sent(queue: &Path, wanted: &str, saved: &Saved) {
+    use crate::sent_history::{record, Entry, Outcome};
+    let mut sent = Entry::now(wanted, "book", Outcome::Sent);
+    if matches!(saved, Saved::Already(_)) {
+        sent.note = Some("It was already on your Kobo.".to_owned());
+    }
+    record(queue, &sent);
+}
+
 /// Sends a book, or every file Books lists in a folder, to a reader, and
 /// keeps in `queue` whatever the reader was not there to take.
 ///
@@ -543,16 +562,6 @@ pub struct Destination {
 /// A refusal is different. A card with no room, or a file Books does not
 /// list, will be refused tomorrow as well, so it ends the send with the
 /// reason and nothing is kept to be refused again.
-/// Writes a book that landed into the history the Send page shows.
-fn note_book_sent(queue: &Path, wanted: &str, saved: &Saved) {
-    use crate::sent_history::{record, Entry, Outcome};
-    let mut sent = Entry::now(wanted, "book", Outcome::Sent);
-    if matches!(saved, Saved::Already(_)) {
-        sent.note = Some("It was already on your Kobo.".to_owned());
-    }
-    record(queue, &sent);
-}
-
 pub fn send(path: &Path, to: &Destination, queue: &Path) -> Result<Outcome, String> {
     if let Ok(Reader::Device(host)) = &to.reader {
         if !super::valid_device_host(host) {
@@ -561,9 +570,20 @@ pub fn send(path: &Path, to: &Destination, queue: &Path) -> Result<Outcome, Stri
             )));
         }
     }
+    send_taking(path, to, queue, MAX_FOLDER_FILES)
+}
+
+/// [`send`] with how many files one folder send takes named, so a test can
+/// show what happens past it without a folder of five hundred books.
+fn send_taking(
+    path: &Path,
+    to: &Destination,
+    queue: &Path,
+    most: usize,
+) -> Result<Outcome, String> {
     let folder = path.is_dir();
     let (files, left_out) = if folder {
-        gather(path)?
+        gather(path, MAX_FOLDER_LOOKED)?
     } else {
         (vec![path.to_path_buf()], Vec::new())
     };
@@ -578,7 +598,19 @@ pub fn send(path: &Path, to: &Destination, queue: &Path) -> Result<Outcome, Stri
         outcome.why.clone_from(why);
     }
     let total = files.len();
-    for file in files {
+    // Files that went to the reader or started waiting for it. One it already
+    // had, or one already waiting, takes nothing from the send, so sending
+    // the folder again moves on to the files after them.
+    let mut taken = 0;
+    for (index, file) in files.into_iter().enumerate() {
+        if folder && taken == most {
+            let more = files_word(total - index);
+            let line = format!("{more} more, because one send takes {most}.");
+            outcome
+                .left_out
+                .push(line + " Send the folder again for the next ones.");
+            break;
+        }
         let book = match Book::read(&file) {
             Ok(book) => book,
             Err(why) if folder => {
@@ -597,6 +629,7 @@ pub fn send(path: &Path, to: &Destination, queue: &Path) -> Result<Outcome, Stri
             }
             match deliver(reader, &book, patience_for(book.len())) {
                 Ok(saved) => {
+                    taken += usize::from(matches!(saved, Saved::New(_)));
                     note_book_sent(queue, &book.wanted(), &saved);
                     outcome.landed.push(Landed {
                         wanted: book.wanted(),
@@ -633,6 +666,7 @@ pub fn send(path: &Path, to: &Destination, queue: &Path) -> Result<Outcome, Stri
                 reader: to.serial.as_deref(),
             },
         );
+        taken += usize::from(matches!(kept, Ok(Kept::New(_))));
         match kept {
             Ok(kept) => outcome.held.push(Held {
                 already: matches!(kept, Kept::Already(_)),
@@ -682,13 +716,13 @@ pub(crate) fn copy_time(bytes: u64) -> Duration {
     Duration::from_secs(10 + bytes / SLOWEST_COPY)
 }
 
-/// The files Books lists under `folder`, in name order, and those passed
-/// over for being too many.
+/// The files Books lists under `folder`, in name order, at most `looked` of
+/// them, and a line for those passed over for being too many.
 ///
 /// Only the name is asked here. Looking inside every file of a folder to see
 /// whether it might be a book would read a photo library on the way past,
 /// which is the reason Books itself goes by the name.
-fn gather(folder: &Path) -> Result<(Vec<PathBuf>, Vec<String>), String> {
+fn gather(folder: &Path, looked: usize) -> Result<(Vec<PathBuf>, Vec<String>), String> {
     let mut found = Vec::new();
     let mut pending = vec![(folder.to_path_buf(), 0)];
     while let Some((directory, depth)) = pending.pop() {
@@ -719,13 +753,15 @@ fn gather(folder: &Path) -> Result<(Vec<PathBuf>, Vec<String>), String> {
     }
     found.sort();
     let mut left_out = Vec::new();
-    if found.len() > MAX_FOLDER_FILES {
+    // Sending again never reaches these, since every send starts from the
+    // same first names, so the line says what will.
+    if found.len() > looked {
         left_out.push(format!(
-            "{} more, because one send takes {MAX_FOLDER_FILES}. Send the folder again for \
-             the next ones.",
-            files_word(found.len() - MAX_FOLDER_FILES)
+            "{} more, because one send looks through the first {looked} by name. Send those \
+             from a folder of their own.",
+            files_word(found.len() - looked)
         ));
-        found.truncate(MAX_FOLDER_FILES);
+        found.truncate(looked);
     }
     Ok((found, left_out))
 }
@@ -1346,7 +1382,7 @@ mod tests {
         fs::write(shelf.join("Timetable.pdf"), b"%PDF-1.4").expect("a pdf");
         fs::write(shelf.join("cover.jpg"), b"\xff\xd8").expect("a picture");
         fs::write(shelf.join(".hidden.epub"), b"hidden").expect("a hidden file");
-        let (files, left_out) = gather(&shelf).expect("books");
+        let (files, left_out) = gather(&shelf, MAX_FOLDER_LOOKED).expect("books");
         let names: Vec<String> = files
             .iter()
             .map(|path| {
@@ -1360,7 +1396,7 @@ mod tests {
         assert!(left_out.is_empty());
         let photos = scratch("folder-photos");
         fs::write(photos.join("cover.jpg"), b"\xff\xd8").expect("a picture");
-        let error = gather(&photos).expect_err("nothing to send");
+        let error = gather(&photos, MAX_FOLDER_LOOKED).expect_err("nothing to send");
         assert!(error.contains("holds nothing Books lists"), "{error}");
         let _ = fs::remove_dir_all(&shelf);
         let _ = fs::remove_dir_all(&photos);
@@ -1501,6 +1537,50 @@ mod tests {
         assert_eq!(names, ["One.epub", "Two.pdf"]);
         let _ = fs::remove_dir_all(&shelf);
         let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_folder_sent_again_moves_on_past_the_files_it_already_took() {
+        let shelf = scratch("folder-again");
+        let queue = scratch("folder-again-queue");
+        file_in(&shelf, "A.epub", b"first");
+        file_in(&shelf, "B.epub", b"second");
+        file_in(&shelf, "C.epub", b"third");
+        let first = send_taking(&shelf, &nobody_home(None), &queue, 2).expect("kept");
+        assert_eq!(
+            first.left_out,
+            ["1 file more, because one send takes 2. Send the folder again for the next ones."]
+        );
+        let again = send_taking(&shelf, &nobody_home(None), &queue, 2).expect("kept");
+        assert!(
+            again.left_out.is_empty(),
+            "the two already waiting took nothing from the second send: {:?}",
+            again.left_out
+        );
+        let names: Vec<_> = delivery::waiting(&queue)
+            .into_iter()
+            .map(|waiting| waiting.file_name)
+            .collect();
+        assert_eq!(names, ["A.epub", "B.epub", "C.epub"]);
+        let _ = fs::remove_dir_all(&shelf);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_folder_with_more_files_than_one_send_looks_through_says_how_to_reach_the_rest() {
+        let shelf = scratch("folder-looked");
+        file_in(&shelf, "A.epub", b"first");
+        file_in(&shelf, "B.epub", b"second");
+        let (files, left_out) = gather(&shelf, 1).expect("books");
+        assert_eq!(files, [shelf.join("A.epub")]);
+        assert_eq!(
+            left_out,
+            [
+                "1 file more, because one send looks through the first 1 by name. Send those from \
+              a folder of their own."
+            ]
+        );
+        let _ = fs::remove_dir_all(&shelf);
     }
 
     #[test]
