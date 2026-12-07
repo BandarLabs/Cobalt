@@ -236,7 +236,6 @@ enum Scenarios {
             "lines": [
                 "would install Cobalt into /Volumes/KOBOeReader/.adds/cobalt",
                 "would enable the firmware's root SSH server by renaming .kobo/ssh-disabled",
-                "would set DeveloperSettings/ForceWifiOn=true, PowerOptions/AutoSleepMinutes=90",
                 "would stage this computer's public key for root, and close password login",
                 "would add a Cobalt entry to the reader's own menu",
                 "would copy Welcome from Cobalt.txt into the library",
@@ -254,7 +253,6 @@ enum Scenarios {
                 "would remove /Volumes/KOBOeReader/.adds/cobalt-launch.sh and the exact Cobalt line from .adds/nm/cobalt and .adds/nm/menu",
                 "would leave any .adds/cobalt.unusable[.N] quarantine for explicit inspection",
                 "would disable the firmware's SSH server by renaming .kobo/ssh-enabled back",
-                "would clear DeveloperSettings/ForceWifiOn, PowerOptions/AutoSleepMinutes",
                 "nothing else on the reader is touched",
             ],
         ])
@@ -295,8 +293,7 @@ enum Scenarios {
     Undone on /Volumes/KOBOeReader:
       · Cobalt removed
       · SSH disabled again (takes effect at the next restart)
-      · settings restored: DeveloperSettings/ForceWifiOn,
-        PowerOptions/AutoSleepMinutes
+      · no settings to restore
       · volume left mounted
 
     Owner data was preserved for manual backup or deletion in:
@@ -701,7 +698,12 @@ enum Scenarios {
             Scenario(name: "path-link", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: [])]),
             Scenario(name: "path-link-plan", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: []), "GET /api/plan": installPlan], act: { store, _ in await store.openPlan(undo: false) }),
             Scenario(name: "reader-none-with-saved", routes: ["GET /api/state": state(saved: [["name": "kobo", "volume": NSNull()], ["name": "study", "volume": NSNull()]])]),
-            Scenario(name: "reader-current-with-saved", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)]),
+            Scenario(name: "reader-current-with-saved", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "GET /api/reader/wifi": ok(["on": false, "supported": true, "pending_restart": NSNull()])]),
+            // Turned on, and the Kobo reader has not started since. The page
+            // reads the setting again as it appears, so the reading is what
+            // the reader says after the change.
+            Scenario(name: "reader-wifi-kept-on", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "GET /api/reader/wifi": ok(["on": true, "supported": true, "pending_restart": true])]),
+            Scenario(name: "reader-wifi-unanswered", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "GET /api/reader/wifi": refuse(502, "unreachable", "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer.")]),
             Scenario(name: "reader-rename-refused", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "POST /api/readers/rename": refuse(409, "refused", "Another reader is already saved as “study”.")], act: { store, _ in await store.rename(saved: "kobo", to: "study") }),
             Scenario(name: "path-add-another", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)], act: { _, desk in desk.addingReader = true }),
             Scenario(name: "reader-rename-too-long", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)], act: { store, _ in await store.rename(saved: "kobo", to: String(repeating: "the reader in the study ", count: 3)) }),
