@@ -362,11 +362,26 @@ pub fn safari_service(home: &Path) -> PathBuf {
 /// the `?` and `*` in an address are never matched against files.
 pub fn safari_command(kobo: &Path) -> String {
     let kobo = shell_quote(&kobo.to_string_lossy());
+    // An input that is a whole address is used as it is. One inside prose
+    // has the sentence's punctuation trimmed from its end, and a closing
+    // bracket only when the address did not open one, so the parentheses in
+    // a Wikipedia address survive and the one around a link in a sentence
+    // does not.
     format!(
         "set -f\n\
          found=\n\
+         trim() {{ awk '{{ u = $0; while (u != \"\") {{ c = substr(u, length(u), 1); \
+         if (index(\".,;:!?\\\"\\x27\", c)) {{ u = substr(u, 1, length(u) - 1); continue }} \
+         if (c == \")\") {{ o = gsub(/\\(/, \"(\", u); x = gsub(/\\)/, \")\", u); if (x > o) {{ u = substr(u, 1, length(u) - 1); continue }} }} \
+         if (c == \"]\") {{ o = gsub(/\\[/, \"[\", u); x = gsub(/\\]/, \"]\", u); if (x > o) {{ u = substr(u, 1, length(u) - 1); continue }} }} \
+         break }} print u }}'; }}\n\
          for given in \"$@\"; do\n\
-         \x20 for page in $(printf '%s\\n' \"$given\" | grep -Eo 'https?://[^[:space:]\"<>]+'); do\n\
+         \x20 case \"$given\" in\n\
+         \x20   *[[:space:]]*) pages=$(printf '%s\\n' \"$given\" | grep -Eo 'https?://[^[:space:]\"<>]+' | trim) ;;\n\
+         \x20   http://*|https://*) pages=$given ;;\n\
+         \x20   *) pages=$(printf '%s\\n' \"$given\" | grep -Eo 'https?://[^[:space:]\"<>]+' | trim) ;;\n\
+         \x20 esac\n\
+         \x20 for page in $pages; do\n\
          \x20   found=1\n\
          \x20   {kobo} clip \"$page\" --notify\n\
          \x20 done\n\
