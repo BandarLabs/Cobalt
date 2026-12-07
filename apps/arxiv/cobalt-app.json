@@ -3,12 +3,12 @@
   "display_name": "Preprints",
   "short_label": "Preprints",
   "summary": "Browse every arXiv category, keep preprints with their figures, and read them offline on your Kobo.",
-  "version": "1.4.18",
+  "version": "1.4.19",
   "minimum_cobalt_version": "0.3.58",
   "glyph": "flask",
   "capabilities": [
     "network"
   ],
-  "release_notes": "Sort sits beside the date at the foot of search results, so the list keeps its whole page.",
+  "release_notes": "Pictures fit the page with their captions under them, lists and subheads are set as the paper sets them, and Go to page has a number pad.",
   "page_description": "Browse the newest arXiv preprints in any category, grouped under arXiv's own headings, or search the archive, then read the abstract and the paper's HTML rendering on the panel instead of downloading a PDF. Keep preprints with their figures for offline reading on your Kobo. Preprints is an unofficial reader and is not affiliated with or endorsed by arXiv. Thank you to arXiv for use of its open access interoperability."
 }

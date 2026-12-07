@@ -3,8 +3,8 @@
   "display_name": "Readeck",
   "short_label": "Readeck",
   "summary": "Read and search your saved Readeck articles. Needs an account.",
-  "version": "0.1.11",
-  "release_notes": "The Store page now says this is an unofficial client, not affiliated with or endorsed by Readeck.",
+  "version": "0.1.12",
+  "release_notes": "Pictures fit the page with their captions under them, lists and subheads are set as the article sets them, and Go to page has a number pad.",
   "glyph": "paperclip",
   "capabilities": [
     "network",
