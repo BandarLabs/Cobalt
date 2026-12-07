@@ -464,28 +464,20 @@ impl Driver {
     /// works -- the tappable node there is the row, whose own lines are the
     /// title, but a picture or a label inside it may be what matched.
     fn tap(&mut self, label: &str) -> Result<(), String> {
-        let find = |controls: &[Control]| {
-            controls
-                .iter()
-                .find(|control| control.tappable() && control.says_exactly(label))
-                .or_else(|| {
-                    controls
-                        .iter()
-                        .find(|control| control.tappable() && control.says(label))
-                })
-                .or_else(|| controls.iter().find(|control| control.says_exactly(label)))
-                .or_else(|| controls.iter().find(|control| control.says(label)))
-                .map(|control| control.centre)
-        };
-        if let Some((x, y)) = find(&self.layout()?) {
+        // "Back" is the way back, and a reading screen keeps that on a bar
+        // out of sight. A page of prose with the word "back" in it is not
+        // it, so the page is not searched for the word until the bar has
+        // been called up and has not got it either.
+        let loosely = !label.trim().eq_ignore_ascii_case("back");
+        if let Some((x, y)) = aim(&self.layout()?, label, loosely) {
             return self.touch(x, y);
         }
         // A reading screen keeps its bar out of sight until the top of the
         // panel is touched, and Back is on the bar. A reader touches the top
         // and looks again, and so does this.
         self.reveal_bar()?;
-        let (x, y) =
-            find(&self.layout()?).ok_or_else(|| format!("nothing on the screen says {label:?}"))?;
+        let (x, y) = aim(&self.layout()?, label, true)
+            .ok_or_else(|| format!("nothing on the screen says {label:?}"))?;
         self.touch(x, y)
     }
 
@@ -1646,6 +1638,29 @@ fn parse_point(text: &str) -> Result<(i32, i32), String> {
     Ok((x, y))
 }
 
+/// Where a finger goes for `label`: a control that says exactly that, then
+/// one that carries it, a control that can be pressed before one that
+/// cannot. `loosely` is whether text that merely carries the label counts.
+fn aim(controls: &[Control], label: &str, loosely: bool) -> Option<(i32, i32)> {
+    controls
+        .iter()
+        .find(|control| control.tappable() && control.says_exactly(label))
+        .or_else(|| {
+            controls
+                .iter()
+                .filter(|_| loosely)
+                .find(|control| control.tappable() && control.says(label))
+        })
+        .or_else(|| controls.iter().find(|control| control.says_exactly(label)))
+        .or_else(|| {
+            controls
+                .iter()
+                .filter(|_| loosely)
+                .find(|control| control.says(label))
+        })
+        .map(|control| control.centre)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1911,6 +1926,34 @@ mod tests {
             lines: vec!["kobo connect zotero\u{2011}reader ~/\u{2060}Notes".into()],
         };
         assert!(command.says("kobo connect zotero-reader ~/Notes"));
+    }
+
+    #[test]
+    fn a_tap_on_back_is_not_a_tap_on_a_page_that_has_the_word_in_it() {
+        use super::{aim, Control};
+        let prose = Control {
+            kind: "Text".to_owned(),
+            rect: (0, 100, 1000, 300),
+            centre: (500, 250),
+            lines: vec!["we want to bring pure science back to researchers".to_owned()],
+            action: None,
+        };
+        let way_back = Control {
+            kind: "Back".to_owned(),
+            rect: (0, 0, 100, 100),
+            centre: (50, 50),
+            lines: Vec::new(),
+            action: Some(1),
+        };
+        // With the bar out of sight there is nothing to press, and the page
+        // is left alone so the bar can be called up.
+        assert_eq!(aim(&[prose.clone()], "Back", false), None);
+        assert_eq!(
+            aim(&[prose.clone(), way_back], "Back", false),
+            Some((50, 50))
+        );
+        // Any other label is still found in text that carries it.
+        assert_eq!(aim(&[prose], "pure science", true), Some((500, 250)));
     }
 
     #[test]

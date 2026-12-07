@@ -6,12 +6,15 @@
 //! stopped answering, and its owner had no way to tell the difference without
 //! pressing something. This is what goes up instead.
 //!
-//! It is the element tile from the logo, cobalt's symbol and atomic number in
-//! the same pixel lettering, laid over the metal itself: atoms packed the way
+//! It is the logo, the element tile with cobalt's symbol and atomic number and
+//! the rest of the name beside it in the same pixel lettering, laid over the
+//! metal itself: atoms packed the way
 //! cobalt packs them at room temperature, in hexagonal close packing, seen
 //! down the stacking axis so two layers show, the lower one sitting in the
-//! hollows of the upper. One small word under it says what the reader is
-//! doing.
+//! hollows of the upper. The whole name is spelt out rather than the tile
+//! alone, because a sleeping reader is also what people photograph, and a
+//! picture of one should say what it is running. One small word under it says
+//! what the reader is doing.
 //!
 //! Everything is computed rather than shipped as an image, because readers
 //! range from about a thousand to nearly two thousand pixels across and one
@@ -22,7 +25,7 @@
 
 use super::{draw_text_in, measure_text_in, Face, FontSize, Rect, Surface};
 
-/// The word under the tile.
+/// The word under the logo.
 pub const SLEEPING: &str = "Sleeping";
 
 /// The logo's blue, which is the platform's own accent. Each channel is
@@ -30,7 +33,7 @@ pub const SLEEPING: &str = "Sleeping";
 /// seventeenths), so it is drawn exactly rather than approximated.
 const COBALT_BLUE: [u8; 3] = super::Accent::Cobalt.shades().tint;
 
-/// The dark around the tile and between the atoms. Not pure black, which on a
+/// The dark around the logo and between the atoms. Not pure black, which on a
 /// panel full of sixteen-level grey reads as a hole rather than a shadow.
 const SHADOW: u8 = 17;
 
@@ -38,8 +41,21 @@ const SHADOW: u8 = 17;
 /// white so it stays a caption rather than a second headline.
 const CAPTION: u8 = 238;
 
-/// The tile in the logo's own units, 112 across and 111 down.
-const TILE: (usize, usize) = (112, 111);
+/// The band of a grey panel, which carries the rest of the name. The logo's
+/// blue shows as a middle grey that sits flat among the lit atoms; a dark
+/// band keeps the white letters on it as crisp as the ink ones on the tile,
+/// and is still light enough to stand clear of the shadow around it.
+const GREY_BAND: u8 = 68;
+
+/// The whole logo in its own units, 264 across and 111 down.
+const LOGO: (usize, usize) = (264, 111);
+
+/// How far the white tile reaches across the logo.
+const TILE_WIDTH: usize = 112;
+
+/// The frame the logo draws around itself in the band's colour, so the tile
+/// sits inside the band rather than beside it.
+const FRAME: usize = 4;
 
 /// The lettering of the tile, in the logo's units: left, top, width, height.
 ///
@@ -79,6 +95,44 @@ const LETTERING: [(usize, usize, usize, usize); 27] = [
     (72, 87, 16, 8),
 ];
 
+/// The rest of the name, white on the band, in the logo's units.
+const BALT: [(usize, usize, usize, usize); 30] = [
+    // b
+    (128, 39, 8, 8),
+    (128, 47, 8, 8),
+    (128, 55, 24, 8),
+    (128, 63, 8, 8),
+    (152, 63, 8, 8),
+    (128, 71, 8, 8),
+    (152, 71, 8, 8),
+    (128, 79, 8, 8),
+    (152, 79, 8, 8),
+    (128, 87, 24, 8),
+    // a
+    (168, 55, 24, 8),
+    (192, 63, 8, 8),
+    (168, 71, 32, 8),
+    (168, 79, 8, 8),
+    (192, 79, 8, 8),
+    (168, 87, 32, 8),
+    // l
+    (208, 39, 8, 8),
+    (208, 47, 8, 8),
+    (208, 55, 8, 8),
+    (208, 63, 8, 8),
+    (208, 71, 8, 8),
+    (208, 79, 8, 8),
+    (208, 87, 8, 8),
+    // t
+    (232, 39, 8, 8),
+    (232, 47, 8, 8),
+    (224, 55, 24, 8),
+    (232, 63, 8, 8),
+    (232, 71, 8, 8),
+    (232, 79, 8, 8),
+    (232, 87, 16, 8),
+];
+
 /// An ordered dither, so the shading of each atom comes out as a smooth
 /// gradient across the sixteen levels instead of as rings where one level
 /// gives way to the next.
@@ -87,8 +141,8 @@ const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 
 /// Draws the sleeping picture over the whole of `surface`.
 ///
 /// `colour` is whether the panel shows colour. On one that does the atoms are
-/// the logo's blue and so is the lettering; on a grey panel they are grey and
-/// the lettering is ink, as the logo is printed in one colour.
+/// the logo's blue and so are the band and the symbol; on a grey panel they
+/// are grey, the band dark and the symbol ink.
 pub fn draw_sleeping(surface: &mut Surface, colour: bool) {
     let (width, height) = (surface.width, surface.height);
     if width == 0 || height == 0 {
@@ -113,7 +167,7 @@ pub fn draw_sleeping(surface: &mut Surface, colour: bool) {
         }
     }
     surface.chroma = chroma;
-    draw_tile(surface, colour);
+    draw_logo(surface, colour);
     draw_caption(surface);
 }
 
@@ -122,7 +176,7 @@ struct Field {
     /// An atom's radius in pixels.
     radius: f32,
     /// The centre of the light, which sits a little above the middle so the
-    /// tile is lit and the word at the foot is on the dark.
+    /// logo is lit and the word at the foot is on the dark.
     centre: (f32, f32),
     /// How far the light reaches before it has fallen to nothing.
     reach: (f32, f32),
@@ -236,39 +290,47 @@ fn pixels(count: usize) -> f32 {
     f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
 
-/// Where the tile goes: its left and top, and the size of one logo unit.
-fn tile_place(width: usize, height: usize) -> (usize, usize, usize) {
-    // Half the width, in whole logo units so every letter's edge falls on a
-    // pixel boundary.
-    let unit = (width / 2 / TILE.0).max(1);
-    let left = width.saturating_sub(TILE.0 * unit) / 2;
-    let top = (height * 42 / 100).saturating_sub(TILE.1 * unit / 2);
+/// Where the logo goes: its left and top, and the size of one logo unit.
+fn logo_place(width: usize, height: usize) -> (usize, usize, usize) {
+    // At most four fifths of the width, in whole logo units so every letter's
+    // edge falls on a pixel boundary. That is three quarters or more of every
+    // panel Cobalt runs on.
+    let unit = (width * 4 / 5 / LOGO.0).max(1);
+    let left = width.saturating_sub(LOGO.0 * unit) / 2;
+    let top = (height * 42 / 100).saturating_sub(LOGO.1 * unit / 2);
     (left, top, unit)
 }
 
-fn draw_tile(surface: &mut Surface, colour: bool) {
-    let (left, top, unit) = tile_place(surface.width, surface.height);
+fn draw_logo(surface: &mut Surface, colour: bool) {
+    let (left, top, unit) = logo_place(surface.width, surface.height);
     let border = unit * 2;
     fill(
         surface,
         (left.saturating_sub(border), top.saturating_sub(border)),
-        (TILE.0 * unit + border * 2, TILE.1 * unit + border * 2),
+        (LOGO.0 * unit + border * 2, LOGO.1 * unit + border * 2),
         [SHADOW; 3],
     );
-    fill(
-        surface,
-        (left, top),
-        (TILE.0 * unit, TILE.1 * unit),
-        [u8::MAX; 3],
-    );
+    let band = if colour { COBALT_BLUE } else { [GREY_BAND; 3] };
     let ink = if colour { COBALT_BLUE } else { [0; 3] };
-    for (x, y, across, down) in LETTERING {
+    let paper = [u8::MAX; 3];
+    let mut put = |(x, y, across, down): (usize, usize, usize, usize), rgb| {
         fill(
             surface,
             (left + x * unit, top + y * unit),
             (across * unit, down * unit),
-            ink,
+            rgb,
         );
+    };
+    put((0, 0, LOGO.0, LOGO.1), band);
+    put(
+        (FRAME, FRAME, TILE_WIDTH - FRAME, LOGO.1 - FRAME * 2),
+        paper,
+    );
+    for letter in LETTERING {
+        put(letter, ink);
+    }
+    for letter in BALT {
+        put(letter, paper);
     }
 }
 
@@ -331,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn the_light_falls_on_the_tile_and_leaves_the_corners_dark() {
+    fn the_light_falls_on_the_logo_and_leaves_the_corners_dark() {
         let surface = drawn(false);
         let mean = |left: usize, top: usize| {
             let mut sum = 0_u32;
@@ -342,13 +404,13 @@ mod tests {
             }
             sum / 3600
         };
-        let (left, top, _) = tile_place(CLARA.0, CLARA.1);
-        let beside_the_tile = mean(left.saturating_sub(160), top);
+        let (left, top, _) = logo_place(CLARA.0, CLARA.1);
+        let beside_the_logo = mean(left.saturating_sub(80), top + 60);
         assert!(
-            mean(0, 0) < beside_the_tile / 2,
+            mean(0, 0) < beside_the_logo / 2,
             "the corners are not darker"
         );
-        assert!(mean(CLARA.0 - 60, CLARA.1 - 60) < beside_the_tile / 2);
+        assert!(mean(CLARA.0 - 60, CLARA.1 - 60) < beside_the_logo / 2);
     }
 
     #[test]
@@ -364,7 +426,7 @@ mod tests {
     #[test]
     fn the_lettering_is_ink_on_white_with_square_edges() {
         let surface = drawn(false);
-        let (left, top, unit) = tile_place(CLARA.0, CLARA.1);
+        let (left, top, unit) = logo_place(CLARA.0, CLARA.1);
         // Inside the top stroke of the C, and just above it on the tile.
         let stroke = (left + 30 * unit, top + 40 * unit);
         assert_eq!(grey_at(&surface, stroke.0, stroke.1), 0);
@@ -375,7 +437,7 @@ mod tests {
     #[test]
     fn a_colour_panel_gets_the_logos_blue_exactly_and_a_matching_grey_plane() {
         let surface = drawn(true);
-        let (left, top, unit) = tile_place(CLARA.0, CLARA.1);
+        let (left, top, unit) = logo_place(CLARA.0, CLARA.1);
         let index = (top + 40 * unit) * CLARA.0 + left + 30 * unit;
         let chroma = surface.chroma.as_ref().expect("a colour plane");
         assert_eq!(&chroma[index * 3..index * 3 + 3], &COBALT_BLUE);
@@ -389,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn the_word_is_written_on_the_dark_under_the_tile() {
+    fn the_word_is_written_on_the_dark_under_the_logo() {
         let surface = drawn(false);
         let from = CLARA.1 - CLARA.1 * 9 / 100;
         let lit = surface.pixels[from * CLARA.0..(from + 40) * CLARA.0]
@@ -400,12 +462,31 @@ mod tests {
     }
 
     #[test]
-    fn the_tile_keeps_whole_logo_units_on_every_panel_size() {
+    fn the_logo_keeps_whole_units_and_fills_most_of_every_panel() {
         for (width, height) in [(1072, 1448), (1264, 1680), (1404, 1872), (758, 1024)] {
-            let (left, top, unit) = tile_place(width, height);
+            let (left, top, unit) = logo_place(width, height);
             assert!(unit >= 1);
-            assert!(left + TILE.0 * unit <= width);
-            assert!(top + TILE.1 * unit <= height);
+            assert!(left + LOGO.0 * unit <= width);
+            assert!(top + LOGO.1 * unit <= height);
+            assert!(LOGO.0 * unit * 10 >= width * 6, "too small on {width}");
+        }
+    }
+
+    #[test]
+    fn the_rest_of_the_name_is_white_on_the_band() {
+        for colour in [false, true] {
+            let surface = drawn(colour);
+            let (left, top, unit) = logo_place(CLARA.0, CLARA.1);
+            // Inside the stem of the l, and in the band just left of it.
+            let stem = grey_at(&surface, left + 210 * unit, top + 60 * unit);
+            let band = grey_at(&surface, left + 204 * unit, top + 60 * unit);
+            assert_eq!(stem, u8::MAX);
+            let expected = if colour {
+                luminance(COBALT_BLUE)
+            } else {
+                GREY_BAND
+            };
+            assert_eq!(band, expected);
         }
     }
 

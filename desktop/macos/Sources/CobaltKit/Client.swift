@@ -30,6 +30,10 @@ public struct Patience: Equatable, Sendable {
     /// A picture is fetched from the project's site by the server the
     /// first time it is asked for, so it is allowed longer than a question.
     public var picture: TimeInterval = 30
+    /// A question or change the server puts to the reader over Wi-Fi and
+    /// waits for. Each command it runs there may take up to 45 seconds, and
+    /// a change runs two: the change, then a reading of what it came to.
+    public var overWifi: TimeInterval = 100
 
     public init() {}
 
@@ -39,6 +43,7 @@ public struct Patience: Equatable, Sendable {
         catalog = everything
         uploadSilence = everything
         picture = everything
+        overWifi = everything
     }
 }
 
@@ -267,6 +272,22 @@ public final class Client: Sendable {
         return try await (change("/api/reader/check", body) as JobStarted).job
     }
 
+    /// Whether a saved reader keeps Wi-Fi on in the Kobo reader, read from
+    /// the reader over Wi-Fi with `kobo session --status`.
+    public func readerWifi(_ reader: String?) async throws -> ReaderWifi {
+        var query: [String: String] = [:]
+        if let reader, !reader.isEmpty { query["reader"] = reader }
+        return try await ask("/api/reader/wifi", query, within: patience.overWifi)
+    }
+
+    /// Turns keeping Wi-Fi on in the Kobo reader on or off with `kobo
+    /// session --wifi-always-on`, and answers what the reader then says.
+    public func setReaderWifi(_ on: Bool, reader: String?) async throws -> ReaderWifi {
+        var body: [String: Field] = ["on": .flag(on)]
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await change("/api/reader/wifi/set", body, within: patience.overWifi)
+    }
+
     /// What `kobo report` writes, as text.
     public func report() async throws -> String {
         try await (ask("/api/report") as ReportAnswer).text
@@ -307,8 +328,8 @@ public final class Client: Sendable {
         }
     }
 
-    private func ask<Answer: Decodable>(_ path: String, _ query: [String: String] = [:]) async throws -> Answer {
-        try await send(request(path, query, method: "GET", within: patience.question))
+    private func ask<Answer: Decodable>(_ path: String, _ query: [String: String] = [:], within limit: TimeInterval? = nil) async throws -> Answer {
+        try await send(request(path, query, method: "GET", within: limit ?? patience.question))
     }
 
     private func change<Answer: Decodable>(_ path: String, _ body: [String: Field], within limit: TimeInterval? = nil) async throws -> Answer {

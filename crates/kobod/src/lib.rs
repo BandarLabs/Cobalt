@@ -3,6 +3,7 @@ pub mod fonts;
 pub mod navigation;
 pub mod notices;
 pub mod power;
+pub mod reader_settings;
 pub mod ssh_hardening;
 pub mod switcher;
 pub mod text_entry;

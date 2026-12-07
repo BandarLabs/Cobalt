@@ -104,7 +104,9 @@ through the same hook command a coding agent runs. Run
 
 The reader's screen changes while this runs. A run takes about half an hour;
 `kobo session --device IP --wifi-always-on on` and `--hold MINUTES` keep the
-reader on Wi-Fi and awake for it.
+reader on Wi-Fi and awake for it. Setup no longer turns Wi-Fi always on, so turn
+it off again afterwards with `--wifi-always-on off` unless the reader should stay
+reachable.
 
 For the real panel:
 

@@ -1740,6 +1740,31 @@ fn dev_session_parsing_is_exact_and_host_checked() {
     assert!(super::parse_dev_session(&[]).is_err());
 }
 
+#[test]
+fn session_help_lists_and_explains_the_wifi_and_sleep_settings() {
+    let help = super::unanswered_help(&["session".to_owned(), "--help".to_owned()])
+        .expect("session answers --help from its own usage");
+    for flag in [
+        "--wifi-always-on on|off",
+        "--sleep-after MINUTES|default",
+        "--keep-awake on|off",
+        "--hold [MINUTES]",
+        "--restore-reader-config",
+        "--status",
+    ] {
+        assert!(help.contains(flag), "{flag} is not listed:\n{help}");
+    }
+    // Each setting says what it does and that it lasts, since setup no
+    // longer turns either on for anybody.
+    assert!(help.contains("Costs battery"), "{help}");
+    assert!(help.contains("--sleep-after default  Put the Kobo reader's own"));
+    assert!(
+        help.contains("kobo setup never changes them back"),
+        "{help}"
+    );
+    assert!(!help.contains('\u{2014}'), "no em dashes in help");
+}
+
 #[cfg(feature = "device-write")]
 #[test]
 fn each_stage_maps_to_exactly_one_device_unlock() {
@@ -2383,7 +2408,7 @@ mod preparing {
         )
         .expect("declined cleanly");
         assert!(!volume.path.join(setup::INSTALL_FOLDER).exists());
-        assert!(!volume.path.join(setup::SETTINGS).exists());
+        assert!(!volume.path.join(kobod::reader_settings::SETTINGS).exists());
     }
 
     #[test]
@@ -2622,9 +2647,26 @@ mod preparing {
         assert!(plan.contains("save it the way"), "{plan}");
         assert!(plan.contains("kobo pair does"), "{plan}");
         assert!(plan.contains("close password login for root"), "{plan}");
-        for (section, key, value) in setup::SETTINGS_APPLIED {
-            assert!(plan.contains(&format!("{section}/{key}={value}")), "{plan}");
+        assert!(!plan.contains("ForceWifiOn"), "{plan}");
+        assert!(!plan.contains("AutoSleepMinutes"), "{plan}");
+        assert!(!plan.contains("Wi-Fi and sleep"), "{plan}");
+    }
+
+    #[test]
+    fn a_dry_run_on_a_reader_set_up_before_says_its_own_settings_go_back() {
+        let (reader, volume) = fresh_reader();
+        let record = volume.path.join(kobod::reader_settings::SETUP_RECORD);
+        std::fs::create_dir_all(record.parent().expect("state folder")).expect("state");
+        std::fs::write(&record, "{}").expect("record");
+        for words in [&["--dry-run"][..], &["--dry-run", "--undo"][..]] {
+            let parsed = parse_setup(&arguments(words)).expect("parse");
+            let plan = dry_run_plan(&parsed, &reader);
+            assert!(
+                plan.contains("would put back the reader's own Wi-Fi and sleep settings"),
+                "{plan}"
+            );
         }
+        assert!(record.exists(), "a dry run changes nothing");
     }
 
     #[test]
