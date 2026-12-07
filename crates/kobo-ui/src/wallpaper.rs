@@ -178,10 +178,12 @@ const CHOSEN_MAGIC: [u8; 4] = *b"CSP1";
 /// panel's size and already on the panel's levels: sixteen greys, and on a
 /// colour panel colours whose channels are multiples of seventeen.
 ///
-/// It is prepared when it is chosen, by Settings or by the computer, never
-/// when the reader goes to sleep. Sleep has to be quick and certain, and the
-/// runtime has no image decoder of its own: copying prepared pixels is the
-/// one thing that cannot fail half way or take seconds on a single core.
+/// It is prepared when it is chosen, by Settings or by the computer, not when
+/// the reader goes to sleep. Sleep has to be quick and certain, and copying
+/// prepared pixels is the one thing that cannot fail half way or take
+/// seconds on a single core. The one exception is the picture a reader
+/// shows before anything is chosen, which the runtime prepares once a
+/// session from the copy the release ships.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChosenPicture {
     pub width: usize,

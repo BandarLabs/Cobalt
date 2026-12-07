@@ -409,8 +409,10 @@ pub fn wallpapers(target: &Target) -> Result<Wallpapers, String> {
     };
     let chosen = record(CHOICE)?;
     Ok(Wallpapers {
+        // Nothing chosen yet is the first shipped picture, which is what
+        // the runtime shows then.
         chosen: if chosen.is_empty() {
-            COBALT.to_owned()
+            format!("{SHIPPED_PREFIX}{}", super::SHIPPED_WALLPAPERS[0].0)
         } else {
             chosen
         },

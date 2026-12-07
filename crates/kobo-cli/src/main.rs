@@ -7372,7 +7372,8 @@ fn wallpaper_members() -> Vec<package::Member> {
 }
 
 /// The pictures the release ships for a sleeping reader: file name, the
-/// title Settings shows, and the bytes.
+/// title Settings shows, and the bytes. The first is the one a reader shows
+/// until another is chosen.
 pub(crate) const SHIPPED_WALLPAPERS: [(&str, &str, &[u8]); 5] = [
     (
         "great-wave.jpg",
@@ -7380,24 +7381,24 @@ pub(crate) const SHIPPED_WALLPAPERS: [(&str, &str, &[u8]); 5] = [
         include_bytes!("../../../assets/wallpapers/great-wave.jpg"),
     ),
     (
-        "earthrise.jpg",
-        "Earthrise",
-        include_bytes!("../../../assets/wallpapers/earthrise.jpg"),
-    ),
-    (
-        "tetons-snake-river.jpg",
-        "The Tetons",
-        include_bytes!("../../../assets/wallpapers/tetons-snake-river.jpg"),
-    ),
-    (
-        "durer-rhinoceros.jpg",
-        "Rhinoceros",
-        include_bytes!("../../../assets/wallpapers/durer-rhinoceros.jpg"),
-    ),
-    (
         "dore-empyrean.jpg",
         "The Empyrean",
         include_bytes!("../../../assets/wallpapers/dore-empyrean.jpg"),
+    ),
+    (
+        "durer-melencolia.jpg",
+        "Melencolia I",
+        include_bytes!("../../../assets/wallpapers/durer-melencolia.jpg"),
+    ),
+    (
+        "apollo-11-liftoff.jpg",
+        "Apollo 11",
+        include_bytes!("../../../assets/wallpapers/apollo-11-liftoff.jpg"),
+    ),
+    (
+        "lange-migrant-mother.jpg",
+        "Migrant Mother",
+        include_bytes!("../../../assets/wallpapers/lange-migrant-mother.jpg"),
     ),
 ];
 

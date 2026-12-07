@@ -1997,6 +1997,7 @@ dependencies = [
  "kobo-app-store",
  "kobo-frame-plan",
  "kobo-hal",
+ "kobo-image",
  "kobo-json",
  "kobo-net",
  "kobo-policy",

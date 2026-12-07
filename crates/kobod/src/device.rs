@@ -136,6 +136,56 @@ fn chosen_sleeping_picture(settings_shelf: &Path) -> Option<kobo_ui::ChosenPictu
     kobo_ui::ChosenPicture::decode(&fs::read(path).ok()?)
 }
 
+/// The picture a reader shows asleep until the owner chooses one, among
+/// [`SHIPPED_WALLPAPERS`]. Settings and `kobo wallpaper` show it chosen then.
+const DEFAULT_WALLPAPER: &str = "great-wave.jpg";
+
+/// Where Settings keeps which picture the owner chose, under
+/// [`COBALT_ROOT`]. Its being there at all is what says a choice was made,
+/// Cobalt's own drawn picture included.
+const SLEEPING_CHOICE_FILE: &str = "state/settings/sleep-picture-choice";
+
+/// The default picture as last prepared, kept for the session so only the
+/// first sleep pays for decoding it.
+static DEFAULT_PREPARED: std::sync::Mutex<Option<(bool, kobo_ui::ChosenPicture)>> =
+    std::sync::Mutex::new(None);
+
+/// [`DEFAULT_WALLPAPER`] prepared for a `width` by `height` panel, when the
+/// owner has chosen nothing. Prepared here, borderless, rather than by
+/// Settings, because a reader that has never opened Settings sleeps too.
+fn default_sleeping_picture(
+    width: usize,
+    height: usize,
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    if Path::new(COBALT_ROOT).join(SLEEPING_CHOICE_FILE).exists() {
+        return None;
+    }
+    let mut kept = DEFAULT_PREPARED.lock().ok()?;
+    if let Some((kept_colour, picture)) = kept.as_ref() {
+        if *kept_colour == colour && picture.width == width && picture.height == height {
+            return Some(picture.clone());
+        }
+    }
+    let bytes = fs::read(
+        Path::new(COBALT_ROOT)
+            .join(SHIPPED_WALLPAPERS)
+            .join(DEFAULT_WALLPAPER),
+    )
+    .ok()?;
+    let panel = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    let prepared =
+        kobo_image::sleep::prepare(&bytes, panel, colour, kobo_image::sleep::Border::None).ok()?;
+    let picture = kobo_ui::ChosenPicture {
+        width,
+        height,
+        grey: prepared.grey().to_vec(),
+        colour: prepared.colour().map(<[u8]>::to_vec),
+    };
+    *kept = Some((colour, picture.clone()));
+    Some(picture)
+}
+
 /// Where Settings keeps the owner's choice of where the logo sits on their
 /// picture, under [`COBALT_ROOT`].
 const SLEEPING_LOGO_FILE: &str = "state/settings/sleep-picture-logo";
@@ -5775,7 +5825,8 @@ fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
     let colour = display.colour().is_some();
-    let chosen = chosen_sleeping_picture(&app_data_root("settings"));
+    let chosen = chosen_sleeping_picture(&app_data_root("settings"))
+        .or_else(|| default_sleeping_picture(surface.width, surface.height, colour));
     if !chosen.as_ref().is_some_and(|picture| {
         let place = kobo_ui::LogoPlace::from_kept(
             fs::read(Path::new(COBALT_ROOT).join(SLEEPING_LOGO_FILE))

@@ -34,11 +34,14 @@ pub const SHIPPED_PREFIX: &str = "cobalt.";
 /// titles. A file the release does not have is not offered.
 const SHIPPED: [(&str, &str); 5] = [
     ("cobalt.great-wave.jpg", "The Great Wave"),
-    ("cobalt.earthrise.jpg", "Earthrise"),
-    ("cobalt.tetons-snake-river.jpg", "The Tetons"),
-    ("cobalt.durer-rhinoceros.jpg", "Rhinoceros"),
     ("cobalt.dore-empyrean.jpg", "The Empyrean"),
+    ("cobalt.durer-melencolia.jpg", "Melencolia I"),
+    ("cobalt.apollo-11-liftoff.jpg", "Apollo 11"),
+    ("cobalt.lange-migrant-mother.jpg", "Migrant Mother"),
 ];
+/// The picture a reader shows until the owner chooses another, which the
+/// runtime prepares for itself. The first of [`SHIPPED`].
+pub const DEFAULT: &str = SHIPPED[0].0;
 /// Frame's list of its photos, for their names.
 const FRAME_MANIFEST: &str = "frame.manifest.v1";
 /// The largest picture read, the same bound Frame keeps on its photos.
@@ -167,7 +170,8 @@ impl Picker {
     #[must_use]
     pub fn summary(&self) -> String {
         match self.chosen.as_deref() {
-            None | Some(COBALT) => "Cobalt".to_owned(),
+            None => SHIPPED[0].1.to_owned(),
+            Some(COBALT) => "Cobalt".to_owned(),
             Some(name) if name.starts_with(SHIPPED_PREFIX) => SHIPPED
                 .iter()
                 .find(|(shipped, _)| *shipped == name)
@@ -207,7 +211,7 @@ impl Picker {
             StoreResult::Loaded {
                 value: Some(value), ..
             } => String::from_utf8_lossy(value).trim().to_owned(),
-            _ => COBALT.to_owned(),
+            _ => DEFAULT.to_owned(),
         });
         self.turn_to_chosen();
         true
@@ -346,7 +350,7 @@ impl Picker {
             return screen.text("Reading the pictures on this reader.").build();
         };
         let preparing = self.preparing();
-        let chosen = self.chosen.as_deref().unwrap_or(COBALT);
+        let chosen = self.chosen.as_deref().unwrap_or(DEFAULT);
         if self.offers_choices() {
             let fit = FIT_CHOICES
                 .iter()
@@ -857,6 +861,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_where_nothing_was_chosen_shows_the_great_wave_as_chosen() {
+        let mut picker = Picker::default();
+        assert_eq!(picker.summary(), "The Great Wave");
+        picker.on_load(
+            CHOICE,
+            &StoreResult::Loaded {
+                key: CHOICE.to_owned(),
+                value: None,
+            },
+        );
+        assert_eq!(picker.chosen.as_deref(), Some(DEFAULT));
+        assert_eq!(DEFAULT, "cobalt.great-wave.jpg");
+        assert_eq!(picker.summary(), "The Great Wave");
+    }
+
+    #[test]
     fn something_that_is_not_a_picture_is_not_prepared() {
         assert!(prepare(b"not a picture", (1072, 1448), false, Fit::Fill, 47).is_none());
     }
@@ -884,7 +904,7 @@ mod tests {
         picker.on_shelf(
             &mut context,
             &StoreResult::Shelf(vec![
-                ("cobalt.earthrise.jpg".to_owned(), 10),
+                ("cobalt.durer-melencolia.jpg".to_owned(), 10),
                 ("cobalt.great-wave.jpg".to_owned(), 10),
                 ("cobalt.unknown.jpg".to_owned(), 10),
                 ("frame.ab12.png".to_owned(), 10),
@@ -904,7 +924,7 @@ mod tests {
             [
                 "cobalt",
                 "cobalt.great-wave.jpg",
-                "cobalt.earthrise.jpg",
+                "cobalt.durer-melencolia.jpg",
                 "picture-tree.jpg",
                 "frame.ab12.png"
             ]
