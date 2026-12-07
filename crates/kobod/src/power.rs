@@ -239,6 +239,143 @@ impl Power {
     }
 }
 
+/// Where the owner's choice to sleep in place is kept, under Cobalt's folder.
+/// A file of its own, so writing it cannot disturb any other setting.
+pub const SLEEP_IN_PLACE_FILE: &str = "state/power/sleep-in-place";
+
+/// Whether the owner has chosen to have the reader sleep under Cobalt rather
+/// than be handed back to sleep. Off unless the file says `on`, because it
+/// is new and has been measured on one reader.
+#[must_use]
+pub fn sleep_in_place_chosen(root: &std::path::Path) -> bool {
+    std::fs::read_to_string(root.join(SLEEP_IN_PLACE_FILE))
+        .is_ok_and(|text| text.trim().eq_ignore_ascii_case("on"))
+}
+
+/// Why the kernel is not put to sleep in place this time. Each one sends the
+/// reader back to the stock software to sleep, as before.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InPlace {
+    /// The owner has not chosen it, or this reader cannot do it.
+    NotHere,
+    /// Earlier sleeps kept ending with nobody there, so this session stopped
+    /// trusting them.
+    Spent,
+    /// The battery does not say it is discharging. Suspending a `MediaTek`
+    /// reader on a cable is reported to hang its kernel, and a full battery
+    /// on a charger and a charger holding for temperature both say something
+    /// other than discharging.
+    NotOnBattery,
+}
+
+/// Whether this sleep may happen in place. Only a battery that says, in so
+/// many words, that it is discharging, with no cable seen, lets it: an
+/// unknown is a cable as far as this is concerned.
+///
+/// # Errors
+///
+/// [`InPlace`] naming the first reason it may not.
+pub fn may_sleep_in_place(
+    available: bool,
+    spent: bool,
+    battery_status: Option<&str>,
+    external: Option<bool>,
+    usb: Option<bool>,
+) -> Result<(), InPlace> {
+    if !available {
+        Err(InPlace::NotHere)
+    } else if spent {
+        Err(InPlace::Spent)
+    } else if battery_status != Some("Discharging") || external != Some(false) || usb == Some(true)
+    {
+        Err(InPlace::NotOnBattery)
+    } else {
+        Ok(())
+    }
+}
+
+/// How soon after waking a press of the power button is taken to be the
+/// press that woke it. The kernel reports that press only once it is awake,
+/// and read as an ordinary press its release would put the reader straight
+/// back to sleep.
+pub const WAKING_PRESS_MILLIS: u64 = 2_000;
+
+/// How long a reader that woke with nobody there stays awake before it
+/// sleeps again.
+pub const UNEXPECTED_WAKE_MILLIS: u64 = 15_000;
+
+/// Unexpected wakes in a row after which this session stops sleeping in
+/// place and hands the reader back to sleep instead.
+pub const UNEXPECTED_WAKE_LIMIT: u32 = 20;
+
+/// What to do about a reader that woke with nobody there.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Again {
+    Sleep,
+    /// Too many in a row: stop sleeping in place for this session.
+    GiveUp,
+}
+
+/// Watches a reader that has just woken from sleep in place.
+///
+/// The kernel wakes for a clock, a charger, a cover or the power button, and
+/// with the radios off it should not wake for anything else. A wake nobody
+/// follows with a press, a touch, a key or the cover is taken to be one of
+/// the others, and the reader sleeps again shortly after, so a stray wake
+/// costs seconds of battery rather than the hour of the idle limit.
+#[derive(Debug, Default)]
+pub struct WakeWatch {
+    woke_at: Option<u64>,
+    owner_seen: bool,
+    unexpected: u32,
+}
+
+impl WakeWatch {
+    pub fn woke(&mut self, now: u64) {
+        self.woke_at = Some(now);
+        self.owner_seen = false;
+    }
+
+    /// Whether a press of the power button at `now` is the one that woke the
+    /// reader, to be spent on waking it. Only the first press counts, so a
+    /// second press soon after is an ordinary one.
+    pub fn waking_press(&mut self, now: u64) -> bool {
+        let waking = !self.owner_seen
+            && self
+                .woke_at
+                .is_some_and(|at| now.saturating_sub(at) < WAKING_PRESS_MILLIS);
+        if waking {
+            self.owner();
+        }
+        waking
+    }
+
+    /// Somebody used the reader, so the wake was theirs.
+    pub fn owner(&mut self) {
+        self.owner_seen = true;
+        self.unexpected = 0;
+    }
+
+    /// Whether the reader should sleep again at `now`, asked once per pass.
+    pub fn due(&mut self, now: u64) -> Option<Again> {
+        let woke_at = self.woke_at?;
+        if self.owner_seen {
+            self.woke_at = None;
+            return None;
+        }
+        if now.saturating_sub(woke_at) < UNEXPECTED_WAKE_MILLIS {
+            return None;
+        }
+        self.woke_at = None;
+        self.unexpected += 1;
+        Some(if self.unexpected > UNEXPECTED_WAKE_LIMIT {
+            Again::GiveUp
+        } else {
+            Again::Sleep
+        })
+    }
+}
+
 /// One physical press can cancel preparation or request handback, never both.
 #[derive(Debug, Default)]
 pub struct Button {
@@ -413,6 +550,89 @@ mod tests {
         );
         assert!(!power.entered(1));
         assert_eq!(power.wake(WakeReason::Scheduled), None);
+    }
+
+    #[test]
+    fn sleeping_in_place_is_off_until_the_owner_writes_on() {
+        let root = std::env::temp_dir().join(format!("kobo-sleep-choice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!sleep_in_place_chosen(&root));
+        let file = root.join(SLEEP_IN_PLACE_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "off\n").unwrap();
+        assert!(!sleep_in_place_chosen(&root));
+        std::fs::write(&file, "on\n").unwrap();
+        assert!(sleep_in_place_chosen(&root));
+    }
+
+    #[test]
+    fn only_a_reader_that_says_it_is_discharging_with_no_cable_sleeps_in_place() {
+        let on_battery = |status| may_sleep_in_place(true, false, status, Some(false), Some(false));
+        assert_eq!(on_battery(Some("Discharging")), Ok(()));
+        for status in [Some("Charging"), Some("Full"), Some("Not charging"), None] {
+            assert_eq!(on_battery(status), Err(InPlace::NotOnBattery));
+        }
+        let discharging = Some("Discharging");
+        assert_eq!(
+            may_sleep_in_place(true, false, discharging, None, None),
+            Err(InPlace::NotOnBattery)
+        );
+        assert_eq!(
+            may_sleep_in_place(true, false, discharging, Some(false), Some(true)),
+            Err(InPlace::NotOnBattery)
+        );
+        assert_eq!(
+            may_sleep_in_place(false, false, discharging, Some(false), None),
+            Err(InPlace::NotHere)
+        );
+        assert_eq!(
+            may_sleep_in_place(true, true, discharging, Some(false), None),
+            Err(InPlace::Spent)
+        );
+    }
+
+    #[test]
+    fn the_press_that_woke_the_reader_is_spent_on_waking_it_and_the_next_is_not() {
+        let mut watch = WakeWatch::default();
+        assert!(!watch.waking_press(10), "no wake, no waking press");
+        watch.woke(1_000);
+        assert!(watch.waking_press(1_300));
+        assert!(
+            !watch.waking_press(1_600),
+            "a second press is the owner's own"
+        );
+        watch.woke(5_000);
+        assert!(!watch.waking_press(5_000 + WAKING_PRESS_MILLIS));
+    }
+
+    #[test]
+    fn a_wake_nobody_follows_sleeps_again_and_too_many_give_up() {
+        let mut watch = WakeWatch::default();
+        let mut now = 0;
+        for _ in 0..UNEXPECTED_WAKE_LIMIT {
+            watch.woke(now);
+            assert_eq!(watch.due(now + UNEXPECTED_WAKE_MILLIS - 1), None);
+            assert_eq!(watch.due(now + UNEXPECTED_WAKE_MILLIS), Some(Again::Sleep));
+            assert_eq!(
+                watch.due(now + 2 * UNEXPECTED_WAKE_MILLIS),
+                None,
+                "asked once"
+            );
+            now += 100_000;
+        }
+        watch.woke(now);
+        assert_eq!(watch.due(now + UNEXPECTED_WAKE_MILLIS), Some(Again::GiveUp));
+    }
+
+    #[test]
+    fn an_owner_who_touches_the_reader_after_it_wakes_keeps_it_awake_and_resets_the_count() {
+        let mut watch = WakeWatch::default();
+        watch.woke(0);
+        assert_eq!(watch.due(UNEXPECTED_WAKE_MILLIS), Some(Again::Sleep));
+        watch.woke(100_000);
+        watch.owner();
+        assert_eq!(watch.due(100_000 + UNEXPECTED_WAKE_MILLIS), None);
+        assert_eq!(watch.unexpected, 0);
     }
 
     #[test]
