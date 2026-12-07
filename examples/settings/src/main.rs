@@ -37,6 +37,11 @@ const AUTO_APPS: &str = "auto-apps";
 /// under in Settings' own saved state. The runtime reads that key at each
 /// sleep, so the switch needs no request of its own.
 const SLEEP_IN_PLACE: &str = "sleep-in-place";
+/// What the reader does when the owner has not chosen, kept beside the
+/// choice by the runtime: `on` where sleeping in place is proven on this kind
+/// of reader, `off` where it is not. Settings cannot tell the kinds apart
+/// itself, and the switch has to show what the reader will really do.
+const SLEEP_IN_PLACE_DEFAULT: &str = "sleep-in-place-default";
 /// The two answers of the update channel list. Choosing the one that is not
 /// current asks for confirmation first; choosing the current one does nothing.
 const CHANNEL_STABLE: &str = "channel-stable";
@@ -153,14 +158,19 @@ const fn sleep_summary(on: bool) -> &'static str {
     }
 }
 
-/// Reads the kept choice the way the runtime does: `on` in any case, with
-/// space around it, and nothing else, is on.
-fn sleep_chosen(kept: Option<&[u8]>) -> bool {
-    kept.is_some_and(|bytes| {
-        String::from_utf8_lossy(bytes)
-            .trim()
-            .eq_ignore_ascii_case("on")
-    })
+/// Reads a kept word the way the runtime does: `on` or `off` in any case,
+/// with space around it. Anything else, nothing kept included, is no choice,
+/// and the reader's default stands.
+fn sleep_kept(kept: Option<&[u8]>) -> Option<bool> {
+    let text = String::from_utf8_lossy(kept?);
+    let word = text.trim();
+    if word.eq_ignore_ascii_case("on") {
+        Some(true)
+    } else if word.eq_ignore_ascii_case("off") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 const fn channel_name(channel: UpdateChannel) -> &'static str {
@@ -203,6 +213,15 @@ enum View {
     TimeZone,
     /// One region's cities, by its place in `REGIONS`.
     TimeZoneCities(usize),
+}
+
+/// What the owner's kept word for sleeping in place says.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SleepChoice {
+    /// They chose, on or off.
+    Chosen(bool),
+    /// They have not, so the reader's default stands.
+    Unchosen,
 }
 
 /// Where the last tap on the sleep switch stands.
@@ -635,6 +654,13 @@ struct Settings {
     /// has answered, so the switch is drawn from what is kept rather than a
     /// guess a tap would then contradict.
     sleep_in_place: Option<bool>,
+    /// The owner's own choice as last read. `None` until the saved state
+    /// has answered.
+    sleep_choice: Option<SleepChoice>,
+    /// What the reader does without a choice, once the runtime's note of it
+    /// has been read. A note that is missing or unreadable is off, which is
+    /// what every reader did before there was a note.
+    sleep_default: Option<bool>,
     sleep_save: SleepSave,
     light: LightState,
     light_step: Option<LightStep>,
@@ -2973,6 +2999,7 @@ impl KoboApp for Settings {
         } else if action == action_id(BATTERY) {
             self.view = View::Battery;
             context.device().read_battery_detail();
+            context.store().load(SLEEP_IN_PLACE_DEFAULT);
             context.store().load(SLEEP_IN_PLACE);
             self.show(context);
         } else if action == action_id(LIGHT) {
@@ -3247,15 +3274,33 @@ impl KoboApp for Settings {
 
     /// A choice that cannot be read draws no switch, as an update choice the
     /// runtime would not read draws none.
+    ///
+    /// The switch is drawn once both the choice and the reader's default
+    /// have answered, so a reader that sleeps in place by default never
+    /// shows off for a moment and then on.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
-        if key != SLEEP_IN_PLACE {
-            return;
-        }
-        if let StoreResult::Loaded { value, .. } = result {
-            self.sleep_in_place = Some(sleep_chosen(value.as_deref()));
-            if self.sleep_save == SleepSave::Refused {
-                self.sleep_save = SleepSave::Settled;
+        match (key, result) {
+            (SLEEP_IN_PLACE, StoreResult::Loaded { value, .. }) => {
+                self.sleep_choice = Some(
+                    sleep_kept(value.as_deref()).map_or(SleepChoice::Unchosen, SleepChoice::Chosen),
+                );
+                if self.sleep_save == SleepSave::Refused {
+                    self.sleep_save = SleepSave::Settled;
+                }
             }
+            (SLEEP_IN_PLACE_DEFAULT, result) => {
+                self.sleep_default = Some(matches!(
+                    result,
+                    StoreResult::Loaded { value, .. } if sleep_kept(value.as_deref()) == Some(true)
+                ));
+            }
+            _ => return,
+        }
+        if let (Some(choice), Some(default)) = (self.sleep_choice, self.sleep_default) {
+            self.sleep_in_place = Some(match choice {
+                SleepChoice::Chosen(on) => on,
+                SleepChoice::Unchosen => default,
+            });
             self.show(context);
         }
     }
@@ -7949,6 +7994,24 @@ mod tests {
             .collect()
     }
 
+    /// Answers a load of one of the sleep keys with what is kept there.
+    fn load_sleep(
+        settings: &mut Settings,
+        context: &mut kobo_sdk::Context,
+        key: &str,
+        kept: Option<&str>,
+    ) {
+        use kobo_sdk::KoboApp;
+        settings.on_load(
+            context,
+            key,
+            kobo_sdk::StoreResult::Loaded {
+                key: key.to_owned(),
+                value: kept.map(|word| word.as_bytes().to_vec()),
+            },
+        );
+    }
+
     fn saved_answer() -> kobo_sdk::StoreResult {
         kobo_sdk::StoreResult::Saved {
             key: super::SLEEP_IN_PLACE.to_owned(),
@@ -7961,19 +8024,22 @@ mod tests {
         let mut settings = Settings::default();
         let mut context = kobo_sdk::Context::default();
         settings.on_action(&mut context, action_id(super::BATTERY));
-        assert!(context.take_commands().iter().any(|command| matches!(
-            command,
-            kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Load { key })
-                if key == "sleep-in-place"
-        )));
-        settings.on_load(
+        let loads: Vec<String> = context
+            .take_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Load { key }) => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(loads, ["sleep-in-place-default", "sleep-in-place"]);
+        load_sleep(
+            &mut settings,
             &mut context,
-            super::SLEEP_IN_PLACE,
-            kobo_sdk::StoreResult::Loaded {
-                key: super::SLEEP_IN_PLACE.to_owned(),
-                value: None,
-            },
+            super::SLEEP_IN_PLACE_DEFAULT,
+            None,
         );
+        load_sleep(&mut settings, &mut context, super::SLEEP_IN_PLACE, None);
         assert_eq!(
             sleep_switch(&settings.battery()),
             Some((
@@ -8025,13 +8091,19 @@ mod tests {
             kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
         );
         assert_eq!(sleep_switch(&settings.battery()), None);
-        settings.on_load(
+        load_sleep(
+            &mut settings,
             &mut context,
             super::SLEEP_IN_PLACE,
-            kobo_sdk::StoreResult::Loaded {
-                key: super::SLEEP_IN_PLACE.to_owned(),
-                value: Some(b"on\n".to_vec()),
-            },
+            Some("on\n"),
+        );
+        // Nor before the reader's default has answered as well.
+        assert_eq!(sleep_switch(&settings.battery()), None);
+        load_sleep(
+            &mut settings,
+            &mut context,
+            super::SLEEP_IN_PLACE_DEFAULT,
+            None,
         );
         assert_eq!(
             sleep_switch(&settings.battery()).map(|switch| switch.2),
@@ -8077,16 +8149,80 @@ mod tests {
     #[test]
     fn the_kept_choice_is_read_the_way_the_runtime_reads_it() {
         for (kept, on) in [
-            (None, false),
-            (Some(&b"on"[..]), true),
-            (Some(&b" ON\n"[..]), true),
-            (Some(&b"off"[..]), false),
-            (Some(&b"onward"[..]), false),
-            (Some(&b""[..]), false),
-            (Some(&[0xff, 0xfe][..]), false),
+            (None, None),
+            (Some(&b"on"[..]), Some(true)),
+            (Some(&b" ON\n"[..]), Some(true)),
+            (Some(&b"off"[..]), Some(false)),
+            (Some(&b" Off\n"[..]), Some(false)),
+            (Some(&b"onward"[..]), None),
+            (Some(&b""[..]), None),
+            (Some(&[0xff, 0xfe][..]), None),
         ] {
-            assert_eq!(super::sleep_chosen(kept), on, "{kept:?}");
+            assert_eq!(super::sleep_kept(kept), on, "{kept:?}");
         }
+    }
+
+    #[test]
+    fn with_no_choice_made_the_switch_shows_what_the_reader_does_by_default() {
+        for (default, on) in [(Some("on"), true), (Some("off"), false), (None, false)] {
+            let mut settings = Settings {
+                view: View::Battery,
+                ..Settings::default()
+            };
+            let mut context = kobo_sdk::Context::default();
+            load_sleep(
+                &mut settings,
+                &mut context,
+                super::SLEEP_IN_PLACE_DEFAULT,
+                default,
+            );
+            load_sleep(&mut settings, &mut context, super::SLEEP_IN_PLACE, None);
+            assert_eq!(
+                sleep_switch(&settings.battery()).map(|switch| (switch.1, switch.2)),
+                Some((super::sleep_summary(on).to_owned(), on)),
+                "{default:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn turning_off_a_reader_that_sleeps_in_place_by_default_keeps_off_and_it_stays_off() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings {
+            view: View::Battery,
+            ..Settings::default()
+        };
+        let mut context = kobo_sdk::Context::default();
+        load_sleep(
+            &mut settings,
+            &mut context,
+            super::SLEEP_IN_PLACE_DEFAULT,
+            Some("on"),
+        );
+        load_sleep(&mut settings, &mut context, super::SLEEP_IN_PLACE, None);
+        settings.on_action(&mut context, action_id(super::SLEEP_IN_PLACE));
+        assert_eq!(
+            saved(&mut context),
+            [("sleep-in-place".to_owned(), "off".to_owned())]
+        );
+        settings.on_save(&mut context, super::SLEEP_IN_PLACE, saved_answer());
+        // Opened again later, the owner's off wins over the reader's on.
+        load_sleep(
+            &mut settings,
+            &mut context,
+            super::SLEEP_IN_PLACE_DEFAULT,
+            Some("on"),
+        );
+        load_sleep(
+            &mut settings,
+            &mut context,
+            super::SLEEP_IN_PLACE,
+            Some("off"),
+        );
+        assert_eq!(
+            sleep_switch(&settings.battery()).map(|switch| switch.2),
+            Some(false)
+        );
     }
 
     #[test]

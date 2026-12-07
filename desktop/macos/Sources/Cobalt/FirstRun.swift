@@ -229,25 +229,33 @@ struct SavedReaders: View {
                     .padding(.bottom, 8)
                 ForEach(store.saved) { link in
                     Divider().overlay(Paper.rule)
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(link.name)
-                            .font(Paper.serif(17))
-                        if link.volume != nil {
-                            Text("Connected")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        } else if let place = store.reader.onWifi[link.name] {
-                            Text(wifi(place))
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(link.name)
+                                .font(Paper.serif(17))
+                            if link.volume != nil {
+                                Text("Connected")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            } else if let place = store.reader.onWifi[link.name] {
+                                Text(wifi(place))
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Button("Rename…") { Questions.askToRename(link.name, store: store) }
+                                .accessibilityLabel("Rename \(link.name)")
+                            Button("Forget…") { Questions.askToForget(link.name, store: store) }
+                                .accessibilityLabel("Forget \(link.name)")
                         }
-                        Spacer(minLength: 8)
-                        Button("Rename…") { Questions.askToRename(link.name, store: store) }
-                            .accessibilityLabel("Rename \(link.name)")
-                        Button("Forget…") { Questions.askToForget(link.name, store: store) }
-                            .accessibilityLabel("Forget \(link.name)")
+                        .controlSize(.small)
+                        // The setting is read and changed over Wi-Fi, so only a
+                        // reader found there is asked. One plugged in has the
+                        // switch on its own page, above this list.
+                        if link.volume == nil, case .at = store.reader.onWifi[link.name] {
+                            KeepWifiOn(name: link.name)
+                        }
                     }
-                    .controlSize(.small)
                     .padding(.vertical, 9)
                 }
                 Divider().overlay(Paper.rule)

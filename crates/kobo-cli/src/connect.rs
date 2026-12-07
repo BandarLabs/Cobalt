@@ -74,10 +74,11 @@ The device did not answer. In order of how often each one is the cause:
      'kobo setup': it enables that server, installs Cobalt, and ejects. The
      server starts at the next restart, so restart the reader afterwards.
 
-Once it answers, 'kobo session --device <ip> --wifi-always-on on' stops the
-reader powering the radio down while you work, and 'kobo session --device <ip>
---keep-awake on' stops it suspending. Both are reversible and both clear on a
-reboot.";
+Cobalt does not need the reader kept awake: what this computer sends waits
+until the reader answers. To reach it without touching it, 'kobo session
+--device <ip> --wifi-always-on on' keeps its Wi-Fi on while it is awake, which
+costs battery and stays until you turn it off, and 'kobo session --device <ip>
+--keep-awake on' stops it sleeping for two minutes.";
 
 /// This computer's own address on the network the reader is on.
 ///

@@ -529,7 +529,7 @@ pub const CLARA_BW_395: DeviceProfile = DeviceProfile {
     // leftover process for `wlan0`, leaving Wi-Fi down until a reboot. This
     // profile was left at `false` when the reap landed for the N365, so the
     // fix never ran on the refreshed hardware that needed it just as much.
-    hand_back: HandBack::RestartReader,
+    hand_back: HandBack::Reboot,
     reap_nickel_supplicant: true,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -602,7 +602,7 @@ pub const CLARA_HD_376: DeviceProfile = DeviceProfile {
     kernel_release: "4.1.15-00136-g12655eaaef89",
     write_ready: true,
     leftover_radio_daemons: &[],
-    hand_back: HandBack::RestartReader,
+    hand_back: HandBack::Reboot,
     reap_nickel_supplicant: false,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -625,7 +625,7 @@ pub const CLARA_COLOUR_393: DeviceProfile = DeviceProfile {
     serial_prefix: "N367",
     write_ready: true,
     leftover_radio_daemons: &[],
-    hand_back: HandBack::RestartReader,
+    hand_back: HandBack::Reboot,
     reap_nickel_supplicant: false,
     colour_panel: true,
     front_light: LightLayout::Aggregate,
@@ -684,7 +684,7 @@ pub const CLARA_2E_386: DeviceProfile = DeviceProfile {
     kernel_release: "4.1.15",
     write_ready: true,
     leftover_radio_daemons: &[],
-    hand_back: HandBack::RestartReader,
+    hand_back: HandBack::Reboot,
     reap_nickel_supplicant: false,
     colour_panel: false,
     ..CLARA_HD_376
@@ -750,7 +750,7 @@ pub const ELIPSA_2E_389: DeviceProfile = DeviceProfile {
     // N605 / 4.38.23697: issue #91 traces the detached owner colliding with
     // Nickel's replacement. The measured reap restores scanning/association.
     // This does not initialize the MediaTek driver or touch Bluetooth.
-    hand_back: HandBack::RestartReader,
+    hand_back: HandBack::Reboot,
     reap_nickel_supplicant: true,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -849,7 +849,7 @@ pub const LIBRA_2_388: DeviceProfile = DeviceProfile {
     // a normal hand-back, and the clean recovery after the leftover one was
     // killed during a live session.
     leftover_radio_daemons: &["/bin/wpa_supplicant"],
-    hand_back: HandBack::RestartReader,
+    hand_back: HandBack::Reboot,
     reap_nickel_supplicant: true,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -949,7 +949,7 @@ pub const LIBRA_COLOUR_390: DeviceProfile = DeviceProfile {
     // radio on i.MX6SLL; this is a MediaTek device whose Wi-Fi stack is shared
     // with Bluetooth and known to behave differently.
     leftover_radio_daemons: &[],
-    hand_back: HandBack::RestartReader,
+    hand_back: HandBack::Reboot,
     reap_nickel_supplicant: false,
     colour_panel: true,
     front_light: LightLayout::Aggregate,
@@ -964,7 +964,7 @@ pub const LIBRA_COLOUR_390_446: DeviceProfile = DeviceProfile {
     firmware_versions: &["4.46.23836"],
     write_ready: true,
     leftover_radio_daemons: &["/bin/wpa_supplicant"],
-    hand_back: HandBack::RestartReader,
+    hand_back: HandBack::Reboot,
     reap_nickel_supplicant: true,
     ..LIBRA_COLOUR_390
 };
@@ -1086,7 +1086,7 @@ pub const LIBRA_H2O_384: DeviceProfile = DeviceProfile {
     // is specific to its wpa_supplicant behaviour and this is older, different
     // firmware on the same SoC family.
     leftover_radio_daemons: &[],
-    hand_back: HandBack::RestartReader,
+    hand_back: HandBack::Reboot,
     reap_nickel_supplicant: false,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -1182,7 +1182,7 @@ pub const NIA_382: DeviceProfile = DeviceProfile {
     write_ready: true,
     // Unmeasured on this device.
     leftover_radio_daemons: &[],
-    hand_back: HandBack::RestartReader,
+    hand_back: HandBack::Reboot,
     reap_nickel_supplicant: false,
     colour_panel: false,
     front_light: LightLayout::Aggregate,
@@ -1613,8 +1613,13 @@ pub struct DeviceProfile {
     /// Cobalt. A synced reboot reaches the stock reader in about the same
     /// time, keeps the menu, and cuts nothing off mid-write.
     ///
-    /// Per profile, like every other measured fact here: models whose reader
-    /// restarts cleanly keep the faster hand-back.
+    /// Every model reboots, not only the one measured. Readers on other
+    /// models reported Cobalt vanishing from the menu with nothing else gone,
+    /// which is what this reset leaves behind, and the firmware that brought
+    /// it ships across the range. A reboot costs a few seconds against a
+    /// restart; a menu switched off costs the owner a reinstall. Kept per
+    /// profile so a model shown to restart cleanly on every firmware it runs
+    /// can have the restart back.
     pub hand_back: HandBack,
     /// Whether Nickel's leftover `wpa_supplicant` is stopped before hand-back.
     ///
@@ -2443,18 +2448,13 @@ fn compare_identity(blockers: &mut Vec<String>, name: &str, expected: &str, actu
 
 #[cfg(test)]
 mod tests {
-    /// Only the hardware measured resetting on a second Nickel start reboots
-    /// to hand back; every other model keeps the quicker restart.
+    /// A second Nickel start in one boot can reset the reader and switch
+    /// its menu off, so no supported model is handed back that way.
     #[test]
-    fn only_the_measured_clara_bw_hardware_reboots_to_hand_back() {
-        use super::{HandBack, CLARA_BW_391, SUPPORTED_PROFILES, TOLINO_SHINE_5_T302};
-        assert_eq!(CLARA_BW_391.hand_back, HandBack::Reboot);
-        // The same board under another name, built from the same profile.
-        assert_eq!(TOLINO_SHINE_5_T302.hand_back, HandBack::Reboot);
+    fn every_supported_model_reboots_to_hand_back() {
+        use super::{HandBack, SUPPORTED_PROFILES};
         for profile in SUPPORTED_PROFILES {
-            if profile.id != CLARA_BW_391.id && profile.id != TOLINO_SHINE_5_T302.id {
-                assert_eq!(profile.hand_back, HandBack::RestartReader, "{}", profile.id);
-            }
+            assert_eq!(profile.hand_back, HandBack::Reboot, "{}", profile.id);
         }
     }
 

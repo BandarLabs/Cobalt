@@ -251,6 +251,16 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/reader/wifi",
+        handle: reader_wifi,
+    },
+    Route {
+        method: "POST",
+        path: "/api/reader/wifi/set",
+        handle: set_reader_wifi,
+    },
+    Route {
+        method: "GET",
         path: "/api/report",
         handle: report,
     },
@@ -2213,6 +2223,139 @@ fn check_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         None,
         || {},
     )
+}
+
+/// The saved reader a Wi-Fi question or change is for, by the same rule
+/// [`check_reader`] uses: the one named, which has to be in the store, or the
+/// only one there is.
+///
+/// A question with no reader to put it to is answered as not found, the way
+/// every question here answers something that is not there. A change is
+/// refused as a check is.
+fn wifi_reader(machine: &Machine, named: Option<&str>, question: bool) -> Result<String, Response> {
+    let saved = saved_readers(machine);
+    let not_found = |message: &str| Response::refusal(404, "Not Found", "not_found", message);
+    match (
+        named.filter(|name| !name.is_empty()),
+        saved.readers.as_slice(),
+    ) {
+        (Some(name), _) => match saved.find(name) {
+            Some(reader) => Ok(reader.nickname.clone()),
+            None if question => Err(not_found("No reader is saved under that name.")),
+            None => Err(bad("No reader is saved under that name.")),
+        },
+        (None, [only]) => Ok(only.nickname.clone()),
+        (None, []) => {
+            let message = "No reader is saved on this computer, so there is none to ask. \
+                           Installing Cobalt from Reader saves one.";
+            Err(if question {
+                not_found(message)
+            } else {
+                conflict("refused", message)
+            })
+        }
+        (None, _) => Err(bad("Name the reader.")),
+    }
+}
+
+/// Runs `kobo session` for a saved reader and waits for it, answering what
+/// it printed or the refusal that says why it could not.
+fn session_command(machine: &Machine, name: &str, flags: &[&str]) -> Result<String, Response> {
+    let output = std::process::Command::new(&machine.program)
+        .args(["session", "--reader", name])
+        .args(flags)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    // The command's own category for a reader it could not reach, which is
+    // the trouble an owner can do something about.
+    if output.status.code() == Some(i32::from(console::EXIT_TARGET)) {
+        return Err(Response::refusal(
+            502,
+            "Bad Gateway",
+            "unreachable",
+            super::reasons::SILENT,
+        ));
+    }
+    Err(failed(&format!(
+        "The reader's Wi-Fi setting could not be read or changed. {}",
+        console::display(String::from_utf8_lossy(&output.stderr).trim())
+    )))
+}
+
+/// The Wi-Fi setting as `kobo session --status` reports it.
+///
+/// `unset` and `false` are both off, because a reader with no setting keeps
+/// its own default, and that default lets Wi-Fi go. Anything the status could
+/// not read is null rather than a guess the window would draw as fact.
+fn wifi_json(said: &str) -> Value {
+    let line = |name: &str| {
+        said.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(':').map(str::trim))
+    };
+    let on = match line("ForceWifiOn") {
+        Some(value) if value.eq_ignore_ascii_case("true") => json!(true),
+        Some(value) if value.eq_ignore_ascii_case("false") || value == "unset" => json!(false),
+        _ => Value::Null,
+    };
+    let pending_restart = match line("ForceWifiOn_pending_restart") {
+        Some("yes") => json!(true),
+        Some("no") => json!(false),
+        _ => Value::Null,
+    };
+    json!({
+        "on": on,
+        "supported": line("ForceWifiOn_supported") == Some("yes"),
+        "pending_restart": pending_restart,
+    })
+}
+
+/// `GET /api/reader/wifi`: whether a saved reader keeps Wi-Fi on while it
+/// is awake, from what `kobo session --status` reads on it. Reading it
+/// changes nothing, on the reader or here.
+fn reader_wifi(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let named = request.head.query("reader");
+    let name = match wifi_reader(&shared.machine, named.as_deref(), true) {
+        Ok(name) => name,
+        Err(refusal) => return refusal,
+    };
+    match session_command(&shared.machine, &name, &["--status"]) {
+        Ok(said) => Response::ok(&wifi_json(&said)),
+        Err(refusal) => refusal,
+    }
+}
+
+/// `POST /api/reader/wifi/set`: turns Wi-Fi always on or off on a saved reader
+/// with `kobo session --wifi-always-on`, then answers as the question does.
+///
+/// It is exactly the command, so it deletes the record an older setup kept
+/// and the owner's choice is never put back by a later session. It does not
+/// restart the reader. Cobalt reads the setting each time the reader would
+/// sleep, and the Kobo reader at its next start, which `pending_restart`
+/// says is still to come.
+fn set_reader_wifi(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let Some(on) = body.get("on").and_then(Value::as_bool) else {
+        return bad("Say whether Wi-Fi stays on, as true or false.");
+    };
+    let name = match wifi_reader(&shared.machine, text(&body, "reader"), false) {
+        Ok(name) => name,
+        Err(refusal) => return refusal,
+    };
+    let switch = if on { "on" } else { "off" };
+    if let Err(refusal) = session_command(&shared.machine, &name, &["--wifi-always-on", switch]) {
+        return refusal;
+    }
+    match session_command(&shared.machine, &name, &["--status"]) {
+        Ok(said) => Response::ok(&wifi_json(&said)),
+        Err(refusal) => refusal,
+    }
 }
 
 /// `GET /api/report`: the snapshot `kobo report` writes for a helper, as

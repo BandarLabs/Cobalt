@@ -1692,6 +1692,140 @@ fn a_saved_reader_is_checked_by_its_name_and_a_computer_with_none_saved_checks_n
     assert_eq!(desk.commands().len(), 2);
 }
 
+/// What `kobo session --status` prints about Wi-Fi always on, for the
+/// stand-in to print in its place.
+#[cfg(unix)]
+fn wifi_status(value: &str, supported: &str, pending: &str) -> String {
+    format!(
+        "wake_lock: \nForceWifiOn_supported: {supported}\nForceWifiOn: {value}\n\
+         ForceWifiOn_pending_restart: {pending}\nAutoSleepMinutes_supported: yes\n\
+         AutoSleepMinutes: unset\nAutoSleepMinutes_pending_restart: unknown\n"
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn the_wifi_question_is_what_the_session_status_says_and_unset_is_off() {
+    let (running, desk) = running("wifi-question");
+    let page = running.open();
+    // With no reader saved there is nothing to ask, and nothing is run.
+    let reply = page.get("/api/reader/wifi");
+    assert_eq!((reply.status, reply.kind().as_str()), (404, "not_found"));
+    assert!(desk.commands().is_empty());
+
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for (said, on, pending) in [
+        (wifi_status("true", "yes", "yes"), json!(true), json!(true)),
+        (
+            wifi_status("false", "yes", "no"),
+            json!(false),
+            json!(false),
+        ),
+        (
+            wifi_status("unset", "yes", "unknown"),
+            json!(false),
+            Value::Null,
+        ),
+        (String::new(), Value::Null, Value::Null),
+    ] {
+        std::fs::write(desk.root.join("kobo.stdout"), &said).expect("said");
+        let reply = page.get("/api/reader/wifi");
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let answer = reply.json();
+        assert_eq!(answer["on"], on, "{said}");
+        assert_eq!(answer["pending_restart"], pending, "{said}");
+        assert_eq!(answer["supported"], json!(!said.is_empty()), "{said}");
+    }
+    assert!(desk
+        .commands()
+        .iter()
+        .all(|line| line == "session --reader kobo --status"));
+
+    // A name that is not saved never reaches the command line.
+    let reply = page.get("/api/reader/wifi?reader=attic");
+    assert_eq!(reply.status, 404);
+    assert_eq!(desk.commands().len(), 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn turning_wifi_always_on_runs_the_session_command_and_answers_what_the_reader_now_says() {
+    let (running, desk) = running("wifi-change");
+    let page = running.open();
+    let reply = page.post("/api/reader/wifi/set", &json!({ "on": true }).to_string());
+    assert_eq!((reply.status, reply.kind().as_str()), (409, "refused"));
+
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    save(&desk, "N365Z9Y8X7W6V", "study");
+    for refused in [
+        json!({ "on": true }),
+        json!({ "on": "yes", "reader": "kobo" }),
+        json!({ "reader": "kobo" }),
+        json!({ "on": true, "reader": "kobo; sync" }),
+    ] {
+        let reply = page.post("/api/reader/wifi/set", &refused.to_string());
+        assert_eq!(reply.status, 400, "{refused}");
+    }
+    assert!(desk.commands().is_empty());
+
+    std::fs::write(
+        desk.root.join("kobo.stdout"),
+        wifi_status("true", "yes", "yes"),
+    )
+    .expect("said");
+    let reply = page.post(
+        "/api/reader/wifi/set",
+        &json!({ "on": true, "reader": "study" }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.json(),
+        json!({ "on": true, "supported": true, "pending_restart": true })
+    );
+    let reply = page.post(
+        "/api/reader/wifi/set",
+        &json!({ "on": false, "reader": "study" }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    // The change is the command itself, which deletes the record an older
+    // setup kept, and the answer is a fresh status. Nothing restarts.
+    assert_eq!(
+        desk.commands(),
+        [
+            "session --reader study --wifi-always-on on",
+            "session --reader study --status",
+            "session --reader study --wifi-always-on off",
+            "session --reader study --status",
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_that_does_not_answer_is_refused_as_unreachable_for_wifi() {
+    let (running, desk) = running("wifi-silent");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    std::fs::write(desk.root.join("kobo.status"), "3").expect("status");
+    let reply = page.get("/api/reader/wifi");
+    assert_eq!((reply.status, reply.kind().as_str()), (502, "unreachable"));
+    assert!(reply.error().starts_with("The reader did not answer."));
+    let reply = page.post("/api/reader/wifi/set", &json!({ "on": true }).to_string());
+    assert_eq!((reply.status, reply.kind().as_str()), (502, "unreachable"));
+    // A change that failed is not followed by a status that would look like
+    // an answer.
+    assert_eq!(desk.commands().len(), 2);
+
+    std::fs::write(desk.root.join("kobo.status"), "1").expect("status");
+    let reply = page.post("/api/reader/wifi/set", &json!({ "on": true }).to_string());
+    assert_eq!((reply.status, reply.kind().as_str()), (500, "failed"));
+    assert!(
+        reply.error().contains("said on the error stream"),
+        "{}",
+        reply.error()
+    );
+}
+
 #[test]
 fn the_report_is_the_one_the_command_writes_and_asking_for_it_starts_nothing() {
     let (running, desk) = running("report");

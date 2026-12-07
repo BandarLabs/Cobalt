@@ -436,6 +436,26 @@ public struct ReportAnswer: Decodable, Equatable, Sendable {
     public var text: String
 }
 
+/// Whether a saved reader keeps Wi-Fi on in the Kobo reader, as the reader
+/// itself said over Wi-Fi.
+public struct ReaderWifi: Decodable, Equatable, Sendable {
+    /// Nil when the reader answered and the setting could not be read, which
+    /// is drawn as not knowing rather than as off.
+    public var on: Bool?
+    /// False on firmware without the setting, where writing it would look
+    /// like it worked and change nothing.
+    public var supported: Bool
+    /// True when the setting has been changed and the Kobo reader has not
+    /// started since, so it has not read the change yet.
+    public var pendingRestart: Bool?
+
+    public init(on: Bool?, supported: Bool, pendingRestart: Bool?) {
+        self.on = on
+        self.supported = supported
+        self.pendingRestart = pendingRestart
+    }
+}
+
 public struct Ejected: Decodable, Equatable, Sendable {
     public var ejected: Bool
 }
