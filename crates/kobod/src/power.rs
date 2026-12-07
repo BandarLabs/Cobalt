@@ -276,12 +276,13 @@ pub enum InPlace {
     /// The owner asked the stock reader to keep Wi-Fi on, with `kobo session
     /// --wifi-always-on`, so the reader stays reachable. Sleeping in place
     /// switches Wi-Fi off and would take it off the network for as long as it
-    /// slept, which is the one thing that switch is for.
+    /// slept, which is the one thing that switch is for. The runtime rests
+    /// the reader instead, without the kernel, radios left on.
     WifiKeptOn,
     /// A developer session holds the reader awake with a kernel wake lock,
     /// through `kobo session --keep-awake` or `--hold`. The kernel would
-    /// refuse every request to sleep, so the radios would go down for nothing
-    /// before the reader handed back anyway.
+    /// refuse every request to sleep, so the radios would go down for nothing.
+    /// The runtime rests the reader instead, which keeps the hold.
     KeptAwake,
 }
 
@@ -298,9 +299,9 @@ pub const DEVELOPER_WAKE_LOCK: &str = "kobo-sdk-dev";
 
 /// Whether something the owner set to keep the reader reachable rules out
 /// sleeping in place, from the stock reader's settings and the kernel's wake
-/// locks as read. The reader then hands back to sleep as it did before this
-/// existed, so neither setting means anything different with sleep in place
-/// switched on.
+/// locks as read. The reader then rests without the kernel, radios left as
+/// they are, so neither setting means anything different with sleep in place
+/// switched on and the power button never restarts the reader over one.
 ///
 /// # Errors
 ///

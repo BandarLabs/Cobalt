@@ -5031,11 +5031,17 @@ fn host_applications(
                     source.usb,
                 )
                 .and_then(|()| kept_reachable());
-                // A cable rules out the kernel's sleep but not resting, so
-                // it does not send the reader back to sleep under the stock
-                // software either; on a Clara BW that is a restart.
-                let stays =
-                    in_place.is_ok() || in_place == Err(kobod::power::InPlace::NotOnBattery);
+                // A cable, or the owner keeping the reader reachable, rules
+                // out the kernel's sleep but not resting, so neither sends
+                // the reader back to sleep under the stock software; on a
+                // Clara BW that is a restart.
+                let stays = matches!(
+                    in_place,
+                    Ok(())
+                        | Err(kobod::power::InPlace::NotOnBattery
+                            | kobod::power::InPlace::WifiKeptOn
+                            | kobod::power::InPlace::KeptAwake)
+                );
                 if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
                     if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
                         (effect, kernel_sleep.as_ref())
@@ -5046,10 +5052,11 @@ fn host_applications(
                         // On a cable the kernel is not asked at all: suspending
                         // a MediaTek reader there is reported to hang it, and
                         // with the battery being charged there is nothing a
-                        // real sleep would save. The reader rests instead,
-                        // and if the cable comes out while it rests, it goes
-                        // on to sleep properly.
-                        let rested = if on_battery() {
+                        // real sleep would save. Nor while the owner keeps the
+                        // reader reachable, since sleeping takes it off the
+                        // network. The reader rests instead, and once neither
+                        // holds while it rests, it goes on to sleep properly.
+                        let rested = if free_to_sleep() {
                             None
                         } else {
                             Some(rest_here(
@@ -5064,7 +5071,7 @@ fn host_applications(
                         let slept_here = match rested {
                             Some(Rested::Woke(rested)) => Slept::Rested(rested),
                             Some(Rested::Stopping) => Slept::Wanted,
-                            None | Some(Rested::Unplugged) => sleep_here(
+                            None | Some(Rested::Free) => sleep_here(
                                 kernel,
                                 display,
                                 whole_screen,
@@ -5440,8 +5447,9 @@ fn reconnect_after_sleep(wifi: &kobo_hal::wifi::Wifi) {
 enum Rested {
     /// The power button was pressed, after this long.
     Woke(Duration),
-    /// The cable came out, so the reader can now sleep properly.
-    Unplugged,
+    /// The cable came out, or the hold keeping the reader reachable ended,
+    /// so it can now sleep properly.
+    Free,
     /// The runtime was asked to stop, and the request is waiting for the
     /// loop.
     Stopping,
@@ -5453,16 +5461,21 @@ enum Rested {
 /// are expected to be quiet.
 const REST_HOLD_LIMIT: usize = 4096;
 
-/// How often a rest looks at the cable.
+/// How often a rest looks at the cable and at what keeps the reader
+/// reachable.
 const REST_LOOK: Duration = Duration::from_secs(2);
 
-/// Rests on a cable: the sleeping picture, the light off, touch and page
-/// buttons ignored, until the power button is pressed or the cable comes out.
+/// Rests without the kernel: the sleeping picture, the light off, touch and
+/// page buttons ignored, until the power button is pressed or the reader is
+/// free to sleep properly.
 ///
-/// The kernel is not asked to sleep, because on a cable that is reported to
-/// hang a `MediaTek` reader, and the battery is being charged anyway. Before
-/// this, a press of the power button on a cable handed the reader back to the
-/// stock software to sleep, which on a Clara BW meant restarting it.
+/// For a reader on a cable, because suspending a `MediaTek` reader there is
+/// reported to hang it, and the battery is being charged anyway. And for one
+/// the owner is keeping reachable, with always-on Wi-Fi or a developer hold,
+/// because sleeping would take it off the network. Before this, a press of
+/// the power button in either case handed the reader back to the stock
+/// software to sleep, which on a Clara BW meant restarting it, and a restart
+/// also dropped the hold it was meant to honour.
 ///
 /// The loop is paused, as it is while the kernel sleeps. What arrives for it
 /// meanwhile other than input is held and given back in order when the rest
@@ -5525,8 +5538,8 @@ fn rest_here(
         }
         if looked.elapsed() >= REST_LOOK {
             looked = Instant::now();
-            if on_battery() {
-                break Rested::Unplugged;
+            if free_to_sleep() {
+                break Rested::Free;
             }
         }
     };
@@ -5610,6 +5623,12 @@ fn kept_reachable() -> Result<(), kobod::power::InPlace> {
         &fs::read_to_string(kobod::power::READER_SETTINGS).unwrap_or_default(),
         &fs::read_to_string(kobod::power::WAKE_LOCKS).unwrap_or_default(),
     )
+}
+
+/// Whether the reader may sleep properly now: on its battery alone, with
+/// nothing the owner set keeping it reachable.
+fn free_to_sleep() -> bool {
+    on_battery() && kept_reachable().is_ok()
 }
 
 /// Whether the reader is still on its battery alone, read afresh.
