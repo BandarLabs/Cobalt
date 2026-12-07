@@ -1,4 +1,4 @@
-# sweep: --bare
+# sweep: --bare needs https://export.arxiv.org/api/query
 # Keep for offline puts a paper and its figures on the reader. The library
 # counts it, it opens with no network, its place is kept, and Remove from
 # library takes it off again.

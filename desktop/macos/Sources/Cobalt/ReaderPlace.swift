@@ -221,6 +221,14 @@ private struct OneReader: View {
             Sections {
                 notices(advice)
                 about(advice)
+                // The setting is changed over Wi-Fi under the name this
+                // computer saved the reader as, so a reader never saved has
+                // no switch.
+                if reader.cobalt != nil, let name = savedName {
+                    Section {
+                        KeepWifiOn(name: name)
+                    }
+                }
                 if reader.cobalt != nil, !store.dictionary.unknownToServer {
                     DictionariesSection(reader: reader)
                 }
@@ -231,6 +239,10 @@ private struct OneReader: View {
 
     private var linking: Bool { store.needsLinking(reader) }
     private var locked: Bool { reader.writable == false }
+
+    private var savedName: String? {
+        reader.savedAs ?? store.saved.first { $0.volume == reader.volume }?.name
+    }
 
     /// A reader in order is its facts and its buttons. A sentence is added
     /// only when something cannot be done, and it is the reason.
@@ -417,6 +429,12 @@ struct SavedReaders: View {
                         }
                     }
                     .contextMenu { choices(for: link) }
+                    // The setting is read and changed over Wi-Fi, so only a
+                    // reader found there is asked. One plugged in has the
+                    // switch on its own page, above this list.
+                    if link.volume == nil, case .at = store.reader.onWifi[link.name] {
+                        KeepWifiOn(name: link.name)
+                    }
                 }
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
@@ -453,6 +471,68 @@ struct SavedReaders: View {
         case .missing: return "Not found on this Wi-Fi"
         case nil: return nil
         }
+    }
+}
+
+/// Whether the Kobo reader keeps Wi-Fi on while the reader is idle in it.
+///
+/// Setup no longer turns this on, because Cobalt wakes back into itself and
+/// sends wait until the reader answers. An owner who wants sends to arrive
+/// while the reader sits in the Kobo reader can still choose it here. The
+/// state is read from the reader each time the row appears, and the switch
+/// only offers a change when that reading succeeded.
+struct KeepWifiOn: View {
+    @EnvironmentObject private var store: Companion
+    var name: String
+
+    private static let title = "Keep Wi-Fi on"
+
+    private var setting: WifiSetting? { store.reader.wifi[name] }
+
+    private var read: ReaderWifi? {
+        if case .read(let wifi) = setting { return wifi }
+        return nil
+    }
+
+    /// Why the switch cannot be changed now, in the words the place already
+    /// uses for a reader that does not answer.
+    private var reason: String? {
+        switch setting {
+        case .unread(let sentence): return sentence
+        case .read(let wifi) where !wifi.supported: return "This reader's firmware has no such setting."
+        case .read(let wifi) where wifi.on == nil: return "The reader answered, and the setting could not be read."
+        default: return nil
+        }
+    }
+
+    /// What the switch does, and when a change is still waiting for the
+    /// Kobo reader to start, that too.
+    private var said: String {
+        let what = "Lets sends arrive while the reader is idle in the Kobo reader. Uses more battery."
+        guard read?.pendingRestart == true else { return what }
+        return what + " Takes effect the next time the Kobo reader starts."
+    }
+
+    var body: some View {
+        Group {
+            if setting == nil || setting == .reading {
+                LabeledContent(Self.title) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Reading the Wi-Fi setting")
+                }
+            } else {
+                Toggle(isOn: Binding(
+                    get: { read?.on ?? false },
+                    set: { on in Task { await store.setWifi(on, of: name) } }
+                )) {
+                    Text(Self.title)
+                    Text(reason ?? said)
+                }
+                .disabled(store.reader.wifiChanging || read?.supported != true || read?.on == nil)
+            }
+        }
+        .task(id: name) { await store.readWifi(of: name) }
     }
 }
 

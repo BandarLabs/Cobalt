@@ -1158,7 +1158,7 @@ fn installed_manifest_checked(
     if !kobo_protocol::valid_app_id(id) || kobo_app_store::is_public_reserved_app_id(id) {
         return Err(DeviceError::InvalidInput);
     }
-    recover_interrupted_transaction(root, id, key)?;
+    recover_interrupted_transaction_checked(root, id, key, check)?;
     let directory = apps_root(root).join(id);
     if !safe_directory(&directory)? {
         return Err(DeviceError::NotFound);
@@ -1244,6 +1244,26 @@ fn recover_interrupted_transaction(
     id: &str,
     key: &Ed25519PublicKey,
 ) -> Result<(), DeviceError> {
+    recover_interrupted_transaction_checked(root, id, key, Check::Full)
+}
+
+/// Puts back a verified earlier copy when the live folder is missing or does
+/// not pass `check`.
+///
+/// A listing asks with [`Check::Listing`], so a live folder beside a kept
+/// previous copy is judged the way the listing judges every other folder:
+/// signature, manifest and binary length. Every update keeps the copy it
+/// replaced, so with the full check the launcher's first listing read and
+/// hashed every installed binary, about ten seconds on a single-core reader
+/// before its first screen. A binary damaged without changing its length is
+/// still caught, by the full check launch makes before running it, which
+/// recovers from the earlier copy at that point.
+fn recover_interrupted_transaction_checked(
+    root: &Path,
+    id: &str,
+    key: &Ed25519PublicKey,
+    check: Check,
+) -> Result<(), DeviceError> {
     let apps = apps_root(root);
     let current = apps.join(id);
     let removed = apps.join(format!("{id}.removed"));
@@ -1266,7 +1286,12 @@ fn recover_interrupted_transaction(
     if !safe_directory(&removed)? && !safe_directory(&apps.join(format!("{id}.prev")))? {
         return Ok(());
     }
-    if safe_directory(&current)? && read_installed_manifest(&current, id, key).is_ok() {
+    let current_holds = safe_directory(&current)?
+        && match check {
+            Check::Full => read_installed_manifest(&current, id, key).is_ok(),
+            Check::Listing => read_listed_manifest(&current, id, key).is_ok(),
+        };
+    if current_holds {
         return Ok(());
     }
     for suffix in ["removed", "prev"] {
@@ -2552,6 +2577,46 @@ mod tests {
         binary.pop();
         fs::write(&binary_path, &binary).expect("truncate");
         assert_eq!(installed_using(&root, &key), Err(DeviceError::Integrity));
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_kept_earlier_copy_leaves_the_listing_to_measure_and_launch_to_roll_back() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        // Installed twice, so the first copy is kept beside the live one, as
+        // every update leaves it.
+        for _ in 0..2 {
+            install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        }
+        let apps = apps_root(&root);
+        assert!(apps.join("word-count.prev").is_dir());
+        let binary_path = app_binary(&root, "word-count");
+        let mut binary = fs::read(&binary_path).expect("binary");
+        binary[0] ^= 1;
+        fs::write(&binary_path, &binary).expect("flip one byte");
+
+        // The listing judges the live copy by its length, as it does every
+        // other, so it neither reads the bytes nor swaps the copies.
+        let listed = installed_using(&root, &key).expect("listing");
+        assert!(listed.iter().any(|app| app.id == "word-count"));
+        assert!(apps.join("word-count.prev").is_dir());
+        assert_eq!(fs::read(&binary_path).expect("still live"), binary);
+
+        // Launch reads them, finds the damage and puts the earlier copy back.
+        assert!(resolve_using(&root, "word-count", &key).is_ok());
+        assert_ne!(fs::read(&binary_path).expect("restored"), binary);
+        assert!(!apps.join("word-count.prev").exists());
         let _ignored = fs::remove_dir_all(root);
     }
 

@@ -357,6 +357,35 @@ fn value_ioctl(file: &File, request: u64, value: c_int) -> io::Result<()> {
     }
 }
 
+/// The board-control device on Kobo's i.MX and Allwinner readers.
+///
+/// Their Wi-Fi chip has no power node of its own the way the `MediaTek` chip
+/// does. Its supply is switched either by loading and unloading a small
+/// kernel module or, on boards that ship without that module, through this
+/// device. Sleeping in place needs the supply off, because a chip left
+/// powered either refuses the suspend or wakes the reader from it.
+#[cfg(feature = "device-write")]
+pub mod ntx_io {
+    use super::{c_int, io, File};
+
+    /// Where the device is.
+    pub const PATH: &str = "/dev/ntx_io";
+
+    /// The request that switches the Wi-Fi chip's supply. Not an encoded
+    /// request number: the vendor driver switches on the bare number and
+    /// takes the state by value.
+    const WIFI_POWER: u64 = 208;
+
+    /// Switches the Wi-Fi chip's supply on or off.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel's error when the device refuses the request.
+    pub fn set_wifi_power(device: &File, on: bool) -> io::Result<()> {
+        super::value_ioctl(device, WIFI_POWER, c_int::from(on))
+    }
+}
+
 /// Sending signals to a process this program did not create.
 ///
 /// This exists for exactly one purpose: asking the stock reader to exit so the

@@ -438,6 +438,68 @@ fn a_backup_with_a_file_that_changed_since_is_refused_before_the_reader_is_touch
     let _ = fs::remove_dir_all(base);
 }
 
+/// A backup of a lived-in reader whose manifest line for `path` has been
+/// rewritten by `change`, or dropped when it gives nothing back.
+fn backup_with_line(name: &str, path: &str, change: impl Fn(&str) -> Option<String>) -> PathBuf {
+    let base = scratch(name);
+    let (volume, installation) = reader(&base);
+    lived_in(&installation, &Published::offering(&[("feeds", "1.2.0")]));
+    let folder = base.join("backup");
+    backup::from_volume_using(&volume, &folder, &key()).expect("backup");
+    let manifest = folder.join(backup::MANIFEST);
+    let text = fs::read_to_string(&manifest).expect("manifest");
+    let suffix = format!("\t{path}");
+    assert!(text.lines().any(|line| line.ends_with(&suffix)), "{text}");
+    let rewritten: String = text
+        .lines()
+        .filter_map(|line| {
+            if line.ends_with(&suffix) {
+                change(line)
+            } else {
+                Some(line.to_owned())
+            }
+        })
+        .map(|line| line + "\n")
+        .collect();
+    fs::write(&manifest, rewritten).expect("rewrite the manifest");
+    folder
+}
+
+#[test]
+fn a_manifest_row_with_a_broken_size_stops_the_restore_before_anything_changes() {
+    let folder = backup_with_line("broken-size", "secrets/feeds.token", |line| {
+        Some(line.replacen("\t5\t", "\t5x\t", 1))
+    });
+    let refused = hold(&folder).err().expect("refused");
+    assert!(
+        refused.contains("cannot read") && refused.contains("nothing was restored"),
+        "{refused}"
+    );
+    let _ = fs::remove_dir_all(folder.parent().expect("base"));
+}
+
+#[test]
+fn a_file_the_manifest_does_not_list_stops_the_restore_before_anything_changes() {
+    let folder = backup_with_line("lost-line", "secrets/feeds.token", |_| None);
+    let refused = hold(&folder).err().expect("refused");
+    assert!(
+        refused.contains("feeds.token is in the backup but not in its manifest"),
+        "{refused}"
+    );
+    let _ = fs::remove_dir_all(folder.parent().expect("base"));
+}
+
+#[test]
+fn a_backup_a_file_browser_has_looked_at_still_checks_out() {
+    let folder = backup_with_line("looked-at", "secrets/feeds.token", |line| {
+        Some(line.to_owned())
+    });
+    fs::write(folder.join("secrets/.DS_Store"), b"view settings").expect("leftover");
+    fs::write(folder.join("secrets/._feeds.token"), b"other half").expect("leftover");
+    hold(&folder).expect("the backup still checks out");
+    let _ = fs::remove_dir_all(folder.parent().expect("base"));
+}
+
 #[test]
 fn a_backup_from_before_programs_were_left_out_restores_every_app_as_it_was() {
     let entries = [

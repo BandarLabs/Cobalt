@@ -1908,7 +1908,9 @@ kobo devices --subnet 192.168.1
 ```
 
 A device also stops answering a few minutes after anybody stops touching it.
-Two settings hold it open while you work, and both clear on a reboot:
+Two settings hold it open while you work. The wake lock clears by itself; Wi-Fi
+always on stays until you turn it off with `--wifi-always-on off`, and costs
+battery while it is on:
 
 ```sh
 kobo session --device <address> --wifi-always-on on

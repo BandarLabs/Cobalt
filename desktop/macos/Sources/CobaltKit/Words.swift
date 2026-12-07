@@ -163,7 +163,6 @@ public enum FirstRun {
                 "Cobalt is copied onto the reader's storage, beside your books.",
                 "An entry named Cobalt is added to the reader's own menu.",
                 "This computer, and no other, is allowed to manage the reader over Wi-Fi.",
-                "The reader is set to stay awake and on Wi-Fi for longer, so it can be reached.",
                 "Your books and the reader's own software are left as they are.",
             ]
     }

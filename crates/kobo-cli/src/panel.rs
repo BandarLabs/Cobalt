@@ -230,8 +230,8 @@ pub(crate) fn run_remote_shell_waking(
     }
     Err(format!(
         "{remote} did not answer in {CONNECT_ATTEMPTS} attempts: {last}\n\
-         'kobo session --device' with --wifi-always-on on stops the reader powering \
-         its radio down while you work."
+         'kobo session --device' with --wifi-always-on on keeps the reader's Wi-Fi on \
+         while it is awake, until you turn it off again."
     ))
 }
 
