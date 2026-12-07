@@ -92,6 +92,15 @@ impl Fit {
             Self::Whole => "whole",
         }
     }
+
+    /// How a picture meets the panel, with a border `mat` wide when it has
+    /// one.
+    const fn border(self, mat: u32) -> kobo_image::sleep::Border {
+        match self {
+            Self::Fill => kobo_image::sleep::Border::None,
+            Self::Whole => kobo_image::sleep::Border::White(mat),
+        }
+    }
 }
 
 /// The page's two turns.
@@ -734,83 +743,32 @@ fn thumbnail_box(context: &Context) -> (u32, u32) {
 fn thumbnail(bytes: &[u8], context: &Context, fit: Fit) -> Option<(Vec<u8>, u32, u32)> {
     let (width, height) = thumbnail_box(context);
     let decoded = kobo_image::decode(bytes).ok()?;
-    let picture = match fit {
-        Fit::Fill => decoded.cover(width, height).ok()?,
-        Fit::Whole => {
-            // The border at the thumbnail's scale, so it keeps its share.
-            let panel = u32::try_from(context.metrics().width).unwrap_or(1).max(1);
-            let mat = u32::try_from(context.metrics().screen_margin()).unwrap_or(0) * width / panel;
-            bordered(&decoded, (width, height), mat.max(1)).ok()?
-        }
-    };
+    // The border at the thumbnail's scale, so it keeps its share.
+    let panel = u32::try_from(context.metrics().width).unwrap_or(1).max(1);
+    let mat = u32::try_from(context.metrics().screen_margin()).unwrap_or(0) * width / panel;
+    let picture =
+        kobo_image::sleep::placed(&decoded, (width, height), fit.border(mat.max(1))).ok()?;
     let (width, height) = (picture.width(), picture.height());
     Some((picture.into_grey(), width, height))
 }
 
-/// Prepares `bytes` as the sleeping picture of a `width` by `height` panel:
-/// covering it, or whole inside a white border `mat` wide, then the greys
-/// reduced to sixteen with the grain spread rather than banded, and on a
-/// colour panel each colour channel set on one of the sixteen steps it
-/// shows.
+/// `bytes` prepared as the sleeping picture of a `width` by `height` panel,
+/// the same way `kobo wallpaper choose` prepares one on a computer.
 #[must_use]
 pub fn prepare(
     bytes: &[u8],
-    (width, height): (u32, u32),
+    panel: (u32, u32),
     colour: bool,
     fit: Fit,
     mat: u32,
 ) -> Option<ChosenPicture> {
-    let decoded = if colour {
-        kobo_image::decode_colour(bytes)
-    } else {
-        kobo_image::decode(bytes)
-    }
-    .ok()?;
-    let mut picture = match fit {
-        Fit::Fill => decoded.cover(width, height).ok()?,
-        Fit::Whole => bordered(&decoded, (width, height), mat).ok()?,
-    };
-    picture.dither(16);
-    let colour = picture.colour().map(|plane| {
-        plane
-            .iter()
-            .map(|channel| (channel + 8) / 17 * 17)
-            .collect()
-    });
+    let picture = kobo_image::sleep::prepare(bytes, panel, colour, fit.border(mat)).ok()?;
     Some(ChosenPicture {
         width: usize::try_from(picture.width()).ok()?,
         height: usize::try_from(picture.height()).ok()?,
         grey: picture.grey().to_vec(),
-        colour,
+        colour: picture.colour().map(<[u8]>::to_vec),
     })
-}
-
-/// All of `picture`, centred on a white panel inside a border `mat` wide,
-/// the border widening on the sides the picture does not reach. The same
-/// border Frame puts round a photo, so the two look alike.
-fn bordered(
-    picture: &kobo_image::Picture,
-    (width, height): (u32, u32),
-    mat: u32,
-) -> Result<kobo_image::Picture, kobo_image::ImageError> {
-    let mat = mat.min(width / 4).min(height / 4);
-    let inner = picture.fit_enlarging(width - 2 * mat, height - 2 * mat)?;
-    let left = (width - inner.width()) / 2;
-    let top = (height - inner.height()) / 2;
-    let place = |source: &[u8], depth: usize| {
-        let row = width as usize * depth;
-        let mut canvas = vec![u8::MAX; row * height as usize];
-        let line = inner.width() as usize * depth;
-        for (y, source_row) in source.chunks_exact(line).enumerate() {
-            let at = (top as usize + y) * row + left as usize * depth;
-            canvas[at..at + line].copy_from_slice(source_row);
-        }
-        canvas
-    };
-    match inner.colour() {
-        Some(rgb) => kobo_image::Picture::from_rgb(width, height, place(rgb, 3)),
-        None => kobo_image::Picture::from_grey(width, height, place(inner.grey(), 1)),
-    }
 }
 
 #[cfg(test)]
