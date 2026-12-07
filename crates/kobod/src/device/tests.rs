@@ -2054,3 +2054,15 @@ fn a_request_to_stop_abandons_a_sleep_and_still_reaches_the_loop() {
     assert!(input_waiting(&events, &sender));
     assert!(matches!(events.try_recv(), Ok(Event::Stopping(15))));
 }
+
+#[test]
+fn how_long_a_reader_slept_is_said_in_plurals_as_a_sentence_says_it() {
+    use std::time::Duration;
+    let said = |seconds| super::how_long(Duration::from_secs(seconds));
+    assert_eq!(said(1), "1 second");
+    assert_eq!(said(50), "50 seconds");
+    assert_eq!(said(60), "1 minute");
+    assert_eq!(said(3272), "54 minutes 32 seconds");
+    assert_eq!(said(7200), "2 hours");
+    assert_eq!(said(7505), "2 hours 5 minutes");
+}

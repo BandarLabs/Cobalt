@@ -1862,6 +1862,29 @@ fn describe(limit: Duration) -> String {
     }
 }
 
+/// A length of time as a sentence says it: "50 seconds", "1 minute",
+/// "2 hours 5 minutes". [`describe`] is the other form, the one that goes in
+/// front of a noun ("the 60 minute session limit"), and read as a length on
+/// its own it said "slept in place for 50 second".
+fn how_long(span: Duration) -> String {
+    let counted = |count: u64, unit: &str| {
+        if count == 1 {
+            format!("1 {unit}")
+        } else {
+            format!("{count} {unit}s")
+        }
+    };
+    let seconds = span.as_secs();
+    let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match (hours, minutes) {
+        (0, 0) => counted(rest, "second"),
+        (0, _) if rest == 0 => counted(minutes, "minute"),
+        (0, _) => format!("{} {}", counted(minutes, "minute"), counted(rest, "second")),
+        (_, 0) => counted(hours, "hour"),
+        _ => format!("{} {}", counted(hours, "hour"), counted(minutes, "minute")),
+    }
+}
+
 /// The blue the splash is painted in on a colour panel: the platform's own
 /// accent, defined once in the UI crate so the first frame a reader sees and
 /// the bar over every platform screen are the same colour.
@@ -5014,17 +5037,40 @@ fn host_applications(
                         if !power.entered(generation) {
                             continue;
                         }
-                        match sleep_here(
+                        let slept_here = sleep_here(
                             kernel,
+                            display,
+                            whole_screen,
                             wifi.as_ref(),
                             bluetooth.as_ref(),
                             frontlight,
                             watchdog,
                             &events,
                             &sender,
-                        ) {
+                        );
+                        if !matches!(slept_here, Slept::Failed(_)) {
+                            // The sleeping picture is still on the panel, and
+                            // the planner believes the session's last frame
+                            // is. Forgetting that makes this one paint the
+                            // whole panel, and the status band is read again
+                            // first so the clock and battery are not the ones
+                            // from before the sleep.
+                            panel.forget();
+                            status.refresh();
+                            repaint(
+                                &mut apps,
+                                front,
+                                display,
+                                whole_screen,
+                                &mut surface,
+                                &mut panel,
+                                &home,
+                                &mut status,
+                            )?;
+                        }
+                        match slept_here {
                             Slept::Woke(asleep, owner) => {
-                                println!("slept in place for {}", describe(asleep));
+                                println!("slept in place for {}", how_long(asleep));
                                 slept = true;
                                 wake_watch.woke(
                                     u64::try_from(navigation_started.elapsed().as_millis())
@@ -5203,8 +5249,11 @@ impl Switched {
     clippy::too_many_arguments,
     reason = "each is a separate piece of hardware"
 )]
+#[allow(clippy::too_many_arguments)]
 fn sleep_here(
     kernel: &kobo_hal::sleep::KernelSleep,
+    display: &DisplaySession,
+    whole_screen: Rect,
     wifi: Option<&kobo_hal::wifi::Wifi>,
     bluetooth: Option<&kobo_hal::bluetooth::Bluetooth>,
     frontlight: Option<&kobo_hal::frontlight::Frontlight>,
@@ -5220,6 +5269,8 @@ fn sleep_here(
         watchdog.beat();
         std::thread::sleep(Duration::from_millis(100));
     }
+    watchdog.beat();
+    show_sleeping(display, whole_screen);
     watchdog.beat();
     let radio = kobo_hal::sleep::WifiRadio::open();
     let Some(wifi_powered) = radio
@@ -5291,6 +5342,32 @@ fn sleep_here(
             Slept::Failed(error.to_string())
         }
     }
+}
+
+/// Puts the sleeping picture on the panel and waits for it to land.
+///
+/// E Ink holds its last image without power, so this is what the reader shows
+/// for as long as it sleeps. It goes up before the radios go down rather than
+/// after, so the display driver has had the whole of that, and the settle that
+/// follows, to finish the update and power the panel off: the kernel on a
+/// MediaTek-chip reader refuses to suspend while the panel is still powered.
+///
+/// A fresh planner, as for the restart notice, so the whole panel is drawn
+/// rather than diffed against the session's last frame. A paint that fails
+/// is only logged: the reader still sleeps, showing what it showed before.
+fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
+    let mut surface = Surface::new(
+        usize::try_from(whole_screen.width).unwrap_or(0),
+        usize::try_from(whole_screen.height).unwrap_or(0),
+    );
+    kobo_ui::draw_sleeping(&mut surface, display.colour().is_some());
+    if let Err(why) =
+        Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)
+    {
+        trace(&format!("the sleeping picture was not shown: {why}"));
+        return;
+    }
+    let _ = display.finish_pending();
 }
 
 /// Switches off what `switched` found on, and proves it off.
@@ -7237,6 +7314,16 @@ impl Painter {
             frames: FramePlanner::new(width, height),
             clean_next: false,
         }
+    }
+
+    /// Forgets what is on the panel, so the next paint draws all of it.
+    ///
+    /// For a panel something else has drawn over since this painter last
+    /// painted, as the sleeping picture is: diffed against a frame that is no
+    /// longer there, the next paint would only redraw what changed and leave
+    /// the rest of the picture showing through.
+    fn forget(&mut self) {
+        self.frames.invalidate();
     }
 
     /// Asks the next paint to clean every region it repaints, for the paint
