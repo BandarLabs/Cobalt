@@ -4,6 +4,7 @@ pub mod navigation;
 pub mod notices;
 pub mod power;
 pub mod ssh_hardening;
+pub mod switcher;
 pub mod text_entry;
 pub mod time_zone;
 

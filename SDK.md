@@ -1402,6 +1402,19 @@ before keyboards ends the session of an application that asks, so a Store
 application that listens names the first release with keyboards as
 `minimum_cobalt_version` in its manifest.
 
+A few keys are the runtime's own. Alt or Command with Tab lists the open
+applications, the one in front first and then the last one used: while the
+modifier is held Tab moves on, Shift with Tab and the arrows move either way,
+and letting go, or Enter, goes to the one marked. Escape puts the list away. A
+quick press goes straight to the application used before this one without
+drawing the list. Command with H goes to the launcher. No application hears
+any of these, and none has to do anything to be listed.
+
+On a screen that has not asked for keys, with no field open, Escape is Back,
+Right, Page Down and Space turn the page forward as the reader's page button
+does, and Left and Page Up turn it back. An application that listens receives
+those keys itself and decides what they mean.
+
 The layout is American. Whether a keyboard is connected is not reported;
 the first key is the report. Pairing one is `bluetooth-control`, as for any
 Bluetooth device (see section 10).
@@ -1989,6 +2002,7 @@ A script is one step per line; `#` is a comment.
 | `type TEXT` | taps the on-screen key for each character in turn |
 | `keys TEXT` | types on a connected keyboard, a key at a time |
 | `key NAME` | presses one key of a connected keyboard: a character, `enter`, `backspace`, `escape`, `pageup`, and so on, after any of `ctrl+`, `alt+`, `cmd+`, `shift+` |
+| `release` | lets go of the modifier the last `key` left held, as `key alt+tab` does to keep the list of open applications up |
 | `expect TEXT` | fails unless something on the screen says it |
 | `expect-missing TEXT` | fails if something does |
 | `wait-for TEXT` | the same as `expect`, but allows for work in flight |

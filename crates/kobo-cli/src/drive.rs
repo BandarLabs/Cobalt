@@ -261,6 +261,10 @@ impl Driver {
             // at a time, or one key by name, such as `key ctrl+backspace`.
             "keys" => self.post_and_settle("/input", &format!("keys {rest}")),
             "key" => self.post_and_settle("/input", &format!("press {rest}")),
+            // The hand coming off that keyboard. A key pressed with a
+            // modifier leaves the modifier held, which is what keeps the
+            // list of open applications up; this lets go of it.
+            "release" if rest.is_empty() => self.post_and_settle("/input", "release"),
             "scenario" => self.post("/scenario", rest),
             // An article arriving, through the same inbox a companion writes.
             "notice" => self.post_and_settle("/notice", rest),
@@ -299,6 +303,7 @@ impl Driver {
                 | "type"
                 | "keys"
                 | "key"
+                | "release"
                 | "wait-for"
                 | "wait-for-id"
                 | "wait-idle"

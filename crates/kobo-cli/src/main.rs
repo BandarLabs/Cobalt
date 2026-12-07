@@ -8544,6 +8544,8 @@ const DRIVE_USAGE: &str = "usage: kobo drive [--address host:port] [--shots DIR]
                            \u{20}       expect-missing TEXT | wait-for TEXT | wait-for-id ACTION | clean | dump\n\
                            \u{20}       lifecycle foreground|background | scenario NAME | wait MS | wait-idle [MS]\n\
                            \u{20}       notice TITLE (an article arriving, as a companion announces one)\n\
+                           \u{20}       keys TEXT | key NAME (a connected keyboard: key alt+tab, key escape)\n\
+                           \u{20}       release (lets go of the modifier the last key left held)\n\
                            expect-state ENDPOINT#JSON_POINTER JSON_VALUE checks typed state.\n\
                            tap-id and wait-for-id accept numeric IDs or stable action names.\n\
                            Transition steps also check for serious layout diagnostics.\n\

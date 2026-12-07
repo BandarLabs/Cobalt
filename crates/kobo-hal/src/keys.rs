@@ -169,6 +169,28 @@ const NAMED: [(u16, Key); 14] = [
     (KEY_PAGE_DOWN, Key::PageDown),
 ];
 
+/// What a keyboard tells the runtime.
+///
+/// Wider than what an application is told, which is only ever a press. A
+/// shortcut that is held, such as the one that moves between applications,
+/// ends when its modifier is let go, and a keyboard that sleeps with one down
+/// never sends that release at all. Both are the runtime's to act on and
+/// neither is anything an application has a reading for, so they travel
+/// beside the presses here and stop at the host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyEvent {
+    /// A key that types or edits went down, or repeated.
+    Press(KeyPress),
+    /// Which modifiers are held now, said each time that changes.
+    ///
+    /// The whole set rather than the one key that moved, so a host that
+    /// missed an event is put right by the next one, and so the two keys of
+    /// a pair read as one: the second shift going down changes nothing.
+    Held(KeyModifiers),
+    /// The keyboard went away, and whatever was held on it with it.
+    Gone,
+}
+
 /// Turns the keys a keyboard reports into what was typed.
 ///
 /// One per keyboard, because what is held is the keyboard's own state: shift
@@ -207,12 +229,14 @@ enum Lost {
 }
 
 impl Decoder {
-    /// Takes one raw event and returns the press it completes, if any.
+    /// Takes one raw event and returns what it tells the runtime, if
+    /// anything.
     ///
-    /// A modifier going down or up changes what the next key means and
-    /// produces nothing itself. A release produces nothing either. A key the
-    /// layout has no meaning for is dropped rather than guessed at.
-    pub fn push(&mut self, event: InputEvent32) -> Option<KeyPress> {
+    /// A modifier going down or up changes what the next key means, and is
+    /// reported only when it changes which modifiers are held. The release
+    /// of any other key produces nothing. A key the layout has no meaning
+    /// for is dropped rather than guessed at.
+    pub fn push(&mut self, event: InputEvent32) -> Option<KeyEvent> {
         // The kernel keeps a queue for each reader and says so when it has
         // had to throw some of it away. A release lost that way would leave
         // shift or control held for ever, so nothing is believed from there
@@ -229,6 +253,7 @@ impl Decoder {
             return None;
         }
         let down = event.value != 0;
+        let before = self.modifiers();
         let held = match event.code {
             KEY_LEFT_SHIFT => Some(&mut self.left_shift),
             KEY_RIGHT_SHIFT => Some(&mut self.right_shift),
@@ -242,7 +267,8 @@ impl Decoder {
         };
         if let Some(held) = held {
             *held = down;
-            return None;
+            let after = self.modifiers();
+            return (after != before).then_some(KeyEvent::Held(after));
         }
         if event.code == KEY_CAPS_LOCK {
             // Toggled on the press and left alone by the release and by the
@@ -279,11 +305,11 @@ impl Decoder {
                         Key::Character(if raised { *shifted } else { *plain })
                     })
             })?;
-        Some(KeyPress {
+        Some(KeyEvent::Press(KeyPress {
             key,
             modifiers,
             repeat,
-        })
+        }))
     }
 
     /// Whether events were lost and what is held has to be asked for before
@@ -299,7 +325,12 @@ impl Decoder {
     /// that is held, so it is left as it was: a press of it lost in the
     /// gap is a capital the writer will see and undo, where a shift stuck
     /// down is every letter capital with nothing on the keyboard to say why.
-    pub fn resynchronize(&mut self, held: impl Fn(u16) -> bool) {
+    ///
+    /// Returns what is held when that is not what was held before the loss.
+    /// A release among the lost events is otherwise one the runtime never
+    /// hears of, and a shortcut it was holding open would stay open.
+    pub fn resynchronize(&mut self, held: impl Fn(u16) -> bool) -> Option<KeyEvent> {
+        let before = self.modifiers();
         self.left_shift = held(KEY_LEFT_SHIFT);
         self.right_shift = held(KEY_RIGHT_SHIFT);
         self.left_control = held(KEY_LEFT_CONTROL);
@@ -309,6 +340,8 @@ impl Decoder {
         self.left_command = held(KEY_LEFT_COMMAND);
         self.right_command = held(KEY_RIGHT_COMMAND);
         self.lost = Lost::Nothing;
+        let after = self.modifiers();
+        (after != before).then_some(KeyEvent::Held(after))
     }
 
     /// Forgets everything held.
@@ -422,7 +455,7 @@ fn keyboards_from(content: &str, word_bits: u32) -> Vec<PathBuf> {
 /// Opened once for the session and never closed: the watcher thread ends
 /// with the process, and a reader thread ends when its keyboard goes away.
 pub struct Keyboards {
-    presses: Option<Receiver<KeyPress>>,
+    events: Option<Receiver<KeyEvent>>,
 }
 
 impl Keyboards {
@@ -432,7 +465,7 @@ impl Keyboards {
     /// creates a node for one, is a reader on which no key ever arrives.
     #[must_use]
     pub fn watch() -> Self {
-        let (sender, presses) = mpsc::channel();
+        let (sender, events) = mpsc::channel();
         let open: Arc<Mutex<BTreeSet<PathBuf>>> = Arc::default();
         thread::spawn(move || loop {
             let found = std::fs::read_to_string(DEVICES)
@@ -450,19 +483,19 @@ impl Keyboards {
             thread::sleep(RESCAN);
         });
         Self {
-            presses: Some(presses),
+            events: Some(events),
         }
     }
 
-    /// Hands the stream of presses to a caller that multiplexes several
+    /// Hands the stream of events to a caller that multiplexes several
     /// sources. Returns `None` if it was already taken.
-    pub fn take_presses(&mut self) -> Option<Receiver<KeyPress>> {
-        self.presses.take()
+    pub fn take_events(&mut self) -> Option<Receiver<KeyEvent>> {
+        self.events.take()
     }
 }
 
 /// Reads one keyboard on a thread of its own until it goes away.
-fn read_keyboard(path: &Path, sender: &Sender<KeyPress>, open: &Arc<Mutex<BTreeSet<PathBuf>>>) {
+fn read_keyboard(path: &Path, sender: &Sender<KeyEvent>, open: &Arc<Mutex<BTreeSet<PathBuf>>>) {
     // A node listed a moment before it can be opened is tried again at the
     // next scan, which is why a failure forgets the path rather than
     // keeping it.
@@ -483,18 +516,18 @@ fn read_keyboard(path: &Path, sender: &Sender<KeyPress>, open: &Arc<Mutex<BTreeS
         // or by another that is given the same number.
         while let Ok(read @ 1..) = device.read(&mut buffer) {
             for chunk in buffer[..read].chunks_exact(EVENT_BYTES) {
-                let press = InputEvent32::decode(chunk).and_then(|event| decoder.push(event));
+                let mut event = InputEvent32::decode(chunk).and_then(|event| decoder.push(event));
                 if decoder.needs_resynchronization() {
                     // A keyboard that cannot be asked is taken to have
                     // nothing held, which is what it has almost always.
-                    decoder.resynchronize(|code| {
+                    event = decoder.resynchronize(|code| {
                         input::key_is_pressed(&device, code).unwrap_or(false)
                     });
                 }
-                let Some(press) = press else {
+                let Some(event) = event else {
                     continue;
                 };
-                if sender.send(press).is_err() {
+                if sender.send(event).is_err() {
                     return;
                 }
             }
@@ -502,6 +535,9 @@ fn read_keyboard(path: &Path, sender: &Sender<KeyPress>, open: &Arc<Mutex<BTreeS
         open.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&path);
+        // Said last, and whatever was held: the release of a key that was
+        // down when the keyboard slept is not coming.
+        let _ignored = sender.send(KeyEvent::Gone);
     });
 }
 
@@ -520,7 +556,10 @@ mod tests {
     fn typed(decoder: &mut Decoder, events: &[(u16, i32)]) -> Vec<KeyPress> {
         events
             .iter()
-            .filter_map(|(code, value)| decoder.push(key(*code, *value)))
+            .filter_map(|(code, value)| match decoder.push(key(*code, *value)) {
+                Some(KeyEvent::Press(press)) => Some(press),
+                _ => None,
+            })
             .collect()
     }
 
@@ -655,7 +694,7 @@ mod tests {
         for (code, expected) in NAMED {
             assert_eq!(
                 decoder.push(key(code, 1)),
-                Some(KeyPress::plain(expected)),
+                Some(KeyEvent::Press(KeyPress::plain(expected))),
                 "code {code}"
             );
         }
@@ -684,7 +723,10 @@ mod tests {
         let mut decoder = Decoder::default();
         decoder.push(key(KEY_LEFT_SHIFT, 1));
         decoder.reset();
-        assert_eq!(decoder.push(key(KEY_A, 1)), Some(KeyPress::character('a')));
+        assert_eq!(
+            decoder.push(key(KEY_A, 1)),
+            Some(KeyEvent::Press(KeyPress::character('a')))
+        );
     }
 
     #[test]
@@ -705,16 +747,26 @@ mod tests {
         assert!(decoder.needs_resynchronization());
         // Nothing is typed until the keyboard has been asked.
         assert_eq!(decoder.push(key(KEY_A, 1)), None);
-        decoder.resynchronize(|_| false);
+        assert_eq!(
+            decoder.resynchronize(|_| false),
+            Some(KeyEvent::Held(KeyModifiers::NONE))
+        );
         assert!(!decoder.needs_resynchronization());
-        assert_eq!(decoder.push(key(KEY_A, 1)), Some(KeyPress::character('a')));
+        assert_eq!(
+            decoder.push(key(KEY_A, 1)),
+            Some(KeyEvent::Press(KeyPress::character('a')))
+        );
 
         // And a shift that really is still held is still held.
         decoder.push(syn(SYN_DROPPED));
         decoder.push(syn(SYN_REPORT));
-        decoder.resynchronize(|code| code == KEY_RIGHT_SHIFT);
+        assert!(decoder
+            .resynchronize(|code| code == KEY_RIGHT_SHIFT)
+            .is_some());
         assert_eq!(
-            decoder.push(key(KEY_A, 1)).map(|press| press.key),
+            typed(&mut decoder, &[(KEY_A, 1)])
+                .first()
+                .map(|press| press.key),
             Some(Key::Character('A'))
         );
         // An ordinary end of report, with nothing dropped, changes nothing.
@@ -739,6 +791,60 @@ mod tests {
             events_for(Key::Enter),
             Some(vec![(KEY_ENTER, 1), (KEY_ENTER, 0)])
         );
+    }
+
+    #[test]
+    fn a_modifier_is_reported_when_it_changes_what_is_held_and_not_otherwise() {
+        let command = KeyModifiers {
+            command: true,
+            ..KeyModifiers::NONE
+        };
+        let mut decoder = Decoder::default();
+        assert_eq!(
+            decoder.push(key(KEY_LEFT_COMMAND, 1)),
+            Some(KeyEvent::Held(command))
+        );
+        // The keyboard repeating a held modifier, and the second key of the
+        // pair, leave the same modifiers held.
+        assert_eq!(decoder.push(key(KEY_LEFT_COMMAND, 2)), None);
+        assert_eq!(decoder.push(key(KEY_RIGHT_COMMAND, 1)), None);
+        assert_eq!(decoder.push(key(KEY_LEFT_COMMAND, 0)), None);
+        assert_eq!(
+            decoder.push(key(KEY_TAB, 1)),
+            Some(KeyEvent::Press(KeyPress {
+                key: Key::Tab,
+                modifiers: command,
+                repeat: false,
+            }))
+        );
+        // The release of a key that types is still nothing.
+        assert_eq!(decoder.push(key(KEY_TAB, 0)), None);
+        assert_eq!(
+            decoder.push(key(KEY_RIGHT_COMMAND, 0)),
+            Some(KeyEvent::Held(KeyModifiers::NONE))
+        );
+    }
+
+    #[test]
+    fn a_modifier_let_go_among_lost_events_is_reported_once_the_keyboard_is_asked() {
+        let syn = |code| InputEvent32 {
+            kind: EV_SYN,
+            code,
+            value: 0,
+        };
+        let mut decoder = Decoder::default();
+        decoder.push(key(KEY_LEFT_ALT, 1));
+        decoder.push(syn(SYN_DROPPED));
+        decoder.push(syn(SYN_REPORT));
+        assert_eq!(
+            decoder.resynchronize(|_| false),
+            Some(KeyEvent::Held(KeyModifiers::NONE))
+        );
+        // One still held is no news, and is not said twice.
+        decoder.push(key(KEY_LEFT_ALT, 1));
+        decoder.push(syn(SYN_DROPPED));
+        decoder.push(syn(SYN_REPORT));
+        assert_eq!(decoder.resynchronize(|code| code == KEY_LEFT_ALT), None);
     }
 
     /// A keyboard, the reader's own buttons and a page-turn remote, in the

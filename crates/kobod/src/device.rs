@@ -646,6 +646,11 @@ struct StatusSource {
     /// because the two are the runtime's own words on every screen, and every
     /// place that draws or hit-tests a screen already asks this for chrome.
     notice: Option<kobo_ui::NoticeCard>,
+    /// The list of open applications, from the shortcut that opened it until
+    /// it is put away. See [`kobod::switcher`]. Kept here for the notice
+    /// card's reason: while it is drawn it is what is on the panel, and every
+    /// place that paints already carries this.
+    switcher: Option<kobod::switcher::Switcher>,
 }
 
 impl StatusSource {
@@ -659,6 +664,7 @@ impl StatusSource {
             reading: Reading::default(),
             link: None,
             notice: None,
+            switcher: None,
         }
     }
 
@@ -990,8 +996,9 @@ enum Event {
     Touch(TouchEvent),
     /// A button or orientation report from the `gpio-keys` node.
     Gpio(GpioEvent),
-    /// A key pressed on a keyboard connected to the reader.
-    Key(kobo_protocol::KeyPress),
+    /// A key pressed on a keyboard connected to the reader, or word of which
+    /// modifiers are held on it, which only the runtime hears.
+    Key(kobo_hal::keys::KeyEvent),
     App(u64, Box<Frame>),
     /// An application's end of the socket closed.
     AppGone(u64),
@@ -2569,6 +2576,17 @@ struct Hosted {
     listening: bool,
     /// Whether this application asked to be told how the reader is held.
     watching_hold: bool,
+    /// The name the launcher sets under this application's tile, where the
+    /// runtime could find one, for the list of open applications.
+    label: Option<String>,
+    /// What this application had on the panel when it last left the front,
+    /// small, for the same list. Released with everything else when it ends.
+    preview: Option<Arc<kobod::switcher::Preview>>,
+    /// Whether this application has drawn a screen that never reached the
+    /// panel since that picture was taken, so the picture is of something it
+    /// no longer shows. The launcher is the usual case: it leaves the front
+    /// on its "Starting" screen and draws its grid again once it is behind.
+    redrawn: bool,
 }
 
 /// A text field the runtime holds for one application. See
@@ -3082,14 +3100,17 @@ fn host_applications(
                     tell_launcher(&mut apps, &home, &notices, false)?;
                 }
             }
-            let notice_room = if power.state() == kobod::power::State::Awake {
-                index_of(&apps, front).map_or(kobod::notices::Room::Hold, |index| {
-                    let app = &apps[index];
-                    kobod::notices::room_on(app.screen.as_ref(), app.typing.is_some())
-                })
-            } else {
-                kobod::notices::Room::Hold
-            };
+            // News waits while the owner is choosing an application: a card
+            // over the list would be a second thing asking to be read.
+            let notice_room =
+                if power.state() == kobod::power::State::Awake && status.switcher.is_none() {
+                    index_of(&apps, front).map_or(kobod::notices::Room::Hold, |index| {
+                        let app = &apps[index];
+                        kobod::notices::room_on(app.screen.as_ref(), app.typing.is_some())
+                    })
+                } else {
+                    kobod::notices::Room::Hold
+                };
             if notice_up.is_some()
                 && (notice_room != kobod::notices::Room::Show
                     || notice_up.as_ref().is_some_and(|(until, _)| now >= *until))
@@ -3245,6 +3266,62 @@ fn host_applications(
                     &mut status,
                 )?;
             }
+            // The list of open applications is drawn once its shortcut has
+            // been held past the grace, and that is when the application it
+            // covers has its picture taken. It is put away unasked when what
+            // it lists is no longer what is running, or the reader is going
+            // to sleep: a list that offered an application that has ended
+            // would be offering nothing.
+            if let Some(mut open) = status.switcher.take() {
+                use kobod::switcher::Outcome;
+                let overtaken = open.front() != front
+                    || open.ids().any(|id| index_of(&apps, id).is_none())
+                    || power.state() != kobod::power::State::Awake;
+                let outcome = if overtaken {
+                    Outcome::PutAway
+                } else {
+                    open.tick(navigation_millis)
+                };
+                if outcome == Outcome::Draw {
+                    // The list is mostly bare paper laid over whatever was
+                    // there, which is the page that shows an old screen
+                    // through it most. It is drawn once, for looking at, so
+                    // it is worth the one clean refresh. Moving along it
+                    // afterwards is not.
+                    panel.clean_next();
+                    lift_press(&mut pressed, &mut surface);
+                    if let Some(preview) = index_of(&apps, front)
+                        .and_then(|index| picture_of(&mut apps[index], &surface))
+                    {
+                        open.picture(front, preview);
+                    }
+                    // The surface is about to be drawn over with the list,
+                    // so it is free to draw a stale application on first.
+                    for app in apps.iter_mut().filter(|app| app.id != front && app.redrawn) {
+                        if let Some(preview) =
+                            picture_redrawn(app, &home, display, &mut surface, &mut status)
+                        {
+                            open.picture(app.id, preview);
+                        }
+                    }
+                }
+                status.switcher = Some(open);
+                if outcome != Outcome::Nothing {
+                    lift_press(&mut pressed, &mut surface);
+                    release_due = None;
+                    front = settle_switcher(
+                        outcome,
+                        &mut apps,
+                        front,
+                        display,
+                        whole_screen,
+                        &mut surface,
+                        &mut panel,
+                        &home,
+                        &mut status,
+                    )?;
+                }
+            }
             // Whichever comes first, and never longer than one heartbeat, so a
             // session nobody is touching still proves it is alive.
             let wait = ceiling
@@ -3272,7 +3349,16 @@ fn host_applications(
                 }))
                 .min(notice_up.as_ref().map_or(BEAT_INTERVAL, |(until, _)| {
                     until.saturating_duration_since(now)
-                }));
+                }))
+                // So the list is drawn when its grace runs out rather than
+                // at whatever wakes the loop next.
+                .min(
+                    status
+                        .switcher
+                        .as_ref()
+                        .and_then(|open| open.due(navigation_millis))
+                        .unwrap_or(BEAT_INTERVAL),
+                );
             match events.recv_timeout(wait) {
                 Ok(Event::Stopping(number)) => {
                     return Ok(finish(
@@ -3336,7 +3422,50 @@ fn host_applications(
                 // takes the key itself, so a keyboard works in every
                 // application's fields whether or not that application has
                 // ever heard of one.
-                Ok(Event::Key(press)) => {
+                //
+                // Before either of them, the runtime keeps a few keys for
+                // itself: the ones that move between applications, which have
+                // to work the same in every one of them or they are not worth
+                // learning. See [`kobod::switcher`]. And after both, a screen
+                // that asked for no keys is still paged and left from the
+                // keyboard, as it is from the page buttons and the way back.
+                Ok(Event::Key(event)) => {
+                    use kobo_hal::keys::KeyEvent;
+                    use kobod::switcher::{Outcome, Shortcut, Unclaimed};
+                    let pressed_at =
+                        u64::try_from(navigation_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let press = match event {
+                        KeyEvent::Press(press) => press,
+                        // Word of what is held, or of a keyboard that has
+                        // gone, is for the switcher alone. Neither is the
+                        // owner asking for anything, so neither wakes a
+                        // sleeping panel or counts as using the reader. A
+                        // keyboard that goes away takes the list with it and
+                        // chooses nothing: nobody let go of anything.
+                        KeyEvent::Held(_) | KeyEvent::Gone => {
+                            let outcome = match (status.switcher.as_mut(), event) {
+                                (Some(open), KeyEvent::Held(modifiers)) => open.held(modifiers),
+                                (Some(_), _) => Outcome::PutAway,
+                                (None, _) => Outcome::Nothing,
+                            };
+                            if outcome != Outcome::Nothing {
+                                lift_press(&mut pressed, &mut surface);
+                                release_due = None;
+                                front = settle_switcher(
+                                    outcome,
+                                    &mut apps,
+                                    front,
+                                    display,
+                                    whole_screen,
+                                    &mut surface,
+                                    &mut panel,
+                                    &home,
+                                    &mut status,
+                                )?;
+                            }
+                            continue;
+                        }
+                    };
                     last_activity = Instant::now();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
@@ -3345,7 +3474,57 @@ fn host_applications(
                     let Some(index) = index_of(&apps, front) else {
                         continue;
                     };
-                    if apps[index].typing.is_some() {
+                    if let Some(open) = status.switcher.as_mut() {
+                        let outcome = open.key(press);
+                        if outcome != Outcome::Nothing {
+                            lift_press(&mut pressed, &mut surface);
+                            release_due = None;
+                            front = settle_switcher(
+                                outcome,
+                                &mut apps,
+                                front,
+                                display,
+                                whole_screen,
+                                &mut surface,
+                                &mut panel,
+                                &home,
+                                &mut status,
+                            )?;
+                        }
+                    } else if let Some(shortcut) = kobod::switcher::shortcut(press) {
+                        match shortcut {
+                            // Nothing is drawn yet. The loop draws the list
+                            // if the modifier is still down when the grace
+                            // runs out, and with only the launcher running
+                            // there is no list and the key does nothing.
+                            Shortcut::Switch { back } => {
+                                status.switcher = kobod::switcher::Switcher::open(
+                                    running(&apps, &home),
+                                    front,
+                                    back,
+                                    pressed_at,
+                                );
+                            }
+                            Shortcut::Home => {
+                                if let Some(home_id) = id_of_path(&apps, &home) {
+                                    back_offered.clear();
+                                    lift_press(&mut pressed, &mut surface);
+                                    release_due = None;
+                                    front = switch_to(
+                                        &mut apps,
+                                        front,
+                                        home_id,
+                                        display,
+                                        whole_screen,
+                                        &mut surface,
+                                        &mut panel,
+                                        &home,
+                                        &mut status,
+                                    )?;
+                                }
+                            }
+                        }
+                    } else if apps[index].typing.is_some() {
                         if matches!(key_into(&mut apps[index], press)?, Tap::Redraw) {
                             pressed = None;
                             release_due = None;
@@ -3364,6 +3543,44 @@ fn host_applications(
                         && apps[index].protocol >= kobo_protocol::KEYBOARD_VERSION
                     {
                         apps[index].send(kobo_protocol::Message::Key(press))?;
+                    } else {
+                        match kobod::switcher::unclaimed(press) {
+                            Some(Unclaimed::Page { forward }) => {
+                                turn_page(&mut apps[index], &home, &mut status, display, forward)?;
+                            }
+                            Some(Unclaimed::Back) => {
+                                match escape_route(&apps[index], &home, &mut status, display) {
+                                    Some(kobod::navigation::BackRoute::Leave) => {
+                                        back_offered.clear();
+                                        if let Some(home_id) = id_of_path(&apps, &home) {
+                                            lift_press(&mut pressed, &mut surface);
+                                            release_due = None;
+                                            front = switch_to(
+                                                &mut apps,
+                                                front,
+                                                home_id,
+                                                display,
+                                                whole_screen,
+                                                &mut surface,
+                                                &mut panel,
+                                                &home,
+                                                &mut status,
+                                            )?;
+                                        }
+                                    }
+                                    Some(route) => {
+                                        apps[index].send(Message::Action {
+                                            action: ActionId::BACK,
+                                        })?;
+                                        if route == kobod::navigation::BackRoute::Offer {
+                                            back_offered.offer(front, pressed_at);
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
                     }
                 }
                 Ok(Event::Gpio(event)) => {
@@ -3391,16 +3608,7 @@ fn host_applications(
                         // reader, and a background application has no
                         // standing to react to it.
                         //
-                        // A screen that declares its page turns gets the
-                        // declared action, exactly as if the side zone had
-                        // been tapped, so a book, a shelf and a catalogue all
-                        // page without knowing buttons exist. The layout is
-                        // consulted rather than the screen because an overlay
-                        // takes the page turns away, and a press while a
-                        // dialog is up must not turn the page underneath it:
-                        // the reader is answering the dialog. Only a screen
-                        // that genuinely declares nothing receives the raw
-                        // intent, as `Message::PageTurn`.
+                        // What the press becomes is [`turn_page`]'s to say.
                         GpioEvent::Button {
                             button: button @ (gpio::Button::Page193 | gpio::Button::Page194),
                             pressed: true,
@@ -3410,38 +3618,14 @@ fn host_applications(
                                 continue;
                             }
                             let forward = (button == gpio::Button::Page194) == forward_is_194;
-                            // A page key means nothing to a text field, and
+                            // A page key means nothing to a text field or to
+                            // the list of open applications, and under either
                             // the application's page is not on the panel to
                             // be turned.
-                            if let Some(index) =
-                                index_of(&apps, front).filter(|index| apps[*index].typing.is_none())
-                            {
-                                let at_home = apps[index].path == home;
-                                let message = match apps[index].screen.as_ref() {
-                                    Some(current) => {
-                                        // The chrome the frame was drawn with,
-                                        // for the same reason `action_for`
-                                        // uses it: laying out with a different
-                                        // one resolves the press against a
-                                        // screen the reader cannot see.
-                                        let chrome = chrome_for(
-                                            current,
-                                            at_home,
-                                            &mut status,
-                                            appearance_of(display),
-                                        );
-                                        let shown =
-                                            shown_screen(&apps[index], current.clone(), &chrome);
-                                        page_key_message(&shown, &chrome, forward)
-                                    }
-                                    // Nothing painted yet, so there is nothing
-                                    // to resolve against and the application
-                                    // hears the raw intent.
-                                    None => Some(kobo_protocol::Message::PageTurn { forward }),
-                                };
-                                if let Some(message) = message {
-                                    apps[index].send(message)?;
-                                }
+                            if let Some(index) = index_of(&apps, front).filter(|index| {
+                                apps[*index].typing.is_none() && status.switcher.is_none()
+                            }) {
+                                turn_page(&mut apps[index], &home, &mut status, display, forward)?;
                             }
                         }
                         GpioEvent::Button {
@@ -3538,6 +3722,53 @@ fn host_applications(
                             consume_wake_touch = false;
                         }
                         continue;
+                    }
+                    // While the list of open applications is drawn, a finger
+                    // is choosing from it or dismissing it, and the
+                    // application underneath hears nothing. The choice is
+                    // made where the finger lifts, as every tap is. A finger
+                    // that arrives before the list was drawn was aimed at
+                    // the application, so the list gives way and the touch
+                    // goes where it was going.
+                    if let Some(open) = status.switcher.take() {
+                        if open.drawn() {
+                            let outcome = if let TouchEvent::Up { x, y } = event {
+                                let (screen, chrome, orientation, turn) =
+                                    switcher_page(&open, &apps, display, &mut status);
+                                let physical = metrics_for(&screen);
+                                match (i32::try_from(x), i32::try_from(y)) {
+                                    (Ok(x), Ok(y)) => {
+                                        let (x, y) = kobo_ui::logical_point_with_turn(
+                                            orientation,
+                                            turn,
+                                            physical.width,
+                                            physical.height,
+                                            x,
+                                            y,
+                                        );
+                                        let layout = screen
+                                            .layout_with(&physical.oriented(orientation), &chrome);
+                                        open.touch(&layout, x, y)
+                                    }
+                                    _ => kobod::switcher::Outcome::PutAway,
+                                }
+                            } else {
+                                kobod::switcher::Outcome::Nothing
+                            };
+                            status.switcher = Some(open);
+                            front = settle_switcher(
+                                outcome,
+                                &mut apps,
+                                front,
+                                display,
+                                whole_screen,
+                                &mut surface,
+                                &mut panel,
+                                &home,
+                                &mut status,
+                            )?;
+                            continue;
+                        }
                     }
                     let Some(index) = index_of(&apps, front) else {
                         return Ok(finish(&apps, &visited, "nothing is on the panel"));
@@ -3879,7 +4110,16 @@ fn host_applications(
                                 appearance_of(display),
                             );
                             let screen = shown_screen(&apps[index], screen, &chrome);
-                            if is_front {
+                            // Under the list of open applications a new
+                            // screen is kept and not painted: the list is on
+                            // the panel, and this is drawn from what is kept
+                            // when the list is put away.
+                            let covered = status
+                                .switcher
+                                .as_ref()
+                                .is_some_and(kobod::switcher::Switcher::drawn);
+                            apps[index].redrawn = !is_front || covered;
+                            if is_front && !covered {
                                 trace(&format!("screen {} received", screen.id));
                                 println!("screen {}", screen.id);
                                 // The surface is about to be drawn afresh, so
@@ -3939,7 +4179,26 @@ fn host_applications(
                         Message::SetOrientation(orientation) => {
                             apps[index].orientation = orientation;
                             redraw_field(&mut apps[index]);
-                            if id == front {
+                            apps[index].redrawn |= id != front;
+                            if id == front
+                                && status
+                                    .switcher
+                                    .as_ref()
+                                    .is_some_and(kobod::switcher::Switcher::drawn)
+                            {
+                                // The list turns with the application it is
+                                // over.
+                                repaint(
+                                    &mut apps,
+                                    front,
+                                    display,
+                                    whole_screen,
+                                    &mut surface,
+                                    &mut panel,
+                                    &home,
+                                    &mut status,
+                                )?;
+                            } else if id == front {
                                 if let Some(screen) = visible(&apps[index]) {
                                     let chrome = chrome_for(
                                         &screen,
@@ -5086,7 +5345,15 @@ fn switch_to(
     let Some(index) = index_of(apps, wanted) else {
         return Ok(front);
     };
+    // Whatever brought another application forward, the list of them has
+    // done its work or been overtaken. If it was drawn, it is what the
+    // surface holds, and the picture of the application under it was taken
+    // when it was drawn over.
+    let covered = status.switcher.take().is_some_and(|open| open.drawn());
     if let Some(previous) = index_of(apps, front) {
+        if !covered {
+            picture_of(&mut apps[previous], surface);
+        }
         // A lifecycle notification starts the callback asynchronously. It is
         // not an acknowledgement that the application's saves have finished.
         apps[previous].send(Message::Lifecycle(Lifecycle::Background))?;
@@ -5147,6 +5414,28 @@ fn repaint(
     home: &Path,
     status: &mut StatusSource,
 ) -> Result<(), String> {
+    // While the list of open applications is drawn it is what is on the
+    // panel, so everything that repaints for its own reason, the band's new
+    // reading among them, repaints the list and not the application under it.
+    if let Some(open) = status.switcher.take() {
+        let drawn = if open.drawn() {
+            Some(draw_switcher(
+                &open,
+                apps,
+                display,
+                whole_screen,
+                surface,
+                panel,
+                status,
+            ))
+        } else {
+            None
+        };
+        status.switcher = Some(open);
+        if let Some(drawn) = drawn {
+            return drawn;
+        }
+    }
     let Some(index) = index_of(apps, id) else {
         return Ok(());
     };
@@ -5173,6 +5462,262 @@ fn repaint(
     panel.paint(display, whole_screen, surface)?;
     apps[index].painted += 1;
     Ok(())
+}
+
+/// The list of open applications as it is drawn and as a finger on it is
+/// resolved: the screen, the runtime's decoration for it, and the panel it is
+/// laid out for. One function for the reason [`shown_screen`] is one.
+///
+/// Held the way the application it was opened over is held, so somebody
+/// reading sideways is not asked to turn their head to change application.
+/// It has the band and nothing else of the runtime's: no way back, because
+/// it is not a place, and no notice card, which waits until it is gone.
+fn switcher_page(
+    open: &kobod::switcher::Switcher,
+    apps: &[Hosted],
+    display: &DisplaySession,
+    status: &mut StatusSource,
+) -> (Screen, Chrome, kobo_ui::Orientation, kobo_ui::LandscapeTurn) {
+    let (orientation, turn) = index_of(apps, open.front()).map_or(
+        (
+            kobo_ui::Orientation::Portrait,
+            kobo_ui::LandscapeTurn::Clockwise,
+        ),
+        |index| (apps[index].orientation, apps[index].landscape_turn),
+    );
+    let screen = open.screen(&crate::device_metrics().oriented(orientation));
+    let chrome = Chrome::for_screen(&screen, true, Some(status.get().clone()))
+        .with_appearance(appearance_of(display));
+    (screen, chrome, orientation, turn)
+}
+
+/// Paints the list of open applications over whatever is on the panel.
+fn draw_switcher(
+    open: &kobod::switcher::Switcher,
+    apps: &[Hosted],
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &mut Surface,
+    panel: &mut Painter,
+    status: &mut StatusSource,
+) -> Result<(), String> {
+    let (screen, chrome, orientation, turn) = switcher_page(open, apps, display, status);
+    kobo_ui::render_oriented_with_turn(
+        &screen,
+        &metrics_for(&screen),
+        &chrome,
+        open,
+        surface,
+        None,
+        orientation,
+        turn,
+    );
+    panel.paint(display, whole_screen, surface)
+}
+
+/// Carries out what the switcher decided, and says which application is in
+/// front afterwards.
+///
+/// Putting the list away is a repaint of the application it covered, from
+/// the screen the runtime already holds. When nothing was drawn, because the
+/// shortcut was let go inside its grace, there is nothing to put away and
+/// going to the other application is the one refresh the press costs.
+#[allow(clippy::too_many_arguments)]
+fn settle_switcher(
+    outcome: kobod::switcher::Outcome,
+    apps: &mut [Hosted],
+    front: u64,
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &mut Surface,
+    panel: &mut Painter,
+    home: &Path,
+    status: &mut StatusSource,
+) -> Result<u64, String> {
+    use kobod::switcher::Outcome;
+    match outcome {
+        Outcome::Nothing => Ok(front),
+        Outcome::Draw => {
+            repaint(
+                apps,
+                front,
+                display,
+                whole_screen,
+                surface,
+                panel,
+                home,
+                status,
+            )?;
+            Ok(front)
+        }
+        Outcome::Switch(wanted) if wanted != front && index_of(apps, wanted).is_some() => {
+            switch_to(
+                apps,
+                front,
+                wanted,
+                display,
+                whole_screen,
+                surface,
+                panel,
+                home,
+                status,
+            )
+        }
+        Outcome::Switch(_) | Outcome::PutAway => {
+            if status.switcher.take().is_some_and(|open| open.drawn()) {
+                repaint(
+                    apps,
+                    front,
+                    display,
+                    whole_screen,
+                    surface,
+                    panel,
+                    home,
+                    status,
+                )?;
+            }
+            Ok(front)
+        }
+    }
+}
+
+/// Takes a finger's mark off the surface before a key changes what is on the
+/// panel, so a control held down when the shortcut was pressed is not in the
+/// picture taken of its application, and the finger lifting later does not
+/// invert a patch of whatever was drawn since.
+fn lift_press(
+    pressed: &mut Option<(kobo_ui::Rect, kobo_ui::DisplayMetrics, FeedbackKind)>,
+    surface: &mut Surface,
+) {
+    if let Some((rect, metrics, _)) = pressed.take() {
+        surface.invert_press(rect, &metrics);
+    }
+}
+
+/// The applications that are running, as the switcher lists them.
+fn running(apps: &[Hosted], home: &Path) -> Vec<kobod::switcher::Running<Instant>> {
+    apps.iter()
+        .map(|app| kobod::switcher::Running {
+            id: app.id,
+            title: kobod::switcher::title(&app.name, app.label.as_deref(), app.screen.as_ref()),
+            used: app.used,
+            home: app.path == home,
+            preview: app.preview.clone(),
+        })
+        .collect()
+}
+
+/// Takes the small picture of the application in front from the surface,
+/// which holds what that application has on the panel.
+///
+/// The one pass over the surface a change of application costs. Nothing is
+/// taken from an application that has drawn nothing, whose place on the
+/// surface still holds whatever was there before it.
+fn picture_of(app: &mut Hosted, surface: &Surface) -> Option<Arc<kobod::switcher::Preview>> {
+    if app.painted == 0 {
+        return None;
+    }
+    let preview = Arc::new(kobod::switcher::Preview::of(
+        surface,
+        app.orientation,
+        app.landscape_turn,
+    ));
+    app.preview = Some(Arc::clone(&preview));
+    app.redrawn = false;
+    Some(preview)
+}
+
+/// Takes the picture again of an application that has drawn since its last
+/// one without being on the panel, by drawing what it now shows onto the
+/// surface. Only ever called on the way to drawing the list of open
+/// applications over that surface, so nothing of this reaches the panel.
+///
+/// The one render the list costs beyond its own, and only for an
+/// application whose picture would otherwise be of a screen it has left:
+/// the launcher's card showing "Starting" for the application its owner is
+/// now trying to leave would be worse than no picture. A press let go inside
+/// its grace never comes here.
+fn picture_redrawn(
+    app: &mut Hosted,
+    home: &Path,
+    display: &DisplaySession,
+    surface: &mut Surface,
+    status: &mut StatusSource,
+) -> Option<Arc<kobod::switcher::Preview>> {
+    let screen = visible(app)?;
+    let chrome = chrome_for(&screen, app.path == home, status, appearance_of(display));
+    let screen = shown_screen(app, screen, &chrome);
+    kobo_ui::render_oriented_with_turn(
+        &screen,
+        &metrics_for(&screen),
+        &chrome,
+        &app.pictures,
+        surface,
+        None,
+        app.orientation,
+        app.landscape_turn,
+    );
+    let preview = Arc::new(kobod::switcher::Preview::of(
+        surface,
+        app.orientation,
+        app.landscape_turn,
+    ));
+    app.preview = Some(Arc::clone(&preview));
+    app.redrawn = false;
+    Some(preview)
+}
+
+/// Turns the page of the application on the panel, for a page button or for
+/// a key standing in for one.
+///
+/// A screen that declares its page turns gets the declared action, exactly as
+/// if the side zone had been tapped, so a book, a shelf and a catalogue all
+/// page without knowing buttons exist. The layout is consulted rather than
+/// the screen because an overlay takes the page turns away, and a press while
+/// a dialog is up must not turn the page underneath it: the reader is
+/// answering the dialog. Only a screen that genuinely declares nothing
+/// receives the raw intent, as `Message::PageTurn`.
+fn turn_page(
+    app: &mut Hosted,
+    home: &Path,
+    status: &mut StatusSource,
+    display: &DisplaySession,
+    forward: bool,
+) -> Result<(), String> {
+    let at_home = app.path == home;
+    let message = match app.screen.as_ref() {
+        Some(current) => {
+            // The chrome the frame was drawn with, for the same reason
+            // `action_for` uses it: laying out with a different one resolves
+            // the press against a screen the reader cannot see.
+            let chrome = chrome_for(current, at_home, status, appearance_of(display));
+            let shown = shown_screen(app, current.clone(), &chrome);
+            page_key_message(&shown, &chrome, forward)
+        }
+        // Nothing painted yet, so there is nothing to resolve against and
+        // the application hears the raw intent.
+        None => Some(kobo_protocol::Message::PageTurn { forward }),
+    };
+    if let Some(message) = message {
+        app.send(message)?;
+    }
+    Ok(())
+}
+
+/// Where Escape takes the application on the panel, which is where a tap on
+/// the way back would: see [`kobod::switcher::escape`]. `None` on a screen
+/// that has no way back to tap.
+fn escape_route(
+    app: &Hosted,
+    home: &Path,
+    status: &mut StatusSource,
+    display: &DisplaySession,
+) -> Option<kobod::navigation::BackRoute> {
+    let current = app.screen.as_ref()?;
+    let chrome = chrome_for(current, app.path == home, status, appearance_of(display));
+    let shown = shown_screen(app, current.clone(), &chrome);
+    let layout = shown.layout_with(&metrics_for(&shown).oriented(app.orientation), &chrome);
+    kobod::switcher::escape(&shown, &layout, &chrome)
 }
 
 /// Sends the launcher the notices as they now stand. `open` asks it to show
@@ -5562,14 +6107,20 @@ fn start_application(
     // manifest cannot leave an unowned child and jail behind. A Store app is
     // admitted from one read of its binary: the bytes its signature vouches
     // for are the bytes the jail receives.
-    let (declared, verified) = if path.starts_with(Path::new(COBALT_ROOT).join("apps")) {
+    let (declared, verified, label) = if path.starts_with(Path::new(COBALT_ROOT).join("apps")) {
         let admitted = crate::app_store::admit(Path::new(COBALT_ROOT), &expected_name)?;
-        (admitted.declared, Some(admitted.binary))
+        (
+            admitted.declared,
+            Some(admitted.binary),
+            Some(admitted.label),
+        )
     } else if let Some(declared) = crate::app_store::builtin_declared(&expected_name) {
-        (declared, None)
+        (declared, None, None)
     } else {
-        (Declared::all(), None)
+        (Declared::all(), None, None)
     };
+    let label =
+        label.or_else(|| crate::app_store::builtin_label(&expected_name).map(str::to_owned));
     let admitted_after = opening.elapsed();
     let identity_slot =
         identity_slot_for(apps.iter().filter_map(|app| app.identity_slot), *next_id);
@@ -5734,6 +6285,9 @@ fn start_application(
         typing: None,
         listening: false,
         watching_hold: false,
+        label,
+        preview: None,
+        redrawn: false,
     });
     Ok(id)
 }
@@ -7015,13 +7569,13 @@ impl TouchSink {
 
     /// Same policy again: a key typed between applications is dropped, so
     /// the end of a word cannot land in whatever opens next.
-    fn send_key(&self, press: kobo_protocol::KeyPress) {
+    fn send_key(&self, event: kobo_hal::keys::KeyEvent) {
         let guard = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(sender) = guard.as_ref() {
-            let _ignored = sender.send(Event::Key(press));
+            let _ignored = sender.send(Event::Key(event));
         }
     }
 }
@@ -7056,13 +7610,13 @@ fn pump_gpio(buttons: &mut GpioSession, sink: &TouchSink) {
 /// One thread carrying the keys of every connected keyboard into the loop,
 /// for the whole panel session, mirroring [`pump_gpio`].
 fn pump_keys(sink: &TouchSink) {
-    let Some(presses) = kobo_hal::keys::Keyboards::watch().take_presses() else {
+    let Some(events) = kobo_hal::keys::Keyboards::watch().take_events() else {
         return;
     };
     let sink = sink.clone();
     thread::spawn(move || {
-        while let Ok(press) = presses.recv() {
-            sink.send_key(press);
+        while let Ok(event) = events.recv() {
+            sink.send_key(event);
         }
     });
 }

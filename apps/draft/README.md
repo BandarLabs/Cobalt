@@ -61,6 +61,9 @@ A keyboard that has gone to sleep is reconnected from the same screen.
 | Page Up, Page Down | Reads back and forward a page |
 | Escape | Leaves the page for the list of drafts |
 
+Alt or Command with Tab moves between open apps and Command with H goes to
+the home screen, as they do everywhere in Cobalt.
+
 Holding a key does not repeat it, except Backspace: the panel draws a few
 letters a second and a held key sends thirty.
 

@@ -477,6 +477,18 @@ pub fn builtin_declared(id: &str) -> Option<kobo_policy::Declared> {
     kobo_policy::Declared::parse(app.capabilities.iter().copied()).ok()
 }
 
+/// The name the launcher sets under the tile of an application that ships
+/// with the platform, for anything else of the runtime's that has to name a
+/// running application the way its owner knows it.
+#[must_use]
+pub fn builtin_label(id: &str) -> Option<&'static str> {
+    MANAGED_BUILTINS
+        .iter()
+        .chain(SYSTEM_APPS)
+        .find(|app| app.id == id)
+        .map(|app| app.label)
+}
+
 /// Atomically removes one installed package while preserving application data.
 ///
 /// # Errors
@@ -650,6 +662,8 @@ pub struct Admitted {
     /// The binary exactly as it was verified. The jail is written from this,
     /// never from the installed file.
     pub binary: Vec<u8>,
+    /// The name the launcher sets under its tile, from the same manifest.
+    pub label: String,
 }
 
 /// Reads an installed application once and verifies those bytes.
@@ -689,6 +703,7 @@ fn admit_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<Admitted
     Ok(Admitted {
         declared: manifest.declared_capabilities().clone(),
         binary,
+        label: manifest.short_label().to_owned(),
     })
 }
 
