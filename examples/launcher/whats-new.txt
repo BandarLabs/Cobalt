@@ -8,6 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.63
-Charging: a reader left on its charger now sleeps after the time set in Power & Battery.
-Waking: press the power button to wake it, as you would off the charger.
+0.3.64
+Send to Kobo: pages that load their text in pieces now arrive with all of it.
+Safari: sending a right-clicked link sends that link, not the page around it.
+Articles: the article finder is updated, so fewer pages lose parts of their text.
+Charging: a reader left on its charger sleeps after the time set in Power & Battery.

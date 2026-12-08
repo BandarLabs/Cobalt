@@ -3,12 +3,13 @@
   "display_name": "Paperterm",
   "short_label": "Paperterm",
   "summary": "Pair with a computer to mirror a terminal session on e-ink. Needs your computer.",
-  "version": "0.1.21",
+  "version": "0.2.0",
+  "minimum_cobalt_version": "0.3.64",
   "glyph": "keyboard",
   "capabilities": [
     "network"
   ],
-  "release_notes": "Paperterm can be paired with your computer's home address and its tailnet name at once. It asks the one that answered last, and the other when that one is not there.",
+  "release_notes": "Type on a Bluetooth keyboard and turn the terminal sideways. White on black by default, or Paper, and Sand or Bottle green on colour Kobos. The top bar hides until you touch it, giving the terminal the whole screen.",
   "setup": {
     "steps": [
       {

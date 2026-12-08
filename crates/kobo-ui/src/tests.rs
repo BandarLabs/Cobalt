@@ -302,6 +302,7 @@ fn an_empty_terminal_waiting_for_output_is_not_hidden_content() {
             id: NodeId(1),
             rows: vec![],
             cursor: None,
+            look: TerminalLook::Paper,
         }],
     );
     assert!(screen

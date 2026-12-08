@@ -351,50 +351,24 @@ pub fn safari_service(home: &Path) -> PathBuf {
     home.join("Library/Services/Send to Kobo.workflow")
 }
 
-/// The shell the Quick Action runs with whatever Safari hands it.
+/// The shell the Quick Action runs with whatever Safari hands it, from
+/// `clip_safari.sh`, with `kobo` filled in.
 ///
-/// Safari hands a service a link's address, a link's words, a selection, or
-/// nothing at all when the service is picked from its own menu, and the
-/// first version took only an input that was itself an address. Anything
-/// else did nothing, said nothing, and looked broken. Now every address in
-/// whatever arrives is sent; with none, the page Safari is showing is; and
-/// with no page either, a notification says what to do. Globbing is off, so
-/// the `?` and `*` in an address are never matched against files.
+/// The service takes text, and right-clicking a link in Safari selects the
+/// link's words, so what arrives for a link is its words and not its
+/// address: the address is only in the rich text of the selection, which a
+/// text service is never given. The first versions found no address in the
+/// words and sent the page Safari was showing instead, which was the wrong
+/// page. Now every address in what arrives is sent; words without one are
+/// looked up among the links of the page Safari is showing, and the single
+/// link they name is sent; no such link, or more than one, is said in a
+/// notification and nothing is sent. The page Safari is showing is sent only
+/// when nothing at all was handed over.
 pub fn safari_command(kobo: &Path) -> String {
-    let kobo = shell_quote(&kobo.to_string_lossy());
-    // An input that is a whole address is used as it is. One inside prose
-    // has the sentence's punctuation trimmed from its end, and a closing
-    // bracket only when the address did not open one, so the parentheses in
-    // a Wikipedia address survive and the one around a link in a sentence
-    // does not.
-    format!(
-        "set -f\n\
-         found=\n\
-         trim() {{ awk '{{ u = $0; while (u != \"\") {{ c = substr(u, length(u), 1); \
-         if (index(\".,;:!?\\\"\\x27\", c)) {{ u = substr(u, 1, length(u) - 1); continue }} \
-         if (c == \")\") {{ o = gsub(/\\(/, \"(\", u); x = gsub(/\\)/, \")\", u); if (x > o) {{ u = substr(u, 1, length(u) - 1); continue }} }} \
-         if (c == \"]\") {{ o = gsub(/\\[/, \"[\", u); x = gsub(/\\]/, \"]\", u); if (x > o) {{ u = substr(u, 1, length(u) - 1); continue }} }} \
-         break }} print u }}'; }}\n\
-         for given in \"$@\"; do\n\
-         \x20 case \"$given\" in\n\
-         \x20   *[[:space:]]*) pages=$(printf '%s\\n' \"$given\" | grep -Eo 'https?://[^[:space:]\"<>]+' | trim) ;;\n\
-         \x20   http://*|https://*) pages=$given ;;\n\
-         \x20   *) pages=$(printf '%s\\n' \"$given\" | grep -Eo 'https?://[^[:space:]\"<>]+' | trim) ;;\n\
-         \x20 esac\n\
-         \x20 for page in $pages; do\n\
-         \x20   found=1\n\
-         \x20   {kobo} clip \"$page\" --notify\n\
-         \x20 done\n\
-         done\n\
-         if [ -z \"$found\" ]; then\n\
-         \x20 page=$(osascript -e 'tell application \"Safari\" to get URL of front document' 2>/dev/null)\n\
-         \x20 case \"$page\" in\n\
-         \x20   http://*|https://*) {kobo} clip \"$page\" --notify ;;\n\
-         \x20   *) osascript -e 'display notification \"Right-click a link and choose Services, then Send to Kobo.\" with title \"Send to Kobo\"' ;;\n\
-         \x20 esac\n\
-         fi\n"
-    )
+    SAFARI_SCRIPT.replacen("@KOBO@", &shell_quote(&kobo.to_string_lossy()), 1)
 }
+
+const SAFARI_SCRIPT: &str = include_str!("clip_safari.sh");
 
 /// The command a Quick Action should run: the installed launcher, which
 /// always starts the current release, when there is one beside this
@@ -499,6 +473,66 @@ pub fn safari_files(kobo: &Path) -> [(&'static str, String); 2] {
         ("Contents/Info.plist", info),
         ("Contents/document.wflow", workflow),
     ]
+}
+
+/// Writes the Quick Action into `service`, running `kobo`, and asks for the
+/// Services menu to be built again. Answers whether anything changed: files
+/// that already say the same are left alone.
+fn write_safari_service(service: &Path, kobo: &Path) -> Result<bool, String> {
+    let changed = write_safari_files(service, kobo)?;
+    if changed {
+        // Services are read when the menu is next built; this asks for
+        // that now rather than at the next login.
+        let _ = std::process::Command::new("/System/Library/CoreServices/pbs")
+            .arg("-update")
+            .status();
+    }
+    Ok(changed)
+}
+
+fn write_safari_files(service: &Path, kobo: &Path) -> Result<bool, String> {
+    let mut changed = false;
+    for (name, text) in safari_files(kobo) {
+        let path = service.join(name);
+        if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+            write(&path, text.as_bytes())?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// Brings an installed Safari Quick Action up to this release's, so a fix
+/// to it reaches someone who installed it before. The service runs `kobo
+/// clip --notify`, which calls this, and so does `kobo update` once the new
+/// release is in place.
+pub fn refresh_safari_service() -> Result<bool, String> {
+    if Os::current() != Os::Mac {
+        return Ok(false);
+    }
+    let kobo = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|error| format!("could not find this kobo command: {error}"))?;
+    let service = safari_service(&home()?);
+    if !runs_this_command(&service, &lasting_command(&kobo)) {
+        return Ok(false);
+    }
+    write_safari_service(&service, &lasting_command(&kobo))
+}
+
+/// Whether the Quick Action in `service` is there and runs `kobo`. Nothing
+/// is installed where there was none, and one that runs another kobo, such
+/// as the installed one while a copy built from source runs, is left alone.
+fn runs_this_command(service: &Path, kobo: &Path) -> bool {
+    fs::read_to_string(service.join("Contents/document.wflow")).is_ok_and(|flow| {
+        flow.contains(&format!(
+            "{} clip ",
+            xml(&shell_quote(&kobo.to_string_lossy()))
+        )) || flow.contains(&format!(
+            "kobo={}\n",
+            xml(&shell_quote(&kobo.to_string_lossy()))
+        ))
+    })
 }
 
 const USAGE: &str =
@@ -636,15 +670,7 @@ pub fn install(arguments: &[String]) -> Result<(), String> {
             }
         }
         if *browser == Browser::Safari {
-            let service = safari_service(&home);
-            for (name, text) in safari_files(&lasting_command(&kobo)) {
-                write(&service.join(name), text.as_bytes())?;
-            }
-            // Services are read when the menu is next built; this asks for
-            // that now rather than at the next login.
-            let _ = std::process::Command::new("/System/Library/CoreServices/pbs")
-                .arg("-update")
-                .status();
+            write_safari_service(&safari_service(&home), &lasting_command(&kobo))?;
         }
         said.push(steps(*browser, &extension));
     }
@@ -967,25 +993,233 @@ mod tests {
     }
 
     #[test]
-    fn the_safari_service_clips_each_address_it_is_given_and_nothing_else() {
+    fn the_safari_service_is_a_text_service_running_the_script_with_kobo_filled_in() {
         let command = safari_command(Path::new("/opt/kobo"));
-        assert!(command.starts_with("set -f\n"), "{command}");
+        assert!(command.contains("\nset -f\n"), "{command}");
+        assert!(command.contains("\nkobo='/opt/kobo'\n"), "{command}");
+        assert!(!command.contains("@KOBO@"), "{command}");
         assert!(
-            command.contains("'/opt/kobo' clip \"$page\" --notify"),
+            command.contains("\"$kobo\" clip \"$page\" --notify"),
             "{command}"
         );
+        assert!(command.contains("source of front document"), "{command}");
         assert!(command.contains("URL of front document"), "{command}");
-        assert!(command.contains("display notification"), "{command}");
         let [(info_name, info), (flow_name, flow)] = safari_files(Path::new("/opt/a&b/kobo"));
         assert_eq!(info_name, "Contents/Info.plist");
         assert!(info.contains("<string>Send to Kobo</string>"));
-        assert!(info.contains("public.url"));
+        assert!(info.contains("public.utf8-plain-text"));
         assert_eq!(flow_name, "Contents/document.wflow");
         assert!(
-            flow.contains("/opt/a&amp;b/kobo"),
+            flow.contains("kobo='/opt/a&amp;b/kobo'"),
             "the command is escaped for the plist"
         );
         assert!(flow.contains("com.apple.Automator.servicesMenu"));
+        assert!(flow.contains("<string>com.apple.Automator.text</string>"));
+    }
+
+    #[test]
+    fn writing_the_service_again_changes_only_what_differs() {
+        let folder =
+            std::env::temp_dir().join(format!("kobo-clip-install-refresh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let service = folder.join("Send to Kobo.workflow");
+        let kobo = Path::new("/opt/kobo");
+        assert_eq!(write_safari_files(&service, kobo), Ok(true));
+        assert_eq!(write_safari_files(&service, kobo), Ok(false));
+        let flow = service.join("Contents/document.wflow");
+        fs::write(&flow, "an earlier release's workflow").expect("write");
+        assert_eq!(write_safari_files(&service, kobo), Ok(true));
+        let written = fs::read_to_string(&flow).expect("read");
+        assert!(written.contains("source of front document"), "{written}");
+        // Refreshed only where the installed service runs this same kobo,
+        // as the earlier releases' script did, and this one does.
+        assert!(runs_this_command(&service, kobo));
+        assert!(!runs_this_command(&service, Path::new("/elsewhere/kobo")));
+        fs::write(
+            &flow,
+            "<string>set -f\nfound=\n  '/opt/kobo' clip \"$page\" --notify\n</string>",
+        )
+        .expect("write");
+        assert!(runs_this_command(&service, kobo));
+        assert!(!runs_this_command(&folder.join("none"), kobo));
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// Part of a Hacker News front page, as Safari's `source` gives it.
+    #[cfg(unix)]
+    const FRONT_PAGE: &str = r#"<html><body><table>
+<tr><td><span class="titleline"><a href="https://essays.example.org/posts/notes-on-a-long-career">Notes on a Long Career</a><span class="sitebit comhead"> (<a href="from?site=essays.example.org"><span class="sitestr">essays.example.org</span></a>)</span></span></td></tr>
+<tr><td class="subtext"><span class="age"><a href="item?id=50807594">3 hours ago</a></span> | <a href="item?id=50807594">21&nbsp;comments</a></td></tr>
+<tr><td><span class="titleline"><a href="https://example.com/q?a=1&amp;b=2">Q&amp;A with
+  <i>Someone</i></a></span></td></tr>
+<tr><td class="subtext"><span class="age"><a href="item?id=50807349">3 hours ago</a></span></td></tr>
+</table></body></html>
+"#;
+
+    /// What the service did when handed `given`: the addresses it gave
+    /// `kobo clip`, and the notifications it showed. `front` is the
+    /// application in front, `showing` the page Safari is on, whose source
+    /// is `FRONT_PAGE`.
+    #[cfg(unix)]
+    fn service_given(given: &[&str], front: &str, showing: &str) -> (Vec<String>, Vec<String>) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static RUN: AtomicU32 = AtomicU32::new(0);
+        let folder = std::env::temp_dir().join(format!(
+            "kobo-clip-safari-{}-{}",
+            std::process::id(),
+            RUN.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&folder);
+        let bin = folder.join("bin");
+        fs::create_dir_all(&bin).expect("a scratch folder");
+        let log = folder.join("log");
+        let source = folder.join("source.html");
+        fs::write(&source, FRONT_PAGE).expect("write");
+        let stub = |name: &str, body: String| {
+            let path = bin.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write");
+            executable(&path).expect("runnable");
+            path
+        };
+        let log_quoted = shell_quote(&log.to_string_lossy());
+        let kobo = stub(
+            "it's kobo",
+            format!("printf 'SENT %s|%s|%s\\n' \"$1\" \"$2\" \"$3\" >> {log_quoted}\n"),
+        );
+        stub(
+            "osascript",
+            format!(
+                "case \"$*\" in\n\
+                 *'source of front document'*) cat {} ;;\n\
+                 *'URL of front document'*) printf '%s\\n' {} ;;\n\
+                 *'display notification'*) for word; do last=$word; done; printf 'NOTE %s\\n' \"$last\" >> {log_quoted} ;;\n\
+                 esac\n",
+                shell_quote(&source.to_string_lossy()),
+                shell_quote(showing),
+            ),
+        );
+        stub(
+            "lsappinfo",
+            format!(
+                "case \"$1\" in\n\
+                 front) echo 'ASN:0x0-0x1:' ;;\n\
+                 info) printf '[ NULL ]  ASN:0x0-0x1:\\n    bundleID=\"%s\"\\n' {} ;;\n\
+                 esac\n",
+                shell_quote(front)
+            ),
+        );
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(safari_command(&kobo))
+            .arg("sh")
+            .args(given)
+            .env("PATH", path)
+            .status()
+            .expect("run the service's script");
+        assert!(status.success(), "{status}");
+        let said = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_dir_all(&folder);
+        let mut sent = Vec::new();
+        let mut notes = Vec::new();
+        for line in said.lines() {
+            if let Some(call) = line.strip_prefix("SENT ") {
+                let mut words = call.split('|');
+                assert_eq!(words.next(), Some("clip"), "{line}");
+                let address = words.next().unwrap_or_default().to_owned();
+                assert_eq!(words.next(), Some("--notify"), "{line}");
+                sent.push(address);
+            } else if let Some(note) = line.strip_prefix("NOTE ") {
+                notes.push(note.to_owned());
+            }
+        }
+        (sent, notes)
+    }
+
+    #[cfg(unix)]
+    const SAFARI: &str = "com.apple.Safari";
+
+    #[cfg(unix)]
+    const HN: &str = "https://news.ycombinator.com/";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_right_clicked_link_sends_the_link_its_words_name_and_not_the_page() {
+        // Safari hands a text service a right-clicked link's words, as it did
+        // for this link on the Hacker News front page, which was sent instead.
+        let (sent, notes) = service_given(&["Notes on a Long Career"], SAFARI, HN);
+        assert_eq!(
+            sent,
+            ["https://essays.example.org/posts/notes-on-a-long-career"]
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // Spaces and lines Safari puts around or inside the words do not
+        // matter, nor tags and entities in the page.
+        let (sent, _) = service_given(&["  Q&A with\nSomeone \n"], SAFARI, HN);
+        assert_eq!(sent, ["https://example.com/q?a=1&b=2"]);
+        // A link written relative to the page is made whole against it.
+        let (sent, _) = service_given(&["21 comments"], SAFARI, HN);
+        assert_eq!(sent, ["https://news.ycombinator.com/item?id=50807594"]);
+        let (sent, _) = service_given(
+            &["essays.example.org"],
+            SAFARI,
+            "https://news.ycombinator.com/news?p=2",
+        );
+        assert_eq!(
+            sent,
+            ["https://news.ycombinator.com/from?site=essays.example.org"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn words_with_no_address_never_send_the_page_and_say_why() {
+        let (sent, notes) = service_given(&["Notes on a long career"], SAFARI, HN);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("no web address"), "{notes:?}");
+        // Two links with the same words: which was meant is not guessed.
+        let (sent, notes) = service_given(&["3 hours ago"], SAFARI, HN);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(notes[0].contains("more than one link"), "{notes:?}");
+        // Words from another application are not looked up in Safari's page.
+        let (sent, notes) = service_given(&["Notes on a Long Career"], "com.apple.mail", HN);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(notes[0].contains("no web address"), "{notes:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn addresses_handed_over_are_sent_and_the_page_only_when_nothing_was() {
+        let (sent, notes) = service_given(
+            &["Read https://example.com/one and (https://en.wikipedia.org/wiki/Foo_(bar)) today."],
+            SAFARI,
+            HN,
+        );
+        assert_eq!(
+            sent,
+            [
+                "https://example.com/one",
+                "https://en.wikipedia.org/wiki/Foo_(bar)"
+            ]
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // An address selected in the address bar.
+        let (sent, _) = service_given(&["https://news.ycombinator.com/item?id=1&p=*"], SAFARI, HN);
+        assert_eq!(sent, ["https://news.ycombinator.com/item?id=1&p=*"]);
+        // Nothing handed over: the page Safari is showing.
+        let (sent, _) = service_given(&[], SAFARI, HN);
+        assert_eq!(sent, [HN]);
+        let (sent, _) = service_given(&[" \n"], SAFARI, HN);
+        assert_eq!(sent, [HN]);
+        // Nothing handed over and no page to send.
+        let (sent, notes) = service_given(&[], SAFARI, "");
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(notes[0].contains("Right-click a link"), "{notes:?}");
     }
 
     #[test]

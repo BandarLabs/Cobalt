@@ -92,9 +92,17 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         Some(("native-host", _)) => return super::clip_host::run(),
         Some(("install", rest)) => return super::clip_install::install(rest),
         Some(("uninstall", rest)) => return super::clip_install::uninstall(rest),
+        // Not in the usage: `kobo update` runs it with the new release.
+        Some(("refresh", _)) => return super::clip_install::refresh_safari_service().map(|_| ()),
         _ => {}
     }
     let notify = arguments.iter().any(|word| word == "--notify");
+    if notify {
+        // Only the Safari service passes --notify. A service installed by an
+        // earlier release keeps that release's script until it is written
+        // again, so it is brought up to this one for the next time.
+        let _ = super::clip_install::refresh_safari_service();
+    }
     let arguments: Vec<String> = arguments
         .iter()
         .filter(|word| *word != "--notify")
@@ -266,6 +274,13 @@ pub(crate) fn make(
                         kobo_article::clip_rendered(&html, &page, &fetch, options)
                     }
                 },
+                Ok(downloaded) if is_thin(&downloaded) => match page_in_a_browser(address) {
+                    Some(Ok((html, page))) => Ok(fuller(
+                        downloaded,
+                        kobo_article::clip_rendered(&html, &page, &fetch, options).ok(),
+                    )),
+                    _ => Ok(downloaded),
+                },
                 answer => answer,
             }
         }
@@ -286,6 +301,38 @@ fn a_browser_may_help(refusal: &kobo_article::Refusal) -> bool {
         Refusal::NotAnArticle | Refusal::MostlyLeftOut | Refusal::Blocked => true,
         Refusal::Unreachable(why) => !why.contains("offline"),
         _ => false,
+    }
+}
+
+/// The fewest letters a downloaded article may hold before the browser is
+/// asked for the page as well: about two short paragraphs.
+///
+/// A page that fills itself in with scripts can still hand a download a
+/// little text: a stand-in, a teaser, the first paragraph of a story whose
+/// rest arrives later. The extractor finds that and makes a book of it, and
+/// nothing in the book says the rest is missing. A real article is nearly
+/// always longer than this, so a shorter one is checked against the page a
+/// browser shows, which costs a few seconds and only for short pages.
+const THIN_LETTERS: usize = 600;
+
+/// Whether a downloaded article is short enough to be checked against the
+/// page a browser shows, by [`THIN_LETTERS`].
+fn is_thin(clipping: &kobo_article::Clipping) -> bool {
+    clipping.letters < THIN_LETTERS
+}
+
+/// The book of the two that holds more of the article: the browser's when
+/// it holds clearly more, so a page that merely loads slower in a browser
+/// does not swap one book for an equal one, and the download's otherwise.
+fn fuller(
+    downloaded: kobo_article::Clipping,
+    rendered: Option<kobo_article::Clipping>,
+) -> kobo_article::Clipping {
+    match rendered {
+        Some(rendered) if rendered.letters > downloaded.letters + downloaded.letters / 2 => {
+            rendered
+        }
+        _ => downloaded,
     }
 }
 
@@ -948,5 +995,43 @@ mod tests {
             destination(Some(Path::new("out.EPUB"))).expect("an epub"),
             Destination::Named(PathBuf::from("out.EPUB"))
         );
+    }
+
+    fn clipping(title: &str, letters: usize) -> kobo_article::Clipping {
+        kobo_article::Clipping {
+            title: title.to_owned(),
+            site: None,
+            file_name: format!("{title}.epub"),
+            epub: Vec::new(),
+            pictures: 0,
+            letters,
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_short_download_is_checked_against_the_browser_and_a_long_one_is_not() {
+        assert!(is_thin(&clipping("stand-in", 1)));
+        assert!(is_thin(&clipping("teaser", THIN_LETTERS - 1)));
+        assert!(!is_thin(&clipping("story", THIN_LETTERS)));
+    }
+
+    #[test]
+    fn the_browser_book_is_kept_only_when_it_holds_clearly_more() {
+        let kept = |downloaded: usize, rendered: Option<usize>| {
+            fuller(
+                clipping("downloaded", downloaded),
+                rendered.map(|letters| clipping("rendered", letters)),
+            )
+            .title
+        };
+        // The page that sent one invisible letter for a whole essay.
+        assert_eq!(kept(1, Some(6_800)), "rendered");
+        assert_eq!(kept(400, Some(601)), "rendered");
+        // A browser that saw the same short post, or a little more of it.
+        assert_eq!(kept(400, Some(400)), "downloaded");
+        assert_eq!(kept(400, Some(600)), "downloaded");
+        // A browser that could not make a book at all.
+        assert_eq!(kept(400, None), "downloaded");
     }
 }

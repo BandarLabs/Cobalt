@@ -187,7 +187,7 @@ private struct FileWell: View {
     @ViewBuilder
     private func outcome(_ job: FollowedJob) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !(job.ok == true && Advice.keptWaiting(job.text) != nil) {
+            if !(job.ok == true && store.stillWaiting(job) != nil) {
                 Text(job.running ? job.title : job.ok == true ? "Sent." : "\(job.title) did not finish.")
                     .font(.headline)
             }
@@ -492,10 +492,14 @@ struct SendStatus: View {
                 .progressViewStyle(.linear)
                 .accessibilityLabel(job.title)
             SaidView(blocks: Said.reflow(job.text))
-        } else if job.ok == true, let kept = Advice.keptWaiting(job.text) {
+        } else if job.ok == true, let kept = store.stillWaiting(job) {
             // Kept and not gone. The command's own last sentence is how to
             // send the queue from a terminal; here that is the list below.
             Notice(kept)
+        } else if job.ok == true, Advice.keptWaiting(job.text) != nil {
+            // Kept, and the queue has sent it since: the list below says so,
+            // and a note that it still waits would contradict it.
+            EmptyView()
         } else if job.ok == true {
             SaidView(blocks: Said.reflow(job.text))
         } else {
@@ -508,5 +512,18 @@ struct SendStatus: View {
             }
             Folded(title: "Details") { SaidView(blocks: Said.reflow(job.text)) }
         }
+    }
+}
+
+extension Companion {
+    /// What a finished send says still waits for the reader, or nothing
+    /// once the queue has sent it.
+    func stillWaiting(_ job: FollowedJob) -> String? {
+        guard let kept = Advice.keptWaiting(job.text) else { return nil }
+        if let info = send.info,
+           Advice.keptAndSinceSent(job.text, began: job.began, waiting: info.waiting, history: info.history) {
+            return nil
+        }
+        return kept
     }
 }
