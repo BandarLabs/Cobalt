@@ -450,6 +450,8 @@ fn album_name(value: &str) -> Option<&str> {
 ///   `replace`.
 /// - Vault: a notes folder of the owner's, with `exclude` and `replace`,
 ///   or only its plan with `plan`.
+/// - Sleep pictures: the pictures in a drop folder, added to the ones the
+///   reader can show while asleep.
 pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let body = match request.json() {
         Ok(body) => body,
@@ -505,6 +507,23 @@ pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
             line.extend(entries.iter().map(|entry| entry.display().to_string()));
             ("Sending scores to Music Stand", line, Some(folder))
         }
+        "wallpaper" => {
+            let Some(folder) = text(&body, "drop").and_then(|name| drop_folder(scratch, name))
+            else {
+                return bad("Choose the pictures again.");
+            };
+            let mut pictures: Vec<PathBuf> = match fs::read_dir(&folder) {
+                Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+                Err(_) => return bad("Choose the pictures again."),
+            };
+            pictures.sort();
+            if pictures.is_empty() {
+                return bad("Choose the pictures again.");
+            }
+            let mut line = vec!["wallpaper".to_owned(), "add".to_owned()];
+            line.extend(pictures.iter().map(|picture| picture.display().to_string()));
+            ("Sending sleep pictures", line, Some(folder))
+        }
         "vault" => {
             let folder = match owner_folder(text(&body, "folder").unwrap_or_default()) {
                 Ok(folder) => folder,
@@ -537,7 +556,9 @@ pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         }
         _ => return bad("That app takes nothing from here."),
     };
-    if flag("replace") {
+    // Sleep pictures are added one name at a time and have nothing to
+    // replace wholesale.
+    if flag("replace") && line.first().is_some_and(|command| command != "wallpaper") {
         line.push("--replace".to_owned());
     }
     line.extend(["--reader".to_owned(), reader]);

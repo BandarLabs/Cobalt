@@ -172,6 +172,11 @@ public final class Companion: ObservableObject {
     @Published public private(set) var dictionary = DictionaryDesk()
     /// The account being connected from an app's page, when one is.
     @Published public private(set) var connecting: ConnectDesk?
+    /// What the app panels and the Reader settings know about the reader.
+    @Published public internal(set) var panels = PanelsDesk()
+    /// The app panel open in the window, when one is. A place is shown
+    /// when this is nil.
+    @Published public var panel: PanelApp?
 
     /// The app's own version, when it has one to compare. A build run
     /// outside its bundle has none and compares nothing.
@@ -184,7 +189,7 @@ public final class Companion: ObservableObject {
 
     private let connect: Connect
     private let now: @Sendable () -> Date
-    private var client: Client?
+    var client: Client?
     private var misses = 0
     private var lastMiss: Failure?
     /// When a Kobo was first seen plugged in and offering no storage.
@@ -266,7 +271,7 @@ public final class Companion: ObservableObject {
     /// The jobs still running, which is what closing the window would walk
     /// away from.
     public var running: [FollowedJob] {
-        [reader.job, apps.job, send.job, errand.job, connecting?.job, dictionary.job].compactMap { $0 }.filter(\.running)
+        [reader.job, apps.job, send.job, errand.job, connecting?.job, dictionary.job, panels.job].compactMap { $0 }.filter(\.running)
     }
 
     /// A release installed on this computer that this window is not. An
@@ -1106,7 +1111,7 @@ public final class Companion: ObservableObject {
 
     // The working parts.
 
-    private enum Slot: CaseIterable { case reader, apps, send, errand, connect, dictionary }
+    private enum Slot: CaseIterable { case reader, apps, send, errand, connect, dictionary, panel }
 
     private var isUploading: Bool {
         if case .uploading = send.file { return true }
@@ -1136,6 +1141,7 @@ public final class Companion: ObservableObject {
         case .errand: return errand.job
         case .connect: return connecting?.job
         case .dictionary: return dictionary.job
+        case .panel: return panels.job
         }
     }
 
@@ -1147,6 +1153,7 @@ public final class Companion: ObservableObject {
         case .errand: errand.job = job
         case .connect: connecting?.job = job
         case .dictionary: dictionary.job = job
+        case .panel: panels.job = job
         }
     }
 
@@ -1201,6 +1208,8 @@ public final class Companion: ObservableObject {
             break
         case .dictionary:
             await loadDictionaries()
+        case .panel:
+            await panelJobFinished()
         }
     }
 
@@ -1318,11 +1327,12 @@ public final class Companion: ObservableObject {
             if dictionary.key.isEmpty { fresh.job = dictionary.job }
             dictionary = fresh
         }
+        settlePanels()
     }
 
     /// Sorts an error into a `Failure` and acts on the two kinds that say
     /// something about more than the request they came back from.
-    private func heard(_ error: Error) -> Failure {
+    func heard(_ error: Error) -> Failure {
         let failure = error as? Failure ?? .unreachable
         if failure.endsTheSession {
             lose(Lost(.refused))

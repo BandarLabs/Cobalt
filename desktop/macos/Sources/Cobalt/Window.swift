@@ -11,12 +11,30 @@ struct RootView: View {
 
     var body: some View {
         NavigationSplitView {
-            Sidebar(selection: Binding(get: { store.place }, set: { if let place = $0 { store.place = place } }))
+            Sidebar(selection: Binding(
+                get: { store.panel.map(SidebarItem.panel) ?? .place(store.place) },
+                set: { item in
+                    switch item {
+                    case .place(let place)?:
+                        store.panel = nil
+                        store.place = place
+                    case .panel(let app)?:
+                        store.panel = app
+                    case nil:
+                        break
+                    }
+                }
+            ))
                 .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 280)
         } detail: {
-            detail
-                .navigationTitle(store.place == .reader ? Chrome.readerTitle(store.chosen) : store.place.title)
-                .navigationSubtitle(subtitle)
+            if let app = store.panel, store.link == .connected {
+                AppPanel(app: app)
+                    .navigationSubtitle(store.panelReader.map { "On \($0)" } ?? "")
+            } else {
+                detail
+                    .navigationTitle(store.place == .reader ? Chrome.readerTitle(store.chosen) : store.place.title)
+                    .navigationSubtitle(subtitle)
+            }
         }
         // The whole window takes a dropped file or link, wherever in it the
         // owner lets go, because nobody aims at a box when the window is
@@ -187,19 +205,40 @@ private struct Banner<Action: View>: View {
 /// in, which is also how the sidebar says that one is. The numbers are what
 /// is waiting on the owner in a place: apps that can be updated, and things
 /// that have not gone to the reader yet.
+enum SidebarItem: Hashable {
+    case place(Place)
+    case panel(PanelApp)
+}
+
 struct Sidebar: View {
     @EnvironmentObject private var store: Companion
-    var selection: Binding<Place?>
+    var selection: Binding<SidebarItem?>
 
     var body: some View {
         List(selection: selection) {
             ForEach(Place.allCases) { place in
                 Label(place == .reader ? Chrome.readerTitle(store.chosen) : place.title, systemImage: symbol(for: place))
                     .badge(badge(for: place))
-                    .tag(place)
+                    .tag(SidebarItem.place(place))
+            }
+            // The apps on the reader that something on this computer helps
+            // with, and only those. The heading names the reader, because
+            // the list is that reader's and another has its own.
+            if let reader = store.panelReader, !store.panelApps.isEmpty {
+                Section("On \(reader)") {
+                    ForEach(store.panelApps) { app in
+                        Label(app.title, systemImage: app.symbol)
+                            .tag(SidebarItem.panel(app))
+                    }
+                }
             }
         }
         .listStyle(.sidebar)
+        .task(id: "\(store.link == .connected) \(store.panelReader ?? "")") {
+            guard store.link == .connected else { return }
+            await store.loadSend()
+            await store.loadPanelApps()
+        }
     }
 
     private func symbol(for place: Place) -> String {

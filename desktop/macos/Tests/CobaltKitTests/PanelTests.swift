@@ -1,0 +1,96 @@
+import Foundation
+import Testing
+@testable import CobaltKit
+
+// The JSON here is what the kobo commands print with --json, taken from a
+// run against the simulator, so a change to either side shows up here.
+
+@Suite struct PanelTests {
+    private func decode<Answer: Decodable>(_ type: Answer.Type, _ json: String) throws -> Answer {
+        try Wire.decode(type, from: Data(json.utf8))
+    }
+
+    @Test("Only the apps a reader has get a panel, in the order the sidebar lists them")
+    func panelsFollowInstalledApps() {
+        #expect(PanelApp.shown(for: ["syncthing", "frame", "lichess", "vault"]) == [.frame, .vault, .syncthing])
+        #expect(PanelApp.shown(for: []).isEmpty)
+    }
+
+    @Test("Sleep settings are read as kobo sleep status prints them")
+    func sleepDecodes() throws {
+        let sleep = try decode(SleepSettings.self, """
+        {"after_choices":[5,15,30,60],"after_minutes":15,"stay":false,"wallpaper":{"border":false,"chosen":"cobalt.great-wave.jpg","logo":"bottom","pictures":[{"chosen":false,"name":"cobalt","sent":false,"title":"Cobalt"},{"chosen":true,"name":"cobalt.great-wave.jpg","sent":false,"title":"The Great Wave"}]}}
+        """)
+        #expect(sleep.afterMinutes == 15)
+        #expect(sleep.wallpaper.pictures.first?.drawn == true)
+        #expect(sleep.wallpaper.pictures.last?.chosen == true)
+        #expect(sleep.wallpaper.logo == "bottom")
+    }
+
+    @Test("A time zone's offset is written the way a clock writes one")
+    func offsets() throws {
+        let zones = try decode(TimeZoneList.self, """
+        {"zones":[{"city":"Kolkata","id":"Asia/Kolkata","offset_minutes":330},{"city":"Abidjan","id":"Africa/Abidjan","offset_minutes":0},{"city":"St. John's","id":"America/St_Johns","offset_minutes":-210},{"city":"Nowhere","id":"X/Y","offset_minutes":null}]}
+        """)
+        #expect(zones.zones.map(\.offset) == ["GMT+5:30", "GMT", "GMT-3:30", ""])
+    }
+
+    @Test("Frame's photos are grouped by album in the order the albums first appear")
+    func albums() throws {
+        let shelf = try decode(FrameShelf.self, """
+        {"photos":[{"id":"a","taken":"2024-08-01","album":"Goa","name":"Beach"},{"id":"b","taken":"","album":"","name":"Loose"},{"id":"c","taken":"2024-08-02","album":"Goa","name":"Fort"}]}
+        """)
+        #expect(shelf.albums.map(\.name) == ["Goa", "Photos"])
+        #expect(shelf.albums.first?.photos.map(\.id) == ["a", "c"])
+    }
+
+    @Test("Vault's notes are counted by the folder they are in, top level first")
+    func noteFolders() throws {
+        let shelf = try decode(NoteShelf.self, """
+        {"notes":[{"id":"1","path":"Journal/a.md","bytes":10,"synced":false},{"id":"2","path":"index.md","bytes":5,"synced":false},{"id":"3","path":"Journal/b.md","bytes":7,"synced":true},{"id":"4","path":"Areas/x.md","bytes":1,"synced":false}],"failures":[]}
+        """)
+        #expect(shelf.folders.map(\.name) == ["", "Areas", "Journal"])
+        #expect(shelf.folders.map(\.count) == [1, 1, 2])
+    }
+
+    @Test("Sync that was never set up reads as not set up, and set up reads as such without saying so")
+    func syncState() throws {
+        let never = try decode(SyncState.self, #"{"set_up":false}"#)
+        #expect(never.setUp == false)
+        #expect(never.folders.isEmpty)
+        let running = try decode(SyncState.self, """
+        {"format":"kobo-sync-status","version":1,"running":true,"home":"/x","host_id":"H","kobo_id":"K","syncthing":"1.27","folders":[{"id":"kobo-vault","direction":"sendonly","path":"/Users/me/Notes","state":"idle","last_change":1765000000,"errors":0}]}
+        """)
+        #expect(running.setUp)
+        #expect(running.running)
+        #expect(running.folders.first?.which == "vault")
+    }
+
+    @Test("The Birds listener reads as kobo birds status prints it, stopped or not")
+    func birds() throws {
+        let stopped = try decode(BirdsListener.self, """
+        {"cause":null,"delivered_at":null,"failing_since":null,"log":"/x/listener.log","running":false,"source":null,"state":"stopped"}
+        """)
+        #expect(!stopped.running)
+        #expect(stopped.source == nil)
+        let failing = try decode(BirdsListener.self, """
+        {"cause":"the station did not answer","delivered_at":null,"failing_since":1765000000,"log":"/x","running":true,"source":"http://localhost:8080","state":"failing"}
+        """)
+        #expect(failing.state == "failing")
+        #expect(failing.cause == "the station did not answer")
+    }
+
+    @Test("Which apps a reader had is remembered per reader, with when it was asked")
+    func memory() {
+        let defaults = UserDefaults(suiteName: "PanelTests.\(UUID().uuidString)")!
+        let kept = PanelMemory.defaults
+        PanelMemory.defaults = defaults
+        defer { PanelMemory.defaults = kept }
+        #expect(PanelMemory.apps(of: "Clara") == nil)
+        let at = Date(timeIntervalSince1970: 1_765_000_000)
+        PanelMemory.remember(["frame", "vault"], of: "Clara", at: at)
+        #expect(PanelMemory.apps(of: "Clara")?.apps == ["frame", "vault"])
+        #expect(PanelMemory.apps(of: "Clara")?.at == at)
+        #expect(PanelMemory.apps(of: "Libra") == nil)
+    }
+}
