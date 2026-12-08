@@ -50,6 +50,9 @@ const USAGE: &str = concat!(
      \x20      kobo wallpaper logo top|bottom ",
     crate::targets::target_choice!(),
     "\n\
+     \x20      kobo wallpaper get NAME --out FILE ",
+    crate::targets::target_choice!(),
+    "\n\
      \x20      kobo wallpaper rm NAME ",
     crate::targets::target_choice!(),
     "\n\
@@ -66,7 +69,11 @@ const USAGE: &str = concat!(
      \x20 border on|off   Keep all of the picture inside a white border, or\n\
      \x20                 fill the screen and crop what overhangs.\n\
      \x20 logo top|bottom Where the Cobalt logo sits on the picture.\n\
-     \x20 rm NAME         Remove a picture you sent.\n",
+     \x20 get NAME --out FILE  Save a copy of a picture on this computer, to\n\
+     \x20                 look at before choosing it.\n\
+     \x20 rm NAME         Remove a picture you sent.\n\
+     \n\
+     \x20 ls and kobo sleep status take --json for one JSON object instead.\n",
     crate::targets::saved_reader_note!(),
 );
 
@@ -87,12 +94,12 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     match verb.as_str() {
         "ls" => list(rest),
         "add" => add(rest),
-        "choose" => one(rest, |target, name| {
+        "choose" => one(USAGE, rest, |target, name| {
             let chosen = choose(target, name)?;
             println!("The reader shows {} while it sleeps.", chosen.title);
             Ok(())
         }),
-        "border" => one(rest, |target, word| {
+        "border" => one(USAGE, rest, |target, word| {
             let border = match word {
                 "on" => true,
                 "off" => false,
@@ -109,7 +116,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             );
             Ok(())
         }),
-        "logo" => one(rest, |target, word| {
+        "logo" => one(USAGE, rest, |target, word| {
             let top = match word {
                 "top" => true,
                 "bottom" => false,
@@ -122,7 +129,31 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             );
             Ok(())
         }),
-        "rm" => one(rest, |target, name| {
+        "get" => {
+            let at = rest
+                .iter()
+                .position(|word| word == "--out")
+                .ok_or_else(|| USAGE.to_owned())?;
+            let out = rest.get(at + 1).ok_or_else(|| USAGE.to_owned())?.clone();
+            let mut rest = rest.to_vec();
+            rest.drain(at..=at + 1);
+            let (named, target) = parse(&rest)?;
+            let [name] = named.as_slice() else {
+                return Err(USAGE.to_owned());
+            };
+            match picture_bytes(&target, name)? {
+                Some(bytes) => {
+                    fs::write(&out, bytes)
+                        .map_err(|error| format!("Could not write {out}: {error}"))?;
+                    println!("Saved {name} to {out}.");
+                }
+                None => println!(
+                    "{name} is drawn by the reader at each sleep; there is no file to save."
+                ),
+            }
+            Ok(())
+        }
+        "rm" => one(USAGE, rest, |target, name| {
             remove(target, name)?;
             println!(
                 "Removed {}. A reader showing it while asleep keeps it until another is chosen.",
@@ -171,12 +202,20 @@ pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
     };
     match verb.as_str() {
         "status" => {
-            let (named, target) = parse(rest)?;
+            let (as_json, rest) = super::take_json(rest);
+            let (named, target) = parse(&rest)?;
             if !named.is_empty() {
                 return Err(SLEEP_USAGE.to_owned());
             }
             let sleep = sleep_settings(&target)?;
             let wallpapers = wallpapers(&target)?;
+            if as_json {
+                crate::console::Console::print_json(
+                    "sleep status",
+                    &sleep_json(sleep, &wallpapers),
+                );
+                return Ok(());
+            }
             let title = wallpapers
                 .pictures
                 .iter()
@@ -190,7 +229,7 @@ pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
             println!("Sleep wallpaper: {title}");
             Ok(())
         }
-        "stay" => one(rest, |target, word| {
+        "stay" => one(SLEEP_USAGE, rest, |target, word| {
             let stay = match word {
                 "on" => true,
                 "off" => false,
@@ -207,7 +246,7 @@ pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
             );
             Ok(())
         }),
-        "after" => one(rest, |target, word| {
+        "after" => one(SLEEP_USAGE, rest, |target, word| {
             let minutes = word
                 .parse::<u16>()
                 .ok()
@@ -218,6 +257,339 @@ pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
             Ok(())
         }),
         _ => Err(SLEEP_USAGE.to_owned()),
+    }
+}
+
+const UPDATES_USAGE: &str = concat!(
+    "usage: kobo updates status [--json] ",
+    crate::targets::target_choice!(),
+    "\n\
+     \x20      kobo updates cobalt on|off ",
+    crate::targets::target_choice!(),
+    "\n\
+     \x20      kobo updates apps on|off ",
+    crate::targets::target_choice!(),
+    "\n\
+     \x20      kobo updates channel stable|beta ",
+    crate::targets::target_choice!(),
+    "\n\
+     \n\
+     How the reader updates itself, as Settings, Software update sets it on\n\
+     the reader. This is the reader's own choice; kobo update updates this\n\
+     computer's kobo command.\n\
+     \n\
+     \x20 status              Whether Cobalt and its apps update by themselves,\n\
+     \x20                     and which channel they come from.\n\
+     \x20 cobalt on|off       Install new Cobalt releases by itself, or not.\n\
+     \x20 apps on|off         Update installed apps by themselves, or not.\n\
+     \x20 channel stable|beta Take releases from the stable or the beta\n\
+     \x20                     channel. Beta gets changes first and is tested\n\
+     \x20                     less; going back waits for stable to catch up.\n",
+    crate::targets::saved_reader_note!(),
+);
+
+/// Where the runtime keeps the owner's update choices.
+const AUTO_UPDATE: &str = "auto-update";
+
+/// How the reader updates itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Updates {
+    pub cobalt: bool,
+    pub apps: bool,
+    pub beta: bool,
+}
+
+impl Default for Updates {
+    /// What the runtime assumes with no file: both on, stable.
+    fn default() -> Self {
+        Self {
+            cobalt: true,
+            apps: true,
+            beta: false,
+        }
+    }
+}
+
+impl Updates {
+    /// Read the way the runtime reads its file: a line it does not know
+    /// leaves the default standing.
+    fn read(text: &str) -> Self {
+        let mut chosen = Self::default();
+        for line in text.lines() {
+            match line.trim() {
+                "cobalt=off" => chosen.cobalt = false,
+                "cobalt=on" => chosen.cobalt = true,
+                "apps=off" => chosen.apps = false,
+                "apps=on" => chosen.apps = true,
+                "channel=stable" => chosen.beta = false,
+                "channel=beta" => chosen.beta = true,
+                _ => {}
+            }
+        }
+        chosen
+    }
+
+    /// Written exactly as the runtime writes it.
+    fn render(self) -> String {
+        let word = |on: bool| if on { "on" } else { "off" };
+        format!(
+            "cobalt={}\napps={}\nchannel={}\n",
+            word(self.cobalt),
+            word(self.apps),
+            if self.beta { "beta" } else { "stable" }
+        )
+    }
+
+    /// As `kobo updates status --json` prints it.
+    #[must_use]
+    pub fn json(self) -> serde_json::Value {
+        serde_json::json!({
+            "cobalt": self.cobalt,
+            "apps": self.apps,
+            "channel": if self.beta { "beta" } else { "stable" },
+        })
+    }
+}
+
+/// The reader's update choices.
+///
+/// # Errors
+///
+/// Returns an error when the reader cannot be reached.
+pub fn updates(target: &Target) -> Result<Updates, String> {
+    Ok(Files::of(target)
+        .read(Place::Runtime, AUTO_UPDATE)?
+        .map_or_else(Updates::default, |bytes| {
+            Updates::read(&String::from_utf8_lossy(&bytes))
+        }))
+}
+
+/// Changes one of the reader's update choices and keeps the others.
+///
+/// # Errors
+///
+/// Returns an error when the reader cannot be reached.
+pub fn change_updates(
+    target: &Target,
+    change: impl FnOnce(&mut Updates),
+) -> Result<Updates, String> {
+    let mut chosen = updates(target)?;
+    change(&mut chosen);
+    Files::of(target).write(Place::Runtime, AUTO_UPDATE, chosen.render().as_bytes())?;
+    Ok(chosen)
+}
+
+pub fn updates_command(arguments: &[String]) -> Result<(), String> {
+    if super::wants_help(arguments) {
+        return super::print_command_help(UPDATES_USAGE);
+    }
+    let Some((verb, rest)) = arguments.split_first() else {
+        return super::print_command_help(UPDATES_USAGE);
+    };
+    let on_off = |word: &str| match word {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(UPDATES_USAGE.to_owned()),
+    };
+    let say = |chosen: Updates| {
+        println!(
+            "Cobalt updates by itself: {}\nApps update by themselves: {}\nChannel: {}",
+            if chosen.cobalt { "on" } else { "off" },
+            if chosen.apps { "on" } else { "off" },
+            if chosen.beta { "beta" } else { "stable" }
+        );
+    };
+    match verb.as_str() {
+        "status" => {
+            let (as_json, rest) = super::take_json(rest);
+            let (named, target) = parse_for(UPDATES_USAGE, &rest)?;
+            if !named.is_empty() {
+                return Err(UPDATES_USAGE.to_owned());
+            }
+            let chosen = updates(&target)?;
+            if as_json {
+                crate::console::Console::print_json("updates status", &chosen.json());
+            } else {
+                say(chosen);
+            }
+            Ok(())
+        }
+        "cobalt" => one(UPDATES_USAGE, rest, |target, word| {
+            let on = on_off(word)?;
+            say(change_updates(target, |chosen| chosen.cobalt = on)?);
+            Ok(())
+        }),
+        "apps" => one(UPDATES_USAGE, rest, |target, word| {
+            let on = on_off(word)?;
+            say(change_updates(target, |chosen| chosen.apps = on)?);
+            Ok(())
+        }),
+        "channel" => one(UPDATES_USAGE, rest, |target, word| {
+            let beta = match word {
+                "beta" => true,
+                "stable" => false,
+                _ => return Err(UPDATES_USAGE.to_owned()),
+            };
+            say(change_updates(target, |chosen| chosen.beta = beta)?);
+            Ok(())
+        }),
+        _ => Err(UPDATES_USAGE.to_owned()),
+    }
+}
+
+const TIMEZONE_USAGE: &str = concat!(
+    "usage: kobo timezone status [--json] ",
+    crate::targets::target_choice!(),
+    "\n\
+     \x20      kobo timezone set ZONE ",
+    crate::targets::target_choice!(),
+    "\n\
+     \x20      kobo timezone clear ",
+    crate::targets::target_choice!(),
+    "\n\
+     \x20      kobo timezone list [--json]\n\
+     \n\
+     The reader's time zone, as Settings, Time zone picks it on the reader.\n\
+     \n\
+     \x20 status      The zone the reader keeps time in, if one was chosen.\n\
+     \x20 set ZONE    Keep time in ZONE, by its name (Asia/Kolkata) or its\n\
+     \x20             city (Kolkata). list shows every one the reader knows.\n\
+     \x20 clear       Forget the choice; the reader goes back to the time\n\
+     \x20             its network gives it.\n\
+     \x20 list        Every zone the reader offers, with its city.\n",
+    crate::targets::saved_reader_note!(),
+);
+
+/// Where the runtime keeps the owner's time zone.
+const TIME_ZONE: &str = "time-zone";
+
+/// A zone the reader offers, by its name or its city, in any case.
+fn find_zone(wanted: &str) -> Option<&'static kobo_policy::zones::Zone> {
+    kobo_policy::zones::find(wanted).or_else(|| {
+        let wanted = wanted.trim().to_lowercase();
+        kobo_policy::zones::ZONES
+            .iter()
+            .find(|zone| zone.city.to_lowercase() == wanted)
+    })
+}
+
+/// The zone the reader keeps time in, when the owner chose one it offers.
+///
+/// # Errors
+///
+/// Returns an error when the reader cannot be reached.
+pub fn time_zone(target: &Target) -> Result<Option<&'static kobo_policy::zones::Zone>, String> {
+    Ok(Files::of(target)
+        .read(Place::Runtime, TIME_ZONE)?
+        .and_then(|bytes| kobo_policy::zones::find(&String::from_utf8_lossy(&bytes))))
+}
+
+/// Keeps time in `zone` on the reader, or forgets the choice.
+///
+/// # Errors
+///
+/// Returns an error when the name is not a zone the reader offers or the
+/// reader cannot be reached.
+pub fn set_time_zone(
+    target: &Target,
+    zone: Option<&str>,
+) -> Result<Option<&'static kobo_policy::zones::Zone>, String> {
+    let files = Files::of(target);
+    let Some(wanted) = zone else {
+        files.remove(Place::Runtime, TIME_ZONE)?;
+        return Ok(None);
+    };
+    let zone = find_zone(wanted).ok_or_else(|| {
+        format!("The reader offers no time zone called {wanted}. kobo timezone list shows them.")
+    })?;
+    files.write(
+        Place::Runtime,
+        TIME_ZONE,
+        format!("{}\n", zone.id).as_bytes(),
+    )?;
+    Ok(Some(zone))
+}
+
+/// One zone as the JSON outputs give it.
+#[must_use]
+pub fn zone_json(zone: &kobo_policy::zones::Zone) -> serde_json::Value {
+    serde_json::json!({
+        "id": zone.id,
+        "city": zone.city,
+        "offset_minutes": kobo_policy::zones::offset_now(zone),
+    })
+}
+
+pub fn timezone_command(arguments: &[String]) -> Result<(), String> {
+    if super::wants_help(arguments) {
+        return super::print_command_help(TIMEZONE_USAGE);
+    }
+    let Some((verb, rest)) = arguments.split_first() else {
+        return super::print_command_help(TIMEZONE_USAGE);
+    };
+    match verb.as_str() {
+        "list" => {
+            let (as_json, rest) = super::take_json(rest);
+            if !rest.is_empty() {
+                return Err(TIMEZONE_USAGE.to_owned());
+            }
+            if as_json {
+                let zones: Vec<serde_json::Value> =
+                    kobo_policy::zones::ZONES.iter().map(zone_json).collect();
+                crate::console::Console::print_json(
+                    "timezone list",
+                    &serde_json::json!({ "zones": zones }),
+                );
+            } else {
+                for zone in kobo_policy::zones::ZONES {
+                    println!("{}\t{}", zone.id, zone.city);
+                }
+            }
+            Ok(())
+        }
+        "status" => {
+            let (as_json, rest) = super::take_json(rest);
+            let (named, target) = parse_for(TIMEZONE_USAGE, &rest)?;
+            if !named.is_empty() {
+                return Err(TIMEZONE_USAGE.to_owned());
+            }
+            let zone = time_zone(&target)?;
+            if as_json {
+                crate::console::Console::print_json(
+                    "timezone status",
+                    &serde_json::json!({ "zone": zone.map(zone_json) }),
+                );
+            } else {
+                match zone {
+                    Some(zone) => println!("{} ({})", zone.city, zone.id),
+                    None => println!(
+                        "No time zone chosen; the reader keeps the time its network gives it."
+                    ),
+                }
+            }
+            Ok(())
+        }
+        "set" => {
+            let (named, target) = parse_for(TIMEZONE_USAGE, rest)?;
+            if named.is_empty() {
+                return Err(TIMEZONE_USAGE.to_owned());
+            }
+            // Joined, so `kobo timezone set New York` works unquoted.
+            if let Some(zone) = set_time_zone(&target, Some(&named.join(" ")))? {
+                println!("The reader keeps time in {} ({}).", zone.city, zone.id);
+            }
+            Ok(())
+        }
+        "clear" => {
+            let (named, target) = parse_for(TIMEZONE_USAGE, rest)?;
+            if !named.is_empty() {
+                return Err(TIMEZONE_USAGE.to_owned());
+            }
+            set_time_zone(&target, None)?;
+            println!("The reader keeps the time its network gives it.");
+            Ok(())
+        }
+        _ => Err(TIMEZONE_USAGE.to_owned()),
     }
 }
 
@@ -320,14 +692,21 @@ fn parse(arguments: &[String]) -> Result<(Vec<String>, Target), String> {
     Ok((named, target.ok_or_else(|| USAGE.to_owned())?))
 }
 
+/// [`parse`] for a command with its own usage, which is said in place of
+/// the wallpaper's when the words are wrong.
+fn parse_for(usage: &str, arguments: &[String]) -> Result<(Vec<String>, Target), String> {
+    parse(arguments).map_err(|why| if why == USAGE { usage.to_owned() } else { why })
+}
+
 /// A verb that takes exactly one word.
 fn one(
+    usage: &str,
     arguments: &[String],
     run: impl FnOnce(&Target, &str) -> Result<(), String>,
 ) -> Result<(), String> {
-    let (named, target) = parse(arguments)?;
+    let (named, target) = parse_for(usage, arguments)?;
     let [word] = named.as_slice() else {
-        return Err(USAGE.to_owned());
+        return Err(usage.to_owned());
     };
     run(&target, word)
 }
@@ -422,6 +801,83 @@ pub fn wallpapers(target: &Target) -> Result<Wallpapers, String> {
     })
 }
 
+/// The pictures as `kobo wallpaper ls --json` prints them, and as the
+/// window reads them.
+#[must_use]
+pub fn wallpapers_json(wallpapers: &Wallpapers) -> serde_json::Value {
+    let pictures: Vec<serde_json::Value> = wallpapers
+        .pictures
+        .iter()
+        .map(|picture| {
+            serde_json::json!({
+                "name": picture.name,
+                "title": picture.title,
+                "sent": picture.sent,
+                "chosen": picture.name == wallpapers.chosen,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "chosen": wallpapers.chosen,
+        "border": wallpapers.border,
+        "logo": if wallpapers.logo_top { "top" } else { "bottom" },
+        "pictures": pictures,
+    })
+}
+
+/// How the reader sleeps as `kobo sleep status --json` prints it.
+#[must_use]
+pub fn sleep_json(sleep: SleepSettings, wallpapers: &Wallpapers) -> serde_json::Value {
+    serde_json::json!({
+        "stay": sleep.stay,
+        "after_minutes": sleep.after_minutes,
+        "after_choices": SLEEP_AFTER_CHOICES,
+        "wallpaper": wallpapers_json(wallpapers),
+    })
+}
+
+/// The bytes of one picture there is to choose, so a computer can show it.
+///
+/// Cobalt's own drawn picture has none: it is drawn at each sleep, so there
+/// is nothing to show but its name. A shipped picture is the copy built into
+/// this command; one the owner sent, or a Frame photo, is read from the
+/// reader.
+///
+/// # Errors
+///
+/// When the name is not one the reader offers, or the reader cannot be
+/// reached.
+pub fn picture_bytes(target: &Target, name: &str) -> Result<Option<Vec<u8>>, String> {
+    if name == COBALT {
+        return Ok(None);
+    }
+    if let Some(file) = name.strip_prefix(SHIPPED_PREFIX) {
+        return super::SHIPPED_WALLPAPERS
+            .iter()
+            .find(|(shipped, _, _)| *shipped == file)
+            .map(|(_, _, bytes)| Some(bytes.to_vec()))
+            .ok_or_else(|| format!("Cobalt ships no picture called {name}"));
+    }
+    let safe = |file: &str| {
+        !file.is_empty()
+            && file
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            && !file.starts_with('.')
+    };
+    let files = Files::of(target);
+    let found = if let Some(file) = name.strip_prefix(FRAME_PREFIX).filter(|file| safe(file)) {
+        files.read(Place::Frame, file)?
+    } else if name.starts_with(PREFIX) && safe(name) {
+        files.read(Place::Settings, name)?
+    } else {
+        None
+    };
+    found
+        .map(Some)
+        .ok_or_else(|| format!("The reader has no picture called {name}"))
+}
+
 /// Frame's names for its photos, from its manifest: a header line, then one
 /// line a photo of tab-separated id, digest, date, album and name.
 fn frame_names(manifest: &[u8]) -> Vec<(String, String)> {
@@ -440,11 +896,16 @@ fn frame_names(manifest: &[u8]) -> Vec<(String, String)> {
 }
 
 fn list(arguments: &[String]) -> Result<(), String> {
-    let (named, target) = parse(arguments)?;
+    let (as_json, arguments) = super::take_json(arguments);
+    let (named, target) = parse(&arguments)?;
     if !named.is_empty() {
         return Err(USAGE.to_owned());
     }
     let wallpapers = wallpapers(&target)?;
+    if as_json {
+        crate::console::Console::print_json("wallpaper ls", &wallpapers_json(&wallpapers));
+        return Ok(());
+    }
     for picture in &wallpapers.pictures {
         let mark = if picture.name == wallpapers.chosen {
             "*"
@@ -672,6 +1133,8 @@ enum Place {
     Frame,
     /// Settings' records.
     State,
+    /// The runtime's own records, where update and time zone choices live.
+    Runtime,
 }
 
 /// A reader's panel, as its profile gives it.
@@ -697,9 +1160,11 @@ impl<'a> Files<'a> {
             (Target::Device(_), Place::Settings) => Path::new(COBALT_ROOT).join("data/settings"),
             (Target::Device(_), Place::Frame) => Path::new(COBALT_ROOT).join("data/frame"),
             (Target::Device(_), Place::State) => Path::new(COBALT_ROOT).join("state/settings"),
+            (Target::Device(_), Place::Runtime) => Path::new(COBALT_ROOT).join("state"),
             (Target::Sim, Place::Settings) => kobo_sim::simulated_data_root("settings"),
             (Target::Sim, Place::Frame) => kobo_sim::simulated_data_root("frame"),
             (Target::Sim, Place::State) => kobo_sim::simulated_state_root("settings"),
+            (Target::Sim, Place::Runtime) => kobo_sim::simulated_state_root("runtime"),
         }
     }
 
@@ -847,6 +1312,39 @@ mod tests {
 
     fn arguments(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn update_choices_are_read_and_written_the_way_the_runtime_keeps_them() {
+        assert_eq!(Updates::read(""), Updates::default());
+        let chosen = Updates::read("cobalt=off\napps=on\nchannel=beta\nnoise\n");
+        assert_eq!(
+            chosen,
+            Updates {
+                cobalt: false,
+                apps: true,
+                beta: true
+            }
+        );
+        assert_eq!(chosen.render(), "cobalt=off\napps=on\nchannel=beta\n");
+        assert_eq!(Updates::read(&chosen.render()), chosen);
+        assert_eq!(
+            chosen.json(),
+            serde_json::json!({ "cobalt": false, "apps": true, "channel": "beta" })
+        );
+    }
+
+    #[test]
+    fn a_time_zone_is_found_by_its_name_or_its_city() {
+        assert_eq!(
+            find_zone("Asia/Kolkata").map(|zone| zone.id),
+            Some("Asia/Kolkata")
+        );
+        assert_eq!(
+            find_zone("kolkata").map(|zone| zone.id),
+            Some("Asia/Kolkata")
+        );
+        assert!(find_zone("Atlantis").is_none());
     }
 
     #[test]

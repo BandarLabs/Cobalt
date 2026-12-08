@@ -552,7 +552,8 @@ fn on_the_reader(manifest: &Manifest) -> String {
 }
 
 fn list(arguments: &[String]) -> Result<(), String> {
-    let (pushed, synced) = match parse_target(arguments)? {
+    let (as_json, arguments) = super::take_json(arguments);
+    let (pushed, synced) = match parse_target(&arguments)? {
         Target::Device(host) => (
             read_manifest_named(&host, MANIFEST)?,
             read_manifest_named(&host, SYNCED_MANIFEST)?,
@@ -562,6 +563,26 @@ fn list(arguments: &[String]) -> Result<(), String> {
             read_local_manifest_named(SYNCED_MANIFEST)?,
         ),
     };
+    if as_json {
+        let note = |note: &kobo_vault_host::NoteEntry, synced: bool| serde_json::json!({ "id": note.id, "path": note.path, "bytes": note.bytes, "synced": synced });
+        let notes: Vec<serde_json::Value> = pushed
+            .notes
+            .iter()
+            .map(|entry| note(entry, false))
+            .chain(synced.notes.iter().map(|entry| note(entry, true)))
+            .collect();
+        let failures: Vec<serde_json::Value> = pushed
+            .failures
+            .iter()
+            .chain(synced.failures.iter())
+            .map(|failure| serde_json::json!({ "input": failure.input, "reason": failure.reason }))
+            .collect();
+        crate::console::Console::print_json(
+            "vault ls",
+            &serde_json::json!({ "notes": notes, "failures": failures }),
+        );
+        return Ok(());
+    }
     if pushed.notes.is_empty() && synced.notes.is_empty() {
         println!("The Vault shelf is empty.");
     }

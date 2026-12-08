@@ -3,6 +3,8 @@ use std::fmt::Write;
 
 #[path = "apps_usb.rs"]
 pub mod usb;
+#[path = "apps_wifi.rs"]
+pub mod wifi;
 
 pub const HELP: &str = "App setup guides
 
@@ -27,6 +29,10 @@ For that, plug the reader in:
   kobo apps install APP...     Install apps, or update ones already there
   kobo apps remove APP         Remove an app and keep its data
 
+Over Wi-Fi, a saved reader says which apps it has:
+
+  kobo apps installed --reader NAME [--json]
+
 kobo apps install --help says more about those four.";
 
 pub fn command(arguments: &[String]) -> Result<(), String> {
@@ -44,6 +50,9 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         if help {
             println!("{}", usb::HELP);
             return Ok(());
+        }
+        if wifi::wanted(verb, rest) {
+            return wifi::command(rest);
         }
         return usb::command(verb, rest);
     }
