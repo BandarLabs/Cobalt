@@ -1,12 +1,12 @@
 # Settings
 
-Wi-Fi, Bluetooth, battery details, the front light, the time zone and Cobalt
-updates.
+Wi-Fi, Bluetooth, the front light, power and battery, the time zone and
+Cobalt updates, on one page.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/connections.png" alt="Connections, each with its current state"><br>Connections, each with its current state</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/battery.png" alt="Battery details"><br>Battery details</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/connections.png" alt="Every setting on one page, each with its current state"><br>Every setting on one page, each with its current state</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/battery.png" alt="Power and Battery: the charge and every choice about sleep"><br>Power & Battery: the charge and every choice about sleep</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img width="300" src="screenshots/wifi.png" alt="Wi-Fi networks in range, with the one joined"><br>Wi-Fi networks in range, with the one joined</td>
@@ -15,17 +15,19 @@ updates.
 
 ## Features
 
-- Each row shows its state, such as **Wi-Fi: Connected** or **Battery: 95%,
-  discharging**, so you can check at a glance.
+- Each row shows its state, such as **Wi-Fi: Connected** or **Power & Battery:
+  95%, discharging**, so you can check at a glance.
 - **Wi-Fi**: turn the radio on or off with its switch, scan, join and
   disconnect. Disconnecting ends any session that reaches the reader over
   Wi-Fi.
 - **Bluetooth**: turn it on or off with its switch, scan for devices and
   connect to them by name. When Bluetooth is off, the screen says so rather
   than showing an empty list.
-- **Battery**: charge, status and time remaining, plus capacity, chemistry,
-  temperature, voltage, current and charge figures from the fuel gauge.
-  **Read again** refreshes them.
+- **Power & Battery**: charge, status and time remaining, plus capacity,
+  chemistry, temperature, voltage, current and charge figures from the fuel
+  gauge. **Read again** refreshes them. The sleep choices are here too:
+  **Stay in Cobalt when asleep**, and with it on, **Sleep after** and **Sleep
+  wallpaper**.
 - **Light**: brightness from off to 100%, in steps of 5% and of 1% at 10% and
   below, and warmth from coolest to warmest, one setting of the lamp at a
   time. Both last until Cobalt closes. The Kobo reader keeps its own. Warmth
