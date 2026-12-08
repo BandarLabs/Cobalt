@@ -17,6 +17,10 @@ pub struct Replay {
     /// Nothing until then, as on a reader whose sensor has not spoken.
     way_up: Option<kobo_ui::Orientation>,
     raw_events: u64,
+    /// Whether a replayed gesture has begun and not ended.
+    finger_down: bool,
+    /// Set by [`Self::drop_gesture`] until that gesture ends.
+    dropping: bool,
 }
 impl Replay {
     pub fn new(pose: &PanelPose<'_>) -> Self {
@@ -27,6 +31,8 @@ impl Replay {
             way_up: None,
             forward_is_194: pose.rotation() % 4 == pose.profile().reference_rotation % 4,
             raw_events: 0,
+            finger_down: false,
+            dropping: false,
         }
     }
     pub fn touch(
@@ -42,7 +48,14 @@ impl Replay {
             .filter_map(|event| {
                 next.raw_events = next.raw_events.saturating_add(1);
                 let event = next.decoder.push(*event, pose)?;
-                Some((event, next.holds.observe(event, millis)))
+                let held = next.holds.observe(event, millis);
+                let ended = matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel);
+                next.finger_down = !ended;
+                if next.dropping {
+                    next.dropping = !ended;
+                    return None;
+                }
+                Some((event, held))
             })
             .collect::<Vec<_>>();
         if decoded
@@ -58,32 +71,51 @@ impl Replay {
         *self = next;
         Ok(decoded)
     }
+    /// Drops the rest of the gesture under way, if there is one, through the
+    /// finger lifting. For a key that put a different screen on the panel
+    /// while a finger was down: the finger was aimed at the screen that has
+    /// gone, and its lift is not a tap on the one that replaced it.
+    pub fn drop_gesture(&mut self) {
+        self.dropping = self.finger_down;
+    }
     /// Replays raw keyboard events through the decoder the reader uses, and
-    /// returns what they typed.
-    pub fn keys(&mut self, source: &str) -> io::Result<Vec<KeyPress>> {
+    /// returns what they typed and what they left held, in order.
+    pub fn keys(&mut self, source: &str) -> io::Result<Vec<keys::KeyEvent>> {
         let events = parse(source)?;
         let mut next = self.clone();
-        let presses = events
+        let decoded = events
             .iter()
             .filter_map(|event| {
                 next.raw_events = next.raw_events.saturating_add(1);
-                let press = next.keyboard.push(*event);
+                let decoded = next.keyboard.push(*event);
                 // The simulated keyboard has nothing to ask, so after a
-                // replayed overflow it is taken to have nothing held.
+                // replayed overflow it is taken to have nothing held, and
+                // says so if that is news, as the reader's does.
                 if next.keyboard.needs_resynchronization() {
-                    next.keyboard.resynchronize(|_| false);
+                    return next.keyboard.resynchronize(|_| false);
                 }
-                press
+                decoded
             })
             .collect();
         *self = next;
-        Ok(presses)
+        Ok(decoded)
+    }
+    /// Lets go of everything held on the simulated keyboard, and says that
+    /// nothing is held.
+    ///
+    /// Said whether or not the decoder had anything down, because a key
+    /// pressed by name never went through it: `press alt+tab` holds Alt as
+    /// far as the runtime is concerned, and this is how a script or a browser
+    /// lets go of it.
+    pub fn release_keys(&mut self) -> keys::KeyEvent {
+        let _ = self.keyboard.resynchronize(|_| false);
+        keys::KeyEvent::Held(KeyModifiers::NONE)
     }
     /// Types `text` on the simulated keyboard, a key at a time: the events
     /// an American keyboard sends for each character, through the same
     /// decoder. A character that layout has no key for is refused, and
     /// nothing before it is typed.
-    pub fn type_keys(&mut self, text: &str) -> io::Result<Vec<KeyPress>> {
+    pub fn type_keys(&mut self, text: &str) -> io::Result<Vec<keys::KeyEvent>> {
         if text.is_empty() || text.chars().count() > 256 {
             return Err(io::Error::other("keys takes 1 to 256 characters"));
         }
@@ -358,13 +390,28 @@ mod tests {
     fn replayed_keys_are_typed_by_the_readers_own_decoder_and_shift_holds_across_steps() {
         let mut replay = Replay::new(&super::super::POSE);
         // Shift goes down in one step and the letter arrives in the next.
-        assert!(replay.keys("1 42 1").unwrap().is_empty());
+        let shift = KeyModifiers {
+            shift: true,
+            ..KeyModifiers::NONE
+        };
+        assert_eq!(
+            replay.keys("1 42 1").unwrap(),
+            [keys::KeyEvent::Held(shift)],
+            "nothing is typed, and the runtime hears what is held"
+        );
         let typed = replay.keys("1 30 1;1 30 0;1 42 0;1 30 1;1 30 0").unwrap();
         assert_eq!(
-            typed.iter().map(|press| press.key).collect::<Vec<_>>(),
-            vec![Key::Character('A'), Key::Character('a')]
+            typed,
+            [
+                keys::KeyEvent::Press(KeyPress {
+                    key: Key::Character('A'),
+                    modifiers: shift,
+                    repeat: false,
+                }),
+                keys::KeyEvent::Held(KeyModifiers::NONE),
+                keys::KeyEvent::Press(KeyPress::character('a')),
+            ]
         );
-        assert!(typed[0].modifiers.shift);
         let before = replay.json();
         assert!(replay.keys("1 30 1;invalid").is_err());
         assert_eq!(replay.json(), before);
@@ -373,7 +420,13 @@ mod tests {
     fn a_sentence_is_typed_a_key_at_a_time_and_an_untypeable_one_types_nothing() {
         let mut replay = Replay::new(&super::super::POSE);
         let typed = replay.type_keys("Tea, 2 cups?").unwrap();
-        let text = typed.iter().filter_map(KeyPress::typed).collect::<String>();
+        let text = typed
+            .iter()
+            .filter_map(|event| match event {
+                keys::KeyEvent::Press(press) => press.typed(),
+                _ => None,
+            })
+            .collect::<String>();
         assert_eq!(text, "Tea, 2 cups?");
         let before = replay.json();
         assert!(replay.type_keys("caf\u{e9}").is_err());

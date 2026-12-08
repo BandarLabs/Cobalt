@@ -13,6 +13,7 @@
 use kobo_protocol::{DeviceError, DeviceResult, WifiNetwork, MAX_RADIO_DEVICES};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 /// How long one `wpa_cli` exchange may take before it counts as hung.
@@ -32,6 +33,11 @@ const WPA_TOOLS: [&str; 4] = [
     "/usr/sbin/wpa_cli",
     "/usr/bin/wpa_cli",
 ];
+
+/// The connection [`Wifi::settle`] last tidied up after: the supplicant's
+/// number for the network and its name. Both, because the numbers are dealt
+/// again whenever the supplicant starts.
+static SETTLED: Mutex<Option<(u32, String)>> = Mutex::new(None);
 
 #[derive(Clone, Debug)]
 pub struct Wifi {
@@ -76,6 +82,9 @@ impl Wifi {
             Err(error) => return DeviceResult::Failed(error),
         };
         let completed = value(&status, "wpa_state").is_some_and(|state| state == "COMPLETED");
+        if completed {
+            self.settle(&status);
+        }
         DeviceResult::Wifi {
             available: true,
             enabled: interface_enabled(&link),
@@ -83,6 +92,58 @@ impl Wifi {
                 .then(|| value(&status, "ssid").unwrap_or_default().to_owned()),
             networks: Vec::new(),
         }
+    }
+
+    /// Tidies the saved networks once one of them has proved itself by
+    /// connecting, and at no other time.
+    ///
+    /// Choosing a network switches the others off in the supplicant's memory,
+    /// and they stay off until something switches them on again, so a reader
+    /// carried out of range of the chosen one would look for nothing else.
+    /// They are switched back on here, where being connected means doing so
+    /// starts no search. Older entries of the connected network's name go
+    /// here too: a join adds an entry and never takes one away, because until
+    /// the new one connects nobody knows that its password is the right one
+    /// and the older one's is not. And a file that an earlier version wrote
+    /// with networks switched off is written again with them on.
+    ///
+    /// Done once for each network connected to, so a state that is asked for
+    /// every few seconds costs one exchange and not three. A step that fails
+    /// is left for the next time anyone asks.
+    fn settle(&self, status: &str) {
+        let Some(connected) = value(status, "id")
+            .and_then(|id| id.parse::<u32>().ok())
+            .zip(value(status, "ssid"))
+        else {
+            return;
+        };
+        let mut settled = SETTLED.lock().unwrap_or_else(PoisonError::into_inner);
+        if settled
+            .as_ref()
+            .is_some_and(|(id, name)| (*id, name.as_str()) == connected)
+        {
+            return;
+        }
+        let Ok(list) = self.command(["list_networks"]) else {
+            return;
+        };
+        let Ok(saved) = saved_networks(&list) else {
+            return;
+        };
+        let older = superseded(&saved, connected.0);
+        for id in &older {
+            if self.command(["remove_network", id]).is_err() {
+                return;
+            }
+        }
+        if self.command(["enable_network", "all"]).is_err() {
+            return;
+        }
+        let stale = !older.is_empty() || saved.iter().any(|network| network.off);
+        if stale && self.command(["save_config"]).is_err() {
+            return;
+        }
+        *settled = Some((connected.0, connected.1.to_owned()));
     }
 
     /// Returns whether the firmware supplicant has completed association.
@@ -189,6 +250,18 @@ impl Wifi {
         }
     }
 
+    /// Joins a network and keeps it, without costing the reader the others.
+    ///
+    /// The supplicant chooses a network by switching every other one off, and
+    /// saving after that writes them to its file switched off, which is what
+    /// this did until now: a reader that joined a network away from home came
+    /// back unable to find the one at home. So the file is written first, with
+    /// every network on, and the choice is made after it and never saved.
+    ///
+    /// An entry of the same name that is already saved is left alone. Every
+    /// command here is answered before the network has been asked whether the
+    /// password is right, so this cannot know that the new entry is the good
+    /// one. [`Wifi::settle`] removes the older ones once it has connected.
     #[must_use]
     pub fn join(&self, ssid: &str, password: &str) -> DeviceResult {
         if !valid_credentials(ssid, password) {
@@ -201,11 +274,11 @@ impl Wifi {
         if !set_interface(&link, true) {
             return DeviceResult::Failed(DeviceError::Backend);
         }
-        let previous = match self
+        let saved = match self
             .command(["list_networks"])
             .and_then(|list| saved_networks(&list))
         {
-            Ok(previous) => previous,
+            Ok(saved) => saved,
             Err(error) => return DeviceResult::Failed(error),
         };
         let network = match self.command(["add_network"]).and_then(|output| {
@@ -218,21 +291,15 @@ impl Wifi {
             Ok(network) => network,
             Err(error) => return DeviceResult::Failed(error),
         };
-        let id = network.to_string();
-        let (result, selected) =
-            configure_join(network, ssid, password, |command| self.script(command));
-        match result {
+        match configure_join(network, ssid, password, |command| self.script(command)) {
             Ok(()) => self.state(),
-            Err(error) => {
-                let _ = self.command(["remove_network", &id]);
-                if selected {
-                    for (old, current) in &previous {
-                        if *current {
-                            let _ = self.command(["select_network", old]);
-                        }
-                    }
-                    for (old, _) in &previous {
-                        let _ = self.command(["enable_network", old]);
+            Err((error, undo)) => {
+                if undo != Undo::Kept {
+                    let _ = self.command(["remove_network", &network.to_string()]);
+                }
+                if undo == Undo::SwitchedOn {
+                    for old in saved.iter().filter(|old| old.off) {
+                        let _ = self.command(["disable_network", &old.id]);
                     }
                 }
                 DeviceResult::Failed(error)
@@ -297,30 +364,50 @@ impl Wifi {
     }
 }
 
+/// What a join that stopped part way has to put back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Undo {
+    /// Nothing but the new entry has changed, so taking it out is enough.
+    Added,
+    /// Every network may have been switched on as well, in the supplicant's
+    /// memory and not in its file. The ones that were off go off again, so a
+    /// join that failed has not made the reader start joining something else.
+    SwitchedOn,
+    /// The file is written. The network is kept and joined when it is next in
+    /// range, even though this attempt to move to it now did not go through.
+    Kept,
+}
+
 /// Issue one mutation per acknowledged exchange; never batch past a failure.
+///
+/// The order is the point. Every network is switched on before the file is
+/// written, and the choice of this one, which switches the rest off in the
+/// supplicant's memory, comes after the write so that it is never saved.
 fn configure_join(
     network: u32,
     ssid: &str,
     password: &str,
     mut execute: impl FnMut(&str) -> Result<String, DeviceError>,
-) -> (Result<(), DeviceError>, bool) {
+) -> Result<(), (DeviceError, Undo)> {
     let security = if password.is_empty() {
         "key_mgmt NONE".to_owned()
     } else {
         format!("psk {}", quote(password))
     };
     let commands = [
-        format!("set_network {network} ssid {}", quote(ssid)),
-        format!("set_network {network} {security}"),
-        format!("select_network {network}"),
-        "save_config".to_owned(),
+        (
+            format!("set_network {network} ssid {}", quote(ssid)),
+            Undo::Added,
+        ),
+        (format!("set_network {network} {security}"), Undo::Added),
+        ("enable_network all".to_owned(), Undo::SwitchedOn),
+        ("save_config".to_owned(), Undo::SwitchedOn),
+        (format!("select_network {network}"), Undo::Kept),
     ];
-    for (step, command) in commands.iter().enumerate() {
-        if let Err(error) = execute(&format!("{command}\nquit\n")) {
-            return (Err(error), step >= 2);
-        }
+    for (command, undo) in commands {
+        execute(&format!("{command}\nquit\n")).map_err(|error| (error, undo))?;
     }
-    (Ok(()), true)
+    Ok(())
 }
 
 fn process_error(error: &std::io::Error) -> DeviceError {
@@ -331,7 +418,17 @@ fn process_error(error: &std::io::Error) -> DeviceError {
     }
 }
 
-fn saved_networks(list: &str) -> Result<Vec<(String, bool)>, DeviceError> {
+/// One entry of the supplicant's list of saved networks.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Saved {
+    id: String,
+    /// The name as the supplicant prints it, which is all it is compared with.
+    name: String,
+    /// Switched off, so never joined unasked.
+    off: bool,
+}
+
+fn saved_networks(list: &str) -> Result<Vec<Saved>, DeviceError> {
     let mut lines = list
         .lines()
         .skip_while(|line| !line.starts_with("network id"));
@@ -341,17 +438,31 @@ fn saved_networks(list: &str) -> Result<Vec<(String, bool)>, DeviceError> {
     let mut networks = Vec::new();
     for line in lines {
         let fields = line.split('\t').collect::<Vec<_>>();
-        if fields.len() != 4 || fields[0].parse::<u32>().is_err() {
+        if networks.len() >= 64 || fields.len() != 4 || fields[0].parse::<u32>().is_err() {
             return Err(DeviceError::Backend);
         }
-        if !fields[3].contains("[DISABLED]") {
-            networks.push((fields[0].to_owned(), fields[3].contains("[CURRENT]")));
-        }
-        if networks.len() > 32 {
-            return Err(DeviceError::Backend);
-        }
+        networks.push(Saved {
+            id: fields[0].to_owned(),
+            name: fields[1].to_owned(),
+            off: fields[3].contains("[DISABLED]"),
+        });
     }
     Ok(networks)
+}
+
+/// The other entries saved under the connected network's name. The connected
+/// one has just shown that its password works, which is the only evidence
+/// there is about any of them, so the rest are the ones to go.
+fn superseded(saved: &[Saved], connected: u32) -> Vec<String> {
+    let connected = connected.to_string();
+    let Some(current) = saved.iter().find(|network| network.id == connected) else {
+        return Vec::new();
+    };
+    saved
+        .iter()
+        .filter(|network| network.name == current.name && network.id != connected)
+        .map(|network| network.id.clone())
+        .collect()
 }
 
 fn discover_link(root: &Path) -> Option<String> {
@@ -486,17 +597,16 @@ fn valid_credentials(ssid: &str, password: &str) -> bool {
         && password.chars().all(|character| !character.is_control())
 }
 
+/// A name or a password as the supplicant takes one: between quotation marks,
+/// and otherwise exactly as typed. The supplicant reads to the last quotation
+/// mark on the line and knows no escapes, so a mark or a backslash inside the
+/// value needs nothing done to it. Putting a backslash before each, as this
+/// once did, made it part of the password, and a password with either in it
+/// was then refused by the network as wrong. A value cannot end the line
+/// early, because [`valid_credentials`] has already refused control
+/// characters.
 fn quote(value: &str) -> String {
-    let mut quoted = String::with_capacity(value.len() + 2);
-    quoted.push('"');
-    for character in value.chars() {
-        if matches!(character, '"' | '\\') {
-            quoted.push('\\');
-        }
-        quoted.push(character);
-    }
-    quoted.push('"');
-    quoted
+    format!("\"{value}\"")
 }
 
 #[cfg(test)]
@@ -505,25 +615,60 @@ mod tests {
         association_recovery_commands, parse_scan_results, quote, valid_credentials, value,
     };
 
-    #[test]
-    fn join_stops_at_each_failed_step_before_later_mutations() {
-        for failing_step in 0..4 {
-            let mut seen = Vec::new();
-            let (result, selected) = super::configure_join(7, "Home", "password", |command| {
-                seen.push(command.to_owned());
-                if seen.len() == failing_step + 1 {
-                    Err(kobo_protocol::DeviceError::Backend)
-                } else {
-                    Ok("OK".into())
-                }
-            });
-            assert!(result.is_err());
-            assert_eq!(seen.len(), failing_step + 1);
-            assert_eq!(selected, failing_step >= 2);
-            if failing_step < 3 {
-                assert!(!seen.iter().any(|s| s.contains("save_config")));
+    /// Runs a join whose `failing` exchange is refused, and reports what was
+    /// sent and what the caller was told to undo.
+    fn join_failing_at(failing: Option<usize>) -> (Vec<String>, Option<super::Undo>) {
+        let mut seen = Vec::new();
+        let result = super::configure_join(7, "Home", "password", |command| {
+            seen.push(command.trim_end_matches("\nquit\n").to_owned());
+            if Some(seen.len() - 1) == failing {
+                Err(kobo_protocol::DeviceError::Backend)
+            } else {
+                Ok("OK".into())
             }
+        });
+        (seen, result.err().map(|(_, undo)| undo))
+    }
+
+    #[test]
+    fn a_join_saves_every_network_switched_on_and_only_then_chooses_one() {
+        let (seen, undo) = join_failing_at(None);
+        assert_eq!(undo, None);
+        assert_eq!(
+            seen,
+            [
+                "set_network 7 ssid \"Home\"",
+                "set_network 7 psk \"password\"",
+                "enable_network all",
+                "save_config",
+                "select_network 7",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_join_stops_at_the_first_refused_step_and_says_what_to_put_back() {
+        use super::Undo::{Added, Kept, SwitchedOn};
+        for (failing, undo) in [
+            (0, Added),
+            (1, Added),
+            (2, SwitchedOn),
+            (3, SwitchedOn),
+            (4, Kept),
+        ] {
+            let (seen, told) = join_failing_at(Some(failing));
+            assert_eq!(seen.len(), failing + 1);
+            assert_eq!(told, Some(undo), "step {failing}");
         }
+    }
+
+    #[test]
+    fn a_join_never_takes_a_saved_entry_away() {
+        // Not even one of the same name: its password may be the right one.
+        let (seen, _) = join_failing_at(None);
+        assert!(!seen
+            .iter()
+            .any(|command| command.contains("remove_network")));
     }
 
     #[test]
@@ -569,11 +714,35 @@ mod tests {
         );
     }
 
+    const LIST: &str = "Selected interface 'wlan0'\n\
+                        network id / ssid / bssid / flags\n\
+                        0\tHome\tany\t[DISABLED]\n\
+                        1\tCafe\tany\t\n\
+                        2\tHome 5G\tany\t[TEMP-DISABLED]\n\
+                        3\tHome\tany\t[CURRENT]\n";
+
     #[test]
-    fn remembers_only_previously_enabled_networks_for_rollback() {
-        assert_eq!(super::saved_networks("network id / ssid / bssid / flags\n0\tHome\tany\t[CURRENT]\n1\tOff\tany\t[DISABLED]\n2\tCafe\tany\t\n").unwrap(), vec![("0".into(), true), ("2".into(), false)]);
+    fn the_saved_list_is_read_with_which_entries_are_switched_off() {
+        let saved = super::saved_networks(LIST).unwrap();
+        let names: Vec<_> = saved.iter().map(|network| network.name.as_str()).collect();
+        assert_eq!(names, ["Home", "Cafe", "Home 5G", "Home"]);
+        // An entry the supplicant is resting after a failure is not one that
+        // was switched off.
+        let off: Vec<_> = saved.iter().map(|network| network.off).collect();
+        assert_eq!(off, [true, false, false, false]);
         assert!(super::saved_networks("FAIL").is_err());
         assert!(super::saved_networks("network id\nbad row").is_err());
+    }
+
+    #[test]
+    fn only_older_entries_of_the_connected_networks_name_are_superseded() {
+        let saved = super::saved_networks(LIST).unwrap();
+        assert_eq!(super::superseded(&saved, 3), ["0"]);
+        assert_eq!(super::superseded(&saved, 0), ["3"]);
+        assert!(super::superseded(&saved, 1).is_empty());
+        assert!(super::superseded(&saved, 2).is_empty());
+        // A connection the list does not hold says nothing about the list.
+        assert!(super::superseded(&saved, 9).is_empty());
     }
 
     #[test]
@@ -615,8 +784,9 @@ mod tests {
     }
 
     #[test]
-    fn credentials_are_quoted_for_wpa_without_becoming_commands() {
-        assert_eq!(quote("say \"hi\"\\now"), "\"say \\\"hi\\\"\\\\now\"");
+    fn a_quotation_mark_or_a_backslash_in_a_password_is_sent_as_typed() {
+        assert_eq!(quote("say \"hi\"\\now"), "\"say \"hi\"\\now\"");
+        assert_eq!(quote("two  spaces"), "\"two  spaces\"");
     }
 
     #[test]

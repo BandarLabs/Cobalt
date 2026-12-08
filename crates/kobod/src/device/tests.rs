@@ -374,6 +374,9 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         asking_awake: None,
         listening: false,
         watching_hold: false,
+        label: None,
+        preview: None,
+        redrawn: false,
     }];
     let mut power = kobod::power::Power::default();
     apps[0].protocol = kobod::power::MIN_APP_PROTOCOL - 1;
@@ -522,6 +525,9 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         asking_awake: None,
         listening: false,
         watching_hold: false,
+        label: None,
+        preview: None,
+        redrawn: false,
     };
     (hosted, client, root)
 }
@@ -1923,6 +1929,93 @@ fn a_calibration_screen_draws_its_one_dot_where_the_tap_is_expected() {
             "nothing crowds it"
         );
     }
+}
+
+/// The list of open applications names each one as the launcher does where
+/// the runtime knows that name, and the launcher itself as the place it is.
+#[test]
+fn open_applications_are_listed_under_the_names_their_owner_knows_them_by() {
+    let (mut launcher, _launcher_end, launcher_root) = hosted_peer(kobo_protocol::VERSION);
+    launcher.name = "launcher".into();
+    let home = launcher.path.clone();
+    let (mut labelled, _labelled_end, labelled_root) = hosted_peer(kobo_protocol::VERSION);
+    labelled.id = 2;
+    labelled.label = Some("Things to do".into());
+    let (mut titled, _titled_end, titled_root) = hosted_peer(kobo_protocol::VERSION);
+    titled.id = 3;
+    titled.name = "almanac".into();
+    let mut screen = kobo_ui::Screen::new(1, Vec::new());
+    screen.top_bar = Some(kobo_ui::TopBar::new(kobo_ui::NodeId(1), "Almanac"));
+    titled.screen = Some(screen);
+
+    let listed = super::running(&[launcher, labelled, titled], &home);
+
+    assert_eq!(
+        listed
+            .iter()
+            .map(|app| (app.id, app.title.as_str(), app.home))
+            .collect::<Vec<_>>(),
+        [
+            (1, kobod::switcher::HOME, true),
+            (2, "Things to do", false),
+            (3, "Almanac", false)
+        ]
+    );
+    for root in [launcher_root, labelled_root, titled_root] {
+        let _ignored = std::fs::remove_dir_all(root);
+    }
+}
+
+/// An application that has painted nothing has nothing of its own on the
+/// surface, so no picture is taken of whatever was there before it. Once it
+/// has, the picture is a quarter of the panel each way and is the current
+/// one.
+#[test]
+fn a_picture_is_taken_only_of_an_application_that_has_drawn() {
+    let (mut app, _end, root) = hosted_peer(kobo_protocol::VERSION);
+    let surface = kobo_ui::Surface::new(1072, 1448);
+    app.redrawn = true;
+
+    assert!(super::picture_of(&mut app, &surface).is_none());
+    assert!(app.preview.is_none());
+    assert!(app.redrawn);
+
+    app.painted = 1;
+    let picture = super::picture_of(&mut app, &surface).expect("a picture");
+    assert_eq!(picture.size(), (268, 362));
+    assert!(app
+        .preview
+        .as_ref()
+        .is_some_and(|kept| Arc::ptr_eq(kept, &picture)));
+    assert!(!app.redrawn);
+    let _ignored = std::fs::remove_dir_all(root);
+}
+
+/// A control under a finger is drawn inverted on the surface. A key that
+/// changes what is on the panel while the finger is still down takes the
+/// mark off first, so it is neither in the picture nor undone later onto a
+/// different screen.
+#[test]
+fn a_finger_still_down_leaves_no_mark_when_a_key_changes_the_screen() {
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let untouched = kobo_ui::Surface::new(1072, 1448);
+    let mut surface = kobo_ui::Surface::new(1072, 1448);
+    let rect = kobo_ui::Rect {
+        x: 100,
+        y: 200,
+        width: 300,
+        height: 120,
+    };
+    surface.invert_press(rect, &metrics);
+    assert_ne!(surface.pixels, untouched.pixels);
+    let mut pressed = Some((rect, metrics, super::FeedbackKind::Control));
+
+    super::lift_press(&mut pressed, &mut surface);
+
+    assert!(pressed.is_none());
+    assert_eq!(surface.pixels, untouched.pixels);
+    super::lift_press(&mut pressed, &mut surface);
+    assert_eq!(surface.pixels, untouched.pixels);
 }
 
 /// A reader left alone on a charger stays in Cobalt, and one whose owner

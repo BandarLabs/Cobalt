@@ -54,6 +54,9 @@ pub(super) fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, Pat
         asking_awake: None,
         listening: false,
         watching_hold: false,
+        label: None,
+        preview: None,
+        redrawn: false,
     };
     (hosted, client, root)
 }
