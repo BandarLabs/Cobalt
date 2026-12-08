@@ -301,11 +301,40 @@ public enum Advice {
     /// no use to somebody looking at a button that does it. What is kept of
     /// its words is what waits and why.
     public static func keptWaiting(_ said: String) -> String? {
+        kept(said)?.sentence
+    }
+
+    /// What a finished send left waiting, by the name the command gave it,
+    /// or nothing when it ended any other way.
+    public static func keptName(_ said: String) -> String? {
+        kept(said)?.name
+    }
+
+    /// Whether what a finished send left waiting has gone to the reader
+    /// since.
+    ///
+    /// The queue sends on its own once the reader is back, with nobody
+    /// asking again, so a minute later the list below says the thing went
+    /// while the note under the send still said it waited. It has gone when
+    /// nothing waiting carries its name and the history has it sent after
+    /// the send began. A name the history spells differently keeps the note,
+    /// which is the old behaviour rather than a wrong one.
+    public static func keptAndSinceSent(_ said: String, began: Date, waiting: [WaitingItem], history: [SentItem]) -> Bool {
+        guard let name = keptName(said) else { return false }
+        // A file is named with its size after it, "Tides.epub (1 KB)".
+        func named(_ title: String) -> Bool { name == title || name.hasPrefix(title + " (") }
+        if waiting.contains(where: { named($0.title) || ($0.file.map(named) ?? false) }) { return false }
+        let since = Int(began.timeIntervalSince1970) - 1
+        return history.contains { !$0.failed && $0.at >= since && named($0.title) }
+    }
+
+    private static func kept(_ said: String) -> (name: String, sentence: String)? {
         let opening = "Waiting for your Kobo: "
         let already = " is already waiting for your Kobo."
         for line in said.split(separator: "\n").map(String.init) {
             if let end = line.range(of: already) {
-                return "\(line[..<end.lowerBound]) was already waiting for the reader."
+                let name = String(line[..<end.lowerBound])
+                return (name, "\(name) was already waiting for the reader.")
             }
             guard line.hasPrefix(opening) else { continue }
             let rest = line.dropFirst(opening.count)
@@ -319,8 +348,9 @@ public enum Advice {
             let found = endings
                 .compactMap { ending in rest.range(of: ending.0).map { ($0.lowerBound, ending.1) } }
                 .min { $0.0 < $1.0 }
-            guard let (end, sentence) = found else { return String(rest) }
-            return sentence.replacingOccurrences(of: "%@", with: String(rest[..<end]))
+            guard let (end, sentence) = found else { return (String(rest), String(rest)) }
+            let name = String(rest[..<end])
+            return (name, sentence.replacingOccurrences(of: "%@", with: name))
         }
         return nil
     }
