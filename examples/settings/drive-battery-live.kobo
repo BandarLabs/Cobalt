@@ -2,7 +2,7 @@
 # front. Plugging in while it is open should show too, as the status bar
 # above it already does.
 wait-for Settings
-tap Battery
+tap Power & Battery
 wait-for Discharging
 expect 72%
 device battery 40 charging
