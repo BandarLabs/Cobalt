@@ -11906,7 +11906,30 @@ pub fn terminal_grid_for(screen: &Screen, metrics: &DisplayMetrics) -> (u16, u16
     // space bar went.
     // Back is asked for because a top bar with a control in it is never
     // shorter than one without, and only heights matter here.
-    let layout = screen.layout_with(metrics, &Chrome::measuring(true));
+    //
+    // A reading screen is drawn with no band, always: the band is withheld
+    // from it, and a reading screen that hides its top bar is laid out with
+    // the bar drawn over the page rather than above it. Measured with a band
+    // it never has, such a terminal is given rows short of the panel it is
+    // drawn on, and the space the hidden bar gave back sits empty under it.
+    //
+    // Its bar, when it hides one, is measured as out of sight. Called back,
+    // the bar is drawn over the top rows rather than pushing them down, so
+    // the grid is the same either way, and a bar laid out last over the
+    // page is not something under the terminal that ends it.
+    let layout = if screen.reading {
+        let mut bare;
+        let measured = if screen.auto_hide_top_bar {
+            bare = screen.clone();
+            bare.top_bar = None;
+            &bare
+        } else {
+            screen
+        };
+        measured.layout_with(metrics, &Chrome::with_back(true))
+    } else {
+        screen.layout_with(metrics, &Chrome::measuring(true))
+    };
     let content = layout.content;
     let Some(terminal) = layout
         .nodes

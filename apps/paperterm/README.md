@@ -28,10 +28,21 @@ reader and does not save terminal output.
   - **Read only**: the reader watches.
   - **Controls**: arrows, Enter, Esc, y, n and Ctrl-C.
   - **Keyboard**: a full on-screen keyboard, opened with **Keyboard** and
-    hidden with **Close keys**.
-- The terminal grid is sized to the screen and your text size. A Clara BW at
-  the default size shows 75 columns by 47 rows, or 75 by 25 with the keyboard
-  open. Larger text means fewer columns, not squashed letters.
+    hidden with **Close keys**, or a Bluetooth keyboard connected to the
+    reader. Its keys go to the shell as an xterm sends them: Ctrl with a
+    letter, Alt, the arrows, Home, End, Page Up and Down, and Delete. The
+    keys on the panel put themselves away when the first real key arrives.
+- **Upright or sideways.** The dots in the top bar offer **Turn sideways**,
+  for a keyboard on the table in front of the reader, and once sideways
+  **Turn the other way** for a stand that holds it on its other side.
+  Paperterm remembers which. A reader that reports how it is held turns
+  the terminal by being turned, and offers no switches.
+- The terminal has the whole screen. The top bar stays out of sight until
+  you touch where it would be, as in Frame and Birds, and the line under
+  it shows only when something is wrong: connecting, reconnecting, paused
+  or ended.
+- The terminal grid is sized to the screen, its way up and your text size.
+  Larger text means fewer columns, not squashed letters.
 - Only changed rows are redrawn.
 - If the computer stops answering, the last output stays on screen under a
   **Reconnecting** notice.
