@@ -5,9 +5,9 @@ mod pairing;
 use kobo_sdk::keyboard::{Keyboard, Layer, Pressed};
 use kobo_sdk::terminal::{bytes_for_key, TerminalKeys, Typed};
 use kobo_sdk::{
-    action_id, ActionId, BannerLevel, Caret, Context, DisplayMetrics, KeyPress, KoboApp,
+    action_id, ActionId, BannerLevel, Caret, Context, DisplayMetrics, Glyph, KeyPress, KoboApp,
     LandscapeTurn, Orientation, Screen, ScreenBuilder, StoreResult, Task, TaskError, TaskId,
-    TaskOutcome, TerminalLook,
+    TaskOutcome, TerminalLook, TextScale,
 };
 use std::collections::VecDeque;
 use std::process::ExitCode;
@@ -38,6 +38,15 @@ const TURN: &str = "turn";
 const OTHER_WAY: &str = "turn-other-way";
 /// The terminal's own menu, behind the dots in its top bar.
 const MORE: &str = "more";
+/// The menu entry that opens the type size stepper.
+const TEXT_SIZE: &str = "terminal-text-size";
+/// A step of the type size stepper, the size's wire value appended.
+const SIZE_CHOICE: &str = "terminal-size-";
+/// How many columns a sideways terminal is set to by default, on every
+/// reader: the width most programs are laid out for, and the one a sideways
+/// panel at its smallest type runs well past, which leaves the letters
+/// smaller than they need to be.
+const SIDEWAYS_COLUMNS: u16 = 80;
 const OFF_AIR: &str = "Connection lost. Reconnecting.";
 /// Said instead of [`OFF_AIR`] until the computer has answered once: nothing
 /// was lost, and the usual reason is that no session is being shared yet.
@@ -222,6 +231,21 @@ struct Paperterm {
     colour: bool,
     /// Whether the menu is showing the looks rather than its own entries.
     choosing_look: bool,
+    /// The type size the owner chose for an upright terminal. None keeps the
+    /// reader's own text size, which is what every screen is set in.
+    upright_scale: Option<TextScale>,
+    /// The type size the owner chose for a sideways terminal. None sets the
+    /// size that gives [`SIDEWAYS_COLUMNS`] on this reader's panel.
+    sideways_scale: Option<TextScale>,
+    /// The type size in force, settled from the two above, the way the page
+    /// lies and the reader's own size whenever one of them changes. Kept
+    /// rather than worked out at drawing time because working it out needs
+    /// the panel, and the screen is built without it.
+    scale: TextScale,
+    /// How many columns the terminal has at [`Self::scale`], said beside it.
+    columns: u16,
+    /// Whether the type size stepper is open over the terminal.
+    sizing: bool,
 }
 
 /// How a look is kept in the store.
@@ -240,6 +264,9 @@ fn look_named(name: &str) -> Option<TerminalLook> {
 }
 fn look_action(look: TerminalLook) -> String {
     format!("{LOOK_CHOICE}{}", look_name(look))
+}
+fn size_action(scale: TextScale) -> String {
+    format!("{SIZE_CHOICE}{}", scale.wire_value())
 }
 const fn look_action_static(look: TerminalLook) -> &'static str {
     match look {
@@ -315,6 +342,11 @@ impl Default for Paperterm {
             look: TerminalLook::Dark,
             colour: false,
             choosing_look: false,
+            upright_scale: None,
+            sideways_scale: None,
+            scale: TextScale::Default,
+            columns: 0,
+            sizing: false,
             held: None,
             turn_unsaved: false,
             more_open: false,
@@ -390,12 +422,25 @@ impl Paperterm {
             LandscapeTurn::Clockwise
         }
     }
-    /// Upright or sideways, and which way, as the store keeps it.
+    /// Upright or sideways, and which way, as the store keeps it, with the
+    /// look and the two type sizes after. A Paperterm from before the sizes
+    /// reads the first three lines and stops, so the record stays one key.
     fn turn_record(&self) -> Vec<u8> {
         let way = if self.sideways { "sideways" } else { "upright" };
         let side = if self.other_side { "other" } else { "usual" };
         let look = look_name(self.look);
-        format!("{way}\n{side}\n{look}").into_bytes()
+        let size = |scale: Option<TextScale>| {
+            scale.map_or_else(
+                || "default".to_owned(),
+                |scale| scale.wire_value().to_string(),
+            )
+        };
+        format!(
+            "{way}\n{side}\n{look}\n{}\n{}",
+            size(self.upright_scale),
+            size(self.sideways_scale)
+        )
+        .into_bytes()
     }
     /// A record that cannot be read leaves the reader upright, which is
     /// where every reader starts.
@@ -410,6 +455,60 @@ impl Paperterm {
             .next()
             .and_then(look_named)
             .unwrap_or(TerminalLook::Dark);
+        let mut size = || {
+            lines
+                .next()
+                .and_then(|line| line.parse::<u8>().ok())
+                .and_then(TextScale::from_wire)
+        };
+        self.upright_scale = size();
+        self.sideways_scale = size();
+    }
+    /// The panel as the terminal is measured on it: the way it lies, and the
+    /// type size in force.
+    fn page_metrics(&self, context: &Context) -> DisplayMetrics {
+        let mut metrics = context.metrics().oriented(self.orientation());
+        metrics.text_scale = self.scale;
+        metrics
+    }
+    /// Works out the type size in force and the columns it gives, after the
+    /// page has turned, the owner has chosen, or the choices were read back.
+    fn settle_scale(&mut self, context: &Context) {
+        let page = context.metrics().oriented(self.orientation());
+        self.scale = if self.sideways {
+            self.sideways_scale
+                .unwrap_or_else(|| Self::sideways_default(&page))
+        } else {
+            self.upright_scale.unwrap_or(page.text_scale)
+        };
+        self.columns = Self::columns_at(&page, self.scale);
+    }
+    fn columns_at(page: &DisplayMetrics, scale: TextScale) -> u16 {
+        let mut metrics = *page;
+        metrics.text_scale = scale;
+        Self::grid_for(Input::None, false, &metrics).0
+    }
+    /// The largest type that still gives [`SIDEWAYS_COLUMNS`] across this
+    /// panel held sideways, or the smallest there is on a panel too narrow
+    /// for that many at any size.
+    fn sideways_default(page: &DisplayMetrics) -> TextScale {
+        TextScale::STEPS
+            .into_iter()
+            .rev()
+            .find(|scale| Self::columns_at(page, *scale) >= SIDEWAYS_COLUMNS)
+            .unwrap_or(TextScale::STEPS[0])
+    }
+    /// Sets the type size for the way the page lies now, remembers it, and
+    /// gives the computer the grid it makes.
+    fn choose_scale(&mut self, context: &mut Context, scale: TextScale) {
+        if self.sideways {
+            self.sideways_scale = Some(scale);
+        } else {
+            self.upright_scale = Some(scale);
+        }
+        self.settle_scale(context);
+        self.save_turn(context);
+        self.regrid(context);
     }
     fn save_turn(&mut self, context: &mut Context) {
         if self.pairing_writing.is_some() {
@@ -432,6 +531,7 @@ impl Paperterm {
     /// computer the grid of the page it now has.
     fn turn_to(&mut self, context: &mut Context, sideways: bool) {
         self.sideways = sideways;
+        self.settle_scale(context);
         self.lie_page(context);
         self.save_turn(context);
         self.regrid(context);
@@ -467,9 +567,22 @@ impl Paperterm {
         if !matches!(self.view, View::Watching | View::Ended) {
             return false;
         }
-        if action == action_id(MORE) {
+        if self.sizing && (action == action_id(MORE) || action == ActionId::BACK) {
+            // The stepper hangs from the dots, so they close it, as Back does.
+            self.sizing = false;
+        } else if action == action_id(MORE) {
             self.more_open = !self.more_open;
             self.choosing_look = false;
+        } else if action == action_id(TEXT_SIZE) {
+            self.more_open = false;
+            self.sizing = true;
+        } else if let Some(scale) = TextScale::STEPS
+            .into_iter()
+            .find(|scale| self.sizing && action == action_id(&size_action(*scale)))
+        {
+            // The stepper stays open, so the type can be walked a notch at a
+            // time against the rows it is changing.
+            self.choose_scale(context, scale);
         } else if self.more_open && action == ActionId::BACK {
             // Back from the looks returns to the menu, then closes it.
             if self.choosing_look {
@@ -518,6 +631,7 @@ impl Paperterm {
                 .collect();
         }
         let mut items = self.turn_items();
+        items.push((TEXT_SIZE, "Text size"));
         items.push((LOOK, "Colours"));
         items.push((PAIRING_MENU, "Pairing"));
         items
@@ -548,7 +662,7 @@ impl Paperterm {
     fn show(&self, context: &mut Context) {
         context.set_screen(
             self.screen()
-                .with_own_back(self.back_to().is_some() || self.more_open),
+                .with_own_back(self.back_to().is_some() || self.more_open || self.sizing),
         );
     }
     /// Where the top bar's back arrow goes from the help steps, the preview
@@ -631,6 +745,9 @@ impl Paperterm {
                     );
                 }
                 screen = screen.top_bar_overflow(MORE, self.more_open, self.more_items());
+                if self.sizing {
+                    screen = screen.popover(MORE, |panel| self.size_panel(panel));
+                }
                 if self.status_line_wanted() {
                     screen = screen.secondary(self.connection_label());
                 }
@@ -666,9 +783,29 @@ impl Paperterm {
                         Input::None | Input::Full => screen,
                     };
                 }
-                terminal_page(screen.build())
+                terminal_page(screen.build()).with_text_scale(Some(self.scale))
             }
         }
+    }
+    /// The type size stepper, the same one the book reader offers, with the
+    /// columns the size gives beside it: the number a terminal is read by.
+    fn size_panel(&self, panel: ScreenBuilder) -> ScreenBuilder {
+        let scale = self.scale;
+        let smaller = scale.smaller().unwrap_or(scale);
+        let larger = scale.larger().unwrap_or(scale);
+        panel
+            .stepper(
+                format!("{}% · {} columns", scale.percent(), self.columns),
+                size_action(smaller),
+                Glyph::Minus,
+                size_action(larger),
+                Glyph::Plus,
+            )
+            .stepper_ends(scale.smaller().is_some(), scale.larger().is_some())
+            .stepper_track(
+                u8::try_from(scale.step().saturating_mul(100) / (TextScale::STEPS.len() - 1))
+                    .unwrap_or(100),
+            )
     }
 
     fn grid(&self, context: &Context) -> (u16, u16) {
@@ -676,11 +813,7 @@ impl Paperterm {
             return if self.viewport.0 > 0 && self.viewport.1 > 0 {
                 self.viewport
             } else {
-                Self::grid_for(
-                    self.input,
-                    self.keyboard_open,
-                    &context.metrics().oriented(self.orientation()),
-                )
+                Self::grid_for(self.input, self.keyboard_open, &self.page_metrics(context))
             };
         }
         if self.input_notice.is_none()
@@ -688,16 +821,9 @@ impl Paperterm {
             && !self.pairing_save_failed
             && self.pairing_read != PairingRead::Temporary
         {
-            return Self::grid_for(
-                self.input,
-                self.keyboard_open,
-                &context.metrics().oriented(self.orientation()),
-            );
+            return Self::grid_for(self.input, self.keyboard_open, &self.page_metrics(context));
         }
-        kobo_sdk::terminal_grid_for(
-            &self.screen(),
-            &context.metrics().oriented(self.orientation()),
-        )
+        kobo_sdk::terminal_grid_for(&self.screen(), &self.page_metrics(context))
     }
     fn grid_for(input: Input, keyboard_open: bool, metrics: &DisplayMetrics) -> (u16, u16) {
         kobo_sdk::terminal_grid_for(&Self::screen_for_grid(input, keyboard_open), metrics)
@@ -1469,6 +1595,7 @@ fn paperterm_terminal_keys(screen: ScreenBuilder, keys: &TerminalKeys) -> Screen
 impl KoboApp for Paperterm {
     fn on_start(&mut self, context: &mut Context) {
         self.colour = context.panel_shows_colour();
+        self.settle_scale(context);
         context.set_orientation(Orientation::Portrait);
         context.listen_for_keys(true);
         context.watch_orientation(true);
@@ -1494,6 +1621,7 @@ impl KoboApp for Paperterm {
             if let Some(held) = self.held {
                 self.sideways = held == Orientation::Landscape;
             }
+            self.settle_scale(context);
             if self.sideways {
                 self.lie_page(context);
             }
@@ -3651,12 +3779,15 @@ mod tests {
         assert!(context
             .commands()
             .contains(&Command::SetOrientation(Orientation::Landscape)));
-        assert_eq!(saved_turns(&context), ["sideways\nusual\ndark"]);
-        let landscape = Paperterm::grid_for(
-            Input::Full,
-            false,
-            &kobo_ui::CLARA_BW_METRICS.oriented(Orientation::Landscape),
+        assert_eq!(
+            saved_turns(&context),
+            ["sideways\nusual\ndark\ndefault\ndefault"]
         );
+        // Sideways is set in the type that gives eighty columns.
+        let mut sideways = kobo_ui::CLARA_BW_METRICS.oriented(Orientation::Landscape);
+        sideways.text_scale = Paperterm::sideways_default(&sideways);
+        let landscape = Paperterm::grid_for(Input::Full, false, &sideways);
+        assert!(landscape.0 >= SIDEWAYS_COLUMNS, "{landscape:?}");
         let wanted = format!("{}x{}", landscape.0, landscape.1);
         assert_eq!(hello_grids(&context), [wanted]);
 
@@ -3668,7 +3799,76 @@ mod tests {
         assert!(context
             .commands()
             .contains(&Command::SetOrientation(Orientation::Portrait)));
-        assert_eq!(saved_turns(&context), ["upright\nusual\ndark"]);
+        assert_eq!(
+            saved_turns(&context),
+            ["upright\nusual\ndark\ndefault\ndefault"]
+        );
+    }
+
+    #[test]
+    fn the_type_size_steps_from_the_menu_is_kept_for_each_way_the_page_lies_and_regrids() {
+        let mut app = typing();
+        let mut context = Context::default();
+        app.on_action(&mut context, action_id(MORE));
+        app.on_action(&mut context, action_id(TEXT_SIZE));
+        assert!(app.sizing && !app.more_open);
+        let upright = app.scale;
+        let larger = upright.larger().expect("a larger size");
+        app.on_action(&mut context, action_id(&size_action(larger)));
+        assert_eq!(app.scale, larger);
+        assert!(app.sizing, "the stepper stays open for the next notch");
+        assert_eq!(
+            saved_turns(&context),
+            [format!(
+                "upright\nusual\ndark\n{}\ndefault",
+                larger.wire_value()
+            )]
+        );
+        let mut page = kobo_ui::CLARA_BW_METRICS.oriented(Orientation::Portrait);
+        page.text_scale = larger;
+        let grid = Paperterm::grid_for(Input::Full, false, &page);
+        assert_eq!(hello_grids(&context), [format!("{}x{}", grid.0, grid.1)]);
+        assert_eq!(app.columns, grid.0);
+        assert!(app.screen().text_scale == Some(larger));
+
+        // Sideways keeps its own size, the one that gives eighty columns,
+        // and upright finds its own again on the way back.
+        app.on_action(&mut context, ActionId::BACK);
+        assert!(!app.sizing);
+        let mut context = Context::default();
+        app.on_action(&mut context, action_id(MORE));
+        app.on_action(&mut context, action_id(TURN));
+        let sideways = kobo_ui::CLARA_BW_METRICS.oriented(Orientation::Landscape);
+        assert_eq!(app.scale, Paperterm::sideways_default(&sideways));
+        assert!(app.columns >= SIDEWAYS_COLUMNS);
+        app.on_action(&mut context, action_id(MORE));
+        app.on_action(&mut context, action_id(TURN));
+        assert_eq!(app.scale, larger);
+
+        // And both come back from the record.
+        let mut restored = Paperterm::default();
+        restored.restore_turn(Some(
+            format!("upright\nusual\ndark\n{}\ndefault", larger.wire_value()).as_bytes(),
+        ));
+        assert_eq!(restored.upright_scale, Some(larger));
+        assert_eq!(restored.sideways_scale, None);
+        // A record from before the sizes keeps the reader's own size.
+        restored.restore_turn(Some(b"sideways\nusual\npaper"));
+        assert_eq!(
+            (restored.upright_scale, restored.sideways_scale),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_sideways_clara_is_set_in_the_largest_type_that_still_gives_eighty_columns() {
+        let sideways = kobo_ui::CLARA_BW_METRICS.oriented(Orientation::Landscape);
+        let _runner = kobo_sdk::AppRunner::with_metrics(Paperterm::default(), sideways);
+        let chosen = Paperterm::sideways_default(&sideways);
+        assert!(Paperterm::columns_at(&sideways, chosen) >= SIDEWAYS_COLUMNS);
+        if let Some(larger) = chosen.larger() {
+            assert!(Paperterm::columns_at(&sideways, larger) < SIDEWAYS_COLUMNS);
+        }
     }
 
     #[test]
@@ -3678,6 +3878,7 @@ mod tests {
             app.more_items(),
             [
                 (TURN, "Turn sideways"),
+                (TEXT_SIZE, "Text size"),
                 (LOOK, "Colours"),
                 (PAIRING_MENU, "Pairing")
             ]
@@ -3688,6 +3889,7 @@ mod tests {
             [
                 (TURN, "Turn upright"),
                 (OTHER_WAY, "Turn the other way"),
+                (TEXT_SIZE, "Text size"),
                 (LOOK, "Colours"),
                 (PAIRING_MENU, "Pairing")
             ]
@@ -3704,7 +3906,10 @@ mod tests {
             .position(|command| *command == Command::SetOrientation(Orientation::Landscape))
             .expect("the page is asked for again");
         assert!(turned < oriented);
-        assert_eq!(saved_turns(&context), ["sideways\nother\ndark"]);
+        assert_eq!(
+            saved_turns(&context),
+            ["sideways\nother\ndark\ndefault\ndefault"]
+        );
     }
 
     #[test]
@@ -3743,7 +3948,11 @@ mod tests {
         // No switches the next tilt would undo, only the look and Pairing.
         assert_eq!(
             app.more_items(),
-            [(LOOK, "Colours"), (PAIRING_MENU, "Pairing")]
+            [
+                (TEXT_SIZE, "Text size"),
+                (LOOK, "Colours"),
+                (PAIRING_MENU, "Pairing")
+            ]
         );
         // No side is sent: such a reader lies the page by how it is held.
         app.other_side = true;
@@ -3773,7 +3982,10 @@ mod tests {
                 key: PAIRING.into(),
             },
         );
-        assert_eq!(saved_turns(&context), ["sideways\nusual\ndark"]);
+        assert_eq!(
+            saved_turns(&context),
+            ["sideways\nusual\ndark\ndefault\ndefault"]
+        );
         assert!(!app.turn_unsaved);
     }
 
@@ -4067,7 +4279,10 @@ mod tests {
         app.on_action(&mut context, action_id("terminal-look-paper"));
         assert_eq!(drawn_look(&app), Some(TerminalLook::Paper));
         assert!(!app.more_open);
-        assert_eq!(saved_turns(&context), ["upright\nusual\npaper"]);
+        assert_eq!(
+            saved_turns(&context),
+            ["upright\nusual\npaper\ndefault\ndefault"]
+        );
         // Kept between sessions, and a record from before looks is dark.
         let mut restored = Paperterm::default();
         restored.restore_turn(Some(b"sideways\nusual\ngreen"));
