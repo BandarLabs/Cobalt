@@ -112,7 +112,7 @@ private struct WallpaperSection: View {
     private var changing: Bool { store.panels.changing != nil }
     private var busy: Bool { store.panels.job?.running == true }
 
-    private let columns = [GridItem(.adaptive(minimum: 92, maximum: 120), spacing: 12)]
+    private let columns = [GridItem(.adaptive(minimum: 68, maximum: 80), spacing: 10)]
 
     var body: some View {
         Section("Sleep Wallpaper") {
@@ -201,13 +201,13 @@ private struct WallpaperSection: View {
                                 .scaledToFill()
                         } else if picture.drawn {
                             Image(systemName: "book.closed")
-                                .font(.title)
+                                .font(.title3)
                                 .foregroundStyle(.secondary)
                         } else {
                             ProgressView().controlSize(.small)
                         }
                     }
-                    .frame(width: 84, height: 112)
+                    .frame(width: 60, height: 80)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                     .overlay {
                         RoundedRectangle(cornerRadius: 6)
@@ -215,9 +215,9 @@ private struct WallpaperSection: View {
                     }
                     Text(picture.title)
                         .font(.caption)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(width: 92)
+                        .lineLimit(2, reservesSpace: true)
+                        .multilineTextAlignment(.center)
+                        .frame(width: 68)
                 }
             }
             .buttonStyle(.plain)
@@ -288,11 +288,11 @@ private struct TimeZoneSection: View {
     var body: some View {
         Section("Time Zone") {
             if store.panels.zone.value != nil, !store.panels.zones.isEmpty {
-                Picker("Time zone", selection: Binding(
+                Picker("City", selection: Binding(
                     get: { zone?.id ?? "" },
                     set: { id in Task { await store.changeReader(id.isEmpty ? "timezone.clear" : "timezone.set", to: id) } }
                 )) {
-                    Text("From the network").tag("")
+                    Text("Not set").tag("")
                     Divider()
                     ForEach(store.panels.zones) { choice in
                         Text("\(choice.city)  \(choice.offset)").tag(choice.id)
