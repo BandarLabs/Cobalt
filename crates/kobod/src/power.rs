@@ -277,6 +277,34 @@ pub fn sleep_in_place_chosen(root: &std::path::Path, proven: bool) -> bool {
     sleep_in_place_choice(root).unwrap_or(proven)
 }
 
+/// Where the owner's choice of how long an untouched reader waits before it
+/// sleeps in place is kept, beside the switch for sleeping in place, so
+/// Settings sets it the same way.
+pub const SLEEP_AFTER_FILE: &str = "state/settings/sleep-after";
+
+/// How long an untouched reader waits before it sleeps in place when the
+/// owner has not chosen. Sleeping in place costs nothing to come back from,
+/// since the reader wakes on the same page, so there is no reason to keep
+/// the panel and the radios up for the hour a handback waits.
+pub const SLEEP_AFTER_DEFAULT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// How long an untouched reader waits before it sleeps in place: the whole
+/// number of minutes in [`SLEEP_AFTER_FILE`], from one to two hours, with
+/// space around it. Anything else, a missing file included, is no choice,
+/// and [`SLEEP_AFTER_DEFAULT`] applies. Read again while a session runs, so
+/// a change in Settings counts from the next quiet minute rather than from
+/// the next start.
+#[must_use]
+pub fn sleep_after(root: &std::path::Path) -> std::time::Duration {
+    std::fs::read_to_string(root.join(SLEEP_AFTER_FILE))
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .filter(|minutes| (1..=120).contains(minutes))
+        .map_or(SLEEP_AFTER_DEFAULT, |minutes| {
+            std::time::Duration::from_secs(minutes * 60)
+        })
+}
+
 /// Tells Settings the default [`sleep_in_place_chosen`] uses on this reader,
 /// so its switch shows what the reader will do. Written only when it differs
 /// from what is there, because the book partition is flash and this runs at
@@ -696,6 +724,26 @@ mod tests {
         assert!(!sleep_in_place_chosen(&root, true));
         std::fs::write(&file, "on\n").unwrap();
         assert!(sleep_in_place_chosen(&root, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_untouched_reader_sleeps_after_fifteen_minutes_unless_the_owner_chose_another_wait() {
+        let root = std::env::temp_dir().join(format!("kobo-sleep-after-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(sleep_after(&root), std::time::Duration::from_secs(15 * 60));
+        let file = root.join(SLEEP_AFTER_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, " 5\n").unwrap();
+        assert_eq!(sleep_after(&root), std::time::Duration::from_secs(5 * 60));
+        std::fs::write(&file, "60").unwrap();
+        assert_eq!(sleep_after(&root), std::time::Duration::from_secs(60 * 60));
+        // Nothing, a word, or a wait outside one minute to two hours is no
+        // choice, so a bad file never keeps the reader awake for a day.
+        for kept in ["", "soon", "0", "121", "-5", "1.5"] {
+            std::fs::write(&file, kept).unwrap();
+            assert_eq!(sleep_after(&root), SLEEP_AFTER_DEFAULT, "{kept:?}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

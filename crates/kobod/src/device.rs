@@ -1563,10 +1563,7 @@ pub fn present(
     let reboot_reason = if bluetooth_reboot {
         Some((
             kobo_ui::Glyph::Bluetooth,
-            "Bluetooth shares one radio with Wi-Fi here, and that radio can only be \
-             started once per boot. Restarting is the only way to hand it back working. \
-             This is expected, it is not a crash, and everything you have saved is \
-             already on the disk.",
+            RESTART_NOTICE,
             "Bluetooth used the shared MediaTek radio",
         ))
     } else if network_start_uncertain
@@ -1575,9 +1572,7 @@ pub fn present(
     {
         Some((
             kobo_ui::Glyph::Wifi,
-            "Cobalt could not prove that Wi-Fi has exactly one owner. Restarting avoids \
-             handing the radio to competing processes. This is expected, it is not a \
-             crash, and everything you have saved is already on the disk.",
+            RESTART_NOTICE,
             "Wi-Fi ownership could not be handed back safely",
         ))
     } else if profile.hand_back == kobo_profile::HandBack::Reboot {
@@ -1586,7 +1581,7 @@ pub fn present(
         // See `DeviceProfile::hand_back`.
         Some((
             kobo_ui::Glyph::Reader,
-            "Leaving Cobalt restarts this reader. Everything you saved is already on the disk.",
+            RESTART_NOTICE,
             "starting Nickel twice in one boot can reset this reader",
         ))
     } else {
@@ -2137,6 +2132,12 @@ fn show_launch_screen(display: &DisplaySession, whole_screen: Rect) -> Result<Pa
     painter.paint(display, whole_screen, &surface)?;
     Ok(painter)
 }
+
+/// The line under "Restarting your reader", whatever the reason. Short on
+/// purpose: the owner needs to know what they will see next and that it is
+/// expected, and the reason is in the log for whoever asks. A paragraph about
+/// radios read as an apology for a fault.
+const RESTART_NOTICE: &str = "Exiting to the Kobo interface, then rebooting. This is normal.";
 
 /// Tells the reader a restart is coming, and that it is not a fault.
 ///
@@ -3188,6 +3189,13 @@ fn host_applications(
             None
         };
         let mut in_place_spent = false;
+        // How long an untouched reader waits before it sleeps in place, the
+        // owner's choice in Settings. Read again every heartbeat, so a change
+        // made in Settings counts in this session. A reader that hands back
+        // keeps the hour of [`IDLE_LIMIT`]: leaving Cobalt costs the owner a
+        // restart, and sleeping in place costs nothing to come back from.
+        let mut sleep_after = kobod::power::sleep_after(Path::new(COBALT_ROOT));
+        let mut sleep_after_read = Instant::now();
         let mut wake_watch = kobod::power::WakeWatch::default();
         // News for the owner, and the card announcing it. See
         // [`kobod::notices`]. The card is in `status.notice` while it is up.
@@ -3365,6 +3373,15 @@ fn host_applications(
             // what lets a found update be applied to a quiet panel, and a
             // reader held for a week should still get those.
             let held = awake_for_others.holds(now);
+            if now.saturating_duration_since(sleep_after_read) >= BEAT_INTERVAL {
+                sleep_after = kobod::power::sleep_after(Path::new(COBALT_ROOT));
+                sleep_after_read = now;
+            }
+            let idle_limit = if kernel_sleep.is_some() && !in_place_spent {
+                sleep_after
+            } else {
+                limits.idle
+            };
             if held != was_held {
                 was_held = held;
                 trace(if held {
@@ -3383,7 +3400,7 @@ fn host_applications(
                     &format!("the {} session limit was reached", describe(limits.ceiling)),
                 ));
             }
-            let idle_at = last_activity + limits.idle;
+            let idle_at = last_activity + idle_limit;
             if now >= idle_at && !held && power.state() == kobod::power::State::Awake {
                 match begin_power(
                     &mut power,
@@ -3535,7 +3552,7 @@ fn host_applications(
                     // already passed would otherwise make this no wait at all.
                     BEAT_INTERVAL
                 } else {
-                    (last_activity + limits.idle).saturating_duration_since(now)
+                    (last_activity + idle_limit).saturating_duration_since(now)
                 })
                 .min(BEAT_INTERVAL)
                 // So a charger pulled out while nobody is touching the panel
