@@ -394,6 +394,28 @@ struct SendingTests {
         #expect(Advice.keptWaiting("") == nil)
     }
 
+    @Test("A note that something waits goes once the queue has sent it, and stays while it still waits or the history does not have it")
+    func keptAndSinceSent() {
+        let said = "Waiting for your Kobo: The Singularity. Your Kobo did not answer. It may be asleep or away from Wi-Fi.\n"
+        let began = Date(timeIntervalSince1970: 1_000)
+        let waiting: [WaitingItem] = decoded(#"[{"id": "a1", "title": "The Singularity", "kind": "article"}]"#)
+        let sentAfter: [SentItem] = decoded(#"[{"id": "s1", "at": 1060, "title": "The Singularity", "kind": "article", "outcome": "sent"}]"#)
+        let sentBefore: [SentItem] = decoded(#"[{"id": "s0", "at": 900, "title": "The Singularity", "kind": "article", "outcome": "sent"}]"#)
+        let failed: [SentItem] = decoded(#"[{"id": "s2", "at": 1060, "title": "The Singularity", "kind": "article", "outcome": "failed"}]"#)
+        #expect(Advice.keptName(said) == "The Singularity")
+        #expect(Advice.keptAndSinceSent(said, began: began, waiting: [], history: sentAfter))
+        // Still in the queue, or never sent since: the note holds.
+        #expect(!Advice.keptAndSinceSent(said, began: began, waiting: waiting, history: sentAfter))
+        #expect(!Advice.keptAndSinceSent(said, began: began, waiting: [], history: sentBefore))
+        #expect(!Advice.keptAndSinceSent(said, began: began, waiting: [], history: failed))
+        // A file is named with its size; the history names it without.
+        let file = "Waiting for your Kobo: Tides.epub (1 KB). It goes over when the reader is next on Wi-Fi.\n"
+        let fileSent: [SentItem] = decoded(#"[{"id": "s3", "at": 1060, "title": "Tides.epub", "kind": "book", "outcome": "sent"}]"#)
+        #expect(Advice.keptAndSinceSent(file, began: began, waiting: [], history: fileSent))
+        // A send that went at once left nothing waiting to clear.
+        #expect(!Advice.keptAndSinceSent("Sent Tides.epub to Books on \"kobo\".\n", began: began, waiting: [], history: fileSent))
+    }
+
     @Test("A window that opens mid-job picks up the one still running in a place and nothing that has finished")
     func runningJobs() {
         let jobs: [JobSummary] = decoded("""
