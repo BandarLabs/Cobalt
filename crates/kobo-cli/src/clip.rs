@@ -92,9 +92,17 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         Some(("native-host", _)) => return super::clip_host::run(),
         Some(("install", rest)) => return super::clip_install::install(rest),
         Some(("uninstall", rest)) => return super::clip_install::uninstall(rest),
+        // Not in the usage: `kobo update` runs it with the new release.
+        Some(("refresh", _)) => return super::clip_install::refresh_safari_service().map(|_| ()),
         _ => {}
     }
     let notify = arguments.iter().any(|word| word == "--notify");
+    if notify {
+        // Only the Safari service passes --notify. A service installed by an
+        // earlier release keeps that release's script until it is written
+        // again, so it is brought up to this one for the next time.
+        let _ = super::clip_install::refresh_safari_service();
+    }
     let arguments: Vec<String> = arguments
         .iter()
         .filter(|word| *word != "--notify")
