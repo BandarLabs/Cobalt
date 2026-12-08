@@ -21,6 +21,7 @@ fn terminal(look: TerminalLook, cursor: Option<Caret>) -> Screen {
             rows: vec!["~ $ uptime".into()],
             cursor,
             look,
+            styles: Vec::new(),
         }],
     )
 }
@@ -64,4 +65,84 @@ fn an_older_runtime_is_sent_paper() {
         let older = round_trip(TERMINAL_LOOK_VERSION - 1, &terminal(look, cursor));
         assert_eq!(older.nodes, terminal(TerminalLook::Paper, cursor).nodes);
     }
+}
+
+fn styled(look: TerminalLook, cursor: Option<Caret>) -> Screen {
+    let red_on_default = TerminalStyle {
+        foreground: TerminalColour::Indexed(1),
+        background: TerminalColour::Default,
+        flags: TerminalStyle::BOLD,
+    };
+    let selected = TerminalStyle {
+        foreground: TerminalColour::Rgb([0x11, 0x22, 0x33]),
+        background: TerminalColour::Rgb([0xEE, 0xDD, 0xCC]),
+        flags: TerminalStyle::INVERSE | TerminalStyle::UNDERLINE | TerminalStyle::DIM,
+    };
+    Screen::new(
+        7,
+        vec![Node::Terminal {
+            id: NodeId(4),
+            rows: vec!["error: no such file".into(), String::new(), "> open".into()],
+            cursor,
+            look,
+            styles: vec![
+                vec![TerminalRun {
+                    start: 0,
+                    length: 5,
+                    style: red_on_default,
+                }],
+                Vec::new(),
+                vec![TerminalRun {
+                    start: 0,
+                    length: 40,
+                    style: selected,
+                }],
+            ],
+        }],
+    )
+}
+
+/// Styled runs arrive as sent, every colour kind and flag, beside every look
+/// and with or without a cursor.
+#[test]
+fn styled_runs_survive_the_wire() {
+    for cursor in [None, Some(Caret::new(2, 6))] {
+        for look in TerminalLook::ALL {
+            let screen = styled(look, cursor);
+            assert_eq!(round_trip(VERSION, &screen), screen);
+        }
+    }
+}
+
+/// A runtime from before styles is sent the rows plain, which it can draw,
+/// rather than runs it would refuse the screen for.
+#[test]
+fn an_older_runtime_is_sent_plain_rows() {
+    let cursor = Some(Caret::new(2, 6));
+    let older = round_trip(
+        TERMINAL_LOOK_VERSION - 1,
+        &styled(TerminalLook::Dark, cursor),
+    );
+    let Node::Terminal { styles, rows, .. } = &older.nodes[0] else {
+        panic!("a terminal");
+    };
+    assert!(styles.is_empty());
+    assert_eq!(rows.len(), 3);
+}
+
+/// A style flag this build does not know is refused rather than drawn as
+/// something it is not.
+#[test]
+fn an_unknown_style_flag_is_refused() {
+    let mut screen = styled(TerminalLook::Paper, None);
+    if let Node::Terminal { styles, .. } = &mut screen.nodes[0] {
+        styles[0][0].style.flags = 0x80;
+    }
+    let frame = Frame {
+        version: VERSION,
+        request_id: 3,
+        message: Message::SetScreen(screen),
+    };
+    let bytes = encode(&frame).expect("encodes");
+    assert!(decode(&bytes).is_err());
 }
