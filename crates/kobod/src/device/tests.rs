@@ -2018,32 +2018,69 @@ fn a_finger_still_down_leaves_no_mark_when_a_key_changes_the_screen() {
     assert_eq!(surface.pixels, untouched.pixels);
 }
 
-/// A reader left alone on a charger stays in Cobalt, and one whose owner
-/// presses the power button is handed back whatever it is plugged into.
+/// A reader that would be handed back stays in Cobalt while it is left alone
+/// on a charger, and one whose owner presses the power button goes whatever
+/// it is plugged into.
 #[test]
 fn the_power_button_is_not_held_off_by_a_charger_a_cable_or_an_open_shell() {
     let plugged = kobo_hal::power_source::Observation {
         external: Some(true),
         usb: Some(true),
     };
-    assert_eq!(held_off_by(plugged, true, false), (true, true, true));
-    assert_eq!(held_off_by(plugged, true, true), (false, false, false));
+    assert_eq!(
+        held_off_by(plugged, true, Asker::IdleHandsBack),
+        (true, true, true)
+    );
+    assert_eq!(
+        held_off_by(plugged, true, Asker::Owner),
+        (false, false, false)
+    );
 
     // A supply that cannot be read still counts as a charger for a reader
     // nobody is touching, as it did before.
     let unknown = kobo_hal::power_source::Observation::default();
-    assert_eq!(held_off_by(unknown, false, false), (true, false, false));
+    assert_eq!(
+        held_off_by(unknown, false, Asker::IdleHandsBack),
+        (true, false, false)
+    );
     let unplugged = kobo_hal::power_source::Observation {
         external: Some(false),
         usb: Some(false),
     };
-    assert_eq!(held_off_by(unplugged, false, false), (false, false, false));
+    assert_eq!(
+        held_off_by(unplugged, false, Asker::IdleHandsBack),
+        (false, false, false)
+    );
+}
+
+/// A reader that sleeps where it is only rests on a cable, so the idle timer
+/// puts one left on its charger to rest as it would one on its battery. Only
+/// an open shell, somebody working on it from elsewhere, holds that up.
+#[test]
+fn a_reader_left_on_its_charger_rests_when_it_sleeps_in_place() {
+    let plugged = kobo_hal::power_source::Observation {
+        external: Some(true),
+        usb: Some(true),
+    };
+    assert_eq!(Asker::idle(true), Asker::IdleRests);
+    assert_eq!(Asker::idle(false), Asker::IdleHandsBack);
+    assert_eq!(
+        held_off_by(plugged, false, Asker::IdleRests),
+        (false, false, false)
+    );
+    assert_eq!(
+        held_off_by(plugged, true, Asker::IdleRests),
+        (false, false, true)
+    );
+    assert_eq!(woken_by(plugged, Asker::IdleRests), None);
 }
 
 /// The whole of a press on a plugged-in reader, as the host runs it: the
 /// attempt begins, the application saves, and the reader is handed back with
-/// the cable still in. The same reader left alone never begins, and an idle
-/// attempt that was already waiting when the cable went in is given up.
+/// the cable still in. The same reader left alone never begins when it would
+/// be handed back, and an idle attempt to hand back that was already waiting
+/// when the cable went in is given up. Left alone where it rests instead, it
+/// begins and goes on with the cable in.
 #[test]
 fn a_press_on_a_plugged_in_reader_reaches_handback_and_an_idle_one_does_not() {
     use kobod::power::{Conditions, Effect, Power, Refusal, SleepReason, State, WakeReason};
@@ -2052,8 +2089,8 @@ fn a_press_on_a_plugged_in_reader_reaches_handback_and_an_idle_one_does_not() {
         external: Some(true),
         usb: Some(true),
     };
-    let conditions = |source, pressed, settled| {
-        let (charging, usb_attached, terminal_open) = held_off_by(source, true, pressed);
+    let conditions = |source, asker, settled| {
+        let (charging, usb_attached, terminal_open) = held_off_by(source, true, asker);
         Conditions {
             charging,
             usb_attached,
@@ -2070,18 +2107,18 @@ fn a_press_on_a_plugged_in_reader_reaches_handback_and_an_idle_one_does_not() {
         &[7],
         0,
         SleepReason::PowerButton,
-        conditions(plugged, true, false),
+        conditions(plugged, Asker::Owner, false),
     );
     assert_eq!(begun, Ok(Effect::Prepare { generation: 1 }));
-    let pressed = power.reason() == Some(SleepReason::PowerButton);
-    assert_eq!(woken_by(plugged, pressed), None);
+    assert_eq!(power.reason(), Some(SleepReason::PowerButton));
+    assert_eq!(woken_by(plugged, Asker::Owner), None);
     assert_eq!(
-        power.poll(10, conditions(plugged, pressed, false), false),
+        power.poll(10, conditions(plugged, Asker::Owner, false), false),
         None
     );
     assert_eq!(power.acknowledge(7, 1, true), None);
     assert_eq!(
-        power.poll(20, conditions(plugged, pressed, true), false),
+        power.poll(20, conditions(plugged, Asker::Owner, true), false),
         Some(Effect::Handback { generation: 1 })
     );
     assert_eq!(power.state(), State::Handback);
@@ -2092,24 +2129,35 @@ fn a_press_on_a_plugged_in_reader_reaches_handback_and_an_idle_one_does_not() {
             &[7],
             0,
             SleepReason::Idle,
-            conditions(plugged, false, false)
+            conditions(plugged, Asker::IdleHandsBack, false)
         ),
         Err(Refusal::Usb)
     );
     assert_eq!(idle.state(), State::Awake);
+
+    let mut resting = Power::default();
+    let mut alone = conditions(plugged, Asker::IdleRests, false);
+    alone.terminal_open = false;
+    assert_eq!(
+        resting.begin(&[7], 0, SleepReason::Idle, alone),
+        Ok(Effect::Prepare { generation: 1 })
+    );
+    assert_eq!(woken_by(plugged, Asker::IdleRests), None);
 
     let unplugged = kobo_hal::power_source::Observation {
         external: Some(false),
         usb: Some(false),
     };
     let mut waiting = Power::default();
-    let mut quiet = conditions(unplugged, false, false);
+    let mut quiet = conditions(unplugged, Asker::IdleHandsBack, false);
     quiet.terminal_open = false;
     assert!(waiting.begin(&[7], 0, SleepReason::Idle, quiet).is_ok());
-    let pressed = waiting.reason() == Some(SleepReason::PowerButton);
-    assert_eq!(woken_by(plugged, pressed), Some(WakeReason::Usb));
     assert_eq!(
-        woken_by(plugged, pressed).and_then(|reason| waiting.wake(reason)),
+        woken_by(plugged, Asker::IdleHandsBack),
+        Some(WakeReason::Usb)
+    );
+    assert_eq!(
+        woken_by(plugged, Asker::IdleHandsBack).and_then(|reason| waiting.wake(reason)),
         Some(Effect::Resume {
             generation: 1,
             reason: WakeReason::Usb
