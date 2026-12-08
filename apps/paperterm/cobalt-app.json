@@ -3,13 +3,13 @@
   "display_name": "Paperterm",
   "short_label": "Paperterm",
   "summary": "Pair with a computer to mirror a terminal session on e-ink. Needs your computer.",
-  "version": "0.2.0",
-  "minimum_cobalt_version": "0.3.64",
+  "version": "0.3.0",
+  "minimum_cobalt_version": "0.3.65",
   "glyph": "keyboard",
   "capabilities": [
     "network"
   ],
-  "release_notes": "Type on a Bluetooth keyboard and turn the terminal sideways. White on black by default, or Paper, and Sand or Bottle green on colour Kobos. The top bar hides until you touch it, giving the terminal the whole screen.",
+  "release_notes": "Programs look as they do on your computer: colours on colour Kobos, grey shades on others, bold, underline, and logos and frames drawn from block and box characters. Text size is in the menu, and sideways fits 80 columns.",
   "setup": {
     "steps": [
       {

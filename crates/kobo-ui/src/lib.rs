@@ -366,6 +366,71 @@ fn terminal_row_prefix(row: &str, columns: usize) -> String {
     clipped
 }
 
+/// The characters of `row` from column `start` for `length` columns, with a
+/// wide character cut at either end replaced by spaces.
+fn terminal_columns(row: &str, start: usize, length: usize) -> String {
+    let end = start.saturating_add(length);
+    let mut used = 0_usize;
+    let mut text = String::new();
+    for character in row.chars() {
+        let width = UnicodeWidthChar::width(character).unwrap_or(0);
+        if width == 0 {
+            if used > start && used <= end && !text.is_empty() {
+                text.push(character);
+            }
+            continue;
+        }
+        let next = used.saturating_add(width);
+        if used >= start && next <= end {
+            text.push(character);
+        } else if next > start && used < end {
+            for _ in used.max(start)..next.min(end) {
+                text.push(' ');
+            }
+        }
+        used = next;
+        if used >= end {
+            break;
+        }
+    }
+    text
+}
+
+/// `row` with the columns of `runs` that are drawn in a style of their own
+/// turned to spaces, so the grid leaves those cells to their runs.
+fn terminal_blank_runs(row: &str, runs: &[TerminalRun]) -> String {
+    let styled = |column: usize| {
+        runs.iter().any(|run| {
+            !run.style.is_plain()
+                && column >= usize::from(run.start)
+                && column < usize::from(run.start).saturating_add(usize::from(run.length))
+        })
+    };
+    if !runs.iter().any(|run| !run.style.is_plain()) {
+        return row.to_owned();
+    }
+    let mut used = 0_usize;
+    let mut text = String::new();
+    for character in row.chars() {
+        let width = UnicodeWidthChar::width(character).unwrap_or(0);
+        if width == 0 {
+            if !styled(used.saturating_sub(1)) {
+                text.push(character);
+            }
+            continue;
+        }
+        if (used..used.saturating_add(width)).any(styled) {
+            for _ in 0..width {
+                text.push(' ');
+            }
+        } else {
+            text.push(character);
+        }
+        used = used.saturating_add(width);
+    }
+    text
+}
+
 fn terminal_cell_at(row: &str, column: usize) -> (char, usize) {
     let mut used = 0_usize;
     for character in row.chars() {
@@ -931,7 +996,10 @@ pub const MAX_ACTION_BAR_ACTIONS: usize = 3;
 
 mod colour;
 mod environment;
+mod terminal_cells;
 pub mod vector;
+
+pub use terminal_cells::{indexed_rgb, TerminalColour, TerminalRun, TerminalStyle};
 
 pub use colour::{
     Accent, Appearance, Paint, Palette, ScreenAccent, Shades, TerminalLook, LOW_BATTERY_PERCENT,
@@ -4564,6 +4632,12 @@ pub enum Node {
         /// What the grid is drawn on: paper, or a field the width of the
         /// panel. See [`TerminalLook`].
         look: TerminalLook,
+        /// The runs of each row drawn in a style of their own: colour, bold,
+        /// dim, underline, inverse. One list per row, in order; a row with
+        /// none, or no list at all, is plain. The renderer still owns the
+        /// face and the size, and turns the program's colours into ones the
+        /// panel can show.
+        styles: Vec<Vec<TerminalRun>>,
     },
     /// A setting that is either on or off, and says so with a switch.
     ///
@@ -6312,6 +6386,10 @@ pub enum LayoutKind {
     /// One inverted cell. `text_lines` holds the single character underneath
     /// it, so the cursor can be repainted alone without the row it sits in.
     TerminalCursor,
+    /// Cells of one row drawn in a style of their own. `text_lines` holds
+    /// their characters. Laid out after the grid, which leaves those cells
+    /// blank, so the run's field and letters are the only thing in them.
+    TerminalRun(TerminalStyle),
     /// A toggle's tap target: the whole row. Draws nothing itself.
     Toggle(ActionId, ControlState),
     /// A toggle's name, muted when the setting cannot change.
@@ -11051,6 +11129,7 @@ fn layout_node(
             rows,
             cursor,
             look,
+            styles,
         } => {
             let (cell_width, cell_height) = mono_cell(TERMINAL_SIZE);
             let columns = (width / max(1, cell_width)).clamp(0, MAX_TERMINAL_COLUMNS as i32);
@@ -11085,6 +11164,16 @@ fn layout_node(
                     text_lines: Vec::new(),
                 });
             }
+            // Styled cells are left out of the grid and drawn by their runs,
+            // so a coloured letter is not laid over a plain one.
+            let plain: Vec<String> = lines
+                .iter()
+                .enumerate()
+                .map(|(row, line)| {
+                    let runs = styles.get(row).map_or(&[][..], Vec::as_slice);
+                    terminal_blank_runs(line, runs)
+                })
+                .collect();
             layout.nodes.push(LayoutNode {
                 id: *id,
                 rect: Rect {
@@ -11094,8 +11183,35 @@ fn layout_node(
                     height,
                 },
                 kind: LayoutKind::TerminalGrid,
-                text_lines: lines.clone(),
+                text_lines: plain,
             });
+            for (row, line) in lines.iter().enumerate() {
+                for run in styles.get(row).map_or(&[][..], Vec::as_slice) {
+                    if run.style.is_plain() || run.length == 0 {
+                        continue;
+                    }
+                    let start = i32::from(run.start);
+                    if start >= columns {
+                        continue;
+                    }
+                    let length = i32::from(run.length).min(columns - start);
+                    layout.nodes.push(LayoutNode {
+                        id: *id,
+                        rect: Rect {
+                            x: x.saturating_add(start * cell_width),
+                            y: y.saturating_add(row as i32 * cell_height),
+                            width: length * cell_width,
+                            height: cell_height,
+                        },
+                        kind: LayoutKind::TerminalRun(run.style),
+                        text_lines: vec![terminal_columns(
+                            line,
+                            usize::from(run.start),
+                            length as usize,
+                        )],
+                    });
+                }
+            }
             if let Some(caret) = cursor {
                 let row = i32::from(caret.row);
                 let column = i32::from(caret.column);
@@ -16328,7 +16444,13 @@ fn validate_node(
                 ));
             }
             for row in rows {
-                check_text_coverage(id, row, Face::Mono, issues);
+                // Box, block and braille characters are drawn as shapes,
+                // not set from the face, so the face lacking them is no fault.
+                let lettered: String = row
+                    .chars()
+                    .filter(|character| !terminal_cells::is_shape(*character))
+                    .collect();
+                check_text_coverage(id, &lettered, Face::Mono, issues);
                 let columns = UnicodeWidthStr::width(row.as_str());
                 if columns > MAX_TERMINAL_COLUMNS {
                     issues.push(limit_issue(
@@ -16969,7 +17091,7 @@ fn layout_text_style(node: &LayoutNode) -> Option<(FontSize, Face)> {
         | LayoutKind::SelectionBar
         | LayoutKind::SelectionAction(_)
         | LayoutKind::OptionLabel => FontSize::Body,
-        LayoutKind::TerminalGrid | LayoutKind::TerminalCursor => {
+        LayoutKind::TerminalGrid | LayoutKind::TerminalCursor | LayoutKind::TerminalRun(_) => {
             return Some((TERMINAL_SIZE, Face::Mono));
         }
         _ => return None,
@@ -17571,6 +17693,16 @@ fn paint_layout(
     } else {
         (tone::INK, tone::INK, tone::PAPER)
     };
+    // What a styled run's default colours stand for: the field it is drawn on
+    // and the ink of the plain text beside it.
+    let terminal_field = layout
+        .nodes
+        .iter()
+        .find_map(|node| match node.kind {
+            LayoutKind::TerminalField(look) => Some(palette.terminal_field(look)),
+            _ => None,
+        })
+        .unwrap_or(Paint::Grey(tone::PAPER));
     let mut quote_join = vec![None; layout.nodes.len()];
     let mut last_quote: Option<(i32, u8)> = None;
     for (index, node) in layout.nodes.iter().enumerate() {
@@ -19560,17 +19692,54 @@ fn paint_layout(
                 let (_, cell_height) = mono_cell(TERMINAL_SIZE);
                 let mut line_y = node.rect.y;
                 for line in &node.text_lines {
-                    draw_text_in(
+                    draw_terminal_line(
                         surface,
                         line,
                         node.rect.x,
                         line_y,
-                        TERMINAL_SIZE,
-                        Face::Mono,
-                        terminal_ink,
+                        Paint::Grey(terminal_ink),
+                        Paint::Grey(terminal_ink),
+                        false,
                         clip,
                     );
                     line_y = line_y.saturating_add(cell_height);
+                }
+            }
+            LayoutKind::TerminalRun(style) => {
+                let paint = terminal_cells::resolve(
+                    style,
+                    palette.colour(),
+                    Paint::Grey(terminal_ink),
+                    terminal_field,
+                );
+                if let Some(field) = paint.field {
+                    fill_clipped(surface, node.rect, field, clip);
+                }
+                if let Some(line) = node.text_lines.first() {
+                    draw_terminal_line(
+                        surface,
+                        line,
+                        node.rect.x,
+                        node.rect.y,
+                        paint.ink,
+                        paint.solid,
+                        style.has(TerminalStyle::BOLD),
+                        clip,
+                    );
+                }
+                if style.has(TerminalStyle::UNDERLINE) {
+                    let weight = (node.rect.height / 14).max(1);
+                    fill_clipped(
+                        surface,
+                        Rect {
+                            x: node.rect.x,
+                            y: node.rect.y + node.rect.height - weight * 3,
+                            width: node.rect.width,
+                            height: weight,
+                        },
+                        paint.ink,
+                        clip,
+                    );
                 }
             }
             LayoutKind::TerminalCursor => {
@@ -19582,14 +19751,14 @@ fn paint_layout(
                 // cell that is not like the others.
                 fill_clipped(surface, node.rect, terminal_paper, clip);
                 if let Some(under) = node.text_lines.first() {
-                    draw_text_in(
+                    draw_terminal_line(
                         surface,
                         under,
                         node.rect.x,
                         node.rect.y,
-                        TERMINAL_SIZE,
-                        Face::Mono,
-                        terminal_ink_under_cursor,
+                        Paint::Grey(terminal_ink_under_cursor),
+                        Paint::Grey(terminal_ink_under_cursor),
+                        false,
                         clip,
                     );
                 }
@@ -21875,6 +22044,111 @@ fn draw_figures(
     }
 }
 
+/// Sets one row of a terminal, cell by cell where it has to be.
+///
+/// A row of letters in plain ink is set in one pass, exactly as every row was
+/// before styles, so a terminal without them draws the frame it always did.
+/// Box, block and braille characters are drawn as shapes filling their cells,
+/// and a character the face lacks is set as the nearest it has.
+#[allow(clippy::too_many_arguments)]
+fn draw_terminal_line(
+    surface: &mut Surface,
+    line: &str,
+    x: i32,
+    y: i32,
+    paint: Paint,
+    solid: Paint,
+    bold: bool,
+    clip: Rect,
+) {
+    let (cell_width, cell_height) = mono_cell(TERMINAL_SIZE);
+    let drawable = |character: char| {
+        character.is_ascii()
+            || with_typesetter(Face::Mono, |typesetter| {
+                typesetter.has_glyph(character, Face::Mono)
+            })
+            .unwrap_or(true)
+    };
+    let simple = line
+        .chars()
+        .all(|character| !terminal_cells::is_shape(character) && drawable(character));
+    let set = |surface: &mut Surface, text: &str, at: i32| {
+        for offset in if bold { 0..2 } else { 0..1 } {
+            draw_text_paint(surface, text, at + offset, y, paint, clip);
+        }
+    };
+    if simple {
+        set(surface, line, x);
+        return;
+    }
+    let mut column = 0_i32;
+    let mut run = String::new();
+    let mut run_start = 0_i32;
+    for character in line.chars() {
+        let width = UnicodeWidthChar::width(character).unwrap_or(0) as i32;
+        if width == 0 {
+            run.push(character);
+            continue;
+        }
+        let character = if terminal_cells::is_shape(character) || drawable(character) {
+            character
+        } else {
+            terminal_cells::stand_in(character)
+        };
+        let cell = Rect {
+            x: x + column * cell_width,
+            y,
+            width: cell_width * width,
+            height: cell_height,
+        };
+        if terminal_cells::is_shape(character) {
+            if !run.is_empty() {
+                set(surface, &run, x + run_start * cell_width);
+                run.clear();
+            }
+            terminal_cells::draw_shape(surface, character, cell, solid, clip);
+        } else {
+            if run.is_empty() {
+                run_start = column;
+            }
+            run.push(character);
+        }
+        column += width;
+    }
+    if !run.is_empty() {
+        set(surface, &run, x + run_start * cell_width);
+    }
+}
+
+/// [`draw_text_in`] in a colour as well as a grey, at the terminal's size.
+fn draw_text_paint(surface: &mut Surface, text: &str, x: i32, y: i32, paint: Paint, clip: Rect) {
+    match paint {
+        Paint::Grey(value) => {
+            draw_text_in(surface, text, x, y, TERMINAL_SIZE, Face::Mono, value, clip);
+        }
+        Paint::Colour(rgb) => {
+            if with_typesetter(Face::Mono, |typesetter| {
+                typesetter.draw(
+                    text,
+                    x,
+                    y,
+                    TERMINAL_SIZE,
+                    Face::Mono,
+                    &mut |px, py, coverage| {
+                        if coverage > 0 && clip.contains(px, py) {
+                            surface.blend_colour(px, py, rgb, coverage);
+                        }
+                    },
+                );
+            })
+            .is_none()
+            {
+                draw_fallback_text(surface, text, x, y, TERMINAL_SIZE, luma(rgb), clip);
+            }
+        }
+    }
+}
+
 /// Draws one run of text in a chosen face.
 #[allow(clippy::too_many_arguments)]
 fn draw_text_in(
@@ -22190,5 +22464,7 @@ mod colour_orientation_tests;
 
 #[cfg(test)]
 mod colour_tests;
+#[cfg(test)]
+mod terminal_cells_tests;
 #[cfg(test)]
 mod terminal_field_tests;

@@ -3654,7 +3654,7 @@ mod tests {
         const BUILDER: &str = include_str!("../../../crates/kobo-sdk/src/builder.rs");
         // Not controls: they build, inspect or arrange, and there is nothing
         // for an eye to check.
-        const NOT_DRAWN: [(&str, &str); 12] = [
+        const NOT_DRAWN: [(&str, &str); 13] = [
             ("new", "starts a screen"),
             ("build", "ends one"),
             (
@@ -3689,6 +3689,11 @@ mod tests {
                 "terminal_in",
                 "the terminal on the pencil marks page in a look an owner chose, the same \
                  grid and cursor, and a look is the owner's to pick, not a reference's",
+            ),
+            (
+                "terminal_styled",
+                "the terminal on the pencil marks page with the colours a program on the \
+                 computer chose, which only that program's output has to show",
             ),
         ];
         let drawn: String = SOURCE
