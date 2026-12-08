@@ -181,9 +181,10 @@ const CHOSEN_MAGIC: [u8; 4] = *b"CSP1";
 /// It is prepared when it is chosen, by Settings or by the computer, not when
 /// the reader goes to sleep. Sleep has to be quick and certain, and copying
 /// prepared pixels is the one thing that cannot fail half way or take
-/// seconds on a single core. The one exception is the picture a reader
-/// shows before anything is chosen, which the runtime prepares once a
-/// session from the copy the release ships.
+/// seconds on a single core. The picture a reader shows before anything is
+/// chosen is no exception to when: the runtime prepares it from the copy the
+/// release ships, once, in the background before the first sleep, and keeps
+/// it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChosenPicture {
     pub width: usize,
