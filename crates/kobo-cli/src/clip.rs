@@ -158,11 +158,12 @@ fn clip(arguments: &[String]) -> Result<String, String> {
     } else {
         let article = article_of(&clipping, Some(request.source.page()));
         let queue = delivery::queue_folder();
+        let serial = named_serial(&target)?;
         let landing = if request.later {
-            delivery::enqueue(&queue, &article)?;
+            delivery::enqueue(&queue, &article, serial.as_deref())?;
             delivery::Landing::Waiting { why: String::new() }
         } else {
-            delivery::send_now(&queue, &article, reader_for(&target))?
+            delivery::send_now(&queue, &article, reader_for(&target), serial.as_deref())?
         };
         match landing {
             delivery::Landing::Landed { also, already, .. } => {
@@ -417,6 +418,23 @@ const NO_READER: &str =
 /// The reader to send to, found without waiting for it to be woken: a
 /// reader that is asleep is the article waiting for later, not a minute of
 /// someone looking at a browser notification.
+/// The serial of the saved reader `--reader` named, which a clip that has
+/// to wait is kept for.
+///
+/// Only a saved name has one without asking the reader. An address or the
+/// simulator is a reader for this invocation only, and a clip with no
+/// target goes to whichever reader syncs next, as it always has.
+fn named_serial(target: &super::targets::TargetArgs) -> Result<Option<String>, String> {
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let super::targets::Target::Nickname(name) = target.resolve()? else {
+        return Ok(None);
+    };
+    let store = super::readers::Store::load(&super::readers::store_path())?;
+    Ok(store.find(&name).map(|saved| saved.serial.clone()))
+}
+
 pub(crate) fn reader_for(target: &super::targets::TargetArgs) -> Result<delivery::Reader, String> {
     use super::targets::{DefaultReader, Target};
     let saved = |name: &str| {

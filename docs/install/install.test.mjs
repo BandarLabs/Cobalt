@@ -689,8 +689,36 @@ test("a full-length archive that reads back wrong is taken off rather than left 
   hooks.onWrite = null;
 
   assert.match(ui.node("#write-note").innerHTML, /not what was downloaded/);
+  assert.match(ui.node("#write-note").innerHTML, /taken off the reader again/);
   const system = await drive.getDirectoryHandle(".kobo");
   await assert.rejects(system.getFileHandle("KoboRoot.tgz"), { name: "NotFoundError" });
+});
+
+test("an archive that reads back wrong and cannot be taken off is named as still there", async () => {
+  const drive = reader();
+  const ui = page(drive);
+  await ui.click("#pick");
+  await ui.click("#fetch");
+  hooks.onWrite = (name, bytes) => {
+    if (name !== "KoboRoot.tgz") return undefined;
+    hooks.onWrite = null;
+    return new Uint8Array(bytes.length).fill(0x2a);
+  };
+  hooks.failRemoval = { key: "KoboRoot.tgz", error: new DOMException("denied", "NotAllowedError") };
+  try {
+    await ui.click("#write");
+  } finally {
+    hooks.onWrite = null;
+    hooks.failRemoval = null;
+  }
+
+  const note = ui.node("#write-note").innerHTML;
+  assert.match(note, /not what was downloaded/);
+  assert.match(note, /could not be taken off the reader/);
+  assert.match(note, /Delete \.kobo\/KoboRoot\.tgz/);
+  assert.doesNotMatch(note, /taken off the reader again/);
+  const system = await drive.getDirectoryHandle(".kobo");
+  assert.equal(system.has("KoboRoot.tgz"), true);
 });
 
 test("a write that fails after its archive was checked can be tried again without a restart", async () => {

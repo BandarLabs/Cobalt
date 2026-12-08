@@ -200,6 +200,7 @@ fn handle(bytes: &[u8], say: &mut dyn FnMut(&str)) -> String {
                 &delivery::queue_folder(),
                 article,
                 super::clip::reader_for(&super::targets::TargetArgs::default()),
+                None,
             )
         },
     )
