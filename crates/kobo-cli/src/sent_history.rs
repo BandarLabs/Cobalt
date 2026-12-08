@@ -281,6 +281,12 @@ fn private_append(file: &Path) -> std::io::Result<fs::File> {
 /// the host, and the fragment after the page, are taken off: the first is a
 /// secret, and a fragment is where some sign-ins leave their token, while
 /// neither changes which page is opened.
+///
+/// A query parameter whose name says it carries a secret is taken off too.
+/// Private feeds and shared links put their token there, and a history file
+/// that kept it would hand the account to whoever reads the file. Such a
+/// link still opens without it for anyone signed in, and one that does not
+/// was never the history's to reopen.
 pub(crate) fn kept_address(url: &str) -> String {
     let url = url.split_once('#').map_or(url, |(page, _)| page);
     let Some((scheme, rest)) = url.split_once("://") else {
@@ -291,7 +297,45 @@ pub(crate) fn kept_address(url: &str) -> String {
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    format!("{scheme}://{host}{after}")
+    let Some((path, query)) = after.split_once('?') else {
+        return format!("{scheme}://{host}{after}");
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !carries_a_secret(pair))
+        .collect();
+    if kept.is_empty() {
+        format!("{scheme}://{host}{path}")
+    } else {
+        format!("{scheme}://{host}{path}?{}", kept.join("&"))
+    }
+}
+
+/// Whether a `name=value` pair is named for a secret: a token, a key, a
+/// password, a signature or a session.
+///
+/// Decided by the name alone, since a token's value looks like any other
+/// identifier. The list is the names in common use and nothing broader, so
+/// a page's own parameters, such as `id` or `page`, are never caught.
+fn carries_a_secret(pair: &str) -> bool {
+    const NAMES: [&str; 10] = [
+        "key",
+        "api_key",
+        "apikey",
+        "auth",
+        "pass",
+        "pwd",
+        "sid",
+        "sig",
+        "session",
+        "sessionid",
+    ];
+    const PARTS: [&str; 5] = ["token", "secret", "password", "signature", "credential"];
+    let name = pair
+        .split_once('=')
+        .map_or(pair, |(name, _)| name)
+        .to_ascii_lowercase();
+    NAMES.contains(&name.as_str()) || PARTS.iter().any(|part| name.contains(part))
 }
 
 /// What a page that never became a book is listed as: its host and path.
@@ -448,15 +492,51 @@ mod tests {
             kept_address("https://ann@example.org"),
             "https://example.org"
         );
+    }
+
+    #[test]
+    fn the_history_takes_a_token_out_of_the_query_and_keeps_the_rest() {
+        assert_eq!(
+            kept_address("https://example.org/feed?id=42&token=abc&page=2"),
+            "https://example.org/feed?id=42&page=2"
+        );
+        assert_eq!(
+            kept_address("https://example.org/read?access_token=abc"),
+            "https://example.org/read",
+            "a query that was only a secret leaves no bare ?"
+        );
+        assert_eq!(
+            kept_address(
+                "https://bucket.example.org/a.html?X-Amz-Credential=c&X-Amz-Signature=s&v=1"
+            ),
+            "https://bucket.example.org/a.html?v=1"
+        );
+        assert_eq!(
+            kept_address("https://example.org/s?key=k&keyword=tides&monkey=1"),
+            "https://example.org/s?keyword=tides&monkey=1",
+            "a name that only contains key is the page's own"
+        );
+        assert_eq!(
+            kept_address("https://example.org/?id=1&&page=2"),
+            "https://example.org/?id=1&page=2"
+        );
+    }
+
+    #[test]
+    fn the_history_file_never_holds_a_login_a_fragment_or_a_query_token() {
         let queue = folder("scrubbed");
         let mut sent = Entry::now("Tides", "article", Outcome::Sent);
-        sent.url = Some("https://ann:secret@example.org/tides?page=2#token".into());
+        sent.url = Some("https://ann:secret@example.org/tides?page=2&token=t0k3n#frag".into());
         record(&queue, &sent);
         let back = recent(&queue, 1);
         assert_eq!(
             back[0].url.as_deref(),
             Some("https://example.org/tides?page=2")
         );
+        let file = fs::read_to_string(path(&queue)).expect("the history");
+        for secret in ["secret", "t0k3n", "frag"] {
+            assert!(!file.contains(secret), "{secret} reached the file: {file}");
+        }
         let _ = fs::remove_dir_all(queue);
     }
 

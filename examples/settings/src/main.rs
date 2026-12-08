@@ -112,7 +112,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The name of the home list's last group: the update and About rows, headed
 /// by the installed version.
-const COBALT_GROUP: &str = "Cobalt";
+/// The page that holds the battery and every choice about sleep. One name
+/// for both, because on a reader the two are one question: how long the
+/// charge lasts depends on how soon it sleeps.
+const POWER_AND_BATTERY: &str = "Power & Battery";
 /// Where releases are published.
 const RELEASES: &str = "https://api.github.com/repos/BandarLabs/Cobalt/releases/latest";
 /// Only the newest few releases, because a hundred of them is a megabyte and
@@ -873,31 +876,32 @@ impl Settings {
         };
         // Each row is measured as the longest line it can show, so a summary
         // that grows or shrinks never moves a row to another page.
+        //
+        // One plain list with no headings, so the first level fits on one
+        // page. Headings cost a line each and named groups of two, and they
+        // are what pushed About onto a second page on a six inch panel. What
+        // used to be grouped now sits a level down: the sleep choices are on
+        // the Power & Battery page, the channel and the automatic updates on
+        // Software update. The two used most, Wi-Fi and Bluetooth, come first.
         let mut rows = vec![
-            SettingsRow::new(
-                Some("Connections"),
-                BLUETOOTH,
-                "Bluetooth",
-                bluetooth,
-                Glyph::Bluetooth,
-            )
-            .measured_as("Not available in this version of Cobalt"),
             SettingsRow::new(None, WIFI, "Wi-Fi", wifi, Glyph::Wifi)
                 .measured_as("Not available in this version of Cobalt"),
-            SettingsRow::new(
-                Some("Device"),
-                BATTERY,
-                "Battery",
-                self.battery_summary(),
-                Glyph::Battery,
-            )
-            .measured_as("100% · Not charging"),
+            SettingsRow::new(None, BLUETOOTH, "Bluetooth", bluetooth, Glyph::Bluetooth)
+                .measured_as("Not available in this version of Cobalt"),
             // The longest thing this row says, longer than any level with
             // any warmth after it.
             SettingsRow::new(None, LIGHT, "Light", self.light_summary(), Glyph::Light)
                 .measured_as(LIGHT_ROW_WIDEST),
             SettingsRow::new(
-                Some(COBALT_GROUP),
+                None,
+                BATTERY,
+                POWER_AND_BATTERY,
+                self.battery_summary(),
+                Glyph::Battery,
+            )
+            .measured_as("100% · Not charging"),
+            SettingsRow::new(
+                None,
                 UPDATE,
                 "Software update",
                 self.update_summary(),
@@ -906,7 +910,7 @@ impl Settings {
             .measured_as("Stable · Cobalt and apps update on their own"),
             SettingsRow::new(None, ABOUT, "About", "Model and versions", Glyph::Reader),
         ];
-        // After Battery and Light, once the runtime has said it keeps a zone.
+        // After Power & Battery, once the runtime has said it keeps a zone.
         if self.time_zone != ZoneChoice::Unread {
             let chosen = self.time_zone.city();
             rows.insert(
@@ -1124,6 +1128,10 @@ impl Settings {
     /// group cut in two by a turn is moved whole to the later page when it
     /// fits there and leaves something behind, so the two rows about Cobalt
     /// itself travel together and the first page ends at the end of a group.
+    /// The home rows, page by page. One page on every panel held upright at
+    /// the default text size or smaller, which a test holds it to. Larger
+    /// text and a panel held sideways still turn to a second page rather
+    /// than cut the rows' states short.
     fn home_pages(&self, context: &Context) -> Vec<Vec<usize>> {
         let rows = self.home_rows();
         let measured: Vec<_> = rows
@@ -1131,61 +1139,21 @@ impl Settings {
             .map(|row| (row.section, row.title.as_str(), row.measure.as_str()))
             .collect();
         let around = ScreenBuilder::new("settings").top_bar("Settings").build();
-        let paginate = |measured: &[(Option<&str>, &str, &str)]| {
-            context.paginate_rows_in_sections_under(
-                measured,
-                false,
-                kobo_sdk::Position::AtTheFoot,
-                &around,
-            )
-        };
-        let mut pages = paginate(&measured);
-        for page in 0..pages.len().saturating_sub(1) {
-            let continues = pages[page + 1]
-                .first()
-                .is_some_and(|&first| rows[first].section.is_none());
-            let Some(start) = pages[page]
-                .iter()
-                .rposition(|&index| rows[index].section.is_some())
-            else {
-                continue;
-            };
-            if !continues || start == 0 {
-                continue;
-            }
-            let mut whole = pages[page][start..].to_vec();
-            whole.extend_from_slice(&pages[page + 1]);
-            let group: Vec<_> = whole.iter().map(|&index| measured[index]).collect();
-            if paginate(&group).len() == 1 {
-                pages[page].truncate(start);
-                pages[page + 1] = whole;
-            }
-        }
-        pages
+        context.paginate_rows_in_sections_under(
+            &measured,
+            false,
+            kobo_sdk::Position::AtTheFoot,
+            &around,
+        )
     }
 
     fn home_for(&self, context: &Context) -> Screen {
         let rows = self.home_rows();
         let pages = self.home_pages(context);
         let page = self.home_page.min(pages.len().saturating_sub(1));
-        let mut screen = ScreenBuilder::new("settings").top_bar("Settings");
-        let mut remaining = pages[page].as_slice();
-        while let Some((&first, rest)) = remaining.split_first() {
-            match rows[first].section {
-                // The installed version heads the group about Cobalt itself.
-                // It closed the page as a line of its own, under rows it had
-                // nothing to do with; here it labels the two it describes.
-                Some(COBALT_GROUP) => screen = screen.section_with_value(COBALT_GROUP, VERSION),
-                Some(section) => screen = screen.section(section),
-                None => {}
-            }
-            let count = rest
-                .iter()
-                .position(|&index| rows[index].section.is_some())
-                .map_or(remaining.len(), |position| position + 1);
-            screen = screen.rows(remaining[..count].iter().map(|&index| rows[index].as_row()));
-            remaining = &remaining[count..];
-        }
+        let screen = ScreenBuilder::new("settings")
+            .top_bar("Settings")
+            .rows(pages[page].iter().map(|&index| rows[index].as_row()));
         page_controls(screen, page, pages.len()).build()
     }
 
@@ -1198,8 +1166,8 @@ impl Settings {
     /// invitation to start it.
     fn update_summary(&self) -> String {
         match &self.update {
-            // The installed version closes the page, so before a check this
-            // row says how updates arrive rather than repeating it.
+            // The installed version is on the update page itself, so before
+            // a check this row says how updates arrive.
             UpdateFlow::Idle => self
                 .update_options_summary()
                 .unwrap_or_else(|| "Not checked yet".to_owned()),
@@ -1886,7 +1854,7 @@ impl Settings {
         // reader's job. A reading that failed carries the way to read again
         // on its banner, where the failure is.
         let mut screen = ScreenBuilder::new("settings-battery")
-            .top_bar("Battery")
+            .top_bar(POWER_AND_BATTERY)
             .owns_back(true);
         let trouble = self.banner_for(Topic::Battery);
         if let Some(trouble) = &trouble {
@@ -4144,14 +4112,14 @@ mod tests {
     }
 
     #[test]
-    fn the_home_page_names_the_installed_version_once() {
+    fn the_home_page_says_how_updates_arrive_and_leaves_the_version_to_the_update_page() {
         let settings = Settings {
             auto_update: Some((true, true)),
             update_channel: Some(UpdateChannel::Beta),
             ..Settings::default()
         };
         let rendered = format!("{:?}", settings.home());
-        assert_eq!(rendered.matches(VERSION).count(), 1, "{rendered}");
+        assert_eq!(rendered.matches(VERSION).count(), 0, "{rendered}");
         assert!(rendered.contains("Beta · Cobalt and apps update on their own"));
         assert_eq!(Settings::default().update_summary(), "Not checked yet");
     }
@@ -6595,52 +6563,32 @@ mod tests {
     }
 
     #[test]
-    fn a_page_turn_never_leaves_one_home_row_alone_when_its_group_fits_overleaf() {
-        // Six rows fitted a six inch panel and the seventh, Light, did not,
-        // so About stood by itself on a second page under no heading at all.
-        for metrics in every_size_and_pose() {
-            let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
-            let settings = Settings {
-                time_zone: super::ZoneChoice::Unset,
-                ..Settings::default()
-            };
-            let rows = settings.home_rows();
-            let pages = settings.home_pages(&context);
-            assert_eq!(
-                pages.iter().flatten().copied().collect::<Vec<_>>(),
-                (0..rows.len()).collect::<Vec<_>>(),
-                "{metrics:?}"
-            );
-            for (page, indices) in pages.iter().enumerate().skip(1) {
-                let continues = rows[indices[0]].section.is_none();
-                let start = pages[page - 1]
-                    .iter()
-                    .rposition(|&index| rows[index].section.is_some())
-                    .expect("every page before the last begins or holds a group");
-                let group = pages[page - 1].len() - start + indices.len();
-                assert!(
-                    !continues || start == 0 || group > indices.len().max(pages[page - 1].len()),
-                    "{metrics:?}: page {page} begins inside a group that would have fitted on it"
-                );
-            }
-        }
-        // On a Clara at the default size: the connections and the device on
-        // the first page, Cobalt's own two rows on the second.
-        let metrics = kobo_sdk::DisplayMetrics::default();
-        let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+    fn the_first_level_is_one_page_on_every_panel() {
+        on_every_panel_in_a_process_of_its_own("the_first_level_is_one_page_on_this_panel");
+    }
+
+    #[test]
+    #[ignore = "run once for each panel, in a process of its own, by the test above"]
+    fn the_first_level_is_one_page_on_this_panel() {
         let settings = Settings {
             time_zone: super::ZoneChoice::Unset,
             ..Settings::default()
         };
-        let rows = settings.home_rows();
-        let pages = settings.home_pages(&context);
-        let titles = |page: &Vec<usize>| {
-            page.iter()
-                .map(|&index| rows[index].title.as_str())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(pages.len(), 2);
-        assert_eq!(titles(&pages[1]), ["Software update", "About"]);
+        // The default text size and every smaller one.
+        let mut sizes = vec![CLARA_BW_METRICS.text_scale];
+        while let Some(smaller) = sizes[sizes.len() - 1].smaller() {
+            sizes.push(smaller);
+        }
+        for metrics in this_panel_at_every_size() {
+            let upright = metrics.height > metrics.width;
+            if !upright || !sizes.contains(&metrics.text_scale) {
+                continue;
+            }
+            let context = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics).context();
+            let pages = settings.home_pages(&context);
+            assert_eq!(pages.len(), 1, "{metrics:?}");
+            assert_eq!(pages[0].len(), settings.home_rows().len(), "{metrics:?}");
+        }
     }
 
     #[test]
@@ -6755,18 +6703,17 @@ mod tests {
         assert_eq!(summary_of_the_light_row(&settings), "40%");
         settings.light = LightState::Level(0);
         assert_eq!(summary_of_the_light_row(&settings), "Off");
-        // Next to Battery, in the same group.
+        // Just above Power & Battery.
         let titles: Vec<_> = settings
             .home_rows()
             .into_iter()
-            .map(|row| (row.section, row.title))
+            .map(|row| row.title)
             .collect();
-        let battery = titles
+        let light = titles
             .iter()
-            .position(|(_, title)| title == "Battery")
-            .expect("the battery row");
-        assert_eq!(titles[battery].0, Some("Device"));
-        assert_eq!(titles[battery + 1], (None, "Light".to_owned()));
+            .position(|title| title == "Light")
+            .expect("the light row");
+        assert_eq!(titles[light + 1], super::POWER_AND_BATTERY);
     }
 
     #[test]

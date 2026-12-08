@@ -746,11 +746,11 @@ async function writeToReader() {
     if (written.length !== bytes.length) {
       throw new Error(
         `only ${written.length.toLocaleString()} of ${bytes.length.toLocaleString()} bytes ` +
-        "were written, so the reader was left alone. Check there is room on the drive and try again."
+        "were written. Check there is room on the drive and try again."
       );
     }
     if ((await sha256Hex(written)) !== described.sha256) {
-      throw new Error("what ended up on the reader is not what was downloaded, so it was taken off again.");
+      throw new Error("what ended up on the reader is not what was downloaded.");
     }
     verified = true;
 
@@ -788,13 +788,24 @@ async function writeToReader() {
     // why. Its length says nothing about that, since a full-length archive can
     // still hold the wrong bytes, so what decides is whether this attempt made
     // it and whether it read back as the download.
+    //
+    // What the page says follows what the removal did. A removal the system
+    // refuses leaves the archive for the firmware to try, and a page that
+    // said it was gone would send the owner off to restart into it.
+    let cleanup = "";
     if (created && !verified) {
       try {
         const system = await reader.getDirectoryHandle(SLOT_FOLDER);
         await system.removeEntry(SLOT_FILE);
-      } catch { /* it never got as far as the slot */ }
+        cleanup = " It was taken off the reader again.";
+      } catch (removal) {
+        if (removal?.name !== "NotFoundError") {
+          cleanup = ` It could not be taken off the reader. Delete ${SLOT_FOLDER}/${SLOT_FILE} ` +
+            "on the reader before restarting it.";
+        }
+      }
     }
-    writeNote.innerHTML = `<span class="bad">${escapeText(error.message)}</span>`;
+    writeNote.innerHTML = `<span class="bad">${escapeText(error.message + cleanup)}</span>`;
     writeButton.disabled = false;
   } finally {
     setChannelChoiceEnabled(true);

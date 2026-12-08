@@ -615,12 +615,18 @@ impl Waiting {
     }
 }
 
-/// Puts an article in the queue.
+/// Puts an article in the queue, for the saved reader whose serial is
+/// `reader`, or for whichever reader syncs next when it is `None`.
 ///
 /// The book is written first and its record second, and the queue reads
 /// only records, so an article half written when the computer went to sleep
 /// is never sent.
-pub fn enqueue(queue: &Path, article: &Article) -> Result<Waiting, String> {
+///
+/// The reader is kept because `--later` with a named reader is a promise
+/// about where the article lands. Queued without it, the article was handed
+/// to the first reader that synced, which in a house with two readers is
+/// often the other one, and nothing said so.
+pub fn enqueue(queue: &Path, article: &Article, reader: Option<&str>) -> Result<Waiting, String> {
     make_private_folder(queue)
         .map_err(|error| format!("could not make the queue at {}: {error}", queue.display()))?;
     let waiting = Waiting {
@@ -630,7 +636,7 @@ pub fn enqueue(queue: &Path, article: &Article) -> Result<Waiting, String> {
         file_name: article.file_name.clone(),
         held: Held::Article,
         bytes: u64::try_from(article.epub.len()).unwrap_or(u64::MAX),
-        reader: None,
+        reader: reader.map(str::to_owned),
         digest: None,
         // The queue keeps the address as the history does: the query the
         // page may need, never a login or a fragment.
@@ -912,8 +918,10 @@ pub struct Addressed<'a> {
 }
 
 impl Addressed<'_> {
-    /// A reader nobody asked who it is, such as the one a clip is sent to:
-    /// it takes everything that was sent to no reader by name.
+    /// A reader nobody asked who it is: it takes everything that was sent to
+    /// no reader by name. Only the tests send this way now, since a clip
+    /// names the reader it was sent to whenever the owner named one.
+    #[cfg(test)]
     pub const UNASKED: Self = Self {
         serial: None,
         unnamed: true,
@@ -982,6 +990,7 @@ fn deliver_parcel(reader: &Reader, parcel: &Parcel, patience: Duration) -> Resul
     }
 }
 
+#[cfg(test)]
 pub(crate) fn sync_with(
     queue: &Path,
     patience: Duration,
@@ -1138,26 +1147,36 @@ pub enum Landing {
 /// The article joins the queue first and the queue is then sent, oldest
 /// first, so anything clipped while the reader was asleep goes with it.
 /// `reader` is the reader to send to, or why there is none to try.
+///
+/// `serial` is the saved reader the owner named, when they named one. The
+/// article waits for that reader alone if it is asleep, and the send now
+/// also takes whatever else was kept for it.
 pub fn send_now(
     queue: &Path,
     article: &Article,
     reader: Result<Reader, String>,
+    serial: Option<&str>,
 ) -> Result<Landing, String> {
-    send_with(queue, article, reader, deliver_parcel)
+    send_with(queue, article, reader, serial, deliver_parcel)
 }
 
 pub(crate) fn send_with(
     queue: &Path,
     article: &Article,
     reader: Result<Reader, String>,
+    serial: Option<&str>,
     mut send: impl FnMut(&Reader, &Parcel, Duration) -> Result<Saved, Missed>,
 ) -> Result<Landing, String> {
-    let kept = enqueue(queue, article)?;
+    let kept = enqueue(queue, article, serial)?;
     let reader = match reader {
         Ok(reader) => reader,
         Err(why) => return Ok(Landing::Waiting { why }),
     };
-    let report = sync_with(queue, SEND_PATIENCE, |parcel, left| {
+    let addressed = Addressed {
+        serial,
+        unnamed: true,
+    };
+    let report = sync_only(queue, SEND_PATIENCE, addressed, |parcel, left| {
         send(&reader, parcel, left)
     });
     if waiting(queue).iter().any(|entry| entry.id == kept.id) {
@@ -1676,8 +1695,8 @@ mod tests {
     #[test]
     fn a_sync_lets_go_of_what_the_reader_had_without_counting_it_as_arrived() {
         let queue = scratch("already-queue");
-        enqueue(&queue, &article("One")).expect("queued");
-        enqueue(&queue, &article("Two")).expect("queued");
+        enqueue(&queue, &article("One"), None).expect("queued");
+        enqueue(&queue, &article("Two"), None).expect("queued");
         let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
             Ok(if article.title == "One" {
                 Saved::Already(article.file_name.clone())
@@ -1741,7 +1760,7 @@ mod tests {
     fn the_queue_keeps_articles_in_the_order_they_were_clipped() {
         let queue = scratch("order");
         for title in ["First", "Second", "Third"] {
-            enqueue(&queue, &article(title)).expect("queued");
+            enqueue(&queue, &article(title), None).expect("queued");
         }
         let titles: Vec<_> = waiting(&queue).into_iter().map(|w| w.title).collect();
         assert_eq!(titles, ["First", "Second", "Third"]);
@@ -1760,7 +1779,7 @@ mod tests {
     fn a_sync_sends_what_waits_and_forgets_only_what_landed() {
         let queue = scratch("sync");
         for title in ["One", "Two", "Three"] {
-            enqueue(&queue, &article(title)).expect("queued");
+            enqueue(&queue, &article(title), None).expect("queued");
         }
         let mut tried = Vec::new();
         let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
@@ -1789,7 +1808,7 @@ mod tests {
     fn a_refused_article_waits_while_the_rest_go_on() {
         let queue = scratch("refused");
         for title in ["Huge", "Small"] {
-            enqueue(&queue, &article(title)).expect("queued");
+            enqueue(&queue, &article(title), None).expect("queued");
         }
         let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
             if article.title == "Huge" {
@@ -1806,7 +1825,7 @@ mod tests {
     #[test]
     fn two_syncs_at_once_never_send_the_same_article_twice() {
         let queue = scratch("claim");
-        enqueue(&queue, &article("Only")).expect("queued");
+        enqueue(&queue, &article("Only"), None).expect("queued");
         let held = Claim::take(&queue, Duration::from_secs(60)).expect("the first claim");
         let report = sync_with(&queue, Duration::from_secs(60), |_, _| {
             panic!("a second sync sent an article while the first held the queue")
@@ -1871,7 +1890,7 @@ mod tests {
     fn each_copy_gets_only_the_time_left_and_none_starts_with_too_little() {
         let queue = scratch("deadline");
         for title in ["One", "Two"] {
-            enqueue(&queue, &article(title)).expect("queued");
+            enqueue(&queue, &article(title), None).expect("queued");
         }
         let mut given = Vec::new();
         let report = sync_with(&queue, Duration::from_secs(30), |article, left| {
@@ -1882,7 +1901,7 @@ mod tests {
         assert!(given.iter().all(|left| *left <= Duration::from_secs(30)));
         assert!(given.windows(2).all(|pair| pair[1] <= pair[0]));
 
-        enqueue(&queue, &article("Late")).expect("queued");
+        enqueue(&queue, &article("Late"), None).expect("queued");
         let report = sync_with(&queue, LEAST_COPY - Duration::from_secs(1), |_, _| {
             panic!("a copy started with less time than one takes")
         });
@@ -1918,7 +1937,7 @@ mod tests {
     fn articles_go_before_books_however_they_were_queued() {
         let queue = scratch("order-kinds");
         keep_book(&queue, "Novel.epub", 10, None);
-        enqueue(&queue, &article("Clipped later")).expect("queued");
+        enqueue(&queue, &article("Clipped later"), None).expect("queued");
         let mut sent = Vec::new();
         let report = sync_with(&queue, Duration::from_secs(60), |parcel, _| {
             sent.push((parcel.title.clone(), parcel.held));
@@ -1940,7 +1959,7 @@ mod tests {
     fn a_book_goes_only_to_the_reader_it_was_sent_to() {
         let queue = scratch("addressed");
         keep_book(&queue, "For the study.epub", 10, Some("N222"));
-        enqueue(&queue, &article("For whoever reads")).expect("queued");
+        enqueue(&queue, &article("For whoever reads"), None).expect("queued");
         let to_the_bedroom = Addressed {
             serial: Some("N111"),
             unnamed: true,
@@ -1974,9 +1993,85 @@ mod tests {
     }
 
     #[test]
+    fn an_article_kept_for_a_named_reader_waits_for_that_reader_and_no_other() {
+        let queue = scratch("article-for-the-study");
+        enqueue(&queue, &article("For the study"), Some("N222")).expect("queued");
+        let to_the_bedroom = Addressed {
+            serial: Some("N111"),
+            unnamed: true,
+        };
+        let report = sync_only(
+            &queue,
+            Duration::from_secs(60),
+            to_the_bedroom,
+            |parcel, _| Ok(Saved::New(parcel.file_name.clone())),
+        );
+        assert!(report.delivered.is_empty(), "{:?}", report.delivered);
+        let unasked = sync_with(&queue, Duration::from_secs(60), |_, _| {
+            panic!("a reader that was not asked who it is must not take it")
+        });
+        assert!(unasked.delivered.is_empty());
+
+        let to_the_study = Addressed {
+            serial: Some("N222"),
+            unnamed: false,
+        };
+        let report = sync_only(
+            &queue,
+            Duration::from_secs(60),
+            to_the_study,
+            |parcel, _| Ok(Saved::New(parcel.file_name.clone())),
+        );
+        assert_eq!(report.delivered, ["For the study"]);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_clip_for_a_named_reader_that_is_asleep_waits_for_that_reader() {
+        let queue = scratch("clip-named-asleep");
+        let landing = send_with(
+            &queue,
+            &article("Tonight"),
+            Err(AWAY.to_owned()),
+            Some("N222"),
+            |_, _, _| panic!("nothing should be sent while the reader is away"),
+        )
+        .expect("kept");
+        assert!(matches!(landing, Landing::Waiting { .. }));
+        let left = waiting(&queue);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].reader.as_deref(), Some("N222"));
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_named_reader_reached_now_takes_the_clip_and_the_book_kept_for_it() {
+        let queue = scratch("clip-named-awake");
+        keep_book(&queue, "For the study.epub", 10, Some("N222"));
+        keep_book(&queue, "For the bedroom.epub", 10, Some("N111"));
+        let mut sent = Vec::new();
+        let landing = send_with(
+            &queue,
+            &article("Clipped now"),
+            Ok(Reader::Device("192.168.1.9".to_owned())),
+            Some("N222"),
+            |_, parcel, _| {
+                sent.push(parcel.title.clone());
+                Ok(Saved::New(parcel.file_name.clone()))
+            },
+        )
+        .expect("sent");
+        assert_eq!(sent, ["Clipped now", "For the study"]);
+        assert!(matches!(landing, Landing::Landed { .. }));
+        let left: Vec<_> = waiting(&queue).into_iter().map(|w| w.title).collect();
+        assert_eq!(left, ["For the bedroom"]);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
     fn a_reader_that_takes_only_its_own_leaves_the_articles_for_the_saved_one() {
         let queue = scratch("unnamed");
-        enqueue(&queue, &article("For whoever reads")).expect("queued");
+        enqueue(&queue, &article("For whoever reads"), None).expect("queued");
         let only_its_own = Addressed {
             serial: Some("N222"),
             unnamed: false,
@@ -2058,7 +2153,7 @@ mod tests {
     fn removing_one_thing_takes_its_record_and_its_file_and_nothing_else() {
         let queue = scratch("remove");
         let novel = keep_book(&queue, "Novel.epub", 10, None);
-        let kept = enqueue(&queue, &article("Kept")).expect("queued");
+        let kept = enqueue(&queue, &article("Kept"), None).expect("queued");
         assert_eq!(remove(&queue, &novel.id), Ok(true));
         assert_eq!(remove(&queue, &novel.id), Ok(false), "it was already gone");
         let left = waiting(&queue);
@@ -2071,7 +2166,7 @@ mod tests {
     #[test]
     fn nothing_is_removed_from_under_a_delivery() {
         let queue = scratch("remove-busy");
-        let kept = enqueue(&queue, &article("On its way")).expect("queued");
+        let kept = enqueue(&queue, &article("On its way"), None).expect("queued");
         let delivering =
             Claim::take(&queue, Duration::from_secs(60)).expect("a delivery under way");
         assert!(remove(&queue, &kept.id).is_err());
@@ -2138,12 +2233,13 @@ mod tests {
     #[test]
     fn a_clip_lands_with_what_was_waiting_and_the_queue_is_left_empty() {
         let queue = scratch("send-landed");
-        enqueue(&queue, &article("Earlier")).expect("queued");
+        enqueue(&queue, &article("Earlier"), None).expect("queued");
         let mut sent = Vec::new();
         let landing = send_with(
             &queue,
             &article("Now"),
             Ok(Reader::Device("192.168.1.9".to_owned())),
+            None,
             |_, article, _| {
                 sent.push(article.title.clone());
                 Ok(Saved::New(article.file_name.clone()))
@@ -2170,6 +2266,7 @@ mod tests {
             &queue,
             &article("Now"),
             Ok(Reader::Device("192.168.1.9".to_owned())),
+            None,
             |_, _, _| Err(Missed::Away("ssh: connect to host: timed out".to_owned())),
         )
         .expect("kept");
@@ -2190,6 +2287,7 @@ mod tests {
             &queue,
             &article("Now"),
             Err("No reader is saved.".to_owned()),
+            None,
             |_, _, _| panic!("nothing should be sent without a reader"),
         )
         .expect("kept");
@@ -2212,6 +2310,7 @@ mod tests {
             &queue,
             &article("Clipped now"),
             Ok(Reader::Device("192.168.1.9".to_owned())),
+            None,
             |_, parcel, _| {
                 sent.push(parcel.title.clone());
                 Ok(Saved::New(parcel.file_name.clone()))
@@ -2233,7 +2332,7 @@ mod tests {
     fn a_book_for_a_named_reader_waits_when_the_reader_reached_could_not_be_asked() {
         let queue = scratch("unconfirmed");
         keep_book(&queue, "For the study.epub", 10, Some("N222"));
-        enqueue(&queue, &article("For whoever reads")).expect("queued");
+        enqueue(&queue, &article("For whoever reads"), None).expect("queued");
         let report = sync_only(
             &queue,
             Duration::from_secs(60),
@@ -2252,8 +2351,8 @@ mod tests {
     #[test]
     fn a_kept_copy_that_cannot_be_read_for_now_is_kept_and_the_owner_is_told() {
         let queue = scratch("unreadable");
-        enqueue(&queue, &article("One")).expect("queued");
-        let second = enqueue(&queue, &article("Two")).expect("queued");
+        enqueue(&queue, &article("One"), None).expect("queued");
+        let second = enqueue(&queue, &article("Two"), None).expect("queued");
         let file = second.file(&queue);
         let report = sync_with(&queue, Duration::from_secs(60), |parcel, _| {
             if parcel.title == "One" {
@@ -2320,7 +2419,7 @@ mod tests {
             Claim::take(&queue, Duration::from_secs(60)).is_none(),
             "a batch twenty minutes into its hours is still running"
         );
-        let kept = enqueue(&queue, &article("On its way")).expect("queued");
+        let kept = enqueue(&queue, &article("On its way"), None).expect("queued");
         assert!(remove(&queue, &kept.id).is_err());
         drop(batch);
         let _ = fs::remove_dir_all(&queue);
@@ -2348,7 +2447,7 @@ mod tests {
         let mode = |path: &Path| fs::metadata(path).expect("there").permissions().mode() & 0o777;
         let queue = scratch("private");
         fs::set_permissions(&queue, fs::Permissions::from_mode(0o755)).expect("left open");
-        let kept = enqueue(&queue, &article("Private")).expect("queued");
+        let kept = enqueue(&queue, &article("Private"), None).expect("queued");
         assert_eq!(mode(&queue), 0o700);
         assert_eq!(mode(&kept.file(&queue)), 0o600);
         assert_eq!(mode(&queue.join(format!("{}.json", kept.id))), 0o600);
@@ -2362,7 +2461,7 @@ mod tests {
         let queue = scratch("queued-address");
         let mut sent = article("Tides");
         sent.url = Some("https://me:secret@example.org/tides?id=4#token=abc".to_owned());
-        let kept = enqueue(&queue, &sent).expect("queued");
+        let kept = enqueue(&queue, &sent, None).expect("queued");
         let record = fs::read_to_string(queue.join(format!("{}.json", kept.id))).expect("record");
         assert!(record.contains("example.org/tides?id=4"), "{record}");
         assert!(!record.contains("secret"), "{record}");

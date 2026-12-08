@@ -2,17 +2,21 @@
 //! by the owner's tap, and answered to the application exactly once.
 
 use super::text_field_tests::hosted;
-use super::{answer_awake, ask_to_keep_awake, visible, Hosted, Tap, AWAKE_CANCEL, AWAKE_OK};
+use super::{
+    answer_awake, ask_to_keep_awake, shown_screen, visible, Hosted, Tap, AWAKE_CANCEL, AWAKE_OK,
+};
 use kobo_hal::touch::TouchEvent;
 use kobo_protocol::{DenyReason, DeviceResult, Message};
 use kobo_ui::{ActionId, Chrome};
 use std::time::Instant;
 
-/// Taps the centre of what sends `action` on the question, or the top left
-/// corner of the panel when `action` is `None`.
+/// Taps the centre of what sends `action` on the question as the panel
+/// shows it, bar and all, or the top left corner of the panel when `action`
+/// is `None`.
 fn tap(app: &mut Hosted, holds: &mut kobod::awake::Holds, action: Option<ActionId>) -> Tap {
-    let screen = visible(app).expect("the question is drawn");
-    let chrome = Chrome::for_screen(&screen, false, None);
+    let drawn = visible(app).expect("the question is drawn");
+    let chrome = Chrome::for_screen(&drawn, false, None);
+    let screen = shown_screen(app, drawn, &chrome);
     let (x, y) = action.map_or((4, 4), |action| {
         let rect = screen
             .layout_with(&super::metrics_for(&screen), &chrome)
@@ -27,6 +31,7 @@ fn tap(app: &mut Hosted, holds: &mut kobod::awake::Holds, action: Option<ActionI
     answer_awake(
         app,
         event,
+        Some(&screen),
         &chrome,
         kobo_ui::LandscapeTurn::Clockwise,
         holds,
@@ -126,6 +131,67 @@ fn the_two_answers_sit_side_by_side_with_ok_trailing() {
     assert!(
         cancel.x + cancel.width < ok.x,
         "a gap between them, Cancel first"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_question_asked_before_the_application_drew_answers_where_its_buttons_are_drawn() {
+    // Birds asks as it opens, before its first screen, so the question goes
+    // up over a bare page that the shell gives a bar. The bar moves the
+    // question down the panel, and the tap has to find OK where it is drawn.
+    let (mut app, mut client, root) = hosted("birds");
+    assert!(app.screen.is_none(), "nothing drawn yet");
+    let mut holds = kobod::awake::Holds::default();
+    ask_to_keep_awake(&mut app, 4, 60);
+    let drawn = visible(&app).expect("the question is drawn");
+    let chrome = Chrome::for_screen(&drawn, false, None);
+    let shown = shown_screen(&app, drawn.clone(), &chrome);
+    assert!(
+        drawn.top_bar.is_none() && shown.top_bar.is_some(),
+        "the shell adds a bar"
+    );
+    let at = |screen: &kobo_ui::Screen| {
+        screen
+            .layout_with(&super::metrics_for(screen), &chrome)
+            .rect_of_action(AWAKE_OK)
+            .expect("OK is drawn")
+    };
+    let (bare, on_panel) = (at(&drawn), at(&shown));
+    assert!(on_panel.y > bare.y, "the bar moves the question down");
+    // The lowest third of OK as drawn, which the bare layout put outside it.
+    let x = u32::try_from(on_panel.x + on_panel.width / 2).expect("on the panel");
+    let y = u32::try_from(on_panel.y + on_panel.height * 5 / 6).expect("on the panel");
+    let tapped = answer_awake(
+        &mut app,
+        TouchEvent::Up { x, y },
+        Some(&shown),
+        &chrome,
+        kobo_ui::LandscapeTurn::Clockwise,
+        &mut holds,
+    )
+    .expect("the tap is routed");
+    assert_eq!(tapped, Tap::Redraw);
+    assert_eq!(
+        answer(&mut client, 4),
+        DeviceResult::Granted { seconds: 60 }
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn cancel_is_remembered_so_the_next_renewal_does_not_ask_again() {
+    let (mut app, mut client, root) = hosted("birds");
+    let mut holds = kobod::awake::Holds::default();
+    ask_to_keep_awake(&mut app, 2, 60);
+    assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_CANCEL)), Tap::Redraw);
+    assert_eq!(
+        answer(&mut client, 2),
+        DeviceResult::Denied(DenyReason::PolicyRejected)
+    );
+    assert_eq!(
+        holds.ask("birds", 60, Instant::now()),
+        kobod::awake::Ask::Refused
     );
     let _ = std::fs::remove_dir_all(root);
 }
