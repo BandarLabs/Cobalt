@@ -1,7 +1,7 @@
 //! Pages that arrive in pieces, put together the way their own script would.
 //!
-//! A page served by React as it renders, which is every Next.js site and
-//! many others, sends what is ready first and the rest as it comes. Where a
+//! A page a server streams while it renders, as many sites are served,
+//! sends what is ready first and the rest as it comes. Where a
 //! part is not ready yet the page holds a place for it: an empty
 //! `<template id="B:0">` between `<!--$?-->` and `<!--/$-->`, often with a
 //! stand-in beside it. The part follows later in the same download, inside

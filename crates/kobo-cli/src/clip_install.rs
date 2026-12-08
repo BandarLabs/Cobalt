@@ -1048,7 +1048,7 @@ mod tests {
     /// Part of a Hacker News front page, as Safari's `source` gives it.
     #[cfg(unix)]
     const FRONT_PAGE: &str = r#"<html><body><table>
-<tr><td><span class="titleline"><a href="https://www.lesswrong.com/posts/g4fRpj6S9joAhSkWk/donald-knuth-near-the-end">Donald Knuth, Near the End</a><span class="sitebit comhead"> (<a href="from?site=lesswrong.com"><span class="sitestr">lesswrong.com</span></a>)</span></span></td></tr>
+<tr><td><span class="titleline"><a href="https://essays.example.org/posts/notes-on-a-long-career">Notes on a Long Career</a><span class="sitebit comhead"> (<a href="from?site=essays.example.org"><span class="sitestr">essays.example.org</span></a>)</span></span></td></tr>
 <tr><td class="subtext"><span class="age"><a href="item?id=50807594">3 hours ago</a></span> | <a href="item?id=50807594">21&nbsp;comments</a></td></tr>
 <tr><td><span class="titleline"><a href="https://example.com/q?a=1&amp;b=2">Q&amp;A with
   <i>Someone</i></a></span></td></tr>
@@ -1151,10 +1151,10 @@ mod tests {
     fn a_right_clicked_link_sends_the_link_its_words_name_and_not_the_page() {
         // Safari hands a text service a right-clicked link's words, as it did
         // for this link on the Hacker News front page, which was sent instead.
-        let (sent, notes) = service_given(&["Donald Knuth, Near the End"], SAFARI, HN);
+        let (sent, notes) = service_given(&["Notes on a Long Career"], SAFARI, HN);
         assert_eq!(
             sent,
-            ["https://www.lesswrong.com/posts/g4fRpj6S9joAhSkWk/donald-knuth-near-the-end"]
+            ["https://essays.example.org/posts/notes-on-a-long-career"]
         );
         assert!(notes.is_empty(), "{notes:?}");
         // Spaces and lines Safari puts around or inside the words do not
@@ -1165,20 +1165,20 @@ mod tests {
         let (sent, _) = service_given(&["21 comments"], SAFARI, HN);
         assert_eq!(sent, ["https://news.ycombinator.com/item?id=50807594"]);
         let (sent, _) = service_given(
-            &["lesswrong.com"],
+            &["essays.example.org"],
             SAFARI,
             "https://news.ycombinator.com/news?p=2",
         );
         assert_eq!(
             sent,
-            ["https://news.ycombinator.com/from?site=lesswrong.com"]
+            ["https://news.ycombinator.com/from?site=essays.example.org"]
         );
     }
 
     #[cfg(unix)]
     #[test]
     fn words_with_no_address_never_send_the_page_and_say_why() {
-        let (sent, notes) = service_given(&["Donald Knuth near the end"], SAFARI, HN);
+        let (sent, notes) = service_given(&["Notes on a long career"], SAFARI, HN);
         assert!(sent.is_empty(), "{sent:?}");
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("no web address"), "{notes:?}");
@@ -1187,7 +1187,7 @@ mod tests {
         assert!(sent.is_empty(), "{sent:?}");
         assert!(notes[0].contains("more than one link"), "{notes:?}");
         // Words from another application are not looked up in Safari's page.
-        let (sent, notes) = service_given(&["Donald Knuth, Near the End"], "com.apple.mail", HN);
+        let (sent, notes) = service_given(&["Notes on a Long Career"], "com.apple.mail", HN);
         assert!(sent.is_empty(), "{sent:?}");
         assert!(notes[0].contains("no web address"), "{notes:?}");
     }

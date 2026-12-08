@@ -25,7 +25,7 @@ page with no article on it, a grid of linked headlines around one programme
 note in plain text, and `synthetic-short-post.html` is a two-sentence post
 on a page whose menus and list of recent posts outweigh it: the first must
 be refused and the second must not. `synthetic-streamed.html` is a page as a server
-that renders with React streams it: an invisible stand-in up front and the
+that streams while it renders sends it: an invisible stand-in up front and the
 story after it in a hidden part, with the comments and a sidebar in later
 parts, each moved into place by a line of script that a download never runs. Their pictures use addresses under `example.org`,
 `example.com` and `example.net`, which the tests answer themselves.

@@ -1253,7 +1253,7 @@ const STREAMED: &str = "https://harbour-notes.example.org/posts/last-winter";
 
 #[test]
 fn a_page_streamed_in_pieces_is_put_together_before_its_story_is_found() {
-    // The page as a server that renders with React sends it: an invisible
+    // The page as a server that streams while it renders sends it: an invisible
     // stand-in up front, and the story after it in a hidden part that a line
     // of script would have moved into place.
     let book = book_of("synthetic-streamed.html", STREAMED);
