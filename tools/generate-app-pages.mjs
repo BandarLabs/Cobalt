@@ -116,6 +116,7 @@ const categories = {
   lichess: "Games",
   logicpack: "Games",
   magnet: "Developer",
+  monitor: "Devices",
   morse: "Devices",
   musicstand: "Reference",
   needles: "Productivity",

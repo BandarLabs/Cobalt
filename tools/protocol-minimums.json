@@ -13,6 +13,6 @@
   },
   "capabilities": {
     "audio": "0.3.33",
-    "system-monitor": "0.3.62"
+    "system-monitor": "0.3.64"
   }
 }

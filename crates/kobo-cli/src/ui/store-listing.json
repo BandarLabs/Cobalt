@@ -63,6 +63,7 @@
         "deck",
         "frame",
         "homepanel",
+        "monitor",
         "morse",
         "paperterm",
         "syncthing",
@@ -679,6 +680,7 @@
         "height": 1448
       }
     ],
+    "monitor": [],
     "morse": [
       {
         "name": "morse.png",
