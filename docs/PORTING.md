@@ -100,8 +100,11 @@ before anyone has checked the numbers it was derived from. `--dry-run` shows wha
 would be written without writing it, and `setup --undo` switches SSH back off
 and removes everything it wrote.
 
-The doctor cross-compiles its own ARM binary, copies it over, runs it and
-brings the report back. On the Clara BW that report reads:
+The doctor copies a small read-only ARM program to the reader, runs it and
+brings the report back. Run from a checkout, it cross-compiles that program
+from the source in front of you; an installed `kobo` release carries a copy
+built from its own commit, so it needs no Rust toolchain. On the Clara BW
+that report reads:
 
 ```
 profile: clara-bw-391 (Kobo Clara BW)
