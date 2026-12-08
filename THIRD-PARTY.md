@@ -74,8 +74,8 @@ resource limits, remaining release checks and the dependency assessment.
 ## Web article dependencies
 
 `kobo clip`, on the owner's computer, finds the article in a web page with
-`dom_smoothie` 0.19.0 (MIT), a reader-mode extractor, and the HTML parser and
-selector engine it is built on: `dom_query` 0.29.0 (MIT), `html5ever` and its
+`dom_smoothie` 0.20.0 (MIT), a reader-mode extractor, and the HTML parser and
+selector engine it is built on: `dom_query` 0.30.0 (MIT), `html5ever` and its
 `markup5ever`, `tendril`, `string_cache` and `web_atoms` crates (MIT or
 Apache-2.0), and `selectors`, `cssparser` and `dtoa-short` (MPL-2.0). The
 MPL-2.0 crates are used unmodified and their source is public, as with
