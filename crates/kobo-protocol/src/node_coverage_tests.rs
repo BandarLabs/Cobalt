@@ -430,12 +430,14 @@ fn one_of_every_node() -> Vec<Node> {
             rows: vec!["~ # uname -a".into(), "Linux kobo 4.9.77".into()],
             cursor: Some(Caret::new(1, 17)),
             look: kobo_ui::TerminalLook::Paper,
+            styles: Vec::new(),
         },
         Node::Terminal {
             id: NodeId(17),
             rows: Vec::new(),
             cursor: None,
             look: kobo_ui::TerminalLook::Green,
+            styles: Vec::new(),
         },
     ]
 }

@@ -7,7 +7,7 @@ use kobo_sdk::terminal::{bytes_for_key, TerminalKeys, Typed};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Caret, Context, DisplayMetrics, Glyph, KeyPress, KoboApp,
     LandscapeTurn, Orientation, Screen, ScreenBuilder, StoreResult, Task, TaskError, TaskId,
-    TaskOutcome, TerminalLook, TextScale,
+    TaskOutcome, TerminalColour, TerminalLook, TerminalRun, TerminalStyle, TextScale,
 };
 use std::collections::VecDeque;
 use std::process::ExitCode;
@@ -16,8 +16,10 @@ use std::process::ExitCode;
 const LONGEST_POLL_SECONDS: u32 = 25;
 /// Failed radio requests rest before trying again, with one request in flight.
 const FAILURE_SLEEP_SECONDS: u32 = 5;
-/// Bounded enough that a malformed host cannot fill the app task channel.
-const MAX_REPLY_BYTES: u32 = 64 * 1024;
+/// Bounded enough that a malformed host cannot fill the app task channel,
+/// and roomy enough for a full screen of styled runs: a program that colours
+/// every other cell sends one run per cell.
+const MAX_REPLY_BYTES: u32 = 256 * 1024;
 const MAX_KEY_BYTES: usize = 64;
 const PAIRING: &str = "pairing";
 /// Every host the paired computer answers at, saved beside [`PAIRING`] so a
@@ -170,6 +172,8 @@ struct Paperterm {
     lease_sent: LeaseSent,
     code: String,
     rows: Vec<String>,
+    /// Each row's styled runs, beside [`Self::rows`] and as long.
+    styles: Vec<Vec<TerminalRun>>,
     cursor: Option<Caret>,
     input: Input,
     keyboard_open: bool,
@@ -265,6 +269,46 @@ fn look_named(name: &str) -> Option<TerminalLook> {
 fn look_action(look: TerminalLook) -> String {
     format!("{LOOK_CHOICE}{}", look_name(look))
 }
+/// A row's styled runs as the computer sends them: start, length, the two
+/// colours and the flags. A run that does not read as one is left out, so a
+/// computer that sends something new costs a colour, never the row.
+fn parse_runs(runs: &[kobo_json::Value]) -> Vec<TerminalRun> {
+    runs.iter()
+        .take(kobo_sdk::MAX_TERMINAL_COLUMNS)
+        .filter_map(|run| {
+            let run = run.as_array()?;
+            let number = |index: usize| run.get(index).and_then(kobo_json::Value::as_i64);
+            Some(TerminalRun {
+                start: u16::try_from(number(0)?).ok()?,
+                length: u16::try_from(number(1)?).ok()?,
+                style: TerminalStyle {
+                    foreground: wire_colour(number(2)?)?,
+                    background: wire_colour(number(3)?)?,
+                    flags: u8::try_from(number(4)?).ok()? & TerminalStyle::ALL_FLAGS,
+                },
+            })
+        })
+        .collect()
+}
+
+/// A colour as the computer numbers it: -1 for the terminal's own, 0 to 255
+/// for a numbered one, 256 plus the 24-bit value for one given by channels.
+fn wire_colour(value: i64) -> Option<TerminalColour> {
+    match value {
+        -1 => Some(TerminalColour::Default),
+        0..=255 => Some(TerminalColour::Indexed(u8::try_from(value).ok()?)),
+        256..=0x0100_00FF => {
+            let rgb = value - 256;
+            Some(TerminalColour::Rgb([
+                u8::try_from((rgb >> 16) & 0xFF).ok()?,
+                u8::try_from((rgb >> 8) & 0xFF).ok()?,
+                u8::try_from(rgb & 0xFF).ok()?,
+            ]))
+        }
+        _ => None,
+    }
+}
+
 fn size_action(scale: TextScale) -> String {
     format!("{SIZE_CHOICE}{}", scale.wire_value())
 }
@@ -301,6 +345,7 @@ impl Default for Paperterm {
             lease_sent: LeaseSent::WithRetry,
             code: String::new(),
             rows: Vec::new(),
+            styles: Vec::new(),
             cursor: None,
             input: Input::None,
             keyboard_open: false,
@@ -429,7 +474,7 @@ impl Paperterm {
         let way = if self.sideways { "sideways" } else { "upright" };
         let side = if self.other_side { "other" } else { "usual" };
         let look = look_name(self.look);
-        let size = |scale: Option<TextScale>| {
+        let chosen = |scale: Option<TextScale>| {
             scale.map_or_else(
                 || "default".to_owned(),
                 |scale| scale.wire_value().to_string(),
@@ -437,8 +482,8 @@ impl Paperterm {
         };
         format!(
             "{way}\n{side}\n{look}\n{}\n{}",
-            size(self.upright_scale),
-            size(self.sideways_scale)
+            chosen(self.upright_scale),
+            chosen(self.sideways_scale)
         )
         .into_bytes()
     }
@@ -759,7 +804,12 @@ impl Paperterm {
                 }
                 // A look saved on a colour reader and restored on a grey one
                 // is drawn as the grey panel draws it, so it needs no undoing.
-                screen = screen.terminal_in(self.rows.clone(), self.cursor, self.look);
+                screen = screen.terminal_styled(
+                    self.rows.clone(),
+                    self.styles.clone(),
+                    self.cursor,
+                    self.look,
+                );
                 if self.input_notice.is_some() {
                     screen = screen.fill();
                     screen = if self.view == View::Watching
@@ -860,6 +910,7 @@ impl Paperterm {
             return;
         }
         self.rows.resize(usize::from(grid.1), String::new());
+        self.styles.resize(usize::from(grid.1), Vec::new());
         self.viewport = grid;
     }
     /// The host every request goes to now.
@@ -915,7 +966,7 @@ impl Paperterm {
         let (columns, rows) = self.grid(context);
         self.retain_grid((columns, rows));
         let url = format!(
-            "https://{}/hello?token={}&grid={}x{}&lease={lease}&generation={}",
+            "https://{}/hello?token={}&grid={}x{}&lease={lease}&generation={}&rich=1",
             self.host(),
             self.code,
             columns,
@@ -1313,8 +1364,19 @@ impl Paperterm {
             if self.rows.len() <= y {
                 self.rows.resize(y + 1, String::new());
             }
+            if self.styles.len() <= y {
+                self.styles.resize(y + 1, Vec::new());
+            }
             if self.rows[y] != cells {
                 cells.clone_into(&mut self.rows[y]);
+                changed = true;
+            }
+            let runs = row
+                .get("runs")
+                .and_then(kobo_json::Value::as_array)
+                .map_or_else(Vec::new, parse_runs);
+            if self.styles[y] != runs {
+                self.styles[y] = runs;
                 changed = true;
             }
             let next_cursor = row
@@ -1337,6 +1399,7 @@ impl Paperterm {
         if self.viewport.1 != 0 {
             self.rows
                 .resize(usize::from(self.viewport.1), String::new());
+            self.styles.resize(usize::from(self.viewport.1), Vec::new());
         }
         self.sequence = sequence;
         if value.get("ended").and_then(kobo_json::Value::as_bool) == Some(true) {
@@ -2918,6 +2981,66 @@ mod tests {
         assert!(app.keys.is_control());
     }
 
+    /// A recorded screen of a coding assistant, with a block logo, box
+    /// panels, braille, colours and every style, goes from the computer's
+    /// terminal through the wire to the panel. On a colour panel the logo
+    /// and fields keep their colours; on a grey one they are greys.
+    #[test]
+    fn a_rich_screen_from_the_computer_is_drawn_in_colour_or_in_greys() {
+        let page = CLARA_BW_METRICS.oriented(Orientation::Landscape);
+        let grid = Paperterm::grid_for(Input::Full, false, &page);
+        let host = kobo_stream::Session::new(kobo_stream::Grid {
+            columns: grid.0,
+            rows: grid.1,
+        });
+        host.set_rich(true);
+        host.feed(include_bytes!("../fixtures/rich-terminal.ansi"));
+        let mut app = Paperterm {
+            view: View::Watching,
+            input: Input::Full,
+            session: Some(41),
+            lease: Some(1),
+            look: TerminalLook::Dark,
+            ..Paperterm::default()
+        };
+        app.retain_grid(grid);
+        let wire = kobo_stream::screen_json(&host.screen(0));
+        assert_eq!(app.parse_screen(wire.as_bytes()), Some(true));
+        assert!(app.rows[0].contains("▐▛███▜▌"), "{:?}", app.rows[0]);
+        assert!(app.rows[14].starts_with("│ ═══ ║"), "{:?}", app.rows[14]);
+        assert_eq!(
+            app.styles[0][0].style.foreground,
+            TerminalColour::Indexed(174)
+        );
+
+        let screen = app.screen();
+        let paint = |appearance| {
+            let chrome = Chrome::measuring(true).with_appearance(appearance);
+            let mut surface = kobo_ui::Surface::new(
+                usize::try_from(page.width).expect("a width"),
+                usize::try_from(page.height).expect("a height"),
+            );
+            kobo_ui::render_with(&screen, &page, &chrome, &mut surface, None);
+            surface
+        };
+        let colour = paint(kobo_ui::Appearance::Colour);
+        let count = |surface: &kobo_ui::Surface, rgb: [u8; 3]| {
+            (0..surface.width * surface.height)
+                .filter(|&index| surface.rgb_at(index) == Some(rgb))
+                .count()
+        };
+        assert!(count(&colour, [0xDD, 0x88, 0x88]) > 500, "no salmon logo");
+        assert!(count(&colour, [0xCC, 0xEE, 0xCC]) > 500, "no green field");
+
+        let grey = paint(kobo_ui::Appearance::Grey);
+        assert!(!grey.has_colour());
+        let prompt_field = grey
+            .pixels
+            .iter()
+            .fold(0_usize, |count, &tone| count + usize::from(tone == 0x33));
+        assert!(prompt_field > 500, "the prompt's field is not its grey");
+    }
+
     #[test]
     fn full_tui_hidden_open_closed_replaces_rows_without_a_stale_duplicate() {
         let metrics = CLARA_BW_METRICS.oriented(Orientation::Landscape);
@@ -3869,6 +3992,52 @@ mod tests {
         if let Some(larger) = chosen.larger() {
             assert!(Paperterm::columns_at(&sideways, larger) < SIDEWAYS_COLUMNS);
         }
+    }
+
+    #[test]
+    fn styled_runs_from_the_computer_reach_the_screen_and_asking_for_them_is_in_the_hello() {
+        let mut app = typing();
+        app.viewport = (80, 20);
+        let reply = br#"{"seq":2,"rows":[{"y":0,"cells":"\u2590\u259b ok","cursor":null,"runs":[[0,2,1,-1,1],[3,2,-1,66307,16],[9,1,999999999,-1,0]]},{"y":1,"cells":"plain","cursor":null}],"ended":false,"exit":null}"#;
+        assert_eq!(app.parse_screen(reply), Some(true));
+        assert_eq!(app.rows[0], "▐▛ ok");
+        assert_eq!(
+            app.styles[0],
+            [
+                TerminalRun {
+                    start: 0,
+                    length: 2,
+                    style: TerminalStyle {
+                        foreground: TerminalColour::Indexed(1),
+                        background: TerminalColour::Default,
+                        flags: TerminalStyle::BOLD,
+                    },
+                },
+                TerminalRun {
+                    start: 3,
+                    length: 2,
+                    style: TerminalStyle {
+                        foreground: TerminalColour::Default,
+                        background: TerminalColour::Rgb([1, 2, 3]),
+                        flags: TerminalStyle::INVERSE,
+                    },
+                },
+            ],
+            "a run with a colour out of range is left out, not the row"
+        );
+        assert!(app.styles[1].is_empty());
+        let screen = app.screen();
+        let styled = screen.nodes.iter().any(|node| {
+            matches!(node, kobo_ui::Node::Terminal { styles, .. } if styles.first().is_some_and(|row| row.len() == 2))
+        });
+        assert!(styled, "the runs are not on the screen");
+
+        let mut context = Context::default();
+        app.hello(&mut context);
+        assert!(context.commands().iter().any(|command| matches!(
+            command,
+            Command::Spawn { work: Task::Fetch { url, .. }, .. } if url.contains("/hello?") && url.ends_with("&rich=1")
+        )));
     }
 
     #[test]

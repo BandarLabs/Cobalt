@@ -11,6 +11,7 @@ fn terminal(look: TerminalLook, cursor: Option<Caret>) -> Screen {
             rows: vec!["~ $ ls".into(), "notes  todo.txt".into(), "~ $ ".into()],
             cursor,
             look,
+            styles: Vec::new(),
         }],
     )
 }

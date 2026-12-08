@@ -9,8 +9,9 @@ use kobo_ui::{
     Accent, ActionId, BannerLevel, BarAction, BarStyle, BottomAction, Caret, Cell, ControlState,
     FieldKind, FontHandle, Freeform, Glyph, LandscapeTurn, NavBar, Node, NodeId, Orientation,
     PageTurns, Percent, PictureFormat, PictureHandle, Row, RowLead, RowState, Screen, Space,
-    TerminalLook, TextScale, Tile, TilePicture, TileShape, TileState, TopBar, TransferFailure,
-    MAX_BAR_ACTIONS, MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, MIN_NAV_DESTINATIONS,
+    TerminalColour, TerminalLook, TerminalRun, TerminalStyle, TextScale, Tile, TilePicture,
+    TileShape, TileState, TopBar, TransferFailure, MAX_BAR_ACTIONS, MAX_TERMINAL_COLUMNS,
+    MAX_TERMINAL_ROWS, MIN_NAV_DESTINATIONS,
 };
 use std::cmp::min;
 
@@ -312,6 +313,61 @@ pub const BOTTOM_PAIR_VERSION: u8 = 18;
 /// that sends one, so a Store application that offers it names the first
 /// release carrying it as its minimum. An older peer is sent paper.
 pub const TERMINAL_LOOK_VERSION: u8 = 18;
+
+/// Version whose terminal rows can carry styled runs: colours, bold, dim,
+/// underline and inverse.
+///
+/// Carried as a bit of the terminal's cursor flag, so the version did not
+/// move. A runtime from before it refuses the screen of an application that
+/// sends styles, so a Store application that does names the first release
+/// carrying them as its minimum. An older peer is sent plain rows.
+pub const TERMINAL_STYLE_VERSION: u8 = 18;
+
+/// The bit of the terminal's cursor flag that says styled runs follow.
+const TERMINAL_STYLED: u8 = 64;
+
+/// The most styled runs one terminal row is sent with: one per column.
+const MAX_TERMINAL_RUNS: usize = MAX_TERMINAL_COLUMNS;
+
+fn terminal_colour_len(colour: TerminalColour) -> usize {
+    match colour {
+        TerminalColour::Default => 1,
+        TerminalColour::Indexed(_) => 2,
+        TerminalColour::Rgb(_) => 4,
+    }
+}
+
+fn push_terminal_colour(output: &mut Vec<u8>, colour: TerminalColour) {
+    match colour {
+        TerminalColour::Default => output.push(0),
+        TerminalColour::Indexed(index) => {
+            output.push(1);
+            output.push(index);
+        }
+        TerminalColour::Rgb(rgb) => {
+            output.push(2);
+            output.extend_from_slice(&rgb);
+        }
+    }
+}
+
+fn read_terminal_colour(reader: &mut Reader<'_>) -> Result<TerminalColour, ProtocolError> {
+    match reader.u8()? {
+        0 => Ok(TerminalColour::Default),
+        1 => Ok(TerminalColour::Indexed(reader.u8()?)),
+        2 => Ok(TerminalColour::Rgb([
+            reader.u8()?,
+            reader.u8()?,
+            reader.u8()?,
+        ])),
+        _ => Err(ProtocolError::InvalidValue("terminal colour")),
+    }
+}
+
+/// Whether any row has a run worth sending.
+fn terminal_styled(styles: &[Vec<TerminalRun>]) -> bool {
+    styles.iter().any(|row| !row.is_empty())
+}
 
 /// The fewest settings a warmth control is reported with: two ends and
 /// nothing between.
@@ -5927,11 +5983,29 @@ fn encoded_node_len(
             }
             length
         }
-        Node::Terminal { rows, cursor, .. } => {
+        Node::Terminal {
+            rows,
+            cursor,
+            styles,
+            ..
+        } => {
             if rows.len() > MAX_TERMINAL_ROWS {
                 return Err(ProtocolError::TooManyNodes);
             }
             let mut length = 6;
+            if version >= TERMINAL_STYLE_VERSION && terminal_styled(styles) {
+                for index in 0..rows.len() {
+                    let runs = styles.get(index).map_or(&[][..], Vec::as_slice);
+                    add_encoded_len(&mut length, 1)?;
+                    for run in runs.iter().take(MAX_TERMINAL_RUNS) {
+                        add_encoded_len(
+                            &mut length,
+                            5 + terminal_colour_len(run.style.foreground)
+                                + terminal_colour_len(run.style.background),
+                        )?;
+                    }
+                }
+            }
             for row in rows {
                 if row.chars().count() > MAX_TERMINAL_COLUMNS {
                     return Err(ProtocolError::FrameTooLarge);
@@ -7589,6 +7663,7 @@ fn encode_node(
             rows,
             cursor,
             look,
+            styles,
         } => {
             if rows.len() > MAX_TERMINAL_ROWS {
                 return Err(ProtocolError::TooManyNodes);
@@ -7609,12 +7684,31 @@ fn encode_node(
             } else {
                 0
             };
+            let styled = version >= TERMINAL_STYLE_VERSION && terminal_styled(styles);
+            let marked = if styled { TERMINAL_STYLED } else { 0 };
             match cursor {
-                None => output.push(look * 2),
+                None => output.push(marked | (look * 2)),
                 Some(caret) => {
-                    output.push(look * 2 + 1);
+                    output.push(marked | (look * 2 + 1));
                     push_u16(output, caret.row);
                     push_u16(output, caret.column);
+                }
+            }
+            if styled {
+                // One count per row, then its runs, so a row is found by
+                // reading past the ones before it.
+                for index in 0..rows.len() {
+                    let runs = styles.get(index).map_or(&[][..], Vec::as_slice);
+                    let runs = &runs[..runs.len().min(MAX_TERMINAL_RUNS)];
+                    output
+                        .push(u8::try_from(runs.len()).map_err(|_| ProtocolError::FrameTooLarge)?);
+                    for run in runs {
+                        push_u16(output, run.start);
+                        push_u16(output, run.length);
+                        push_terminal_colour(output, run.style.foreground);
+                        push_terminal_colour(output, run.style.background);
+                        output.push(run.style.flags);
+                    }
                 }
             }
         }
@@ -9186,6 +9280,12 @@ fn decode_node(
                 rows.push(row);
             }
             let flag = reader.u8()?;
+            let has_runs = version >= TERMINAL_STYLE_VERSION && flag & TERMINAL_STYLED != 0;
+            let flag = if has_runs {
+                flag & !TERMINAL_STYLED
+            } else {
+                flag
+            };
             let look = match TerminalLook::from_wire(flag / 2) {
                 Some(TerminalLook::Paper) => TerminalLook::Paper,
                 Some(look) if version >= TERMINAL_LOOK_VERSION => look,
@@ -9196,11 +9296,43 @@ fn decode_node(
             } else {
                 None
             };
+            let mut styles = Vec::new();
+            if has_runs {
+                styles.reserve(rows.len());
+                for _ in 0..rows.len() {
+                    let count = usize::from(reader.u8()?);
+                    if count > MAX_TERMINAL_RUNS {
+                        return Err(ProtocolError::InvalidValue("terminal runs"));
+                    }
+                    let mut runs = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let start = reader.u16()?;
+                        let length = reader.u16()?;
+                        let foreground = read_terminal_colour(reader)?;
+                        let background = read_terminal_colour(reader)?;
+                        let flags = reader.u8()?;
+                        if flags & !TerminalStyle::ALL_FLAGS != 0 {
+                            return Err(ProtocolError::InvalidValue("terminal style flags"));
+                        }
+                        runs.push(TerminalRun {
+                            start,
+                            length,
+                            style: TerminalStyle {
+                                foreground,
+                                background,
+                                flags,
+                            },
+                        });
+                    }
+                    styles.push(runs);
+                }
+            }
             Ok(Node::Terminal {
                 id,
                 rows,
                 cursor,
                 look,
+                styles,
             })
         }
         32 if version >= 14 => board::read(reader, id),

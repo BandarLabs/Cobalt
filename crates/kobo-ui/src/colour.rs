@@ -369,7 +369,7 @@ impl Palette {
         Self::new(Appearance::Grey, None)
     }
 
-    const fn colour(self) -> bool {
+    pub(crate) const fn colour(self) -> bool {
         matches!(self.appearance, Appearance::Colour)
     }
 
