@@ -13,8 +13,14 @@
 //! letting go is a new question, so a switch turned off and on again asks
 //! again, and an application that renews a hold it already has, as a frame
 //! does with every photo, is not asked twice.
+//!
+//! An answer of no holds until the application closes. Applications renew
+//! on a timer, Birds with every look at its shelf, and a no that was
+//! forgotten put the question straight back up a few seconds after Cancel,
+//! over and over, with nothing else on the panel reachable in between.
+//! Opening the application again asks again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// The longest one ask holds sleep off. An application that is still in use
@@ -29,6 +35,8 @@ pub enum Ask {
     Granted(Duration),
     /// The owner has to be asked first.
     Confirm,
+    /// The owner already said no to this application while it is open.
+    Refused,
 }
 
 /// The holds the owner agreed to, by application name, each with the time
@@ -36,13 +44,16 @@ pub enum Ask {
 #[derive(Debug, Default)]
 pub struct Holds {
     until: BTreeMap<String, Instant>,
+    refused: BTreeSet<String>,
 }
 
 impl Holds {
     /// An application asks to keep the reader awake for `seconds`.
     #[must_use]
     pub fn ask(&mut self, app: &str, seconds: u32, now: Instant) -> Ask {
-        if self.until.contains_key(app) {
+        if self.refused.contains(app) {
+            Ask::Refused
+        } else if self.until.contains_key(app) {
             Ask::Granted(self.hold(app, seconds, now))
         } else {
             Ask::Confirm
@@ -54,9 +65,24 @@ impl Holds {
         self.hold(app, seconds, now)
     }
 
-    /// The application let go, or left. Its next ask is a new question.
+    /// The owner said no. The application is not asked about again until
+    /// it closes.
+    pub fn refuse(&mut self, app: &str) {
+        self.until.remove(app);
+        self.refused.insert(app.to_owned());
+    }
+
+    /// The application let go. Its next ask is a new question, unless the
+    /// owner said no to it while it has been open.
     pub fn release(&mut self, app: &str) {
         self.until.remove(app);
+    }
+
+    /// The application closed. Whatever the owner answered, the next time it
+    /// is opened and asks is a new question.
+    pub fn forget(&mut self, app: &str) {
+        self.until.remove(app);
+        self.refused.remove(app);
     }
 
     /// Whether `app` holds sleep off at `now`. Asked only of the
@@ -129,6 +155,30 @@ mod tests {
             holds.ask("musicstand", 60, now + MAX_HOLD),
             Ask::Granted(_)
         ));
+    }
+
+    #[test]
+    fn a_no_stands_while_the_application_is_open_and_closing_it_asks_again() {
+        let mut holds = Holds::default();
+        let now = Instant::now();
+        assert_eq!(holds.ask("birds", 60, now), Ask::Confirm);
+        holds.refuse("birds");
+        assert_eq!(holds.ask("birds", 60, now), Ask::Refused);
+        // Letting go and asking again, as Birds does when it comes back to
+        // the front, is still the same open application.
+        holds.release("birds");
+        assert_eq!(holds.ask("birds", 60, now), Ask::Refused);
+        assert!(!holds.holds("birds", now));
+        holds.forget("birds");
+        assert_eq!(holds.ask("birds", 60, now), Ask::Confirm);
+    }
+
+    #[test]
+    fn a_no_to_one_application_leaves_another_asking() {
+        let mut holds = Holds::default();
+        let now = Instant::now();
+        holds.refuse("birds");
+        assert_eq!(holds.ask("frame", 600, now), Ask::Confirm);
     }
 
     #[test]

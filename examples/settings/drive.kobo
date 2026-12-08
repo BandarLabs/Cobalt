@@ -7,12 +7,12 @@
 # At the largest text size the list runs to a second page, so the route
 # turns to rows it cannot see and turns back for the ones it left behind.
 wait-for Settings
-expect Connections
+expect-missing Connections
 expect Bluetooth
 expect Wi-Fi
 expect On · Not connected
-expect Device
-expect Battery
+expect-missing Device
+expect Power & Battery
 expect 72% · Discharging
 expect-missing Checking…
 shot settings-home
@@ -23,8 +23,8 @@ wait-for This version of Cobalt cannot use Bluetooth on this reader.
 expect-missing Turn on to find devices
 shot settings-bluetooth-unsupported
 tap-id 4294967295
-wait-for Connections
-tap-paged Battery
+wait-for Model and versions
+tap-paged Power & Battery
 wait-for Charge
 expect 72%
 expect Status
@@ -57,7 +57,7 @@ maybe-tap-id more
 tap-id 4294967295
 wait-for Settings
 maybe-tap-id previous
-wait-for Connections
+wait-for Model and versions
 tap-paged Software update
 wait-for Check for updates
 expect Installed

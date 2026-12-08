@@ -2982,9 +2982,17 @@ fn ask_to_keep_awake(app: &mut Hosted, request_id: u32, seconds: u32) {
 
 /// Routes one touch on the keep-awake question. A tap anywhere but its two
 /// buttons does nothing: the question is answered or it stays.
+///
+/// `shown` is the question as it is on the panel, with the bar the shell
+/// adds when the application has none of its own. The question is laid out
+/// against that, as the press mark is. Laid out against the bare question,
+/// which happens whenever the application asks before it has drawn, the
+/// buttons sat a bar's half-height above where they were drawn, and only a
+/// tap on their top edge answered.
 fn answer_awake(
     app: &mut Hosted,
     event: TouchEvent,
+    shown: Option<&Screen>,
     chrome: &Chrome,
     landscape_turn: kobo_ui::LandscapeTurn,
     holds: &mut kobod::awake::Holds,
@@ -3007,12 +3015,9 @@ fn answer_awake(
         x,
         y,
     );
-    let action = question
-        .drawn
-        .layout_with(
-            &metrics_for(&question.drawn).oriented(app.orientation),
-            chrome,
-        )
+    let shown = shown.unwrap_or(&question.drawn);
+    let action = shown
+        .layout_with(&metrics_for(shown).oriented(app.orientation), chrome)
         .hit_test(x, y);
     let result = match action {
         Some(AWAKE_OK) => {
@@ -3023,6 +3028,7 @@ fn answer_awake(
             }
         }
         Some(AWAKE_CANCEL | ActionId::BACK) => {
+            holds.refuse(&app.name);
             trace(&format!("{} was not let keep the reader awake", app.name));
             kobo_protocol::DeviceResult::Denied(kobo_protocol::DenyReason::PolicyRejected)
         }
@@ -3958,7 +3964,7 @@ fn host_applications(
                         continue;
                     };
                     let gone = apps.remove(index);
-                    awake_holds.release(&gone.name);
+                    awake_holds.forget(&gone.name);
                     if let Some(effect) = power.abort(kobod::power::Refusal::Busy) {
                         apply_power_effect(&mut apps, effect)?;
                     }
@@ -4250,10 +4256,16 @@ fn host_applications(
                             if pressed {
                                 wake_watch.owner();
                             }
-                            match power_button.event(
+                            let action = power_button.event(
                                 pressed,
                                 waking || power.state() != kobod::power::State::Awake,
-                            ) {
+                            );
+                            trace(&format!(
+                                "power button {}: {action:?} ({:?})",
+                                if pressed { "down" } else { "up" },
+                                power.state()
+                            ));
+                            match action {
                                 Some(kobod::power::ButtonAction::Wake) => {
                                     if let Some(effect) =
                                         power.wake(kobod::power::WakeReason::PowerButton)
@@ -4537,6 +4549,7 @@ fn host_applications(
                         answer_awake(
                             &mut apps[index],
                             event,
+                            screen.as_ref(),
                             &chrome,
                             landscape_turn,
                             &mut awake_holds,
@@ -4959,6 +4972,11 @@ fn host_applications(
                                                 seconds: u32::try_from(held.as_secs())
                                                     .unwrap_or(u32::MAX),
                                             })
+                                        }
+                                        kobod::awake::Ask::Refused => {
+                                            Some(kobo_protocol::DeviceResult::Denied(
+                                                kobo_protocol::DenyReason::PolicyRejected,
+                                            ))
                                         }
                                         kobod::awake::Ask::Confirm => {
                                             ask_to_keep_awake(
@@ -5762,7 +5780,7 @@ fn host_applications(
                         Message::Cancel { task } => apps[index].tasks.cancel(task),
                         Message::Exit => {
                             let gone = apps.remove(index);
-                            awake_holds.release(&gone.name);
+                            awake_holds.forget(&gone.name);
                             let ending = gone.path == home;
                             visited.push(format!(
                                 "{} closed after {} screens",

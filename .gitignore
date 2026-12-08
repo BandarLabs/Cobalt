@@ -31,3 +31,7 @@ BUILD_IN_PUBLIC.md
 /fuzz/target/
 /fuzz/artifacts/
 /fuzz/corpus/
+
+# Python caches from running the scripts under scripts/.
+__pycache__/
+*.pyc
