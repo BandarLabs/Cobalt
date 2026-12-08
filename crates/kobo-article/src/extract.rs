@@ -51,6 +51,9 @@ pub struct PageText {
     pub letters: usize,
     /// Those of them that sit inside links.
     pub linked: usize,
+    /// Letters the page holds out of sight, outside links: in elements
+    /// marked hidden, which a page shows only once its script has run.
+    pub hidden: usize,
 }
 
 /// Elements left out of [`PageText`]: the site's own menus and small print,
@@ -67,13 +70,19 @@ fn page_text(document: &Document) -> PageText {
     let Some(body) = document.select("body").nodes().first().copied() else {
         return measured;
     };
-    let mut pending = vec![(body, false)];
-    while let Some((node, in_link)) = pending.pop() {
+    let mut pending = vec![(body, false, false)];
+    while let Some((node, in_link, out_of_sight)) = pending.pop() {
         if node.is_text() {
             let letters = letters(&node);
-            measured.letters += letters;
-            if in_link {
-                measured.linked += letters;
+            if out_of_sight {
+                if !in_link {
+                    measured.hidden += letters;
+                }
+            } else {
+                measured.letters += letters;
+                if in_link {
+                    measured.linked += letters;
+                }
             }
             continue;
         }
@@ -81,12 +90,18 @@ fn page_text(document: &Document) -> PageText {
             continue;
         }
         let name = node.node_name().unwrap_or_default();
-        let hidden = node.has_attr("hidden") || node.attr("aria-hidden").as_deref() == Some("true");
-        if hidden || NOT_PAGE_TEXT.contains(&&*name) {
+        if NOT_PAGE_TEXT.contains(&&*name) {
             continue;
         }
+        let out_of_sight = out_of_sight
+            || node.has_attr("hidden")
+            || node.attr("aria-hidden").as_deref() == Some("true");
         let in_link = in_link || &*name == "a";
-        pending.extend(node.children().into_iter().map(|child| (child, in_link)));
+        pending.extend(
+            node.children()
+                .into_iter()
+                .map(|child| (child, in_link, out_of_sight)),
+        );
     }
     measured
 }
@@ -534,6 +549,67 @@ struct Labels {
     organisations: Vec<String>,
     /// The page's canonical link, as written.
     canonical: Option<String>,
+    /// Who the page's metadata says wrote it, by name.
+    authors: Vec<String>,
+}
+
+/// The metadata pages name their writers in, each a plain name where it is
+/// given at all. `article:author` is often a profile address instead, which
+/// is passed over.
+const AUTHOR_META: [&str; 7] = [
+    r#"meta[name="author"]"#,
+    r#"meta[name="citation_author"]"#,
+    r#"meta[property="article:author"]"#,
+    r#"meta[name="parsely-author"]"#,
+    r#"meta[name="sailthru.author"]"#,
+    r#"meta[name="dc.creator"]"#,
+    r#"meta[name="DC.creator"]"#,
+];
+
+fn authors_in(document: &Document) -> Vec<String> {
+    let mut authors: Vec<String> = Vec::new();
+    for selector in AUTHOR_META {
+        for node in document.select(selector).nodes() {
+            let Some(name) = cleaned(node.attr("content").map(|value| value.to_string())) else {
+                continue;
+            };
+            if address::is_web_address(&name)
+                || authors
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(&name))
+            {
+                continue;
+            }
+            authors.push(name);
+        }
+    }
+    authors
+}
+
+/// Where a byline read off the page runs its writer's name into the words
+/// beside it, the names the metadata gives instead.
+///
+/// A page that sets the name, the date and the reading time side by side
+/// with nothing but its style sheet between them reads, taken as text, as
+/// one word: `hiblick4th Dec 20265 min read`. Its metadata says plainly
+/// that the writer is `hiblick`. A byline whose names stand apart, `Jane
+/// Doe, Science Correspondent`, is the page's own and is kept as it is.
+fn with_names_apart(byline: Option<String>, authors: &[String]) -> Option<String> {
+    let byline = byline?;
+    let lower = byline.to_lowercase();
+    let runs_on = authors.iter().any(|name| {
+        let name = name.to_lowercase();
+        lower.match_indices(&name).any(|(at, found)| {
+            let before = lower[..at].chars().next_back();
+            let after = lower[at + found.len()..].chars().next();
+            before.is_some_and(char::is_alphanumeric) || after.is_some_and(char::is_alphanumeric)
+        })
+    });
+    if runs_on {
+        Some(authors.join(", "))
+    } else {
+        Some(byline)
+    }
 }
 
 fn labels(document: &Document) -> Labels {
@@ -563,6 +639,7 @@ fn labels(document: &Document) -> Labels {
         site: cleaned(site),
         title: cleaned(title),
         organisations,
+        authors: authors_in(document),
         canonical,
     }
 }
@@ -795,6 +872,9 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
         ..Config::default()
     };
     let document = Document::from(html);
+    // First, so that everything after it, the measure of the page included,
+    // reads the page as a browser shows it.
+    crate::streamed::assemble(&document);
     let labels = labels(&document);
     let page_text = page_text(&document);
     lift_headings(&document);
@@ -822,7 +902,7 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     let title = headline_of(&headlines, &title).unwrap_or(title);
     // An organisation credited as the author is the publisher again, or a
     // wiki's "Contributors to" line: neither is a byline.
-    let byline = byline_of(article.byline).filter(|byline| {
+    let byline = with_names_apart(byline_of(article.byline), &labels.authors).filter(|byline| {
         !labels
             .organisations
             .iter()
@@ -860,6 +940,52 @@ fn refusal(error: &ReadabilityError) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_byline_that_runs_its_name_into_the_date_takes_the_name_from_metadata() {
+        let authors = vec!["hiblick".to_owned()];
+        assert_eq!(
+            with_names_apart(Some("hiblick4th Dec 20265 min read9".to_owned()), &authors)
+                .as_deref(),
+            Some("hiblick")
+        );
+        assert_eq!(
+            with_names_apart(Some("Mxhiblick".to_owned()), &authors).as_deref(),
+            Some("hiblick")
+        );
+    }
+
+    #[test]
+    fn a_byline_whose_names_stand_apart_is_kept_as_the_page_wrote_it() {
+        let authors = vec!["Jane Doe".to_owned()];
+        for byline in [
+            "Jane Doe, Science Correspondent",
+            "By Jane Doe",
+            "jane doe",
+            "Someone Else",
+        ] {
+            assert_eq!(
+                with_names_apart(Some(byline.to_owned()), &authors).as_deref(),
+                Some(byline)
+            );
+        }
+        assert_eq!(
+            with_names_apart(Some("Jane Doe".to_owned()), &[]).as_deref(),
+            Some("Jane Doe")
+        );
+        assert_eq!(with_names_apart(None, &authors), None);
+    }
+
+    #[test]
+    fn authors_are_read_from_metadata_once_each_and_never_as_an_address() {
+        let document = Document::from(
+            r#"<html><head><meta name="author" content="Jane Doe">
+            <meta name="citation_author" content="jane doe">
+            <meta property="article:author" content="https://example.org/people/jane">
+            <meta name="parsely-author" content="Ann Lee"></head><body></body></html>"#,
+        );
+        assert_eq!(authors_in(&document), vec!["Jane Doe", "Ann Lee"]);
+    }
 
     #[test]
     fn a_date_is_read_from_the_start_of_a_timestamp() {
@@ -1052,7 +1178,9 @@ mod tests {
             page_text(&document),
             PageText {
                 letters: 12,
-                linked: 6
+                linked: 6,
+                // The hidden paragraph's own words, not its link.
+                hidden: 4,
             }
         );
     }
