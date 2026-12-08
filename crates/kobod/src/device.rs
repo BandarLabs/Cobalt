@@ -115,6 +115,163 @@ fn app_data_root(name: &str) -> PathBuf {
     Path::new(DATA_ROOT).join(name)
 }
 
+/// The prefix Frame's photos carry on Settings' shelf.
+const SETTINGS_FRAME_WINDOW: &str = "frame.";
+
+/// The prefix the pictures Cobalt ships carry on Settings' shelf.
+const SETTINGS_SHIPPED_WINDOW: &str = "cobalt.";
+
+/// Where the release puts the pictures it ships, under [`COBALT_ROOT`].
+const SHIPPED_WALLPAPERS: &str = "wallpapers";
+
+/// The blob on Settings' shelf that holds the owner's sleeping picture,
+/// prepared for this panel when it was chosen.
+const SLEEPING_PICTURE: &str = "sleep-picture";
+
+/// The owner's own sleeping picture, if they chose one and it is readable.
+/// Read at every sleep rather than kept, so a choice made a moment ago is
+/// the one shown and a removed one is not.
+fn chosen_sleeping_picture(settings_shelf: &Path) -> Option<kobo_ui::ChosenPicture> {
+    let path = kobo_policy::shelf::Shelf::new(settings_shelf).published_path(SLEEPING_PICTURE)?;
+    kobo_ui::ChosenPicture::decode(&fs::read(path).ok()?)
+}
+
+/// The picture a reader shows asleep until the owner chooses one, among
+/// [`SHIPPED_WALLPAPERS`]. Settings and `kobo wallpaper` show it chosen then.
+const DEFAULT_WALLPAPER: &str = "great-wave.jpg";
+
+/// Where Settings keeps which picture the owner chose, under
+/// [`COBALT_ROOT`]. Its being there at all is what says a choice was made,
+/// Cobalt's own drawn picture included.
+const SLEEPING_CHOICE_FILE: &str = "state/settings/sleep-picture-choice";
+
+/// The blob on Settings' shelf the runtime keeps [`DEFAULT_WALLPAPER`] in,
+/// prepared for this panel. Its own name rather than the chosen picture's,
+/// so preparing it can never cross a choice the owner makes meanwhile.
+/// Settings lists only its own prefixes, so it never offers this one.
+const DEFAULT_PREPARED: &str = "sleep-picture-default";
+
+/// How long after a session starts the default picture is prepared, when it
+/// has to be. Late enough that the launcher and whatever the owner opened
+/// first have the single core to themselves.
+const DEFAULT_PREPARE_AFTER: Duration = Duration::from_secs(90);
+
+/// Whether the owner has chosen a sleeping picture, Cobalt's drawn one
+/// included.
+fn sleeping_picture_chosen() -> bool {
+    Path::new(COBALT_ROOT).join(SLEEPING_CHOICE_FILE).exists()
+}
+
+/// [`DEFAULT_WALLPAPER`] prepared for a `width` by `height` panel, when the
+/// owner has chosen nothing.
+///
+/// Prepared ahead by [`prepare_default_sleeping_picture_soon`], so a sleep
+/// only copies it, as it does a chosen one. Decoding a 1600 pixel picture
+/// and dithering it takes seconds on a single core, which is a visible
+/// pause between the press and the picture. Only when the kept copy is not
+/// there yet is it prepared here, and kept then.
+fn default_sleeping_picture(
+    settings_shelf: &Path,
+    width: usize,
+    height: usize,
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    if sleeping_picture_chosen() {
+        // A kept default is of no more use once something was chosen.
+        let shelf = kobo_policy::shelf::Shelf::new(settings_shelf);
+        if shelf.published_path(DEFAULT_PREPARED).is_some() {
+            let _ = shelf.handle(&kobo_protocol::StoreRequest::ShelfRemove {
+                name: DEFAULT_PREPARED.to_owned(),
+            });
+        }
+        return None;
+    }
+    kept_default(settings_shelf, width, height, colour)
+        .or_else(|| keep_default_sleeping_picture(settings_shelf, width, height, colour))
+}
+
+/// The kept default, when it was prepared for this panel.
+fn kept_default(
+    settings_shelf: &Path,
+    width: usize,
+    height: usize,
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    let path = kobo_policy::shelf::Shelf::new(settings_shelf).published_path(DEFAULT_PREPARED)?;
+    kobo_ui::ChosenPicture::decode(&fs::read(path).ok()?).filter(|picture| {
+        picture.width == width && picture.height == height && picture.colour.is_some() == colour
+    })
+}
+
+/// Prepares [`DEFAULT_WALLPAPER`] for this panel, borderless, and keeps it
+/// on Settings' shelf, through the shelf's own checks on size and free
+/// space. Prepared here rather than by Settings, because a reader that has
+/// never opened Settings sleeps too.
+fn keep_default_sleeping_picture(
+    settings_shelf: &Path,
+    width: usize,
+    height: usize,
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    let bytes = fs::read(
+        Path::new(COBALT_ROOT)
+            .join(SHIPPED_WALLPAPERS)
+            .join(DEFAULT_WALLPAPER),
+    )
+    .ok()?;
+    let panel = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    let prepared =
+        kobo_image::sleep::prepare(&bytes, panel, colour, kobo_image::sleep::Border::None).ok()?;
+    let picture = kobo_ui::ChosenPicture {
+        width,
+        height,
+        grey: prepared.grey().to_vec(),
+        colour: prepared.colour().map(<[u8]>::to_vec),
+    };
+    let encoded = picture.encode();
+    let shelf = kobo_policy::shelf::Shelf::new(settings_shelf);
+    let mut offset = 0;
+    for piece in encoded.chunks(kobo_protocol::MAX_SHELF_CHUNK) {
+        let next = offset + piece.len();
+        let written = shelf.handle(&kobo_protocol::StoreRequest::ShelfWrite {
+            name: DEFAULT_PREPARED.to_owned(),
+            offset: u32::try_from(offset).ok()?,
+            bytes: piece.to_vec(),
+            last: next == encoded.len(),
+        });
+        if !matches!(
+            written,
+            Some(kobo_protocol::StoreResult::ShelfWritten { .. })
+        ) {
+            trace("the default sleeping picture could not be kept");
+            break;
+        }
+        offset = next;
+    }
+    Some(picture)
+}
+
+/// Prepares the default sleeping picture in the background a little after
+/// the session starts, when nothing is chosen and no copy for this panel is
+/// kept yet, so that even the first sleep only copies it.
+fn prepare_default_sleeping_picture_soon(width: usize, height: usize, colour: bool) {
+    let settings_shelf = app_data_root("settings");
+    let _ = std::thread::Builder::new()
+        .name("sleep-picture".to_owned())
+        .spawn(move || {
+            std::thread::sleep(DEFAULT_PREPARE_AFTER);
+            if !sleeping_picture_chosen()
+                && kept_default(&settings_shelf, width, height, colour).is_none()
+            {
+                let _ = keep_default_sleeping_picture(&settings_shelf, width, height, colour);
+            }
+        });
+}
+
+/// Where Settings keeps the owner's choice of where the logo sits on their
+/// picture, under [`COBALT_ROOT`].
+const SLEEPING_LOGO_FILE: &str = "state/settings/sleep-picture-logo";
+
 /// The panel metrics a screen is drawn and hit-tested with.
 ///
 /// A screen may ask for a text size other than the reader's own, a reader
@@ -228,6 +385,12 @@ const START_GRACE: Duration = Duration::from_secs(45);
 /// which meant the panel was taken away from somebody in the middle of using
 /// it. It is now a backstop rather than a policy: a session ends when the
 /// reader asks to go back, or when nothing has happened for [`IDLE_LIMIT`].
+///
+/// It counts from the owner's last touch or key, not from the start. Counted
+/// from the start it ended a session two hours in however busy the owner was,
+/// so somebody writing for an evening was put back in the reader mid-sentence.
+/// What it is for is a session that keeps itself awake with nobody there, an
+/// application repainting forever, and that has no owner touching it.
 const MAX_SESSION: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long the panel may sit with nothing happening before the reader gets it
 /// back.
@@ -646,6 +809,11 @@ struct StatusSource {
     /// because the two are the runtime's own words on every screen, and every
     /// place that draws or hit-tests a screen already asks this for chrome.
     notice: Option<kobo_ui::NoticeCard>,
+    /// The list of open applications, from the shortcut that opened it until
+    /// it is put away. See [`kobod::switcher`]. Kept here for the notice
+    /// card's reason: while it is drawn it is what is on the panel, and every
+    /// place that paints already carries this.
+    switcher: Option<kobod::switcher::Switcher>,
 }
 
 impl StatusSource {
@@ -659,6 +827,7 @@ impl StatusSource {
             reading: Reading::default(),
             link: None,
             notice: None,
+            switcher: None,
         }
     }
 
@@ -990,8 +1159,9 @@ enum Event {
     Touch(TouchEvent),
     /// A button or orientation report from the `gpio-keys` node.
     Gpio(GpioEvent),
-    /// A key pressed on a keyboard connected to the reader.
-    Key(kobo_protocol::KeyPress),
+    /// A key pressed on a keyboard connected to the reader, or word of which
+    /// modifiers are held on it, which only the runtime hears.
+    Key(kobo_hal::keys::KeyEvent),
     App(u64, Box<Frame>),
     /// An application's end of the socket closed.
     AppGone(u64),
@@ -1019,7 +1189,8 @@ enum Event {
 pub struct Limits {
     /// Ends the session when nothing has happened for this long.
     pub idle: Duration,
-    /// Ends the session however busy it is.
+    /// Ends the session this long after the owner last touched it, however
+    /// busy its applications keep it.
     pub ceiling: Duration,
 }
 
@@ -1059,6 +1230,32 @@ fn wait_for_nickel_menu(reader_pid: i32) {
             announced = true;
         }
         thread::sleep(remaining.min(Duration::from_millis(500)));
+    }
+}
+
+/// Stays until NickelMenu in the restarted reader has closed its start window.
+///
+/// Nothing is changed here; the session only does not end while the menu is
+/// still exposed, so nothing that follows it can catch the window open. It
+/// gives up at the window's bound, and a menu that has not closed by then is
+/// NickelMenu's own decision, which Cobalt leaves alone.
+fn wait_for_menu_window(menu: Option<&kobo_hal::nickel_menu::Witness>, reader_pid: i32) {
+    use kobo_hal::nickel_menu::{process_age, PLUGIN_DIRECTORY, WINDOW};
+    let Some(menu) = menu else {
+        return;
+    };
+    let plugins = Path::new(PLUGIN_DIRECTORY);
+    loop {
+        if menu.closed(plugins) {
+            return;
+        }
+        match process_age(reader_pid) {
+            Some(age) if age < WINDOW => thread::sleep(Duration::from_millis(500)),
+            _ => {
+                trace("NickelMenu did not close its start window in the restarted reader; left as it is");
+                return;
+            }
+        }
     }
 }
 
@@ -1114,6 +1311,11 @@ pub fn present(
     // Everything that can fail happens before the reader is stopped.
     let reader = Reader::find().map_err(|error| error.to_string())?;
     wait_for_nickel_menu(reader.pid());
+    // Taken now, while the menu that started this session is known to work,
+    // so the end of the session can undo its own interruption of NickelMenu
+    // and nothing else. See `kobo_hal::nickel_menu::Witness`.
+    let menu =
+        kobo_hal::nickel_menu::Witness::take(Path::new(kobo_hal::nickel_menu::PLUGIN_DIRECTORY));
     let network = kobo_hal::network::Connection::capture();
     let state = PathBuf::from(format!("/tmp/kobo-session-{}", std::process::id()));
     #[allow(unused_mut)] // Windows has no mode bits to set.
@@ -1252,7 +1454,7 @@ pub fn present(
                 "launch: opening screen painted after {} ms",
                 launch_started.elapsed().as_millis()
             ));
-            Some(painter)
+            Some((painter, Instant::now()))
         }
         Err(error) => {
             trace(&format!("launch screen unavailable: {error}"));
@@ -1274,6 +1476,7 @@ pub fn present(
         "launch: fonts installed after {} ms",
         launch_started.elapsed().as_millis()
     ));
+    restore_settings_setup_changed();
 
     wifi_trace.checkpoint(WifiTraceEvent::RecoveryBegin);
 
@@ -1517,10 +1720,7 @@ pub fn present(
     let reboot_reason = if bluetooth_reboot {
         Some((
             kobo_ui::Glyph::Bluetooth,
-            "Bluetooth shares one radio with Wi-Fi here, and that radio can only be \
-             started once per boot. Restarting is the only way to hand it back working. \
-             This is expected, it is not a crash, and everything you have saved is \
-             already on the disk.",
+            RESTART_NOTICE,
             "Bluetooth used the shared MediaTek radio",
         ))
     } else if network_start_uncertain
@@ -1529,10 +1729,17 @@ pub fn present(
     {
         Some((
             kobo_ui::Glyph::Wifi,
-            "Cobalt could not prove that Wi-Fi has exactly one owner. Restarting avoids \
-             handing the radio to competing processes. This is expected, it is not a \
-             crash, and everything you have saved is already on the disk.",
+            RESTART_NOTICE,
             "Wi-Fi ownership could not be handed back safely",
+        ))
+    } else if profile.hand_back == kobo_profile::HandBack::Reboot {
+        // Starting Nickel again can reset the device seconds later, inside
+        // NickelMenu's start window, and the reader comes back with no menu.
+        // See `DeviceProfile::hand_back`.
+        Some((
+            kobo_ui::Glyph::Reader,
+            RESTART_NOTICE,
+            "starting Nickel twice in one boot can reset this reader",
         ))
     } else {
         None
@@ -1575,7 +1782,7 @@ pub fn present(
         drop(teardown);
         let _ignored = fs::remove_dir_all(&state);
         let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-        return request_clean_reboot().map(|()| {
+        return request_clean_reboot(menu.as_ref()).map(|()| {
             format!(
                 "{summary}; typeface {typeface}; {detail}, so a clean reboot was requested before returning to the stock reader"
             )
@@ -1618,7 +1825,7 @@ pub fn present(
         drop(teardown);
         let _ignored = fs::remove_dir_all(&state);
         let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-        return request_clean_reboot().map(|()| {
+        return request_clean_reboot(menu.as_ref()).map(|()| {
             format!(
                 "{summary}; typeface {typeface}; {running}, so a clean reboot was requested rather than a second reader"
             )
@@ -1634,7 +1841,10 @@ pub fn present(
             drop(teardown);
             let _ignored = fs::remove_dir_all(&state);
             let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-            return request_clean_reboot().map(|()| {
+            // No witness here: the reader may have loaded NickelMenu and then
+            // failed, and nothing shows that this start was a healthy one, so
+            // NickelMenu's own failsafe is left to decide.
+            return request_clean_reboot(None).map(|()| {
                 format!(
                     "{summary}; typeface {typeface}; the reader did not restart ({error}), so a clean reboot was requested"
                 )
@@ -1654,7 +1864,7 @@ pub fn present(
         drop(teardown);
         let _ignored = fs::remove_dir_all(&state);
         let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-        return request_clean_reboot().map(|()| {
+        return request_clean_reboot(menu.as_ref()).map(|()| {
             format!(
                 "{summary}; typeface {typeface}; several readers were running after the restart ({pids:?}), so a clean reboot was requested"
             )
@@ -1675,7 +1885,7 @@ pub fn present(
         drop(teardown);
         let _ignored = fs::remove_dir_all(&state);
         let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
-        return request_clean_reboot().map(|()| {
+        return request_clean_reboot(menu.as_ref()).map(|()| {
             format!(
                 "{summary}; typeface {typeface}; the reader did not reclaim Wi-Fi, so a clean reboot was requested"
             )
@@ -1690,6 +1900,7 @@ pub fn present(
     // available that it is far enough along to survive being timed. Dropping
     // this guard would arm it too, on any early return or panic above.
     let rearmed = slack.rearm();
+    wait_for_menu_window(menu.as_ref(), restarted);
     watchdog.disarm();
     drop(teardown);
     let _ignored = fs::remove_dir_all(&state);
@@ -1766,7 +1977,20 @@ fn restore_reader_wifi(was_online: bool, within: Duration, wifi_trace: &mut Trac
 }
 
 /// Syncs user storage and requests the firmware's ordinary reboot path.
-fn request_clean_reboot() -> Result<(), String> {
+///
+/// A reboot seconds after this session started the reader again lands inside
+/// NickelMenu's start window, and the reader would come back with its menu
+/// switched off. The witnessed library's name is put back first, which is
+/// only ever the rename NickelMenu itself was about to make.
+pub fn request_clean_reboot(menu: Option<&kobo_hal::nickel_menu::Witness>) -> Result<(), String> {
+    if let Some(menu) = menu {
+        let plugins = Path::new(kobo_hal::nickel_menu::PLUGIN_DIRECTORY);
+        if menu.restore(plugins) == kobo_hal::nickel_menu::Restored::PutBack {
+            trace(
+                "NickelMenu was still starting; its library's name was put back before the reboot",
+            );
+        }
+    }
     let sync = Command::new("sync")
         .status()
         .map_err(|error| format!("start sync before Bluetooth reboot: {error}"))?;
@@ -1802,6 +2026,29 @@ fn describe(limit: Duration) -> String {
     match seconds % 60 {
         0 => format!("{minutes} minute"),
         rest => format!("{minutes} minute {rest} second"),
+    }
+}
+
+/// A length of time as a sentence says it: "50 seconds", "1 minute",
+/// "2 hours 5 minutes". [`describe`] is the other form, the one that goes in
+/// front of a noun ("the 60 minute session limit"), and read as a length on
+/// its own it said "slept in place for 50 second".
+fn how_long(span: Duration) -> String {
+    let counted = |count: u64, unit: &str| {
+        if count == 1 {
+            format!("1 {unit}")
+        } else {
+            format!("{count} {unit}s")
+        }
+    };
+    let seconds = span.as_secs();
+    let (hours, minutes, rest) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    match (hours, minutes) {
+        (0, 0) => counted(rest, "second"),
+        (0, _) if rest == 0 => counted(minutes, "minute"),
+        (0, _) => format!("{} {}", counted(minutes, "minute"), counted(rest, "second")),
+        (_, 0) => counted(hours, "hour"),
+        _ => format!("{} {}", counted(hours, "hour"), counted(minutes, "minute")),
     }
 }
 
@@ -1929,27 +2176,104 @@ fn draw_cobalt_logo(surface: &mut Surface, bounds: kobo_ui::Rect, colour_panel: 
     }
 }
 
+/// Where the logo sits on the opening screen: three fifths of the panel's
+/// shorter side across, in the middle.
+fn launch_logo(whole_screen: Rect) -> kobo_ui::Rect {
+    let panel_width = i32::try_from(whole_screen.width).unwrap_or(i32::MAX);
+    let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
+    let width = panel_width.min(panel_height).saturating_mul(3) / 5;
+    let height = width.saturating_mul(LOGO_HEIGHT) / LOGO_WIDTH;
+    kobo_ui::Rect {
+        x: (panel_width - width) / 2,
+        y: (panel_height - height) / 2,
+        width,
+        height,
+    }
+}
+
 fn launch_surface(whole_screen: Rect, colour_panel: bool) -> Surface {
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
     surface.pixels.fill(kobo_ui::tone::PAPER);
-    let panel_width = i32::try_from(whole_screen.width).unwrap_or(i32::MAX);
-    let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
-    let width = panel_width.min(panel_height).saturating_mul(3) / 5;
-    let height = width.saturating_mul(LOGO_HEIGHT) / LOGO_WIDTH;
-    draw_cobalt_logo(
-        &mut surface,
-        kobo_ui::Rect {
-            x: (panel_width - width) / 2,
-            y: (panel_height - height) / 2,
-            width,
-            height,
-        },
-        colour_panel,
-    );
+    draw_cobalt_logo(&mut surface, launch_logo(whole_screen), colour_panel);
     surface
+}
+
+/// How long the logo stays on its own before the dots appear. Long enough
+/// that a start which is already done never shows them, short enough that a
+/// slow one is never seen standing still.
+const LOADING_DELAY: Duration = Duration::from_millis(400);
+
+/// How long each dot stays black before the next one takes over.
+const LOADING_STEP: Duration = Duration::from_millis(500);
+
+/// How long after the dots the version is written at the foot, so it follows
+/// them rather than arriving with them.
+const LOADING_VERSION_DELAY: Duration = Duration::from_secs(1);
+
+/// The dots under the logo while the launcher prepares its first screen. See
+/// [`kobo_ui::draw_loading`].
+///
+/// Driven from the session loop rather than a thread of its own: the loop
+/// already wakes on time and owns the painter, and a second painter of the
+/// panel would have to agree with the first about what is on it.
+struct Loading {
+    /// The opening screen as it was painted, which the dots are drawn into.
+    frame: Surface,
+    /// The panel below the logo, where the dots are centred.
+    space: kobo_ui::Rect,
+    /// When the next step is due.
+    next: Instant,
+    /// The dot the next step makes black.
+    current: usize,
+    /// When the version is due, until it has been written.
+    version_due: Option<Instant>,
+}
+
+impl Loading {
+    /// `shown` is when the logo went up, which the first step is timed from.
+    fn new(whole_screen: Rect, colour_panel: bool, shown: Instant) -> Self {
+        let logo = launch_logo(whole_screen);
+        let below = logo.y + logo.height;
+        let panel_height = i32::try_from(whole_screen.height).unwrap_or(i32::MAX);
+        let first = shown + LOADING_DELAY;
+        Self {
+            frame: launch_surface(whole_screen, colour_panel),
+            space: kobo_ui::Rect {
+                x: 0,
+                y: below,
+                width: logo.x * 2 + logo.width,
+                height: panel_height - below,
+            },
+            next: first,
+            current: 0,
+            version_due: Some(first + LOADING_VERSION_DELAY),
+        }
+    }
+
+    /// Draws the step that is due and sends the panel only what changed.
+    fn step(
+        &mut self,
+        panel: &mut Painter,
+        display: &DisplaySession,
+        whole_screen: Rect,
+    ) -> Result<(), String> {
+        let area = kobo_ui::draw_loading(&mut self.frame, self.space, self.current);
+        panel.paint_feedback(display, whole_screen, &self.frame, area)?;
+        if self.version_due.is_some_and(|due| Instant::now() >= due) {
+            self.version_due = None;
+            let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+            let area = kobo_ui::draw_loading_version(&mut self.frame, &version);
+            panel.paint_feedback(display, whole_screen, &self.frame, area)?;
+        }
+        self.current = (self.current + 1) % kobo_ui::LOADING_DOTS;
+        // From now rather than from the last deadline, so a panel slow to
+        // take one step does not have the next ones queued up behind it.
+        self.next = Instant::now() + LOADING_STEP;
+        Ok(())
+    }
 }
 
 /// Paints the first Cobalt-owned frame as soon as Nickel releases the panel.
@@ -1965,6 +2289,12 @@ fn show_launch_screen(display: &DisplaySession, whole_screen: Rect) -> Result<Pa
     painter.paint(display, whole_screen, &surface)?;
     Ok(painter)
 }
+
+/// The line under "Restarting your reader", whatever the reason. Short on
+/// purpose: the owner needs to know what they will see next and that it is
+/// expected, and the reason is in the log for whoever asks. A paragraph about
+/// radios read as an apology for a fault.
+const RESTART_NOTICE: &str = "Exiting to the Kobo interface, then rebooting. This is normal.";
 
 /// Tells the reader a restart is coming, and that it is not a fault.
 ///
@@ -2505,6 +2835,10 @@ struct Hosted {
     /// belongs to the application that asked for it: leaving and coming back
     /// finds it where the owner left it, half typed.
     typing: Option<TextField>,
+    /// The question the runtime is asking the owner for this application:
+    /// whether it may keep the reader awake. Drawn over the application's
+    /// own screen until it is answered.
+    asking_awake: Option<AwakeQuestion>,
     /// Whether this application asked for the keys of a connected keyboard.
     ///
     /// Not listening until it says so, because an application built before
@@ -2512,6 +2846,17 @@ struct Hosted {
     listening: bool,
     /// Whether this application asked to be told how the reader is held.
     watching_hold: bool,
+    /// The name the launcher sets under this application's tile, where the
+    /// runtime could find one, for the list of open applications.
+    label: Option<String>,
+    /// What this application had on the panel when it last left the front,
+    /// small, for the same list. Released with everything else when it ends.
+    preview: Option<Arc<kobod::switcher::Preview>>,
+    /// Whether this application has drawn a screen that never reached the
+    /// panel since that picture was taken, so the picture is of something it
+    /// no longer shows. The launcher is the usual case: it leaves the front
+    /// on its "Starting" screen and draws its grid again once it is behind.
+    redrawn: bool,
 }
 
 /// A text field the runtime holds for one application. See
@@ -2535,12 +2880,177 @@ enum TextField {
     Answered(Screen),
 }
 
+/// A keep-awake request waiting for the owner's answer.
+struct AwakeQuestion {
+    /// Every request waiting on the answer, in the order they came.
+    request_ids: Vec<u32>,
+    seconds: u32,
+    drawn: Screen,
+}
+
+/// The two answers to the keep-awake question. Outside the range of
+/// [`kobo_sdk`]-style hashed names in practice, and only ever hit-tested
+/// against the question itself, never against an application's screen.
+const AWAKE_OK: ActionId = ActionId(9101);
+const AWAKE_CANCEL: ActionId = ActionId(9102);
+
+/// The keep-awake question over `behind`, the application's own screen, so
+/// the owner sees what is asking.
+fn awake_question_screen(app_title: &str, behind: Option<&Screen>) -> Screen {
+    let mut screen = behind
+        .cloned()
+        .unwrap_or_else(|| Screen::new(0, Vec::new()));
+    screen.overlay = Some(Box::new(kobo_ui::Overlay {
+        id: kobo_ui::NodeId(u32::MAX - 8),
+        kind: kobo_ui::OverlayKind::Dialog {
+            dismiss: AWAKE_CANCEL,
+        },
+        title: kobod::awake::TITLE.to_owned(),
+        nodes: vec![
+            kobo_ui::Node::Text {
+                id: kobo_ui::NodeId(u32::MAX - 7),
+                text: kobod::awake::question(app_title),
+                links: Vec::new(),
+            },
+            // Side by side at the same width, the way out first and the
+            // filled answer trailing, as the platform's confirm sets them.
+            kobo_ui::Node::Band {
+                id: kobo_ui::NodeId(u32::MAX - 6),
+                align: kobo_ui::BandAlign::Middle,
+                slots: vec![
+                    kobo_ui::BandSlot::new(
+                        kobo_ui::SlotWidth::Fill,
+                        vec![kobo_ui::Node::Button {
+                            id: kobo_ui::NodeId(u32::MAX - 5),
+                            action: AWAKE_CANCEL,
+                            label: "Cancel".to_owned(),
+                            state: kobo_ui::ControlState::Enabled,
+                            emphasis: kobo_ui::Emphasis::Normal,
+                        }],
+                    ),
+                    kobo_ui::BandSlot::new(
+                        kobo_ui::SlotWidth::Fill,
+                        vec![kobo_ui::Node::Button {
+                            id: kobo_ui::NodeId(u32::MAX - 4),
+                            action: AWAKE_OK,
+                            label: "OK".to_owned(),
+                            state: kobo_ui::ControlState::Enabled,
+                            emphasis: kobo_ui::Emphasis::Primary,
+                        }],
+                    ),
+                ],
+            },
+        ],
+    }));
+    screen
+}
+
+/// The name the owner knows `app` by, as the launcher shows it.
+fn app_title(app: &Hosted) -> String {
+    crate::app_store::installed(Path::new(COBALT_ROOT))
+        .ok()
+        .and_then(|installed| installed.into_iter().find(|entry| entry.id == app.name))
+        .map_or_else(
+            || {
+                let mut letters = app.name.chars();
+                letters.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(letters).collect()
+                })
+            },
+            |entry| entry.title,
+        )
+}
+
+/// Puts the keep-awake question up for `app`. An application that asks
+/// again while the question is up, as one renewing on a timer does, joins
+/// the question already there: it stays where the owner is about to tap,
+/// and every request is answered with the owner's one answer.
+fn ask_to_keep_awake(app: &mut Hosted, request_id: u32, seconds: u32) {
+    if let Some(question) = app.asking_awake.as_mut() {
+        question.request_ids.push(request_id);
+        question.seconds = question.seconds.max(seconds);
+        return;
+    }
+    let drawn = awake_question_screen(&app_title(app), app.screen.as_ref());
+    trace(&format!("{} asked to keep the reader awake", app.name));
+    app.asking_awake = Some(AwakeQuestion {
+        request_ids: vec![request_id],
+        seconds,
+        drawn,
+    });
+}
+
+/// Routes one touch on the keep-awake question. A tap anywhere but its two
+/// buttons does nothing: the question is answered or it stays.
+///
+/// `shown` is the question as it is on the panel, with the bar the shell
+/// adds when the application has none of its own. The question is laid out
+/// against that, as the press mark is. Laid out against the bare question,
+/// which happens whenever the application asks before it has drawn, the
+/// buttons sat a bar's half-height above where they were drawn, and only a
+/// tap on their top edge answered.
+fn answer_awake(
+    app: &mut Hosted,
+    event: TouchEvent,
+    shown: Option<&Screen>,
+    chrome: &Chrome,
+    landscape_turn: kobo_ui::LandscapeTurn,
+    holds: &mut kobod::awake::Holds,
+) -> Result<Tap, String> {
+    let TouchEvent::Up { x, y } = event else {
+        return Ok(Tap::Handled);
+    };
+    let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+        return Ok(Tap::Handled);
+    };
+    let Some(question) = app.asking_awake.as_ref() else {
+        return Ok(Tap::Handled);
+    };
+    let physical = crate::device_metrics();
+    let (x, y) = kobo_ui::logical_point_with_turn(
+        app.orientation,
+        landscape_turn,
+        physical.width,
+        physical.height,
+        x,
+        y,
+    );
+    let shown = shown.unwrap_or(&question.drawn);
+    let action = shown
+        .layout_with(&metrics_for(shown).oriented(app.orientation), chrome)
+        .hit_test(x, y);
+    let result = match action {
+        Some(AWAKE_OK) => {
+            let held = holds.confirm(&app.name, question.seconds, Instant::now());
+            trace(&format!("{} may keep the reader awake", app.name));
+            kobo_protocol::DeviceResult::Granted {
+                seconds: u32::try_from(held.as_secs()).unwrap_or(u32::MAX),
+            }
+        }
+        Some(AWAKE_CANCEL | ActionId::BACK) => {
+            holds.refuse(&app.name);
+            trace(&format!("{} was not let keep the reader awake", app.name));
+            kobo_protocol::DeviceResult::Denied(kobo_protocol::DenyReason::PolicyRejected)
+        }
+        _ => return Ok(Tap::Handled),
+    };
+    let request_ids = question.request_ids.clone();
+    app.asking_awake = None;
+    for request_id in request_ids {
+        reply(app, request_id, Message::DeviceResult(result.clone()))?;
+    }
+    Ok(Tap::Redraw)
+}
+
 /// What is on the panel for `app`: its open text field, the field it has
 /// just answered, or else the screen it drew.
 ///
 /// Every place that draws an application or resolves a tap on it asks this,
 /// so what is hit-tested is always what was drawn.
 fn visible(app: &Hosted) -> Option<Screen> {
+    if let Some(question) = &app.asking_awake {
+        return Some(question.drawn.clone());
+    }
     match &app.typing {
         Some(TextField::Open(_, _, drawn) | TextField::Answered(drawn)) => Some(drawn.clone()),
         None => app.screen.clone(),
@@ -2784,7 +3294,7 @@ fn host_applications(
     watchdog: &Arc<Watchdog>,
     frontlight: Option<kobo_hal::frontlight::Frontlight>,
     network_settled: &AtomicBool,
-    launch_painter: Option<Painter>,
+    launch_painter: Option<(Painter, Instant)>,
     launch_started: Instant,
     sync_windows: &mut SyncWindows,
     tailscale: &mut TailscaleService,
@@ -2811,9 +3321,11 @@ fn host_applications(
     let mut apps: Vec<Hosted> = Vec::new();
     let mut next_id = 1_u64;
     let mut surface = Surface::new(whole_screen.width as usize, whole_screen.height as usize);
-    let mut panel = match launch_painter {
-        Some(painter) if painter.fits(&surface) => painter,
-        _ => Painter::new(surface.width, surface.height),
+    // The dots only go under a logo that is still on the panel. A reader
+    // that was asked to calibrate or to accept the notice has drawn over it.
+    let (mut panel, splash_shown) = match launch_painter {
+        Some((painter, shown)) if painter.fits(&surface) => (painter, Some(shown)),
+        _ => (Painter::new(surface.width, surface.height), None),
     };
     // Not `simulated()`. On the real panel that answered every battery read
     // with the same invented 72 percent, which is worse than refusing: an
@@ -2854,6 +3366,10 @@ fn host_applications(
         }
     };
     backends.push(Capability::Library);
+    // Answered by the runtime itself, after asking the owner: see
+    // [`kobod::awake`]. Declared here so the battery rule in the services
+    // still refuses it on a nearly flat reader before anyone is asked.
+    backends.push(Capability::KeepAwake);
     let audio_fetcher: kobo_hal::audio::StreamFetcher = Arc::new(|url, offset, max_bytes| {
         kobo_net::fetch_from(url, offset, max_bytes, None, &[]).map_err(|error| match error {
             // A reader with no route and a service that will not answer are
@@ -2931,6 +3447,8 @@ fn host_applications(
         let mut ceiling = Instant::now() + limits.ceiling;
         let mut last_activity = Instant::now();
         let mut awake_for_others = crate::tailscale::AwakeForOthers::default();
+        // Applications the owner let keep the reader awake.
+        let mut awake_holds = kobod::awake::Holds::default();
         let mut was_held = false;
         // Set when Back has been handed to an application that asked for it,
         // and cleared by the next screen that application draws. The reader's
@@ -2957,12 +3475,74 @@ fn host_applications(
         let mut pending_updates: Option<crate::autoupdate::Plan> = None;
         let mut power = kobod::power::Power::default();
         let mut power_button = kobod::power::Button::default();
-        let mut consume_wake_touch = false;
+        // Set to drop the rest of a gesture, through the finger lifting:
+        // one that woke the panel and was spent doing so, or one that was
+        // under way when a key put a different screen on the panel, whose
+        // lift would otherwise land on a screen the finger never chose.
+        let mut swallow_gesture = false;
+        let mut finger_down = false;
+        // Whether the last look at the queue found nothing in it, which the
+        // list of open applications waits for before it is drawn. See
+        // [`kobod::switcher::Switcher::tick`].
+        let mut quiet = false;
+        // Sleeping under the session instead of handing the reader back to
+        // sleep. Only on a reader of a family it knows, and only when the
+        // owner chose it or, with no choice made, when that family is one it
+        // has been measured on; otherwise every sleep is a handback, as before.
+        let kernel = kobo_hal::sleep::KernelSleep::open();
+        let proven = matches!(
+            kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family),
+            Some(kobo_hal::sleep::Family::MediaTek)
+        );
+        if let Err(error) =
+            kobod::power::note_sleep_in_place_default(Path::new(COBALT_ROOT), proven)
+        {
+            trace(&format!(
+                "the sleep default was not noted for Settings: {error}"
+            ));
+        }
+        let kernel_sleep = if kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT), proven) {
+            println!(
+                "{}",
+                match kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family) {
+                    Some(kobo_hal::sleep::Family::MediaTek) => "sleeping in place is on",
+                    // Said in the log so a report from one of these readers
+                    // is read knowing it is the first.
+                    Some(kobo_hal::sleep::Family::Imx { .. }) => {
+                        "sleeping in place is on; it has not been tried on this kind of reader before"
+                    }
+                    None => {
+                        "sleeping in place was chosen, but this reader cannot; it is handed back to sleep"
+                    }
+                }
+            );
+            kernel
+        } else {
+            None
+        };
+        let mut in_place_spent = false;
+        if kernel_sleep.is_some() {
+            prepare_default_sleeping_picture_soon(
+                usize::try_from(whole_screen.width).unwrap_or(0),
+                usize::try_from(whole_screen.height).unwrap_or(0),
+                display.colour().is_some(),
+            );
+        }
+        // How long an untouched reader waits before it sleeps in place, the
+        // owner's choice in Settings. Read again every heartbeat, so a change
+        // made in Settings counts in this session. A reader that hands back
+        // keeps the hour of [`IDLE_LIMIT`]: leaving Cobalt costs the owner a
+        // restart, and sleeping in place costs nothing to come back from.
+        let mut sleep_after = kobod::power::sleep_after(Path::new(COBALT_ROOT));
+        let mut sleep_after_read = Instant::now();
+        let mut wake_watch = kobod::power::WakeWatch::default();
         // News for the owner, and the card announcing it. See
         // [`kobod::notices`]. The card is in `status.notice` while it is up.
         let mut notices = kobod::notices::Notices::open(&Path::new(COBALT_ROOT).join(NOTICES));
         let mut notice_up: Option<(Instant, kobod::notices::Opens)> = None;
         let mut notices_read_at: Option<Instant> = None;
+        let mut loading =
+            splash_shown.map(|shown| Loading::new(whole_screen, display.colour().is_some(), shown));
         // Whether the reader has slept since the last card, so news that came
         // in meanwhile can say so.
         let mut slept = false;
@@ -2978,6 +3558,22 @@ fn host_applications(
             // the runtime is still serving the panel rather than merely that
             // the process has not been reaped.
             watchdog.beat();
+            if let Some(dots) = &mut loading {
+                // Anything else on the panel ends them: the launcher's first
+                // screen, which is what they were waiting for, or any other
+                // application's, a notice, or the reader going to sleep.
+                if apps.iter().any(|hosted| hosted.painted > 0)
+                    || notice_up.is_some()
+                    || power.state() != kobod::power::State::Awake
+                {
+                    loading = None;
+                } else if now >= dots.next {
+                    if let Err(error) = dots.step(&mut panel, display, whole_screen) {
+                        trace(&format!("the loading dots stopped: {error}"));
+                        loading = None;
+                    }
+                }
+            }
             if release_due.is_some_and(|(deadline, _)| now >= deadline) {
                 let (_, damage) = release_due.take().expect("release deadline existed");
                 panel.paint_feedback(display, whole_screen, &surface, damage)?;
@@ -3025,14 +3621,17 @@ fn host_applications(
                     tell_launcher(&mut apps, &home, &notices, false)?;
                 }
             }
-            let notice_room = if power.state() == kobod::power::State::Awake {
-                index_of(&apps, front).map_or(kobod::notices::Room::Hold, |index| {
-                    let app = &apps[index];
-                    kobod::notices::room_on(app.screen.as_ref(), app.typing.is_some())
-                })
-            } else {
-                kobod::notices::Room::Hold
-            };
+            // News waits while the owner is choosing an application: a card
+            // over the list would be a second thing asking to be read.
+            let notice_room =
+                if power.state() == kobod::power::State::Awake && status.switcher.is_none() {
+                    index_of(&apps, front).map_or(kobod::notices::Room::Hold, |index| {
+                        let app = &apps[index];
+                        kobod::notices::room_on(app.screen.as_ref(), app.typing.is_some())
+                    })
+                } else {
+                    kobod::notices::Room::Hold
+                };
             if notice_up.is_some()
                 && (notice_room != kobod::notices::Room::Show
                     || notice_up.as_ref().is_some_and(|(until, _)| now >= *until))
@@ -3084,6 +3683,7 @@ fn host_applications(
             // background application has no standing to react to it.
             if let Some(sensor) = cover.as_mut() {
                 if let Some(magnet) = sensor.poll() {
+                    wake_watch.owner();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Cover) {
                         apply_power_effect(&mut apps, effect)?;
                         last_activity = now;
@@ -3112,6 +3712,15 @@ fn host_applications(
             // what lets a found update be applied to a quiet panel, and a
             // reader held for a week should still get those.
             let held = awake_for_others.holds(now);
+            if now.saturating_duration_since(sleep_after_read) >= BEAT_INTERVAL {
+                sleep_after = kobod::power::sleep_after(Path::new(COBALT_ROOT));
+                sleep_after_read = now;
+            }
+            let idle_limit = if kernel_sleep.is_some() && !in_place_spent {
+                sleep_after
+            } else {
+                limits.idle
+            };
             if held != was_held {
                 was_held = held;
                 trace(if held {
@@ -3130,14 +3739,20 @@ fn host_applications(
                     &format!("the {} session limit was reached", describe(limits.ceiling)),
                 ));
             }
-            let idle_at = last_activity + limits.idle;
-            if now >= idle_at && !held && power.state() == kobod::power::State::Awake {
+            let idle_at = last_activity + idle_limit;
+            // The application in front holding sleep off, with the owner's
+            // yes. Only the idle limit waits for it: the power button and the
+            // cover still put the reader to sleep, as the question says.
+            let app_holds = index_of(&apps, front)
+                .is_some_and(|index| awake_holds.holds(&apps[index].name, now));
+            if now >= idle_at && !held && !app_holds && power.state() == kobod::power::State::Awake
+            {
                 match begin_power(
                     &mut power,
                     &apps,
                     navigation_millis,
                     kobod::power::SleepReason::Idle,
-                    power_conditions(&apps, touch, kobo_hal::power_source::read()),
+                    power_conditions(&apps, touch, kobo_hal::power_source::read(), false),
                 ) {
                     Ok(effect) => {
                         apply_power_effect(&mut apps, effect)?;
@@ -3145,6 +3760,29 @@ fn host_applications(
                     Err(reason) => {
                         trace(&format!("idle handback deferred: {reason:?}"));
                         last_activity = now;
+                    }
+                }
+            }
+            // A reader that woke from sleeping in place with nobody there goes
+            // back to sleep soon, rather than after the idle limit.
+            if let Some(again) = wake_watch.due(navigation_millis) {
+                if again == kobod::power::Again::GiveUp {
+                    println!("the reader kept waking with nobody there; it is handed back to sleep from now on");
+                    in_place_spent = true;
+                }
+                if power.state() == kobod::power::State::Awake {
+                    trace("woke with nobody there; sleeping again");
+                    match begin_power(
+                        &mut power,
+                        &apps,
+                        navigation_millis,
+                        kobod::power::SleepReason::Idle,
+                        power_conditions(&apps, touch, kobo_hal::power_source::read(), false),
+                    ) {
+                        Ok(effect) => {
+                            apply_power_effect(&mut apps, effect)?;
+                        }
+                        Err(reason) => trace(&format!("sleeping again deferred: {reason:?}")),
                     }
                 }
             }
@@ -3188,18 +3826,78 @@ fn host_applications(
                     &mut status,
                 )?;
             }
+            // The list of open applications is drawn once its shortcut has
+            // been held past the grace, and that is when the application it
+            // covers has its picture taken. It is put away unasked when what
+            // it lists is no longer what is running, or the reader is going
+            // to sleep: a list that offered an application that has ended
+            // would be offering nothing.
+            if let Some(mut open) = status.switcher.take() {
+                use kobod::switcher::Outcome;
+                let overtaken = open.front() != front
+                    || open.ids().any(|id| index_of(&apps, id).is_none())
+                    || power.state() != kobod::power::State::Awake;
+                let outcome = if overtaken {
+                    Outcome::PutAway
+                } else {
+                    open.tick(navigation_millis, quiet)
+                };
+                // The list going up or coming down under a finger that is
+                // already on the panel.
+                let replaces = outcome == Outcome::Draw || open.replaces_screen(outcome);
+                if outcome == Outcome::Draw {
+                    // The list is mostly bare paper laid over whatever was
+                    // there, which is the page that shows an old screen
+                    // through it most. It is drawn once, for looking at, so
+                    // it is worth the one clean refresh. Moving along it
+                    // afterwards is not.
+                    panel.clean_next();
+                    lift_press(&mut pressed, &mut surface);
+                    if let Some(preview) = index_of(&apps, front)
+                        .and_then(|index| picture_of(&mut apps[index], &surface))
+                    {
+                        open.picture(front, preview);
+                    }
+                    // The surface is about to be drawn over with the list,
+                    // so it is free to draw a stale application on first.
+                    for app in apps.iter_mut().filter(|app| app.id != front && app.redrawn) {
+                        if let Some(preview) =
+                            picture_redrawn(app, &home, display, &mut surface, &mut status)
+                        {
+                            open.picture(app.id, preview);
+                        }
+                    }
+                }
+                status.switcher = Some(open);
+                if outcome != Outcome::Nothing {
+                    lift_press(&mut pressed, &mut surface);
+                    release_due = None;
+                    swallow_gesture |= replaces && finger_down;
+                    front = settle_switcher(
+                        outcome,
+                        &mut apps,
+                        front,
+                        display,
+                        whole_screen,
+                        &mut surface,
+                        &mut panel,
+                        &home,
+                        &mut status,
+                    )?;
+                }
+            }
             // Whichever comes first, and never longer than one heartbeat, so a
             // session nobody is touching still proves it is alive.
             let wait = ceiling
                 .saturating_duration_since(now)
                 .min(if power.state() == kobod::power::State::Preparing {
                     Duration::from_millis(50)
-                } else if held {
+                } else if held || app_holds {
                     // The idle limit is not being waited for, and a limit
                     // already passed would otherwise make this no wait at all.
                     BEAT_INTERVAL
                 } else {
-                    (last_activity + limits.idle).saturating_duration_since(now)
+                    (last_activity + idle_limit).saturating_duration_since(now)
                 })
                 .min(BEAT_INTERVAL)
                 // So a charger pulled out while nobody is touching the panel
@@ -3215,8 +3913,22 @@ fn host_applications(
                 }))
                 .min(notice_up.as_ref().map_or(BEAT_INTERVAL, |(until, _)| {
                     until.saturating_duration_since(now)
-                }));
-            match events.recv_timeout(wait) {
+                }))
+                .min(loading.as_ref().map_or(BEAT_INTERVAL, |dots| {
+                    dots.next.saturating_duration_since(now)
+                }))
+                // So the list is drawn when its grace runs out rather than
+                // at whatever wakes the loop next.
+                .min(
+                    status
+                        .switcher
+                        .as_ref()
+                        .and_then(|open| open.due(navigation_millis))
+                        .unwrap_or(BEAT_INTERVAL),
+                );
+            let received = events.recv_timeout(wait);
+            quiet = matches!(received, Err(RecvTimeoutError::Timeout));
+            match received {
                 Ok(Event::Stopping(number)) => {
                     return Ok(finish(
                         &apps,
@@ -3242,6 +3954,7 @@ fn host_applications(
                         continue;
                     };
                     let gone = apps.remove(index);
+                    awake_holds.forget(&gone.name);
                     if let Some(effect) = power.abort(kobod::power::Refusal::Busy) {
                         apply_power_effect(&mut apps, effect)?;
                     }
@@ -3249,14 +3962,17 @@ fn host_applications(
                         "{} exited after {} screens",
                         gone.name, gone.painted
                     ));
-                    stop_hosted(gone);
                     if id == front {
                         // The first application ending ends the session: there
                         // is nothing behind it but the reader.
                         let Some(home_id) = id_of_path(&apps, &home) else {
+                            stop_hosted(gone);
                             return Ok(finish(&apps, &visited, "the launcher exited"));
                         };
-                        front = switch_to(
+                        // The launcher is drawn before what is left of the
+                        // application is cleared away. See the same order
+                        // where an application closes itself.
+                        let shown = switch_to(
                             &mut apps,
                             front,
                             home_id,
@@ -3266,7 +3982,11 @@ fn host_applications(
                             &mut panel,
                             &home,
                             &mut status,
-                        )?;
+                        );
+                        stop_hosted(gone);
+                        front = shown?;
+                    } else {
+                        stop_hosted(gone);
                     }
                 }
                 // Typing is somebody using the reader, so it restarts the
@@ -3279,8 +3999,60 @@ fn host_applications(
                 // takes the key itself, so a keyboard works in every
                 // application's fields whether or not that application has
                 // ever heard of one.
-                Ok(Event::Key(press)) => {
+                //
+                // Before either of them, the runtime keeps a few keys for
+                // itself: the ones that move between applications, which have
+                // to work the same in every one of them or they are not worth
+                // learning. See [`kobod::switcher`]. And after both, a screen
+                // that asked for no keys is still paged and left from the
+                // keyboard, as it is from the page buttons and the way back.
+                Ok(Event::Key(event)) => {
+                    use kobo_hal::keys::KeyEvent;
+                    use kobod::switcher::{Outcome, Shortcut, Unclaimed};
+                    let pressed_at =
+                        u64::try_from(navigation_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let press = match event {
+                        KeyEvent::Press(press) => press,
+                        // Word of what is held, or of a keyboard that has
+                        // gone, is for the switcher alone. Neither is the
+                        // owner asking for anything, so neither wakes a
+                        // sleeping panel or counts as using the reader. A
+                        // keyboard that goes away with the modifier down
+                        // takes the list with it and chooses nothing: nobody
+                        // let go of anything. One that goes with nothing of
+                        // the kind held is never reported here at all.
+                        KeyEvent::Held(_) | KeyEvent::Gone => {
+                            let outcome = match (status.switcher.as_mut(), event) {
+                                (Some(open), KeyEvent::Held(modifiers)) => open.held(modifiers),
+                                (Some(_), _) => Outcome::PutAway,
+                                (None, _) => Outcome::Nothing,
+                            };
+                            if outcome != Outcome::Nothing {
+                                lift_press(&mut pressed, &mut surface);
+                                release_due = None;
+                                swallow_gesture |= finger_down
+                                    && status
+                                        .switcher
+                                        .as_ref()
+                                        .is_some_and(|open| open.replaces_screen(outcome));
+                                front = settle_switcher(
+                                    outcome,
+                                    &mut apps,
+                                    front,
+                                    display,
+                                    whole_screen,
+                                    &mut surface,
+                                    &mut panel,
+                                    &home,
+                                    &mut status,
+                                )?;
+                            }
+                            continue;
+                        }
+                    };
                     last_activity = Instant::now();
+                    ceiling = last_activity + limits.ceiling;
+                    wake_watch.owner();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
                         continue;
@@ -3288,7 +4060,64 @@ fn host_applications(
                     let Some(index) = index_of(&apps, front) else {
                         continue;
                     };
-                    if apps[index].typing.is_some() {
+                    if let Some(open) = status.switcher.as_mut() {
+                        // Laid out as it is drawn: for the way the
+                        // application under it is held.
+                        let outcome = open.key(
+                            press,
+                            &crate::device_metrics().oriented(apps[index].orientation),
+                        );
+                        if outcome != Outcome::Nothing {
+                            lift_press(&mut pressed, &mut surface);
+                            release_due = None;
+                            swallow_gesture |= finger_down && open.replaces_screen(outcome);
+                            front = settle_switcher(
+                                outcome,
+                                &mut apps,
+                                front,
+                                display,
+                                whole_screen,
+                                &mut surface,
+                                &mut panel,
+                                &home,
+                                &mut status,
+                            )?;
+                        }
+                    } else if let Some(shortcut) = kobod::switcher::shortcut(press) {
+                        match shortcut {
+                            // Nothing is drawn yet. The loop draws the list
+                            // if the modifier is still down when the grace
+                            // runs out, and with only the launcher running
+                            // there is no list and the key does nothing.
+                            Shortcut::Switch { back } => {
+                                status.switcher = kobod::switcher::Switcher::open(
+                                    running(&apps, &home),
+                                    front,
+                                    back,
+                                    pressed_at,
+                                );
+                            }
+                            Shortcut::Home => {
+                                if let Some(home_id) = id_of_path(&apps, &home) {
+                                    back_offered.clear();
+                                    lift_press(&mut pressed, &mut surface);
+                                    release_due = None;
+                                    swallow_gesture |= finger_down && home_id != front;
+                                    front = switch_to(
+                                        &mut apps,
+                                        front,
+                                        home_id,
+                                        display,
+                                        whole_screen,
+                                        &mut surface,
+                                        &mut panel,
+                                        &home,
+                                        &mut status,
+                                    )?;
+                                }
+                            }
+                        }
+                    } else if apps[index].typing.is_some() {
                         if matches!(key_into(&mut apps[index], press)?, Tap::Redraw) {
                             pressed = None;
                             release_due = None;
@@ -3307,9 +4136,60 @@ fn host_applications(
                         && apps[index].protocol >= kobo_protocol::KEYBOARD_VERSION
                     {
                         apps[index].send(kobo_protocol::Message::Key(press))?;
+                    } else {
+                        match kobod::switcher::unclaimed(press) {
+                            Some(Unclaimed::Page { forward }) => {
+                                turn_page(&mut apps[index], &home, &mut status, display, forward)?;
+                            }
+                            Some(Unclaimed::Back) => {
+                                match escape_route(&apps[index], &home, &mut status, display) {
+                                    Some(kobod::navigation::BackRoute::Leave) => {
+                                        back_offered.clear();
+                                        if let Some(home_id) = id_of_path(&apps, &home) {
+                                            lift_press(&mut pressed, &mut surface);
+                                            release_due = None;
+                                            swallow_gesture |= finger_down && home_id != front;
+                                            front = switch_to(
+                                                &mut apps,
+                                                front,
+                                                home_id,
+                                                display,
+                                                whole_screen,
+                                                &mut surface,
+                                                &mut panel,
+                                                &home,
+                                                &mut status,
+                                            )?;
+                                        }
+                                    }
+                                    Some(route) => {
+                                        apps[index].send(Message::Action {
+                                            action: ActionId::BACK,
+                                        })?;
+                                        if route == kobod::navigation::BackRoute::Offer {
+                                            back_offered.offer(front, pressed_at);
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
                     }
                 }
                 Ok(Event::Gpio(event)) => {
+                    // A page key is somebody reading. The power button is
+                    // left to its own arm, which first asks whether the
+                    // press is the one that woke the reader.
+                    if matches!(
+                        event,
+                        GpioEvent::Button {
+                            button: gpio::Button::Page193 | gpio::Button::Page194,
+                            pressed: true,
+                        }
+                    ) {
+                        wake_watch.owner();
+                    }
                     last_activity = Instant::now();
                     // Every application that asked hears a new way up, in
                     // front or not: it is a fact about the reader rather
@@ -3334,16 +4214,7 @@ fn host_applications(
                         // reader, and a background application has no
                         // standing to react to it.
                         //
-                        // A screen that declares its page turns gets the
-                        // declared action, exactly as if the side zone had
-                        // been tapped, so a book, a shelf and a catalogue all
-                        // page without knowing buttons exist. The layout is
-                        // consulted rather than the screen because an overlay
-                        // takes the page turns away, and a press while a
-                        // dialog is up must not turn the page underneath it:
-                        // the reader is answering the dialog. Only a screen
-                        // that genuinely declares nothing receives the raw
-                        // intent, as `Message::PageTurn`.
+                        // What the press becomes is [`turn_page`]'s to say.
                         GpioEvent::Button {
                             button: button @ (gpio::Button::Page193 | gpio::Button::Page194),
                             pressed: true,
@@ -3353,47 +4224,38 @@ fn host_applications(
                                 continue;
                             }
                             let forward = (button == gpio::Button::Page194) == forward_is_194;
-                            // A page key means nothing to a text field, and
+                            // A page key means nothing to a text field or to
+                            // the list of open applications, and under either
                             // the application's page is not on the panel to
                             // be turned.
-                            if let Some(index) =
-                                index_of(&apps, front).filter(|index| apps[*index].typing.is_none())
-                            {
-                                let at_home = apps[index].path == home;
-                                let message = match apps[index].screen.as_ref() {
-                                    Some(current) => {
-                                        // The chrome the frame was drawn with,
-                                        // for the same reason `action_for`
-                                        // uses it: laying out with a different
-                                        // one resolves the press against a
-                                        // screen the reader cannot see.
-                                        let chrome = chrome_for(
-                                            current,
-                                            at_home,
-                                            &mut status,
-                                            appearance_of(display),
-                                        );
-                                        let shown =
-                                            shown_screen(&apps[index], current.clone(), &chrome);
-                                        page_key_message(&shown, &chrome, forward)
-                                    }
-                                    // Nothing painted yet, so there is nothing
-                                    // to resolve against and the application
-                                    // hears the raw intent.
-                                    None => Some(kobo_protocol::Message::PageTurn { forward }),
-                                };
-                                if let Some(message) = message {
-                                    apps[index].send(message)?;
-                                }
+                            if let Some(index) = index_of(&apps, front).filter(|index| {
+                                apps[*index].typing.is_none() && status.switcher.is_none()
+                            }) {
+                                turn_page(&mut apps[index], &home, &mut status, display, forward)?;
                             }
                         }
                         GpioEvent::Button {
                             button: gpio::Button::Power,
                             pressed,
                         } => {
-                            match power_button
-                                .event(pressed, power.state() != kobod::power::State::Awake)
-                            {
+                            // The press that woke a reader asleep in place
+                            // arrives once it is awake. Spent on waking, as
+                            // a press during preparation is, so its release
+                            // does not put the reader straight back to sleep.
+                            let waking = pressed && wake_watch.waking_press(navigation_millis);
+                            if pressed {
+                                wake_watch.owner();
+                            }
+                            let action = power_button.event(
+                                pressed,
+                                waking || power.state() != kobod::power::State::Awake,
+                            );
+                            trace(&format!(
+                                "power button {}: {action:?} ({:?})",
+                                if pressed { "down" } else { "up" },
+                                power.state()
+                            ));
+                            match action {
                                 Some(kobod::power::ButtonAction::Wake) => {
                                     if let Some(effect) =
                                         power.wake(kobod::power::WakeReason::PowerButton)
@@ -3411,6 +4273,7 @@ fn host_applications(
                                             &apps,
                                             touch,
                                             kobo_hal::power_source::read(),
+                                            true,
                                         ),
                                     ) {
                                         Ok(effect) => {
@@ -3472,15 +4335,65 @@ fn host_applications(
                 }
                 Ok(Event::Touch(event)) => {
                     last_activity = Instant::now();
+                    finger_down = !matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel);
+                    ceiling = last_activity + limits.ceiling;
+                    wake_watch.owner();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
                         apply_power_effect(&mut apps, effect)?;
-                        consume_wake_touch = true;
+                        swallow_gesture = true;
                     }
-                    if consume_wake_touch {
+                    if swallow_gesture {
                         if matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel) {
-                            consume_wake_touch = false;
+                            swallow_gesture = false;
                         }
                         continue;
+                    }
+                    // While the list of open applications is drawn, a finger
+                    // is choosing from it or dismissing it, and the
+                    // application underneath hears nothing. The choice is
+                    // made where the finger lifts, as every tap is. A finger
+                    // that arrives before the list was drawn was aimed at
+                    // the application, so the list gives way and the touch
+                    // goes where it was going.
+                    if let Some(open) = status.switcher.take() {
+                        if open.drawn() {
+                            let outcome = if let TouchEvent::Up { x, y } = event {
+                                let (screen, chrome, orientation, turn) =
+                                    switcher_page(&open, &apps, display, &mut status);
+                                let physical = metrics_for(&screen);
+                                match (i32::try_from(x), i32::try_from(y)) {
+                                    (Ok(x), Ok(y)) => {
+                                        let (x, y) = kobo_ui::logical_point_with_turn(
+                                            orientation,
+                                            turn,
+                                            physical.width,
+                                            physical.height,
+                                            x,
+                                            y,
+                                        );
+                                        let layout = screen
+                                            .layout_with(&physical.oriented(orientation), &chrome);
+                                        open.touch(&layout, x, y)
+                                    }
+                                    _ => kobod::switcher::Outcome::PutAway,
+                                }
+                            } else {
+                                kobod::switcher::Outcome::Nothing
+                            };
+                            status.switcher = Some(open);
+                            front = settle_switcher(
+                                outcome,
+                                &mut apps,
+                                front,
+                                display,
+                                whole_screen,
+                                &mut surface,
+                                &mut panel,
+                                &home,
+                                &mut status,
+                            )?;
+                            continue;
+                        }
                     }
                     let Some(index) = index_of(&apps, front) else {
                         return Ok(finish(&apps, &visited, "nothing is on the panel"));
@@ -3622,7 +4535,16 @@ fn host_applications(
                     let orientation = apps[index].orientation;
                     let protocol = apps[index].protocol;
                     let top_bar = apps[index].top_bar;
-                    let disposition = if apps[index].typing.is_some() {
+                    let disposition = if apps[index].asking_awake.is_some() {
+                        answer_awake(
+                            &mut apps[index],
+                            event,
+                            screen.as_ref(),
+                            &chrome,
+                            landscape_turn,
+                            &mut awake_holds,
+                        )?
+                    } else if apps[index].typing.is_some() {
                         type_into(
                             &mut apps[index],
                             event,
@@ -3822,7 +4744,16 @@ fn host_applications(
                                 appearance_of(display),
                             );
                             let screen = shown_screen(&apps[index], screen, &chrome);
-                            if is_front {
+                            // Under the list of open applications a new
+                            // screen is kept and not painted: the list is on
+                            // the panel, and this is drawn from what is kept
+                            // when the list is put away.
+                            let covered = status
+                                .switcher
+                                .as_ref()
+                                .is_some_and(kobod::switcher::Switcher::drawn);
+                            apps[index].redrawn = !is_front || covered;
+                            if is_front && !covered {
                                 trace(&format!("screen {} received", screen.id));
                                 println!("screen {}", screen.id);
                                 // The surface is about to be drawn afresh, so
@@ -3873,10 +4804,35 @@ fn host_applications(
                                 })?;
                             }
                         }
+                        Message::TurnSideways { turn } => {
+                            // The page is drawn the new way the next time it
+                            // is sideways, which the application asks for
+                            // straight after when it is turning now.
+                            apps[index].landscape_turn = turn;
+                        }
                         Message::SetOrientation(orientation) => {
                             apps[index].orientation = orientation;
                             redraw_field(&mut apps[index]);
-                            if id == front {
+                            apps[index].redrawn |= id != front;
+                            if id == front
+                                && status
+                                    .switcher
+                                    .as_ref()
+                                    .is_some_and(kobod::switcher::Switcher::drawn)
+                            {
+                                // The list turns with the application it is
+                                // over.
+                                repaint(
+                                    &mut apps,
+                                    front,
+                                    display,
+                                    whole_screen,
+                                    &mut surface,
+                                    &mut panel,
+                                    &home,
+                                    &mut status,
+                                )?;
+                            } else if id == front {
                                 if let Some(screen) = visible(&apps[index]) {
                                     let chrome = chrome_for(
                                         &screen,
@@ -3972,6 +4928,80 @@ fn host_applications(
                                 apps[index].name,
                                 message.replace(['\r', '\n'], " ")
                             ));
+                        }
+                        // Keeping the reader awake is the owner's to allow,
+                        // so the first ask puts a question on the panel and
+                        // is answered when the owner answers it.
+                        Message::DeviceRequest(
+                            request @ (kobo_protocol::DeviceRequest::KeepAwake { .. }
+                            | kobo_protocol::DeviceRequest::AllowSleep),
+                        ) => {
+                            let refusal = if apps[index].declared.holds(Capability::KeepAwake) {
+                                services.refusal_for(&request)
+                            } else {
+                                Some(kobo_protocol::DenyReason::NotDeclared)
+                            };
+                            let name = apps[index].name.clone();
+                            let answer = match (refusal, request) {
+                                (Some(reason), _) => {
+                                    Some(kobo_protocol::DeviceResult::Denied(reason))
+                                }
+                                (None, kobo_protocol::DeviceRequest::AllowSleep) => {
+                                    awake_holds.release(&name);
+                                    Some(kobo_protocol::DeviceResult::Done)
+                                }
+                                (None, kobo_protocol::DeviceRequest::KeepAwake { seconds: 0 }) => {
+                                    Some(kobo_protocol::DeviceResult::Denied(
+                                        kobo_protocol::DenyReason::PolicyRejected,
+                                    ))
+                                }
+                                (None, kobo_protocol::DeviceRequest::KeepAwake { seconds }) => {
+                                    match awake_holds.ask(&name, seconds, Instant::now()) {
+                                        kobod::awake::Ask::Granted(held) => {
+                                            Some(kobo_protocol::DeviceResult::Granted {
+                                                seconds: u32::try_from(held.as_secs())
+                                                    .unwrap_or(u32::MAX),
+                                            })
+                                        }
+                                        kobod::awake::Ask::Refused => {
+                                            Some(kobo_protocol::DeviceResult::Denied(
+                                                kobo_protocol::DenyReason::PolicyRejected,
+                                            ))
+                                        }
+                                        kobod::awake::Ask::Confirm => {
+                                            ask_to_keep_awake(
+                                                &mut apps[index],
+                                                frame.request_id,
+                                                seconds,
+                                            );
+                                            None
+                                        }
+                                    }
+                                }
+                                (None, _) => None,
+                            };
+                            match answer {
+                                Some(result) => reply(
+                                    &mut apps[index],
+                                    frame.request_id,
+                                    Message::DeviceResult(result),
+                                )?,
+                                None if id == front => {
+                                    pressed = None;
+                                    release_due = None;
+                                    repaint(
+                                        &mut apps,
+                                        front,
+                                        display,
+                                        whole_screen,
+                                        &mut surface,
+                                        &mut panel,
+                                        &home,
+                                        &mut status,
+                                    )?;
+                                }
+                                None => {}
+                            }
                         }
                         Message::DeviceRequest(request)
                             if matches!(request, kobo_protocol::DeviceRequest::TypeText { .. }) =>
@@ -4076,7 +5106,8 @@ fn host_applications(
                                     | kobo_protocol::DeviceRequest::ScanWifi
                                     | kobo_protocol::DeviceRequest::JoinWifi { .. }
                                     | kobo_protocol::DeviceRequest::DisconnectWifi
-                                        if !network_settled.load(AtomicOrdering::Acquire) =>
+                                        if !network_settled.load(AtomicOrdering::Acquire)
+                                            || RADIOS_RETURNING.load(AtomicOrdering::Acquire) =>
                                     {
                                         kobo_protocol::DeviceResult::Denied(
                                             kobo_protocol::DenyReason::Busy,
@@ -4119,7 +5150,13 @@ fn host_applications(
                                             kobo_protocol::DeviceResult::Denied(
                                                 kobo_protocol::DenyReason::Unsupported,
                                             ),
-                                            |bluetooth| bluetooth.set_enabled(*enabled),
+                                            // Turning on can restart the vendor
+                                            // service, which takes seconds.
+                                            |bluetooth| {
+                                                while_beating(watchdog, || {
+                                                    bluetooth.set_enabled(*enabled)
+                                                })
+                                            },
                                         )
                                     }
                                     kobo_protocol::DeviceRequest::ScanBluetooth => {
@@ -4691,6 +5728,15 @@ fn host_applications(
                             {
                                 tailscale.asked = true;
                             }
+                            // An export the owner made is copied where they
+                            // will look for it: the reader's own disk.
+                            if let kobo_protocol::StoreRequest::Save { key, value } = &request {
+                                if key == kobo_policy::exports::OFFER_KEY
+                                    && matches!(&result, kobo_protocol::StoreResult::Saved { .. })
+                                {
+                                    copy_export_to_disk(&apps[index], value, Path::new(LIBRARY));
+                                }
+                            }
                             reply(
                                 &mut apps[index],
                                 frame.request_id,
@@ -4724,21 +5770,29 @@ fn host_applications(
                         Message::Cancel { task } => apps[index].tasks.cancel(task),
                         Message::Exit => {
                             let gone = apps.remove(index);
+                            awake_holds.forget(&gone.name);
                             let ending = gone.path == home;
                             visited.push(format!(
                                 "{} closed after {} screens",
                                 gone.name, gone.painted
                             ));
                             let was_front = gone.id == front;
-                            stop_hosted(gone);
                             if ending {
+                                stop_hosted(gone);
                                 return Ok(finish(&apps, &visited, "the launcher was closed"));
                             }
                             if was_front {
                                 let Some(home_id) = id_of_path(&apps, &home) else {
+                                    stop_hosted(gone);
                                     return Ok(finish(&apps, &visited, "the launcher is gone"));
                                 };
-                                front = switch_to(
+                                // The launcher is drawn first and the
+                                // application cleared away after. Stopping it
+                                // joins its tasks, waits for the process to
+                                // end and removes its jail, and an application
+                                // that closes itself on Back held the panel on
+                                // its own last screen for all of that.
+                                let shown = switch_to(
                                     &mut apps,
                                     front,
                                     home_id,
@@ -4748,7 +5802,11 @@ fn host_applications(
                                     &mut panel,
                                     &home,
                                     &mut status,
-                                )?;
+                                );
+                                stop_hosted(gone);
+                                front = shown?;
+                            } else {
+                                stop_hosted(gone);
                             }
                         }
                         Message::Launch { name: wanted } => {
@@ -4841,22 +5899,160 @@ fn host_applications(
             }
             if power.state() == kobod::power::State::Preparing {
                 let source = kobo_hal::power_source::read();
-                let wake = if source.usb == Some(true) {
-                    Some(kobod::power::WakeReason::Usb)
-                } else if source.external == Some(true) {
-                    Some(kobod::power::WakeReason::Charging)
-                } else {
-                    None
-                };
+                let pressed = power.reason() == Some(kobod::power::SleepReason::PowerButton);
+                let wake = woken_by(source, pressed);
                 if let Some(effect) = wake.and_then(|reason| power.wake(reason)) {
                     apply_power_effect(&mut apps, effect)?;
                     last_activity = Instant::now();
                 }
-                let mut conditions = power_conditions(&apps, touch, source);
+                let mut conditions = power_conditions(&apps, touch, source, pressed);
                 if conditions.tasks_idle {
                     conditions.panel_idle = display.finish_pending().is_ok();
                 }
-                if let Some(effect) = power.poll(navigation_millis, conditions, false) {
+                let in_place = kobod::power::may_sleep_in_place(
+                    kernel_sleep.is_some(),
+                    in_place_spent,
+                    apps.iter().any(|app| app.shells.is_open()),
+                    kobo_hal::battery::detail()
+                        .and_then(|detail| detail.status)
+                        .as_deref(),
+                    source.external,
+                    source.usb,
+                )
+                .and_then(|()| kept_reachable());
+                // A cable, or the owner keeping the reader reachable, rules
+                // out the kernel's sleep but not resting, so neither sends
+                // the reader back to sleep under the stock software; on a
+                // Clara BW that is a restart.
+                let stays = matches!(
+                    in_place,
+                    Ok(())
+                        | Err(kobod::power::InPlace::NotOnBattery
+                            | kobod::power::InPlace::WifiKeptOn
+                            | kobod::power::InPlace::KeptAwake)
+                );
+                if let Some(effect) = power.poll(navigation_millis, conditions, stays) {
+                    if let (kobod::power::Effect::Enter { generation }, Some(kernel)) =
+                        (effect, kernel_sleep.as_ref())
+                    {
+                        if !power.entered(generation) {
+                            continue;
+                        }
+                        // On a cable the kernel is not asked at all: suspending
+                        // a MediaTek reader there is reported to hang it, and
+                        // with the battery being charged there is nothing a
+                        // real sleep would save. Nor while the owner keeps the
+                        // reader reachable, since sleeping takes it off the
+                        // network. The reader rests instead, and once neither
+                        // holds while it rests, it goes on to sleep properly.
+                        let rested = if free_to_sleep() {
+                            None
+                        } else {
+                            Some(rest_here(
+                                display,
+                                whole_screen,
+                                frontlight,
+                                watchdog,
+                                &events,
+                                &sender,
+                            ))
+                        };
+                        let slept_here = match rested {
+                            Some(Rested::Woke(rested)) => Slept::Rested(rested),
+                            Some(Rested::Stopping) => Slept::Wanted,
+                            None | Some(Rested::Free) => sleep_here(
+                                kernel,
+                                display,
+                                whole_screen,
+                                rested.is_some(),
+                                wifi.as_ref(),
+                                bluetooth.as_ref(),
+                                frontlight,
+                                watchdog,
+                                &events,
+                                &sender,
+                            ),
+                        };
+                        if !matches!(slept_here, Slept::Failed(_)) {
+                            // The sleeping picture is still on the panel, and
+                            // the planner believes the session's last frame
+                            // is. Forgetting that makes this one paint the
+                            // whole panel, and the status band is read again
+                            // first so the clock and battery are not the ones
+                            // from before the sleep.
+                            panel.forget();
+                            status.refresh();
+                            repaint(
+                                &mut apps,
+                                front,
+                                display,
+                                whole_screen,
+                                &mut surface,
+                                &mut panel,
+                                &home,
+                                &mut status,
+                            )?;
+                        }
+                        match slept_here {
+                            Slept::Woke(asleep, owner) => {
+                                println!("slept in place for {}", how_long(asleep));
+                                slept = true;
+                                wake_watch.woke(
+                                    u64::try_from(navigation_started.elapsed().as_millis())
+                                        .unwrap_or(u64::MAX),
+                                );
+                                if owner {
+                                    wake_watch.owner();
+                                }
+                                // Which of the kernel's wake sources woke it
+                                // is not known yet when the applications are
+                                // told, so they hear that the kernel did.
+                                if let Some(effect) = power.wake(kobod::power::WakeReason::Backend)
+                                {
+                                    apply_power_effect(&mut apps, effect)?;
+                                }
+                            }
+                            Slept::Rested(rested) => {
+                                println!("rested for {}", how_long(rested));
+                                slept = true;
+                                wake_watch.woke(
+                                    u64::try_from(navigation_started.elapsed().as_millis())
+                                        .unwrap_or(u64::MAX),
+                                );
+                                wake_watch.owner();
+                                if let Some(effect) = power.wake(kobod::power::WakeReason::Backend)
+                                {
+                                    apply_power_effect(&mut apps, effect)?;
+                                }
+                            }
+                            Slept::Wanted => {
+                                trace("the reader was used before it slept; staying awake");
+                                if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
+                                    apply_power_effect(&mut apps, effect)?;
+                                }
+                            }
+                            Slept::Failed(why) => {
+                                println!("could not sleep in place ({why}); handing back to sleep");
+                                return Ok(finish(
+                                    &apps,
+                                    &visited,
+                                    "saved app work; returning power ownership to the reader",
+                                ));
+                            }
+                        }
+                        // A rest on a cable keeps the clock running for as
+                        // long as the reader lies there, a night of charging
+                        // included, and the press that ends it is the owner
+                        // back, so the session limit starts again from here.
+                        last_activity = Instant::now();
+                        ceiling = last_activity + limits.ceiling;
+                        continue;
+                    }
+                    if let Err(why) = in_place {
+                        if kernel_sleep.is_some() {
+                            trace(&format!("not sleeping in place: {why:?}"));
+                        }
+                    }
                     if apply_power_effect(&mut apps, effect)? {
                         return Ok(finish(
                             &apps,
@@ -4876,8 +6072,11 @@ fn host_applications(
     result
 }
 
-/// Device entry remains reader handback until a kernel/profile combination is
-/// physically validated. The same SDK barrier still protects outstanding saves.
+/// Carries out a power decision. Entering kernel sleep is not one of them:
+/// the loop does that itself through `sleep_here`, where the radios, the
+/// light and the queued input are to hand, and only when the owner has
+/// chosen it on a reader where it was measured. Reaching it here would mean
+/// that choice was skipped.
 fn apply_power_effect(apps: &mut [Hosted], effect: kobod::power::Effect) -> Result<bool, String> {
     use kobod::power::Effect;
     trace(&format!("power effect {effect:?}"));
@@ -4900,10 +6099,503 @@ fn apply_power_effect(apps: &mut [Hosted], effect: kobod::power::Effect) -> Resu
         }
         Effect::Handback { .. } => return Ok(true),
         Effect::Enter { .. } => {
-            return Err("Kernel suspend has not been validated for this reader.".into())
+            return Err("Kernel sleep was decided without a sleep backend.".into())
         }
     }
     Ok(false)
+}
+
+/// How a sleep in place ended.
+enum Slept {
+    /// The kernel slept this long and woke, and whether the owner had
+    /// already touched, typed or pressed a button by the time it was awake.
+    Woke(Duration, bool),
+    /// On a cable the kernel was never asked: the reader rested, showing the
+    /// sleeping picture with the light off, for this long, until the power
+    /// button woke it.
+    Rested(Duration),
+    /// Somebody used the reader before the kernel was asked.
+    Wanted,
+    /// The radios would not go off or the kernel kept refusing. The reader is
+    /// handed back to sleep instead, as it was before sleeping in place.
+    Failed(String),
+}
+
+/// Whether radios switched off for a sleep are still being brought back.
+///
+/// The bringing back runs on a thread of its own so the panel answers the
+/// moment the reader wakes. Until it is done, a switch thrown in Settings
+/// would race it, and could be undone by it, so radio requests are answered
+/// busy meanwhile, as they are while the session's network recovery runs;
+/// and the next sleep waits for it rather than have it power a radio back
+/// on under the kernel.
+static RADIOS_RETURNING: AtomicBool = AtomicBool::new(false);
+
+/// How long the next sleep waits for the radios of the last one to settle.
+/// Long enough for an i.MX reader, where Wi-Fi comes back by loading its
+/// driver modules again before the reconnect is even asked for.
+const RADIOS_RETURN_WAIT: Duration = Duration::from_secs(60);
+
+/// How long Bluetooth may take to let go of its radio once switched off.
+const BLUETOOTH_RELEASE: Duration = Duration::from_secs(3);
+
+/// What a sleep switched off and has to put back.
+struct Switched {
+    radio: Option<kobo_hal::sleep::WifiRadio>,
+    /// The chip was powered. It is powered again on waking whatever the
+    /// owner's switch says, because the switch needs the interface there to
+    /// work at all.
+    wifi_powered: bool,
+    /// The owner's own Wi-Fi switch was on: only then is the interface
+    /// raised and the supplicant asked to reconnect.
+    wifi_enabled: bool,
+    bluetooth_enabled: bool,
+}
+
+impl Switched {
+    fn restore(
+        self,
+        wifi: Option<kobo_hal::wifi::Wifi>,
+        bluetooth: Option<kobo_hal::bluetooth::Bluetooth>,
+    ) {
+        if let (true, Some(radio)) = (self.wifi_powered, self.radio) {
+            match radio.power_up() {
+                Ok(()) => {
+                    if let (true, Some(wifi)) = (self.wifi_enabled, wifi) {
+                        reconnect_after_sleep(&wifi);
+                    }
+                }
+                Err(error) => trace(&format!("Wi-Fi did not come back after sleep: {error}")),
+            }
+        }
+        if let (true, Some(bluetooth)) = (self.bluetooth_enabled, bluetooth) {
+            let _ = bluetooth.set_enabled(true);
+        }
+    }
+}
+
+/// Puts the kernel to sleep with the session still holding the panel, and
+/// returns once it has woken.
+///
+/// The applications have already saved. Both halves of the shared radio go
+/// off first and are proved off, because either one left on wakes the kernel
+/// within milliseconds; a radio whose state cannot be read counts as on, and
+/// the reader is handed back to sleep instead. The front light goes off so a
+/// reader asleep in a bag is not lit. The sleeping picture goes up first, and
+/// the caller repaints the session's screen once the reader is awake.
+///
+/// Before every request to the kernel the cable is looked for again, because
+/// suspending this chip on a cable is reported to hang it, and the seconds
+/// spent switching radios off are long enough to plug one in. A developer
+/// session that starts holding the reader awake in those seconds stops the
+/// sleep the same way.
+///
+/// Everything comes back on a thread of its own once the kernel returns, so
+/// the panel answers the owner at once while Wi-Fi takes its two seconds.
+///
+/// Input or a request to stop that arrives on the way down abandons the
+/// sleep. Input waiting once the reader is awake again is the owner waking
+/// it, and is spent on that.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is a separate piece of hardware"
+)]
+fn sleep_here(
+    kernel: &kobo_hal::sleep::KernelSleep,
+    display: &DisplaySession,
+    whole_screen: Rect,
+    picture_up: bool,
+    wifi: Option<&kobo_hal::wifi::Wifi>,
+    bluetooth: Option<&kobo_hal::bluetooth::Bluetooth>,
+    frontlight: Option<&kobo_hal::frontlight::Frontlight>,
+    watchdog: &Watchdog,
+    events: &mpsc::Receiver<Event>,
+    sender: &Sender<Event>,
+) -> Slept {
+    let waited = Instant::now();
+    while RADIOS_RETURNING.load(AtomicOrdering::Acquire) {
+        if waited.elapsed() >= RADIOS_RETURN_WAIT {
+            return Slept::Failed("the radios from the last sleep had not come back".to_owned());
+        }
+        watchdog.beat();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    watchdog.beat();
+    // On i.MX the Bluetooth chip is attached by a program the runtime does
+    // not run, so once off it could not be brought back. Found before the
+    // sleeping picture goes up, so a reader that will hand back instead
+    // never shows it.
+    if matches!(kernel.family(), kobo_hal::sleep::Family::Imx { .. })
+        && kobo_hal::sleep::bluetooth_held() != Some(false)
+    {
+        return Slept::Failed(
+            "Bluetooth is on, and this reader could not bring it back after sleeping".to_owned(),
+        );
+    }
+    if !picture_up {
+        show_sleeping(display, whole_screen);
+    }
+    watchdog.beat();
+    let radio = kernel.wifi_radio();
+    let Some(wifi_powered) = radio
+        .as_ref()
+        .map_or(Some(false), kobo_hal::sleep::WifiRadio::powered)
+    else {
+        return Slept::Failed("the Wi-Fi radio's state could not be read".to_owned());
+    };
+    let switched = Switched {
+        wifi_enabled: wifi_powered
+            && wifi.is_some_and(|wifi| {
+                matches!(
+                    wifi.state(),
+                    kobo_protocol::DeviceResult::Wifi { enabled: true, .. }
+                )
+            }),
+        bluetooth_enabled: bluetooth.is_some_and(|bluetooth| {
+            matches!(
+                bluetooth.state(),
+                kobo_protocol::DeviceResult::Bluetooth { enabled: true, .. }
+            )
+        }),
+        radio,
+        wifi_powered,
+    };
+    let light = frontlight.and_then(kobo_hal::frontlight::Frontlight::percent);
+    let comes_back = {
+        let wifi = wifi.cloned();
+        let bluetooth = bluetooth.cloned();
+        move |switched: Switched| {
+            RADIOS_RETURNING.store(true, AtomicOrdering::Release);
+            std::thread::spawn(move || {
+                switched.restore(wifi, bluetooth);
+                RADIOS_RETURNING.store(false, AtomicOrdering::Release);
+            })
+        }
+    };
+    if let Err(why) = radios_down(&switched, wifi, bluetooth, watchdog) {
+        let _ = comes_back(switched).join();
+        return Slept::Failed(why);
+    }
+    if let (Some(frontlight), Some(_)) = (frontlight, light) {
+        let _ = frontlight.set(0);
+    }
+    trace("radios off; asking the kernel to sleep");
+    let slept = kernel.enter(
+        |pause| {
+            watchdog.beat();
+            std::thread::sleep(pause);
+            watchdog.beat();
+        },
+        || input_waiting(events, sender) || !on_battery() || kept_reachable().is_err(),
+    );
+    watchdog.beat();
+    if let (Some(frontlight), Some(percent)) = (frontlight, light) {
+        let _ = frontlight.set(percent);
+    }
+    match slept {
+        Ok(asleep) => {
+            comes_back(switched);
+            Slept::Woke(asleep, input_waiting(events, sender))
+        }
+        Err(kobo_hal::sleep::SleepError::Interrupted) => {
+            comes_back(switched);
+            Slept::Wanted
+        }
+        Err(error) => {
+            let _ = comes_back(switched).join();
+            Slept::Failed(error.to_string())
+        }
+    }
+}
+
+/// How long Wi-Fi is given to take the reconnect and associate after a sleep.
+/// It took about two seconds when measured; the rest is for a busy network.
+const WIFI_RETURN: Duration = Duration::from_secs(20);
+
+/// Asks the supplicant to reconnect once the radio is back, and keeps asking
+/// until it has.
+///
+/// The supplicant refuses a reconnect while it still has the interface down
+/// as disabled, and it only notices the interface is back a moment after the
+/// interface reappears. A single request sent into that moment was refused,
+/// the refusal went unread, and because the sleep had told it to disconnect
+/// it then stayed disconnected: after a one-second sleep on a Clara BW, Wi-Fi
+/// read "searching" for the next half hour. So the request is repeated until
+/// it is taken, then the association is waited for, and a supplicant that
+/// took it and still has not associated gets the same recovery a session
+/// start does.
+fn reconnect_after_sleep(wifi: &kobo_hal::wifi::Wifi) {
+    let deadline = Instant::now() + WIFI_RETURN;
+    while matches!(
+        wifi.set_enabled(true),
+        kobo_protocol::DeviceResult::Failed(_)
+    ) {
+        if Instant::now() >= deadline {
+            trace("Wi-Fi would not take the reconnect after sleep");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    while !wifi.associated().unwrap_or(false) {
+        if Instant::now() >= deadline {
+            trace("Wi-Fi took the reconnect after sleep but did not associate; recovering");
+            if let Err(error) = wifi.recover_association() {
+                trace(&format!(
+                    "the Wi-Fi recovery after sleep was not accepted: {error:?}"
+                ));
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// How a rest on the cable ended.
+enum Rested {
+    /// The power button was pressed, after this long.
+    Woke(Duration),
+    /// The cable came out, or the hold keeping the reader reachable ended,
+    /// so it can now sleep properly.
+    Free,
+    /// The runtime was asked to stop, and the request is waiting for the
+    /// loop.
+    Stopping,
+}
+
+/// How many events for the loop a rest holds before it gives up and wakes,
+/// so an application that keeps talking cannot grow the queue without end.
+/// A resting reader's applications have been told it is going to sleep and
+/// are expected to be quiet.
+const REST_HOLD_LIMIT: usize = 4096;
+
+/// How often a rest looks at the cable and at what keeps the reader
+/// reachable.
+const REST_LOOK: Duration = Duration::from_secs(2);
+
+/// Rests without the kernel: the sleeping picture, the light off, touch and
+/// page buttons ignored, until the power button is pressed or the reader is
+/// free to sleep properly.
+///
+/// For a reader on a cable, because suspending a `MediaTek` reader there is
+/// reported to hang it, and the battery is being charged anyway. And for one
+/// the owner is keeping reachable, with always-on Wi-Fi or a developer hold,
+/// because sleeping would take it off the network. Before this, a press of
+/// the power button in either case handed the reader back to the stock
+/// software to sleep, which on a Clara BW meant restarting it, and a restart
+/// also dropped the hold it was meant to honour.
+///
+/// The loop is paused, as it is while the kernel sleeps. What arrives for it
+/// meanwhile other than input is held and given back in order when the rest
+/// ends. The press that ends it is used up here, and so is its release, so
+/// neither reaches the loop as a new request to sleep. The radios stay as
+/// they are, so a reader set to keep Wi-Fi on keeps it.
+fn rest_here(
+    display: &DisplaySession,
+    whole_screen: Rect,
+    frontlight: Option<&kobo_hal::frontlight::Frontlight>,
+    watchdog: &Watchdog,
+    events: &mpsc::Receiver<Event>,
+    sender: &Sender<Event>,
+) -> Rested {
+    show_sleeping(display, whole_screen);
+    let light = frontlight.and_then(kobo_hal::frontlight::Frontlight::percent);
+    if let (Some(frontlight), Some(_)) = (frontlight, light) {
+        let _ = frontlight.set(0);
+    }
+    trace("on a cable; resting instead of asking the kernel to sleep");
+    let started = Instant::now();
+    let mut kept = Vec::new();
+    let mut looked = Instant::now();
+    let ended = loop {
+        watchdog.beat();
+        match events.recv_timeout(Duration::from_millis(500)) {
+            Ok(Event::Gpio(GpioEvent::Button {
+                button: gpio::Button::Power,
+                pressed: true,
+            })) => {
+                let rested = started.elapsed();
+                let until = Instant::now() + Duration::from_secs(2);
+                while let Some(left) = until.checked_duration_since(Instant::now()) {
+                    match events.recv_timeout(left) {
+                        Ok(Event::Gpio(GpioEvent::Button {
+                            button: gpio::Button::Power,
+                            pressed: false,
+                        }))
+                        | Err(_) => break,
+                        Ok(Event::Touch(_) | Event::Key(_) | Event::Gpio(_)) => {}
+                        Ok(other) => kept.push(other),
+                    }
+                }
+                break Rested::Woke(rested);
+            }
+            Ok(Event::Touch(_) | Event::Key(_) | Event::Gpio(_))
+            | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Event::Stopping(number)) => {
+                kept.push(Event::Stopping(number));
+                break Rested::Stopping;
+            }
+            Ok(other) => {
+                kept.push(other);
+                if kept.len() >= REST_HOLD_LIMIT {
+                    trace("an application kept talking while the reader rested; waking");
+                    break Rested::Woke(started.elapsed());
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break Rested::Stopping,
+        }
+        if looked.elapsed() >= REST_LOOK {
+            looked = Instant::now();
+            if free_to_sleep() {
+                break Rested::Free;
+            }
+        }
+    };
+    if let (Some(frontlight), Some(percent)) = (frontlight, light) {
+        let _ = frontlight.set(percent);
+    }
+    for event in kept {
+        let _ = sender.send(event);
+    }
+    ended
+}
+
+/// Puts the sleeping picture on the panel and waits for it to land.
+///
+/// E Ink holds its last image without power, so this is what the reader shows
+/// for as long as it sleeps. It goes up before the radios go down rather than
+/// after, so the display driver has had the whole of that, and the settle that
+/// follows, to finish the update and power the panel off: the kernel on a
+/// MediaTek-chip reader refuses to suspend while the panel is still powered.
+///
+/// A fresh planner, as for the restart notice, so the whole panel is drawn
+/// rather than diffed against the session's last frame. A paint that fails
+/// is only logged: the reader still sleeps, showing what it showed before.
+fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
+    let mut surface = Surface::new(
+        usize::try_from(whole_screen.width).unwrap_or(0),
+        usize::try_from(whole_screen.height).unwrap_or(0),
+    );
+    let colour = display.colour().is_some();
+    let chosen = chosen_sleeping_picture(&app_data_root("settings")).or_else(|| {
+        default_sleeping_picture(
+            &app_data_root("settings"),
+            surface.width,
+            surface.height,
+            colour,
+        )
+    });
+    if !chosen.as_ref().is_some_and(|picture| {
+        let place = kobo_ui::LogoPlace::from_kept(
+            fs::read(Path::new(COBALT_ROOT).join(SLEEPING_LOGO_FILE))
+                .ok()
+                .as_deref(),
+        );
+        kobo_ui::draw_chosen(&mut surface, picture, colour, place)
+    }) {
+        kobo_ui::draw_sleeping(&mut surface, colour);
+    }
+    if let Err(why) =
+        Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)
+    {
+        trace(&format!("the sleeping picture was not shown: {why}"));
+        return;
+    }
+    let _ = display.finish_pending();
+}
+
+/// Switches off what `switched` found on, and proves it off.
+fn radios_down(
+    switched: &Switched,
+    wifi: Option<&kobo_hal::wifi::Wifi>,
+    bluetooth: Option<&kobo_hal::bluetooth::Bluetooth>,
+    watchdog: &Watchdog,
+) -> Result<(), String> {
+    match kobo_hal::sleep::bluetooth_held() {
+        Some(false) => {}
+        None => return Err("Bluetooth's state could not be read".to_owned()),
+        Some(true) => {
+            let Some(bluetooth) = bluetooth else {
+                return Err("Bluetooth is on and cannot be switched off here".to_owned());
+            };
+            if let kobo_protocol::DeviceResult::Failed(error) = bluetooth.set_enabled(false) {
+                return Err(format!("Bluetooth would not switch off: {error:?}"));
+            }
+            let asked = Instant::now();
+            while kobo_hal::sleep::bluetooth_held() != Some(false) {
+                if asked.elapsed() >= BLUETOOTH_RELEASE {
+                    return Err("Bluetooth kept its radio after switching off".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    watchdog.beat();
+    if let (true, Some(radio)) = (switched.wifi_powered, switched.radio.as_ref()) {
+        if let (true, Some(wifi)) = (switched.wifi_enabled, wifi) {
+            let _ = wifi.set_enabled(false);
+        }
+        radio
+            .power_down()
+            .map_err(|error| format!("Wi-Fi would not go off: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Whether the owner has set anything that keeps the reader reachable, read
+/// afresh. A file that cannot be read sets nothing.
+fn kept_reachable() -> Result<(), kobod::power::InPlace> {
+    kobod::power::kept_reachable(
+        &fs::read_to_string(kobod::power::READER_SETTINGS).unwrap_or_default(),
+        &fs::read_to_string(kobod::power::WAKE_LOCKS).unwrap_or_default(),
+    )
+}
+
+/// Whether the reader may sleep properly now: on its battery alone, with
+/// nothing the owner set keeping it reachable.
+fn free_to_sleep() -> bool {
+    on_battery() && kept_reachable().is_ok()
+}
+
+/// Whether the reader is still on its battery alone, read afresh.
+fn on_battery() -> bool {
+    let source = kobo_hal::power_source::read();
+    kobod::power::may_sleep_in_place(
+        true,
+        false,
+        false,
+        kobo_hal::battery::detail()
+            .and_then(|detail| detail.status)
+            .as_deref(),
+        source.external,
+        source.usb,
+    )
+    .is_ok()
+}
+
+/// Whether the owner has touched, typed or pressed a button, or the process
+/// has been asked to stop, since the loop last looked. Input is discarded;
+/// everything else waiting for the loop is put back for it, in order, the
+/// request to stop included: an application's frame or a stop must not be
+/// lost to a sleep, and a stop must not wait under a sleeping kernel.
+fn input_waiting(events: &mpsc::Receiver<Event>, sender: &Sender<Event>) -> bool {
+    let mut kept = Vec::new();
+    let mut input = false;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            Event::Touch(_) | Event::Key(_) | Event::Gpio(GpioEvent::Button { .. }) => {
+                input = true;
+            }
+            Event::Stopping(number) => {
+                input = true;
+                kept.push(Event::Stopping(number));
+            }
+            other => kept.push(other),
+        }
+    }
+    for event in kept {
+        let _ = sender.send(event);
+    }
+    input
 }
 
 fn begin_power(
@@ -4938,21 +6630,70 @@ fn audio_library_source(id: &str) -> Option<kobo_hal::audio::Source> {
     })
 }
 
+/// What stands in the way of the reader being handed back.
+///
+/// `pressed` is the owner pressing the power button. A cable, a charger and
+/// an open shell are reasons not to put the kernel to sleep, and reasons to
+/// leave a reader alone that nobody has touched for an hour. They are not
+/// reasons to ignore the button: this host only ever hands the reader back,
+/// which a cable does not get in the way of, and a press that did nothing on
+/// a reader that was charging, or that had a shell left open behind another
+/// application, gave no sign of why. The applications still save first, and
+/// a touch in the middle of the press still holds it off.
 fn power_conditions(
     apps: &[Hosted],
     touch: &TouchSink,
     source: kobo_hal::power_source::Observation,
+    pressed: bool,
 ) -> kobod::power::Conditions {
+    let (charging, usb_attached, terminal_open) =
+        held_off_by(source, apps.iter().any(|app| app.shells.is_open()), pressed);
     kobod::power::Conditions {
-        charging: source.external != Some(false),
-        // This observation describes USB power, not mass-storage ownership.
-        // Unknown USB cannot authorize kernel sleep; this host only hands back.
-        usb_attached: source.usb == Some(true),
+        charging,
+        usb_attached,
         keep_awake_until: 0, // KeepAwake is not a declared native backend.
-        terminal_open: apps.iter().any(|app| app.shells.is_open()),
+        terminal_open,
         input_quiet: touch.1.is_quiet(),
         panel_idle: false, // Replaced only after the display completion fence.
         tasks_idle: apps.iter().all(|app| app.tasks.is_quiescent()),
+    }
+}
+
+/// Whether a charger, a cable or an open shell holds a handback off, in that
+/// order. None of them holds off a press of the power button.
+fn held_off_by(
+    source: kobo_hal::power_source::Observation,
+    shell_open: bool,
+    pressed: bool,
+) -> (bool, bool, bool) {
+    if pressed {
+        return (false, false, false);
+    }
+    (
+        source.external != Some(false),
+        // This observation describes USB power, not mass-storage ownership.
+        // Unknown USB cannot authorize kernel sleep; this host only hands back.
+        source.usb == Some(true),
+        shell_open,
+    )
+}
+
+/// What plugging the reader in does to a handback that is still waiting on
+/// its applications. A reader that was going idle has been picked up again,
+/// so the attempt is dropped and the applications are told why. A press of
+/// the power button is not undone by the cable it was pressed beside.
+fn woken_by(
+    source: kobo_hal::power_source::Observation,
+    pressed: bool,
+) -> Option<kobod::power::WakeReason> {
+    if pressed {
+        None
+    } else if source.usb == Some(true) {
+        Some(kobod::power::WakeReason::Usb)
+    } else if source.external == Some(true) {
+        Some(kobod::power::WakeReason::Charging)
+    } else {
+        None
     }
 }
 
@@ -5008,7 +6749,15 @@ fn switch_to(
     let Some(index) = index_of(apps, wanted) else {
         return Ok(front);
     };
+    // Whatever brought another application forward, the list of them has
+    // done its work or been overtaken. If it was drawn, it is what the
+    // surface holds, and the picture of the application under it was taken
+    // when it was drawn over.
+    let covered = status.switcher.take().is_some_and(|open| open.drawn());
     if let Some(previous) = index_of(apps, front) {
+        if !covered {
+            picture_of(&mut apps[previous], surface);
+        }
         // A lifecycle notification starts the callback asynchronously. It is
         // not an acknowledgement that the application's saves have finished.
         apps[previous].send(Message::Lifecycle(Lifecycle::Background))?;
@@ -5069,6 +6818,28 @@ fn repaint(
     home: &Path,
     status: &mut StatusSource,
 ) -> Result<(), String> {
+    // While the list of open applications is drawn it is what is on the
+    // panel, so everything that repaints for its own reason, the band's new
+    // reading among them, repaints the list and not the application under it.
+    if let Some(open) = status.switcher.take() {
+        let drawn = if open.drawn() {
+            Some(draw_switcher(
+                &open,
+                apps,
+                display,
+                whole_screen,
+                surface,
+                panel,
+                status,
+            ))
+        } else {
+            None
+        };
+        status.switcher = Some(open);
+        if let Some(drawn) = drawn {
+            return drawn;
+        }
+    }
     let Some(index) = index_of(apps, id) else {
         return Ok(());
     };
@@ -5097,6 +6868,262 @@ fn repaint(
     Ok(())
 }
 
+/// The list of open applications as it is drawn and as a finger on it is
+/// resolved: the screen, the runtime's decoration for it, and the panel it is
+/// laid out for. One function for the reason [`shown_screen`] is one.
+///
+/// Held the way the application it was opened over is held, so somebody
+/// reading sideways is not asked to turn their head to change application.
+/// It has the band and nothing else of the runtime's: no way back, because
+/// it is not a place, and no notice card, which waits until it is gone.
+fn switcher_page(
+    open: &kobod::switcher::Switcher,
+    apps: &[Hosted],
+    display: &DisplaySession,
+    status: &mut StatusSource,
+) -> (Screen, Chrome, kobo_ui::Orientation, kobo_ui::LandscapeTurn) {
+    let (orientation, turn) = index_of(apps, open.front()).map_or(
+        (
+            kobo_ui::Orientation::Portrait,
+            kobo_ui::LandscapeTurn::Clockwise,
+        ),
+        |index| (apps[index].orientation, apps[index].landscape_turn),
+    );
+    let screen = open.screen(&crate::device_metrics().oriented(orientation));
+    let chrome = Chrome::for_screen(&screen, true, Some(status.get().clone()))
+        .with_appearance(appearance_of(display));
+    (screen, chrome, orientation, turn)
+}
+
+/// Paints the list of open applications over whatever is on the panel.
+fn draw_switcher(
+    open: &kobod::switcher::Switcher,
+    apps: &[Hosted],
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &mut Surface,
+    panel: &mut Painter,
+    status: &mut StatusSource,
+) -> Result<(), String> {
+    let (screen, chrome, orientation, turn) = switcher_page(open, apps, display, status);
+    kobo_ui::render_oriented_with_turn(
+        &screen,
+        &metrics_for(&screen),
+        &chrome,
+        open,
+        surface,
+        None,
+        orientation,
+        turn,
+    );
+    panel.paint(display, whole_screen, surface)
+}
+
+/// Carries out what the switcher decided, and says which application is in
+/// front afterwards.
+///
+/// Putting the list away is a repaint of the application it covered, from
+/// the screen the runtime already holds. When nothing was drawn, because the
+/// shortcut was let go inside its grace, there is nothing to put away and
+/// going to the other application is the one refresh the press costs.
+#[allow(clippy::too_many_arguments)]
+fn settle_switcher(
+    outcome: kobod::switcher::Outcome,
+    apps: &mut [Hosted],
+    front: u64,
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &mut Surface,
+    panel: &mut Painter,
+    home: &Path,
+    status: &mut StatusSource,
+) -> Result<u64, String> {
+    use kobod::switcher::Outcome;
+    match outcome {
+        Outcome::Nothing => Ok(front),
+        Outcome::Draw => {
+            repaint(
+                apps,
+                front,
+                display,
+                whole_screen,
+                surface,
+                panel,
+                home,
+                status,
+            )?;
+            Ok(front)
+        }
+        Outcome::Switch(wanted) if wanted != front && index_of(apps, wanted).is_some() => {
+            switch_to(
+                apps,
+                front,
+                wanted,
+                display,
+                whole_screen,
+                surface,
+                panel,
+                home,
+                status,
+            )
+        }
+        Outcome::Switch(_) | Outcome::PutAway => {
+            if status.switcher.take().is_some_and(|open| open.drawn()) {
+                repaint(
+                    apps,
+                    front,
+                    display,
+                    whole_screen,
+                    surface,
+                    panel,
+                    home,
+                    status,
+                )?;
+            }
+            Ok(front)
+        }
+    }
+}
+
+/// Takes a finger's mark off the surface before a key changes what is on the
+/// panel, so a control held down when the shortcut was pressed is not in the
+/// picture taken of its application, and the finger lifting later does not
+/// invert a patch of whatever was drawn since.
+fn lift_press(
+    pressed: &mut Option<(kobo_ui::Rect, kobo_ui::DisplayMetrics, FeedbackKind)>,
+    surface: &mut Surface,
+) {
+    if let Some((rect, metrics, _)) = pressed.take() {
+        surface.invert_press(rect, &metrics);
+    }
+}
+
+/// The applications that are running, as the switcher lists them.
+fn running(apps: &[Hosted], home: &Path) -> Vec<kobod::switcher::Running<Instant>> {
+    apps.iter()
+        .map(|app| kobod::switcher::Running {
+            id: app.id,
+            title: kobod::switcher::title(&app.name, app.label.as_deref(), app.screen.as_ref()),
+            used: app.used,
+            home: app.path == home,
+            preview: app.preview.clone(),
+        })
+        .collect()
+}
+
+/// Takes the small picture of the application in front from the surface,
+/// which holds what that application has on the panel.
+///
+/// The one pass over the surface a change of application costs. Nothing is
+/// taken from an application that has drawn nothing, whose place on the
+/// surface still holds whatever was there before it.
+fn picture_of(app: &mut Hosted, surface: &Surface) -> Option<Arc<kobod::switcher::Preview>> {
+    if app.painted == 0 {
+        return None;
+    }
+    let preview = Arc::new(kobod::switcher::Preview::of(
+        surface,
+        app.orientation,
+        app.landscape_turn,
+    ));
+    app.preview = Some(Arc::clone(&preview));
+    app.redrawn = false;
+    Some(preview)
+}
+
+/// Takes the picture again of an application that has drawn since its last
+/// one without being on the panel, by drawing what it now shows onto the
+/// surface. Only ever called on the way to drawing the list of open
+/// applications over that surface, so nothing of this reaches the panel.
+///
+/// The one render the list costs beyond its own, and only for an
+/// application whose picture would otherwise be of a screen it has left:
+/// the launcher's card showing "Starting" for the application its owner is
+/// now trying to leave would be worse than no picture. A press let go inside
+/// its grace never comes here.
+fn picture_redrawn(
+    app: &mut Hosted,
+    home: &Path,
+    display: &DisplaySession,
+    surface: &mut Surface,
+    status: &mut StatusSource,
+) -> Option<Arc<kobod::switcher::Preview>> {
+    let screen = visible(app)?;
+    let chrome = chrome_for(&screen, app.path == home, status, appearance_of(display));
+    let screen = shown_screen(app, screen, &chrome);
+    kobo_ui::render_oriented_with_turn(
+        &screen,
+        &metrics_for(&screen),
+        &chrome,
+        &app.pictures,
+        surface,
+        None,
+        app.orientation,
+        app.landscape_turn,
+    );
+    let preview = Arc::new(kobod::switcher::Preview::of(
+        surface,
+        app.orientation,
+        app.landscape_turn,
+    ));
+    app.preview = Some(Arc::clone(&preview));
+    app.redrawn = false;
+    Some(preview)
+}
+
+/// Turns the page of the application on the panel, for a page button or for
+/// a key standing in for one.
+///
+/// A screen that declares its page turns gets the declared action, exactly as
+/// if the side zone had been tapped, so a book, a shelf and a catalogue all
+/// page without knowing buttons exist. The layout is consulted rather than
+/// the screen because an overlay takes the page turns away, and a press while
+/// a dialog is up must not turn the page underneath it: the reader is
+/// answering the dialog. Only a screen that genuinely declares nothing
+/// receives the raw intent, as `Message::PageTurn`.
+fn turn_page(
+    app: &mut Hosted,
+    home: &Path,
+    status: &mut StatusSource,
+    display: &DisplaySession,
+    forward: bool,
+) -> Result<(), String> {
+    let at_home = app.path == home;
+    let message = match app.screen.as_ref() {
+        Some(current) => {
+            // The chrome the frame was drawn with, for the same reason
+            // `action_for` uses it: laying out with a different one resolves
+            // the press against a screen the reader cannot see.
+            let chrome = chrome_for(current, at_home, status, appearance_of(display));
+            let shown = shown_screen(app, current.clone(), &chrome);
+            page_key_message(&shown, &chrome, forward)
+        }
+        // Nothing painted yet, so there is nothing to resolve against and
+        // the application hears the raw intent.
+        None => Some(kobo_protocol::Message::PageTurn { forward }),
+    };
+    if let Some(message) = message {
+        app.send(message)?;
+    }
+    Ok(())
+}
+
+/// Where Escape takes the application on the panel, which is where a tap on
+/// the way back would: see [`kobod::switcher::escape`]. `None` on a screen
+/// that has no way back to tap.
+fn escape_route(
+    app: &Hosted,
+    home: &Path,
+    status: &mut StatusSource,
+    display: &DisplaySession,
+) -> Option<kobod::navigation::BackRoute> {
+    let current = app.screen.as_ref()?;
+    let chrome = chrome_for(current, app.path == home, status, appearance_of(display));
+    let shown = shown_screen(app, current.clone(), &chrome);
+    let layout = shown.layout_with(&metrics_for(&shown).oriented(app.orientation), &chrome);
+    kobod::switcher::escape(&shown, &layout, &chrome)
+}
+
 /// Sends the launcher the notices as they now stand. `open` asks it to show
 /// the list, because the owner tapped a card that stood for several.
 fn tell_launcher(
@@ -5113,6 +7140,32 @@ fn tell_launcher(
     }
     let list = notices.list(Path::new(LIBRARY), open, notice_mark);
     apps[index].send(Message::Notices(list))
+}
+
+/// Puts a readable copy of the export `app` just offered in the `Cobalt`
+/// folder on the reader's disk, in a folder named for the app, so the owner
+/// finds it when they connect the reader to a computer by USB.
+///
+/// The offer still goes to a paired computer as before; this copy is in
+/// addition to it, and failing to make it changes nothing else.
+fn copy_export_to_disk(app: &Hosted, offer: &[u8], disk: &Path) {
+    let Some(shelf) = app.shelf.root() else {
+        return;
+    };
+    let title = match app.name.as_str() {
+        "books" => "Books".to_owned(),
+        name => crate::app_store::installed(Path::new(COBALT_ROOT))
+            .ok()
+            .and_then(|installed| installed.into_iter().find(|entry| entry.id == name))
+            .map_or_else(|| name.to_owned(), |entry| entry.title),
+    };
+    let folder = disk
+        .join(kobo_policy::exports::DISK_FOLDER)
+        .join(kobo_policy::exports::disk_name(&title));
+    match kobo_policy::exports::copy_to_disk(offer, shelf, &folder) {
+        Ok(copy) => println!("export from {} copied to {}", app.name, copy.display()),
+        Err(error) => println!("export from {} not copied to the disk: {error}", app.name),
+    }
 }
 
 /// The mark a notice from `app` wears: a built-in application's own, else a
@@ -5175,7 +7228,7 @@ fn app_link_result(
     result.unwrap_or_else(kobo_protocol::DeviceResult::Failed)
 }
 
-/// What this build is running on, read from the hardware right now.
+/// What this build is running on, as the hardware itself reports it.
 ///
 /// `None` when the probe finds no matching profile, which is what happens on
 /// a development host; the policy's simulator answer stands there, and its
@@ -5183,7 +7236,23 @@ fn app_link_result(
 /// come from the same files the startup identification read, so a value that
 /// is missing here was missing there too and is shown as absent rather than
 /// invented.
+///
+/// Probed once and kept. None of it can change while the runtime is up, and
+/// the launcher asks every time it is handed the panel, so probing each time
+/// walked sysfs, queried the framebuffer and opened the touch node on the one
+/// thread that answers touches, right after every return to the launcher. A
+/// probe that fails is not kept, so a reader that could not be read at first
+/// is asked again.
 fn read_identity() -> Option<kobo_protocol::DeviceIdentity> {
+    static KEPT: std::sync::OnceLock<kobo_protocol::DeviceIdentity> = std::sync::OnceLock::new();
+    if let Some(identity) = KEPT.get() {
+        return Some(identity.clone());
+    }
+    let identity = probe_identity()?;
+    Some(KEPT.get_or_init(|| identity).clone())
+}
+
+fn probe_identity() -> Option<kobo_protocol::DeviceIdentity> {
     let snapshot = kobo_hal::probe_device().ok()?;
     let profile = kobo_profile::identify_profile(&snapshot)?;
     Some(kobo_protocol::DeviceIdentity {
@@ -5458,14 +7527,20 @@ fn start_application(
     // manifest cannot leave an unowned child and jail behind. A Store app is
     // admitted from one read of its binary: the bytes its signature vouches
     // for are the bytes the jail receives.
-    let (declared, verified) = if path.starts_with(Path::new(COBALT_ROOT).join("apps")) {
+    let (declared, verified, label) = if path.starts_with(Path::new(COBALT_ROOT).join("apps")) {
         let admitted = crate::app_store::admit(Path::new(COBALT_ROOT), &expected_name)?;
-        (admitted.declared, Some(admitted.binary))
+        (
+            admitted.declared,
+            Some(admitted.binary),
+            Some(admitted.label),
+        )
     } else if let Some(declared) = crate::app_store::builtin_declared(&expected_name) {
-        (declared, None)
+        (declared, None, None)
     } else {
-        (Declared::all(), None)
+        (Declared::all(), None, None)
     };
+    let label =
+        label.or_else(|| crate::app_store::builtin_label(&expected_name).map(str::to_owned));
     let admitted_after = opening.elapsed();
     let identity_slot =
         identity_slot_for(apps.iter().filter_map(|app| app.identity_slot), *next_id);
@@ -5610,7 +7685,18 @@ fn start_application(
         // the one place a reinstall does not wipe. An application that never
         // saves creates nothing here.
         store: kobo_policy::store::Store::new(Path::new(STATE_ROOT).join(&name)),
-        shelf: kobo_policy::shelf::Shelf::new(shelf_root),
+        shelf: if name == "settings" {
+            // Settings offers Frame's photos and the pictures Cobalt ships
+            // as the sleeping picture, so it reads both, and only reads them.
+            kobo_policy::shelf::Shelf::new(shelf_root)
+                .with_window(SETTINGS_FRAME_WINDOW, Path::new(DATA_ROOT).join("frame"))
+                .with_window(
+                    SETTINGS_SHIPPED_WINDOW,
+                    Path::new(COBALT_ROOT).join(SHIPPED_WALLPAPERS),
+                )
+        } else {
+            kobo_policy::shelf::Shelf::new(shelf_root)
+        },
         name,
         path: path.to_path_buf(),
         jail,
@@ -5628,8 +7714,12 @@ fn start_application(
         started: opening,
         used: Instant::now(),
         typing: None,
+        asking_awake: None,
         listening: false,
         watching_hold: false,
+        label,
+        preview: None,
+        redrawn: false,
     });
     Ok(id)
 }
@@ -6289,6 +8379,32 @@ fn timeline(line: &str) {
     trace(line);
 }
 
+/// Puts back the Wi-Fi and sleep settings an older `kobo setup` changed, once
+/// per reader. See [`kobod::reader_settings`].
+///
+/// Most readers set up that way update over the air and never meet setup
+/// again, so the runtime is the one place that reaches them. It runs with the
+/// stock reader stopped, because the stock reader writes its settings file
+/// itself and could write its own copy over an edit made under it. It reads
+/// the file only when it next starts, so nothing changes for it until
+/// this session ends, and the runtime's own check for a reader kept on Wi-Fi
+/// reads the file afresh at each sleep and sees the change at once.
+fn restore_settings_setup_changed() {
+    match kobod::reader_settings::restore_after_setup(Path::new(LIBRARY)) {
+        Ok(None) => {}
+        Ok(Some(changed)) if changed.is_empty() => timeline(
+            "settings: the setup record is gone; the owner had already changed what it set",
+        ),
+        Ok(Some(changed)) => timeline(&format!(
+            "settings: put back what an earlier setup changed: {}",
+            changed.join(", ")
+        )),
+        Err(error) => timeline(&format!(
+            "settings: what an earlier setup changed was left as it is: {error}"
+        )),
+    }
+}
+
 /// Network recovery, running beside the session instead of in front of it.
 ///
 /// It needs nothing the launcher does. On a reader that stayed online, ruling
@@ -6697,6 +8813,16 @@ impl Painter {
         }
     }
 
+    /// Forgets what is on the panel, so the next paint draws all of it.
+    ///
+    /// For a panel something else has drawn over since this painter last
+    /// painted, as the sleeping picture is: diffed against a frame that is no
+    /// longer there, the next paint would only redraw what changed and leave
+    /// the rest of the picture showing through.
+    fn forget(&mut self) {
+        self.frames.invalidate();
+    }
+
     /// Asks the next paint to clean every region it repaints, for the paint
     /// that takes a notice card off the page.
     fn clean_next(&mut self) {
@@ -6911,13 +9037,13 @@ impl TouchSink {
 
     /// Same policy again: a key typed between applications is dropped, so
     /// the end of a word cannot land in whatever opens next.
-    fn send_key(&self, press: kobo_protocol::KeyPress) {
+    fn send_key(&self, event: kobo_hal::keys::KeyEvent) {
         let guard = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(sender) = guard.as_ref() {
-            let _ignored = sender.send(Event::Key(press));
+            let _ignored = sender.send(Event::Key(event));
         }
     }
 }
@@ -6952,13 +9078,13 @@ fn pump_gpio(buttons: &mut GpioSession, sink: &TouchSink) {
 /// One thread carrying the keys of every connected keyboard into the loop,
 /// for the whole panel session, mirroring [`pump_gpio`].
 fn pump_keys(sink: &TouchSink) {
-    let Some(presses) = kobo_hal::keys::Keyboards::watch().take_presses() else {
+    let Some(events) = kobo_hal::keys::Keyboards::watch().take_events() else {
         return;
     };
     let sink = sink.clone();
     thread::spawn(move || {
-        while let Ok(press) = presses.recv() {
-            sink.send_key(press);
+        while let Ok(event) = events.recv() {
+            sink.send_key(event);
         }
     });
 }
@@ -7054,6 +9180,9 @@ mod light_tests;
 
 #[cfg(test)]
 mod text_field_tests;
+
+#[cfg(test)]
+mod awake_question_tests;
 
 #[cfg(test)]
 mod touch_trace_tests;

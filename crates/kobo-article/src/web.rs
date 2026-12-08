@@ -24,7 +24,11 @@ fn said(error: TaskError) -> String {
             "the site answered with an error, or the address is not one that can be fetched"
                 .to_owned()
         }
-        TaskError::Unauthorized => "the site asked for a login".to_owned(),
+        TaskError::Unauthorized => {
+            "the site refused it, as sites do for a page behind a login or for a download \
+             that is not a browser"
+                .to_owned()
+        }
         other => format!("the fetch failed ({other:?})"),
     }
 }

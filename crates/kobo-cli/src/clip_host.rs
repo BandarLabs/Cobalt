@@ -76,6 +76,9 @@ pub struct Asked {
     pub selection: Option<String>,
 }
 
+/// What a selection ask with nothing in it is answered with.
+pub const NOTHING_SELECTED: &str = "Nothing was selected, so nothing was sent.";
+
 /// Reads an ask.
 ///
 /// # Errors
@@ -95,11 +98,19 @@ pub fn asked(bytes: &[u8]) -> Result<Asked, String> {
     if !kobo_article::address::is_web_address(&url) {
         return Err("Only web pages can be sent to your Kobo.".to_owned());
     }
+    let selection = text("selection");
+    // An ask for a selection that carries none would otherwise be taken for
+    // the page or the link, and the owner who chose two paragraphs would
+    // get the whole article. An extension from before asks said what they
+    // were sends no kind, and is read as it always was.
+    if text("kind").as_deref() == Some("selection") && selection.is_none() {
+        return Err(NOTHING_SELECTED.to_owned());
+    }
     Ok(Asked {
         url,
         title: text("title"),
         html: text("html"),
-        selection: text("selection"),
+        selection,
     })
 }
 
@@ -179,14 +190,17 @@ fn handle(bytes: &[u8], say: &mut dyn FnMut(&str)) -> String {
         bytes,
         say,
         |asked| {
-            let clipping = super::clip::make(&source_of(asked), &super::clip::reader_options())?;
-            Ok(super::clip::article_of(&clipping))
+            let source = source_of(asked);
+            let clipping = super::clip::make(&source, &super::clip::reader_options())
+                .inspect_err(|why| super::clip::note_failed(&source, why))?;
+            Ok(super::clip::article_of(&clipping, Some(source.page())))
         },
         |article| {
             delivery::send_now(
                 &delivery::queue_folder(),
                 article,
                 super::clip::reader_for(&super::targets::TargetArgs::default()),
+                None,
             )
         },
     )
@@ -323,6 +337,7 @@ mod tests {
             site: None,
             file_name: "Tides.epub".to_owned(),
             epub: Vec::new(),
+            url: None,
         }
     }
 
@@ -396,5 +411,28 @@ mod tests {
                 "This page has no article on it.".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn a_selection_ask_with_nothing_selected_is_refused_and_never_fetches_the_page() {
+        let empty =
+            br#"{"kind":"selection","url":"https://a.example/x","title":"X","selection":"  "}"#;
+        assert_eq!(asked(empty), Err(NOTHING_SELECTED.to_owned()));
+        let answer = handle_with(
+            br#"{"kind":"selection","url":"https://a.example/x","title":"X"}"#,
+            &mut |_| {},
+            |_| panic!("nothing is made from a selection that is not there"),
+            |_| panic!("nothing is sent"),
+        );
+        assert_eq!(
+            reply(&answer),
+            ("failed".to_owned(), NOTHING_SELECTED.to_owned())
+        );
+        let older = asked(br#"{"url":"https://a.example/x","title":"X"}"#)
+            .expect("an older extension's ask is read as it always was");
+        assert!(matches!(
+            source_of(&older),
+            super::super::clip::Source::Address(_)
+        ));
     }
 }

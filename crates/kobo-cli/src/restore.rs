@@ -132,7 +132,13 @@ pub(crate) fn hold(folder: &Path) -> Result<Held, String> {
             folder.display()
         )
     })?;
-    let entries = backup::parse_manifest(&text);
+    let entries = backup::parse_manifest(&text).map_err(|error| {
+        format!(
+            "The manifest of the backup in {} has a line kobo cannot read ({error}), so the \
+             backup cannot be trusted and nothing was restored.",
+            folder.display()
+        )
+    })?;
     let folders = backup::parse_folders(&text);
     for path in entries
         .iter()
@@ -168,6 +174,13 @@ pub(crate) fn hold(folder: &Path) -> Result<Held, String> {
             ));
         }
     }
+    if let Some(unlisted) = unlisted_file(folder, &entries)? {
+        return Err(format!(
+            "{} is in the backup but not in its manifest, so the backup cannot be trusted and \
+             nothing was restored.",
+            unlisted.display()
+        ));
+    }
     let apps = match fs::read_to_string(folder.join(backup::APPS_LIST)) {
         Ok(text) => backup::parse_apps(&text)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => apps_from_entries(&entries),
@@ -201,6 +214,55 @@ pub(crate) fn hold(folder: &Path) -> Result<Held, String> {
         folders,
         apps,
     })
+}
+
+/// The first file in the backup's owner folders that its manifest does not
+/// list, when there is one.
+///
+/// A backup writes a manifest line for every file it copies, so a file with
+/// none means a line was lost. That file would never be put back, while the
+/// folder it is in still replaces the reader's, so the restore stops instead.
+/// Only the owner folders are walked: the manifest and the apps list sit
+/// beside them and are no file a restore writes.
+///
+/// The files a computer's file browser leaves in any folder it shows are
+/// passed over, so looking at a backup does not spoil it. A restore never
+/// writes them, because it writes only what the manifest lists.
+fn unlisted_file(folder: &Path, entries: &[Entry]) -> Result<Option<PathBuf>, String> {
+    let listed: BTreeSet<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+    let mut pending: Vec<PathBuf> = OWNER_FOLDERS
+        .iter()
+        .map(PathBuf::from)
+        .filter(|owner| fs::symlink_metadata(folder.join(owner)).is_ok_and(|meta| meta.is_dir()))
+        .collect();
+    while let Some(relative) = pending.pop() {
+        let here = folder.join(&relative);
+        let items =
+            fs::read_dir(&here).map_err(|error| format!("read {}: {error}", here.display()))?;
+        for item in items {
+            let item = item.map_err(|error| format!("read {}: {error}", here.display()))?;
+            let inner = relative.join(item.file_name());
+            let kind = item
+                .file_type()
+                .map_err(|error| format!("inspect {}: {error}", folder.join(&inner).display()))?;
+            if kind.is_dir() {
+                pending.push(inner);
+            } else if kind.is_file()
+                && !browser_leftover(&item.file_name().to_string_lossy())
+                && !listed.contains(backup::slashed(&inner).as_str())
+            {
+                return Ok(Some(folder.join(inner)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `name` is one a computer's file browser writes beside what it
+/// shows: its folder settings, its thumbnails, or the halves it splits a
+/// file into on a disk that cannot hold the rest.
+fn browser_leftover(name: &str) -> bool {
+    matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || name.starts_with("._")
 }
 
 /// The apps in a backup from before [`backup::APPS_LIST`] was written, read

@@ -121,6 +121,9 @@ fn every_record_the_runtime_keeps_under_its_state_folder_has_a_reserved_name() {
             "auto-update",
             "last-update-error",
             "notices",
+            // Settings' own records, read by the runtime: where the logo
+            // sits on the owner's sleeping picture.
+            "settings",
             "time-zone",
             "touch-calibration",
         ]

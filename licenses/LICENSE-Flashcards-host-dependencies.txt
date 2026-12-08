@@ -3075,7 +3075,7 @@ limitations under the License.
 
 ===============================================================================
 Apache License 2.0 [Apache-2.0]
-Used by: anyhow 1.0.104, async-trait 0.1.92, constant_time_eq 0.4.2, dtoa 1.0.11, itoa 1.0.18, libc 0.2.189, num_enum 0.7.6, num_enum_derive 0.7.6, prettyplease 0.2.37, proc-macro2 1.0.107, quote 1.0.47, rustversion 1.0.23, ryu 1.0.23, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.151, serde_path_to_error 0.1.20, serde_repr 0.1.21, serde_urlencoded 0.7.1, syn 2.0.119, syn 3.0.5, thiserror 2.0.20, thiserror-impl 2.0.20, unicode-ident 1.0.24, wasm-streams 0.4.2
+Used by: anyhow 1.0.104, async-trait 0.1.92, constant_time_eq 0.4.2, dtoa 1.0.11, itoa 1.0.18, libc 0.2.189, num_enum 0.7.6, num_enum_derive 0.7.6, prettyplease 0.2.37, proc-macro2 1.0.107, quote 1.0.47, rustversion 1.0.23, ryu 1.0.23, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_repr 0.1.21, serde_urlencoded 0.7.1, syn 2.0.119, syn 3.0.5, thiserror 2.0.20, thiserror-impl 2.0.20, unicode-ident 1.0.24, wasm-streams 0.4.2
 -------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -8903,7 +8903,7 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ===============================================================================
 GNU Affero General Public License v3.0 [AGPL-3.0]
-Used by: anki 0.0.0, anki_i18n 0.0.0, anki_io 0.0.0, anki_proto 0.0.0, anki_proto_gen 0.0.0, kobo-doc 0.3.55, kobo-flashcards-format 0.3.55, kobo-flashcards-import 0.3.10, kobo-html 0.3.55, kobo-image 0.3.55, kobo-text 0.3.55, kobo-ui 0.3.55
+Used by: anki 0.0.0, anki_i18n 0.0.0, anki_io 0.0.0, anki_proto 0.0.0, anki_proto_gen 0.0.0, kobo-doc 0.3.62, kobo-flashcards-format 0.3.62, kobo-flashcards-import 0.3.10, kobo-html 0.3.62, kobo-image 0.3.62, kobo-text 0.3.62, kobo-ui 0.3.62
 -------------------------------------------------------------------------------
 GNU AFFERO GENERAL PUBLIC LICENSE
 Version 3, 19 November 2007

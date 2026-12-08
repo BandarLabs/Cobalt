@@ -20,7 +20,7 @@ expect-state /wifi#/connected "Library Guest"
 expect Tap to disconnect
 shot settings-wifi-connected
 tap-id 4294967295
-wait-for Connections
+wait-for Model and versions
 expect Connected to Library Guest
 tap Wi-Fi
 wait-for Tap to disconnect
@@ -95,10 +95,10 @@ expect-missing Cobalt Home
 expect-state /wifi#/enabled false
 shot settings-wifi-off
 tap-id 4294967295
-wait-for Connections
+wait-for Model and versions
 expect Off
 restart
-wait-for Connections
+wait-for Model and versions
 wait-idle
 expect Off
 expect-missing On · Not connected
@@ -112,7 +112,7 @@ expect Not connected
 # switch that cannot work.
 wifi absent
 tap-id 4294967295
-wait-for Connections
+wait-for Model and versions
 tap Wi-Fi
 wait-for This version of Cobalt cannot use Wi-Fi on this reader.
 expect-missing Turn on to see networks

@@ -7,9 +7,9 @@ use std::io::{self, Read, Write};
 
 use kobo_ui::{
     Accent, ActionId, BannerLevel, BarAction, BarStyle, BottomAction, Caret, Cell, ControlState,
-    FieldKind, FontHandle, Freeform, Glyph, NavBar, Node, NodeId, Orientation, PageTurns, Percent,
-    PictureFormat, PictureHandle, Row, RowLead, RowState, Screen, Space, TextScale, Tile,
-    TilePicture, TileShape, TileState, TopBar, TransferFailure, MAX_BAR_ACTIONS,
+    FieldKind, FontHandle, Freeform, Glyph, LandscapeTurn, NavBar, Node, NodeId, Orientation,
+    PageTurns, Percent, PictureFormat, PictureHandle, Row, RowLead, RowState, Screen, Space,
+    TextScale, Tile, TilePicture, TileShape, TileState, TopBar, TransferFailure, MAX_BAR_ACTIONS,
     MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, MIN_NAV_DESTINATIONS,
 };
 use std::cmp::min;
@@ -287,6 +287,23 @@ pub const KEYBOARD_VERSION: u8 = 18;
 /// Store application that asks names the first release carrying them as its
 /// minimum.
 pub const HOLD_VERSION: u8 = 18;
+
+/// The protocol whose runtime turns a sideways page whichever way its
+/// application asks: [`Message::TurnSideways`].
+///
+/// On a tag of its own, so the version did not move. A runtime from before
+/// it ends the session of an application that sends it, so a Store
+/// application that sends it names the first release carrying it as its
+/// minimum.
+pub const SIDEWAYS_TURN_VERSION: u8 = 18;
+
+/// Version whose bottom band can hold a second control beside the first.
+///
+/// A flag value of its own, so the version did not move. A runtime from
+/// before it refuses the screen of an application that sends it, so a Store
+/// application that puts two controls in the band names the first release
+/// carrying it as its minimum.
+pub const BOTTOM_PAIR_VERSION: u8 = 18;
 
 /// The fewest settings a warmth control is reported with: two ends and
 /// nothing between.
@@ -1139,6 +1156,17 @@ pub enum Message {
     /// [`HOLD_VERSION`].
     Held {
         orientation: Option<Orientation>,
+    },
+    /// An application saying which way its page lies when it is sideways,
+    /// for a reader that cannot tell which way it is held.
+    ///
+    /// The page turns a quarter clockwise unless this says otherwise. An
+    /// owner whose stand or case holds the reader on its other side asks for
+    /// the other way, and a reader that does report how it is held turns the
+    /// page by that again the next time it is turned. Not answered. Requires
+    /// [`SIDEWAYS_TURN_VERSION`].
+    TurnSideways {
+        turn: LandscapeTurn,
     },
     /// A key was pressed on a keyboard connected to the reader.
     ///
@@ -2848,6 +2876,10 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
         // Zero for a reader that has not said, then the orientation's own
         // wire value plus one.
         Message::Held { orientation } => payload.push(orientation.map_or(0, |held| held as u8 + 1)),
+        Message::TurnSideways { turn } => payload.push(match turn {
+            LandscapeTurn::Clockwise => 0,
+            LandscapeTurn::CounterClockwise => 1,
+        }),
     }
     debug_assert_eq!(payload.len(), payload_len);
     let mut bytes = Vec::with_capacity(HEADER_LEN + payload.len());
@@ -3468,22 +3500,29 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         Message::Key(_)
         | Message::ListenForKeys { .. }
         | Message::WatchOrientation { .. }
-        | Message::Held { .. } => asked_for_layout(message, version),
+        | Message::Held { .. }
+        | Message::TurnSideways { .. } => asked_for_layout(message, version),
     }
 }
 
 /// The tag and length of the messages about a keyboard and about how the
-/// reader is held: what an application asks to be told, and the telling.
-/// They exist only from [`KEYBOARD_VERSION`] and [`HOLD_VERSION`], which are
-/// the same protocol.
+/// reader is held: what an application asks to be told, the telling, and
+/// which way a sideways page lies. They exist only from [`KEYBOARD_VERSION`],
+/// [`HOLD_VERSION`] and [`SIDEWAYS_TURN_VERSION`], which are the same
+/// protocol.
 fn asked_for_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
-    if version < KEYBOARD_VERSION.min(HOLD_VERSION) {
+    if version
+        < KEYBOARD_VERSION
+            .min(HOLD_VERSION)
+            .min(SIDEWAYS_TURN_VERSION)
+    {
         return Err(ProtocolError::UnsupportedVersion(version));
     }
     match message {
         Message::Key(press) => Ok((43, keys::encoded_len(press)?)),
         Message::ListenForKeys { .. } => Ok((44, 1)),
         Message::WatchOrientation { .. } => Ok((45, 1)),
+        Message::TurnSideways { .. } => Ok((47, 1)),
         _ => Ok((46, 1)),
     }
 }
@@ -5415,6 +5454,13 @@ fn encoded_screen_len(
         if screen.nav_bar.is_none() {
             add_encoded_len(&mut length, 4)?;
             add_encoded_len(&mut length, encoded_bar_action_len(&bottom.action)?)?;
+            if let Some(beside) = bottom
+                .beside
+                .as_ref()
+                .filter(|_| version >= BOTTOM_PAIR_VERSION)
+            {
+                add_encoded_len(&mut length, encoded_bar_action_len(beside)?)?;
+            }
         }
     }
     for node in &screen.nodes {
@@ -6452,6 +6498,13 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                 ),
             },
         },
+        47 if version >= SIDEWAYS_TURN_VERSION => Message::TurnSideways {
+            turn: match reader.u8()? {
+                0 => LandscapeTurn::Clockwise,
+                1 => LandscapeTurn::CounterClockwise,
+                _ => return Err(ProtocolError::InvalidValue("sideways turn")),
+            },
+        },
         tag @ (37..=40) if version >= SUSPEND_VERSION => {
             let generation = reader.u64()?;
             if generation == 0 {
@@ -6620,9 +6673,16 @@ fn encode_screen(
     // reserved band was measured for.
     match &screen.bottom_action {
         Some(bottom) if screen.nav_bar.is_none() => {
-            output.push(1);
+            let beside = bottom
+                .beside
+                .as_ref()
+                .filter(|_| version >= BOTTOM_PAIR_VERSION);
+            output.push(if beside.is_some() { 2 } else { 1 });
             push_u32(output, bottom.id.0);
             encode_bar_action(output, &bottom.action, version)?;
+            if let Some(beside) = beside {
+                encode_bar_action(output, beside, version)?;
+            }
         }
         _ => output.push(0),
     }
@@ -8170,6 +8230,11 @@ fn decode_screen(
             NodeId(reader.u32()?),
             decode_bar_action(reader, version)?,
         )),
+        2 if version >= BOTTOM_PAIR_VERSION => {
+            let id = NodeId(reader.u32()?);
+            let first = decode_bar_action(reader, version)?;
+            Some(BottomAction::new(id, first).with_beside(decode_bar_action(reader, version)?))
+        }
         _ => return Err(ProtocolError::InvalidValue("bottom action flag")),
     };
     let page_turns = match reader.u8()? {
@@ -9531,6 +9596,8 @@ mod library_range_tests;
 
 #[cfg(test)]
 mod accent_wire_tests;
+#[cfg(test)]
+mod bottom_pair_tests;
 
 #[cfg(test)]
 mod key_tests;

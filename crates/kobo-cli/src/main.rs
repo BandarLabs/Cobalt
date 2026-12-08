@@ -57,9 +57,11 @@ mod repair;
 mod report;
 mod restore;
 mod runtime_dev;
+mod sent_history;
 mod server_secret;
 mod stream_demo;
 mod vault;
+mod wallpaper;
 // Only the `device-write` build dispatches to this, but its tests decide what
 // gets sent to a reader and are worth running on every build. So it compiles
 // either way, and the unused warning is silenced rather than the module gated
@@ -1394,6 +1396,8 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "flashcards" => flashcards::command(&arguments[1..]),
         "frame" => frame::command(&arguments[1..]),
         "musicstand" => musicstand::command(&arguments[1..]),
+        "wallpaper" => wallpaper::command(&arguments[1..]),
+        "sleep" => wallpaper::sleep_command(&arguments[1..]),
         "post" => post::command(&arguments[1..]),
         "readlater" => readlater::command(&arguments[1..]),
         "connect" => account::command(&arguments[1..]),
@@ -5748,6 +5752,7 @@ fn build_package_bytes() -> Result<BuiltPackage, String> {
         include_str!("../../../licenses/SOURCE-Literata.md"),
         false,
     ));
+    members.extend(wallpaper_members());
     members.push(text_member(
         "VERSION",
         &format!("{}\n", env!("CARGO_PKG_VERSION")),
@@ -6304,9 +6309,10 @@ fn choose_reader_list(mut found: Vec<setup::Mounted>) -> Result<setup::Mounted, 
 
 /// Prepares a reader over USB, which is the only way in to a stock one.
 ///
-/// Deliberately the whole of the first install: the files, the firmware's own
-/// SSH server, and the setting that keeps the radio up. Everything after this
-/// happens over Wi-Fi, so everything before it has to happen here.
+/// Deliberately the whole of the first install: the files and the firmware's
+/// own SSH server. Everything after this happens over Wi-Fi, so everything
+/// before it has to happen here. The reader's own Wi-Fi and sleep settings are
+/// left as the owner has them, and put back where an older setup changed them.
 fn setup_device(arguments: &[String]) -> Result<(), String> {
     // A bare setup is the guided run and must not print usage instead of
     // starting, but --help anywhere on the line is a question, not an option.
@@ -6403,7 +6409,9 @@ fn setup_device_with_confirmation(
         .enable_ssh
         .then(|| setup::enable_ssh(&reader.volume))
         .transpose()?;
-    let settings = setup::apply_settings(&reader.volume)?;
+    // Not a reason to stop: Cobalt is installed whether or not the reader's
+    // own settings could be put back, and the report says which.
+    let settings = setup::restore_settings(&reader.volume);
     let trust = setup::carry_trust_roots(&reader.volume);
     let menu = (options.menu != MenuEntry::Skip)
         .then(|| add_menu_entry(&reader.volume, options.menu == MenuEntry::Force));
@@ -6825,11 +6833,7 @@ fn dry_run_plan(options: &SetupOptions, reader: &setup::Mounted) -> String {
         MenuEntry::Skip => false,
     };
     let trust_plan = describe_trust_plan();
-    let keys = setup::SETTINGS_APPLIED
-        .iter()
-        .map(|(section, key, value)| format!("{section}/{key}={value}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let settings_plan = describe_settings_plan(&reader.volume);
     if options.mode == SetupMode::Undo {
         return format!(
             "would remove managed Cobalt trees under {}/{} after moving any owner folders\n\
@@ -6837,7 +6841,7 @@ fn dry_run_plan(options: &SetupOptions, reader: &setup::Mounted) -> String {
              would remove {}/{} and the exact Cobalt line from .adds/nm/cobalt and .adds/nm/menu\n\
              would leave any .adds/cobalt.unusable[.N] quarantine for explicit inspection\n\
              would disable the firmware's SSH server by renaming {} back\n\
-             would clear {}\n\
+             {settings_plan}\
              would remove {} and ask NickelMenu to uninstall itself, unless another\n\
              \x20 mod still has a configuration file beside it\n\
              nothing else on the reader is touched",
@@ -6846,14 +6850,13 @@ fn dry_run_plan(options: &SetupOptions, reader: &setup::Mounted) -> String {
             reader.volume.display(),
             bootstrap::RELATIVE_PATH,
             setup::SSH_ENABLED,
-            keys,
             menu::CONFIG,
         );
     }
     format!(
         "would install Cobalt into {}/{}\n\
          {}\n\
-         would set {keys}\n\
+         {settings_plan}\
          {trust_plan}\n\
          {}\n\
          {}\n\
@@ -6911,6 +6914,23 @@ fn dry_run_plan(options: &SetupOptions, reader: &setup::Mounted) -> String {
             (false, false) => ", nothing extracted as root",
         }
     )
+}
+
+/// The dry run's line for the reader's own Wi-Fi and sleep settings, with
+/// its line break, or nothing.
+///
+/// Setup leaves them as the owner has them. Only a reader an older setup
+/// changed them on has anything to say here, and it is told they go back.
+fn describe_settings_plan(volume: &Path) -> String {
+    // Unreadable settings are not a plan: the real run refuses them too, and
+    // says why, so the dry run promises nothing.
+    if kobod::reader_settings::restore_pending(volume).unwrap_or(false) {
+        "would put back the reader's own Wi-Fi and sleep settings where an earlier setup\n\
+         \x20 changed them and they are still as it left them\n"
+            .to_owned()
+    } else {
+        String::new()
+    }
 }
 
 /// The one line of the dry run that covers what happens after the eject.
@@ -7007,7 +7027,7 @@ fn describe_unmenu(removed: menu::Removed) -> String {
 
 /// Puts a reader back to how it shipped.
 fn undo_setup(reader: &setup::Mounted, eject: bool) -> Result<(), String> {
-    let settings = setup::revert_settings(&reader.volume)?;
+    let settings = setup::restore_settings(&reader.volume)?;
     let removal = setup::remove_payload(&reader.volume)?;
     let ssh = setup::disable_ssh(&reader.volume)?;
     let unmenued = menu::remove(&reader.volume)?;
@@ -7029,7 +7049,10 @@ fn undo_setup(reader: &setup::Mounted, eject: bool) -> Result<(), String> {
         if settings.is_empty() {
             "no settings to restore".to_owned()
         } else {
-            format!("settings restored: {}", settings.join(", "))
+            format!(
+                "put back the reader's own Wi-Fi and sleep settings: {}",
+                settings.join(", ")
+            )
         },
         describe_unmenu(unmenued),
         if ejected {
@@ -7327,6 +7350,57 @@ fn inspect_package(arguments: &[String]) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// The pictures a sleeping reader may show, all in the public domain, and
+/// where they came from. Kept small: every reader downloads them with every
+/// update.
+fn wallpaper_members() -> Vec<package::Member> {
+    let mut members: Vec<package::Member> = SHIPPED_WALLPAPERS
+        .iter()
+        .map(|(name, _, bytes)| package::Member {
+            path: format!("{}/wallpapers/{name}", package::INSTALL_ROOT),
+            bytes: bytes.to_vec(),
+            program: false,
+        })
+        .collect();
+    members.push(text_member(
+        "licenses/WALLPAPERS.md",
+        include_str!("../../../licenses/WALLPAPERS.md"),
+        false,
+    ));
+    members
+}
+
+/// The pictures the release ships for a sleeping reader: file name, the
+/// title Settings shows, and the bytes. The first is the one a reader shows
+/// until another is chosen.
+pub(crate) const SHIPPED_WALLPAPERS: [(&str, &str, &[u8]); 5] = [
+    (
+        "great-wave.jpg",
+        "The Great Wave",
+        include_bytes!("../../../assets/wallpapers/great-wave.jpg"),
+    ),
+    (
+        "dore-empyrean.jpg",
+        "The Empyrean",
+        include_bytes!("../../../assets/wallpapers/dore-empyrean.jpg"),
+    ),
+    (
+        "durer-melencolia.jpg",
+        "Melencolia I",
+        include_bytes!("../../../assets/wallpapers/durer-melencolia.jpg"),
+    ),
+    (
+        "apollo-11-liftoff.jpg",
+        "Apollo 11",
+        include_bytes!("../../../assets/wallpapers/apollo-11-liftoff.jpg"),
+    ),
+    (
+        "lange-migrant-mother.jpg",
+        "Migrant Mother",
+        include_bytes!("../../../assets/wallpapers/lange-migrant-mother.jpg"),
+    ),
+];
 
 fn text_member(name: &str, contents: &str, program: bool) -> package::Member {
     package::Member {
@@ -8537,6 +8611,45 @@ Saves a PNG of what is on a panel right now. Read-only.
                      which profile and refresh drew it.
   --ideal            A simulator's frame without the residue e-ink leaves.";
 
+/// What `kobo session --help` prints.
+///
+/// Every flag is explained, because two of them change the reader's own
+/// settings and stay changed until the owner changes them back. Setup no
+/// longer does that for anybody, so these are where an owner who wants the
+/// reader always reachable goes, and they should know what it costs.
+const SESSION_USAGE: &str = "usage: kobo session [--device IP | --reader NAME] [--status]
+       kobo session [--device IP | --reader NAME] --wifi-always-on on|off
+       kobo session [--device IP | --reader NAME] --sleep-after MINUTES|default
+       kobo session [--device IP | --reader NAME] --keep-awake on|off
+       kobo session [--device IP | --reader NAME] --hold [MINUTES]
+       kobo session [--device IP | --reader NAME] --restore-reader-config
+
+Shows or changes what keeps a reader reachable from this computer. With no
+flag it shows the reader's wake lock, Wi-Fi, and the settings below.
+
+Cobalt does not need any of these. It sleeps in place and wakes back into
+itself, and what this computer sends waits until the reader answers.
+
+  --status               Show the state and change nothing
+  --wifi-always-on on    Keep Wi-Fi on while the reader is awake, so it can be
+                         reached without touching it. Costs battery. Cobalt
+                         then rests the reader instead of sleeping it, so it
+                         stays reachable there too
+  --wifi-always-on off   Let the reader turn Wi-Fi off on its own again
+  --sleep-after MINUTES  Make the Kobo reader wait this long, 1 to 240 minutes,
+                         before it sleeps
+  --sleep-after default  Put the Kobo reader's own sleep delay back
+  --keep-awake on|off    Hold the reader awake for two minutes, or let go
+  --hold [MINUTES]       Keep holding it awake, 30 minutes unless given, up to
+                         480
+  --restore-reader-config  Put back the Kobo reader's settings file as it was
+                         before the first change made here
+
+--wifi-always-on and --sleep-after change the Kobo reader's own settings file.
+The Kobo reader reads it when it starts, so restart it for them to apply
+there; inside Cobalt Wi-Fi always on applies at once. Both stay as set until
+changed here or from the Mac app, and kobo setup never changes them back.";
+
 const DRIVE_USAGE: &str = "usage: kobo drive [--address host:port] [--shots DIR] [--ideal]\n\
                            \u{20}                 [--record DIR [--fps N] [--ghosting]]\n\
                            \u{20}                 (--script PATH | --step 'tap Search' ...)\n\
@@ -8544,6 +8657,8 @@ const DRIVE_USAGE: &str = "usage: kobo drive [--address host:port] [--shots DIR]
                            \u{20}       expect-missing TEXT | wait-for TEXT | wait-for-id ACTION | clean | dump\n\
                            \u{20}       lifecycle foreground|background | scenario NAME | wait MS | wait-idle [MS]\n\
                            \u{20}       notice TITLE (an article arriving, as a companion announces one)\n\
+                           \u{20}       keys TEXT | key NAME (a connected keyboard: key alt+tab, key escape)\n\
+                           \u{20}       release (lets go of the modifier the last key left held)\n\
                            expect-state ENDPOINT#JSON_POINTER JSON_VALUE checks typed state.\n\
                            tap-id and wait-for-id accept numeric IDs or stable action names.\n\
                            Transition steps also check for serious layout diagnostics.\n\
@@ -9356,7 +9471,7 @@ Getting started:
                          computer's key, and save the reader for the commands
                          below (run with no options to be asked)
   pair [NAME]            Save or rename a reader that is already on Wi-Fi
-  readers [list] | rename NAME NEW_NAME | forget NAME | eject
+  readers [list] | find | rename NAME NEW_NAME | forget NAME | eject
                          The readers saved on this computer
   apps [search WORD | setup APP]  Find apps and read their setup steps
   apps installed | available | install APP... | remove APP
@@ -9371,6 +9486,9 @@ Send things to your apps. These go to the reader kobo setup saved; add
                          a book waits for a reader that is asleep
   frame init | push PHOTOS [--fit crop|pad] | plan | restore | ls | rm ID   Photos for Frame
   musicstand init | push SCORE.pdf | plan | ls | rm ID  Scores for Music Stand
+  wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
+                         The picture the reader shows while it sleeps
+  sleep status | stay on|off | after MINUTES  How the reader sleeps
   vault init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
   flashcards --help      Import Anki decks and stage them for Flashcards
   fieldbook --help       Field packs in, eBird checklists out
@@ -9429,7 +9547,7 @@ Look at a reader (the saved reader too, unless shown with a target):
   shot [--reader NAME]   Save a PNG of a reader's panel, or the simulator's
   record [--seconds N] [--fps F] [--out DIR]  Film the panel, read-only
   logs [--follow] [--lines N]  Read the runtime trace
-  session [--hold MINUTES]  Keep a reader awake and on Wi-Fi while developing
+  session [--wifi-always-on on|off]  Keep a reader on Wi-Fi or awake, or not
   wait [--timeout SECONDS]  Block until a reader answers again
   app-link status|unpair  Inspect or revoke browser pairing
   touch-probe [--seconds N]  Watch touch, read-only, to check the transform
@@ -9489,12 +9607,14 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "send",
     "setup",
     "sidekick",
+    "sleep",
     "stream",
     "sync",
     "trust",
     "ui",
     "update",
     "vault",
+    "wallpaper",
 ];
 
 /// The help to print instead of running the command, when the line asks for
@@ -9534,6 +9654,7 @@ fn is_command(word: &str) -> bool {
 fn reference_usage(command: &str) -> String {
     match command {
         "drive" => return DRIVE_USAGE.to_owned(),
+        "session" => return SESSION_USAGE.to_owned(),
         "record" => return RECORD_USAGE.to_owned(),
         "shot" => return SHOT_USAGE.to_owned(),
         "backup" => return backup::USAGE.to_owned(),

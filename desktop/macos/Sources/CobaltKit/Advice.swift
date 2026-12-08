@@ -262,6 +262,21 @@ public enum Advice {
     /// The facts under a waiting thing's name: what it is, how large, where
     /// it came from, which reader it is for when that is not the only one,
     /// and how long it has waited. Only what is known is said.
+    /// The line under something in the sent history: what it was, where
+    /// from, and when, or that it was not sent.
+    public static func sentFacts(_ item: SentItem, now: Date) -> String {
+        var facts: [String] = []
+        if item.failed {
+            facts.append("Not sent")
+        } else {
+            facts.append(item.kind == "book" ? "Book" : "Article")
+            if let site = item.site, !site.isEmpty { facts.append(site) }
+        }
+        let age = age(since: item.at, now: now)
+        if !age.isEmpty { facts.append(age) }
+        return facts.joined(separator: " · ")
+    }
+
     public static func waitingFacts(_ item: WaitingItem, readers: Int, now: Date) -> String {
         var facts: [String] = []
         switch item.kind {
@@ -346,9 +361,9 @@ public enum Advice {
     }
 }
 
-/// The four places, in the order the sidebar lists them.
+/// The three places, in the order the sidebar lists them.
 public enum Place: String, CaseIterable, Identifiable, Sendable {
-    case reader, apps, browser, send
+    case reader, apps, send
 
     public var id: String { rawValue }
 
@@ -356,14 +371,19 @@ public enum Place: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .reader: return "Reader"
         case .apps: return "Apps"
-        case .browser: return "Browser"
-        case .send: return "Send"
+        case .send: return "Send to Kobo"
         }
     }
 
     /// The place a saved name stands for. Anything unrecognised is Reader,
-    /// which is where the window opens.
+    /// which is where the window opens. Setting up a browser was a place of
+    /// its own until it moved into Settings, and a window last left there
+    /// opens on Send, which is where the browsers are now listed.
     public init(named: String?) {
+        if named == "browser" {
+            self = .send
+            return
+        }
         self = Place(rawValue: named ?? "") ?? .reader
     }
 }

@@ -33,9 +33,6 @@
 //! is one button held down, in exchange for never handing the boot script an
 //! archive. It is the right trade.
 
-#[path = "setup_settings.rs"]
-mod settings_record;
-
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
@@ -80,35 +77,6 @@ pub const SSH_DISABLED: &str = ".kobo/ssh-disabled";
 
 /// The same marker, renamed to let the server start.
 pub const SSH_ENABLED: &str = ".kobo/ssh-enabled";
-
-/// The reader's own settings file, in Qt's INI dialect.
-pub const SETTINGS: &str = ".kobo/Kobo/Kobo eReader.conf";
-
-/// The settings this command writes, as section, key and value.
-///
-/// Both are the reader's own settings, applied by the reader's own code. That
-/// is the whole rule for this list: nothing here may make Cobalt a second
-/// owner of the radio or of power, which is the mistake that cost this project
-/// a device once already.
-///
-/// `ForceWifiOn` keeps the radio up once the reader is awake. On its own that
-/// is not enough, because the reader does not merely let the radio idle, it
-/// suspends the whole device, and a suspended device answers nothing. The
-/// suspend is requested by nickel itself, so no wake lock can prevent it; the
-/// only lever is nickel's own timer. `AutoSleepMinutes` is that timer, and
-/// ninety minutes is long enough to install, deploy and test without the
-/// device going out from under you mid-session.
-///
-/// Neither key is guessed. `AutoSleepMinutes` was found by enumerating the key
-/// strings beside the `PowerSettings` type information in `libnickel`, then
-/// confirmed on hardware: the reader reported it as supported, and a device
-/// that had been suspending for ninety-three per cent of its life stayed awake
-/// for thirty-eight unattended minutes afterwards. `kobo setup --undo` restores
-/// their original values when a setup record is available, and the reader's own Energy saving screen overrides them at any time.
-pub const SETTINGS_APPLIED: &[(&str, &str, &str)] = &[
-    ("DeveloperSettings", "ForceWifiOn", "true"),
-    ("PowerOptions", "AutoSleepMinutes", "90"),
-];
 
 /// A mounted reader, and what it says it is.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -509,108 +477,31 @@ pub fn disable_ssh(volume: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Sets one key in one section of a Qt INI file, preserving everything else.
+/// Puts back the Wi-Fi and sleep settings an older setup changed, where the
+/// owner has not changed them since, and deletes setup's record of them.
 ///
-/// The reader's settings file holds several hundred keys it wrote itself, and
-/// a setup command that reformats them is a setup command that loses one. So
-/// this is a line editor, not a parser: every line it does not recognise comes
-/// out exactly as it went in, in the same order.
-#[must_use]
-pub fn set_setting(text: &str, section: &str, key: &str, value: &str) -> String {
-    let header = format!("[{section}]");
-    let assignment = format!("{key}={value}");
-    let mut out: Vec<String> = Vec::new();
-    let mut inside = false;
-    let mut written = false;
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            if inside && !written {
-                push_into_section(&mut out, assignment.clone());
-                written = true;
-            }
-            inside = trimmed == header;
-            out.push(line.to_owned());
-            continue;
-        }
-        if inside && !written && names_key(line, key) {
-            out.push(assignment.clone());
-            written = true;
-            continue;
-        }
-        out.push(line.to_owned());
-    }
-
-    if !written {
-        if inside {
-            push_into_section(&mut out, assignment);
-        } else {
-            if !out.last().is_none_or(|last| last.trim().is_empty()) {
-                out.push(String::new());
-            }
-            out.push(header);
-            out.push(assignment);
-        }
-    }
-
-    let mut joined = out.join("\n");
-    joined.push('\n');
-    joined
-}
-
-/// Removes one key from one section, leaving everything else alone.
-#[must_use]
-pub fn clear_setting(text: &str, section: &str, key: &str) -> String {
-    let header = format!("[{section}]");
-    let mut out: Vec<String> = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            inside = trimmed == header;
-        } else if inside && names_key(line, key) {
-            continue;
-        }
-        out.push(line.to_owned());
-    }
-    let mut joined = out.join("\n");
-    joined.push('\n');
-    joined
-}
-
-/// True when a line assigns the named key.
-fn names_key(line: &str, key: &str) -> bool {
-    line.split_once('=')
-        .is_some_and(|(name, _)| name.trim() == key)
-}
-
-/// Appends to a section that has just ended, above any blank lines closing it.
-fn push_into_section(out: &mut Vec<String>, assignment: String) {
-    let mut blanks = 0;
-    while out
-        .last()
-        .is_some_and(|last| last.trim().is_empty() && blanks < out.len())
-    {
-        out.pop();
-        blanks += 1;
-    }
-    out.push(assignment);
-    for _ in 0..blanks {
-        out.push(String::new());
-    }
-}
-
-/// Applies [`SETTINGS_APPLIED`] to the reader's settings file.
-///
-/// Returns the keys that were changed. A file that already holds every value
-/// is left untouched, so a second run reports nothing rather than rewriting.
+/// Setup used to turn on `ForceWifiOn` and raise the reader's sleep timer to
+/// ninety minutes on every run, so the reader stayed on the network after it
+/// was put down. Cobalt now sleeps in place and wakes back into itself, and
+/// what the computer sends waits until the reader answers, so setup no longer
+/// spends the owner's battery on that. Both setup and undo call this, and the
+/// runtime does the same at its next session for readers that update over
+/// the air and never meet setup again. Answers the keys put back, which is
+/// none on a reader that never had the record.
 ///
 /// # Errors
 ///
-/// When the settings file cannot be read or written.
-pub fn apply_settings(volume: &Path) -> Result<Vec<String>, String> {
-    settings_record::edit(volume, true)
+/// When the settings file or the record cannot be read or written, or the
+/// record is not one setup wrote. Nothing is changed then.
+pub fn restore_settings(volume: &Path) -> Result<Vec<String>, String> {
+    kobod::reader_settings::restore_after_setup(volume)
+        .map(Option::unwrap_or_default)
+        .map_err(|error| {
+            format!(
+                "The Wi-Fi and sleep settings an earlier setup changed were left as they are, \
+                 because {error}."
+            )
+        })
 }
 
 /// Copies this machine's trust roots onto the reader, returning their names.
@@ -688,15 +579,6 @@ fn valid_roots(source: &Path) -> Vec<(String, String)> {
     }
     roots.sort();
     roots
-}
-
-/// Restores original values for [`SETTINGS_APPLIED`], preserving later owner changes.
-///
-/// # Errors
-///
-/// When the settings file cannot be read or written.
-pub fn revert_settings(volume: &Path) -> Result<Vec<String>, String> {
-    settings_record::edit(volume, false)
 }
 
 /// Copies Cobalt into `.adds/cobalt` on a mounted reader.
@@ -1395,7 +1277,7 @@ pub fn installed_version(volume: &Path) -> Option<String> {
 }
 
 /// What a completed setup did, in the order it did it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Report {
     /// Files written into `.adds/cobalt`.
     pub installed: usize,
@@ -1405,8 +1287,9 @@ pub struct Report {
     pub ssh: Option<Ssh>,
     /// What became of this machine's key, when one was asked for.
     pub key: Option<Result<(crate::authorize::Key, crate::authorize::Staged), String>>,
-    /// Settings keys that changed.
-    pub settings: Vec<String>,
+    /// The Wi-Fi and sleep settings an older setup changed and this one put
+    /// back, or why they were left.
+    pub settings: Result<Vec<String>, String>,
     /// Trust roots carried over from this machine's own trust directory.
     pub trust: Vec<String>,
     /// What became of the reader's own menu entry, when one was asked for.
@@ -1462,10 +1345,21 @@ impl Report {
             }
             None => {}
         }
-        if self.settings.is_empty() {
-            let _ = writeln!(text, "  · settings already as wanted");
-        } else {
-            let _ = writeln!(text, "  · settings set: {}", self.settings.join(", "));
+        // Said only where an older setup left something to put back. A
+        // reader set up since has nothing of setup's in its settings at all.
+        match &self.settings {
+            Ok(keys) if keys.is_empty() => {}
+            Ok(keys) => {
+                let _ = writeln!(
+                    text,
+                    "  · put back the reader's own Wi-Fi and sleep settings, which an earlier \
+                     setup had changed: {}",
+                    keys.join(", ")
+                );
+            }
+            Err(error) => {
+                let _ = writeln!(text, "  · {error}");
+            }
         }
         if !self.trust.is_empty() {
             let _ = writeln!(
@@ -1760,11 +1654,6 @@ After a restart, leave the home screen alone for one minute before opening the
 menu. NickelMenu uses that window as a boot-loop failsafe and disables itself
 after an interrupted startup.
 
-The reader is also set to stay awake for ninety minutes rather than a few, so
-that it is still reachable when you come back to it. That costs battery. The
-reader's own Energy saving screen changes it back at any time, as does
-'kobo setup --undo'.
-
 That undo removes the managed Cobalt trees, .adds/cobalt-launch.sh, and the
 exact Cobalt NickelMenu entry. It moves owner folders to
 .adds/cobalt.recovery.N first and leaves .adds/cobalt.unusable[.N] quarantines
@@ -1893,9 +1782,9 @@ mod tests {
     use super::mount_roots;
     use super::{candidates, drive_letter_roots};
     use super::{
-        carry_trust_from, clear_setting, install_profile, is_kobo_serial, next_steps,
-        next_steps_for, parse_version, set_setting, wait_for_reader, Arrival, Finding, Mounted,
-        Report, Ssh, Staged, Verdict, INSTALL_FOLDER, SETTINGS_APPLIED, SSH_DISABLED, SSH_ENABLED,
+        carry_trust_from, install_profile, is_kobo_serial, next_steps, next_steps_for,
+        parse_version, wait_for_reader, Arrival, Finding, Mounted, Report, Ssh, Staged, Verdict,
+        INSTALL_FOLDER, SSH_DISABLED, SSH_ENABLED,
     };
     use kobo_profile::Standing;
     use std::net::Ipv4Addr;
@@ -2184,7 +2073,7 @@ mod tests {
             kept: None,
             ssh: Some(Ssh::Enabled),
             key,
-            settings: Vec::new(),
+            settings: Ok(Vec::new()),
             trust: Vec::new(),
             menu,
             ejected: true,
@@ -2230,8 +2119,8 @@ mod tests {
                 "the restart is always asked for"
             );
             assert!(
-                text.contains("ninety minutes"),
-                "the sleep change is declared"
+                !text.contains("ninety minutes"),
+                "setup no longer changes how long the reader stays awake"
             );
         }
     }
@@ -2491,80 +2380,6 @@ mod tests {
     }
 
     #[test]
-    fn an_existing_key_is_replaced_in_place_and_nothing_else_moves() {
-        let before = "[ApplicationPreferences]\nCurrentLocale=en_US\n\n[DeveloperSettings]\nForceWifiOn=false\n\n[PowerOptions]\nAutoColorEnabled=true\n";
-        let after = set_setting(before, "DeveloperSettings", "ForceWifiOn", "true");
-        assert!(after.contains("ForceWifiOn=true"));
-        assert!(!after.contains("ForceWifiOn=false"));
-        assert!(after.contains("CurrentLocale=en_US"));
-        assert!(after.contains("AutoColorEnabled=true"));
-        assert_eq!(after.lines().count(), before.lines().count());
-    }
-
-    #[test]
-    fn a_missing_key_joins_its_section_rather_than_starting_a_new_one() {
-        let before = "[DeveloperSettings]\nSomething=1\n\n[PowerOptions]\nAutoColorEnabled=true\n";
-        let after = set_setting(before, "DeveloperSettings", "ForceWifiOn", "true");
-        assert_eq!(after.matches("[DeveloperSettings]").count(), 1);
-        let developer = after.find("[DeveloperSettings]").expect("section");
-        let power = after.find("[PowerOptions]").expect("section");
-        let key = after.find("ForceWifiOn=true").expect("key");
-        assert!(developer < key && key < power, "{after}");
-    }
-
-    #[test]
-    fn a_missing_section_is_appended_whole() {
-        let before = "[PowerOptions]\nAutoColorEnabled=true\n";
-        let after = set_setting(before, "DeveloperSettings", "ForceWifiOn", "true");
-        assert!(
-            after.contains("[DeveloperSettings]\nForceWifiOn=true"),
-            "{after}"
-        );
-        assert!(after.contains("AutoColorEnabled=true"));
-    }
-
-    #[test]
-    fn an_empty_settings_file_gains_exactly_one_section() {
-        let after = set_setting("", "DeveloperSettings", "ForceWifiOn", "true");
-        assert_eq!(after, "[DeveloperSettings]\nForceWifiOn=true\n");
-    }
-
-    #[test]
-    fn setting_a_value_that_is_already_set_changes_nothing() {
-        let before = "[DeveloperSettings]\nForceWifiOn=true\n";
-        assert_eq!(
-            set_setting(before, "DeveloperSettings", "ForceWifiOn", "true"),
-            before
-        );
-    }
-
-    #[test]
-    fn a_key_of_the_same_name_in_another_section_is_left_alone() {
-        let before = "[Other]\nForceWifiOn=false\n\n[DeveloperSettings]\nX=1\n";
-        let after = set_setting(before, "DeveloperSettings", "ForceWifiOn", "true");
-        assert!(after.contains("[Other]\nForceWifiOn=false"), "{after}");
-        assert_eq!(after.matches("ForceWifiOn").count(), 2);
-    }
-
-    #[test]
-    fn clearing_removes_only_the_named_key() {
-        let before = "[DeveloperSettings]\nForceWifiOn=true\nSomething=1\n";
-        let after = clear_setting(before, "DeveloperSettings", "ForceWifiOn");
-        assert!(!after.contains("ForceWifiOn"));
-        assert!(after.contains("Something=1"));
-        assert!(after.contains("[DeveloperSettings]"));
-    }
-
-    #[test]
-    fn setting_then_clearing_returns_the_original() {
-        let before = "[ApplicationPreferences]\nCurrentLocale=en_US\n\n[PowerOptions]\nAutoColorEnabled=true\n";
-        let set = set_setting(before, "DeveloperSettings", "ForceWifiOn", "true");
-        let cleared = clear_setting(&set, "DeveloperSettings", "ForceWifiOn");
-        assert!(cleared.contains("CurrentLocale=en_US"));
-        assert!(!cleared.contains("ForceWifiOn"));
-    }
-
-    #[test]
     fn the_ssh_markers_differ_only_in_the_last_word() {
         assert_eq!(SSH_DISABLED.replace("disabled", "enabled"), SSH_ENABLED);
     }
@@ -2573,58 +2388,93 @@ mod tests {
     fn nothing_this_command_writes_leaves_the_book_partition() {
         assert!(!INSTALL_FOLDER.starts_with('/'));
         assert!(!SSH_ENABLED.starts_with('/'));
-        for (section, key, _) in SETTINGS_APPLIED {
-            assert!(!section.is_empty() && !key.is_empty());
-        }
+        assert!(!kobod::reader_settings::SETTINGS.starts_with('/'));
     }
 
-    #[test]
-    fn every_setting_this_command_writes_can_be_taken_back_off_again() {
-        // A stock file, in the shape the reader writes: sections it already
-        // has, sections it does not, and keys around the ones being changed.
-        let before = "[ApplicationPreferences]\nCurrentLocale=en_US\n\n\
-                      [PowerOptions]\nAutoColorEnabled=true\nFrontLightLevel=7\n";
-        let mut after = before.to_owned();
-        for (section, key, value) in SETTINGS_APPLIED {
-            after = set_setting(&after, section, key, value);
+    /// A book partition with the reader's settings file and, when given,
+    /// the record an older setup left beside its install.
+    fn reader_with_settings(name: &str, settings: &str, record: Option<&str>) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("kobo-setup-settings-{name}-{}", std::process::id()));
+        let _ignored = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".kobo/Kobo")).expect("settings folder");
+        std::fs::write(root.join(kobod::reader_settings::SETTINGS), settings).expect("settings");
+        if let Some(record) = record {
+            let path = root.join(kobod::reader_settings::SETUP_RECORD);
+            std::fs::create_dir_all(path.parent().expect("state folder")).expect("state");
+            std::fs::write(path, record).expect("record");
         }
-        for (section, key, value) in SETTINGS_APPLIED {
-            assert!(after.contains(&format!("{key}={value}")), "{after}");
-            // In its own section, not appended to whichever came last.
-            let header = after.find(&format!("[{section}]")).expect("section");
-            let assignment = after.find(&format!("{key}={value}")).expect("key");
-            assert!(header < assignment, "{key} landed outside {section}");
-        }
-        // Keys the reader owns are untouched throughout.
-        assert!(after.contains("FrontLightLevel=7"));
-        assert!(after.contains("CurrentLocale=en_US"));
-
-        let mut undone = after;
-        for (section, key, _) in SETTINGS_APPLIED {
-            undone = clear_setting(&undone, section, key);
-        }
-        for (_, key, _) in SETTINGS_APPLIED {
-            assert!(!undone.contains(key), "{key} survived the undo: {undone}");
-        }
-        assert!(undone.contains("FrontLightLevel=7"));
+        root
     }
 
+    /// The record exactly as the older setup wrote it.
+    const OLD_RECORD: &str = "{\"settings\":[\
+        {\"applied\":\"true\",\"key\":\"ForceWifiOn\",\"previous\":\"false\",\"section\":\"DeveloperSettings\"},\
+        {\"applied\":\"90\",\"key\":\"AutoSleepMinutes\",\"previous\":null,\"section\":\"PowerOptions\"}\
+        ],\"version\":1}";
+
     #[test]
-    fn the_reader_is_kept_awake_long_enough_to_work_on_it() {
-        // The whole point of the setup is that the device is reachable after
-        // it is put down. A value small enough to suspend mid-deploy would
-        // leave that broken in a way only hardware would show.
-        let minutes: u32 = SETTINGS_APPLIED
-            .iter()
-            .find(|(section, key, _)| *section == "PowerOptions" && *key == "AutoSleepMinutes")
-            .expect("the sleep timer is set")
-            .2
-            .parse()
-            .expect("a number of minutes");
-        assert!(
-            minutes >= 60,
-            "the reader would sleep after {minutes} minutes"
+    fn setup_leaves_the_readers_wifi_and_sleep_settings_alone() {
+        let settings =
+            "[DeveloperSettings]\nForceWifiOn=false\n\n[PowerOptions]\nAutoSleepMinutes=5\n";
+        let root = reader_with_settings("alone", settings, None);
+        assert_eq!(super::restore_settings(&root), Ok(Vec::new()));
+        assert_eq!(
+            std::fs::read_to_string(root.join(kobod::reader_settings::SETTINGS)).expect("settings"),
+            settings
         );
+        assert!(!root.join(kobod::reader_settings::SETUP_RECORD).exists());
+        std::fs::remove_dir_all(root).expect("clean up");
+    }
+
+    #[test]
+    fn setup_on_a_reader_set_up_before_puts_its_settings_back_and_undo_finds_nothing_left() {
+        let root = reader_with_settings(
+            "again",
+            "[DeveloperSettings]\nForceWifiOn=true\n\n[PowerOptions]\nAutoSleepMinutes=90\nFrontLightLevel=7\n",
+            Some(OLD_RECORD),
+        );
+        assert_eq!(
+            super::restore_settings(&root),
+            Ok(vec![
+                "DeveloperSettings/ForceWifiOn".to_owned(),
+                "PowerOptions/AutoSleepMinutes".to_owned()
+            ])
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(kobod::reader_settings::SETTINGS)).expect("settings"),
+            "[DeveloperSettings]\nForceWifiOn=false\n\n[PowerOptions]\nFrontLightLevel=7\n"
+        );
+        assert!(!root.join(kobod::reader_settings::SETUP_RECORD).exists());
+        assert_eq!(super::restore_settings(&root), Ok(Vec::new()));
+        std::fs::remove_dir_all(root).expect("clean up");
+    }
+
+    #[test]
+    fn a_damaged_setup_record_is_reported_and_nothing_is_changed() {
+        let settings = "[DeveloperSettings]\nForceWifiOn=true\n";
+        let root = reader_with_settings("damaged", settings, Some("{\"version\":2}"));
+        let error = super::restore_settings(&root).expect_err("refused");
+        assert!(error.contains("left as they are"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(root.join(kobod::reader_settings::SETTINGS)).expect("settings"),
+            settings
+        );
+        assert!(root.join(kobod::reader_settings::SETUP_RECORD).exists());
+        let report = Report {
+            installed: 13,
+            kept: None,
+            ssh: None,
+            key: None,
+            settings: Err(error),
+            trust: Vec::new(),
+            menu: None,
+            ejected: true,
+            waiting: false,
+        }
+        .describe(&root);
+        assert!(report.contains("left as they are"), "{report}");
+        std::fs::remove_dir_all(root).expect("clean up");
     }
 
     #[test]
@@ -2640,7 +2490,7 @@ mod tests {
             kept: None,
             ssh: Some(Ssh::Enabled),
             key: None,
-            settings: vec!["DeveloperSettings/ForceWifiOn".to_owned()],
+            settings: Ok(vec!["DeveloperSettings/ForceWifiOn".to_owned()]),
             trust: vec!["sidekick".to_owned()],
             menu: None,
             ejected: true,
@@ -2649,6 +2499,10 @@ mod tests {
         let text = report.describe(&PathBuf::from("/Volumes/KOBOeReader"));
         assert!(text.contains("13 files"));
         assert!(text.contains("SSH enabled"));
+        assert!(
+            text.contains("put back the reader's own Wi-Fi and sleep settings"),
+            "{text}"
+        );
         assert!(text.contains("ForceWifiOn"));
         assert!(text.contains("trust roots carried over: sidekick"));
         assert!(text.contains("--undo"));
@@ -2668,7 +2522,7 @@ mod tests {
             kept: None,
             ssh: Some(Ssh::Enabled),
             key: None,
-            settings: Vec::new(),
+            settings: Ok(Vec::new()),
             trust: Vec::new(),
             menu: Some(Ok(crate::menu::Menu::Staged)),
             ejected: true,
@@ -2697,7 +2551,7 @@ mod tests {
                 crate::authorize::Key::Created,
                 crate::authorize::Staged::Written,
             ))),
-            settings: Vec::new(),
+            settings: Ok(Vec::new()),
             trust: Vec::new(),
             menu: None,
             ejected: true,
@@ -2722,7 +2576,7 @@ mod tests {
                 crate::authorize::Key::Existing,
                 crate::authorize::Staged::SlotTaken,
             ))),
-            settings: Vec::new(),
+            settings: Ok(Vec::new()),
             trust: Vec::new(),
             menu: None,
             ejected: true,
@@ -2745,7 +2599,7 @@ mod tests {
             kept: None,
             ssh: Some(Ssh::Enabled),
             key: Some(Err("ssh-keygen refused".to_owned())),
-            settings: Vec::new(),
+            settings: Ok(Vec::new()),
             trust: Vec::new(),
             menu: None,
             ejected: true,
@@ -2766,7 +2620,7 @@ mod tests {
             kept: None,
             ssh: Some(Ssh::Enabled),
             key: None,
-            settings: Vec::new(),
+            settings: Ok(Vec::new()),
             trust: Vec::new(),
             menu: Some(Ok(crate::menu::Menu::Added)),
             ejected: true,

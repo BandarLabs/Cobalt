@@ -8,7 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.55
-Smaller backups: backups leave out Store app programs, which the Store can install again.
-Restore: kobo restore puts a backup back on the reader and reads every file back.
-Backup notice: Notifications on the reader show when a backup was made and where it went.
+0.3.62
+Settings: the first page fits on one screen, with Power & Battery, Software update and About.
+Keep awake: OK and Cancel answer the first tap, and Cancel holds until the app closes.
+Send later: an article kept for a named reader waits for that reader.
+Sent links: the send history leaves passwords and tokens out of saved links.

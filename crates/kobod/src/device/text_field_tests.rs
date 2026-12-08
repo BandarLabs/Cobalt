@@ -12,7 +12,7 @@ use std::time::Duration;
 
 static FIXTURE: AtomicUsize = AtomicUsize::new(0);
 
-fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, PathBuf) {
+pub(super) fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, PathBuf) {
     let root = std::env::temp_dir().join(format!(
         "cobalt-text-field-{}-{}",
         std::process::id(),
@@ -51,8 +51,12 @@ fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, PathBuf) {
         started: std::time::Instant::now(),
         used: std::time::Instant::now(),
         typing: None,
+        asking_awake: None,
         listening: false,
         watching_hold: false,
+        label: None,
+        preview: None,
+        redrawn: false,
     };
     (hosted, client, root)
 }

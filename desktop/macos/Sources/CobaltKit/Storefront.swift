@@ -36,6 +36,22 @@ public struct StoreSection: Equatable, Sendable, Identifiable {
     public var entries: [StoreEntry]
 }
 
+/// How much of the store the Apps place is showing: all of it, what the
+/// reader holds, or only what could be updated.
+public enum StoreScope: String, CaseIterable, Identifiable, Sendable {
+    case all, onReader, updates
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .all: return "All"
+        case .onReader: return "On Reader"
+        case .updates: return "Updates"
+        }
+    }
+}
+
 /// The store as the Apps place lays it out.
 public struct Storefront: Equatable, Sendable {
     /// What the reader holds, by title.
@@ -51,6 +67,28 @@ public struct Storefront: Equatable, Sendable {
 
     public func entry(_ id: String) -> StoreEntry? {
         onReader.first { $0.id == id } ?? sections.lazy.flatMap(\.entries).first { $0.id == id }
+    }
+
+    /// The sections one scope shows, in the order they are read.
+    ///
+    /// An app that can be updated is listed under Updates and, while the
+    /// whole store is showing, nowhere else: the same cell twice on one
+    /// screen reads as two apps. Asked for what is on the reader, it is
+    /// there with the rest, because then the question is what the reader
+    /// holds and it holds that too.
+    public func sections(in scope: StoreScope) -> [StoreSection] {
+        let pending = onReader.filter { updates.contains($0.id) }
+        let updating = StoreSection(id: "updates", title: "Updates", entries: pending)
+        switch scope {
+        case .all:
+            let settled = onReader.filter { !updates.contains($0.id) }
+            let held = StoreSection(id: "on-reader", title: "On This Reader", entries: settled)
+            return ([updating, held] + sections).filter { !$0.entries.isEmpty }
+        case .onReader:
+            return [StoreSection(id: "on-reader", title: "On This Reader", entries: onReader)].filter { !$0.entries.isEmpty }
+        case .updates:
+            return [updating].filter { !$0.entries.isEmpty }
+        }
     }
 
     /// Lays the store's description of each app over what the reader and
@@ -135,6 +173,104 @@ public enum StoreWords {
     /// ends and does not go round. The page steps the same way.
     public static func galleryStep(from index: Int, by: Int, count: Int) -> Int {
         min(max(index + by, 0), max(count - 1, 0))
+    }
+
+    /// The one thing an app's cell offers to do, or that nothing is on
+    /// offer.
+    public enum Offer: Equatable, Sendable {
+        /// It can be installed on the reader as it stands.
+        case get
+        case update
+        /// It is on the reader and there is nothing newer to have, or
+        /// nothing newer this reader could run.
+        case installed
+        /// Nothing can be done from here, for a reason the app's page gives.
+        case none
+    }
+
+    /// The cell and the page ask the same question and must get the same
+    /// answer, or a cell would offer what its own page then refuses.
+    public static func offer(for entry: StoreEntry, reader: Reader?, hasCatalog: Bool) -> Offer {
+        guard let reader, reader.cobalt != nil else { return .none }
+        let clear = obstacle(to: entry, reader: reader, hasCatalog: hasCatalog).isEmpty
+        if entry.isInstalled { return entry.updateAvailable && clear ? .update : .installed }
+        return entry.offered && clear ? .get : .none
+    }
+
+    /// The line of facts under an app's name on its page: its version, what
+    /// the reader has when that differs, its size, and the Cobalt it needs.
+    public static func facts(_ entry: StoreEntry) -> String {
+        var parts: [String] = []
+        if let installed = entry.installedVersion {
+            parts.append("Version \(installed) installed")
+            if entry.updateAvailable, !entry.version.isEmpty { parts.append("\(entry.version) available") }
+        } else if !entry.version.isEmpty {
+            parts.append("Version \(entry.version)")
+        }
+        if let bytes = entry.bytes { parts.append(Advice.fileSize(bytes)) }
+        if let minimum = entry.minimumCobaltVersion, !minimum.isEmpty { parts.append("Needs Cobalt \(minimum) or newer") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// One row of an app's Information: a name and what is true under it,
+    /// which for the access an app asks for is more than one line.
+    public struct Fact: Equatable, Sendable, Identifiable {
+        public var label: String
+        public var values: [String]
+
+        public var id: String { label }
+    }
+
+    /// Everything about an app that is a fact and not prose, in the order a
+    /// store lists such things. A row with nothing known for it is left out.
+    public static func information(_ entry: StoreEntry) -> [Fact] {
+        var rows: [Fact] = []
+        if !entry.version.isEmpty { rows.append(Fact(label: "Version", values: [entry.version])) }
+        if let installed = entry.installedVersion { rows.append(Fact(label: "On this reader", values: [installed])) }
+        if let bytes = entry.bytes { rows.append(Fact(label: "Size", values: [Advice.fileSize(bytes)])) }
+        let needs = (entry.minimumCobaltVersion.map { ["Cobalt \($0) or newer"] } ?? []) + entry.needs
+        if !needs.isEmpty { rows.append(Fact(label: "Requires", values: needs)) }
+        if !entry.access.isEmpty { rows.append(Fact(label: "Access", values: entry.access)) }
+        return rows
+    }
+
+    /// What to say when a scope has nothing in it, which is a different
+    /// sentence for each reason it can be empty: nothing matched, there is
+    /// no reader to ask, or the reader really has nothing of the kind.
+    public static func nothing(in scope: StoreScope, query: String, chosen: Chosen, hasCatalog: Bool) -> String {
+        let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !wanted.isEmpty { return "No app matches “\(wanted)”." }
+        if scope == .all { return "The store has no apps in it." }
+        switch chosen {
+        case .none: return "No reader is connected."
+        case .several: return "No reader is chosen."
+        case .one(let reader, _) where reader.cobalt == nil: return "Cobalt is not on this reader."
+        case .one: break
+        }
+        if scope == .onReader { return "No apps are on this reader." }
+        return hasCatalog ? "Every app on this reader is up to date." : "Updates are not known without the app catalog."
+    }
+
+    /// How many cells stand side by side in a width. A cell narrower than
+    /// this cuts its one line of description to a few words, and more than
+    /// four across turns a list to be read down into a table to be searched.
+    public static func columns(across width: Double) -> Int {
+        min(max(Int(width / 270), 1), 4)
+    }
+
+    /// Why one app has no button where its neighbours have one, in the two
+    /// or three words that fit where the button would be. Nothing is said
+    /// when the reason is the same for every app, a reader not plugged in
+    /// or with no Cobalt on it, because that is said once above them all.
+    public static func cellNote(for entry: StoreEntry, reader: Reader?, hasCatalog: Bool) -> String {
+        guard let reader, reader.cobalt != nil, !entry.isInstalled else { return "" }
+        if !entry.runsOnThisReader {
+            guard let wanted = entry.minimumCobaltVersion, !wanted.isEmpty else { return "Needs a newer Cobalt" }
+            return "Needs Cobalt \(wanted)"
+        }
+        if entry.fits == false { return "Not enough space" }
+        if !entry.offered, hasCatalog { return "Not offered" }
+        return ""
     }
 
     /// Why an app cannot be installed from here as things stand, or nothing

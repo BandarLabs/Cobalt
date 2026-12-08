@@ -351,6 +351,46 @@ expect_failure "host update command conflict" env \
     sh "$host_update_home/data/kobo/hosts/$selected/updater.sh" \
     --host-update --channel beta
 
+# A beta update takes the newest beta that is published, never only the
+# version the branch names: between a release merge and its publish the branch
+# is ahead, and asking for its manifest then found nothing.
+discover_home=$WORK/home-beta-discovery
+run_install "$discover_home" "$stable" --platform linux-x86_64 >/dev/null
+releases=$WORK/beta-releases
+mkdir -p "$releases/download"
+make_release "$releases/download/beta-v0.3.6" 0.3.6 beta beta-published
+cat > "$releases.atom" <<'EOF'
+<feed>
+<entry><link rel="alternate" href="https://github.com/x/y/releases/tag/v0.3.3"/></entry>
+<entry><link rel="alternate" href="https://github.com/x/y/releases/tag/beta-v0.3.6"/></entry>
+<entry><link rel="alternate" href="https://github.com/x/y/releases/tag/app-catalog-beta"/></entry>
+</feed>
+EOF
+printf '[workspace.package]\nversion = "0.3.7"\n' > "$WORK/beta-branch.toml"
+run_beta_discovery() {
+    selected=$(cat "$discover_home/data/kobo/current")
+    HOME=$discover_home \
+    XDG_DATA_HOME=$discover_home/data \
+    XDG_CACHE_HOME=$discover_home/cache \
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    KOBO_INSTALLER_TESTING=1 \
+    KOBO_INSTALLER_RELEASES_ROOT="file://$releases" \
+    KOBO_INSTALLER_BETA_MANIFEST="file://$WORK/beta-branch.toml" \
+    sh "$discover_home/data/kobo/hosts/$selected/updater.sh" \
+        --host-update --channel beta --platform linux-x86_64
+}
+run_beta_discovery >/dev/null
+[ "$("$discover_home/.local/bin/kobo")" = beta-published ]
+# Once the branch's version is published, it is the one taken, even before
+# the feed lists it.
+make_release "$releases/download/beta-v0.3.7" 0.3.7 beta beta-newest
+run_beta_discovery >/dev/null
+[ "$("$discover_home/.local/bin/kobo")" = beta-newest ]
+# With nothing reachable the update says so, not that a manifest is missing.
+rm "$releases.atom" "$WORK/beta-branch.toml"
+expect_failure "beta update with nothing published reachable" run_beta_discovery
+grep -F "no published beta release could be reached" "$WORK/failure.out" >/dev/null
+
 # Clean install, update, and idempotent rerun.
 home=$WORK/home-clean
 run_install "$home" "$stable" --platform linux-x86_64
@@ -496,7 +536,8 @@ add_mac_app() {
     bundle=$directory/app-package/Cobalt.app
     mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" \
         "$bundle/Contents/_CodeSignature"
-    printf 'what the app is\n' > "$bundle/Contents/Info.plist"
+    printf '<key>CFBundleIdentifier</key>\n<string>io.github.bandarlabs.cobalt</string>\n' \
+        > "$bundle/Contents/Info.plist"
     # Left without its execute bit, as an archive made from an artifact
     # could leave it: the installer is what makes it a program.
     printf '#!/bin/sh\necho the Mac app\n' > "$bundle/Contents/MacOS/Cobalt"
@@ -565,6 +606,54 @@ app_dir=$app_home/data/kobo/hosts/$app_host
 # Installing the same release again finds the same host and leaves it.
 run_install "$app_home" "$with_app" --platform macos-arm64 >/dev/null
 [ "$(cat "$app_home/data/kobo/current")" = "$app_host" ]
+# A copy sits in Applications, where an owner looks for it, and installing
+# again replaces it with the current release's app.
+grep -F "Cobalt.app is in $app_home/Applications." "$WORK/app.out" >/dev/null
+[ "$("$app_home/Applications/Cobalt.app/Contents/MacOS/Cobalt")" = "the Mac app" ]
+printf 'stale\n' > "$app_home/Applications/Cobalt.app/Contents/Resources/Cobalt.icns"
+run_install "$app_home" "$with_app" --platform macos-arm64 >/dev/null
+cmp "$app_home/Applications/Cobalt.app/Contents/Resources/Cobalt.icns" \
+    "$app_dir/Cobalt.app/Contents/Resources/Cobalt.icns"
+[ -z "$(find "$app_home/Applications" -name '.Cobalt.app.new.*')" ]
+
+# A Cobalt.app the installer did not put there is never replaced.
+foreign_home=$WORK/home-app-foreign
+mkdir -p "$foreign_home/Applications/Cobalt.app/Contents"
+printf 'someone else\n' > "$foreign_home/Applications/Cobalt.app/Contents/Info.plist"
+run_install "$foreign_home" "$with_app" --platform macos-arm64 > "$WORK/app-foreign.out"
+grep -F "Left $foreign_home/Applications/Cobalt.app as it was" "$WORK/app-foreign.out" >/dev/null
+[ "$(cat "$foreign_home/Applications/Cobalt.app/Contents/Info.plist")" = "someone else" ]
+[ ! -e "$foreign_home/Applications/Cobalt.app/Contents/MacOS" ]
+
+# Nor is a Cobalt.app copied there by hand, though it is Cobalt's.
+by_hand_home=$WORK/home-app-by-hand
+mkdir -p "$by_hand_home/Applications/Cobalt.app/Contents"
+cp "$app_dir/Cobalt.app/Contents/Info.plist" "$by_hand_home/Applications/Cobalt.app/Contents/Info.plist"
+printf 'built from source\n' > "$by_hand_home/Applications/Cobalt.app/Contents/marker"
+run_install "$by_hand_home" "$with_app" --platform macos-arm64 > "$WORK/app-by-hand.out"
+grep -F "this installer did not put it there" "$WORK/app-by-hand.out" >/dev/null
+[ -f "$by_hand_home/Applications/Cobalt.app/Contents/marker" ]
+
+# The app opened from the Finder finds the launcher where the installer said.
+[ "$(cat "$app_home/Library/Application Support/Cobalt/kobo-launcher")" = \
+    "$app_home/data/kobo/launcher/kobo" ]
+
+# An update that finds the command current still brings the copy in
+# Applications up to the current app: an older updater installs a release and
+# leaves that copy as it was, and saying "already current" left it there.
+run_app_update "$app_home" "$with_app" macos-arm64 > "$WORK/app-current.out"
+grep -F "already current" "$WORK/app-current.out" >/dev/null
+printf '<string>an earlier version</string>\n' \
+    > "$app_home/Applications/Cobalt.app/Contents/Info.plist"
+run_app_update "$app_home" "$with_app" macos-arm64 > "$WORK/app-behind.out"
+grep -F "Updating Cobalt.app in Applications" "$WORK/app-behind.out" >/dev/null
+cmp "$app_home/Applications/Cobalt.app/Contents/Info.plist" \
+    "$app_dir/Cobalt.app/Contents/Info.plist"
+# A copy the owner removed stays removed.
+rm -rf "$app_home/Applications/Cobalt.app"
+run_app_update "$app_home" "$with_app" macos-arm64 > "$WORK/app-removed.out"
+grep -F "already current" "$WORK/app-removed.out" >/dev/null
+[ ! -e "$app_home/Applications/Cobalt.app" ]
 
 # The other Mac gets its own archive, and Linux gets none.
 run_install "$WORK/home-app-intel" "$with_app" --platform macos-x86_64 >/dev/null
@@ -578,6 +667,7 @@ case "$linux_host" in
     *-app-*) printf 'Linux was given the Mac app\n' >&2; exit 1 ;;
 esac
 [ ! -e "$WORK/home-app-linux/data/kobo/hosts/$linux_host/Cobalt.app" ]
+[ ! -e "$WORK/home-app-linux/Applications" ]
 if grep -F "Mac app" "$WORK/app-linux.out" >/dev/null; then
     printf 'Linux was told about the Mac app\n' >&2
     exit 1

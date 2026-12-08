@@ -35,7 +35,7 @@ type them. See [The companion window](#the-companion-window).
 
 ## The companion window
 
-`kobo ui` opens Cobalt in a window with four places:
+`kobo ui` opens Cobalt in a window. It does four things:
 
 - **Reader** walks a new reader in, one step at a time: plug it in, tap
   Connect, read what installing changes, install, unplug, finish on the
@@ -47,12 +47,12 @@ type them. See [The companion window](#the-companion-window).
   model and firmware, the Cobalt on it and the release this computer would
   install, and offers to update or remove it. Readers saved on this computer
   are listed by name and can be renamed or forgotten.
-- **Apps** is a store. Every app is shown by a picture of its first screen
-  under the group the website lists it in, with what is on the reader first.
-  An app opens to a page with its pictures, what it does, its version and
-  size, what it needs, the access it asks for, what changed and its setup
-  steps, and installs, updates or removes it over the cable. The store can be
-  read with no reader plugged in.
+- **Apps** is a store. Every app is listed by a picture of its first screen,
+  its name and what it is for, under the group the website lists it in, with
+  updates and what is on the reader first. An app opens to a page with its
+  pictures, what it does, its version and size, what it needs, the access it
+  asks for, what changed and its setup steps, and installs, updates or
+  removes it over the cable. The store can be read with no reader plugged in.
 - **Browser** sets up Send to Kobo for each browser found on this computer
   and shows the one step left to take in the browser itself.
 - **Send** sends a file or a web article to the saved reader. A book or an
@@ -62,18 +62,28 @@ type them. See [The companion window](#the-companion-window).
   window is open, and with the window closed once Keep sending when Cobalt is
   closed is switched on.
 
-These are the four places in the Mac app, and an app's page, with sample
-data:
+On the page a browser shows, those are four places. The Mac app has three in
+its sidebar: the reader, by its model name while one is plugged in, **Apps**
+and **Send to Kobo**. What is set once is in its Settings window instead
+(Cobalt > Settings, or Command-comma): **Browsers** is what Browser does,
+and **General** has Keep sending when Cobalt is closed. Send to Kobo lists
+each browser with where it stands and a button that opens that pane.
 
-![The Reader place: a Kobo Clara BW with its firmware, the Cobalt on it, free space, and two saved readers](media/desktop/mac-reader.png)
+These are the Mac app's places and an app's page, with sample data:
 
-![The Apps place: the apps on the reader, each by a picture of its first screen](media/desktop/mac-apps.png)
+![The reader's page: a Kobo Clara BW with its firmware, the Cobalt on it, the last backup, free space and the Keep Wi-Fi on switch](media/desktop/mac-reader-1600w.webp)
 
-![An app's page: Chess, with its first screen, what it does, its version and size, what it needs and an Install button](media/desktop/mac-app-page.png)
+![What installing Cobalt changes, said before anything is written, with Cancel and Install](media/desktop/mac-install-1600w.webp)
 
-![The Browser place: Chrome and Safari set up for Send to Kobo, Firefox not yet](media/desktop/mac-browser.png)
+![The Apps place: updates first, then the apps on the reader, then every Store app by group](media/desktop/mac-store-1600w.webp)
 
-![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send.png)
+![An app's Store page: Lichess, with its screens, what it does, what is new and its version and size](media/desktop/mac-store-lichess-1600w.webp)
+
+![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send-1600w.webp)
+
+![Send with the browsers below it: Chrome one step from set up, Firefox not set up, Safari set up](media/desktop/mac-send-browsers-1600w.webp)
+
+![Recently sent: an article that could not be read, two that landed, and a book](media/desktop/mac-send-history-1600w.webp)
 
 The window says what it finds when things are not as expected: a reader that
 is plugged in but has not been told to connect, a drive macOS will not let
@@ -82,7 +92,11 @@ cannot be reached, a reader unplugged in the middle of an install.
 
 On a Mac the window is the Cobalt app. The installer puts it in the same
 folder as the `kobo` binary, which is the only place `kobo ui` looks for it,
-and opening the app from the Dock starts `kobo ui` for itself. A Mac that
+and a copy in Applications (`/Applications`, or `~/Applications` when that
+is not writable), which every install and update replaces with the current
+release's app. Opening the app from Applications or the Dock starts
+`kobo ui` for itself. The installer never replaces a `Cobalt.app` in
+Applications that it did not put there. A Mac that
 was updated from a release older than the app has the command and not yet
 the app: `kobo ui` opens the page and says so, and `kobo update` adds the
 app. From a source checkout, `tools/build-macos-shell.sh` builds it.
@@ -113,6 +127,7 @@ running that command:
 | Install, update or remove Cobalt on a plugged-in reader | `kobo setup`, `kobo setup --undo` |
 | Find the reader on Wi-Fi after installing | `kobo pair` |
 | List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
+| Find saved readers on this Wi-Fi after an address change, with each one's battery level | `kobo readers find` |
 | Eject the reader | `kobo readers eject` |
 | See, install, update and remove apps over the cable | `kobo apps installed`, `available`, `install APP...`, `remove APP` |
 | Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |
@@ -275,8 +290,8 @@ the card refuses, such as `?` or `:`, is saved without them.
 browser's reader mode shows it, and sends it to your Kobo: the text,
 headings, lists, quotes, code, tables, and figures with their captions,
 without the menus, advertisements, share buttons, cookie notices and lists
-of other stories. The first page names the site, the author and the date,
-and gives the page's address.
+of other stories. The story starts on the first page, under its headline
+with the site, the author and the date, and ends with the page's address.
 
 For a page you saved from the browser, such as one you had to sign in to
 read, give the file and the address it came from:

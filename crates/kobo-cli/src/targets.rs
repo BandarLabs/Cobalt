@@ -271,6 +271,22 @@ pub fn resolve_nickname(name: &str) -> Result<String, String> {
 /// it a wait until the next look by whatever is watching the queue, where
 /// the slow way cost every send to a sleeping reader half a minute.
 pub fn resolve_nickname_now(name: &str) -> Result<String, String> {
+    look_now(name).map(|answer| answer.address)
+}
+
+/// Where a saved reader answered, and what its battery said in the same
+/// login.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Answer {
+    pub address: String,
+    /// None when the reader reports no battery. Never carried from one look
+    /// to the next, so it is only ever as old as the address beside it.
+    pub battery: Option<crate::connect::Battery>,
+}
+
+/// [`resolve_nickname_now`], keeping the battery the login that read the
+/// serial also read.
+pub fn look_now(name: &str) -> Result<Answer, String> {
     use crate::connect::{knock_all, local_subnet, sweep_once, PROBE_TIMEOUT};
     let path = crate::readers::store_path();
     let mut store = crate::readers::Store::load(&path)?;
@@ -278,6 +294,15 @@ pub fn resolve_nickname_now(name: &str) -> Result<String, String> {
     let answering = saved.as_ref().map_or_else(Vec::new, |reader| {
         knock_all(&reader.addresses, PROBE_TIMEOUT)
     });
+    // Every Kobo that answered during this look, by address. The serial
+    // decides which is the reader; its battery comes from the same answer.
+    let seen = std::cell::RefCell::new(Vec::new());
+    let identify = |address: &str| {
+        let identity = crate::identify_device(address).filter(crate::connect::Identity::is_kobo)?;
+        let serial = identity.serial.clone();
+        seen.borrow_mut().push((address.to_owned(), identity));
+        Some(serial)
+    };
     let address = crate::readers::resolve_saved(
         &mut store,
         name,
@@ -285,7 +310,7 @@ pub fn resolve_nickname_now(name: &str) -> Result<String, String> {
             answering
                 .iter()
                 .any(|awake| awake == address)
-                .then(|| probe_serial(address))
+                .then(|| identify(address))
                 .flatten()
         },
         || {
@@ -302,13 +327,25 @@ pub fn resolve_nickname_now(name: &str) -> Result<String, String> {
                 .iter()
                 .map(ToString::to_string)
                 .filter(|host| !answering.contains(host))
-                .filter_map(|host| probe_serial(&host).map(|serial| (host, serial)))
+                .filter_map(|host| identify(&host).map(|serial| (host, serial)))
                 .collect()
         },
         || false,
     )?;
     let _ = store.save(&path);
-    Ok(address)
+    let battery = battery_at(&seen.borrow(), &address);
+    Ok(Answer { address, battery })
+}
+
+/// The battery of the Kobo that answered last at `address` in one look.
+fn battery_at(
+    seen: &[(String, crate::connect::Identity)],
+    address: &str,
+) -> Option<crate::connect::Battery> {
+    seen.iter()
+        .rev()
+        .find(|(at, _)| at == address)
+        .and_then(|(_, identity)| identity.battery)
 }
 
 /// Whether somebody is at a terminal to be asked to wake a reader: both
@@ -465,6 +502,11 @@ impl ReaderCommand {
 const ACTS_ON_A_READER: &[ReaderCommand] = &[
     ReaderCommand::sends("frame", &["init", "push", "plan", "restore", "ls", "rm"]),
     ReaderCommand::sends("musicstand", &["init", "push", "plan", "ls", "rm"]),
+    ReaderCommand::sends(
+        "wallpaper",
+        &["ls", "add", "choose", "border", "logo", "rm"],
+    ),
+    ReaderCommand::sends("sleep", &["status", "stay", "after"]),
     ReaderCommand::sends("vault", &["init", "push", "plan", "ingest", "ls", "rm"]),
     ReaderCommand::sends("fieldbook", &["push", "ls"]),
     ReaderCommand::receives("fieldbook", &["export"]),
@@ -1083,6 +1125,39 @@ mod tests {
             words("shot --device addr-of-study")
         );
         assert_eq!(filled("doctor --json").0.unwrap(), words("doctor --json"));
+    }
+
+    #[test]
+    fn the_battery_reported_is_the_one_read_at_the_address_the_reader_answered_from() {
+        let kobo = |serial: &str, percent: u8| crate::connect::Identity {
+            serial: serial.to_owned(),
+            battery: Some(crate::connect::Battery {
+                percent,
+                charging: false,
+            }),
+            ..crate::connect::Identity::default()
+        };
+        // A neighbour's reader answered first, then ours twice at its new
+        // address, the second time a little lower.
+        let seen = vec![
+            ("192.0.2.4".to_owned(), kobo("N418999999999", 90)),
+            ("192.0.2.9".to_owned(), kobo("N365410043013", 41)),
+            ("192.0.2.9".to_owned(), kobo("N365410043013", 40)),
+        ];
+        assert_eq!(battery_at(&seen, "192.0.2.9").map(|b| b.percent), Some(40));
+        assert_eq!(battery_at(&seen, "192.0.2.7"), None);
+        let silent = vec![(
+            "192.0.2.9".to_owned(),
+            crate::connect::Identity {
+                serial: "N365410043013".to_owned(),
+                ..crate::connect::Identity::default()
+            },
+        )];
+        assert_eq!(
+            battery_at(&silent, "192.0.2.9"),
+            None,
+            "a reader that reports no battery has none"
+        );
     }
 
     #[test]

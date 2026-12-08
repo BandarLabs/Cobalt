@@ -54,7 +54,29 @@ async function installedVersion(adds) {
   }
 }
 
+// Forgets the reader chosen so far. Every new choice starts here, so a drive
+// refused below can never leave Remove armed for the one chosen before it.
+function disarm() {
+  drive = null;
+  goButton.disabled = true;
+  enable(stepGo, false);
+  keeping.textContent = "";
+  delete stepPick.dataset.state;
+}
+
+// Removing an entry that is not there is what a second removal looks like and
+// is fine. Anything else, a refused permission or a drive that went read-only,
+// means the entry is still on the reader and the removal has not happened.
+async function removeIfPresent(folder, name, options) {
+  try {
+    await folder.removeEntry(name, options);
+  } catch (error) {
+    if (!error || error.name !== "NotFoundError") throw error;
+  }
+}
+
 async function chooseDrive() {
+  disarm();
   let handle;
   try {
     handle = await window.showDirectoryPicker({ id: "kobo", mode: "readwrite" });
@@ -70,6 +92,17 @@ async function chooseDrive() {
   } catch {
     note.innerHTML = '<span class="bad">That drive is not a Kobo. Choose the one called KOBOeReader.</span>';
     return;
+  }
+
+  if (typeof handle.queryPermission === "function") {
+    const already = await handle.queryPermission({ mode: "readwrite" });
+    const granted = already === "granted" ||
+      (typeof handle.requestPermission === "function" &&
+        (await handle.requestPermission({ mode: "readwrite" })) === "granted");
+    if (!granted) {
+      note.innerHTML = '<span class="bad">Changing the drive was not allowed, so nothing can be removed.</span>';
+      return;
+    }
   }
 
   let adds;
@@ -126,25 +159,39 @@ async function removeCobalt() {
     const install = await adds.getDirectoryHandle("cobalt");
     // Entry by entry, never the folder itself: removing .adds/cobalt would take
     // the owner's data with it, which is the one thing this must not do.
-    for (const entry of PAYLOAD_ENTRIES) {
-      try { await install.removeEntry(entry, { recursive: true }); } catch { /* absent */ }
+    // VERSION goes last of all, below. It is what says Cobalt is here, so a
+    // removal that stops part way must leave it, and choosing the reader
+    // again offers the rest of the removal rather than calling it done.
+    for (const entry of PAYLOAD_ENTRIES.filter(entry => entry !== "VERSION")) {
+      await removeIfPresent(install, entry, { recursive: true });
     }
-    try { await adds.removeEntry("cobalt-launch.sh"); } catch { /* absent */ }
+    await removeIfPresent(adds, "cobalt-launch.sh");
     // An update cut short can leave the owner's folders in an older copy. A
     // browser cannot move a folder, so a copy that still holds one stays where
     // it is: a few megabytes left on the reader cost less than the owner's data.
     for (const folder of STALE_FOLDERS) {
       if (await holdsOwnerData(adds, folder)) continue;
-      try { await adds.removeEntry(folder, { recursive: true }); } catch { /* absent */ }
+      await removeIfPresent(adds, folder, { recursive: true });
     }
     // Ours by name, which is the reason it has one of its own. A menu somebody
     // wrote by hand is .adds/nm/menu and is not read, let alone written, and
     // NickelMenu itself stays because other mods are using it.
+    let nm = null;
     try {
-      const nm = await adds.getDirectoryHandle(MENU_SUBFOLDER);
-      await nm.removeEntry(MENU_FILE);
-    } catch { /* absent */ }
+      nm = await adds.getDirectoryHandle(MENU_SUBFOLDER);
+    } catch (error) {
+      // No menu folder means no menu entry. A folder that is there and
+      // refused would leave the entry behind, so that is a failure.
+      if (!error || error.name !== "NotFoundError") throw error;
+    }
+    if (nm) await removeIfPresent(nm, MENU_FILE);
+    await removeIfPresent(install, "VERSION");
 
+    // Said only once the reader itself no longer shows a version, since the
+    // version file is what every later install and the runtime go by.
+    if (await installedVersion(adds)) {
+      throw new Error("Cobalt is still on the reader: its files could not all be removed. Nothing of yours was touched.");
+    }
     result.innerHTML = '<span class="ok">Cobalt is off the reader and your data is still there.</span>';
     stepGo.dataset.state = "done";
     enable(stepDone, true);

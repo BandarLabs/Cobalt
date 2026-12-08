@@ -58,6 +58,41 @@ public struct SavedAnswer: Decodable, Equatable, Sendable {
     public var saved: [SavedLink]
 }
 
+/// Where a saved reader answered on Wi-Fi, or that it did not.
+public struct FoundReader: Decodable, Equatable, Sendable {
+    public var name: String
+    /// The address it answers from now; none when it was not found.
+    public var address: String?
+    /// The address it was saved at before, when it has moved.
+    public var movedFrom: String?
+    /// Its battery, read in the login that found it. None when it was not
+    /// found, when it reports no battery, and from a kobo command too old
+    /// to ask.
+    public var battery: Battery?
+}
+
+/// What a reader's battery said when it was found on Wi-Fi.
+///
+/// Nothing on a reader plugged in by cable says how charged it is, so this
+/// is only ever known for a reader that answered on Wi-Fi, and only as of
+/// that answer.
+public struct Battery: Decodable, Equatable, Sendable {
+    /// Charge remaining, 0 to 100.
+    public var percent: Int
+    /// Taking power from a cable, which a full battery on one still is.
+    public var charging: Bool
+
+    public init(percent: Int, charging: Bool) {
+        self.percent = percent
+        self.charging = charging
+    }
+}
+
+public struct FoundAnswer: Decodable, Equatable, Sendable {
+    public var found: [FoundReader]
+    public var saved: [SavedLink]
+}
+
 /// How far a first install has got, as the server sees it.
 public enum SetupStage: String, Sendable {
     case writing, eject, finding, securing, ready
@@ -422,6 +457,26 @@ public struct ReportAnswer: Decodable, Equatable, Sendable {
     public var text: String
 }
 
+/// Whether a saved reader keeps Wi-Fi on in the Kobo reader, as the reader
+/// itself said over Wi-Fi.
+public struct ReaderWifi: Decodable, Equatable, Sendable {
+    /// Nil when the reader answered and the setting could not be read, which
+    /// is drawn as not knowing rather than as off.
+    public var on: Bool?
+    /// False on firmware without the setting, where writing it would look
+    /// like it worked and change nothing.
+    public var supported: Bool
+    /// True when the setting has been changed and the Kobo reader has not
+    /// started since, so it has not read the change yet.
+    public var pendingRestart: Bool?
+
+    public init(on: Bool?, supported: Bool, pendingRestart: Bool?) {
+        self.on = on
+        self.supported = supported
+        self.pendingRestart = pendingRestart
+    }
+}
+
 public struct Ejected: Decodable, Equatable, Sendable {
     public var ejected: Bool
 }
@@ -573,8 +628,10 @@ public struct SendInfo: Decodable, Equatable, Sendable {
     /// Absent from a server that cannot send in the background at all.
     public var background: BackgroundSending?
     public var reached: Reached?
+    /// What was sent, and what could not be, newest first.
+    public var history: [SentItem]
 
-    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached }
+    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached, history }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -582,7 +639,27 @@ public struct SendInfo: Decodable, Equatable, Sendable {
         waiting = try container.decodeIfPresent([WaitingItem].self, forKey: .waiting) ?? []
         background = try container.decodeIfPresent(BackgroundSending.self, forKey: .background)
         reached = try container.decodeIfPresent(Reached.self, forKey: .reached)
+        history = try container.decodeIfPresent([SentItem].self, forKey: .history) ?? []
     }
+}
+
+/// One thing sent to the reader, or one that could not be.
+public struct SentItem: Decodable, Equatable, Sendable, Identifiable {
+    /// Names this entry and no other.
+    public var id: String
+    /// When, in seconds since 1970.
+    public var at: Int
+    public var title: String
+    /// The page it came from, for an article.
+    public var url: String?
+    public var site: String?
+    /// "article" or "book".
+    public var kind: String
+    /// "sent" or "failed".
+    public var outcome: String
+    /// Why it failed, or something worth saying about a send.
+    public var note: String?
+    public var failed: Bool { outcome == "failed" }
 }
 
 /// One of the reader's apps as somewhere a file could go.

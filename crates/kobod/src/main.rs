@@ -621,6 +621,7 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
     } else {
         Ok(())
     };
+    let mut reboot_instead = false;
     match kobo_hal::probe_device() {
         // Recovery undoes what a session changed, and an owner can run a
         // session on a profile that is not yet write-ready, so the hardware
@@ -629,6 +630,7 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
             .or_else(|blockers| kobo_profile::claimed_profile(&snapshot).ok_or(blockers))
         {
             Ok(profile) => {
+                reboot_instead = profile.hand_back == kobo_profile::HandBack::Reboot;
                 light_recovery = kobo_hal::frontlight::Frontlight::recover(state)
                     .map_err(|error| format!("front light recovery failed: {error}"))
                     .map(|restored| {
@@ -656,6 +658,26 @@ fn restart_reader(state: &Path) -> Result<(), Box<dyn Error>> {
         Err(error) => println!(
             "could not probe the device while recovering the reader ({error}); restarting without radio cleanup"
         ),
+    }
+    // A model whose reader cannot be started twice in one boot is reset a few
+    // seconds after the attempt, inside NickelMenu's start window, and comes
+    // back with no menu. Recovery hands it back the way a session does there,
+    // with a synced reboot, once its own record is cleared.
+    if reboot_instead {
+        println!("starting Nickel twice in one boot can reset this reader; rebooting cleanly");
+        // A front light that could not be put back is reported and its
+        // recovery state kept, but it must not stop the reboot: nothing runs
+        // this recovery again, so returning early would leave the device with
+        // no reader at all until somebody held the power button down.
+        match &light_recovery {
+            Ok(()) => println!("{}", clear_session_files(state)),
+            Err(error) => println!(
+                "{error}; recovery state retained at {}; rebooting anyway",
+                state.display()
+            ),
+        }
+        device::request_clean_reboot(None)?;
+        return Ok(());
     }
     // The restart below is the operation that trips the SoC watchdog, and this
     // process is here precisely because the session that should have been
@@ -975,8 +997,10 @@ fn serve_application(
                 preview.remember(screen, chrome);
             }
             // Accepted and never answered with a key: a host socket has no
-            // keyboard of the reader's to listen to.
-            Message::ListenForKeys { .. } => {}
+            // keyboard of the reader's to listen to. A sideways turn is
+            // accepted too: the preview draws the logical page, which lies
+            // the same whichever way the reader would turn it.
+            Message::ListenForKeys { .. } | Message::TurnSideways { .. } => {}
             // Answered as a reader with no sensor answers: nothing here
             // can say which way up a host socket is being held.
             Message::WatchOrientation { watching } => {

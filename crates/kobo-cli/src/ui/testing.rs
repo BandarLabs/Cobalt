@@ -178,11 +178,11 @@ pub const LISTING: &str = r#"{
 }"#;
 
 /// Writes the stand-in for the kobo command under `root`: a script that
-/// says how it was run, where, and what was beside it, then exits with the
-/// status the file beside it asks for. Anything it was handed on standard
-/// input is kept in a file of its own, apart from the record of its
-/// arguments, so a test can hold a secret to having arrived the one way
-/// and not the other.
+/// says how it was run, where, and what was beside it, and whatever a test
+/// left for it to print, then exits with the status the file beside it asks
+/// for. Anything it was handed on standard input is kept in a file of its
+/// own, apart from the record of its arguments, so a test can hold a secret
+/// to having arrived the one way and not the other.
 fn stand_in_command(root: &Path) -> PathBuf {
     let program = root.join("kobo");
     let script = "#!/bin/sh\n\
@@ -191,6 +191,7 @@ fn stand_in_command(root: &Path) -> PathBuf {
          [ -z \"$input\" ] || printf '%s' \"$input\" > \"$0.input\"\n\
          echo \"ran: $*\"\n\
          echo \"beside: $(ls | tr '\\n' ' ')\"\n\
+         cat \"$0.stdout\" 2>/dev/null\n\
          echo 'kobo: said on the error stream' >&2\n\
          exit \"$(cat \"$0.status\" 2>/dev/null || echo 0)\"\n";
     // Written through `test_programs` on Unix, because tests start it while
@@ -309,6 +310,7 @@ pub fn make_desk(name: &str) -> (Machine, Desk) {
         blocked: Box::new(move || kept_out.lock().expect("blocked").clone()),
         attached: Box::new(move || *on_the_bus.lock().expect("attached")),
         network: Box::new(|| true),
+        locate: Box::new(Vec::new),
         home: root.join("home"),
         config: root.join("config"),
         backups: root.join("backups"),
