@@ -7,7 +7,7 @@ use kobo_sdk::terminal::{bytes_for_key, TerminalKeys, Typed};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Caret, Context, DisplayMetrics, KeyPress, KoboApp,
     LandscapeTurn, Orientation, Screen, ScreenBuilder, StoreResult, Task, TaskError, TaskId,
-    TaskOutcome,
+    TaskOutcome, TerminalLook,
 };
 use std::collections::VecDeque;
 use std::process::ExitCode;
@@ -28,8 +28,12 @@ const PAIRING_MENU: &str = "pairing-menu";
 const RETRY_PAIRING: &str = "retry-pairing";
 const RETRY_LOAD: &str = "retry-pairing-load";
 const TOGGLE_KEYBOARD: &str = "toggle-keyboard";
-/// Where upright or sideways is kept between sessions.
+/// Where upright or sideways, and light or dark, are kept between sessions.
 const TURN_KEY: &str = "turn";
+/// The menu entry that opens the choice of look.
+const LOOK: &str = "terminal-look";
+/// The choice of look, one action per look, wire value appended.
+const LOOK_CHOICE: &str = "terminal-look-";
 const TURN: &str = "turn";
 const OTHER_WAY: &str = "turn-other-way";
 /// The terminal's own menu, behind the dots in its top bar.
@@ -210,6 +214,53 @@ struct Paperterm {
     turn_unsaved: bool,
     /// Whether the menu behind the dots is open.
     more_open: bool,
+    /// What the terminal is drawn on. Dark unless the owner asks: a terminal
+    /// is read the way a computer draws one.
+    look: TerminalLook,
+    /// Whether the reader's panel shows colour, so sand and bottle green are
+    /// worth offering.
+    colour: bool,
+    /// Whether the menu is showing the looks rather than its own entries.
+    choosing_look: bool,
+}
+
+/// How a look is kept in the store.
+const fn look_name(look: TerminalLook) -> &'static str {
+    match look {
+        TerminalLook::Paper => "paper",
+        TerminalLook::Dark => "dark",
+        TerminalLook::Sand => "sand",
+        TerminalLook::Green => "green",
+    }
+}
+fn look_named(name: &str) -> Option<TerminalLook> {
+    TerminalLook::ALL
+        .into_iter()
+        .find(|look| look_name(*look) == name)
+}
+fn look_action(look: TerminalLook) -> String {
+    format!("{LOOK_CHOICE}{}", look_name(look))
+}
+const fn look_action_static(look: TerminalLook) -> &'static str {
+    match look {
+        TerminalLook::Paper => "terminal-look-paper",
+        TerminalLook::Dark => "terminal-look-dark",
+        TerminalLook::Sand => "terminal-look-sand",
+        TerminalLook::Green => "terminal-look-green",
+    }
+}
+/// The look's name in the menu, marked when it is the one in use.
+const fn look_label(look: TerminalLook, current: bool) -> &'static str {
+    match (look, current) {
+        (TerminalLook::Paper, false) => "Paper",
+        (TerminalLook::Paper, true) => "Paper (current)",
+        (TerminalLook::Dark, false) => "Dark",
+        (TerminalLook::Dark, true) => "Dark (current)",
+        (TerminalLook::Sand, false) => "Sand",
+        (TerminalLook::Sand, true) => "Sand (current)",
+        (TerminalLook::Green, false) => "Bottle green",
+        (TerminalLook::Green, true) => "Bottle green (current)",
+    }
 }
 
 impl Default for Paperterm {
@@ -261,6 +312,9 @@ impl Default for Paperterm {
             reached: Reached::Never,
             sideways: false,
             other_side: false,
+            look: TerminalLook::Dark,
+            colour: false,
+            choosing_look: false,
             held: None,
             turn_unsaved: false,
             more_open: false,
@@ -340,7 +394,8 @@ impl Paperterm {
     fn turn_record(&self) -> Vec<u8> {
         let way = if self.sideways { "sideways" } else { "upright" };
         let side = if self.other_side { "other" } else { "usual" };
-        format!("{way}\n{side}").into_bytes()
+        let look = look_name(self.look);
+        format!("{way}\n{side}\n{look}").into_bytes()
     }
     /// A record that cannot be read leaves the reader upright, which is
     /// where every reader starts.
@@ -351,6 +406,10 @@ impl Paperterm {
         let mut lines = text.lines();
         self.sideways = lines.next() == Some("sideways");
         self.other_side = lines.next() == Some("other");
+        self.look = lines
+            .next()
+            .and_then(look_named)
+            .unwrap_or(TerminalLook::Dark);
     }
     fn save_turn(&mut self, context: &mut Context) {
         if self.pairing_writing.is_some() {
@@ -410,14 +469,33 @@ impl Paperterm {
         }
         if action == action_id(MORE) {
             self.more_open = !self.more_open;
+            self.choosing_look = false;
         } else if self.more_open && action == ActionId::BACK {
-            self.more_open = false;
+            // Back from the looks returns to the menu, then closes it.
+            if self.choosing_look {
+                self.choosing_look = false;
+            } else {
+                self.more_open = false;
+            }
         } else if action == action_id(TURN) {
             self.more_open = false;
             self.turn_to(context, !self.sideways);
         } else if action == action_id(OTHER_WAY) {
             self.more_open = false;
             self.turn_other_way(context);
+        } else if action == action_id(LOOK) {
+            self.choosing_look = true;
+        } else if let Some(look) = self
+            .offered_looks()
+            .into_iter()
+            .find(|look| action == action_id(&look_action(*look)))
+        {
+            // Every look has the same grid, so the computer is not asked
+            // again: only the tones change.
+            self.more_open = false;
+            self.choosing_look = false;
+            self.look = look;
+            self.save_turn(context);
         } else {
             return false;
         }
@@ -427,9 +505,30 @@ impl Paperterm {
     /// What the dots in the terminal's bar offer: the turns a reader without
     /// a sensor needs, and the computer it is paired with.
     fn more_items(&self) -> Vec<(&'static str, &'static str)> {
+        if self.choosing_look {
+            return self
+                .offered_looks()
+                .into_iter()
+                .map(|look| {
+                    (
+                        look_action_static(look),
+                        look_label(look, look == self.look),
+                    )
+                })
+                .collect();
+        }
         let mut items = self.turn_items();
+        items.push((LOOK, "Colours"));
         items.push((PAIRING_MENU, "Pairing"));
         items
+    }
+    /// The looks this reader can show: paper and dark everywhere, and sand
+    /// and bottle green on a colour panel, where they differ from those two.
+    fn offered_looks(&self) -> Vec<TerminalLook> {
+        TerminalLook::ALL
+            .into_iter()
+            .filter(|look| self.colour || !look.needs_colour())
+            .collect()
     }
     /// Whether the line under the top bar would only say that all is well.
     ///
@@ -541,7 +640,9 @@ impl Paperterm {
                 if let Some(notice) = &self.input_notice {
                     screen = screen.banner(BannerLevel::Attention, notice);
                 }
-                screen = screen.terminal(self.rows.clone(), self.cursor);
+                // A look saved on a colour reader and restored on a grey one
+                // is drawn as the grey panel draws it, so it needs no undoing.
+                screen = screen.terminal_in(self.rows.clone(), self.cursor, self.look);
                 if self.input_notice.is_some() {
                     screen = screen.fill();
                     screen = if self.view == View::Watching
@@ -1367,6 +1468,7 @@ fn paperterm_terminal_keys(screen: ScreenBuilder, keys: &TerminalKeys) -> Screen
 
 impl KoboApp for Paperterm {
     fn on_start(&mut self, context: &mut Context) {
+        self.colour = context.panel_shows_colour();
         context.set_orientation(Orientation::Portrait);
         context.listen_for_keys(true);
         context.watch_orientation(true);
@@ -3549,7 +3651,7 @@ mod tests {
         assert!(context
             .commands()
             .contains(&Command::SetOrientation(Orientation::Landscape)));
-        assert_eq!(saved_turns(&context), ["sideways\nusual"]);
+        assert_eq!(saved_turns(&context), ["sideways\nusual\ndark"]);
         let landscape = Paperterm::grid_for(
             Input::Full,
             false,
@@ -3566,7 +3668,7 @@ mod tests {
         assert!(context
             .commands()
             .contains(&Command::SetOrientation(Orientation::Portrait)));
-        assert_eq!(saved_turns(&context), ["upright\nusual"]);
+        assert_eq!(saved_turns(&context), ["upright\nusual\ndark"]);
     }
 
     #[test]
@@ -3574,7 +3676,11 @@ mod tests {
         let mut app = typing();
         assert_eq!(
             app.more_items(),
-            [(TURN, "Turn sideways"), (PAIRING_MENU, "Pairing")]
+            [
+                (TURN, "Turn sideways"),
+                (LOOK, "Colours"),
+                (PAIRING_MENU, "Pairing")
+            ]
         );
         app.sideways = true;
         assert_eq!(
@@ -3582,6 +3688,7 @@ mod tests {
             [
                 (TURN, "Turn upright"),
                 (OTHER_WAY, "Turn the other way"),
+                (LOOK, "Colours"),
                 (PAIRING_MENU, "Pairing")
             ]
         );
@@ -3597,7 +3704,7 @@ mod tests {
             .position(|command| *command == Command::SetOrientation(Orientation::Landscape))
             .expect("the page is asked for again");
         assert!(turned < oriented);
-        assert_eq!(saved_turns(&context), ["sideways\nother"]);
+        assert_eq!(saved_turns(&context), ["sideways\nother\ndark"]);
     }
 
     #[test]
@@ -3633,8 +3740,11 @@ mod tests {
         assert!(context
             .commands()
             .contains(&Command::SetOrientation(Orientation::Landscape)));
-        // No switches the next tilt would undo, only Pairing.
-        assert_eq!(app.more_items(), [(PAIRING_MENU, "Pairing")]);
+        // No switches the next tilt would undo, only the look and Pairing.
+        assert_eq!(
+            app.more_items(),
+            [(LOOK, "Colours"), (PAIRING_MENU, "Pairing")]
+        );
         // No side is sent: such a reader lies the page by how it is held.
         app.other_side = true;
         let mut context = Context::default();
@@ -3663,7 +3773,7 @@ mod tests {
                 key: PAIRING.into(),
             },
         );
-        assert_eq!(saved_turns(&context), ["sideways\nusual"]);
+        assert_eq!(saved_turns(&context), ["sideways\nusual\ndark"]);
         assert!(!app.turn_unsaved);
     }
 
@@ -3923,5 +4033,68 @@ mod tests {
                 && key.rect.width >= metrics.touch_target_minimum()
                 && key.rect.height >= metrics.touch_target_minimum()
         }));
+    }
+
+    fn drawn_look(app: &Paperterm) -> Option<TerminalLook> {
+        app.screen().nodes.iter().find_map(|node| match node {
+            kobo_sdk::Node::Terminal { look, .. } => Some(*look),
+            _ => None,
+        })
+    }
+
+    /// The terminal is dark until the owner picks another look from Colours,
+    /// the choice is kept with the turn, and picking does not ask the
+    /// computer for a new grid.
+    #[test]
+    fn the_terminal_is_dark_until_the_owner_picks_another_look() {
+        let mut app = typing();
+        assert_eq!(drawn_look(&app), Some(TerminalLook::Dark));
+        let mut context = Context::default();
+        app.on_action(&mut context, action_id(MORE));
+        app.on_action(&mut context, action_id(LOOK));
+        // A grey reader is offered the two looks it can tell apart.
+        assert_eq!(
+            app.more_items(),
+            [
+                ("terminal-look-paper", "Paper"),
+                ("terminal-look-dark", "Dark (current)")
+            ]
+        );
+        // Back returns to the menu rather than closing it.
+        app.on_action(&mut context, ActionId::BACK);
+        assert!(app.more_open && !app.choosing_look);
+        app.on_action(&mut context, action_id(LOOK));
+        app.on_action(&mut context, action_id("terminal-look-paper"));
+        assert_eq!(drawn_look(&app), Some(TerminalLook::Paper));
+        assert!(!app.more_open);
+        assert_eq!(saved_turns(&context), ["upright\nusual\npaper"]);
+        // Kept between sessions, and a record from before looks is dark.
+        let mut restored = Paperterm::default();
+        restored.restore_turn(Some(b"sideways\nusual\ngreen"));
+        assert!(restored.sideways);
+        assert_eq!(restored.look, TerminalLook::Green);
+        restored.restore_turn(Some(b"sideways\nusual"));
+        assert_eq!(restored.look, TerminalLook::Dark);
+    }
+
+    /// A colour reader is offered sand and bottle green as well, and a look
+    /// it was not offered cannot be chosen by its action.
+    #[test]
+    fn a_colour_reader_is_offered_sand_and_bottle_green() {
+        let mut app = typing();
+        let mut context = Context::default();
+        app.on_action(&mut context, action_id("terminal-look-green"));
+        assert_eq!(drawn_look(&app), Some(TerminalLook::Dark));
+        app.colour = true;
+        app.on_action(&mut context, action_id(MORE));
+        app.on_action(&mut context, action_id(LOOK));
+        let names: Vec<_> = app
+            .more_items()
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect();
+        assert_eq!(names, ["Paper", "Dark (current)", "Sand", "Bottle green"]);
+        app.on_action(&mut context, action_id("terminal-look-green"));
+        assert_eq!(drawn_look(&app), Some(TerminalLook::Green));
     }
 }

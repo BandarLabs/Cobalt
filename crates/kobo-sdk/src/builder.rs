@@ -6,9 +6,9 @@ use crate::{
     Emphasis, Failure, FieldKind, Fold, FontHandle, Freeform, Glyph, InlineFormula, LayoutIssue,
     LayoutIssueKind, NavBar, Node, NodeId, OptionRow, Overlay, OverlayKind, ParagraphPresentation,
     Percent, QuoteRole, RichTextSpan, Row, RowLead, RowState, Screen, ScreenAccent, ScreenBuilder,
-    SlotWidth, Space, StandardState, Tile, TilePicture, TileShape, TopBar, TransferFailure,
-    JOIN_WIFI, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHOICE_OPTIONS, MAX_COLUMNS, MAX_OPTIONS,
-    MAX_QUOTE_DEPTH, MAX_ROWS, MAX_SELECTION_ACTIONS, MAX_STEPS, MAX_TERMINAL_ROWS,
+    SlotWidth, Space, StandardState, TerminalLook, Tile, TilePicture, TileShape, TopBar,
+    TransferFailure, JOIN_WIFI, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHOICE_OPTIONS, MAX_COLUMNS,
+    MAX_OPTIONS, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_SELECTION_ACTIONS, MAX_STEPS, MAX_TERMINAL_ROWS,
 };
 
 impl ScreenBuilder {
@@ -2303,7 +2303,26 @@ impl ScreenBuilder {
     /// what size the rows should be before filling them, so that whatever is
     /// producing the text is told the same width the panel will show.
     #[must_use]
-    pub fn terminal<I, R>(mut self, rows: I, cursor: Option<Caret>) -> Self
+    pub fn terminal<I, R>(self, rows: I, cursor: Option<Caret>) -> Self
+    where
+        I: IntoIterator<Item = R>,
+        R: Into<String>,
+    {
+        self.terminal_in(rows, cursor, TerminalLook::Paper)
+    }
+
+    /// [`Self::terminal`] drawn in a look the owner chose: light characters
+    /// on dark, or on a colour reader sand or bottle green.
+    ///
+    /// For an owner who has asked for it, not as an application's look. The
+    /// rows, the cursor and the grid are exactly those of [`Self::terminal`],
+    /// so [`kobo_ui::terminal_grid_for`] measures every look the same. Offer
+    /// [`TerminalLook::Sand`] and [`TerminalLook::Green`] only where
+    /// [`crate::Context::panel_shows_colour`] says so: a greyscale reader draws
+    /// them as paper and dark. Needs a runtime of protocol
+    /// [`kobo_protocol::TERMINAL_LOOK_VERSION`]; an older one draws paper.
+    #[must_use]
+    pub fn terminal_in<I, R>(mut self, rows: I, cursor: Option<Caret>, look: TerminalLook) -> Self
     where
         I: IntoIterator<Item = R>,
         R: Into<String>,
@@ -2318,7 +2337,12 @@ impl ScreenBuilder {
         if source.next().is_some() {
             self.warn_limit(id, "terminal rows", MAX_TERMINAL_ROWS);
         }
-        self.nodes.push(Node::Terminal { id, rows, cursor });
+        self.nodes.push(Node::Terminal {
+            id,
+            rows,
+            cursor,
+            look,
+        });
         self
     }
     /// A grid of buttons.

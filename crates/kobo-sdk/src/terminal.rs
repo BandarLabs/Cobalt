@@ -705,6 +705,40 @@ mod tests {
         }
     }
 
+    /// A look changes the tones and nothing else: the grid negotiated
+    /// for a terminal is the same either way, on every reader and both ways
+    /// up, so an owner who switches never resizes the session.
+    #[test]
+    fn every_terminal_look_negotiates_the_same_grid() {
+        for profile in kobo_profile::SUPPORTED_PROFILES {
+            let portrait = kobo_ui::DisplayMetrics::for_panel(
+                i32::try_from(profile.width).expect("profile width fits layout"),
+                i32::try_from(profile.height).expect("profile height fits layout"),
+                i32::from(profile.pixels_per_inch),
+                kobo_ui::TextScale::Default,
+            );
+            for metrics in [portrait, portrait.oriented(Orientation::Landscape)] {
+                let rows = vec!["x".repeat(20); 3];
+                let paper = crate::ScreenBuilder::new("terminal")
+                    .top_bar("Terminal")
+                    .terminal(rows.clone(), None)
+                    .build();
+                for look in kobo_ui::TerminalLook::ALL {
+                    let drawn = crate::ScreenBuilder::new("terminal")
+                        .top_bar("Terminal")
+                        .terminal_in(rows.clone(), None, look)
+                        .build();
+                    assert_eq!(
+                        kobo_ui::terminal_grid_for(&drawn, &metrics),
+                        kobo_ui::terminal_grid_for(&paper, &metrics),
+                        "{} {look:?}",
+                        profile.id
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn paperterm_landscape_hidden_and_open_grids_match_rich_terminal_layout() {
         let metrics = kobo_ui::CLARA_BW_METRICS.oriented(Orientation::Landscape);

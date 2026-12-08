@@ -37,6 +37,11 @@ reader and does not save terminal output.
   **Turn the other way** for a stand that holds it on its other side.
   Paperterm remembers which. A reader that reports how it is held turns
   the terminal by being turned, and offers no switches.
+- **Colours.** The terminal is white text on black unless you choose
+  otherwise under **Colours** behind the dots: **Paper** for black on
+  white, or on a colour Kobo **Sand** (black on warm sand) and **Bottle
+  green** (white on deep green). On a colour Kobo, Dark is a deep navy.
+  Text is always black or white, never coloured, so it stays sharp.
 - The terminal has the whole screen. The top bar stays out of sight until
   you touch where it would be, as in Frame and Birds, and the line under
   it shows only when something is wrong: connecting, reconnecting, paused
