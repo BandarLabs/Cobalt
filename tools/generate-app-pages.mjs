@@ -423,6 +423,7 @@ const capabilityNames = {
   "bluetooth-control": "Bluetooth control",
   "cover-sensor": "the cover sensor",
   "frontlight-control": "the front light",
+  "system-monitor": "what the reader is running",
   "hold-wifi": "keeping Wi-Fi connected",
   "keep-awake": "keeping the screen on",
   network: "the network",

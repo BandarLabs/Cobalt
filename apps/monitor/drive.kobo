@@ -1,0 +1,24 @@
+expect Monitor
+expect Processes
+wait 2500
+expect cores
+clean
+shot processes
+tap Memory
+tap Processes
+tap CPU
+clean
+shot cpu
+tap Pause
+expect Resume
+tap Resume
+tap Memory
+expect Available
+clean
+shot memory
+tap Processes
+tap PID
+expect PID
+tap PID
+clean
+shot sorted

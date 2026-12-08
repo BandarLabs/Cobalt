@@ -3365,6 +3365,13 @@ fn host_applications(
             None
         }
     };
+    // Read from the kernel's own text files, and only if they can be. A
+    // reader whose /proc is unreadable refuses the capability as unsupported
+    // rather than answering with an invented reading.
+    let mut system = kobo_hal::system::Sampler::new();
+    if system.sample().is_ok() {
+        backends.push(Capability::SystemMonitor);
+    }
     backends.push(Capability::Library);
     // Answered by the runtime itself, after asking the owner: see
     // [`kobod::awake`]. Declared here so the battery rule in the services
@@ -5600,6 +5607,25 @@ fn host_applications(
                                             || services.handle(request.clone()),
                                             kobo_protocol::DeviceResult::Identity,
                                         ),
+                                    // Answered from the kernel, never from the
+                                    // policy's simulated reader: a made-up
+                                    // load would be acted on. Each reading
+                                    // reports use since the one before it,
+                                    // so the sampler lives as long as the
+                                    // session does.
+                                    kobo_protocol::DeviceRequest::ReadSystem => {
+                                        match system.sample() {
+                                            Ok(snapshot) => {
+                                                kobo_protocol::DeviceResult::System(snapshot)
+                                            }
+                                            Err(error) => {
+                                                trace(&format!("system read failed: {error}"));
+                                                kobo_protocol::DeviceResult::Failed(
+                                                    kobo_protocol::DeviceError::Backend,
+                                                )
+                                            }
+                                        }
+                                    }
                                     kobo_protocol::DeviceRequest::MarkNoticesRead => {
                                         notices_changed = notices.mark_read();
                                         kobo_protocol::DeviceResult::Done

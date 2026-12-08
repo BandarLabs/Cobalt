@@ -83,6 +83,7 @@ fn every_device_request_round_trips() {
         DeviceRequest::SetFrontlight { percent: 0 },
         DeviceRequest::ReadFrontlight,
         DeviceRequest::ReadWarmth,
+        DeviceRequest::ReadSystem,
         DeviceRequest::SetWarmth { percent: 100 },
         DeviceRequest::SetWarmth { percent: 0 },
         DeviceRequest::ReturnToReader,
@@ -251,6 +252,24 @@ fn every_device_result_round_trips() {
             percent: 40,
             steps: 11,
         },
+        DeviceResult::System(SystemSnapshot {
+            uptime_seconds: 5025,
+            core_permille: vec![0, 1000],
+            load_centi: [48, 61, 57],
+            mem_total_kib: 245_760,
+            mem_available_kib: 128_000,
+            swap_total_kib: 0,
+            swap_free_kib: 0,
+            process_total: 1,
+            processes: vec![ProcessEntry {
+                pid: 214,
+                name: "kobod".to_owned(),
+                state: b'S',
+                threads: 6,
+                cpu_permille: 320,
+                rss_kib: 18_400,
+            }],
+        }),
         DeviceResult::Denied(DenyReason::NotDeclared),
         DeviceResult::Denied(DenyReason::WithheldForBattery),
         DeviceResult::Denied(DenyReason::Unsupported),
@@ -2102,5 +2121,43 @@ fn a_notice_without_a_title_or_with_a_runaway_one_is_refused_at_both_ends() {
             message: Message::Notices(list),
         };
         assert!(encode(&frame).is_err());
+    }
+}
+
+#[test]
+fn a_system_reading_needs_the_protocol_that_carries_it_and_sane_numbers() {
+    let snapshot = SystemSnapshot {
+        uptime_seconds: 10,
+        core_permille: vec![250],
+        load_centi: [1, 2, 3],
+        mem_total_kib: 1000,
+        mem_available_kib: 500,
+        swap_total_kib: 0,
+        swap_free_kib: 0,
+        process_total: 0,
+        processes: Vec::new(),
+    };
+    let frame = |version, message| Frame {
+        version,
+        request_id: 9,
+        message,
+    };
+    for message in [
+        Message::DeviceRequest(DeviceRequest::ReadSystem),
+        Message::DeviceResult(DeviceResult::System(snapshot.clone())),
+    ] {
+        assert!(encode(&frame(SYSTEM_MONITOR_VERSION - 1, message.clone())).is_err());
+        assert!(encode(&frame(SYSTEM_MONITOR_VERSION, message)).is_ok());
+    }
+    let mut no_cores = snapshot.clone();
+    no_cores.core_permille.clear();
+    let mut more_memory_than_exists = snapshot;
+    more_memory_than_exists.mem_available_kib = 2000;
+    for bad in [no_cores, more_memory_than_exists] {
+        assert!(encode(&frame(
+            SYSTEM_MONITOR_VERSION,
+            Message::DeviceResult(DeviceResult::System(bad))
+        ))
+        .is_err());
     }
 }

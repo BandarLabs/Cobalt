@@ -164,6 +164,9 @@ pub struct DeviceServices {
     /// mapping for, and an application must be able to meet that reader in
     /// the simulator before it meets one in somebody's hands.
     warmth_steps: Option<u8>,
+    /// How many system readings the simulated model has answered, which
+    /// moves its numbers so a screen that redraws sees them change.
+    system_reads: u32,
 }
 
 /// The two standing update switches, held together because they are asked
@@ -280,6 +283,7 @@ impl DeviceServices {
             update_channel: UpdateChannel::Stable,
             time_zone: None,
             warmth_steps: None,
+            system_reads: 0,
         }
     }
 
@@ -412,6 +416,7 @@ impl DeviceServices {
             DeviceRequest::ReadFrontlight => self.read_frontlight(),
             DeviceRequest::SetWarmth { percent } => self.warmth(Some(percent)),
             DeviceRequest::ReadWarmth => self.warmth(None),
+            DeviceRequest::ReadSystem => self.read_system(),
             DeviceRequest::ReadBluetooth | DeviceRequest::ScanBluetooth => self.bluetooth_state(),
             DeviceRequest::SetBluetooth { enabled } => {
                 if let Some(reason) = self.refusal(Capability::BluetoothControl) {
@@ -767,6 +772,19 @@ impl DeviceServices {
         })
     }
 
+    /// A believable reader for the simulator: two cores, a quarter gigabyte
+    /// and a short list of processes whose numbers move a little with every
+    /// reading. Deterministic, so a capture taken twice is the same picture.
+    /// On a device the runtime reads the kernel instead and never asks this.
+    fn read_system(&mut self) -> DeviceResult {
+        if let Some(reason) = self.refusal(Capability::SystemMonitor) {
+            return DeviceResult::Denied(reason);
+        }
+        let tick = self.system_reads;
+        self.system_reads = self.system_reads.wrapping_add(1);
+        DeviceResult::System(simulated_system(tick))
+    }
+
     /// The simulator has no bezel to hold a magnet against, so it reports a
     /// sensor that is present and sees nothing. An application then exercises
     /// the same path it will on hardware rather than a "no sensor" branch it
@@ -1080,6 +1098,7 @@ pub fn request_capability(request: &DeviceRequest) -> Option<Capability> {
     Some(match request {
         DeviceRequest::ReadBattery | DeviceRequest::ReadBatteryDetail => Capability::BatteryRead,
         DeviceRequest::ReadCover => Capability::CoverSensor,
+        DeviceRequest::ReadSystem => Capability::SystemMonitor,
         DeviceRequest::HoldWifi { .. } | DeviceRequest::ReleaseWifi => Capability::HoldWifi,
         DeviceRequest::KeepAwake { .. } | DeviceRequest::AllowSleep => Capability::KeepAwake,
         DeviceRequest::ScheduleWake { .. } | DeviceRequest::CancelWake => Capability::ScheduledWake,
@@ -1163,6 +1182,79 @@ pub fn request_capability(request: &DeviceRequest) -> Option<Capability> {
 
 fn clamp_seconds(duration: Duration) -> u32 {
     u32::try_from(duration.as_secs()).unwrap_or(u32::MAX)
+}
+
+/// The simulated reader behind [`Services::read_system`] for reading number
+/// `tick`. The first reading reports no use, as a real one does, because it
+/// has no earlier reading to measure against.
+fn simulated_system(tick: u32) -> kobo_protocol::SystemSnapshot {
+    use kobo_protocol::{ProcessEntry, SystemSnapshot};
+    // A small triangle wave per process, so values rise and fall without a
+    // random source.
+    let wave = |seed: u32, span: u32| -> u32 {
+        let span = span.max(1);
+        let phase = (tick.wrapping_mul(3).wrapping_add(seed * 7)) % (span * 2);
+        if phase < span {
+            phase
+        } else {
+            span * 2 - phase
+        }
+    };
+    let live = u16::from(tick > 0);
+    let table: [(u32, &str, u8, u16, u32, u32, u32); 9] = [
+        (1, "init", b'S', 1, 0, 0, 1_100),
+        (214, "kobod", b'S', 6, 300, 120, 18_400),
+        (231, "cobalt-monitor", b'R', 2, 120, 100, 9_600),
+        (233, "wpa_supplicant", b'S', 1, 0, 4, 3_200),
+        (240, "udhcpc", b'S', 1, 0, 0, 900),
+        (252, "dbus-daemon", b'S', 1, 0, 6, 2_100),
+        (260, "kworker/0:2", b'D', 1, 0, 30, 0),
+        (301, "cobalt-reader", b'S', 4, 450, 260, 41_800),
+        (344, "sh", b'S', 1, 0, 0, 1_300),
+    ];
+    let mut processes: Vec<ProcessEntry> = table
+        .iter()
+        .enumerate()
+        .map(
+            |(index, (pid, name, state, threads, base, span, rss))| ProcessEntry {
+                pid: *pid,
+                name: (*name).to_owned(),
+                state: *state,
+                threads: *threads,
+                cpu_permille: if tick == 0 {
+                    0
+                } else {
+                    u16::try_from(*base + wave(u32::try_from(index).unwrap_or(0) + 1, *span))
+                        .unwrap_or(u16::MAX)
+                },
+                rss_kib: *rss + wave(u32::try_from(index).unwrap_or(0) + 11, 40) * 4,
+            },
+        )
+        .collect();
+    processes.sort_by(|a, b| {
+        b.cpu_permille
+            .cmp(&a.cpu_permille)
+            .then(b.rss_kib.cmp(&a.rss_kib))
+            .then(a.pid.cmp(&b.pid))
+    });
+    let busy: u32 = processes.iter().map(|p| u32::from(p.cpu_permille)).sum();
+    let core_a = (busy * 55 / 100).min(1000);
+    let core_b = (busy * 45 / 100).min(1000);
+    let total = u16::try_from(processes.len()).unwrap_or(u16::MAX);
+    SystemSnapshot {
+        uptime_seconds: 5_025 + tick,
+        core_permille: vec![
+            u16::try_from(core_a).unwrap_or(1000) * live,
+            u16::try_from(core_b).unwrap_or(1000) * live,
+        ],
+        load_centi: [48, 61, 57],
+        mem_total_kib: 245_760,
+        mem_available_kib: 131_072 - wave(3, 60) * 64,
+        swap_total_kib: 0,
+        swap_free_kib: 0,
+        process_total: total,
+        processes,
+    }
 }
 
 #[cfg(test)]
@@ -1783,6 +1875,43 @@ mod tests {
                 "{capability} must not be supported without a backend"
             );
         }
+    }
+
+    #[test]
+    fn the_simulated_system_reports_nothing_busy_at_first_then_moves() {
+        let mut services = DeviceServices::simulated();
+        let DeviceResult::System(first) = services.handle(DeviceRequest::ReadSystem) else {
+            panic!("the simulated reader answers a system read");
+        };
+        assert!(first.processes.iter().all(|p| p.cpu_permille == 0));
+        assert!(!first.core_permille.is_empty());
+        let DeviceResult::System(second) = services.handle(DeviceRequest::ReadSystem) else {
+            panic!("the simulated reader answers a system read");
+        };
+        assert!(second.processes.iter().any(|p| p.cpu_permille > 0));
+        assert!(second.mem_available_kib <= second.mem_total_kib);
+    }
+
+    #[test]
+    fn a_system_read_needs_the_declaration_and_a_backend() {
+        let mut undeclared = DeviceServices::new(
+            declared(&["network"]),
+            PowerPolicy::DEFAULT,
+            Backends::with(Capability::ALL),
+        );
+        assert_eq!(
+            undeclared.handle(DeviceRequest::ReadSystem),
+            DeviceResult::Denied(DenyReason::NotDeclared)
+        );
+        let mut unbacked = DeviceServices::new(
+            declared(&["system-monitor"]),
+            PowerPolicy::DEFAULT,
+            Backends::none(),
+        );
+        assert_eq!(
+            unbacked.handle(DeviceRequest::ReadSystem),
+            DeviceResult::Denied(DenyReason::Unsupported)
+        );
     }
 
     #[test]
