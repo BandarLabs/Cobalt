@@ -502,6 +502,11 @@ impl ReaderCommand {
 const ACTS_ON_A_READER: &[ReaderCommand] = &[
     ReaderCommand::sends("frame", &["init", "push", "plan", "restore", "ls", "rm"]),
     ReaderCommand::sends("musicstand", &["init", "push", "plan", "ls", "rm"]),
+    ReaderCommand::sends(
+        "wallpaper",
+        &["ls", "add", "choose", "border", "logo", "rm"],
+    ),
+    ReaderCommand::sends("sleep", &["status", "stay", "after"]),
     ReaderCommand::sends("vault", &["init", "push", "plan", "ingest", "ls", "rm"]),
     ReaderCommand::sends("fieldbook", &["push", "ls"]),
     ReaderCommand::receives("fieldbook", &["export"]),

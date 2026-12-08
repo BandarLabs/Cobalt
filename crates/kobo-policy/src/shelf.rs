@@ -47,6 +47,9 @@ use kobo_protocol::{
 #[derive(Clone, Debug)]
 pub struct Shelf {
     root: Option<PathBuf>,
+    /// Other folders this shelf may read and never write, and the prefix
+    /// their blobs carry here. See [`Shelf::with_window`].
+    windows: Vec<(String, PathBuf)>,
 }
 
 impl Shelf {
@@ -58,7 +61,25 @@ impl Shelf {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: Some(root.into()),
+            windows: Vec::new(),
         }
+    }
+
+    /// Lets this shelf read another folder, under `prefix`: its files are
+    /// listed and read here as `prefix` followed by their own names, and a
+    /// write or removal of such a name is refused. A shelf may have several,
+    /// each under its own prefix.
+    ///
+    /// For the one case where a system application shows what it does not
+    /// own: Settings offering the photos already on Frame's shelf, and the
+    /// pictures Cobalt ships, as the picture a sleeping reader shows. A copy
+    /// would double the space they take on a card shared with the stock
+    /// reader's library, and a second way to write Frame's shelf would be a
+    /// second owner of it.
+    #[must_use]
+    pub fn with_window(mut self, prefix: impl Into<String>, root: impl Into<PathBuf>) -> Self {
+        self.windows.push((prefix.into(), root.into()));
+        self
     }
 
     /// The folder the shelf keeps its files in, when it has one.
@@ -70,7 +91,10 @@ impl Shelf {
     /// A shelf that refuses everything, for a session with nowhere to write.
     #[must_use]
     pub const fn unavailable() -> Self {
-        Self { root: None }
+        Self {
+            root: None,
+            windows: Vec::new(),
+        }
     }
 
     /// Resolves a published blob for a trusted runtime service.
@@ -116,6 +140,9 @@ impl Shelf {
                 }
             }
         };
+        if let Some(answer) = self.through_window(request, root) {
+            return Some(answer);
+        }
         match request {
             StoreRequest::ShelfWrite {
                 name,
@@ -271,6 +298,64 @@ impl Shelf {
         }
     }
 
+    /// The window `name` is seen through, and its name there.
+    fn window<'a>(&'a self, name: &'a str) -> Option<(&'a Path, &'a str)> {
+        self.windows.iter().find_map(|(prefix, other)| {
+            name.strip_prefix(prefix.as_str())
+                .map(|own| (other.as_path(), own))
+        })
+    }
+
+    /// Answers what the windows own: reads and writes of their names, and
+    /// the list, which is this shelf's own followed by every window's.
+    fn through_window(&self, request: &StoreRequest, root: &Path) -> Option<StoreResult> {
+        if self.windows.is_empty() {
+            return None;
+        }
+        match request {
+            StoreRequest::ShelfRead {
+                name,
+                offset,
+                length,
+            } => {
+                let (other, own) = self.window(name)?;
+                Some(match Self::read(other, own, *offset, *length) {
+                    StoreResult::ShelfRead {
+                        offset,
+                        bytes,
+                        size,
+                        ..
+                    } => StoreResult::ShelfRead {
+                        name: name.clone(),
+                        offset,
+                        bytes,
+                        size,
+                    },
+                    refused => refused,
+                })
+            }
+            StoreRequest::ShelfWrite { name, .. } | StoreRequest::ShelfRemove { name } => self
+                .window(name)
+                .map(|_| StoreResult::Denied(StoreError::Unwritable)),
+            StoreRequest::ShelfList => {
+                let StoreResult::Shelf(mut blobs) = Self::list(root) else {
+                    return None;
+                };
+                for (prefix, other) in &self.windows {
+                    blobs.extend(
+                        finished(other)
+                            .map(|(name, size)| (format!("{prefix}{name}"), clamp_size(size)))
+                            .filter(|(name, _)| is_valid_key(name)),
+                    );
+                }
+                blobs.sort();
+                blobs.truncate(MAX_SHELF_BLOBS);
+                Some(StoreResult::Shelf(blobs))
+            }
+            _ => None,
+        }
+    }
+
     fn list(root: &Path) -> StoreResult {
         let mut blobs: Vec<(String, u32)> = finished(root)
             .map(|(name, size)| (name, clamp_size(size)))
@@ -380,6 +465,125 @@ fn read_at(path: &Path, offset: u64, into: &mut [u8]) -> std::io::Result<()> {
 /// reading it at the wrong place and believe it had the whole thing.
 fn clamp_size(size: u64) -> u32 {
     u32::try_from(size).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("kobo-shelf-window-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("mine")).unwrap();
+        fs::create_dir_all(root.join("theirs")).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_window_lists_and_reads_the_other_shelf_under_its_prefix() {
+        let root = scratch("read");
+        fs::write(root.join("mine/sleep-picture"), b"own").unwrap();
+        fs::write(root.join("theirs/ab12.png"), b"photo").unwrap();
+        let shelf = Shelf::new(root.join("mine")).with_window("frame.", root.join("theirs"));
+        assert_eq!(
+            shelf.handle(&StoreRequest::ShelfList),
+            Some(StoreResult::Shelf(vec![
+                ("frame.ab12.png".to_owned(), 5),
+                ("sleep-picture".to_owned(), 3),
+            ]))
+        );
+        assert_eq!(
+            shelf.handle(&StoreRequest::ShelfRead {
+                name: "frame.ab12.png".to_owned(),
+                offset: 0,
+                length: 64,
+            }),
+            Some(StoreResult::ShelfRead {
+                name: "frame.ab12.png".to_owned(),
+                offset: 0,
+                bytes: b"photo".to_vec(),
+                size: 5,
+            })
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn nothing_is_written_or_removed_through_a_window() {
+        let root = scratch("write");
+        fs::write(root.join("theirs/ab12.png"), b"photo").unwrap();
+        let shelf = Shelf::new(root.join("mine")).with_window("frame.", root.join("theirs"));
+        assert_eq!(
+            shelf.handle(&StoreRequest::ShelfRemove {
+                name: "frame.ab12.png".to_owned()
+            }),
+            Some(StoreResult::Denied(StoreError::Unwritable))
+        );
+        assert_eq!(
+            shelf.handle(&StoreRequest::ShelfWrite {
+                name: "frame.new.png".to_owned(),
+                offset: 0,
+                bytes: b"x".to_vec(),
+                last: true,
+            }),
+            Some(StoreResult::Denied(StoreError::Unwritable))
+        );
+        assert!(root.join("theirs/ab12.png").exists());
+        assert!(!root.join("theirs/new.png").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn two_windows_each_list_and_read_under_their_own_prefix() {
+        let root = scratch("two");
+        fs::create_dir_all(root.join("shipped")).unwrap();
+        fs::write(root.join("theirs/ab12.png"), b"photo").unwrap();
+        fs::write(root.join("shipped/great-wave.jpg"), b"wave").unwrap();
+        let shelf = Shelf::new(root.join("mine"))
+            .with_window("frame.", root.join("theirs"))
+            .with_window("cobalt.", root.join("shipped"));
+        assert_eq!(
+            shelf.handle(&StoreRequest::ShelfList),
+            Some(StoreResult::Shelf(vec![
+                ("cobalt.great-wave.jpg".to_owned(), 4),
+                ("frame.ab12.png".to_owned(), 5),
+            ]))
+        );
+        let read = |name: &str| {
+            shelf.handle(&StoreRequest::ShelfRead {
+                name: name.to_owned(),
+                offset: 0,
+                length: 64,
+            })
+        };
+        assert!(
+            matches!(read("cobalt.great-wave.jpg"), Some(StoreResult::ShelfRead { bytes, .. }) if bytes == b"wave")
+        );
+        assert!(
+            matches!(read("frame.ab12.png"), Some(StoreResult::ShelfRead { bytes, .. }) if bytes == b"photo")
+        );
+        assert_eq!(
+            shelf.handle(&StoreRequest::ShelfRemove {
+                name: "cobalt.great-wave.jpg".to_owned()
+            }),
+            Some(StoreResult::Denied(StoreError::Unwritable))
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_window_on_a_shelf_that_does_not_exist_lists_only_the_own_blobs() {
+        let root = scratch("missing");
+        let _ = fs::remove_dir_all(root.join("theirs"));
+        fs::write(root.join("mine/sleep-picture"), b"own").unwrap();
+        let shelf = Shelf::new(root.join("mine")).with_window("frame.", root.join("theirs"));
+        assert_eq!(
+            shelf.handle(&StoreRequest::ShelfList),
+            Some(StoreResult::Shelf(vec![("sleep-picture".to_owned(), 3)]))
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 #[cfg(test)]

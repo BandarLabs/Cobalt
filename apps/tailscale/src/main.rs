@@ -7,8 +7,8 @@
 //! runtime acts on it at once and writes back a status this app reads.
 
 use kobo_sdk::{
-    action_id, ActionId, BannerLevel, Context, Glyph, Heartbeat, KoboApp, Screen, ScreenBuilder,
-    StoreResult, TaskId, TaskOutcome,
+    action_id, ActionId, BannerLevel, Context, DenyReason, DeviceRequest, DeviceResult, Glyph,
+    Heartbeat, KoboApp, Screen, ScreenBuilder, StoreResult, TaskId, TaskOutcome,
 };
 use std::process::ExitCode;
 use std::time::Duration;
@@ -191,7 +191,17 @@ struct Tailscale {
     /// the first screen keep up. Slowly, because the runtime asks the
     /// daemon for it once a minute.
     meter: Heartbeat,
+    /// The offer being switched on while the reader asks the owner whether
+    /// it may stay awake for it, the exit node as 0. Carrying traffic for
+    /// other devices keeps the reader from sleeping, so it is not switched
+    /// on until the owner has said yes.
+    asking: Option<usize>,
 }
+
+/// How long one yes keeps the reader awake while this app is open. The
+/// runtime keeps it awake for an approved offer anyway, open or not; this
+/// is the question, not the hold.
+const CARRYING_HOLD: Duration = Duration::from_secs(60 * 60);
 
 impl Default for Tailscale {
     fn default() -> Self {
@@ -210,6 +220,7 @@ impl Default for Tailscale {
             approve_from: View::Status,
             gave_up: false,
             meter: Heartbeat::every(30),
+            asking: None,
         }
     }
 }
@@ -699,7 +710,48 @@ fn about_builder() -> ScreenBuilder {
         )])
 }
 
+impl Tailscale {
+    /// Switches the exit node (0) or the shared network (1) the other way.
+    fn flip(&mut self, context: &mut Context, offer: usize) {
+        if offer == 0 {
+            self.exit_node = !self.exit_node;
+            self.just_asked[0] = self.exit_node;
+        } else {
+            self.share_network = !self.share_network;
+            self.just_asked[1] = self.share_network;
+        }
+        // What the runtime said about the old choice is not about this
+        // one, and it starts the daemon again to apply it.
+        self.status.exit_node.clear();
+        self.status.network.clear();
+        self.save(context);
+        self.watch.start(context);
+    }
+}
+
 impl KoboApp for Tailscale {
+    fn on_device_result(
+        &mut self,
+        context: &mut Context,
+        request: DeviceRequest,
+        result: DeviceResult,
+    ) {
+        if !matches!(request, DeviceRequest::KeepAwake { .. }) {
+            return;
+        }
+        let Some(offer) = self.asking.take() else {
+            return;
+        };
+        // Only the owner's no leaves the switch off. A runtime that cannot
+        // ask, or a battery too low to be held for, still switches it on:
+        // the runtime keeps carrying traffic within its own battery rule,
+        // as it did before it could ask.
+        if result != DeviceResult::Denied(DenyReason::PolicyRejected) {
+            self.flip(context, offer);
+        }
+        self.show(context);
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(CONFIG);
         context.store().load(STATUS);
@@ -788,19 +840,17 @@ impl KoboApp for Tailscale {
             // the screen follows that the way it follows any start.
             self.watch.start(context);
         } else if action == action_id("exit-node") || action == action_id("share-network") {
-            if action == action_id("exit-node") {
-                self.exit_node = !self.exit_node;
-                self.just_asked[0] = self.exit_node;
-            } else {
-                self.share_network = !self.share_network;
-                self.just_asked[1] = self.share_network;
+            let offer = usize::from(action == action_id("share-network"));
+            let on = [self.exit_node, self.share_network][offer];
+            if on {
+                self.flip(context, offer);
+                if !self.exit_node && !self.share_network {
+                    context.device().allow_sleep();
+                }
+            } else if self.asking.is_none() {
+                self.asking = Some(offer);
+                context.device().keep_awake(CARRYING_HOLD);
             }
-            // What the runtime said about the old choice is not about this
-            // one, and it starts the daemon again to apply it.
-            self.status.exit_node.clear();
-            self.status.network.clear();
-            self.save(context);
-            self.watch.start(context);
         } else if action == action_id("approve") {
             self.open_approval(context);
         } else if action == action_id("about") {
@@ -855,6 +905,24 @@ mod tests {
                 _ => None,
             })
             .expect("screen update")
+    }
+
+    /// Taps an offer's switch while it is off and says yes to the reader's
+    /// question about staying awake. What the yes led to, the save among it.
+    fn switch_on(runner: &mut AppRunner<Tailscale>, offer: &str) -> Vec<Command> {
+        let asked = runner.action(action_id(offer));
+        assert!(
+            asked.iter().any(|command| matches!(
+                command,
+                Command::Device(DeviceRequest::KeepAwake { seconds: 3600 })
+            )),
+            "{offer} asks to keep the reader awake first"
+        );
+        assert!(
+            saves(&asked).is_empty(),
+            "nothing is switched on before the answer"
+        );
+        runner.device_result(DeviceResult::Granted { seconds: 3600 })
     }
 
     fn words(screen: &Screen) -> String {
@@ -1150,6 +1218,43 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_the_stay_awake_question_leaves_the_exit_node_off() {
+        let mut runner = AppRunner::new(with_status(true, CONNECTED));
+        runner.action(action_id("options"));
+        runner.action(action_id("exit-node"));
+        let declined = runner.device_result(DeviceResult::Denied(DenyReason::PolicyRejected));
+        assert!(saves(&declined).is_empty());
+        assert!(!runner.app().exit_node);
+    }
+
+    #[test]
+    fn a_runtime_that_cannot_ask_switches_the_exit_node_on_as_before() {
+        let mut runner = AppRunner::new(with_status(true, CONNECTED));
+        runner.action(action_id("options"));
+        runner.action(action_id("exit-node"));
+        let older = runner.device_result(DeviceResult::Denied(DenyReason::Unsupported));
+        assert_eq!(
+            saves(&older),
+            [(CONFIG.to_owned(), "true\nfalse\ntrue\nfalse\n".to_owned())]
+        );
+    }
+
+    #[test]
+    fn switching_the_last_offer_off_lets_the_reader_sleep_again() {
+        let mut runner = AppRunner::new(with_status(true, CONNECTED));
+        runner.action(action_id("options"));
+        switch_on(&mut runner, "exit-node");
+        let off = runner.action(action_id("exit-node"));
+        assert_eq!(
+            saves(&off),
+            [(CONFIG.to_owned(), "true\nfalse\nfalse\nfalse\n".to_owned())]
+        );
+        assert!(off
+            .iter()
+            .any(|command| matches!(command, Command::Device(DeviceRequest::AllowSleep))));
+    }
+
+    #[test]
     fn the_exit_node_and_the_shared_network_are_off_until_each_is_switched_on() {
         let mut runner = AppRunner::new(with_status(true, CONNECTED));
         let options = runner.action(action_id("options"));
@@ -1158,12 +1263,12 @@ mod tests {
         assert!(said.contains("Share this network"));
         assert!(!said.contains("Approve the"), "approval asked for nothing");
 
-        let exit = runner.action(action_id("exit-node"));
+        let exit = switch_on(&mut runner, "exit-node");
         assert_eq!(
             saves(&exit),
             [(CONFIG.to_owned(), "true\nfalse\ntrue\nfalse\n".to_owned())]
         );
-        let share = runner.action(action_id("share-network"));
+        let share = switch_on(&mut runner, "share-network");
         assert_eq!(
             saves(&share),
             [(CONFIG.to_owned(), "true\nfalse\ntrue\ntrue\n".to_owned())]
@@ -1260,7 +1365,7 @@ mod tests {
     fn switching_an_offer_on_opens_a_code_for_the_page_it_is_approved_on() {
         let mut runner = AppRunner::new(with_status(true, CONNECTED));
         runner.action(action_id("options"));
-        let asked = runner.action(action_id("exit-node"));
+        let asked = switch_on(&mut runner, "exit-node");
         // Nothing to approve until the runtime has put it to the tailnet.
         assert_eq!(runner.app().view, View::Options);
         assert!(!words(screen(&asked)).contains("Approve the"));
@@ -1300,7 +1405,7 @@ mod tests {
     fn the_approval_page_closes_once_the_tailnet_has_approved() {
         let mut runner = AppRunner::new(with_status(true, CONNECTED));
         runner.action(action_id("options"));
-        runner.action(action_id("exit-node"));
+        switch_on(&mut runner, "exit-node");
         says(&mut runner, ASKED);
         assert_eq!(runner.app().view, View::Approve);
 
@@ -1316,7 +1421,7 @@ mod tests {
         // A tailnet can be set to approve its own members' offers.
         let mut runner = AppRunner::new(with_status(true, CONNECTED));
         runner.action(action_id("options"));
-        runner.action(action_id("exit-node"));
+        switch_on(&mut runner, "exit-node");
         says(&mut runner, ALLOWED);
         assert_eq!(runner.app().view, View::Options);
         // Taken back later, it is the row's to offer, not a page opening

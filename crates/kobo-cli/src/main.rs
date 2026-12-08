@@ -61,6 +61,7 @@ mod sent_history;
 mod server_secret;
 mod stream_demo;
 mod vault;
+mod wallpaper;
 // Only the `device-write` build dispatches to this, but its tests decide what
 // gets sent to a reader and are worth running on every build. So it compiles
 // either way, and the unused warning is silenced rather than the module gated
@@ -1395,6 +1396,8 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "flashcards" => flashcards::command(&arguments[1..]),
         "frame" => frame::command(&arguments[1..]),
         "musicstand" => musicstand::command(&arguments[1..]),
+        "wallpaper" => wallpaper::command(&arguments[1..]),
+        "sleep" => wallpaper::sleep_command(&arguments[1..]),
         "post" => post::command(&arguments[1..]),
         "readlater" => readlater::command(&arguments[1..]),
         "connect" => account::command(&arguments[1..]),
@@ -5749,6 +5752,7 @@ fn build_package_bytes() -> Result<BuiltPackage, String> {
         include_str!("../../../licenses/SOURCE-Literata.md"),
         false,
     ));
+    members.extend(wallpaper_members());
     members.push(text_member(
         "VERSION",
         &format!("{}\n", env!("CARGO_PKG_VERSION")),
@@ -7346,6 +7350,57 @@ fn inspect_package(arguments: &[String]) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// The pictures a sleeping reader may show, all in the public domain, and
+/// where they came from. Kept small: every reader downloads them with every
+/// update.
+fn wallpaper_members() -> Vec<package::Member> {
+    let mut members: Vec<package::Member> = SHIPPED_WALLPAPERS
+        .iter()
+        .map(|(name, _, bytes)| package::Member {
+            path: format!("{}/wallpapers/{name}", package::INSTALL_ROOT),
+            bytes: bytes.to_vec(),
+            program: false,
+        })
+        .collect();
+    members.push(text_member(
+        "licenses/WALLPAPERS.md",
+        include_str!("../../../licenses/WALLPAPERS.md"),
+        false,
+    ));
+    members
+}
+
+/// The pictures the release ships for a sleeping reader: file name, the
+/// title Settings shows, and the bytes. The first is the one a reader shows
+/// until another is chosen.
+pub(crate) const SHIPPED_WALLPAPERS: [(&str, &str, &[u8]); 5] = [
+    (
+        "great-wave.jpg",
+        "The Great Wave",
+        include_bytes!("../../../assets/wallpapers/great-wave.jpg"),
+    ),
+    (
+        "dore-empyrean.jpg",
+        "The Empyrean",
+        include_bytes!("../../../assets/wallpapers/dore-empyrean.jpg"),
+    ),
+    (
+        "durer-melencolia.jpg",
+        "Melencolia I",
+        include_bytes!("../../../assets/wallpapers/durer-melencolia.jpg"),
+    ),
+    (
+        "apollo-11-liftoff.jpg",
+        "Apollo 11",
+        include_bytes!("../../../assets/wallpapers/apollo-11-liftoff.jpg"),
+    ),
+    (
+        "lange-migrant-mother.jpg",
+        "Migrant Mother",
+        include_bytes!("../../../assets/wallpapers/lange-migrant-mother.jpg"),
+    ),
+];
 
 fn text_member(name: &str, contents: &str, program: bool) -> package::Member {
     package::Member {
@@ -9431,6 +9486,9 @@ Send things to your apps. These go to the reader kobo setup saved; add
                          a book waits for a reader that is asleep
   frame init | push PHOTOS [--fit crop|pad] | plan | restore | ls | rm ID   Photos for Frame
   musicstand init | push SCORE.pdf | plan | ls | rm ID  Scores for Music Stand
+  wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
+                         The picture the reader shows while it sleeps
+  sleep status | stay on|off | after MINUTES  How the reader sleeps
   vault init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
   flashcards --help      Import Anki decks and stage them for Flashcards
   fieldbook --help       Field packs in, eBird checklists out
@@ -9549,12 +9607,14 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "send",
     "setup",
     "sidekick",
+    "sleep",
     "stream",
     "sync",
     "trust",
     "ui",
     "update",
     "vault",
+    "wallpaper",
 ];
 
 /// The help to print instead of running the command, when the line asks for

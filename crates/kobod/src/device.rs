@@ -115,6 +115,163 @@ fn app_data_root(name: &str) -> PathBuf {
     Path::new(DATA_ROOT).join(name)
 }
 
+/// The prefix Frame's photos carry on Settings' shelf.
+const SETTINGS_FRAME_WINDOW: &str = "frame.";
+
+/// The prefix the pictures Cobalt ships carry on Settings' shelf.
+const SETTINGS_SHIPPED_WINDOW: &str = "cobalt.";
+
+/// Where the release puts the pictures it ships, under [`COBALT_ROOT`].
+const SHIPPED_WALLPAPERS: &str = "wallpapers";
+
+/// The blob on Settings' shelf that holds the owner's sleeping picture,
+/// prepared for this panel when it was chosen.
+const SLEEPING_PICTURE: &str = "sleep-picture";
+
+/// The owner's own sleeping picture, if they chose one and it is readable.
+/// Read at every sleep rather than kept, so a choice made a moment ago is
+/// the one shown and a removed one is not.
+fn chosen_sleeping_picture(settings_shelf: &Path) -> Option<kobo_ui::ChosenPicture> {
+    let path = kobo_policy::shelf::Shelf::new(settings_shelf).published_path(SLEEPING_PICTURE)?;
+    kobo_ui::ChosenPicture::decode(&fs::read(path).ok()?)
+}
+
+/// The picture a reader shows asleep until the owner chooses one, among
+/// [`SHIPPED_WALLPAPERS`]. Settings and `kobo wallpaper` show it chosen then.
+const DEFAULT_WALLPAPER: &str = "great-wave.jpg";
+
+/// Where Settings keeps which picture the owner chose, under
+/// [`COBALT_ROOT`]. Its being there at all is what says a choice was made,
+/// Cobalt's own drawn picture included.
+const SLEEPING_CHOICE_FILE: &str = "state/settings/sleep-picture-choice";
+
+/// The blob on Settings' shelf the runtime keeps [`DEFAULT_WALLPAPER`] in,
+/// prepared for this panel. Its own name rather than the chosen picture's,
+/// so preparing it can never cross a choice the owner makes meanwhile.
+/// Settings lists only its own prefixes, so it never offers this one.
+const DEFAULT_PREPARED: &str = "sleep-picture-default";
+
+/// How long after a session starts the default picture is prepared, when it
+/// has to be. Late enough that the launcher and whatever the owner opened
+/// first have the single core to themselves.
+const DEFAULT_PREPARE_AFTER: Duration = Duration::from_secs(90);
+
+/// Whether the owner has chosen a sleeping picture, Cobalt's drawn one
+/// included.
+fn sleeping_picture_chosen() -> bool {
+    Path::new(COBALT_ROOT).join(SLEEPING_CHOICE_FILE).exists()
+}
+
+/// [`DEFAULT_WALLPAPER`] prepared for a `width` by `height` panel, when the
+/// owner has chosen nothing.
+///
+/// Prepared ahead by [`prepare_default_sleeping_picture_soon`], so a sleep
+/// only copies it, as it does a chosen one. Decoding a 1600 pixel picture
+/// and dithering it takes seconds on a single core, which is a visible
+/// pause between the press and the picture. Only when the kept copy is not
+/// there yet is it prepared here, and kept then.
+fn default_sleeping_picture(
+    settings_shelf: &Path,
+    width: usize,
+    height: usize,
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    if sleeping_picture_chosen() {
+        // A kept default is of no more use once something was chosen.
+        let shelf = kobo_policy::shelf::Shelf::new(settings_shelf);
+        if shelf.published_path(DEFAULT_PREPARED).is_some() {
+            let _ = shelf.handle(&kobo_protocol::StoreRequest::ShelfRemove {
+                name: DEFAULT_PREPARED.to_owned(),
+            });
+        }
+        return None;
+    }
+    kept_default(settings_shelf, width, height, colour)
+        .or_else(|| keep_default_sleeping_picture(settings_shelf, width, height, colour))
+}
+
+/// The kept default, when it was prepared for this panel.
+fn kept_default(
+    settings_shelf: &Path,
+    width: usize,
+    height: usize,
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    let path = kobo_policy::shelf::Shelf::new(settings_shelf).published_path(DEFAULT_PREPARED)?;
+    kobo_ui::ChosenPicture::decode(&fs::read(path).ok()?).filter(|picture| {
+        picture.width == width && picture.height == height && picture.colour.is_some() == colour
+    })
+}
+
+/// Prepares [`DEFAULT_WALLPAPER`] for this panel, borderless, and keeps it
+/// on Settings' shelf, through the shelf's own checks on size and free
+/// space. Prepared here rather than by Settings, because a reader that has
+/// never opened Settings sleeps too.
+fn keep_default_sleeping_picture(
+    settings_shelf: &Path,
+    width: usize,
+    height: usize,
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    let bytes = fs::read(
+        Path::new(COBALT_ROOT)
+            .join(SHIPPED_WALLPAPERS)
+            .join(DEFAULT_WALLPAPER),
+    )
+    .ok()?;
+    let panel = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    let prepared =
+        kobo_image::sleep::prepare(&bytes, panel, colour, kobo_image::sleep::Border::None).ok()?;
+    let picture = kobo_ui::ChosenPicture {
+        width,
+        height,
+        grey: prepared.grey().to_vec(),
+        colour: prepared.colour().map(<[u8]>::to_vec),
+    };
+    let encoded = picture.encode();
+    let shelf = kobo_policy::shelf::Shelf::new(settings_shelf);
+    let mut offset = 0;
+    for piece in encoded.chunks(kobo_protocol::MAX_SHELF_CHUNK) {
+        let next = offset + piece.len();
+        let written = shelf.handle(&kobo_protocol::StoreRequest::ShelfWrite {
+            name: DEFAULT_PREPARED.to_owned(),
+            offset: u32::try_from(offset).ok()?,
+            bytes: piece.to_vec(),
+            last: next == encoded.len(),
+        });
+        if !matches!(
+            written,
+            Some(kobo_protocol::StoreResult::ShelfWritten { .. })
+        ) {
+            trace("the default sleeping picture could not be kept");
+            break;
+        }
+        offset = next;
+    }
+    Some(picture)
+}
+
+/// Prepares the default sleeping picture in the background a little after
+/// the session starts, when nothing is chosen and no copy for this panel is
+/// kept yet, so that even the first sleep only copies it.
+fn prepare_default_sleeping_picture_soon(width: usize, height: usize, colour: bool) {
+    let settings_shelf = app_data_root("settings");
+    let _ = std::thread::Builder::new()
+        .name("sleep-picture".to_owned())
+        .spawn(move || {
+            std::thread::sleep(DEFAULT_PREPARE_AFTER);
+            if !sleeping_picture_chosen()
+                && kept_default(&settings_shelf, width, height, colour).is_none()
+            {
+                let _ = keep_default_sleeping_picture(&settings_shelf, width, height, colour);
+            }
+        });
+}
+
+/// Where Settings keeps the owner's choice of where the logo sits on their
+/// picture, under [`COBALT_ROOT`].
+const SLEEPING_LOGO_FILE: &str = "state/settings/sleep-picture-logo";
+
 /// The panel metrics a screen is drawn and hit-tested with.
 ///
 /// A screen may ask for a text size other than the reader's own, a reader
@@ -2678,6 +2835,10 @@ struct Hosted {
     /// belongs to the application that asked for it: leaving and coming back
     /// finds it where the owner left it, half typed.
     typing: Option<TextField>,
+    /// The question the runtime is asking the owner for this application:
+    /// whether it may keep the reader awake. Drawn over the application's
+    /// own screen until it is answered.
+    asking_awake: Option<AwakeQuestion>,
     /// Whether this application asked for the keys of a connected keyboard.
     ///
     /// Not listening until it says so, because an application built before
@@ -2719,12 +2880,171 @@ enum TextField {
     Answered(Screen),
 }
 
+/// A keep-awake request waiting for the owner's answer.
+struct AwakeQuestion {
+    /// Every request waiting on the answer, in the order they came.
+    request_ids: Vec<u32>,
+    seconds: u32,
+    drawn: Screen,
+}
+
+/// The two answers to the keep-awake question. Outside the range of
+/// [`kobo_sdk`]-style hashed names in practice, and only ever hit-tested
+/// against the question itself, never against an application's screen.
+const AWAKE_OK: ActionId = ActionId(9101);
+const AWAKE_CANCEL: ActionId = ActionId(9102);
+
+/// The keep-awake question over `behind`, the application's own screen, so
+/// the owner sees what is asking.
+fn awake_question_screen(app_title: &str, behind: Option<&Screen>) -> Screen {
+    let mut screen = behind
+        .cloned()
+        .unwrap_or_else(|| Screen::new(0, Vec::new()));
+    screen.overlay = Some(Box::new(kobo_ui::Overlay {
+        id: kobo_ui::NodeId(u32::MAX - 8),
+        kind: kobo_ui::OverlayKind::Dialog {
+            dismiss: AWAKE_CANCEL,
+        },
+        title: kobod::awake::TITLE.to_owned(),
+        nodes: vec![
+            kobo_ui::Node::Text {
+                id: kobo_ui::NodeId(u32::MAX - 7),
+                text: kobod::awake::question(app_title),
+                links: Vec::new(),
+            },
+            // Side by side at the same width, the way out first and the
+            // filled answer trailing, as the platform's confirm sets them.
+            kobo_ui::Node::Band {
+                id: kobo_ui::NodeId(u32::MAX - 6),
+                align: kobo_ui::BandAlign::Middle,
+                slots: vec![
+                    kobo_ui::BandSlot::new(
+                        kobo_ui::SlotWidth::Fill,
+                        vec![kobo_ui::Node::Button {
+                            id: kobo_ui::NodeId(u32::MAX - 5),
+                            action: AWAKE_CANCEL,
+                            label: "Cancel".to_owned(),
+                            state: kobo_ui::ControlState::Enabled,
+                            emphasis: kobo_ui::Emphasis::Normal,
+                        }],
+                    ),
+                    kobo_ui::BandSlot::new(
+                        kobo_ui::SlotWidth::Fill,
+                        vec![kobo_ui::Node::Button {
+                            id: kobo_ui::NodeId(u32::MAX - 4),
+                            action: AWAKE_OK,
+                            label: "OK".to_owned(),
+                            state: kobo_ui::ControlState::Enabled,
+                            emphasis: kobo_ui::Emphasis::Primary,
+                        }],
+                    ),
+                ],
+            },
+        ],
+    }));
+    screen
+}
+
+/// The name the owner knows `app` by, as the launcher shows it.
+fn app_title(app: &Hosted) -> String {
+    crate::app_store::installed(Path::new(COBALT_ROOT))
+        .ok()
+        .and_then(|installed| installed.into_iter().find(|entry| entry.id == app.name))
+        .map_or_else(
+            || {
+                let mut letters = app.name.chars();
+                letters.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(letters).collect()
+                })
+            },
+            |entry| entry.title,
+        )
+}
+
+/// Puts the keep-awake question up for `app`. An application that asks
+/// again while the question is up, as one renewing on a timer does, joins
+/// the question already there: it stays where the owner is about to tap,
+/// and every request is answered with the owner's one answer.
+fn ask_to_keep_awake(app: &mut Hosted, request_id: u32, seconds: u32) {
+    if let Some(question) = app.asking_awake.as_mut() {
+        question.request_ids.push(request_id);
+        question.seconds = question.seconds.max(seconds);
+        return;
+    }
+    let drawn = awake_question_screen(&app_title(app), app.screen.as_ref());
+    trace(&format!("{} asked to keep the reader awake", app.name));
+    app.asking_awake = Some(AwakeQuestion {
+        request_ids: vec![request_id],
+        seconds,
+        drawn,
+    });
+}
+
+/// Routes one touch on the keep-awake question. A tap anywhere but its two
+/// buttons does nothing: the question is answered or it stays.
+fn answer_awake(
+    app: &mut Hosted,
+    event: TouchEvent,
+    chrome: &Chrome,
+    landscape_turn: kobo_ui::LandscapeTurn,
+    holds: &mut kobod::awake::Holds,
+) -> Result<Tap, String> {
+    let TouchEvent::Up { x, y } = event else {
+        return Ok(Tap::Handled);
+    };
+    let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+        return Ok(Tap::Handled);
+    };
+    let Some(question) = app.asking_awake.as_ref() else {
+        return Ok(Tap::Handled);
+    };
+    let physical = crate::device_metrics();
+    let (x, y) = kobo_ui::logical_point_with_turn(
+        app.orientation,
+        landscape_turn,
+        physical.width,
+        physical.height,
+        x,
+        y,
+    );
+    let action = question
+        .drawn
+        .layout_with(
+            &metrics_for(&question.drawn).oriented(app.orientation),
+            chrome,
+        )
+        .hit_test(x, y);
+    let result = match action {
+        Some(AWAKE_OK) => {
+            let held = holds.confirm(&app.name, question.seconds, Instant::now());
+            trace(&format!("{} may keep the reader awake", app.name));
+            kobo_protocol::DeviceResult::Granted {
+                seconds: u32::try_from(held.as_secs()).unwrap_or(u32::MAX),
+            }
+        }
+        Some(AWAKE_CANCEL | ActionId::BACK) => {
+            trace(&format!("{} was not let keep the reader awake", app.name));
+            kobo_protocol::DeviceResult::Denied(kobo_protocol::DenyReason::PolicyRejected)
+        }
+        _ => return Ok(Tap::Handled),
+    };
+    let request_ids = question.request_ids.clone();
+    app.asking_awake = None;
+    for request_id in request_ids {
+        reply(app, request_id, Message::DeviceResult(result.clone()))?;
+    }
+    Ok(Tap::Redraw)
+}
+
 /// What is on the panel for `app`: its open text field, the field it has
 /// just answered, or else the screen it drew.
 ///
 /// Every place that draws an application or resolves a tap on it asks this,
 /// so what is hit-tested is always what was drawn.
 fn visible(app: &Hosted) -> Option<Screen> {
+    if let Some(question) = &app.asking_awake {
+        return Some(question.drawn.clone());
+    }
     match &app.typing {
         Some(TextField::Open(_, _, drawn) | TextField::Answered(drawn)) => Some(drawn.clone()),
         None => app.screen.clone(),
@@ -3040,6 +3360,10 @@ fn host_applications(
         }
     };
     backends.push(Capability::Library);
+    // Answered by the runtime itself, after asking the owner: see
+    // [`kobod::awake`]. Declared here so the battery rule in the services
+    // still refuses it on a nearly flat reader before anyone is asked.
+    backends.push(Capability::KeepAwake);
     let audio_fetcher: kobo_hal::audio::StreamFetcher = Arc::new(|url, offset, max_bytes| {
         kobo_net::fetch_from(url, offset, max_bytes, None, &[]).map_err(|error| match error {
             // A reader with no route and a service that will not answer are
@@ -3117,6 +3441,8 @@ fn host_applications(
         let mut ceiling = Instant::now() + limits.ceiling;
         let mut last_activity = Instant::now();
         let mut awake_for_others = crate::tailscale::AwakeForOthers::default();
+        // Applications the owner let keep the reader awake.
+        let mut awake_holds = kobod::awake::Holds::default();
         let mut was_held = false;
         // Set when Back has been handed to an application that asked for it,
         // and cleared by the next screen that application draws. The reader's
@@ -3189,6 +3515,13 @@ fn host_applications(
             None
         };
         let mut in_place_spent = false;
+        if kernel_sleep.is_some() {
+            prepare_default_sleeping_picture_soon(
+                usize::try_from(whole_screen.width).unwrap_or(0),
+                usize::try_from(whole_screen.height).unwrap_or(0),
+                display.colour().is_some(),
+            );
+        }
         // How long an untouched reader waits before it sleeps in place, the
         // owner's choice in Settings. Read again every heartbeat, so a change
         // made in Settings counts in this session. A reader that hands back
@@ -3401,7 +3734,13 @@ fn host_applications(
                 ));
             }
             let idle_at = last_activity + idle_limit;
-            if now >= idle_at && !held && power.state() == kobod::power::State::Awake {
+            // The application in front holding sleep off, with the owner's
+            // yes. Only the idle limit waits for it: the power button and the
+            // cover still put the reader to sleep, as the question says.
+            let app_holds = index_of(&apps, front)
+                .is_some_and(|index| awake_holds.holds(&apps[index].name, now));
+            if now >= idle_at && !held && !app_holds && power.state() == kobod::power::State::Awake
+            {
                 match begin_power(
                     &mut power,
                     &apps,
@@ -3547,7 +3886,7 @@ fn host_applications(
                 .saturating_duration_since(now)
                 .min(if power.state() == kobod::power::State::Preparing {
                     Duration::from_millis(50)
-                } else if held {
+                } else if held || app_holds {
                     // The idle limit is not being waited for, and a limit
                     // already passed would otherwise make this no wait at all.
                     BEAT_INTERVAL
@@ -3609,6 +3948,7 @@ fn host_applications(
                         continue;
                     };
                     let gone = apps.remove(index);
+                    awake_holds.release(&gone.name);
                     if let Some(effect) = power.abort(kobod::power::Refusal::Busy) {
                         apply_power_effect(&mut apps, effect)?;
                     }
@@ -4183,7 +4523,15 @@ fn host_applications(
                     let orientation = apps[index].orientation;
                     let protocol = apps[index].protocol;
                     let top_bar = apps[index].top_bar;
-                    let disposition = if apps[index].typing.is_some() {
+                    let disposition = if apps[index].asking_awake.is_some() {
+                        answer_awake(
+                            &mut apps[index],
+                            event,
+                            &chrome,
+                            landscape_turn,
+                            &mut awake_holds,
+                        )?
+                    } else if apps[index].typing.is_some() {
                         type_into(
                             &mut apps[index],
                             event,
@@ -4567,6 +4915,75 @@ fn host_applications(
                                 apps[index].name,
                                 message.replace(['\r', '\n'], " ")
                             ));
+                        }
+                        // Keeping the reader awake is the owner's to allow,
+                        // so the first ask puts a question on the panel and
+                        // is answered when the owner answers it.
+                        Message::DeviceRequest(
+                            request @ (kobo_protocol::DeviceRequest::KeepAwake { .. }
+                            | kobo_protocol::DeviceRequest::AllowSleep),
+                        ) => {
+                            let refusal = if apps[index].declared.holds(Capability::KeepAwake) {
+                                services.refusal_for(&request)
+                            } else {
+                                Some(kobo_protocol::DenyReason::NotDeclared)
+                            };
+                            let name = apps[index].name.clone();
+                            let answer = match (refusal, request) {
+                                (Some(reason), _) => {
+                                    Some(kobo_protocol::DeviceResult::Denied(reason))
+                                }
+                                (None, kobo_protocol::DeviceRequest::AllowSleep) => {
+                                    awake_holds.release(&name);
+                                    Some(kobo_protocol::DeviceResult::Done)
+                                }
+                                (None, kobo_protocol::DeviceRequest::KeepAwake { seconds: 0 }) => {
+                                    Some(kobo_protocol::DeviceResult::Denied(
+                                        kobo_protocol::DenyReason::PolicyRejected,
+                                    ))
+                                }
+                                (None, kobo_protocol::DeviceRequest::KeepAwake { seconds }) => {
+                                    match awake_holds.ask(&name, seconds, Instant::now()) {
+                                        kobod::awake::Ask::Granted(held) => {
+                                            Some(kobo_protocol::DeviceResult::Granted {
+                                                seconds: u32::try_from(held.as_secs())
+                                                    .unwrap_or(u32::MAX),
+                                            })
+                                        }
+                                        kobod::awake::Ask::Confirm => {
+                                            ask_to_keep_awake(
+                                                &mut apps[index],
+                                                frame.request_id,
+                                                seconds,
+                                            );
+                                            None
+                                        }
+                                    }
+                                }
+                                (None, _) => None,
+                            };
+                            match answer {
+                                Some(result) => reply(
+                                    &mut apps[index],
+                                    frame.request_id,
+                                    Message::DeviceResult(result),
+                                )?,
+                                None if id == front => {
+                                    pressed = None;
+                                    release_due = None;
+                                    repaint(
+                                        &mut apps,
+                                        front,
+                                        display,
+                                        whole_screen,
+                                        &mut surface,
+                                        &mut panel,
+                                        &home,
+                                        &mut status,
+                                    )?;
+                                }
+                                None => {}
+                            }
                         }
                         Message::DeviceRequest(request)
                             if matches!(request, kobo_protocol::DeviceRequest::TypeText { .. }) =>
@@ -5335,6 +5752,7 @@ fn host_applications(
                         Message::Cancel { task } => apps[index].tasks.cancel(task),
                         Message::Exit => {
                             let gone = apps.remove(index);
+                            awake_holds.release(&gone.name);
                             let ending = gone.path == home;
                             visited.push(format!(
                                 "{} closed after {} screens",
@@ -6039,7 +6457,25 @@ fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    kobo_ui::draw_sleeping(&mut surface, display.colour().is_some());
+    let colour = display.colour().is_some();
+    let chosen = chosen_sleeping_picture(&app_data_root("settings")).or_else(|| {
+        default_sleeping_picture(
+            &app_data_root("settings"),
+            surface.width,
+            surface.height,
+            colour,
+        )
+    });
+    if !chosen.as_ref().is_some_and(|picture| {
+        let place = kobo_ui::LogoPlace::from_kept(
+            fs::read(Path::new(COBALT_ROOT).join(SLEEPING_LOGO_FILE))
+                .ok()
+                .as_deref(),
+        );
+        kobo_ui::draw_chosen(&mut surface, picture, colour, place)
+    }) {
+        kobo_ui::draw_sleeping(&mut surface, colour);
+    }
     if let Err(why) =
         Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)
     {
@@ -7231,7 +7667,18 @@ fn start_application(
         // the one place a reinstall does not wipe. An application that never
         // saves creates nothing here.
         store: kobo_policy::store::Store::new(Path::new(STATE_ROOT).join(&name)),
-        shelf: kobo_policy::shelf::Shelf::new(shelf_root),
+        shelf: if name == "settings" {
+            // Settings offers Frame's photos and the pictures Cobalt ships
+            // as the sleeping picture, so it reads both, and only reads them.
+            kobo_policy::shelf::Shelf::new(shelf_root)
+                .with_window(SETTINGS_FRAME_WINDOW, Path::new(DATA_ROOT).join("frame"))
+                .with_window(
+                    SETTINGS_SHIPPED_WINDOW,
+                    Path::new(COBALT_ROOT).join(SHIPPED_WALLPAPERS),
+                )
+        } else {
+            kobo_policy::shelf::Shelf::new(shelf_root)
+        },
         name,
         path: path.to_path_buf(),
         jail,
@@ -7249,6 +7696,7 @@ fn start_application(
         started: opening,
         used: Instant::now(),
         typing: None,
+        asking_awake: None,
         listening: false,
         watching_hold: false,
         label,
@@ -8714,6 +9162,9 @@ mod light_tests;
 
 #[cfg(test)]
 mod text_field_tests;
+
+#[cfg(test)]
+mod awake_question_tests;
 
 #[cfg(test)]
 mod touch_trace_tests;
