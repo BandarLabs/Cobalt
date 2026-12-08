@@ -2505,11 +2505,18 @@ fn update_host(arguments: &[String]) -> Result<(), String> {
         .args(["--host-update", "--channel", channel.name()])
         .status()
         .map_err(|error| format!("run verified host updater: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("host update exited with {status}"))
+    if !status.success() {
+        return Err(format!("host update exited with {status}"));
     }
+    // The Safari Quick Action holds its own copy of a script, which an
+    // update does not touch. The new release writes its own over it, where
+    // one is installed.
+    let _ = Command::new(root.join("launcher/kobo"))
+        .args(["clip", "refresh"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    Ok(())
 }
 
 /// The installed host this computer has selected, as the window shows it.
