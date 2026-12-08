@@ -115,6 +115,163 @@ fn app_data_root(name: &str) -> PathBuf {
     Path::new(DATA_ROOT).join(name)
 }
 
+/// The prefix Frame's photos carry on Settings' shelf.
+const SETTINGS_FRAME_WINDOW: &str = "frame.";
+
+/// The prefix the pictures Cobalt ships carry on Settings' shelf.
+const SETTINGS_SHIPPED_WINDOW: &str = "cobalt.";
+
+/// Where the release puts the pictures it ships, under [`COBALT_ROOT`].
+const SHIPPED_WALLPAPERS: &str = "wallpapers";
+
+/// The blob on Settings' shelf that holds the owner's sleeping picture,
+/// prepared for this panel when it was chosen.
+const SLEEPING_PICTURE: &str = "sleep-picture";
+
+/// The owner's own sleeping picture, if they chose one and it is readable.
+/// Read at every sleep rather than kept, so a choice made a moment ago is
+/// the one shown and a removed one is not.
+fn chosen_sleeping_picture(settings_shelf: &Path) -> Option<kobo_ui::ChosenPicture> {
+    let path = kobo_policy::shelf::Shelf::new(settings_shelf).published_path(SLEEPING_PICTURE)?;
+    kobo_ui::ChosenPicture::decode(&fs::read(path).ok()?)
+}
+
+/// The picture a reader shows asleep until the owner chooses one, among
+/// [`SHIPPED_WALLPAPERS`]. Settings and `kobo wallpaper` show it chosen then.
+const DEFAULT_WALLPAPER: &str = "great-wave.jpg";
+
+/// Where Settings keeps which picture the owner chose, under
+/// [`COBALT_ROOT`]. Its being there at all is what says a choice was made,
+/// Cobalt's own drawn picture included.
+const SLEEPING_CHOICE_FILE: &str = "state/settings/sleep-picture-choice";
+
+/// The blob on Settings' shelf the runtime keeps [`DEFAULT_WALLPAPER`] in,
+/// prepared for this panel. Its own name rather than the chosen picture's,
+/// so preparing it can never cross a choice the owner makes meanwhile.
+/// Settings lists only its own prefixes, so it never offers this one.
+const DEFAULT_PREPARED: &str = "sleep-picture-default";
+
+/// How long after a session starts the default picture is prepared, when it
+/// has to be. Late enough that the launcher and whatever the owner opened
+/// first have the single core to themselves.
+const DEFAULT_PREPARE_AFTER: Duration = Duration::from_secs(90);
+
+/// Whether the owner has chosen a sleeping picture, Cobalt's drawn one
+/// included.
+fn sleeping_picture_chosen() -> bool {
+    Path::new(COBALT_ROOT).join(SLEEPING_CHOICE_FILE).exists()
+}
+
+/// [`DEFAULT_WALLPAPER`] prepared for a `width` by `height` panel, when the
+/// owner has chosen nothing.
+///
+/// Prepared ahead by [`prepare_default_sleeping_picture_soon`], so a sleep
+/// only copies it, as it does a chosen one. Decoding a 1600 pixel picture
+/// and dithering it takes seconds on a single core, which is a visible
+/// pause between the press and the picture. Only when the kept copy is not
+/// there yet is it prepared here, and kept then.
+fn default_sleeping_picture(
+    settings_shelf: &Path,
+    width: usize,
+    height: usize,
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    if sleeping_picture_chosen() {
+        // A kept default is of no more use once something was chosen.
+        let shelf = kobo_policy::shelf::Shelf::new(settings_shelf);
+        if shelf.published_path(DEFAULT_PREPARED).is_some() {
+            let _ = shelf.handle(&kobo_protocol::StoreRequest::ShelfRemove {
+                name: DEFAULT_PREPARED.to_owned(),
+            });
+        }
+        return None;
+    }
+    kept_default(settings_shelf, width, height, colour)
+        .or_else(|| keep_default_sleeping_picture(settings_shelf, width, height, colour))
+}
+
+/// The kept default, when it was prepared for this panel.
+fn kept_default(
+    settings_shelf: &Path,
+    width: usize,
+    height: usize,
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    let path = kobo_policy::shelf::Shelf::new(settings_shelf).published_path(DEFAULT_PREPARED)?;
+    kobo_ui::ChosenPicture::decode(&fs::read(path).ok()?).filter(|picture| {
+        picture.width == width && picture.height == height && picture.colour.is_some() == colour
+    })
+}
+
+/// Prepares [`DEFAULT_WALLPAPER`] for this panel, borderless, and keeps it
+/// on Settings' shelf, through the shelf's own checks on size and free
+/// space. Prepared here rather than by Settings, because a reader that has
+/// never opened Settings sleeps too.
+fn keep_default_sleeping_picture(
+    settings_shelf: &Path,
+    width: usize,
+    height: usize,
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    let bytes = fs::read(
+        Path::new(COBALT_ROOT)
+            .join(SHIPPED_WALLPAPERS)
+            .join(DEFAULT_WALLPAPER),
+    )
+    .ok()?;
+    let panel = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    let prepared =
+        kobo_image::sleep::prepare(&bytes, panel, colour, kobo_image::sleep::Border::None).ok()?;
+    let picture = kobo_ui::ChosenPicture {
+        width,
+        height,
+        grey: prepared.grey().to_vec(),
+        colour: prepared.colour().map(<[u8]>::to_vec),
+    };
+    let encoded = picture.encode();
+    let shelf = kobo_policy::shelf::Shelf::new(settings_shelf);
+    let mut offset = 0;
+    for piece in encoded.chunks(kobo_protocol::MAX_SHELF_CHUNK) {
+        let next = offset + piece.len();
+        let written = shelf.handle(&kobo_protocol::StoreRequest::ShelfWrite {
+            name: DEFAULT_PREPARED.to_owned(),
+            offset: u32::try_from(offset).ok()?,
+            bytes: piece.to_vec(),
+            last: next == encoded.len(),
+        });
+        if !matches!(
+            written,
+            Some(kobo_protocol::StoreResult::ShelfWritten { .. })
+        ) {
+            trace("the default sleeping picture could not be kept");
+            break;
+        }
+        offset = next;
+    }
+    Some(picture)
+}
+
+/// Prepares the default sleeping picture in the background a little after
+/// the session starts, when nothing is chosen and no copy for this panel is
+/// kept yet, so that even the first sleep only copies it.
+fn prepare_default_sleeping_picture_soon(width: usize, height: usize, colour: bool) {
+    let settings_shelf = app_data_root("settings");
+    let _ = std::thread::Builder::new()
+        .name("sleep-picture".to_owned())
+        .spawn(move || {
+            std::thread::sleep(DEFAULT_PREPARE_AFTER);
+            if !sleeping_picture_chosen()
+                && kept_default(&settings_shelf, width, height, colour).is_none()
+            {
+                let _ = keep_default_sleeping_picture(&settings_shelf, width, height, colour);
+            }
+        });
+}
+
+/// Where Settings keeps the owner's choice of where the logo sits on their
+/// picture, under [`COBALT_ROOT`].
+const SLEEPING_LOGO_FILE: &str = "state/settings/sleep-picture-logo";
+
 /// The panel metrics a screen is drawn and hit-tested with.
 ///
 /// A screen may ask for a text size other than the reader's own, a reader
@@ -3358,6 +3515,13 @@ fn host_applications(
             None
         };
         let mut in_place_spent = false;
+        if kernel_sleep.is_some() {
+            prepare_default_sleeping_picture_soon(
+                usize::try_from(whole_screen.width).unwrap_or(0),
+                usize::try_from(whole_screen.height).unwrap_or(0),
+                display.colour().is_some(),
+            );
+        }
         // How long an untouched reader waits before it sleeps in place, the
         // owner's choice in Settings. Read again every heartbeat, so a change
         // made in Settings counts in this session. A reader that hands back
@@ -6293,7 +6457,25 @@ fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    kobo_ui::draw_sleeping(&mut surface, display.colour().is_some());
+    let colour = display.colour().is_some();
+    let chosen = chosen_sleeping_picture(&app_data_root("settings")).or_else(|| {
+        default_sleeping_picture(
+            &app_data_root("settings"),
+            surface.width,
+            surface.height,
+            colour,
+        )
+    });
+    if !chosen.as_ref().is_some_and(|picture| {
+        let place = kobo_ui::LogoPlace::from_kept(
+            fs::read(Path::new(COBALT_ROOT).join(SLEEPING_LOGO_FILE))
+                .ok()
+                .as_deref(),
+        );
+        kobo_ui::draw_chosen(&mut surface, picture, colour, place)
+    }) {
+        kobo_ui::draw_sleeping(&mut surface, colour);
+    }
     if let Err(why) =
         Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)
     {
@@ -7485,7 +7667,18 @@ fn start_application(
         // the one place a reinstall does not wipe. An application that never
         // saves creates nothing here.
         store: kobo_policy::store::Store::new(Path::new(STATE_ROOT).join(&name)),
-        shelf: kobo_policy::shelf::Shelf::new(shelf_root),
+        shelf: if name == "settings" {
+            // Settings offers Frame's photos and the pictures Cobalt ships
+            // as the sleeping picture, so it reads both, and only reads them.
+            kobo_policy::shelf::Shelf::new(shelf_root)
+                .with_window(SETTINGS_FRAME_WINDOW, Path::new(DATA_ROOT).join("frame"))
+                .with_window(
+                    SETTINGS_SHIPPED_WINDOW,
+                    Path::new(COBALT_ROOT).join(SHIPPED_WALLPAPERS),
+                )
+        } else {
+            kobo_policy::shelf::Shelf::new(shelf_root)
+        },
         name,
         path: path.to_path_buf(),
         jail,

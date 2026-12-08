@@ -12,6 +12,7 @@ use kobo_sdk::{
 use std::process::ExitCode;
 
 mod release_notes;
+mod sleep_picture;
 
 use release_notes::Note;
 
@@ -46,6 +47,8 @@ const SLEEP_IN_PLACE_DEFAULT: &str = "sleep-in-place-default";
 /// kept beside the sleep switch. The runtime reads it again every few
 /// seconds, so a choice counts in the session it was made in.
 const SLEEP_AFTER: &str = "sleep-after";
+/// The Battery row that opens the choice of sleeping picture.
+const SLEEP_PICTURE: &str = "sleep-picture-open";
 /// What the runtime waits when nothing is kept. Sleeping in place wakes on
 /// the same page, so a short wait costs the owner nothing.
 const SLEEP_AFTER_DEFAULT: u16 = 15;
@@ -237,6 +240,8 @@ enum View {
     TimeZone,
     /// One region's cities, by its place in `REGIONS`.
     TimeZoneCities(usize),
+    /// The pictures a sleeping reader may show, under Battery.
+    SleepPicture,
 }
 
 /// What the owner's kept word for sleeping in place says.
@@ -635,6 +640,7 @@ enum AboutPart {
 #[derive(Default)]
 struct Settings {
     view: View,
+    sleep_picture: sleep_picture::Picker,
     home_page: usize,
     bluetooth_state: RadioState,
     devices: Vec<BluetoothDevice>,
@@ -786,6 +792,7 @@ impl Settings {
             View::UpdateChannelConfirm => self.update_channel_confirmation_for(context),
             View::TimeZone => self.time_zones(),
             View::TimeZoneCities(region) => self.region_screen(context, region),
+            View::SleepPicture => self.sleep_picture.screen(),
         };
         context.set_screen(screen);
     }
@@ -1977,10 +1984,18 @@ impl Settings {
             .iter()
             .position(|(_, choice, _)| *choice == minutes)
             .unwrap_or(usize::MAX);
-        screen.segmented(
+        screen = screen.segmented(
             chosen,
             SLEEP_AFTER_CHOICES.map(|(name, _, label)| (name, label)),
-        )
+        );
+        // Only while sleeping in place too: a reader that goes back to the
+        // Kobo reader to sleep shows the Kobo reader's own picture.
+        screen.rows([(
+            SLEEP_PICTURE,
+            "Sleep wallpaper",
+            self.sleep_picture.summary(),
+            RowLead::Icon(Glyph::Photo),
+        )])
     }
 
     /// Keeps a new wait before sleeping. The segment moves on the tap and
@@ -3053,6 +3068,7 @@ impl KoboApp for Settings {
                 View::UpdateChannelConfirm => View::UpdateOptions,
                 View::UpdateOptions => View::Update,
                 View::Wifi => self.wifi_back,
+                View::SleepPicture => View::Battery,
                 _ => View::Home,
             };
             self.show(context);
@@ -3071,6 +3087,17 @@ impl KoboApp for Settings {
             context.store().load(SLEEP_IN_PLACE_DEFAULT);
             context.store().load(SLEEP_IN_PLACE);
             context.store().load(SLEEP_AFTER);
+            context.store().load(sleep_picture::CHOICE);
+            self.show(context);
+        } else if action == action_id(SLEEP_PICTURE) && self.view == View::Battery {
+            self.view = View::SleepPicture;
+            self.sleep_picture.open(context);
+            // For whether the picture is prepared in colour.
+            if self.identity.is_none() {
+                context.device().read_identity();
+            }
+            self.show(context);
+        } else if self.view == View::SleepPicture && self.sleep_picture.on_action(context, action) {
             self.show(context);
         } else if action == action_id(LIGHT) {
             self.view = View::Light;
@@ -3152,7 +3179,8 @@ impl KoboApp for Settings {
                 | View::UpdateOptions
                 | View::UpdateChannelConfirm
                 | View::TimeZone
-                | View::TimeZoneCities(_) => {}
+                | View::TimeZoneCities(_)
+                | View::SleepPicture => {}
             }
         } else if action == action_id(RESCAN) {
             match self.view {
@@ -3178,7 +3206,8 @@ impl KoboApp for Settings {
                 | View::UpdateOptions
                 | View::UpdateChannelConfirm
                 | View::TimeZone
-                | View::TimeZoneCities(_) => {}
+                | View::TimeZoneCities(_)
+                | View::SleepPicture => {}
             }
             self.show(context);
         } else if action == action_id(MORE) {
@@ -3298,6 +3327,7 @@ impl KoboApp for Settings {
                 self.choice_trouble = None;
             }
             DeviceResult::Identity(identity) => {
+                self.sleep_picture.colour = identity.colour_panel();
                 self.identity = Some(identity);
                 self.settled(Topic::About);
             }
@@ -3356,6 +3386,10 @@ impl KoboApp for Settings {
     /// have answered, so a reader that sleeps in place by default never
     /// shows off for a moment and then on.
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if self.sleep_picture.on_load(key, &result) {
+            self.show(context);
+            return;
+        }
         match (key, result) {
             (SLEEP_AFTER, result) => {
                 // A refused read is the runtime's own wait too: the runtime
@@ -3397,7 +3431,25 @@ impl KoboApp for Settings {
         }
     }
 
+    /// Shelf answers are all the sleeping picture's: Settings keeps nothing
+    /// else on its shelf.
+    fn on_shelf(&mut self, context: &mut Context, _name: &str, result: StoreResult) {
+        if self.sleep_picture.on_shelf(context, &result) && self.view == View::SleepPicture {
+            self.show(context);
+        }
+    }
+
+    /// The shelf's list, the one store answer that carries no name.
+    fn on_store(&mut self, context: &mut Context, result: StoreResult) {
+        if self.sleep_picture.on_shelf(context, &result) && self.view == View::SleepPicture {
+            self.show(context);
+        }
+    }
+
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if key == sleep_picture::CHOICE {
+            return;
+        }
         if key == SLEEP_AFTER {
             if matches!(result, StoreResult::Saved { .. }) {
                 self.sleep_after_save = SleepSave::Settled;
@@ -8267,7 +8319,12 @@ mod tests {
             .collect();
         assert_eq!(
             loads,
-            ["sleep-in-place-default", "sleep-in-place", "sleep-after"]
+            [
+                "sleep-in-place-default",
+                "sleep-in-place",
+                "sleep-after",
+                "sleep-picture-choice"
+            ]
         );
         load_sleep(
             &mut settings,
