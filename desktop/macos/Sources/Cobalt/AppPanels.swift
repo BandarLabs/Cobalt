@@ -89,14 +89,18 @@ struct ReadAtRow<Value: Equatable & Sendable>: View {
     var reading: Reading<Value>
     var again: () async -> Void
 
+    private func readAt(_ at: Date) -> String {
+        let seconds = store.clock.timeIntervalSince(at)
+        return seconds < 60 ? "Read just now" : "Read \(Said.elapsed(seconds)) ago"
+    }
+
     var body: some View {
         HStack(spacing: 8) {
             if reading.busy {
                 ProgressView().controlSize(.small)
                 Text("Asking the reader…").foregroundStyle(.secondary)
             } else if let at = reading.at {
-                Text("Read \(Said.elapsed(store.clock.timeIntervalSince(at))) ago")
-                    .foregroundStyle(.secondary)
+                Text(readAt(at)).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
             Button {
@@ -668,15 +672,23 @@ private struct BirdsPanel: View {
                 ProblemRow(text: store.panels.problem)
                 ProblemRow(text: store.panels.birds.problem)
             }
-            if let listener, listener.running, let url = URL(string: (listener.source ?? source) + "/collage.png") {
+            // The station draws the collage the reader is sent, so while
+            // deliveries work it is the same picture.
+            if let listener, listener.running, listener.state == "working",
+               let url = URL(string: (listener.source ?? source) + "/collage.png") {
                 Section("What the Reader Shows") {
-                    AsyncImage(url: url) { image in
-                        image.resizable().scaledToFit().grayscale(1)
-                    } placeholder: {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image.resizable().scaledToFit()
+                                .accessibilityLabel("The collage of birds the reader shows")
+                        case .failure:
+                            Text("The station did not send its picture.").foregroundStyle(.secondary)
+                        default:
+                            ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                        }
                     }
                     .frame(maxHeight: 360)
-                    .accessibilityLabel("The collage of birds the reader shows")
                 }
             }
         }

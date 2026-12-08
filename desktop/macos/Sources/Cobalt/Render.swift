@@ -352,7 +352,10 @@ enum Glass {
                 .sorted { $0.maxY > $1.maxY }
         }
         let real = rows(in: pane, of: frame)
-        let drawn = rows(in: host, of: host)
+        // The heading over the reader's apps is a row of the list too, and
+        // it has no symbol to tint.
+        let heading = staged.store.panelApps.isEmpty ? nil : Place.allCases.count
+        let drawn = rows(in: host, of: host).enumerated().filter { $0.offset != heading }.map(\.element)
         (window.appearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
             tint(picture, rows: drawn, scale: scale)
         }
@@ -361,7 +364,13 @@ enum Glass {
             rect.origin.x += first.minX - (same.minX + rect.minX)
         }
         var chosen: NSRect?
-        if let index = Place.allCases.firstIndex(of: staged.store.place), real.indices.contains(index) {
+        let open: Int?
+        if let app = staged.store.panel, let index = staged.store.panelApps.firstIndex(of: app) {
+            open = Place.allCases.count + 1 + index
+        } else {
+            open = Place.allCases.firstIndex(of: staged.store.place)
+        }
+        if let index = open, real.indices.contains(index) {
             chosen = real[index].insetBy(dx: 10, dy: 0)
         }
         alone.contentView = nil

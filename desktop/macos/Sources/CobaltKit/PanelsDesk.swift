@@ -156,6 +156,9 @@ extension Companion {
         keep: (Answer) -> Kept
     ) async -> Answer? {
         guard let client else { return nil }
+        // The reader may have changed since the state was last read: the
+        // list of readers to send to also names it.
+        settlePanels()
         let name = panels.reader
         if ofReader, name.isEmpty { return nil }
         guard !panels[keyPath: slot].busy else { return nil }

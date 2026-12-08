@@ -17,6 +17,8 @@ enum Scenarios {
         var name: String
         var place: Place = .reader
         var routes: [String: StandIn.Reply] = [:]
+        /// Answers to `/api/reader/read`, by the question asked.
+        var reads: [String: StandIn.Reply] = [:]
         var appVersion: String? = "0.3.37"
         var origin: Origin = .finder
         var shots: Shots = .all
@@ -54,7 +56,14 @@ enum Scenarios {
         func stage(rendering: Bool = true) async -> Staged {
             let answers = StandIn.routes(routes)
             let shots = shots
+            let reads = reads
             let stage = StandIn.stage { asked in
+                if asked.path == "/api/reader/read" {
+                    return reads[asked.query["what"] ?? ""] ?? .json(404, #"{"error": "There is no such question.", "kind": "not_found"}"#)
+                }
+                if asked.path == "/api/reader/picture" {
+                    return .bytes(200, Scenarios.sleepPicture(named: asked.query["name"] ?? ""), type: "image/jpeg")
+                }
                 guard asked.path == "/api/shot" else { return answers(asked) }
                 let name = asked.query["name"] ?? ""
                 switch shots {
@@ -577,7 +586,141 @@ enum Scenarios {
 
     // The states.
 
-    static var all: [Scenario] { reader + work + firstRun + apps + send + errands + settings + window }
+    static var all: [Scenario] { reader + work + firstRun + apps + send + errands + settings + panels + window }
+
+    /// A sleep picture as the reader would send it: the shipped one from
+    /// the project's assets when the render runs in a checkout, and a drawn
+    /// stand-in otherwise.
+    nonisolated static func sleepPicture(named name: String) -> Data {
+        let file = name.hasPrefix("cobalt.") ? String(name.dropFirst("cobalt.".count)) : name
+        let asset = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("assets/wallpapers/\(file)")
+        return (try? Data(contentsOf: asset)) ?? picture(named: name)
+    }
+
+    // The app panels and the Reader settings pane. Every answer is what the
+    // kobo command printed with --json against the simulator.
+
+    private static let panelReads: [String: StandIn.Reply] = [
+        "apps": ok(["cobalt_version": "0.3.64", "apps": ["birds", "flashcards", "frame", "lichess", "musicstand", "readeck", "syncthing", "vault"]]),
+        "frame": ok(["photos": [
+            ["id": "f1", "taken": "12 Aug 2024", "album": "Goa", "name": "Morning at Palolem"],
+            ["id": "f2", "taken": "12 Aug 2024", "album": "Goa", "name": "Fort Aguada"],
+            ["id": "f3", "taken": "13 Aug 2024", "album": "Goa", "name": "Spice farm"],
+            ["id": "f4", "taken": "2 Mar 2025", "album": "Family", "name": "Grandmother's garden"],
+            ["id": "f5", "taken": "21 Dec 2025", "album": "Family", "name": "Winter lunch"],
+        ]]),
+        "musicstand": ok(["scores": [
+            ["id": "s1", "title": "Gymnopédie No. 1", "pages": 3],
+            ["id": "s2", "title": "Prelude in C major", "pages": 2],
+            ["id": "s3", "title": "Scarborough Fair", "pages": 1],
+        ], "failures": [] as [Any]]),
+        "vault": ok(["notes": [
+            ["id": "n1", "path": "index.md", "bytes": 420, "synced": false],
+            ["id": "n2", "path": "Journal/2026-12-01.md", "bytes": 1200, "synced": false],
+            ["id": "n3", "path": "Journal/2026-12-02.md", "bytes": 980, "synced": false],
+            ["id": "n4", "path": "Reading/Middlemarch.md", "bytes": 3100, "synced": false],
+            ["id": "n5", "path": "Recipes/Dal.md", "bytes": 640, "synced": true],
+        ], "failures": [] as [Any]]),
+        "vaults": ok(["vaults": [
+            ["name": "Notes", "path": "/Users/owner/Documents/Notes", "opened": 1_765_000_000],
+            ["name": "Work", "path": "/Users/owner/Library/Mobile Documents/iCloud~md~obsidian/Documents/Work", "opened": NSNull()],
+        ]]),
+        "birds": ok(["running": false, "state": "stopped", "source": "http://localhost:8080", "delivered_at": NSNull(), "failing_since": NSNull(), "cause": NSNull(), "log": "/Users/owner/.local/state/cobalt/birds/listener.log"]),
+        "sync": ok(["set_up": false]),
+        "sleep": ok(["stay": true, "after_minutes": 15, "after_choices": [5, 15, 30, 60], "wallpaper": [
+            "chosen": "cobalt.great-wave.jpg", "border": false, "logo": "bottom",
+            "pictures": [
+                ["name": "cobalt", "title": "Cobalt", "sent": false, "chosen": false],
+                ["name": "cobalt.great-wave.jpg", "title": "The Great Wave", "sent": false, "chosen": true],
+                ["name": "cobalt.dore-empyrean.jpg", "title": "The Empyrean", "sent": false, "chosen": false],
+                ["name": "cobalt.durer-melencolia.jpg", "title": "Melencolia I", "sent": false, "chosen": false],
+                ["name": "cobalt.apollo-11-liftoff.jpg", "title": "Apollo 11", "sent": false, "chosen": false],
+                ["name": "cobalt.lange-migrant-mother.jpg", "title": "Migrant Mother", "sent": false, "chosen": false],
+            ] as [[String: Any]],
+        ] as [String: Any]]),
+        "updates": ok(["cobalt": true, "apps": true, "channel": "stable"]),
+        "timezone": ok(["zone": ["id": "Asia/Kolkata", "city": "Kolkata", "offset_minutes": 330]]),
+        "zones": ok(["zones": [
+            ["id": "Europe/London", "city": "London", "offset_minutes": 0],
+            ["id": "Asia/Kolkata", "city": "Kolkata", "offset_minutes": 330],
+            ["id": "America/New_York", "city": "New York", "offset_minutes": -300],
+        ]]),
+    ]
+
+    private static func panel(_ name: String, _ app: PanelApp, reads more: [String: StandIn.Reply] = [:], routes extra: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
+        Scenario(
+            name: name,
+            routes: with(["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))], extra),
+            reads: panelReads.merging(more) { _, new in new },
+            act: { store, _ in
+                await store.loadSend()
+                await store.loadPanelApps()
+                store.panel = app
+                switch app {
+                case .frame: await store.loadFrame()
+                case .musicstand: await store.loadScores()
+                case .vault:
+                    await store.loadVaults()
+                    await store.loadNotes()
+                case .flashcards: break
+                case .birds: await store.loadBirds()
+                case .syncthing: await store.loadSync()
+                }
+                await act?(store)
+            }
+        )
+    }
+
+    private static var panels: [Scenario] {
+        let unreachable = refuse(502, "unreachable", "Clara did not answer. Wake it, check that it is on Wi-Fi with Cobalt open, and try again.")
+        let syncRunning = ok(["format": "kobo-sync-status", "version": 1, "running": true, "home": "/x", "host_id": "H", "kobo_id": "K", "syncthing": "1.29.2", "folders": [
+            ["id": "kobo-vault", "direction": "sendonly", "path": "/Users/owner/Documents/Notes", "state": "idle", "last_change": Int(noon.timeIntervalSince1970) - 600, "errors": 0],
+            ["id": "kobo-out", "direction": "receiveonly", "path": "/Users/owner/Kobo", "state": "idle", "last_change": NSNull(), "errors": 0],
+        ] as [[String: Any]]])
+        let birdsFailing = ok(["running": true, "state": "failing", "source": "http://localhost:8080", "delivered_at": NSNull(), "failing_since": Int(noon.timeIntervalSince1970) - 300, "cause": "The station at http://localhost:8080 did not answer.", "log": "/x"])
+        return [
+            panel("panel-frame", .frame),
+            panel("panel-frame-empty", .frame, reads: ["frame": ok(["photos": [] as [Any]])]),
+            panel("panel-frame-unreachable", .frame, reads: ["frame": unreachable]),
+            panel("panel-musicstand", .musicstand),
+            panel("panel-vault", .vault),
+            panel("panel-flashcards", .flashcards),
+            panel("panel-birds-off", .birds),
+            panel("panel-birds-failing", .birds, reads: ["birds": birdsFailing]),
+            panel("panel-sync-unset", .syncthing),
+            panel("panel-sync-running", .syncthing, reads: ["sync": syncRunning]),
+            Scenario(
+                name: "settings-reader",
+                routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
+                reads: panelReads,
+                act: { store, _ in
+                    await store.loadSend()
+                    await store.loadPanelApps()
+                    await store.loadSleep()
+                    await store.loadUpdates()
+                    await store.loadZones()
+                    await store.loadZone()
+                    for picture in store.panels.sleep.value?.wallpaper.pictures ?? [] {
+                        await store.loadSleepPicture(picture.name)
+                    }
+                },
+                surface: .settings(.reader)
+            ),
+            Scenario(
+                name: "settings-reader-unreachable",
+                routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
+                reads: ["sleep": unreachable, "updates": unreachable, "timezone": unreachable, "zones": panelReads["zones"]!],
+                act: { store, _ in
+                    await store.loadSend()
+                    await store.loadSleep()
+                    await store.loadUpdates()
+                    await store.loadZones()
+                    await store.loadZone()
+                },
+                surface: .settings(.reader)
+            ),
+        ]
+    }
 
     /// The installation an update would replace, as the server reports it:
     /// selected and running, or selected by an update that has just

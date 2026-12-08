@@ -442,6 +442,25 @@ fn album_name(value: &str) -> Option<&str> {
     ok.then_some(value)
 }
 
+/// A drop folder and what is in it, in name order, or nothing when the
+/// folder is not one the server made or holds nothing.
+fn dropped(scratch: &Path, name: Option<&str>) -> Option<(PathBuf, Vec<String>)> {
+    let folder = drop_folder(scratch, name?)?;
+    let mut entries: Vec<PathBuf> = fs::read_dir(&folder)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    entries.sort();
+    (!entries.is_empty()).then(|| {
+        let entries = entries
+            .iter()
+            .map(|entry| entry.display().to_string())
+            .collect();
+        (folder, entries)
+    })
+}
+
 /// `POST /api/app/push`: sends what the owner chose to one app, as a job.
 ///
 /// - Frame: the photos in a drop folder, with `fit` (crop or pad), `album`
@@ -487,41 +506,23 @@ pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
             }
             ("Sending photos to Frame", line, Some(folder))
         }
+        // Each PDF is a score of its own; the page pictures together are
+        // one score, named after the folder they are in, which is why the
+        // window puts them in a folder of the score's name.
         "musicstand" => {
-            let Some(folder) = text(&body, "drop").and_then(|name| drop_folder(scratch, name))
-            else {
+            let Some((folder, entries)) = dropped(scratch, text(&body, "drop")) else {
                 return bad("Choose the scores again.");
             };
             let mut line = vec!["musicstand".to_owned(), "push".to_owned()];
-            // Each PDF is a score of its own; the page pictures together are
-            // one score, named after the folder they are in, which is why
-            // the window puts them in a folder of the score's name.
-            let mut entries: Vec<PathBuf> = match fs::read_dir(&folder) {
-                Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
-                Err(_) => return bad("Choose the scores again."),
-            };
-            entries.sort();
-            if entries.is_empty() {
-                return bad("Choose the scores again.");
-            }
-            line.extend(entries.iter().map(|entry| entry.display().to_string()));
+            line.extend(entries);
             ("Sending scores to Music Stand", line, Some(folder))
         }
         "wallpaper" => {
-            let Some(folder) = text(&body, "drop").and_then(|name| drop_folder(scratch, name))
-            else {
+            let Some((folder, pictures)) = dropped(scratch, text(&body, "drop")) else {
                 return bad("Choose the pictures again.");
             };
-            let mut pictures: Vec<PathBuf> = match fs::read_dir(&folder) {
-                Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
-                Err(_) => return bad("Choose the pictures again."),
-            };
-            pictures.sort();
-            if pictures.is_empty() {
-                return bad("Choose the pictures again.");
-            }
             let mut line = vec!["wallpaper".to_owned(), "add".to_owned()];
-            line.extend(pictures.iter().map(|picture| picture.display().to_string()));
+            line.extend(pictures);
             ("Sending sleep pictures", line, Some(folder))
         }
         "vault" => {

@@ -18,15 +18,41 @@ struct ReaderSettings: View {
                     Text("No reader is saved on this computer. Install Cobalt from the Reader place to save one.")
                         .foregroundStyle(.secondary)
                 }
+            } else if let unanswered {
+                readerPicker
+                Section {
+                    Notice(unanswered, kind: .caution) {
+                        Button("Try Again") { Task { await load() } }
+                    }
+                }
             } else {
                 readerPicker
                 SleepSection()
-                WallpaperSection()
+                if store.panels.sleep.value != nil { WallpaperSection() }
                 UpdatesSection()
                 TimeZoneSection()
             }
         }
         .task(id: store.link == .connected) { await store.loadSend() }
+        .task(id: store.panels.reader) { await load() }
+    }
+
+    /// The reason, when the reader answered none of the questions: the
+    /// same one for each, so it is said once.
+    private var unanswered: String? {
+        let panels = store.panels
+        guard panels.sleep.value == nil, panels.updates.value == nil, panels.zone.value == nil,
+              !panels.sleep.busy, !panels.updates.busy, !panels.zone.busy,
+              !panels.sleep.problem.isEmpty else { return nil }
+        return panels.sleep.problem
+    }
+
+    private func load() async {
+        async let sleep: Void = store.loadSleep()
+        async let updates: Void = store.loadUpdates()
+        async let zone: Void = store.loadZone()
+        await store.loadZones()
+        _ = await (sleep, updates, zone)
     }
 
     @ViewBuilder
@@ -75,7 +101,6 @@ private struct SleepSection: View {
             ProblemRow(text: store.panels.problem)
             ReadAtRow(reading: store.panels.sleep) { await store.loadSleep() }
         }
-        .task(id: store.panels.reader) { await store.loadSleep() }
     }
 }
 
@@ -174,7 +199,6 @@ private struct WallpaperSection: View {
                             Image(nsImage: image)
                                 .resizable()
                                 .scaledToFill()
-                                .grayscale(1)
                         } else if picture.drawn {
                             Image(systemName: "book.closed")
                                 .font(.title)
@@ -246,7 +270,6 @@ private struct UpdatesSection: View {
         } message: {
             Text("Beta releases arrive first and are tested less. Going back to stable waits for stable to catch up.")
         }
-        .task(id: store.panels.reader) { await store.loadUpdates() }
     }
 }
 
@@ -288,10 +311,6 @@ private struct TimeZoneSection: View {
             }
             ProblemRow(text: store.panels.zone.problem)
             ReadAtRow(reading: store.panels.zone) { await store.loadZone() }
-        }
-        .task(id: store.panels.reader) {
-            await store.loadZones()
-            await store.loadZone()
         }
     }
 }
