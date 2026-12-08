@@ -1,0 +1,742 @@
+//! What the window asks so it can help with an app on the reader, or change
+//! one of the reader's settings, from this computer.
+//!
+//! Every answer here is a `kobo` command run with `--json` and read back,
+//! and every change is the command a terminal would type. The page picks a
+//! question or a change from a fixed list by name; nothing it sends is put
+//! on a command line until it has been checked against what that one word
+//! may hold: a saved reader, a number Settings offers, an id of letters and
+//! digits, a time zone on the reader's list.
+//!
+//! Folders are the one exception to "no path from the page". Sync keeps a
+//! folder on this computer in step with the reader, and Vault reads a whole
+//! folder of notes; copying either into the server's scratch would defeat
+//! the first and cost a second copy of the second. A folder named here has
+//! to be an existing directory inside the owner's home, and it is only ever
+//! read, by the same command that would read it from a terminal.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use super::api::{bad, conflict, failed, reader_named, start_command, text};
+use super::http::Response;
+use super::jobs::Kind;
+use super::server::{Request, Shared};
+use crate::console;
+
+/// A question the window may ask, and the command that answers it.
+struct Question {
+    name: &'static str,
+    words: &'static [&'static str],
+    /// Whether it is asked of a reader, and so takes `--reader`.
+    of_reader: bool,
+}
+
+const QUESTIONS: &[Question] = &[
+    Question {
+        name: "apps",
+        words: &["apps", "installed"],
+        of_reader: true,
+    },
+    Question {
+        name: "sleep",
+        words: &["sleep", "status"],
+        of_reader: true,
+    },
+    Question {
+        name: "updates",
+        words: &["updates", "status"],
+        of_reader: true,
+    },
+    Question {
+        name: "timezone",
+        words: &["timezone", "status"],
+        of_reader: true,
+    },
+    Question {
+        name: "frame",
+        words: &["frame", "ls"],
+        of_reader: true,
+    },
+    Question {
+        name: "musicstand",
+        words: &["musicstand", "ls"],
+        of_reader: true,
+    },
+    Question {
+        name: "vault",
+        words: &["vault", "ls"],
+        of_reader: true,
+    },
+    Question {
+        name: "zones",
+        words: &["timezone", "list"],
+        of_reader: false,
+    },
+    Question {
+        name: "birds",
+        words: &["birds", "status"],
+        of_reader: false,
+    },
+    Question {
+        name: "sync",
+        words: &["sync", "status"],
+        of_reader: false,
+    },
+    Question {
+        name: "vaults",
+        words: &["vault", "find"],
+        of_reader: false,
+    },
+];
+
+/// The command line for a question, with `--json` and the reader.
+fn question_line(question: &Question, reader: Option<&str>) -> Vec<String> {
+    let mut line: Vec<String> = question
+        .words
+        .iter()
+        .map(|word| (*word).to_owned())
+        .collect();
+    line.push("--json".to_owned());
+    if let (true, Some(reader)) = (question.of_reader, reader) {
+        line.push("--reader".to_owned());
+        line.push(reader.to_owned());
+    }
+    line
+}
+
+/// Runs the command and waits for it, answering the JSON it printed: the
+/// `data` of the usual envelope, or the whole object for a command that
+/// prints its own shape.
+fn run_json(program: &Path, line: &[String]) -> Result<Value, Response> {
+    let output = std::process::Command::new(program)
+        .args(line)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+    if !output.status.success() {
+        return Err(command_failed(&output));
+    }
+    let said = String::from_utf8_lossy(&output.stdout);
+    let last = said
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with('{'));
+    let value: Value = last
+        .and_then(|line| serde_json::from_str(line).ok())
+        .ok_or_else(|| failed("The kobo command did not answer in JSON."))?;
+    Ok(match value.get("data") {
+        Some(data) if value.get("command").is_some() => data.clone(),
+        _ => value,
+    })
+}
+
+/// Runs a change and waits for it, answering what it said.
+fn run_change(program: &Path, line: &[String]) -> Result<String, Response> {
+    let output = std::process::Command::new(program)
+        .args(line)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err(command_failed(&output))
+    }
+}
+
+/// A command that did not succeed, as the refusal that says why. A reader
+/// that could not be reached has its own kind, because what the owner does
+/// about it (wake the reader) is different from anything else.
+fn command_failed(output: &std::process::Output) -> Response {
+    if output.status.code() == Some(i32::from(console::EXIT_TARGET)) {
+        return Response::refusal(502, "Bad Gateway", "unreachable", super::reasons::SILENT);
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let said = said.trim();
+    failed(if said.is_empty() {
+        "The kobo command stopped without saying why."
+    } else {
+        said
+    })
+}
+
+/// `GET /api/reader/read?what=NAME&reader=NAME`: one question, answered
+/// with the command's own JSON.
+pub fn read(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let what = request.head.query("what").unwrap_or_default();
+    // Not found rather than refused: a question about something there is
+    // no question for is answered the way every question here answers
+    // something that is not there.
+    let Some(question) = QUESTIONS.iter().find(|question| question.name == what) else {
+        return Response::refusal(404, "Not Found", "not_found", "There is no such question.");
+    };
+    let reader = if question.of_reader {
+        match reader_named(
+            &shared.machine,
+            request.head.query("reader").as_deref(),
+            true,
+        ) {
+            Ok(name) => Some(name),
+            Err(refusal) => return refusal,
+        }
+    } else {
+        None
+    };
+    let line = question_line(question, reader.as_deref());
+    match run_json(&shared.machine.program, &line) {
+        Ok(value) => Response::ok(&value),
+        // Sync that has never been set up is an answer, not a failure: the
+        // window draws it as a switch with nothing behind it yet.
+        Err(_) if question.name == "sync" => Response::ok(&json!({ "set_up": false })),
+        Err(refusal) => refusal,
+    }
+}
+
+/// An on or off the reader takes.
+fn on_off(value: &str) -> Option<&'static str> {
+    match value {
+        "on" | "true" => Some("on"),
+        "off" | "false" => Some("off"),
+        _ => None,
+    }
+}
+
+/// A name or id the reader made: letters, digits, dash, dot and underscore,
+/// not starting with a dash or a dot, so it cannot be read as an option or
+/// climb out of a folder.
+fn plain_name(value: &str) -> Option<&str> {
+    let ok = !value.is_empty()
+        && value.len() <= 120
+        && !value.starts_with(['-', '.'])
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+    ok.then_some(value)
+}
+
+/// The command line for a change, and the question to answer it with.
+fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), String> {
+    let words = |list: &[&str]| {
+        list.iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let wrong = || format!("That is not a value for {what}.");
+    let line = match what {
+        "sleep.stay" => words(&["sleep", "stay", on_off(value).ok_or_else(wrong)?]),
+        "sleep.after" => {
+            let minutes = ["5", "15", "30", "60"]
+                .into_iter()
+                .find(|minutes| *minutes == value)
+                .ok_or_else(wrong)?;
+            words(&["sleep", "after", minutes])
+        }
+        "wallpaper.choose" => words(&["wallpaper", "choose", plain_name(value).ok_or_else(wrong)?]),
+        "wallpaper.rm" => words(&["wallpaper", "rm", plain_name(value).ok_or_else(wrong)?]),
+        "wallpaper.border" => words(&["wallpaper", "border", on_off(value).ok_or_else(wrong)?]),
+        "wallpaper.logo" => {
+            let at = ["top", "bottom"]
+                .into_iter()
+                .find(|at| *at == value)
+                .ok_or_else(wrong)?;
+            words(&["wallpaper", "logo", at])
+        }
+        "updates.cobalt" | "updates.apps" => {
+            let which = what.trim_start_matches("updates.");
+            words(&["updates", which, on_off(value).ok_or_else(wrong)?])
+        }
+        "updates.channel" => {
+            let channel = ["stable", "beta"]
+                .into_iter()
+                .find(|c| *c == value)
+                .ok_or_else(wrong)?;
+            words(&["updates", "channel", channel])
+        }
+        "timezone.set" => {
+            let zone = kobo_policy::zones::find(value).ok_or_else(wrong)?;
+            words(&["timezone", "set", zone.id])
+        }
+        "timezone.clear" => words(&["timezone", "clear"]),
+        "frame.rm" | "musicstand.rm" | "vault.rm" => {
+            let app = what.trim_end_matches(".rm");
+            words(&[app, "rm", plain_name(value).ok_or_else(wrong)?])
+        }
+        _ => return Err("The window cannot change that.".to_owned()),
+    };
+    let answer = match what.split('.').next().unwrap_or_default() {
+        "sleep" | "wallpaper" => "sleep",
+        "updates" => "updates",
+        "timezone" => "timezone",
+        "frame" => "frame",
+        "musicstand" => "musicstand",
+        _ => "vault",
+    };
+    Ok((line, answer))
+}
+
+/// `POST /api/reader/change`: one change to a saved reader, `{what, value,
+/// reader}`, made with the command and answered with what the reader holds
+/// afterwards, so the window draws what is true rather than what it asked.
+pub fn change(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let what = text(&body, "what").unwrap_or_default();
+    let value = text(&body, "value").unwrap_or_default().trim();
+    let (mut line, answer) = match change_line(what, value) {
+        Ok(found) => found,
+        Err(why) => return bad(&why),
+    };
+    let reader = match reader_named(&shared.machine, text(&body, "reader"), false) {
+        Ok(name) => name,
+        Err(refusal) => return refusal,
+    };
+    line.push("--reader".to_owned());
+    line.push(reader.clone());
+    if let Some(title) = shared.jobs.busy(Kind::Send) {
+        return conflict(
+            "busy",
+            &format!("{title} has not finished yet. Wait for it, then try again."),
+        );
+    }
+    let said = match run_change(&shared.machine.program, &line) {
+        Ok(said) => said,
+        Err(refusal) => return refusal,
+    };
+    let question = QUESTIONS
+        .iter()
+        .find(|question| question.name == answer)
+        .expect("every change is answered by a question on the list");
+    match run_json(
+        &shared.machine.program,
+        &question_line(question, Some(&reader)),
+    ) {
+        Ok(value) => Response::ok(&json!({ "said": said, "now": value })),
+        Err(refusal) => refusal,
+    }
+}
+
+/// `GET /api/reader/picture?name=NAME&reader=NAME`: one sleep picture, so
+/// the window can show it before it is chosen. Cobalt's own drawn picture
+/// has no file and is answered as not found.
+pub fn picture(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let Some(name) = request
+        .head
+        .query("name")
+        .filter(|name| plain_name(name).is_some())
+    else {
+        return Response::refusal(
+            404,
+            "Not Found",
+            "not_found",
+            "The reader offers no picture by that name.",
+        );
+    };
+    let reader = match reader_named(
+        &shared.machine,
+        request.head.query("reader").as_deref(),
+        true,
+    ) {
+        Ok(name) => name,
+        Err(refusal) => return refusal,
+    };
+    let folder = fresh_folder(&shared.machine.scratch, "picture");
+    if fs::create_dir_all(&folder).is_err() {
+        return failed("The picture could not be kept on this computer.");
+    }
+    let out = folder.join("picture");
+    let line: Vec<String> = [
+        "wallpaper",
+        "get",
+        name.as_str(),
+        "--out",
+        &out.display().to_string(),
+        "--reader",
+        reader.as_str(),
+    ]
+    .iter()
+    .map(|word| (*word).to_owned())
+    .collect();
+    let answer = match run_change(&shared.machine.program, &line) {
+        Ok(_) => match fs::read(&out) {
+            Ok(bytes) => Response::picture(&bytes),
+            Err(_) => Response::refusal(
+                404,
+                "Not Found",
+                "not_found",
+                "That picture is drawn by the reader.",
+            ),
+        },
+        Err(refusal) => refusal,
+    };
+    let _ = fs::remove_dir_all(&folder);
+    answer
+}
+
+/// A folder under the server's scratch that nothing else has used.
+fn fresh_folder(scratch: &Path, kind: &str) -> PathBuf {
+    static GIVEN: AtomicU64 = AtomicU64::new(0);
+    let number = GIVEN.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.subsec_nanos());
+    scratch.join(format!("{kind}-{}-{number}-{nanos:x}", std::process::id()))
+}
+
+/// What a drop folder may be called by the page: the name the server gave.
+fn drop_folder(scratch: &Path, name: &str) -> Option<PathBuf> {
+    let name = plain_name(name).filter(|name| name.starts_with("drop-"))?;
+    let folder = scratch.join(name);
+    folder.is_dir().then_some(folder)
+}
+
+/// `POST /api/drop`: a new, empty folder for the window to put files in
+/// before a push.
+///
+/// The Mac app runs on this computer, so it copies the photos it was given
+/// straight into the folder rather than sending each through the server a
+/// file at a time. The push that follows names the folder by the name given
+/// here, and nothing else.
+pub fn new_drop(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
+    let folder = fresh_folder(&shared.machine.scratch, "drop");
+    if fs::create_dir_all(&folder).is_err() {
+        return failed("A folder for the files could not be made on this computer.");
+    }
+    let name = folder
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Response::ok(&json!({ "drop": name, "folder": folder.display().to_string() }))
+}
+
+/// A folder of the owner's, named by the page: an existing directory inside
+/// their home, by the path it really has.
+fn owner_folder(path: &str) -> Result<PathBuf, Response> {
+    let refuse = || bad("Choose a folder inside your home folder.");
+    if path.is_empty() || !path.starts_with('/') || path.chars().any(char::is_control) {
+        return Err(refuse());
+    }
+    let real = fs::canonicalize(path).map_err(|_| refuse())?;
+    let home = kobo_abi::home_directory()
+        .and_then(|home| fs::canonicalize(home).ok())
+        .ok_or_else(refuse)?;
+    if !real.is_dir() || !real.starts_with(&home) || real == home {
+        return Err(refuse());
+    }
+    Ok(real)
+}
+
+/// An album name: shown under each photo, so a line of ordinary text.
+fn album_name(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let ok = !value.is_empty()
+        && value.chars().count() <= 60
+        && !value.starts_with('-')
+        && !value.chars().any(char::is_control);
+    ok.then_some(value)
+}
+
+/// `POST /api/app/push`: sends what the owner chose to one app, as a job.
+///
+/// - Frame: the photos in a drop folder, with `fit` (crop or pad), `album`
+///   and `replace`.
+/// - Music Stand: the PDFs or page pictures in a drop folder, with
+///   `replace`.
+/// - Vault: a notes folder of the owner's, with `exclude` and `replace`,
+///   or only its plan with `plan`.
+pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let reader = match reader_named(&shared.machine, text(&body, "reader"), false) {
+        Ok(name) => name,
+        Err(refusal) => return refusal,
+    };
+    let flag = |name: &str| body.get(name).and_then(Value::as_bool) == Some(true);
+    let scratch = &shared.machine.scratch;
+    let (title, mut line, cleanup) = match text(&body, "app").unwrap_or_default() {
+        "frame" => {
+            let Some(folder) = text(&body, "drop").and_then(|name| drop_folder(scratch, name))
+            else {
+                return bad("Choose the photos again.");
+            };
+            let mut line = vec![
+                "frame".to_owned(),
+                "push".to_owned(),
+                folder.display().to_string(),
+            ];
+            match text(&body, "fit") {
+                None => {}
+                Some(fit @ ("crop" | "pad")) => line.extend(["--fit".to_owned(), fit.to_owned()]),
+                Some(_) => return bad("Fit is crop or pad."),
+            }
+            if let Some(album) = text(&body, "album").filter(|album| !album.trim().is_empty()) {
+                let Some(album) = album_name(album) else {
+                    return bad("An album name is one line of up to 60 characters.");
+                };
+                line.extend(["--album".to_owned(), album.to_owned()]);
+            }
+            ("Sending photos to Frame", line, Some(folder))
+        }
+        "musicstand" => {
+            let Some(folder) = text(&body, "drop").and_then(|name| drop_folder(scratch, name))
+            else {
+                return bad("Choose the scores again.");
+            };
+            let mut line = vec!["musicstand".to_owned(), "push".to_owned()];
+            // Each PDF is a score of its own; the page pictures together are
+            // one score, named after the folder they are in, which is why
+            // the window puts them in a folder of the score's name.
+            let mut entries: Vec<PathBuf> = match fs::read_dir(&folder) {
+                Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+                Err(_) => return bad("Choose the scores again."),
+            };
+            entries.sort();
+            if entries.is_empty() {
+                return bad("Choose the scores again.");
+            }
+            line.extend(entries.iter().map(|entry| entry.display().to_string()));
+            ("Sending scores to Music Stand", line, Some(folder))
+        }
+        "vault" => {
+            let folder = match owner_folder(text(&body, "folder").unwrap_or_default()) {
+                Ok(folder) => folder,
+                Err(refusal) => return refusal,
+            };
+            let verb = if flag("plan") { "plan" } else { "push" };
+            let mut line = vec![
+                "vault".to_owned(),
+                verb.to_owned(),
+                folder.display().to_string(),
+            ];
+            for exclude in body
+                .get("exclude")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let Some(exclude) = album_name(exclude) else {
+                    return bad("Each folder to leave out is one line of text.");
+                };
+                line.extend(["--exclude".to_owned(), exclude.to_owned()]);
+            }
+            let title = if verb == "plan" {
+                "Comparing the notes with the reader"
+            } else {
+                "Sending notes to Vault"
+            };
+            (title, line, None)
+        }
+        _ => return bad("That app takes nothing from here."),
+    };
+    if flag("replace") {
+        line.push("--replace".to_owned());
+    }
+    line.extend(["--reader".to_owned(), reader]);
+    start_command(shared, Kind::Send, title, None, line, None, move || {
+        if let Some(folder) = cleanup {
+            let _ = fs::remove_dir_all(folder);
+        }
+    })
+}
+
+/// A station address for the Birds listener: http, a host and a port, and
+/// nothing that could be read as an option or split into two words.
+fn station(value: &str) -> Option<&str> {
+    let value = value.trim().trim_end_matches('/');
+    let rest = value.strip_prefix("http://")?;
+    let ok = !rest.is_empty()
+        && rest.len() <= 200
+        && !rest.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !rest.starts_with('-');
+    ok.then_some(value)
+}
+
+/// `POST /api/helper`: starts, stops or sets up a helper that runs on this
+/// computer for an app, `{what, action, ...}`.
+///
+/// - Birds: `listen` with `source`, `stop`.
+/// - Sync: `setup` with `folder` and `which` (vault, frame, books or out),
+///   `run`, `stop`, `pause`, `resume`.
+pub fn helper(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let words = |list: &[&str]| {
+        list.iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<String>>()
+    };
+    let to_reader = |line: &mut Vec<String>| -> Result<(), Response> {
+        let reader = reader_named(&shared.machine, text(&body, "reader"), false)?;
+        line.extend(["--reader".to_owned(), reader]);
+        Ok(())
+    };
+    let (kind, title, line) = match (
+        text(&body, "what").unwrap_or_default(),
+        text(&body, "action").unwrap_or_default(),
+    ) {
+        ("birds", "listen") => {
+            let Some(source) = text(&body, "source").and_then(station) else {
+                return bad("Enter the station's address, such as http://localhost:8080.");
+            };
+            let mut line = words(&["birds", "listen", "--source", source]);
+            if let Err(refusal) = to_reader(&mut line) {
+                return refusal;
+            }
+            (Kind::Send, "Starting the Birds listener", line)
+        }
+        ("birds", "stop") => (
+            Kind::Computer,
+            "Stopping the Birds listener",
+            words(&["birds", "stop"]),
+        ),
+        ("sync", "setup") => {
+            let folder = match owner_folder(text(&body, "folder").unwrap_or_default()) {
+                Ok(folder) => folder,
+                Err(refusal) => return refusal,
+            };
+            let Some(which) = ["vault", "frame", "books", "out"]
+                .into_iter()
+                .find(|which| Some(*which) == text(&body, "which"))
+            else {
+                return bad("Choose which of the reader's folders to keep in step.");
+            };
+            let mut line = vec![
+                "sync".to_owned(),
+                "setup".to_owned(),
+                folder.display().to_string(),
+                "--folder".to_owned(),
+                which.to_owned(),
+            ];
+            if let Err(refusal) = to_reader(&mut line) {
+                return refusal;
+            }
+            (Kind::Send, "Setting up Sync", line)
+        }
+        ("sync", action @ ("run" | "stop" | "pause" | "resume")) => {
+            let title = match action {
+                "run" => "Starting Sync",
+                "stop" => "Stopping Sync",
+                "pause" => "Pausing Sync",
+                _ => "Resuming Sync",
+            };
+            (Kind::Computer, title, words(&["sync", action]))
+        }
+        _ => return bad("The window cannot do that."),
+    };
+    start_command(shared, kind, title, None, line, None, || {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_is_only_ever_a_fixed_command_with_a_checked_value() {
+        let line =
+            |what: &str, value: &str| change_line(what, value).map(|(line, _)| line.join(" "));
+        assert_eq!(line("sleep.stay", "true").unwrap(), "sleep stay on");
+        assert_eq!(line("sleep.after", "30").unwrap(), "sleep after 30");
+        assert!(line("sleep.after", "7").is_err());
+        assert_eq!(line("wallpaper.logo", "top").unwrap(), "wallpaper logo top");
+        assert_eq!(
+            line("wallpaper.choose", "picture-harbour.jpg").unwrap(),
+            "wallpaper choose picture-harbour.jpg"
+        );
+        for hostile in ["--sim", "../x", "a b", ".hidden", ""] {
+            assert!(line("wallpaper.choose", hostile).is_err(), "{hostile}");
+            assert!(line("frame.rm", hostile).is_err(), "{hostile}");
+        }
+        assert_eq!(
+            line("updates.channel", "beta").unwrap(),
+            "updates channel beta"
+        );
+        assert_eq!(line("updates.apps", "off").unwrap(), "updates apps off");
+        assert_eq!(
+            line("timezone.set", "Asia/Calcutta").unwrap(),
+            "timezone set Asia/Kolkata"
+        );
+        assert!(line("timezone.set", "Atlantis/Nowhere").is_err());
+        assert!(line("shell", "rm -rf").is_err());
+    }
+
+    #[test]
+    fn each_change_is_answered_by_the_question_about_the_same_thing() {
+        assert_eq!(change_line("wallpaper.border", "on").unwrap().1, "sleep");
+        assert_eq!(change_line("vault.rm", "abc").unwrap().1, "vault");
+        assert_eq!(change_line("timezone.clear", "").unwrap().1, "timezone");
+        for (what, value) in [
+            ("sleep.stay", "on"),
+            ("updates.cobalt", "on"),
+            ("frame.rm", "a1"),
+            ("musicstand.rm", "a1"),
+        ] {
+            let answer = change_line(what, value).unwrap().1;
+            assert!(QUESTIONS.iter().any(|question| question.name == answer));
+        }
+    }
+
+    #[test]
+    fn questions_name_the_reader_only_when_they_are_about_one() {
+        let apps = QUESTIONS
+            .iter()
+            .find(|question| question.name == "apps")
+            .unwrap();
+        assert_eq!(
+            question_line(apps, Some("Clara")).join(" "),
+            "apps installed --json --reader Clara"
+        );
+        let birds = QUESTIONS
+            .iter()
+            .find(|question| question.name == "birds")
+            .unwrap();
+        assert_eq!(
+            question_line(birds, Some("Clara")).join(" "),
+            "birds status --json"
+        );
+    }
+
+    #[test]
+    fn a_station_is_plain_http_and_one_word() {
+        assert_eq!(
+            station("http://localhost:8080/"),
+            Some("http://localhost:8080")
+        );
+        assert_eq!(station("https://x"), None);
+        assert_eq!(station("http://a b"), None);
+        assert_eq!(station("http://-x"), None);
+    }
+
+    #[test]
+    fn only_a_folder_inside_home_may_be_named() {
+        assert!(owner_folder("relative/path").is_err());
+        assert!(owner_folder("/").is_err());
+        assert!(owner_folder("/etc").is_err());
+        if let Some(home) = kobo_abi::home_directory() {
+            assert!(owner_folder(&home.display().to_string()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_drop_folder_is_only_one_the_server_made() {
+        let scratch = std::env::temp_dir().join(format!("kobo-drop-test-{}", std::process::id()));
+        let made = fresh_folder(&scratch, "drop");
+        fs::create_dir_all(&made).unwrap();
+        let name = made.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(drop_folder(&scratch, &name), Some(made));
+        assert_eq!(drop_folder(&scratch, "../drop-x"), None);
+        assert_eq!(drop_folder(&scratch, "picture-1"), None);
+        assert_eq!(drop_folder(&scratch, "drop-missing"), None);
+        let _ = fs::remove_dir_all(&scratch);
+    }
+}
