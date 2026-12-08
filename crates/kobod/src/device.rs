@@ -3752,7 +3752,12 @@ fn host_applications(
                     &apps,
                     navigation_millis,
                     kobod::power::SleepReason::Idle,
-                    power_conditions(&apps, touch, kobo_hal::power_source::read(), false),
+                    power_conditions(
+                        &apps,
+                        touch,
+                        kobo_hal::power_source::read(),
+                        Asker::idle(kernel_sleep.is_some() && !in_place_spent),
+                    ),
                 ) {
                     Ok(effect) => {
                         apply_power_effect(&mut apps, effect)?;
@@ -3777,7 +3782,12 @@ fn host_applications(
                         &apps,
                         navigation_millis,
                         kobod::power::SleepReason::Idle,
-                        power_conditions(&apps, touch, kobo_hal::power_source::read(), false),
+                        power_conditions(
+                            &apps,
+                            touch,
+                            kobo_hal::power_source::read(),
+                            Asker::idle(kernel_sleep.is_some() && !in_place_spent),
+                        ),
                     ) {
                         Ok(effect) => {
                             apply_power_effect(&mut apps, effect)?;
@@ -4273,7 +4283,7 @@ fn host_applications(
                                             &apps,
                                             touch,
                                             kobo_hal::power_source::read(),
-                                            true,
+                                            Asker::Owner,
                                         ),
                                     ) {
                                         Ok(effect) => {
@@ -5899,13 +5909,17 @@ fn host_applications(
             }
             if power.state() == kobod::power::State::Preparing {
                 let source = kobo_hal::power_source::read();
-                let pressed = power.reason() == Some(kobod::power::SleepReason::PowerButton);
-                let wake = woken_by(source, pressed);
+                let asker = if power.reason() == Some(kobod::power::SleepReason::PowerButton) {
+                    Asker::Owner
+                } else {
+                    Asker::idle(kernel_sleep.is_some() && !in_place_spent)
+                };
+                let wake = woken_by(source, asker);
                 if let Some(effect) = wake.and_then(|reason| power.wake(reason)) {
                     apply_power_effect(&mut apps, effect)?;
                     last_activity = Instant::now();
                 }
-                let mut conditions = power_conditions(&apps, touch, source, pressed);
+                let mut conditions = power_conditions(&apps, touch, source, asker);
                 if conditions.tasks_idle {
                     conditions.panel_idle = display.finish_pending().is_ok();
                 }
@@ -6644,10 +6658,10 @@ fn power_conditions(
     apps: &[Hosted],
     touch: &TouchSink,
     source: kobo_hal::power_source::Observation,
-    pressed: bool,
+    asker: Asker,
 ) -> kobod::power::Conditions {
     let (charging, usb_attached, terminal_open) =
-        held_off_by(source, apps.iter().any(|app| app.shells.is_open()), pressed);
+        held_off_by(source, apps.iter().any(|app| app.shells.is_open()), asker);
     kobod::power::Conditions {
         charging,
         usb_attached,
@@ -6659,34 +6673,70 @@ fn power_conditions(
     }
 }
 
+/// Who is putting the reader down, which decides what may hold it up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Asker {
+    /// The power button. The owner has said the reader is done, so nothing
+    /// holds it up.
+    Owner,
+    /// The idle timer, on a reader that sleeps where it is. On a cable that
+    /// sleep is a rest: the sleeping picture and the light off, with the
+    /// kernel left awake and the battery charging. Nothing about a charger
+    /// argues against that, so only an open shell holds it up. Before, a
+    /// cable held the timer off too, so a reader left on its charger kept its
+    /// panel and light on until the session's ceiling handed it back, which
+    /// on a Clara BW is a restart.
+    IdleRests,
+    /// The idle timer, on a reader that would be handed back to the stock
+    /// software to sleep. A cable still holds that off: a handback on a Clara
+    /// BW restarts the reader, which is no way to treat one left charging.
+    IdleHandsBack,
+}
+
+impl Asker {
+    /// Who the idle timer is, given whether this reader still sleeps where
+    /// it is.
+    fn idle(sleeps_in_place: bool) -> Self {
+        if sleeps_in_place {
+            Self::IdleRests
+        } else {
+            Self::IdleHandsBack
+        }
+    }
+}
+
 /// Whether a charger, a cable or an open shell holds a handback off, in that
-/// order. None of them holds off a press of the power button.
+/// order. None of them holds off a press of the power button, and a cable
+/// does not hold off an idle reader that only rests on it.
 fn held_off_by(
     source: kobo_hal::power_source::Observation,
     shell_open: bool,
-    pressed: bool,
+    asker: Asker,
 ) -> (bool, bool, bool) {
-    if pressed {
-        return (false, false, false);
+    match asker {
+        Asker::Owner => (false, false, false),
+        Asker::IdleRests => (false, false, shell_open),
+        Asker::IdleHandsBack => (
+            source.external != Some(false),
+            // This observation describes USB power, not mass-storage
+            // ownership. Unknown USB cannot authorize kernel sleep; this host
+            // only hands back.
+            source.usb == Some(true),
+            shell_open,
+        ),
     }
-    (
-        source.external != Some(false),
-        // This observation describes USB power, not mass-storage ownership.
-        // Unknown USB cannot authorize kernel sleep; this host only hands back.
-        source.usb == Some(true),
-        shell_open,
-    )
 }
 
 /// What plugging the reader in does to a handback that is still waiting on
-/// its applications. A reader that was going idle has been picked up again,
-/// so the attempt is dropped and the applications are told why. A press of
-/// the power button is not undone by the cable it was pressed beside.
+/// its applications. A reader that was going idle to be handed back has been
+/// picked up again, so the attempt is dropped and the applications are told
+/// why. A press of the power button is not undone by the cable it was pressed
+/// beside, and a reader that will only rest on the cable goes on resting.
 fn woken_by(
     source: kobo_hal::power_source::Observation,
-    pressed: bool,
+    asker: Asker,
 ) -> Option<kobod::power::WakeReason> {
-    if pressed {
+    if asker != Asker::IdleHandsBack {
         None
     } else if source.usb == Some(true) {
         Some(kobod::power::WakeReason::Usb)

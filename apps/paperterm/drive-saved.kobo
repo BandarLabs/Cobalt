@@ -2,7 +2,8 @@
 # A reader with a saved pairing opens straight on the terminal and tries
 # the computer, with no setup in the way.
 wait-for Not connected
-expect Pairing
+# The top bar keeps out of sight over the terminal until it is touched.
+expect-missing Paperterm
 # The computer confirmed this pairing on an earlier run, so the advice for a
 # first pairing is not given again.
 expect-missing reopen Cobalt once
@@ -16,6 +17,9 @@ lifecycle foreground
 wait-for This Kobo is not on Wi-Fi.
 clean
 shot saved-offline
+# A touch at the top edge brings the bar back; Pairing is behind its dots.
+tap-at 536,12
+tap-id more
 tap Pairing
 wait-for Computer connection
 expect laptop:9332
@@ -25,6 +29,8 @@ shot saved-pairing-menu
 tap Return to terminal
 wait-for Not connected
 # The top bar's back arrow leaves the Pairing menu too.
+tap-at 536,12
+tap-id more
 tap Pairing
 wait-for Computer connection
 tap-id 4294967295

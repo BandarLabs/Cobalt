@@ -934,7 +934,8 @@ mod environment;
 pub mod vector;
 
 pub use colour::{
-    Accent, Appearance, Paint, Palette, ScreenAccent, Shades, LOW_BATTERY_PERCENT, PANEL_LEVEL,
+    Accent, Appearance, Paint, Palette, ScreenAccent, Shades, TerminalLook, LOW_BATTERY_PERCENT,
+    PANEL_LEVEL,
 };
 
 /// Grayscale values used by the built-in monochrome design system.
@@ -4560,6 +4561,9 @@ pub enum Node {
         rows: Vec<String>,
         /// Where the block cursor sits, when it is showing.
         cursor: Option<Caret>,
+        /// What the grid is drawn on: paper, or a field the width of the
+        /// panel. See [`TerminalLook`].
+        look: TerminalLook,
     },
     /// A setting that is either on or off, and says so with a switch.
     ///
@@ -6301,6 +6305,10 @@ pub enum LayoutKind {
     /// A grid of characters. `text_lines` holds one entry per row, already
     /// clipped to the grid.
     TerminalGrid,
+    /// The field under a terminal not drawn on paper, the width of the panel
+    /// and the height of its rows. Laid out just before the grid, so a repaint
+    /// of any row clears to paper and puts the field back before its text.
+    TerminalField(TerminalLook),
     /// One inverted cell. `text_lines` holds the single character underneath
     /// it, so the cursor can be repainted alone without the row it sits in.
     TerminalCursor,
@@ -11038,7 +11046,12 @@ fn layout_node(
             }
             cursor.saturating_sub(gap)
         }
-        Node::Terminal { id, rows, cursor } => {
+        Node::Terminal {
+            id,
+            rows,
+            cursor,
+            look,
+        } => {
             let (cell_width, cell_height) = mono_cell(TERMINAL_SIZE);
             let columns = (width / max(1, cell_width)).clamp(0, MAX_TERMINAL_COLUMNS as i32);
             let visible_rows = if legacy_typography() && !flow_height_bound() {
@@ -11056,6 +11069,22 @@ fn layout_node(
                 .map(|row| terminal_row_prefix(row, columns as usize))
                 .collect();
             let height = lines.len() as i32 * cell_height;
+            if *look != TerminalLook::Paper && height > 0 {
+                // Edge to edge, not the grid's own width: a dark block inset
+                // by the page margins reads as a picture of a terminal on a
+                // sheet of paper rather than as the screen.
+                layout.nodes.push(LayoutNode {
+                    id: *id,
+                    rect: Rect {
+                        x: 0,
+                        y,
+                        width: metrics.width,
+                        height,
+                    },
+                    kind: LayoutKind::TerminalField(*look),
+                    text_lines: Vec::new(),
+                });
+            }
             layout.nodes.push(LayoutNode {
                 id: *id,
                 rect: Rect {
@@ -11906,7 +11935,30 @@ pub fn terminal_grid_for(screen: &Screen, metrics: &DisplayMetrics) -> (u16, u16
     // space bar went.
     // Back is asked for because a top bar with a control in it is never
     // shorter than one without, and only heights matter here.
-    let layout = screen.layout_with(metrics, &Chrome::measuring(true));
+    //
+    // A reading screen is drawn with no band, always: the band is withheld
+    // from it, and a reading screen that hides its top bar is laid out with
+    // the bar drawn over the page rather than above it. Measured with a band
+    // it never has, such a terminal is given rows short of the panel it is
+    // drawn on, and the space the hidden bar gave back sits empty under it.
+    //
+    // Its bar, when it hides one, is measured as out of sight. Called back,
+    // the bar is drawn over the top rows rather than pushing them down, so
+    // the grid is the same either way, and a bar laid out last over the
+    // page is not something under the terminal that ends it.
+    let layout = if screen.reading {
+        let mut bare;
+        let measured = if screen.auto_hide_top_bar {
+            bare = screen.clone();
+            bare.top_bar = None;
+            &bare
+        } else {
+            screen
+        };
+        measured.layout_with(metrics, &Chrome::with_back(true))
+    } else {
+        screen.layout_with(metrics, &Chrome::measuring(true))
+    };
     let content = layout.content;
     let Some(terminal) = layout
         .nodes
@@ -11929,7 +11981,9 @@ pub fn terminal_grid_for(screen: &Screen, metrics: &DisplayMetrics) -> (u16, u16
         .filter(|node| {
             !matches!(
                 node.kind,
-                LayoutKind::TerminalGrid | LayoutKind::TerminalCursor
+                LayoutKind::TerminalGrid
+                    | LayoutKind::TerminalField(_)
+                    | LayoutKind::TerminalCursor
             ) && node.rect.y >= terminal.rect.y.saturating_add(terminal.rect.height)
         })
         .map(|node| node.rect.y)
@@ -17506,6 +17560,17 @@ fn paint_layout(
                 && node.rect.y.saturating_add(node.rect.height) > top
         })
     });
+    // The terminal's characters take their tone from the field under them.
+    // Read from the whole layout rather than the grid node, so a repaint
+    // clipped to one row draws that row in the same tone as the rest.
+    let light_on_dark = layout.nodes.iter().any(|node| {
+        matches!(node.kind, LayoutKind::TerminalField(look) if palette.terminal_field_is_dark(look))
+    });
+    let (terminal_ink, terminal_paper, terminal_ink_under_cursor) = if light_on_dark {
+        (tone::PAPER, tone::PAPER, tone::INK)
+    } else {
+        (tone::INK, tone::INK, tone::PAPER)
+    };
     let mut quote_join = vec![None; layout.nodes.len()];
     let mut last_quote: Option<(i32, u8)> = None;
     for (index, node) in layout.nodes.iter().enumerate() {
@@ -19488,6 +19553,9 @@ fn paint_layout(
                 );
             }
             LayoutKind::Spacer => {}
+            LayoutKind::TerminalField(look) => {
+                fill_clipped(surface, node.rect, palette.terminal_field(look), clip);
+            }
             LayoutKind::TerminalGrid => {
                 let (_, cell_height) = mono_cell(TERMINAL_SIZE);
                 let mut line_y = node.rect.y;
@@ -19499,7 +19567,7 @@ fn paint_layout(
                         line_y,
                         TERMINAL_SIZE,
                         Face::Mono,
-                        tone::INK,
+                        terminal_ink,
                         clip,
                     );
                     line_y = line_y.saturating_add(cell_height);
@@ -19510,7 +19578,9 @@ fn paint_layout(
                 // draw attention with, so the cursor has to be found by shape
                 // alone, and inversion is the only thing on this panel that is
                 // unmistakable at a glance.
-                fill_clipped(surface, node.rect, tone::INK, clip);
+                // On a dark field the block is paper, so it is still the one
+                // cell that is not like the others.
+                fill_clipped(surface, node.rect, terminal_paper, clip);
                 if let Some(under) = node.text_lines.first() {
                     draw_text_in(
                         surface,
@@ -19519,7 +19589,7 @@ fn paint_layout(
                         node.rect.y,
                         TERMINAL_SIZE,
                         Face::Mono,
-                        tone::PAPER,
+                        terminal_ink_under_cursor,
                         clip,
                     );
                 }
@@ -22120,3 +22190,5 @@ mod colour_orientation_tests;
 
 #[cfg(test)]
 mod colour_tests;
+#[cfg(test)]
+mod terminal_field_tests;

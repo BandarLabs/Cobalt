@@ -1248,3 +1248,71 @@ fn a_pdf_or_a_picture_given_as_a_page_is_named_for_what_it_is() {
         );
     }
 }
+
+const STREAMED: &str = "https://harbour-notes.example.org/posts/last-winter";
+
+#[test]
+fn a_page_streamed_in_pieces_is_put_together_before_its_story_is_found() {
+    // The page as a server that streams while it renders sends it: an invisible
+    // stand-in up front, and the story after it in a hidden part that a line
+    // of script would have moved into place.
+    let book = book_of("synthetic-streamed.html", STREAMED);
+    assert_kept(
+        &book,
+        &[
+            "Every evening for forty years, Jory Pascoe has climbed",
+            "the barque Endeavour struck the reef",
+            "<h2>The last log</h2>",
+            "a man is allowed one line of his own after forty years",
+            "still turns on its bath of mercury",
+        ],
+    );
+    assert!(
+        book.opening
+            .contains("<h1>The Lighthouse Keeper\u{2019}s Last Winter</h1>")
+            || book
+                .opening
+                .contains("<h1>The Lighthouse Keeper's Last Winter</h1>"),
+        "{}",
+        book.opening
+    );
+    assert_gone(
+        "synthetic-streamed.html",
+        &book,
+        &[
+            "Loading comments",
+            "My grandfather kept the light",
+            "Recent posts",
+            "requires javascript",
+            "Rebuilding the slipway",
+        ],
+    );
+    assert_ne!(story_of(&book).trim(), "<p>x</p>");
+    // The name, the date and the reading time sit side by side with only
+    // style between them; the writer is named as the metadata names her.
+    assert!(
+        book.opening.contains("Morwenna Tregarthen"),
+        "{}",
+        book.opening
+    );
+    assert!(!book.opening.contains("Tregarthen3rd"), "{}", book.opening);
+    // The story's paragraphs run in the order the page wrote them.
+    let first = book.body.find("Every evening").expect("first paragraph");
+    let last = book.body.find("he has a winter").expect("last paragraph");
+    assert!(first < last);
+}
+
+#[test]
+fn a_story_left_out_of_sight_is_refused_rather_than_sent_as_its_stand_in() {
+    // The same page with its story in a hidden part whose place cannot be
+    // found: no book of the invisible `x`, but a refusal, which sends the
+    // page to a browser where there is one.
+    let html = fixture("synthetic-streamed.html").replace("id=\"S:0\"", "id=\"late\"");
+    let refused = clip(&html, STREAMED, &Pictures::default(), &options())
+        .map(|clipping| clipping.title)
+        .expect_err("the stand-in is not the story");
+    assert!(
+        matches!(refused, kobo_article::Refusal::NotAnArticle),
+        "{refused:?}"
+    );
+}

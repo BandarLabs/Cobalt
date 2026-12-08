@@ -3654,7 +3654,7 @@ mod tests {
         const BUILDER: &str = include_str!("../../../crates/kobo-sdk/src/builder.rs");
         // Not controls: they build, inspect or arrange, and there is nothing
         // for an eye to check.
-        const NOT_DRAWN: [(&str, &str); 11] = [
+        const NOT_DRAWN: [(&str, &str); 12] = [
             ("new", "starts a screen"),
             ("build", "ends one"),
             (
@@ -3684,6 +3684,11 @@ mod tests {
                 "bottom_picker",
                 "a second control beside the bottom band's own, which a runtime before \
                  0.3.58 cannot read, for the same reason",
+            ),
+            (
+                "terminal_in",
+                "the terminal on the pencil marks page in a look an owner chose, the same \
+                 grid and cursor, and a look is the owner's to pick, not a reference's",
             ),
         ];
         let drawn: String = SOURCE

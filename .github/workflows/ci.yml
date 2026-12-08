@@ -490,7 +490,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.85.1
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},armv7-unknown-linux-musleabihf
       - name: Install Linux host tools
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes musl-tools
@@ -499,6 +499,10 @@ jobs:
           CC_x86_64_unknown_linux_musl: ${{ matrix.cc }}
           CC_aarch64_unknown_linux_musl: ${{ matrix.cc }}
         run: |
+          # As the release does: kobo carries the reader doctor it uploads.
+          KOBO_BUNDLED_DOCTOR="$(tools/build-bundled-doctor.sh)"
+          test -f "$KOBO_BUNDLED_DOCTOR"
+          export KOBO_BUNDLED_DOCTOR
           cargo build --locked --release -p kobo-cli -p kobo-sidekickd \
             --target "${{ matrix.target }}"
           test -x "target/${{ matrix.target }}/release/kobo"

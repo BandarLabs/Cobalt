@@ -3,10 +3,11 @@ mod onboarding;
 mod pairing;
 
 use kobo_sdk::keyboard::{Keyboard, Layer, Pressed};
-use kobo_sdk::terminal::{TerminalKeys, Typed};
+use kobo_sdk::terminal::{bytes_for_key, TerminalKeys, Typed};
 use kobo_sdk::{
-    action_id, ActionId, BannerLevel, Caret, Context, DisplayMetrics, KoboApp, Orientation, Screen,
-    ScreenBuilder, StoreResult, Task, TaskError, TaskId, TaskOutcome,
+    action_id, ActionId, BannerLevel, Caret, Context, DisplayMetrics, KeyPress, KoboApp,
+    LandscapeTurn, Orientation, Screen, ScreenBuilder, StoreResult, Task, TaskError, TaskId,
+    TaskOutcome, TerminalLook,
 };
 use std::collections::VecDeque;
 use std::process::ExitCode;
@@ -27,6 +28,16 @@ const PAIRING_MENU: &str = "pairing-menu";
 const RETRY_PAIRING: &str = "retry-pairing";
 const RETRY_LOAD: &str = "retry-pairing-load";
 const TOGGLE_KEYBOARD: &str = "toggle-keyboard";
+/// Where upright or sideways, and light or dark, are kept between sessions.
+const TURN_KEY: &str = "turn";
+/// The menu entry that opens the choice of look.
+const LOOK: &str = "terminal-look";
+/// The choice of look, one action per look, wire value appended.
+const LOOK_CHOICE: &str = "terminal-look-";
+const TURN: &str = "turn";
+const OTHER_WAY: &str = "turn-other-way";
+/// The terminal's own menu, behind the dots in its top bar.
+const MORE: &str = "more";
 const OFF_AIR: &str = "Connection lost. Reconnecting.";
 /// Said instead of [`OFF_AIR`] until the computer has answered once: nothing
 /// was lost, and the usual reason is that no session is being shared yet.
@@ -131,6 +142,10 @@ enum PairingRead {
     Temporary,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about the screen, the pairing and the reader's turn, each either so or not"
+)]
 struct Paperterm {
     view: View,
     keyboard: Keyboard,
@@ -184,6 +199,68 @@ struct Paperterm {
     /// Whether this pairing has ever reached a session. Until it has, a
     /// failure is "not connected yet" rather than "connection lost".
     reached: Reached,
+    /// Whether the reader is on its side, as for a keyboard on the table in
+    /// front of it, the way a laptop's screen stands behind its keys.
+    sideways: bool,
+    /// Whether a sideways page lies the other way from the quarter turn
+    /// clockwise it is given by default, for a stand or case that holds the
+    /// reader on its other side.
+    other_side: bool,
+    /// How the reader says it is held, on a reader that can tell.
+    held: Option<Orientation>,
+    /// A change to upright or sideways not yet saved, because the pairing
+    /// was being saved and the store's answers do not say which key a
+    /// refusal was for.
+    turn_unsaved: bool,
+    /// Whether the menu behind the dots is open.
+    more_open: bool,
+    /// What the terminal is drawn on. Dark unless the owner asks: a terminal
+    /// is read the way a computer draws one.
+    look: TerminalLook,
+    /// Whether the reader's panel shows colour, so sand and bottle green are
+    /// worth offering.
+    colour: bool,
+    /// Whether the menu is showing the looks rather than its own entries.
+    choosing_look: bool,
+}
+
+/// How a look is kept in the store.
+const fn look_name(look: TerminalLook) -> &'static str {
+    match look {
+        TerminalLook::Paper => "paper",
+        TerminalLook::Dark => "dark",
+        TerminalLook::Sand => "sand",
+        TerminalLook::Green => "green",
+    }
+}
+fn look_named(name: &str) -> Option<TerminalLook> {
+    TerminalLook::ALL
+        .into_iter()
+        .find(|look| look_name(*look) == name)
+}
+fn look_action(look: TerminalLook) -> String {
+    format!("{LOOK_CHOICE}{}", look_name(look))
+}
+const fn look_action_static(look: TerminalLook) -> &'static str {
+    match look {
+        TerminalLook::Paper => "terminal-look-paper",
+        TerminalLook::Dark => "terminal-look-dark",
+        TerminalLook::Sand => "terminal-look-sand",
+        TerminalLook::Green => "terminal-look-green",
+    }
+}
+/// The look's name in the menu, marked when it is the one in use.
+const fn look_label(look: TerminalLook, current: bool) -> &'static str {
+    match (look, current) {
+        (TerminalLook::Paper, false) => "Paper",
+        (TerminalLook::Paper, true) => "Paper (current)",
+        (TerminalLook::Dark, false) => "Dark",
+        (TerminalLook::Dark, true) => "Dark (current)",
+        (TerminalLook::Sand, false) => "Sand",
+        (TerminalLook::Sand, true) => "Sand (current)",
+        (TerminalLook::Green, false) => "Bottle green",
+        (TerminalLook::Green, true) => "Bottle green (current)",
+    }
 }
 
 impl Default for Paperterm {
@@ -233,6 +310,14 @@ impl Default for Paperterm {
             menu_return: View::Watching,
             failure: None,
             reached: Reached::Never,
+            sideways: false,
+            other_side: false,
+            look: TerminalLook::Dark,
+            colour: false,
+            choosing_look: false,
+            held: None,
+            turn_unsaved: false,
+            more_open: false,
         }
     }
 }
@@ -291,8 +376,180 @@ impl Paperterm {
         }
         false
     }
+    const fn orientation(&self) -> Orientation {
+        if self.sideways {
+            Orientation::Landscape
+        } else {
+            Orientation::Portrait
+        }
+    }
+    const fn sideways_turn(&self) -> LandscapeTurn {
+        if self.other_side {
+            LandscapeTurn::CounterClockwise
+        } else {
+            LandscapeTurn::Clockwise
+        }
+    }
+    /// Upright or sideways, and which way, as the store keeps it.
+    fn turn_record(&self) -> Vec<u8> {
+        let way = if self.sideways { "sideways" } else { "upright" };
+        let side = if self.other_side { "other" } else { "usual" };
+        let look = look_name(self.look);
+        format!("{way}\n{side}\n{look}").into_bytes()
+    }
+    /// A record that cannot be read leaves the reader upright, which is
+    /// where every reader starts.
+    fn restore_turn(&mut self, value: Option<&[u8]>) {
+        let text = value
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("");
+        let mut lines = text.lines();
+        self.sideways = lines.next() == Some("sideways");
+        self.other_side = lines.next() == Some("other");
+        self.look = lines
+            .next()
+            .and_then(look_named)
+            .unwrap_or(TerminalLook::Dark);
+    }
+    fn save_turn(&mut self, context: &mut Context) {
+        if self.pairing_writing.is_some() {
+            self.turn_unsaved = true;
+            return;
+        }
+        self.turn_unsaved = false;
+        context.store().save(TURN_KEY, self.turn_record());
+    }
+    /// Asks the runtime for the page the way it is now meant to lie. A
+    /// reader that says how it is held lies the page by that, so the side is
+    /// only sent for one that cannot tell.
+    fn lie_page(&self, context: &mut Context) {
+        if self.sideways && self.held.is_none() && self.other_side {
+            context.turn_sideways(self.sideways_turn());
+        }
+        context.set_orientation(self.orientation());
+    }
+    /// Sets the reader upright or on its side, remembers it, and gives the
+    /// computer the grid of the page it now has.
+    fn turn_to(&mut self, context: &mut Context, sideways: bool) {
+        self.sideways = sideways;
+        self.lie_page(context);
+        self.save_turn(context);
+        self.regrid(context);
+    }
+    fn turn_other_way(&mut self, context: &mut Context) {
+        self.other_side = !self.other_side;
+        context.turn_sideways(self.sideways_turn());
+        context.set_orientation(self.orientation());
+        self.save_turn(context);
+        self.regrid(context);
+    }
+    /// A page of another shape is a grid of another size, and the computer
+    /// draws for the grid it was given, so a terminal that is connected or
+    /// connecting asks again.
+    fn regrid(&mut self, context: &mut Context) {
+        if self.view == View::Watching && self.lease.is_some() {
+            self.renegotiate(context);
+        }
+    }
+    /// The switches that turn the page by hand: upright or sideways, and
+    /// once sideways, the other way round. None on a reader that says how it
+    /// is held, which turns the page by being turned.
+    fn turn_items(&self) -> Vec<(&'static str, &'static str)> {
+        match (self.held, self.sideways) {
+            (Some(_), _) => Vec::new(),
+            (None, false) => vec![(TURN, "Turn sideways")],
+            (None, true) => vec![(TURN, "Turn upright"), (OTHER_WAY, "Turn the other way")],
+        }
+    }
+    /// Opens and closes the menu behind the dots, and does what its turns
+    /// say. Pairing is left to the Pairing screen's own handling.
+    fn more_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        if !matches!(self.view, View::Watching | View::Ended) {
+            return false;
+        }
+        if action == action_id(MORE) {
+            self.more_open = !self.more_open;
+            self.choosing_look = false;
+        } else if self.more_open && action == ActionId::BACK {
+            // Back from the looks returns to the menu, then closes it.
+            if self.choosing_look {
+                self.choosing_look = false;
+            } else {
+                self.more_open = false;
+            }
+        } else if action == action_id(TURN) {
+            self.more_open = false;
+            self.turn_to(context, !self.sideways);
+        } else if action == action_id(OTHER_WAY) {
+            self.more_open = false;
+            self.turn_other_way(context);
+        } else if action == action_id(LOOK) {
+            self.choosing_look = true;
+        } else if let Some(look) = self
+            .offered_looks()
+            .into_iter()
+            .find(|look| action == action_id(&look_action(*look)))
+        {
+            // Every look has the same grid, so the computer is not asked
+            // again: only the tones change.
+            self.more_open = false;
+            self.choosing_look = false;
+            self.look = look;
+            self.save_turn(context);
+        } else {
+            return false;
+        }
+        self.show(context);
+        true
+    }
+    /// What the dots in the terminal's bar offer: the turns a reader without
+    /// a sensor needs, and the computer it is paired with.
+    fn more_items(&self) -> Vec<(&'static str, &'static str)> {
+        if self.choosing_look {
+            return self
+                .offered_looks()
+                .into_iter()
+                .map(|look| {
+                    (
+                        look_action_static(look),
+                        look_label(look, look == self.look),
+                    )
+                })
+                .collect();
+        }
+        let mut items = self.turn_items();
+        items.push((LOOK, "Colours"));
+        items.push((PAIRING_MENU, "Pairing"));
+        items
+    }
+    /// The looks this reader can show: paper and dark everywhere, and sand
+    /// and bottle green on a colour panel, where they differ from those two.
+    fn offered_looks(&self) -> Vec<TerminalLook> {
+        TerminalLook::ALL
+            .into_iter()
+            .filter(|look| self.colour || !look.needs_colour())
+            .collect()
+    }
+    /// Whether the line under the top bar would only say that all is well.
+    ///
+    /// The terminal is the point of the screen. "Connected · Keyboard" over
+    /// a working session is a row taken from it to say what the session
+    /// shows by working, so the line is drawn only when something is not as
+    /// it should be: connecting, reconnecting, paused, ended, or a pairing
+    /// that will not be remembered.
+    fn status_line_wanted(&self) -> bool {
+        !(self.view == View::Watching
+            && self.session.is_some()
+            && self.failure.is_none()
+            && self.input_notice.is_none()
+            && !self.pairing_save_failed
+            && self.pairing_read != PairingRead::Temporary)
+    }
     fn show(&self, context: &mut Context) {
-        context.set_screen(self.screen().with_own_back(self.back_to().is_some()));
+        context.set_screen(
+            self.screen()
+                .with_own_back(self.back_to().is_some() || self.more_open),
+        );
     }
     /// Where the top bar's back arrow goes from the help steps, the preview
     /// and the Pairing menu: the same place their own Back or Return button
@@ -359,8 +616,7 @@ impl Paperterm {
                 } else {
                     "paperterm-watching"
                 })
-                .top_bar("Paperterm")
-                .top_bar_action(PAIRING_MENU, "Pairing");
+                .top_bar("Paperterm");
                 if self.view == View::Watching
                     && self.input == Input::Full
                     && self.input_notice.is_none()
@@ -374,14 +630,19 @@ impl Paperterm {
                         },
                     );
                 }
-                screen = screen.secondary(self.connection_label());
+                screen = screen.top_bar_overflow(MORE, self.more_open, self.more_items());
+                if self.status_line_wanted() {
+                    screen = screen.secondary(self.connection_label());
+                }
                 if let Some(failure) = &self.failure {
                     screen = screen.banner(BannerLevel::Attention, failure.clone());
                 }
                 if let Some(notice) = &self.input_notice {
                     screen = screen.banner(BannerLevel::Attention, notice);
                 }
-                screen = screen.terminal(self.rows.clone(), self.cursor);
+                // A look saved on a colour reader and restored on a grey one
+                // is drawn as the grey panel draws it, so it needs no undoing.
+                screen = screen.terminal_in(self.rows.clone(), self.cursor, self.look);
                 if self.input_notice.is_some() {
                     screen = screen.fill();
                     screen = if self.view == View::Watching
@@ -405,7 +666,7 @@ impl Paperterm {
                         Input::None | Input::Full => screen,
                     };
                 }
-                screen.build()
+                terminal_page(screen.build())
             }
         }
     }
@@ -418,7 +679,7 @@ impl Paperterm {
                 Self::grid_for(
                     self.input,
                     self.keyboard_open,
-                    &context.metrics().oriented(Orientation::Portrait),
+                    &context.metrics().oriented(self.orientation()),
                 )
             };
         }
@@ -430,21 +691,19 @@ impl Paperterm {
             return Self::grid_for(
                 self.input,
                 self.keyboard_open,
-                &context.metrics().oriented(Orientation::Portrait),
+                &context.metrics().oriented(self.orientation()),
             );
         }
         kobo_sdk::terminal_grid_for(
             &self.screen(),
-            &context.metrics().oriented(Orientation::Portrait),
+            &context.metrics().oriented(self.orientation()),
         )
     }
     fn grid_for(input: Input, keyboard_open: bool, metrics: &DisplayMetrics) -> (u16, u16) {
         kobo_sdk::terminal_grid_for(&Self::screen_for_grid(input, keyboard_open), metrics)
     }
     fn screen_for_grid(input: Input, keyboard_open: bool) -> Screen {
-        let mut screen = ScreenBuilder::new("paperterm-grid")
-            .top_bar("Paperterm")
-            .top_bar_action(PAIRING_MENU, "Pairing");
+        let mut screen = ScreenBuilder::new("paperterm-grid").top_bar("Paperterm");
         if input == Input::Full {
             screen = screen.top_bar_action(
                 TOGGLE_KEYBOARD,
@@ -456,9 +715,9 @@ impl Paperterm {
             );
         }
         screen = screen
-            .secondary(format!("Connected · {}", input.label()))
+            .top_bar_overflow(MORE, false, [(PAIRING_MENU, "Pairing")])
             .terminal(Vec::<String>::new(), None);
-        match (input, keyboard_open) {
+        let screen = match (input, keyboard_open) {
             (Input::Controls, _) => screen.fill().grid(
                 CONTROL_COLUMNS,
                 false,
@@ -467,7 +726,8 @@ impl Paperterm {
             (Input::Full, true) => paperterm_terminal_keys(screen, &TerminalKeys::new()),
             (Input::None | Input::Full, _) => screen,
         }
-        .build()
+        .build();
+        terminal_page(screen)
     }
     fn retain_grid(&mut self, grid: (u16, u16)) {
         if self.viewport == grid {
@@ -694,6 +954,7 @@ impl Paperterm {
             return true;
         }
         if action == action_id(PAIRING_MENU) && matches!(self.view, View::Watching | View::Ended) {
+            self.more_open = false;
             self.menu_return = self.view;
             self.view = View::PairingMenu;
             self.show(context);
@@ -730,6 +991,9 @@ impl Paperterm {
                 self.pairing_saved = self.pairing_writing.take();
                 self.pairing_save_failed = false;
                 self.flush_pairing(context);
+                if self.turn_unsaved {
+                    self.save_turn(context);
+                }
             }
             StoreResult::Denied(_) if self.pairing_read == PairingRead::Pending => {
                 self.pairing_read = PairingRead::Failed;
@@ -1204,9 +1468,14 @@ fn paperterm_terminal_keys(screen: ScreenBuilder, keys: &TerminalKeys) -> Screen
 
 impl KoboApp for Paperterm {
     fn on_start(&mut self, context: &mut Context) {
+        self.colour = context.panel_shows_colour();
         context.set_orientation(Orientation::Portrait);
-        // The hosts first, so they are in hand when the pairing arrives and
-        // its first request goes out.
+        context.listen_for_keys(true);
+        context.watch_orientation(true);
+        // Upright or sideways first, so the first grid the computer is given
+        // is the page's real shape. Then the hosts, so they are in hand when
+        // the pairing arrives and its first request goes out.
+        context.store().load(TURN_KEY);
         context.store().load(HOSTS);
         context.store().load(PAIRING);
         self.show(context);
@@ -1218,6 +1487,18 @@ impl KoboApp for Paperterm {
         let StoreResult::Loaded { key, value } = result else {
             return;
         };
+        if key == TURN_KEY {
+            self.restore_turn(value.as_deref());
+            // A reader that has already said how it is held is believed over
+            // what was chosen last time.
+            if let Some(held) = self.held {
+                self.sideways = held == Orientation::Landscape;
+            }
+            if self.sideways {
+                self.lie_page(context);
+            }
+            return;
+        }
         // The store answers in the order it was asked, so this is in hand
         // before the pairing is.
         if key == HOSTS {
@@ -1256,6 +1537,9 @@ impl KoboApp for Paperterm {
         self.show(context);
     }
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if self.more_action(context, action) {
+            return;
+        }
         if self.pairing_storage_action(context, action) {
             return;
         }
@@ -1340,6 +1624,39 @@ impl KoboApp for Paperterm {
             self.handle_send(context, &outcome);
         }
     }
+    /// A key on a keyboard connected to the reader goes to the shell as a
+    /// terminal would send it. The keys drawn on the panel give their room
+    /// back the first time one arrives: the keyboard on the table is the one
+    /// being typed on.
+    fn on_key(&mut self, context: &mut Context, press: KeyPress) {
+        if self.view != View::Watching || self.input != Input::Full {
+            return;
+        }
+        if self.keyboard_open {
+            self.keyboard_open = false;
+            self.renegotiate(context);
+            self.show(context);
+        }
+        if let Some(bytes) = bytes_for_key(press) {
+            self.send(context, &bytes);
+        }
+    }
+    fn on_held(&mut self, context: &mut Context, orientation: Option<Orientation>) {
+        let Some(held) = orientation else {
+            return;
+        };
+        self.held = Some(held);
+        // Before the store has answered there is nothing to turn yet; what
+        // was just noted is used when it has.
+        if self.view == View::Opening {
+            return;
+        }
+        let sideways = held == Orientation::Landscape;
+        if sideways != self.sideways {
+            self.turn_to(context, sideways);
+        }
+        self.show(context);
+    }
     fn on_foreground(&mut self, context: &mut Context) {
         if self.view == View::Watching
             && self.hello.is_none()
@@ -1353,6 +1670,16 @@ impl KoboApp for Paperterm {
             }
         }
     }
+}
+
+/// The terminal's page: a reading screen whose top bar keeps out of sight
+/// until the band it would fill is touched, as Frame and Birds keep theirs.
+///
+/// A terminal is read the way a page is, and the rows the bar and the
+/// status band gave back are rows of the session. Being a reading screen is
+/// what hides the band, and only a screen without a band may hide its bar.
+fn terminal_page(screen: Screen) -> Screen {
+    screen.with_reading(true).with_auto_hidden_top_bar(true)
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -2777,14 +3104,24 @@ mod tests {
             ..Paperterm::default()
         };
         let screen = app.screen();
+        // Pairing is behind the dots in the bar, and in the menu they open.
         assert!(screen
             .layout_with(&CLARA_BW_METRICS, &Chrome::default())
-            .rect_of_action(action_id(PAIRING_MENU))
+            .rect_of_action(action_id(MORE))
             .is_some());
         assert!(screen
             .diagnostics(&CLARA_BW_METRICS, &Chrome::default())
             .issues
             .is_empty());
+        let open = Paperterm {
+            more_open: true,
+            ..app
+        };
+        assert!(open
+            .screen()
+            .layout_with(&CLARA_BW_METRICS, &Chrome::default())
+            .rect_of_action(action_id(PAIRING_MENU))
+            .is_some());
     }
     #[test]
     fn pairing_save_is_app_scoped() {
@@ -2889,15 +3226,20 @@ mod tests {
         assert_eq!(app.session, Some(5));
         assert_eq!(app.sequence, 0);
         assert_eq!(app.failure, None);
-        // Removing the reconnect banner returns its space to the terminal.
-        let resize = app.hello.expect("grid restored after reconnect banner");
-        // Runtime callbacks get a fresh context with completed work released.
-        let mut context = Context::default();
-        app.on_task(
-            &mut context,
-            resize,
-            TaskOutcome::Completed(br#"{"session":5,"input":"full"}"#.to_vec()),
-        );
+        // Removing the reconnect banner returns its space to the terminal,
+        // and the computer is asked for the larger grid, unless the grid
+        // under the banner was already all a terminal may have.
+        if let Some(resize) = app.hello {
+            // Runtime callbacks get a fresh context with completed work released.
+            let mut context = Context::default();
+            app.on_task(
+                &mut context,
+                resize,
+                TaskOutcome::Completed(br#"{"session":5,"input":"full"}"#.to_vec()),
+            );
+        } else {
+            assert_eq!(usize::from(app.viewport.1), kobo_ui::MAX_TERMINAL_ROWS);
+        }
         assert!(app.poll.is_some());
     }
 
@@ -3161,6 +3503,332 @@ mod tests {
         );
     }
 
+    /// A session that is connected and takes the whole keyboard.
+    fn typing() -> Paperterm {
+        Paperterm {
+            view: View::Watching,
+            address: "host:9332".to_owned(),
+            code: "abc123".to_owned(),
+            input: Input::Full,
+            lease: Some(1),
+            session: Some(4),
+            reached: Reached::Saved,
+            pairing_read: PairingRead::Available,
+            rows: vec![String::new(); 20],
+            ..Paperterm::default()
+        }
+    }
+
+    fn saved_turns(context: &Context) -> Vec<String> {
+        context
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::Store(StoreRequest::Save { key, value }) if key == TURN_KEY => {
+                    Some(String::from_utf8_lossy(value).into_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn hello_grids(context: &Context) -> Vec<String> {
+        context
+            .commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::Spawn {
+                    work: Task::Fetch { url, .. },
+                    ..
+                } if url.contains("/hello?") => url
+                    .split("grid=")
+                    .nth(1)
+                    .and_then(|rest| rest.split('&').next())
+                    .map(str::to_owned),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn paperterm_listens_for_a_keyboard_and_how_it_is_held_and_reads_its_turn_first() {
+        let mut app = Paperterm::default();
+        let mut context = Context::default();
+        app.on_start(&mut context);
+        let commands = context.commands();
+        assert!(commands.contains(&Command::ListenForKeys(true)));
+        assert!(commands.contains(&Command::WatchOrientation(true)));
+        let loads: Vec<&str> = commands
+            .iter()
+            .filter_map(|command| match command {
+                Command::Store(StoreRequest::Load { key }) => Some(key.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(loads, [TURN_KEY, HOSTS, PAIRING]);
+    }
+
+    #[test]
+    fn keys_on_a_connected_keyboard_reach_the_shell_as_a_terminal_sends_them() {
+        use kobo_sdk::{Key, KeyModifiers};
+        let mut app = typing();
+        let mut context = Context::default();
+        app.on_key(&mut context, KeyPress::character('l'));
+        app.on_key(
+            &mut context,
+            KeyPress {
+                key: Key::Character('c'),
+                modifiers: KeyModifiers {
+                    control: true,
+                    ..KeyModifiers::NONE
+                },
+                repeat: false,
+            },
+        );
+        app.on_key(&mut context, KeyPress::plain(Key::Up));
+        // The first goes at once; the rest wait their turn behind it.
+        let posted = posted_key_payloads(&context);
+        let queued: Vec<u8> = app.send_queue.iter().flatten().copied().collect();
+        for expected in [&b"l"[..], &[0x03][..], &b"\x1b[A"[..]] {
+            assert!(
+                posted.contains(&base64(expected))
+                    || queued
+                        .windows(expected.len())
+                        .any(|window| window == expected),
+                "{expected:?} never left for the computer: {posted:?} {queued:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_only_session_or_a_menu_takes_no_keys() {
+        for app in [
+            Paperterm {
+                input: Input::None,
+                ..typing()
+            },
+            Paperterm {
+                input: Input::Controls,
+                ..typing()
+            },
+            Paperterm {
+                view: View::PairingMenu,
+                ..typing()
+            },
+        ] {
+            let mut app = app;
+            let mut context = Context::default();
+            app.on_key(&mut context, KeyPress::character('x'));
+            assert!(posted_key_payloads(&context).is_empty());
+            assert!(app.send_queue.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_first_key_from_a_keyboard_puts_the_drawn_keys_away() {
+        let mut app = Paperterm {
+            keyboard_open: true,
+            ..typing()
+        };
+        let mut context = Context::default();
+        app.on_key(&mut context, KeyPress::character('a'));
+        assert!(!app.keyboard_open);
+        assert_eq!(
+            hello_grids(&context).len(),
+            1,
+            "the larger grid is asked for"
+        );
+    }
+
+    #[test]
+    fn turning_sideways_lies_the_page_down_remembers_it_and_regrids() {
+        let mut app = typing();
+        let mut context = Context::default();
+        app.on_action(&mut context, action_id(MORE));
+        assert!(app.more_open);
+        app.on_action(&mut context, action_id(TURN));
+        assert!(app.sideways && !app.more_open);
+        assert!(context
+            .commands()
+            .contains(&Command::SetOrientation(Orientation::Landscape)));
+        assert_eq!(saved_turns(&context), ["sideways\nusual\ndark"]);
+        let landscape = Paperterm::grid_for(
+            Input::Full,
+            false,
+            &kobo_ui::CLARA_BW_METRICS.oriented(Orientation::Landscape),
+        );
+        let wanted = format!("{}x{}", landscape.0, landscape.1);
+        assert_eq!(hello_grids(&context), [wanted]);
+
+        // And back.
+        let mut context = Context::default();
+        app.on_action(&mut context, action_id(MORE));
+        app.on_action(&mut context, action_id(TURN));
+        assert!(!app.sideways);
+        assert!(context
+            .commands()
+            .contains(&Command::SetOrientation(Orientation::Portrait)));
+        assert_eq!(saved_turns(&context), ["upright\nusual\ndark"]);
+    }
+
+    #[test]
+    fn the_other_way_round_is_offered_only_sideways_and_sent_before_the_turn() {
+        let mut app = typing();
+        assert_eq!(
+            app.more_items(),
+            [
+                (TURN, "Turn sideways"),
+                (LOOK, "Colours"),
+                (PAIRING_MENU, "Pairing")
+            ]
+        );
+        app.sideways = true;
+        assert_eq!(
+            app.more_items(),
+            [
+                (TURN, "Turn upright"),
+                (OTHER_WAY, "Turn the other way"),
+                (LOOK, "Colours"),
+                (PAIRING_MENU, "Pairing")
+            ]
+        );
+        let mut context = Context::default();
+        app.on_action(&mut context, action_id(OTHER_WAY));
+        let commands = context.commands();
+        let turned = commands
+            .iter()
+            .position(|command| *command == Command::TurnSideways(LandscapeTurn::CounterClockwise))
+            .expect("the side is sent");
+        let oriented = commands
+            .iter()
+            .position(|command| *command == Command::SetOrientation(Orientation::Landscape))
+            .expect("the page is asked for again");
+        assert!(turned < oriented);
+        assert_eq!(saved_turns(&context), ["sideways\nother\ndark"]);
+    }
+
+    #[test]
+    fn a_turn_kept_from_last_time_lies_the_page_before_the_first_grid() {
+        let mut app = Paperterm::default();
+        let mut context = Context::default();
+        app.on_start(&mut context);
+        let mut context = Context::default();
+        app.on_store(
+            &mut context,
+            StoreResult::Loaded {
+                key: TURN_KEY.into(),
+                value: Some(b"sideways\nusual".to_vec()),
+            },
+        );
+        assert!(app.sideways);
+        assert!(context
+            .commands()
+            .contains(&Command::SetOrientation(Orientation::Landscape)));
+        // Unreadable is upright.
+        app.restore_turn(Some(b"\xff\xfe"));
+        assert!(!app.sideways && !app.other_side);
+        app.restore_turn(None);
+        assert!(!app.sideways);
+    }
+
+    #[test]
+    fn a_reader_that_says_how_it_is_held_turns_the_page_by_being_turned() {
+        let mut app = typing();
+        let mut context = Context::default();
+        app.on_held(&mut context, Some(Orientation::Landscape));
+        assert!(app.sideways);
+        assert!(context
+            .commands()
+            .contains(&Command::SetOrientation(Orientation::Landscape)));
+        // No switches the next tilt would undo, only the look and Pairing.
+        assert_eq!(
+            app.more_items(),
+            [(LOOK, "Colours"), (PAIRING_MENU, "Pairing")]
+        );
+        // No side is sent: such a reader lies the page by how it is held.
+        app.other_side = true;
+        let mut context = Context::default();
+        app.on_held(&mut context, Some(Orientation::Portrait));
+        app.on_held(&mut context, Some(Orientation::Landscape));
+        assert!(!context
+            .commands()
+            .iter()
+            .any(|command| matches!(command, Command::TurnSideways(_))));
+    }
+
+    #[test]
+    fn a_turn_waits_to_be_saved_while_the_pairing_is_being_saved() {
+        let mut app = Paperterm {
+            pairing_writing: Some("host:9332\nabc123".into()),
+            ..typing()
+        };
+        let mut context = Context::default();
+        app.on_action(&mut context, action_id(TURN));
+        assert!(saved_turns(&context).is_empty());
+        assert!(app.turn_unsaved);
+        let mut context = Context::default();
+        app.on_store(
+            &mut context,
+            StoreResult::Saved {
+                key: PAIRING.into(),
+            },
+        );
+        assert_eq!(saved_turns(&context), ["sideways\nusual\ndark"]);
+        assert!(!app.turn_unsaved);
+    }
+
+    #[test]
+    fn a_working_session_has_no_status_line_and_a_troubled_one_does() {
+        let secondary = |app: &Paperterm| {
+            app.screen()
+                .nodes
+                .iter()
+                .any(|node| matches!(node, kobo_ui::Node::Secondary { .. }))
+        };
+        assert!(!secondary(&typing()));
+        for troubled in [
+            Paperterm {
+                session: None,
+                ..typing()
+            },
+            Paperterm {
+                failure: Some(OFF_AIR.into()),
+                ..typing()
+            },
+            Paperterm {
+                view: View::Ended,
+                ..typing()
+            },
+            Paperterm {
+                pairing_read: PairingRead::Temporary,
+                ..typing()
+            },
+        ] {
+            assert!(secondary(&troubled), "{:?}", troubled.session_label());
+        }
+    }
+
+    #[test]
+    fn the_terminal_hides_its_top_bar_like_a_picture_does() {
+        for app in [
+            typing(),
+            Paperterm {
+                view: View::Ended,
+                ..typing()
+            },
+        ] {
+            let screen = app.screen();
+            assert!(screen.reading && screen.auto_hide_top_bar);
+        }
+        // The other screens keep theirs.
+        let menu = Paperterm {
+            view: View::PairingMenu,
+            ..typing()
+        }
+        .screen();
+        assert!(!menu.auto_hide_top_bar);
+    }
+
     #[test]
     fn terminal_rows_never_push_enabled_controls_off_panel() {
         for metrics in [
@@ -3234,24 +3902,33 @@ mod tests {
                     view: View::Watching,
                     input,
                     keyboard_open,
+                    session: Some(1),
                     rows: vec!["terminal row".to_owned(); usize::from(rows)],
                     ..Paperterm::default()
                 };
-                let layout = app.screen().layout_with(&metrics, &Chrome::measuring(true));
-                let shown = layout
-                    .nodes
-                    .iter()
-                    .find(|node| node.kind == kobo_ui::LayoutKind::TerminalGrid)
-                    .expect("terminal")
-                    .text_lines
-                    .len();
-                assert_eq!(
-                    shown,
-                    usize::from(rows),
-                    "{input:?}, keyboard_open={keyboard_open}, {}x{}",
-                    metrics.width,
-                    metrics.height
-                );
+                // Drawn as the runtime draws a reading screen: no band, and
+                // the bar either out of sight or called back over the page.
+                let screen = app.screen();
+                assert!(screen.reading && screen.auto_hide_top_bar);
+                let mut hidden = screen.clone();
+                hidden.top_bar = None;
+                for (bar, drawn) in [("bar shown", &screen), ("bar hidden", &hidden)] {
+                    let layout = drawn.layout_with(&metrics, &Chrome::with_back(true));
+                    let shown = layout
+                        .nodes
+                        .iter()
+                        .find(|node| node.kind == kobo_ui::LayoutKind::TerminalGrid)
+                        .expect("terminal")
+                        .text_lines
+                        .len();
+                    assert_eq!(
+                        shown,
+                        usize::from(rows),
+                        "{input:?}, keyboard_open={keyboard_open}, {bar}, {}x{}",
+                        metrics.width,
+                        metrics.height
+                    );
+                }
             }
         }
     }
@@ -3356,5 +4033,68 @@ mod tests {
                 && key.rect.width >= metrics.touch_target_minimum()
                 && key.rect.height >= metrics.touch_target_minimum()
         }));
+    }
+
+    fn drawn_look(app: &Paperterm) -> Option<TerminalLook> {
+        app.screen().nodes.iter().find_map(|node| match node {
+            kobo_sdk::Node::Terminal { look, .. } => Some(*look),
+            _ => None,
+        })
+    }
+
+    /// The terminal is dark until the owner picks another look from Colours,
+    /// the choice is kept with the turn, and picking does not ask the
+    /// computer for a new grid.
+    #[test]
+    fn the_terminal_is_dark_until_the_owner_picks_another_look() {
+        let mut app = typing();
+        assert_eq!(drawn_look(&app), Some(TerminalLook::Dark));
+        let mut context = Context::default();
+        app.on_action(&mut context, action_id(MORE));
+        app.on_action(&mut context, action_id(LOOK));
+        // A grey reader is offered the two looks it can tell apart.
+        assert_eq!(
+            app.more_items(),
+            [
+                ("terminal-look-paper", "Paper"),
+                ("terminal-look-dark", "Dark (current)")
+            ]
+        );
+        // Back returns to the menu rather than closing it.
+        app.on_action(&mut context, ActionId::BACK);
+        assert!(app.more_open && !app.choosing_look);
+        app.on_action(&mut context, action_id(LOOK));
+        app.on_action(&mut context, action_id("terminal-look-paper"));
+        assert_eq!(drawn_look(&app), Some(TerminalLook::Paper));
+        assert!(!app.more_open);
+        assert_eq!(saved_turns(&context), ["upright\nusual\npaper"]);
+        // Kept between sessions, and a record from before looks is dark.
+        let mut restored = Paperterm::default();
+        restored.restore_turn(Some(b"sideways\nusual\ngreen"));
+        assert!(restored.sideways);
+        assert_eq!(restored.look, TerminalLook::Green);
+        restored.restore_turn(Some(b"sideways\nusual"));
+        assert_eq!(restored.look, TerminalLook::Dark);
+    }
+
+    /// A colour reader is offered sand and bottle green as well, and a look
+    /// it was not offered cannot be chosen by its action.
+    #[test]
+    fn a_colour_reader_is_offered_sand_and_bottle_green() {
+        let mut app = typing();
+        let mut context = Context::default();
+        app.on_action(&mut context, action_id("terminal-look-green"));
+        assert_eq!(drawn_look(&app), Some(TerminalLook::Dark));
+        app.colour = true;
+        app.on_action(&mut context, action_id(MORE));
+        app.on_action(&mut context, action_id(LOOK));
+        let names: Vec<_> = app
+            .more_items()
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect();
+        assert_eq!(names, ["Paper", "Dark (current)", "Sand", "Bottle green"]);
+        app.on_action(&mut context, action_id("terminal-look-green"));
+        assert_eq!(drawn_look(&app), Some(TerminalLook::Green));
     }
 }

@@ -30,6 +30,7 @@ pub mod body;
 pub mod book;
 pub mod extract;
 pub mod picture;
+mod streamed;
 mod web;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -226,6 +227,9 @@ pub struct Clipping {
     pub epub: Vec<u8>,
     /// Pictures in the book.
     pub pictures: usize,
+    /// Letters of the article's own text in the book, ignoring whitespace:
+    /// what two books of the same page are weighed by.
+    pub letters: usize,
     /// Plain sentences about anything left out, for the owner.
     pub notes: Vec<String>,
 }
@@ -624,9 +628,16 @@ const SCRAP_SHARE: usize = 4;
 /// book of under two lines, with no picture, from a page that says several
 /// times as much elsewhere, is not that page's story. A short notice on a
 /// bare page is still a book, since it is most of what its page says.
+///
+/// What a page holds out of sight is weighed the same way. A page whose
+/// script has not run can show nothing but a stand-in while the story sits
+/// in it hidden, and then the stand-in is all there is to find: an
+/// invisible `x` went out as a five-minute essay that way. Refused, the
+/// page goes to a browser where there is one, which runs the script.
 fn is_a_scrap(page: extract::PageText, body: &body::Body) -> bool {
     let kept = body::letters_kept(&body.nodes);
-    kept < SCRAP_LETTERS && kept * SCRAP_SHARE < page.letters && !has_pictures(&body.nodes)
+    let said_elsewhere = page.letters.max(page.hidden);
+    kept < SCRAP_LETTERS && kept * SCRAP_SHARE < said_elsewhere && !has_pictures(&body.nodes)
 }
 
 fn has_pictures(nodes: &[body::Node]) -> bool {
@@ -987,6 +998,7 @@ pub fn clip(
         title,
         epub,
         pictures,
+        letters: body::letters_kept(&body.nodes),
         notes,
     })
 }

@@ -9,8 +9,8 @@ use kobo_ui::{
     Accent, ActionId, BannerLevel, BarAction, BarStyle, BottomAction, Caret, Cell, ControlState,
     FieldKind, FontHandle, Freeform, Glyph, LandscapeTurn, NavBar, Node, NodeId, Orientation,
     PageTurns, Percent, PictureFormat, PictureHandle, Row, RowLead, RowState, Screen, Space,
-    TextScale, Tile, TilePicture, TileShape, TileState, TopBar, TransferFailure, MAX_BAR_ACTIONS,
-    MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, MIN_NAV_DESTINATIONS,
+    TerminalLook, TextScale, Tile, TilePicture, TileShape, TileState, TopBar, TransferFailure,
+    MAX_BAR_ACTIONS, MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, MIN_NAV_DESTINATIONS,
 };
 use std::cmp::min;
 
@@ -304,6 +304,14 @@ pub const SIDEWAYS_TURN_VERSION: u8 = 18;
 /// application that puts two controls in the band names the first release
 /// carrying it as its minimum.
 pub const BOTTOM_PAIR_VERSION: u8 = 18;
+
+/// Version whose terminal can be drawn in a look other than paper.
+///
+/// Carried in the terminal's cursor flag, as values of its own, so the version
+/// did not move. A runtime from before it refuses the screen of an application
+/// that sends one, so a Store application that offers it names the first
+/// release carrying it as its minimum. An older peer is sent paper.
+pub const TERMINAL_LOOK_VERSION: u8 = 18;
 
 /// The fewest settings a warmth control is reported with: two ends and
 /// nothing between.
@@ -7576,7 +7584,12 @@ fn encode_node(
                 }
             }
         }
-        Node::Terminal { id, rows, cursor } => {
+        Node::Terminal {
+            id,
+            rows,
+            cursor,
+            look,
+        } => {
             if rows.len() > MAX_TERMINAL_ROWS {
                 return Err(ProtocolError::TooManyNodes);
             }
@@ -7589,10 +7602,17 @@ fn encode_node(
                 }
                 push_string(output, row)?;
             }
+            // The low bit is whether a cursor follows; the rest is the look,
+            // so a paper terminal is written as it always was.
+            let look = if version >= TERMINAL_LOOK_VERSION {
+                *look as u8
+            } else {
+                0
+            };
             match cursor {
-                None => output.push(0),
+                None => output.push(look * 2),
                 Some(caret) => {
-                    output.push(1);
+                    output.push(look * 2 + 1);
                     push_u16(output, caret.row);
                     push_u16(output, caret.column);
                 }
@@ -9165,12 +9185,23 @@ fn decode_node(
                 }
                 rows.push(row);
             }
-            let cursor = match reader.u8()? {
-                0 => None,
-                1 => Some(Caret::new(reader.u16()?, reader.u16()?)),
+            let flag = reader.u8()?;
+            let look = match TerminalLook::from_wire(flag / 2) {
+                Some(TerminalLook::Paper) => TerminalLook::Paper,
+                Some(look) if version >= TERMINAL_LOOK_VERSION => look,
                 _ => return Err(ProtocolError::InvalidValue("terminal cursor flag")),
             };
-            Ok(Node::Terminal { id, rows, cursor })
+            let cursor = if flag % 2 == 1 {
+                Some(Caret::new(reader.u16()?, reader.u16()?))
+            } else {
+                None
+            };
+            Ok(Node::Terminal {
+                id,
+                rows,
+                cursor,
+                look,
+            })
         }
         32 if version >= 14 => board::read(reader, id),
         34 if version >= 14 => pencil::read(reader, id, version),
@@ -9598,6 +9629,8 @@ mod library_range_tests;
 mod accent_wire_tests;
 #[cfg(test)]
 mod bottom_pair_tests;
+#[cfg(test)]
+mod terminal_look_tests;
 
 #[cfg(test)]
 mod key_tests;
