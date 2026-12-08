@@ -8,9 +8,9 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.60
-Faster start: Cobalt opens in about two seconds, with dots under the logo while it loads.
-Sleeping picture: the whole Cobalt name shows while the reader sleeps.
-Sent articles: the story starts on the first page, with pictures fitted to the page and no frames.
-Back from apps: the launcher answers at once after you leave an app.
-Settings left alone: setup no longer changes the Kobo reader's Wi-Fi and sleep settings.
+0.3.61
+Sleep wallpaper: choose the picture a sleeping reader shows, from classic pictures or your photos.
+Sleep after: choose how long the reader waits untouched before it sleeps.
+Keep awake: an app asks you before it keeps the reader from sleeping.
+Wi-Fi networks: joining a network in Cobalt keeps the others you saved.
+Keyboard: Alt+Tab or Command+Tab moves between open apps.
