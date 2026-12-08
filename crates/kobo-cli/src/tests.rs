@@ -2977,3 +2977,149 @@ fn a_large_upload_travels_in_slices_the_readers_shell_can_hold() {
         assert!(longest <= slice.div_ceil(57) * 77, "{longest}");
     }
 }
+
+/// A minimal static ARM hard-float executable: one load segment holding the
+/// entry point, which is all `verify_arm_elf_bytes` asks of a real one.
+fn leaked_arm_executable() -> &'static [u8] {
+    let mut binary = vec![0_u8; 84];
+    binary[..6].copy_from_slice(b"\x7fELF\x01\x01");
+    binary[16..18].copy_from_slice(&2_u16.to_le_bytes());
+    binary[18..20].copy_from_slice(&40_u16.to_le_bytes());
+    binary[24..28].copy_from_slice(&0x10_0040_u32.to_le_bytes());
+    binary[28..32].copy_from_slice(&52_u32.to_le_bytes());
+    binary[36..40].copy_from_slice(&0x400_u32.to_le_bytes());
+    binary[42..44].copy_from_slice(&32_u16.to_le_bytes());
+    binary[44..46].copy_from_slice(&1_u16.to_le_bytes());
+    binary[52..56].copy_from_slice(&1_u32.to_le_bytes());
+    binary[60..64].copy_from_slice(&0x10_0000_u32.to_le_bytes());
+    let size = u32::try_from(binary.len()).expect("fixture fits in u32");
+    binary[68..72].copy_from_slice(&size.to_le_bytes());
+    binary[72..76].copy_from_slice(&size.to_le_bytes());
+    binary[76..80].copy_from_slice(&5_u32.to_le_bytes());
+    Box::leak(binary.into_boxed_slice())
+}
+
+/// Where a released `kobo` finds itself: the workspace it was compiled in
+/// was a CI runner's, and that folder is not on this computer.
+fn absent_workspace_manifest() -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join(format!("kobo-cli-no-workspace-{}", std::process::id()))
+        .join("Cargo.toml")
+}
+
+fn capture_carrying(bundle: &'static [u8]) -> RemoteArtifact {
+    RemoteArtifact {
+        bundled: Some(bundle),
+        ..RemoteArtifact::capture()
+    }
+}
+
+#[test]
+fn every_reader_side_doctor_command_carries_the_release_copy() {
+    let json = RemoteArtifact {
+        program: super::RemoteProgram::DoctorJson,
+        ..RemoteArtifact::doctor()
+    };
+    for artifact in [
+        RemoteArtifact::doctor(),
+        json,
+        RemoteArtifact::capture(),
+        RemoteArtifact::record(10, 1),
+        RemoteArtifact::touch_probe(TOUCH_PROBE_DEFAULT_SECONDS),
+    ] {
+        assert_eq!(artifact.package, "kobo-doctor");
+        assert_eq!(artifact.bundled, Some(super::BUNDLED_DOCTOR));
+    }
+}
+
+/// The reported bug: `kobo shot --reader` from an installed release ran
+/// `cargo build` against the CI runner's workspace path.
+#[test]
+fn a_release_uploads_the_doctor_it_carries_when_there_is_no_workspace() {
+    let missing = absent_workspace_manifest();
+    assert!(!missing.exists());
+    let bundle = leaked_arm_executable();
+    let artifact = capture_carrying(bundle);
+    assert_eq!(
+        super::artifact_source(&artifact, &missing),
+        Ok(super::ArtifactSource::Bundled(bundle))
+    );
+    // The bytes come straight from the binary: nothing is built, so this
+    // passes on a machine with no Rust toolchain at all.
+    let bytes = super::artifact_bytes(&artifact, &missing).expect("bundled doctor");
+    assert_eq!(&*bytes, bundle);
+}
+
+#[test]
+fn a_carried_doctor_wins_over_a_workspace_that_happens_to_exist() {
+    let manifest = super::workspace_manifest();
+    assert!(manifest.is_file(), "tests run inside the workspace");
+    let bundle = leaked_arm_executable();
+    assert_eq!(
+        super::artifact_source(&capture_carrying(bundle), &manifest),
+        Ok(super::ArtifactSource::Bundled(bundle))
+    );
+}
+
+#[test]
+fn a_development_build_still_builds_the_doctor_from_its_workspace() {
+    assert_eq!(
+        super::artifact_source(&capture_carrying(&[]), &super::workspace_manifest()),
+        Ok(super::ArtifactSource::Workspace)
+    );
+}
+
+#[test]
+fn with_no_carried_doctor_and_no_workspace_the_error_says_so_plainly() {
+    let missing = absent_workspace_manifest();
+    let artifact = capture_carrying(&[]);
+    let error = super::artifact_source(&artifact, &missing).expect_err("nothing to upload");
+    assert!(error.contains("read-only screen capture"), "{error}");
+    assert!(error.contains("kobo-doctor"), "{error}");
+    assert!(error.contains("kobo update"), "{error}");
+    assert!(
+        error.contains(&missing.parent().expect("folder").display().to_string()),
+        "{error}"
+    );
+    // Never the cargo failure the bug report showed.
+    assert!(!error.contains("manifest path"), "{error}");
+    assert!(!error.contains("Cargo.toml"), "{error}");
+    // And it is reached before any build is attempted.
+    assert_eq!(
+        super::artifact_bytes(&artifact, &missing).err(),
+        Some(error)
+    );
+}
+
+#[test]
+fn a_carried_doctor_that_is_not_an_arm_executable_is_refused() {
+    let artifact = capture_carrying(b"#!/bin/sh\necho not the doctor\n");
+    let error = super::artifact_bytes(&artifact, &absent_workspace_manifest())
+        .expect_err("a script is not the doctor");
+    assert!(error.contains("not an ELF binary"), "{error}");
+    assert!(error.contains("reinstall kobo"), "{error}");
+}
+
+#[test]
+fn the_missing_workspace_is_named_without_dot_dot() {
+    assert_eq!(
+        super::normalise_lexically(std::path::Path::new("runner/Cobalt/crates/kobo-cli/../..")),
+        std::path::Path::new("runner/Cobalt")
+    );
+}
+
+#[cfg(feature = "device-write")]
+#[test]
+fn development_tools_no_release_carries_point_at_a_checkout() {
+    for artifact in [
+        RemoteArtifact::guard(),
+        RemoteArtifact::tap("1,1".to_owned(), 0),
+        RemoteArtifact::smoke(SmokeStage::DisplayOnly),
+    ] {
+        assert_eq!(artifact.bundled, None);
+        let error = super::artifact_source(&artifact, &absent_workspace_manifest())
+            .expect_err("nothing to upload");
+        assert!(error.contains("--features device-write"), "{error}");
+        assert!(!error.contains("kobo update"), "{error}");
+    }
+}

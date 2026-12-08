@@ -4786,7 +4786,128 @@ struct RemoteArtifact {
     local_binary: PathBuf,
     package: &'static str,
     features: Option<&'static str>,
+    /// The copy a release carries inside this binary.
+    ///
+    /// `None` for the development tools no release ever carries. `Some` but
+    /// empty for the doctor in a development build, which builds it from the
+    /// workspace instead.
+    bundled: Option<&'static [u8]>,
     program: RemoteProgram,
+}
+
+/// The reader-side doctor a release carries inside this binary.
+///
+/// A released `kobo` runs where there is no Rust toolchain and no checkout, so
+/// it cannot build the doctor itself. The release workflow cross-compiles it
+/// from the same commit and `build.rs` puts its bytes here. A development
+/// build leaves this empty.
+const BUNDLED_DOCTOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundled-kobo-doctor"));
+
+/// Where the bytes uploaded for a fixed artifact come from.
+#[derive(Debug, PartialEq, Eq)]
+enum ArtifactSource {
+    /// The copy the release built from this binary's own commit.
+    Bundled(&'static [u8]),
+    /// Built here, from the workspace this binary was compiled in.
+    Workspace,
+}
+
+/// Decides where an artifact's bytes come from, or says plainly why neither
+/// place has them.
+///
+/// The bundled copy wins whenever there is one: it was built from the same
+/// commit as this binary, which is the guarantee the workspace build exists to
+/// give, and it does not depend on whatever sits at the path the workspace
+/// happened to have on the machine that compiled the release.
+fn artifact_source(
+    artifact: &RemoteArtifact,
+    workspace_manifest: &Path,
+) -> Result<ArtifactSource, String> {
+    if let Some(bytes) = artifact.bundled.filter(|bytes| !bytes.is_empty()) {
+        return Ok(ArtifactSource::Bundled(bytes));
+    }
+    if workspace_manifest.is_file() {
+        return Ok(ArtifactSource::Workspace);
+    }
+    let workspace = workspace_manifest
+        .parent()
+        .map_or_else(|| workspace_manifest.to_path_buf(), normalise_lexically);
+    let remedy = if artifact.bundled.is_some() {
+        "Update kobo with `kobo update`: releases carry this program. \
+         From a Cobalt checkout, `cargo run -p kobo-cli --` builds it instead."
+    } else {
+        "No release carries this program. Run the command from a Cobalt \
+         checkout with `cargo run -p kobo-cli --features device-write --`."
+    };
+    Err(format!(
+        "kobo cannot run the {} on the reader: this copy of kobo does not \
+         carry the reader-side {} program, and the Cobalt source it would be \
+         built from is not on this computer (looked in {}).\n{remedy}",
+        artifact.label,
+        artifact.binary_name,
+        workspace.display(),
+    ))
+}
+
+/// Removes `.` and `name/..` from a path without touching the filesystem, so
+/// an error names the folder rather than `crates/kobo-cli/../..`.
+fn normalise_lexically(path: &Path) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if clean.file_name().is_some() => {
+                clean.pop();
+            }
+            other => clean.push(other),
+        }
+    }
+    clean
+}
+
+/// The exact bytes to upload for an artifact, checked to be a static ARM
+/// hard-float executable whichever way they were obtained.
+fn artifact_bytes(
+    artifact: &RemoteArtifact,
+    workspace_manifest: &Path,
+) -> Result<std::borrow::Cow<'static, [u8]>, String> {
+    match artifact_source(artifact, workspace_manifest)? {
+        ArtifactSource::Bundled(bytes) => {
+            verify_arm_elf_bytes(bytes, true).map_err(|error| {
+                format!(
+                    "the {} program carried inside this kobo is unusable ({error}); \
+                     reinstall kobo",
+                    artifact.binary_name
+                )
+            })?;
+            Ok(std::borrow::Cow::Borrowed(bytes))
+        }
+        ArtifactSource::Workspace => {
+            // Always rebuild from the pinned workspace. Uploading a binary
+            // that does not match the source in front of the reviewer is
+            // exactly how a device ends up running something nobody checked.
+            let mut build = device_build_command(artifact.package, artifact.features)?;
+            run_status(
+                &mut build,
+                format!("build fixed {} artifact", artifact.label),
+            )?;
+            if !artifact.local_binary.is_file() {
+                return Err(format!(
+                    "{} not found after building the fixed {} artifact",
+                    artifact.local_binary.display(),
+                    artifact.label
+                ));
+            }
+            verify_arm_elf(&artifact.local_binary)?;
+            let bytes = fs::read(&artifact.local_binary).map_err(|error| {
+                format!(
+                    "read {} for upload: {error}",
+                    artifact.local_binary.display()
+                )
+            })?;
+            Ok(std::borrow::Cow::Owned(bytes))
+        }
+    }
 }
 
 impl RemoteArtifact {
@@ -4827,6 +4948,7 @@ impl RemoteArtifact {
             local_binary: workspace_doctor_binary(),
             package: "kobo-doctor",
             features: None,
+            bundled: Some(BUNDLED_DOCTOR),
             program: RemoteProgram::Doctor,
         }
     }
@@ -4864,6 +4986,7 @@ impl RemoteArtifact {
             local_binary: workspace_device_binary("kobo-tap"),
             package: "kobo-tap",
             features: Some("device-write"),
+            bundled: None,
             program: RemoteProgram::Tap { sequence, millis },
         }
     }
@@ -4877,6 +5000,7 @@ impl RemoteArtifact {
             local_binary: workspace_device_binary("kobo-guard"),
             package: "kobo-guard",
             features: Some("device-write"),
+            bundled: None,
             program: RemoteProgram::Guard,
         }
     }
@@ -4890,6 +5014,7 @@ impl RemoteArtifact {
             local_binary: workspace_smoke_binary(),
             package: "kobo-smoke",
             features: Some("device-write"),
+            bundled: None,
             program: RemoteProgram::Smoke(stage),
         }
     }
@@ -4915,28 +5040,7 @@ fn run_remote_fixed_artifact(host: &str, artifact: &RemoteArtifact) -> Result<()
 /// the middle of the doctor's ordinary report. Printing that to a terminal
 /// would be a practical joke.
 fn capture_remote_fixed_artifact(host: &str, artifact: &RemoteArtifact) -> Result<String, String> {
-    // Always rebuild from the pinned workspace. Uploading a binary that does not
-    // match the source in front of the reviewer is exactly how a device ends up
-    // running something nobody checked.
-    let mut build = device_build_command(artifact.package, artifact.features)?;
-    run_status(
-        &mut build,
-        format!("build fixed {} artifact", artifact.label),
-    )?;
-    if !artifact.local_binary.is_file() {
-        return Err(format!(
-            "{} not found after building the fixed {} artifact",
-            artifact.local_binary.display(),
-            artifact.label
-        ));
-    }
-    verify_arm_elf(&artifact.local_binary)?;
-    let bytes = fs::read(&artifact.local_binary).map_err(|error| {
-        format!(
-            "read {} for upload: {error}",
-            artifact.local_binary.display()
-        )
-    })?;
+    let bytes = artifact_bytes(artifact, &workspace_manifest())?;
     // Hash exactly the bytes that are uploaded, so the device verifies the same
     // artifact this process read rather than whatever is on disk afterwards.
     let checksum = sha256::hex_digest(&bytes);
