@@ -398,13 +398,16 @@ impl Driver {
     /// This looks for the label, and while it is missing and the screen
     /// declared page-turn zones, taps the forward zone -- the empty right
     /// edge of the content, where a reader's thumb goes -- and looks
-    /// again. The bound keeps a genuinely absent label a failure.
+    /// again. A label that is not there at all fails at the last page, where
+    /// there is no page further on; the bound only stops a list that keeps
+    /// growing. It is set by the longest list a route reads live: a day's
+    /// arXiv listing has run to 22 pages, past the 8 this used to allow.
     ///
     /// A list whose rows run the full width of the content leaves no empty
     /// spot in that zone, at the largest text size especially, so there the
     /// reader's page key turns the page instead, as an owner would.
     fn tap_paged(&mut self, label: &str) -> Result<(), String> {
-        const MAX_PAGES: u32 = 8;
+        const MAX_PAGES: u32 = 40;
         for page in 0..=MAX_PAGES {
             if let Some(control) = self.find(label)? {
                 let (x, y) = control.centre;

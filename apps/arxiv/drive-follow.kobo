@@ -40,7 +40,8 @@ wait-for Any time
 # Older papers shows only on the last page, and adds the next hundred to
 # the list, opening on the page where they start.
 expect-missing Older papers
-# A hundred papers run to about twenty pages, more than tap-paged turns.
+# A hundred papers run to twenty pages or more. These turns get most of the
+# way at once; tap-paged looks after each of the rest.
 tap-id list-next
 tap-id list-next
 tap-id list-next
