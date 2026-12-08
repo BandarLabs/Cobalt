@@ -171,17 +171,23 @@ fn switch(apps: &mut [Hosted], front: u64, wanted: u64) -> io::Result<u64> {
             .state
             .lock()
             .map_err(|_| io::Error::other("app state unavailable"))?;
+        // The list of open applications goes with the application it was
+        // over, whatever brought the next one forward. If it was drawn, the
+        // panel holds the list and the picture of what is under it was taken
+        // then, and what this application shows is put back to its own
+        // screen for when it returns.
+        if old.switcher.take().is_some_and(|open| open.drawn()) {
+            old.update_chrome();
+            old.compose_chrome();
+        } else {
+            old.take_picture();
+        }
         let mut target = apps[next]
             .session
             .state
             .lock()
             .map_err(|_| io::Error::other("app state unavailable"))?;
-        target.panel = std::mem::replace(&mut old.panel, crate::panel::PanelPreview::new());
-        target.hardware = old.hardware;
-        target.scenario = old.scenario;
-        target.observe_hardware();
-        old.back_offer.clear();
-        old.navigation.clear();
+        old.hand_over(&mut target);
     }
     apps[next].used = Instant::now();
     apps[next].session.send_lifecycle(Lifecycle::Foreground)?;
@@ -262,15 +268,7 @@ pub fn run(
     let mut power = power::Controller::default();
     println!("Kobo runtime simulator: http://{}", server.local_addr()?);
     loop {
-        let hosted = apps.iter().map(|app| app.name.clone()).collect::<Vec<_>>();
-        for app in &apps {
-            app.session
-                .state
-                .lock()
-                .map_err(|_| io::Error::other("app state unavailable"))?
-                .hosted
-                .clone_from(&hosted);
-        }
+        tell_roster(&server, &apps, front)?;
         let Some(index) = apps.iter().position(|app| app.id == front) else {
             return Err(io::Error::other("foreground app lost"));
         };
@@ -346,6 +344,63 @@ pub fn run(
         apps.retain(|app| !gone.contains(&app.id));
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Tells every application's state which applications are hosted, for the
+/// inspector, and the one in front who they are in full: only it answers the
+/// shortcut that lists the others.
+fn tell_roster(server: &AppServer, apps: &[Hosted], front: u64) -> io::Result<()> {
+    let hosted = apps.iter().map(|app| app.name.clone()).collect::<Vec<_>>();
+    let running = running(server, apps)?;
+    for app in apps {
+        let mut state = app
+            .session
+            .state
+            .lock()
+            .map_err(|_| io::Error::other("app state unavailable"))?;
+        state.hosted.clone_from(&hosted);
+        if app.id == front {
+            state.running.clone_from(&running);
+        }
+    }
+    Ok(())
+}
+
+/// The applications being hosted, as the switcher lists them: each under the
+/// name the launcher gives it, which here is the catalog's, with what it last
+/// had on the panel.
+fn running(
+    server: &AppServer,
+    apps: &[Hosted],
+) -> io::Result<Vec<kobod::switcher::Running<Instant>>> {
+    let catalog = server
+        .apps
+        .lock()
+        .map_err(|_| io::Error::other("catalog unavailable"))?;
+    apps.iter()
+        .map(|app| {
+            let mut state = app
+                .session
+                .state
+                .lock()
+                .map_err(|_| io::Error::other("app state unavailable"))?;
+            if state.lifecycle == Lifecycle::Background {
+                state.retake_picture();
+            }
+            let label = catalog
+                .catalog
+                .iter()
+                .find(|entry| entry.id == app.name)
+                .map(|entry| entry.label.as_str());
+            Ok(kobod::switcher::Running {
+                id: app.id,
+                title: kobod::switcher::title(&app.name, label, Some(&state.drawn_screen)),
+                used: app.used,
+                home: app.id == 1,
+                preview: state.preview.clone(),
+            })
+        })
+        .collect()
 }
 
 fn prepare_catalog(server: &AppServer, programs: &BTreeMap<String, Program>) -> io::Result<()> {

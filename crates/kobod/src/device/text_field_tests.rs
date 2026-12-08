@@ -53,6 +53,9 @@ fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, PathBuf) {
         typing: None,
         listening: false,
         watching_hold: false,
+        label: None,
+        preview: None,
+        redrawn: false,
     };
     (hosted, client, root)
 }
