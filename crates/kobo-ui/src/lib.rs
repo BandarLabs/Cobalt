@@ -2902,10 +2902,19 @@ fn layout_overlay(
             } else {
                 measure_text(&overlay.title, FontSize::Title).0
             };
+            // A menu is measured in the face its rows are drawn in, which on a
+            // reading screen is the book's, at the page's size. Measured as
+            // the buttons it was given, "Turn the other way" over a terminal
+            // set large was sized in the interface's type and drawn in the
+            // larger serif, and ran out past the menu's right edge.
+            let menu = is_plain_menu(&overlay.nodes);
             overlay
                 .nodes
                 .iter()
-                .map(|node| intrinsic_width(node, widest - 2 * padding, metrics, prose))
+                .map(|node| match node {
+                    Node::Button { label, .. } if menu => menu_label_width(label, metrics, prose),
+                    _ => intrinsic_width(node, widest - 2 * padding, metrics, prose),
+                })
                 .chain(std::iter::once(title))
                 .max()
                 .unwrap_or(widest)
@@ -2992,10 +3001,17 @@ fn layout_overlay(
         });
         cursor = cursor.saturating_add(gap);
     }
-    let height = min(cursor - gap + padding, metrics.height - 2 * margin);
-    if matches!(overlay.kind, OverlayKind::Popover { .. }) {
-        set_as_menu(&overlay.nodes, &mut scratch, padding, inner, metrics);
-    }
+    // Set as a menu before the height is taken, because rows set in the book's
+    // face can be taller than the buttons they were laid out as.
+    let end = if matches!(overlay.kind, OverlayKind::Popover { .. }) {
+        set_as_menu(&overlay.nodes, &mut scratch, padding, inner, metrics, prose)
+    } else {
+        None
+    };
+    let height = min(
+        end.map_or(cursor - gap, |end| end) + padding,
+        metrics.height - 2 * margin,
+    );
 
     let caret = metrics.space(Space::Small);
     let (x, y, side) = match overlay.kind {
@@ -3175,43 +3191,67 @@ fn layout_overlay(
 /// the gap between them, so a popover is exactly as tall as an application at
 /// any protocol measured it. A popover with a filled or a disabled button
 /// keeps its buttons, because a row has no way to show either.
+///
+/// A row's words are drawn in the screen's prose face, so they are wrapped in
+/// it here too, and a row whose words came out taller than its button grows
+/// and moves the rows under it down. On a reading screen that face is the
+/// book's, at the page's size rather than the interface's: the rows were
+/// wrapped and sized as interface buttons and painted in the larger serif, so
+/// a long choice ran past the menu's edge and every row was crowded by the
+/// one under it. Everywhere else the face is the one the buttons were laid
+/// out in, and nothing moves. Returns where the last row ends, or `None` when
+/// the popover is not a menu and keeps its buttons.
 fn set_as_menu(
     nodes: &[Node],
     scratch: &mut Layout,
     left: i32,
     width: i32,
     metrics: &DisplayMetrics,
-) {
-    let plain = !nodes.is_empty()
-        && nodes.iter().all(|node| {
-            matches!(
-                node,
-                Node::Button {
-                    state: ControlState::Enabled,
-                    emphasis: Emphasis::Normal,
-                    ..
-                }
-            )
-        });
-    if !plain
+    prose: Face,
+) -> Option<i32> {
+    if !is_plain_menu(nodes)
         || !scratch
             .nodes
             .iter()
             .all(|node| matches!(node.kind, LayoutKind::Button(..)))
     {
-        return;
+        return None;
     }
     let rule = metrics.rule_thickness();
+    let finger = max(
+        metrics.touch_target_minimum(),
+        metrics.touch_target_default(),
+    );
+    let measure = menu_wrap_width(width, metrics);
+    let line_height = FontSize::Body.line_height_in(prose);
     let buttons = std::mem::take(&mut scratch.nodes);
     let mut previous_bottom = None;
+    let mut previous_measured_bottom = None;
+    let mut end = None;
     for button in buttons {
         let LayoutKind::Button(action, ..) = button.kind else {
             continue;
         };
+        let label = nodes.iter().find_map(|node| match node {
+            Node::Button { id, label, .. } if *id == button.id => Some(label.as_str()),
+            _ => None,
+        });
+        let text_lines = label.map_or(button.text_lines, |label| {
+            wrap_text_in(label, measure, FontSize::Body, prose)
+        });
+        let lines = i32::try_from(text_lines.len().max(1)).unwrap_or(1);
+        // The same gap the flow put between the two buttons, under wherever
+        // the row above now ends.
+        let y = match (previous_bottom, previous_measured_bottom) {
+            (Some(bottom), Some(measured)) => bottom + (button.rect.y - measured),
+            _ => button.rect.y,
+        };
+        previous_measured_bottom = Some(button.rect.y + button.rect.height);
         let rect = Rect {
             x: left,
+            y,
             width,
-            ..button.rect
+            height: max(finger, lines.saturating_mul(line_height)),
         };
         if let Some(bottom) = previous_bottom {
             scratch.nodes.push(LayoutNode {
@@ -3227,10 +3267,8 @@ fn set_as_menu(
             });
         }
         previous_bottom = Some(rect.y + rect.height);
-        let lines = button.text_lines.len().max(1);
-        let words = i32::try_from(lines)
-            .unwrap_or(1)
-            .saturating_mul(FontSize::Body.line_height());
+        end = previous_bottom;
+        let words = lines.saturating_mul(line_height);
         scratch.nodes.push(LayoutNode {
             id: button.id,
             rect,
@@ -3246,9 +3284,47 @@ fn set_as_menu(
                 height: words,
             },
             kind: LayoutKind::RowTitle,
-            text_lines: button.text_lines,
+            text_lines,
         });
     }
+    end
+}
+
+/// Whether a popover holding `nodes` is drawn as a menu of rows: nothing but
+/// enabled buttons without a fill. See [`set_as_menu`].
+fn is_plain_menu(nodes: &[Node]) -> bool {
+    !nodes.is_empty()
+        && nodes.iter().all(|node| {
+            matches!(
+                node,
+                Node::Button {
+                    state: ControlState::Enabled,
+                    emphasis: Emphasis::Normal,
+                    ..
+                }
+            )
+        })
+}
+
+/// How wide a menu row's words may run inside a popover `width` wide: what a
+/// button that wide leaves its label, so a menu in the interface's face wraps
+/// exactly where its buttons did.
+fn menu_wrap_width(width: i32, metrics: &DisplayMetrics) -> i32 {
+    if legacy_typography() {
+        width - 32
+    } else {
+        width.saturating_sub(2 * metrics.tenth_mm(BUTTON_HORIZONTAL_PADDING_TENTH_MM))
+    }
+}
+
+/// How wide a menu wants to be for one choice: the words in the face the row
+/// draws them in, and the padding a button of them would have. It is the
+/// button's own measure in [`intrinsic_width`] with the face put right, so a
+/// menu in the interface's face is exactly as wide as it always was.
+fn menu_label_width(label: &str, metrics: &DisplayMetrics, prose: Face) -> i32 {
+    measure_text_in(label, FontSize::Body, prose)
+        .0
+        .saturating_add(2 * metrics.tenth_mm(BUTTON_HORIZONTAL_PADDING_TENTH_MM))
 }
 
 /// Where a dialogue `height` tall and `width` wide at `x` goes, from
@@ -7170,8 +7246,10 @@ fn intrinsic_width(node: &Node, available: i32, metrics: &DisplayMetrics, prose:
         Node::Rows { rows, .. } => rows
             .iter()
             .map(|row| {
+                // The title in the face it is wrapped and drawn in, which on
+                // a reading screen is the book's.
                 let mut text = max(
-                    measure_text(&row.title, FontSize::Body).0,
+                    measure_text_in(&row.title, FontSize::Body, prose).0,
                     measure_text(&row.summary, FontSize::Caption).0,
                 );
                 if let Some(trailing) = &row.trailing {
@@ -16824,6 +16902,14 @@ fn validate_layout_nodes(layout: &Layout, metrics: &DisplayMetrics, issues: &mut
             // its column in the book's face was reported as overflowing,
             // and a page with a table on it was refused whole.
             LayoutKind::TableCell | LayoutKind::TableHeaderCell => {
+                Some((FontSize::Body, layout.prose_face))
+            }
+            // A row's words, a menu's among them, are painted in the screen's
+            // prose face. Checked in the interface's, a menu on a reading page
+            // that ran past its own edge in the book's larger serif passed,
+            // because the words it was checked in were the smaller ones it
+            // had been measured in, not the ones on the panel.
+            LayoutKind::RowTitle | LayoutKind::RowTitleDone => {
                 Some((FontSize::Body, layout.prose_face))
             }
             _ => layout_text_style(node),
