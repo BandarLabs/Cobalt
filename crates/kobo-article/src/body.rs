@@ -1701,6 +1701,24 @@ impl Walk<'_> {
         true
     }
 
+    /// A preformatted block: kept as it is, or read as paragraphs when it is
+    /// prose set as plain text ([`prose_paragraphs`]).
+    fn preformatted_block(&mut self, node: &NodeRef<'_>, out: &mut Vec<Node>) {
+        self.code += 1;
+        let text = preformatted(node);
+        self.code -= 1;
+        if let Some(paragraphs) = prose_paragraphs(&text) {
+            for paragraph in paragraphs {
+                out.push(Node::Element(Element::new(
+                    "p",
+                    vec![Node::Text(paragraph)],
+                )));
+            }
+        } else if !text.trim().is_empty() {
+            out.push(Node::Element(Element::new("pre", vec![Node::Text(text)])));
+        }
+    }
+
     fn block(&mut self, node: &NodeRef<'_>, name: &str, depth: usize, out: &mut Vec<Node>) {
         if depth > MAX_DEPTH {
             out.push(Node::Element(Element::new(
@@ -1767,21 +1785,7 @@ impl Walk<'_> {
                 let content = self.flow(&children, depth);
                 out.push(Node::Element(Element::new("blockquote", content)));
             }
-            "pre" => {
-                self.code += 1;
-                let text = preformatted(node);
-                self.code -= 1;
-                if let Some(paragraphs) = prose_paragraphs(&text) {
-                    for paragraph in paragraphs {
-                        out.push(Node::Element(Element::new(
-                            "p",
-                            vec![Node::Text(paragraph)],
-                        )));
-                    }
-                } else if !text.trim().is_empty() {
-                    out.push(Node::Element(Element::new("pre", vec![Node::Text(text)])));
-                }
-            }
+            "pre" => self.preformatted_block(node, out),
             "figure" => out.extend(self.figure(node, depth)),
             "figcaption" | "caption" => {
                 // Met outside a figure or table: the caption of the picture
