@@ -2315,6 +2315,7 @@ const fn port_holder(_port: u16) -> Option<(u32, String)> {
 
 /// The first process in lsof's field output, which lists a `p` line for the
 /// pid and a `c` line for the command name.
+#[cfg(any(unix, test))]
 fn parse_port_holder(listing: &str) -> Option<(u32, String)> {
     let mut lines = listing.lines();
     let pid = lines.next()?.strip_prefix('p')?.parse().ok()?;
