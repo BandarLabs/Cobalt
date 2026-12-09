@@ -145,7 +145,7 @@ const COOKIE_NOTICES: [&str; 5] = [
 
 /// Whole lines a page puts between paragraphs that say nothing about the
 /// story. Compared lowercased, without trailing punctuation.
-const FURNITURE_LINES: [&str; 26] = [
+const FURNITURE_LINES: [&str; 30] = [
     "advertisement",
     "advertisements",
     "ad",
@@ -172,7 +172,36 @@ const FURNITURE_LINES: [&str; 26] = [
     "hide caption",
     "image unavailable",
     "loading",
+    "subscriber only",
+    "subscribers only",
+    "skip past newsletter promotion",
+    "after newsletter promotion",
 ];
+
+/// Phrases in which a publication asks its own reader to pay or sign up.
+/// Prose may mention subscribing, but "subscribe to our" or "sign up for it
+/// here" is the publication speaking, wherever it falls in a short line.
+const PITCHES: [&str; 5] = [
+    "subscribe to our",
+    "please subscribe",
+    "sign up for our",
+    "sign up for it here",
+    "support our work",
+];
+
+/// Openings of a sentence in which a publication asks the same. Only as the
+/// start of a sentence: a story may tell of someone urged to "subscribe now"
+/// and mean it as part of what happened.
+const PITCH_OPENINGS: [&str; 4] = [
+    "subscribe now",
+    "sign up for the free",
+    "sign up here",
+    "this article appears in the",
+];
+
+/// The longest line, in bytes, that is looked at for a pitch: two or three
+/// sentences. Past this a line is prose that happens to use the words.
+const PITCH_BYTES: usize = 320;
 
 /// Marks a writer sets alone on a line, three or more together, to part two
 /// sections of a piece.
@@ -772,6 +801,14 @@ fn is_cookie_notice(value: &str) -> bool {
     COOKIE_NOTICES.iter().any(|notice| lower.contains(notice))
 }
 
+/// Whether the element's class or id names a cookie notice.
+pub(crate) fn names_a_cookie_notice(node: &NodeRef<'_>) -> bool {
+    [node.attr("class"), node.attr("id")]
+        .iter()
+        .flatten()
+        .any(|value| is_cookie_notice(value))
+}
+
 /// Whether the element's class or id names furniture. Only what the name
 /// says: whether the element is furniture is [`Walk::furniture`]'s to judge.
 pub(crate) fn names_furniture(node: &NodeRef<'_>) -> bool {
@@ -908,6 +945,33 @@ fn line_key(text: &str) -> String {
         .to_owned()
 }
 
+/// Whether a short line, lowercased, is a publication asking its reader to
+/// pay or sign up: by [`PITCHES`] anywhere, or by [`PITCH_OPENINGS`] at the
+/// start of one of its sentences.
+fn is_a_pitch(key: &str) -> bool {
+    PITCHES.iter().any(|pitch| key.contains(pitch))
+        || key
+            .split(['.', '!', '?'])
+            .map(str::trim_start)
+            .any(|sentence| {
+                PITCH_OPENINGS
+                    .iter()
+                    .any(|opening| sentence.starts_with(opening))
+            })
+}
+
+/// Whether a block is a single line of text: not a caption, which carries
+/// the picture's credit beside whatever else the page put in it, and not a
+/// box of several lines, where a note that the story is an excerpt from a
+/// book can sit beside the pitch and would go with it.
+fn is_one_line(node: &NodeRef<'_>) -> bool {
+    !node.is("figcaption, figure")
+        && !node.ancestors_it(None).any(|outer| outer.is("figcaption, figure"))
+        && !node.descendants().iter().any(|inner| {
+            inner.is("p, div, li, ul, ol, figure, figcaption, section, blockquote, h1, h2, h3, h4, h5, h6")
+        })
+}
+
 /// Whether a block is a line pointing at other stories, or a label.
 fn is_furniture_line(node: &NodeRef<'_>) -> bool {
     let text = node.text();
@@ -920,6 +984,9 @@ fn is_furniture_line(node: &NodeRef<'_>) -> bool {
         return false;
     }
     if FURNITURE_LINES.contains(&key.as_str()) || is_reading_time(&key) {
+        return true;
+    }
+    if text.len() <= PITCH_BYTES && is_a_pitch(&key) && is_one_line(node) {
         return true;
     }
     if text.len() <= 240
@@ -3106,6 +3173,19 @@ mod tests {
             out,
             format!(
                 "<p>{PROSE}</p>\n<p>Subscribe to the tide tables if you sail, the harbour master said.</p>\n<p>{PROSE}</p>\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_publication_asking_its_reader_to_pay_or_sign_up_is_left_out_and_prose_about_it_is_kept() {
+        let out = written(&format!(
+            r"<body><p>{PROSE}</p><p>This article appears in the May issue. Subscribe now.</p><p>If you like this article, please subscribe or leave a tip below.</p><p>Get your news from somewhere else. Sign up for the free Harbour Daily.</p><p>This article was featured in a newsletter in which our editors recommend one story a day. Sign up for it here.</p><p>Subscriber Only</p><p>skip past newsletter promotion</p><p>after newsletter promotion</p><p>The harbour master stopped short of telling anyone to subscribe now, though the tide tables sold out by noon.</p><figure><img src='/harbour.jpg' width='800' height='500'><figcaption><p>This article appears in the June issue. Subscribe now. Photograph: Jane Doe</p></figcaption></figure><div><p>This story is taken from the book Tides.</p><p>This article appears in the June issue. Subscribe now.</p></div><p>{PROSE}</p></body>"
+        ));
+        assert_eq!(
+            out,
+            format!(
+                "<p>{PROSE}</p>\n<p>The harbour master stopped short of telling anyone to subscribe now, though the tide tables sold out by noon.</p>\n<figure><img src=\"images/0.jpg\" alt=\"\"/><figcaption>This article appears in the June issue. Subscribe now. Photograph: Jane Doe</figcaption>\n</figure>\n<p>This story is taken from the book Tides.</p>\n<p>{PROSE}</p>\n"
             )
         );
     }

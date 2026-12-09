@@ -396,9 +396,13 @@ fn dek_under(body: &NodeRef<'_>, headline: &NodeRef<'_>) -> Option<String> {
         let plain = !node.descendants_it().any(|inner| {
             inner.is("a, button, input, form, img, picture, svg, time, ul, ol, table")
         });
-        let outside = !node
-            .ancestors_it(None)
-            .any(|ancestor| ancestor.is("nav, aside, footer, form, a, button"));
+        // A cookie notice describes each kind of cookie in a box its
+        // template calls a description, and a notice is often set at the
+        // foot of the page under a heading of its own.
+        let outside = !node.ancestors_it(None).any(|ancestor| {
+            ancestor.is("nav, aside, footer, form, a, button")
+                || crate::body::names_a_cookie_notice(&ancestor)
+        }) && !crate::body::names_a_cookie_notice(&node);
         if within && plain && outside {
             return cleaned(Some(node.text().to_string()));
         }
@@ -1294,6 +1298,19 @@ mod tests {
             r#"<html><head><title>Tides</title><meta name="description" content="Tide tables, harbour news and more from the coast."></head><body><h1>Tides</h1>
             <article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article>
             <footer><p class="site-description">Tide tables, harbour news and more from the coast.</p></footer></body></html>"#
+        );
+        let article = extract(&html, "https://example.org/tides").expect("an article");
+        assert_eq!(article.dek, None);
+    }
+
+    #[test]
+    fn a_cookie_notice_under_a_heading_of_its_own_is_not_a_standfirst() {
+        let html = format!(
+            r#"<html><head><title>Tides</title></head><body><h1>Tides</h1>
+            <article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article>
+            <div class="popup"><h1>Letters from the harbour</h1></div>
+            <div id="consent-cookiebanner-container"><div class="consent-description" id="desc-functional">
+            The storage of or access to data is strictly needed to give the service the reader asked for.</div></div></body></html>"#
         );
         let article = extract(&html, "https://example.org/tides").expect("an article");
         assert_eq!(article.dek, None);
