@@ -493,6 +493,7 @@ for (const app of catalog.apps) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1a41a8">
 <title>${escape(pageTitle(app))}</title>
 <meta name="description" content="${description}">
 <link rel="canonical" href="${canonical}">
@@ -596,6 +597,7 @@ for (const app of systemApps) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1a41a8">
 <title>${escape(pageTitle(app))}</title>
 <meta name="description" content="${description}">
 <link rel="canonical" href="${canonical}">
@@ -709,6 +711,7 @@ const guides = existsSync(resolve(root, "guides"))
   : [];
 const guideHead = (title, description, canonical) => `<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1a41a8">
 <title>${escape(title)}</title>
 <meta name="description" content="${escape(description)}">
 <link rel="canonical" href="${canonical}">
