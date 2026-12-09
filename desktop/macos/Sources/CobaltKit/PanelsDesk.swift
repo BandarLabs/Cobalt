@@ -24,6 +24,7 @@ public struct PanelsDesk: Equatable, Sendable {
     public var installed = Reading<[String]>()
     public var sleep = Reading<SleepSettings>()
     public var updates = Reading<UpdateChoices>()
+    public var releases = Reading<ReleaseNotes>()
     public var zone = Reading<ReaderTimeZone>()
     public var zones: [TimeZoneChoice] = []
     public var frame = Reading<FrameShelf>()
@@ -37,6 +38,11 @@ public struct PanelsDesk: Equatable, Sendable {
     public var draft: ScoreDraft?
     /// Sleep pictures fetched to show, by name.
     public var pictures: [String: Data] = [:]
+    /// Pictures waiting to be fetched, and whether one is being fetched:
+    /// they are fetched one at a time, because each is a connection to a
+    /// reader with one processor, and a dozen at once starve all of them.
+    var picturesWaiting: [String] = []
+    var fetchingPicture = false
     /// The change that has been asked for and not answered, by its name,
     /// such as `sleep.after`.
     public var changing: String?
@@ -54,6 +60,9 @@ public struct PanelsDesk: Equatable, Sendable {
     public var jobForListening = false
     /// Why the Listen section's last request did not start.
     public var listenProblem = ""
+    /// The job is a backup, restore or repair of the Kobo.
+    public var jobForBackup = false
+    public var lastBackup = Reading<LastBackup>()
 
     public init() {}
 }
@@ -178,6 +187,8 @@ extension Companion {
 
     public func loadSleep() async { await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer } }
     public func loadUpdates() async { await ask(\.updates, "updates") { (answer: UpdateChoices) in answer } }
+    public func loadReleases() async { await ask(\.releases, "notes") { (answer: ReleaseNotes) in answer } }
+    public func loadLastBackup() async { await ask(\.lastBackup, "lastbackup") { (answer: LastBackup) in answer } }
     public func loadZone() async { await ask(\.zone, "timezone") { (answer: ReaderTimeZone) in answer } }
     public func loadFrame() async { await ask(\.frame, "frame") { (answer: FrameShelf) in answer } }
     public func loadScores() async { await ask(\.scores, "musicstand") { (answer: ScoreShelf) in answer } }
@@ -215,6 +226,8 @@ extension Companion {
         let name = panels.reader
         if ofReader, name.isEmpty { return nil }
         guard !panels[keyPath: slot].busy else { return nil }
+        // What it said last stays until this answer replaces it: a
+        // question given up half way leaves the last word standing.
         panels[keyPath: slot].busy = true
         do {
             let answer: Answer = try await client.read(what, reader: ofReader ? name : nil)
@@ -224,6 +237,9 @@ extension Companion {
         } catch {
             guard panels.reader == name else { return nil }
             panels[keyPath: slot].busy = false
+            // A question given up because its panel closed has no answer
+            // to report; the panel asks again when it opens.
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return nil }
             panels[keyPath: slot].problem = heard(error).sentence
             return nil
         }
@@ -267,10 +283,23 @@ extension Companion {
 
     /// Fetches one sleep picture to show, once.
     public func loadSleepPicture(_ name: String) async {
-        guard let client, panels.pictures[name] == nil, !panels.reader.isEmpty, name != "cobalt" else { return }
+        guard client != nil, panels.pictures[name] == nil, !panels.reader.isEmpty, name != "cobalt" else { return }
         let reader = panels.reader
-        if let data = try? await client.sleepPicture(named: name, reader: reader), panels.reader == reader {
-            panels.pictures[name] = data
+        if let kept = PictureShelf.read(name, of: reader) {
+            panels.pictures[name] = kept
+            return
+        }
+        guard !panels.picturesWaiting.contains(name) else { return }
+        panels.picturesWaiting.append(name)
+        guard !panels.fetchingPicture else { return }
+        panels.fetchingPicture = true
+        defer { if panels.reader == reader { panels.fetchingPicture = false } }
+        while let client, panels.reader == reader, !panels.picturesWaiting.isEmpty {
+            let next = panels.picturesWaiting.removeFirst()
+            if let data = try? await client.sleepPicture(named: next, reader: reader), panels.reader == reader {
+                panels.pictures[next] = data
+                PictureShelf.keep(data, as: next, of: reader)
+            }
         }
     }
 
@@ -331,16 +360,32 @@ extension Companion {
         panels.jobFor = nil
         panels.jobForSettings = false
         panels.jobForListening = false
+        panels.jobForBackup = false
     }
 
-    private func startPanelJob(_ id: Int, for app: PanelApp?, title: String, listening: Bool = false) {
+    private func startPanelJob(_ id: Int, for app: PanelApp?, title: String, listening: Bool = false, backup: Bool = false) {
         let computer = title.hasPrefix("Stopping") || title.hasPrefix("Pausing") || title.hasPrefix("Resuming")
             || title == "Starting Sync" || title == "Making the score" || title.hasSuffix("Music Stand's models")
         let kind: JobKind = computer ? .computer : .send
         panels.job = FollowedJob(id: id, kind: kind, title: title, volume: nil, began: clock)
         panels.jobFor = app
-        panels.jobForSettings = app == nil
+        panels.jobForSettings = app == nil && !backup
         panels.jobForListening = listening
+        panels.jobForBackup = backup
+    }
+
+    /// Backs up, restores or repairs the Kobo over Wi-Fi: "backup",
+    /// "restore" or "repair". Restore and repair back it up first.
+    public func readerJob(_ action: String) async {
+        guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
+        panels.problem = ""
+        do {
+            let id = try await client.helper("reader", action, reader: panels.reader)
+            let title = action == "backup" ? "Backing up" : action == "restore" ? "Restoring the newest backup" : "Repairing"
+            startPanelJob(id, for: nil, title: title, backup: true)
+        } catch {
+            panels.problem = heard(error).sentence
+        }
     }
 
     /// Reads again what a finished panel job changed.
@@ -367,7 +412,9 @@ extension Companion {
         case .birds: await loadBirds()
         case .syncthing: await loadSync()
         case .flashcards: break
-        case nil: await loadSleep()
+        case nil:
+            await loadLastBackup()
+            await loadSleep()
         }
     }
 
@@ -376,7 +423,7 @@ extension Companion {
         case "frame": return "Sending photos to Frame"
         case "musicstand": return "Sending scores to Music Stand"
         case "wallpaper": return "Sending sleep pictures"
-        default: return "Sending to the reader"
+        default: return "Sending to your Kobo"
         }
     }
 
@@ -392,5 +439,29 @@ extension Companion {
         case (_, "resume"): return "Resuming Sync"
         default: return "Stopping Sync"
         }
+    }
+}
+
+/// Sleep pictures kept on this Mac between launches, a folder per reader.
+///
+/// A picture's name says what it is: Frame's carry a digest of the photo,
+/// and Cobalt's own never change. So a kept picture is shown at once and
+/// the reader is not asked for it again.
+enum PictureShelf {
+    static func folder(of reader: String) -> URL? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let safe = reader.map { $0.isLetter || $0.isNumber ? $0 : "-" }
+        return caches.appendingPathComponent("Cobalt/sleep-pictures/\(String(safe))", isDirectory: true)
+    }
+
+    static func read(_ name: String, of reader: String) -> Data? {
+        guard let folder = folder(of: reader) else { return nil }
+        return try? Data(contentsOf: folder.appendingPathComponent(name))
+    }
+
+    static func keep(_ data: Data, as name: String, of reader: String) {
+        guard let folder = folder(of: reader) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
     }
 }

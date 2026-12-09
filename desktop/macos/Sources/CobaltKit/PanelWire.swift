@@ -68,6 +68,37 @@ public struct SleepSettings: Decodable, Equatable, Sendable {
 }
 
 /// How the reader updates itself, as `kobo updates status --json` gives it.
+/// What an update would bring a Kobo: every release on its channel newer
+/// than its Cobalt, newest first, each with its notes whole.
+public struct ReleaseNotes: Decodable, Equatable, Sendable {
+    public struct Release: Decodable, Equatable, Sendable, Identifiable {
+        public var version: String
+        public var published: String
+        public var url: String
+        /// Markdown, as on the release page.
+        public var notes: String
+        public var id: String { version }
+    }
+
+    /// The Kobo's Cobalt; none when it could not be told.
+    public var installed: String?
+    public var channel: String
+    public var releases: [Release]
+}
+
+/// The newest backup of a Kobo on this Mac, as `kobo backup last` reads it.
+public struct LastBackup: Decodable, Equatable, Sendable {
+    /// When it was taken, as `2026-12-03T23:01:39Z`; none when there is no
+    /// backup yet.
+    public var taken: String?
+    public var bytes: Int
+    public var folder: String?
+
+    public var takenDate: Date? {
+        taken.flatMap { try? Date($0, strategy: .iso8601) }
+    }
+}
+
 public struct UpdateChoices: Decodable, Equatable, Sendable {
     public var cobalt: Bool
     public var apps: Bool
@@ -119,12 +150,13 @@ public struct TimeZoneList: Decodable, Equatable, Sendable {
 /// One photo in Frame.
 public struct FramePhoto: Decodable, Equatable, Sendable, Identifiable {
     public var id: String
-    /// When it was taken, as Frame keeps it.
-    public var taken: String
+    /// When it was taken, in seconds since 1970, as Frame keeps it: from
+    /// the camera's record, or the file's date when there is none.
+    public var taken: Int?
     public var album: String
     public var name: String
 
-    public init(id: String, taken: String, album: String, name: String) {
+    public init(id: String, taken: Int?, album: String, name: String) {
         self.id = id
         self.taken = taken
         self.album = album
@@ -143,7 +175,9 @@ public struct FrameShelf: Decodable, Equatable, Sendable {
         var order: [String] = []
         var held: [String: [FramePhoto]] = [:]
         for photo in photos {
-            let album = photo.album.isEmpty ? "Photos" : photo.album
+            // A photo sent on its own is filed under its own file name,
+            // which is no album at all.
+            let album = photo.album.isEmpty || photo.album == photo.name ? "Photos" : photo.album
             if held[album] == nil { order.append(album) }
             held[album, default: []].append(photo)
         }

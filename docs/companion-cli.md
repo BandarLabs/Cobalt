@@ -154,7 +154,8 @@ running that command:
 | Sync panel: choose folders, start, pause, resume, stop (Mac app) | `kobo sync setup FOLDER --folder vault`, `run`, `status`, `pause`, `resume`, `stop` |
 | Reader settings: sleep (Mac app) | `kobo sleep status`, `kobo sleep stay on`, `kobo sleep after MINUTES` |
 | Reader settings: sleep wallpaper (Mac app) | `kobo wallpaper ls`, `choose NAME`, `add FILE`, `rm NAME`, `border on`, `logo top`, `get NAME --out FILE` |
-| Reader settings: updates (Mac app) | `kobo updates status`, `kobo updates cobalt off`, `apps on`, `channel beta` |
+| Reader settings: backup (Mac app) | `kobo backup last`, `kobo backup`, `kobo restore --yes`, `kobo repair --yes` |
+| Reader settings: updates (Mac app) | `kobo updates status`, `kobo updates notes`, `kobo updates cobalt off`, `apps on`, `channel beta` |
 | Reader settings: time zone (Mac app) | `kobo timezone list`, `status`, `set ZONE`, `clear` |
 
 The ones marked Mac app are in the Mac app's menus, its Reader place, its

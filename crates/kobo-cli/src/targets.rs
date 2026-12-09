@@ -508,7 +508,7 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
     ),
     ReaderCommand::receives("wallpaper", &["get"]),
     ReaderCommand::sends("sleep", &["status", "stay", "after"]),
-    ReaderCommand::sends("updates", &["status", "cobalt", "apps", "channel"]),
+    ReaderCommand::sends("updates", &["status", "notes", "cobalt", "apps", "channel"]),
     ReaderCommand::sends("timezone", &["status", "set", "clear"]),
     ReaderCommand::sends("vault", &["init", "push", "plan", "ingest", "ls", "rm"]),
     ReaderCommand::sends("fieldbook", &["push", "ls"]),

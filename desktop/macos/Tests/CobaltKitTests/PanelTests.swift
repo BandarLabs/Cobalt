@@ -58,6 +58,29 @@ import Testing
         #expect(sleep.wallpaper.logo == "bottom")
     }
 
+    @Test("Release notes are read as kobo updates notes prints them, whole and newest first")
+    func releaseNotesDecode() throws {
+        let notes = try decode(ReleaseNotes.self, """
+        {"channel":"beta","installed":"0.3.63","releases":[{"notes":"- Paperterm shows colours.","published":"2026-12-09T10:00:00Z","url":"https://example.org/65","version":"0.3.65"},{"notes":"","published":"","url":"","version":"0.3.64"}]}
+        """)
+        #expect(notes.installed == "0.3.63")
+        #expect(notes.releases.map(\.version) == ["0.3.65", "0.3.64"])
+        #expect(notes.releases.first?.notes == "- Paperterm shows colours.")
+        let unknown = try decode(ReleaseNotes.self, #"{"channel":"stable","installed":null,"releases":[]}"#)
+        #expect(unknown.installed == nil)
+        #expect(unknown.releases.isEmpty)
+    }
+
+    @Test("The last backup is read as kobo backup last prints it, and a Kobo never backed up has none")
+    func lastBackupDecodes() throws {
+        let backup = try decode(LastBackup.self, #"{"bytes":21852384,"folder":"/b/N1/20261203T230139Z","taken":"2026-12-03T23:01:39Z"}"#)
+        #expect(backup.bytes == 21_852_384)
+        #expect(backup.takenDate == Date(timeIntervalSince1970: 1_796_338_899))
+        let none = try decode(LastBackup.self, #"{"bytes":0,"folder":null,"taken":null}"#)
+        #expect(none.taken == nil)
+        #expect(none.takenDate == nil)
+    }
+
     @Test("A time zone's offset is written the way a clock writes one")
     func offsets() throws {
         let zones = try decode(TimeZoneList.self, """
@@ -66,13 +89,15 @@ import Testing
         #expect(zones.zones.map(\.offset) == ["GMT+5:30", "GMT", "GMT-3:30", ""])
     }
 
-    @Test("Frame's photos are grouped by album in the order the albums first appear")
+    @Test("Frame's photos are grouped by album in the order the albums first appear, and a photo sent alone is in none")
     func albums() throws {
         let shelf = try decode(FrameShelf.self, """
-        {"photos":[{"id":"a","taken":"2024-08-01","album":"Goa","name":"Beach"},{"id":"b","taken":"","album":"","name":"Loose"},{"id":"c","taken":"2024-08-02","album":"Goa","name":"Fort"}]}
+        {"photos":[{"id":"a","taken":1786376612,"album":"Goa","name":"Beach.jpg"},{"id":"b","taken":null,"album":"","name":"Loose.jpg"},{"id":"c","taken":1786612907,"album":"Goa","name":"Fort.jpg"},{"id":"d","taken":1786995969,"album":"harbour.jpg","name":"harbour.jpg"}]}
         """)
         #expect(shelf.albums.map(\.name) == ["Goa", "Photos"])
         #expect(shelf.albums.first?.photos.map(\.id) == ["a", "c"])
+        #expect(shelf.albums.last?.photos.map(\.id) == ["b", "d"])
+        #expect(shelf.photos.first?.taken == 1_786_376_612)
     }
 
     @Test("Vault's notes are counted by the folder they are in, top level first")

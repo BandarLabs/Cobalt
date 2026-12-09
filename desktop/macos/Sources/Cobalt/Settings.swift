@@ -13,12 +13,11 @@ import SwiftUI
 @MainActor
 enum SettingsWindow {
     enum Tab: String, CaseIterable {
-        case general, reader, browsers
+        case general, browsers
 
         var title: String {
             switch self {
             case .general: return "General"
-            case .reader: return "Reader"
             case .browsers: return "Browsers"
             }
         }
@@ -26,7 +25,6 @@ enum SettingsWindow {
         var symbol: String {
             switch self {
             case .general: return "gearshape"
-            case .reader: return "book.closed"
             case .browsers: return "globe"
             }
         }
@@ -48,6 +46,9 @@ enum SettingsWindow {
             // taller than the screen would be a window taller than the
             // screen.
             host.sizingOptions = []
+            // The tab controller names the window after the selected
+            // pane's own title, so each pane has one.
+            host.title = tab.title
             let item = NSTabViewItem(viewController: host)
             item.label = tab.title
             item.identifier = tab.rawValue
@@ -75,7 +76,6 @@ enum SettingsWindow {
         let pane: AnyView
         switch tab {
         case .general: pane = AnyView(SettingsPane(tall: tall) { GeneralSettings() })
-        case .reader: pane = AnyView(SettingsPane(tall: tall) { ReaderSettings() })
         case .browsers: pane = AnyView(SettingsPane(tall: tall) { BrowserSettings() })
         }
         let placed = pane
@@ -102,6 +102,9 @@ private final class SettingsTabs: NSTabViewController {
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        // The window is made before it has a pane to name it after, and
+        // the controller would otherwise leave it Untitled.
+        if let label = tabView.selectedTabViewItem?.label { view.window?.title = label }
         fit()
     }
 

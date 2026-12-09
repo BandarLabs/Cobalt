@@ -119,6 +119,8 @@ enum Scenarios {
         case window
         case connectSheet
         case settings(SettingsWindow.Tab)
+        /// One Kobo's settings sheet, for the Kobo named.
+        case readerSettings(String)
     }
 
     @MainActor
@@ -603,11 +605,11 @@ enum Scenarios {
     private static let panelReads: [String: StandIn.Reply] = [
         "apps": ok(["cobalt_version": "0.3.64", "apps": ["birds", "flashcards", "frame", "lichess", "musicstand", "readeck", "syncthing", "vault"]]),
         "frame": ok(["photos": [
-            ["id": "f1", "taken": "12 Aug 2024", "album": "Goa", "name": "Morning at Palolem"],
-            ["id": "f2", "taken": "12 Aug 2024", "album": "Goa", "name": "Fort Aguada"],
-            ["id": "f3", "taken": "13 Aug 2024", "album": "Goa", "name": "Spice farm"],
-            ["id": "f4", "taken": "2 Mar 2025", "album": "Family", "name": "Grandmother's garden"],
-            ["id": "f5", "taken": "21 Dec 2025", "album": "Family", "name": "Winter lunch"],
+            ["id": "f1", "taken": 1723446000, "album": "Goa", "name": "Morning at Palolem"],
+            ["id": "f2", "taken": 1723446000, "album": "Goa", "name": "Fort Aguada"],
+            ["id": "f3", "taken": 1723532400, "album": "Goa", "name": "Spice farm"],
+            ["id": "f4", "taken": 1740900000, "album": "Family", "name": "Grandmother's garden"],
+            ["id": "f5", "taken": 1766300000, "album": "Family", "name": "Winter lunch"],
         ]]),
         "musicstand": ok(["scores": [
             ["id": "s1", "title": "Gymnopédie No. 1", "pages": 3],
@@ -640,6 +642,21 @@ enum Scenarios {
             ] as [[String: Any]],
         ] as [String: Any]]),
         "updates": ok(["cobalt": true, "apps": true, "channel": "stable"]),
+        "lastbackup": ok(["taken": "2026-11-19T08:30:00Z", "bytes": 21_852_384, "folder": "/Users/owner/.local/share/kobo/backups/N000/20261119T083000Z"]),
+        "notes": ok([
+            "installed": "0.3.37",
+            "channel": "stable",
+            "releases": [
+                [
+                    "version": "0.3.39", "published": "2026-11-22T10:00:00Z", "url": "https://example.org/releases/v0.3.39",
+                    "notes": "Built from the main branch.\n\n- **Wi-Fi on the reader.** Joining a network from Settings no longer drops the saved password.\n- **Light.** Warmth follows the time of day when it is set to.",
+                ],
+                [
+                    "version": "0.3.38", "published": "2026-11-20T10:00:00Z", "url": "https://example.org/releases/v0.3.38",
+                    "notes": "- **Sleep wallpaper.** Pictures sent from a computer can be fitted to the screen or fill it.",
+                ],
+            ] as [[String: Any]],
+        ]),
         "timezone": ok(["zone": ["id": "Asia/Kolkata", "city": "Kolkata", "offset_minutes": 330]]),
         "zones": ok(["zones": [
             ["id": "Europe/London", "city": "London", "offset_minutes": 0],
@@ -787,13 +804,15 @@ enum Scenarios {
                     await store.loadPanelApps()
                     await store.loadSleep()
                     await store.loadUpdates()
+                    await store.loadReleases()
+                    await store.loadLastBackup()
                     await store.loadZones()
                     await store.loadZone()
                     for picture in store.panels.sleep.value?.wallpaper.pictures ?? [] {
                         await store.loadSleepPicture(picture.name)
                     }
                 },
-                surface: .settings(.reader)
+                surface: .readerSettings("Clara")
             ),
             Scenario(
                 name: "settings-reader-unreachable",
@@ -806,7 +825,7 @@ enum Scenarios {
                     await store.loadZones()
                     await store.loadZone()
                 },
-                surface: .settings(.reader)
+                surface: .readerSettings("Clara")
             ),
         ]
     }

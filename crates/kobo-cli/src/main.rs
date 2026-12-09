@@ -53,6 +53,7 @@ mod queue;
 mod readers;
 mod readlater;
 mod receipts;
+mod release_notes;
 mod repair;
 mod report;
 mod restore;
@@ -9614,7 +9615,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
                          The picture the reader shows while it sleeps
   sleep status | stay on|off | after MINUTES  How the reader sleeps
-  updates status | cobalt on|off | apps on|off | channel stable|beta
+  updates status | notes | cobalt on|off | apps on|off | channel stable|beta
                          How the reader updates itself
   timezone status | set ZONE | clear | list  The reader's time zone
   vault init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault

@@ -544,7 +544,7 @@ public final class Companion: ObservableObject {
     /// Looks for every saved reader on this Wi-Fi.
     ///
     /// Asked by itself when the Reader place opens with nothing plugged in,
-    /// at most once a minute, and by Look Again whenever the owner likes. A
+    /// at most once a minute, and by Scan for Devices whenever the owner likes. A
     /// reader that took a new address is found by its serial and saved at
     /// it, so commands and sends reach it again too.
     public func lookForSavedReaders(again: Bool = false) async {
