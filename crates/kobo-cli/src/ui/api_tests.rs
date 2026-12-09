@@ -1159,6 +1159,24 @@ fn each_browser_found_is_listed_with_the_one_step_it_still_needs() {
         .expect("Chrome")
         .clone();
     assert_eq!(chrome["set_up"], true);
+    assert_eq!(chrome["contacted"], false);
+
+    // The extension reaching the host is the step taken in the browser.
+    clip_install::record_contact(
+        &desk.root.join("config"),
+        &[format!("chrome-extension://{}/", clip_install::CHROMIUM_ID)],
+        Some(Browser::Chrome),
+    )
+    .expect("a mark");
+    let listed = page.get("/api/browsers").json();
+    let chrome = listed["browsers"]
+        .as_array()
+        .expect("browsers")
+        .iter()
+        .find(|browser| browser["id"] == "chrome")
+        .expect("Chrome")
+        .clone();
+    assert_eq!(chrome["contacted"], true);
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

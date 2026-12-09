@@ -511,6 +511,21 @@ struct ChromeTests {
         #expect(Chrome.browserState(browser(true, "Chrome: right-click a link and choose Services.\n  A full extension needs a signed app.")) == "Set up")
     }
 
+    @Test("A browser whose extension has reached the kobo command is set up, and an older server never says so")
+    func contactedBrowsers() {
+        let step = "Chrome: open chrome://extensions and pick\n  /Users/me/.config/kobo/clip/extension"
+        func browser(_ fields: [String: Any]) -> Browser {
+            let base: [String: Any] = ["id": "chrome", "title": "Chrome", "step": step]
+            let all = base.merging(fields) { $1 }
+            let json = (try? JSONSerialization.data(withJSONObject: all)) ?? Data()
+            return decoded(String(decoding: json, as: UTF8.self))
+        }
+        #expect(Chrome.browserState(browser(["set_up": true, "contacted": true])) == "Set up")
+        #expect(Chrome.browserState(browser(["set_up": true, "contacted": false])) == "One step left")
+        #expect(browser(["set_up": true]).contacted == false)
+        #expect(Chrome.browserState(browser(["set_up": false, "contacted": true])) == "Not set up")
+    }
+
     @Test("Each browser the server names has an application to take its icon from, and a new one has none")
     func browserIcons() {
         for id in ["chrome", "edge", "brave", "chromium", "firefox", "safari"] {

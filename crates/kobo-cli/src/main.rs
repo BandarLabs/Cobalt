@@ -2625,9 +2625,10 @@ fn update_host(arguments: &[String]) -> Result<(), String> {
     if !status.success() {
         return Err(format!("host update exited with {status}"));
     }
-    // The Safari Quick Action holds its own copy of a script, which an
-    // update does not touch. The new release writes its own over it, where
-    // one is installed.
+    // The Safari Quick Action holds its own copy of a script, and the
+    // browsers' launcher and extension folder are copies too, which an
+    // update does not touch. The new release writes its own over them,
+    // where they are installed.
     let _ = Command::new(root.join("launcher/kobo"))
         .args(["clip", "refresh"])
         .stdout(std::process::Stdio::null())

@@ -87,9 +87,11 @@ public enum Chrome {
 
     /// Where a browser stands, in the two or three words its row has room
     /// for. A browser that has been set up and still wants a folder picked
-    /// in its own window is not finished, and the row says so.
+    /// in its own window is not finished, and the row says so, until its
+    /// extension has reached the kobo command, which only a loaded one can.
     public static func browserState(_ browser: Browser) -> String {
         guard browser.setUp else { return "Not set up" }
+        if browser.contacted { return "Set up" }
         return Advice.browserStep(browser.step, title: browser.title).paths.isEmpty ? "Set up" : "One step left"
     }
 

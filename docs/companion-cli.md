@@ -359,7 +359,8 @@ one click or with Alt+Shift+K, and adds Send page to Kobo, Send link to Kobo
 and Send selection to Kobo to the right-click menu. The extension sends the
 page as you see it, so a page you signed in to read clips as it reads, and a
 notification says Sending to your Kobo, then Landed on your Kobo or Waiting
-for your Kobo. A browser may keep the button in its extensions menu until
+for your Kobo. The toolbar button shows the same with a mark and its
+tooltip, for when the browser's notifications are off. A browser may keep the button in its extensions menu until
 you pin it, and its shortcuts page is where to change the keys.
 
 Install writes the small manifest each browser reads to find `kobo` (in your
@@ -367,7 +368,10 @@ own profile folders, or under `HKEY_CURRENT_USER` on Windows) and copies the
 extension to `~/.config/kobo/clip/extension`, then says the one step left:
 
 - Chrome, Edge, Brave and Chromium: open the browser's extensions page, turn
-  on Developer mode, choose Load unpacked and pick that folder.
+  on Developer mode, choose Load unpacked and pick that folder. The picker
+  hides `.config`: press Cmd+Shift+G on a Mac, or Ctrl+L on Linux, and paste
+  the folder's path. Once the extension is loaded it says hello to `kobo`,
+  and the Cobalt window stops saying there is a step left.
 - Firefox: open `about:debugging#/runtime/this-firefox`, choose Load
   Temporary Add-on and pick `manifest.json` in that folder. Firefox forgets
   it when it restarts, so load it again after a restart.
