@@ -126,11 +126,11 @@ private struct NoReader: View {
         let title = near.map { "\($0) is on Wi-Fi." } ?? "No reader is connected."
         let message = near == nil
             ? "Plug in your Kobo with a cable that carries data and tap Connect on its screen."
-            : "Send reaches it over Wi-Fi. To install or update Cobalt, plug it in with a cable that carries data."
+            : "Send and Cobalt updates reach it over Wi-Fi. Only a first install of Cobalt needs a cable that carries data."
         if store.saved.isEmpty {
             Centred {
                 Masthead(title, message: message) {
-                    ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
+                    shell(near: near)
                 }
                 if !store.reader.notice.isEmpty {
                     Notice(store.reader.notice, kind: .done)
@@ -141,7 +141,7 @@ private struct NoReader: View {
         } else {
             Page {
                 Masthead(title, message: message) {
-                    ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
+                    shell(near: near)
                 }
                 .padding(.top, 28)
                 .padding(.bottom, 4)
@@ -159,6 +159,18 @@ private struct NoReader: View {
                     SavedReaders()
                 }
             }
+        }
+    }
+
+    /// A saved reader found on Wi-Fi is there, with Cobalt on it, so it is
+    /// drawn as a plugged-in one is, showing the launcher. The dashed
+    /// outline is for when no reader can be reached at all.
+    @ViewBuilder
+    private func shell(near: String?) -> some View {
+        if near != nil {
+            ReaderShell(screen: .launcher)
+        } else {
+            ReaderShell(screen: .blank, present: false, width: ReaderShell.absent)
         }
     }
 
