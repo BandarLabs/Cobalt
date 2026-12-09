@@ -135,17 +135,28 @@ const CONTROL_BOX_LETTERS: usize = 240;
 
 /// Class and id spellings of a cookie notice. Matched as text rather than as
 /// words, because a recipe is entitled to a class called `cookie-recipe`.
-const COOKIE_NOTICES: [&str; 5] = [
+///
+/// The `consent-` names are a consent manager's box, which some sites draw
+/// over the story while they wait for an answer; it asks about cookies
+/// without saying the word in its name. `tcf-banner` is the banner of the
+/// advertising industry's consent framework, drawn beside that box.
+const COOKIE_NOTICES: [&str; 11] = [
     "cookie-banner",
     "cookie-notice",
     "cookie-consent",
     "cookiebanner",
     "cookie_notice",
+    "consent-content",
+    "consent-banner",
+    "consent-modal",
+    "consent-dialog",
+    "consent-overlay",
+    "tcf-banner",
 ];
 
 /// Whole lines a page puts between paragraphs that say nothing about the
 /// story. Compared lowercased, without trailing punctuation.
-const FURNITURE_LINES: [&str; 30] = [
+const FURNITURE_LINES: [&str; 32] = [
     "advertisement",
     "advertisements",
     "ad",
@@ -176,6 +187,8 @@ const FURNITURE_LINES: [&str; 30] = [
     "subscribers only",
     "skip past newsletter promotion",
     "after newsletter promotion",
+    "skip to content",
+    "skip to main content",
 ];
 
 /// Phrases in which a publication asks its own reader to pay or sign up.
@@ -3188,6 +3201,14 @@ mod tests {
                 "<p>{PROSE}</p>\n<p>The harbour master stopped short of telling anyone to subscribe now, though the tide tables sold out by noon.</p>\n<figure><img src=\"images/0.jpg\" alt=\"\"/><figcaption>This article appears in the June issue. Subscribe now. Photograph: Jane Doe</figcaption>\n</figure>\n<p>This story is taken from the book Tides.</p>\n<p>{PROSE}</p>\n"
             )
         );
+    }
+
+    #[test]
+    fn a_consent_box_drawn_over_the_story_is_left_out() {
+        let out = written(&format!(
+            r#"<body><p>{PROSE}</p><div class="modal-overlay"><div id="site-consent-content"><div role="heading">Manage privacy preferences</div><p>We and our vendors use cookies to store and access information on a device.</p></div></div><p>{PROSE}</p></body>"#
+        ));
+        assert_eq!(out, format!("<p>{PROSE}</p>\n").repeat(2));
     }
 
     #[test]

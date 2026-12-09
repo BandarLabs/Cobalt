@@ -253,6 +253,33 @@ fn part_children_at_double_breaks(document: &Document, parent: &NodeRef<'_>) {
 /// before extraction: a line or two.
 const NAMED_NOTE_LETTERS: usize = 300;
 
+/// Takes out the boxes a page names as a cookie or consent notice, whatever
+/// their size.
+///
+/// A consent manager draws its box over the story while it waits for an
+/// answer, and a page loaded in a browser is taken with the box still open.
+/// Extraction rewrites the box as plain paragraphs and its name goes with
+/// it, so a news site's story came out as its own lead picture followed by
+/// three paragraphs about vendors and cookies. Its size says nothing: with
+/// every vendor and purpose listed in hidden tabs, one notice held twenty
+/// thousand letters. A box that holds the story's headline, its article or
+/// its main element is left alone, for the site that names its whole page
+/// after the banner it shows.
+fn drop_cookie_notices(document: &Document) {
+    for node in document.select("div, section, aside, dialog, form").nodes() {
+        if !crate::body::names_a_cookie_notice(node) {
+            continue;
+        }
+        if node
+            .descendants_it()
+            .any(|inner| inner.is("article, main, h1"))
+        {
+            continue;
+        }
+        node.remove_from_parent();
+    }
+}
+
 /// Takes out the small boxes of words a page names as furniture.
 ///
 /// The rebuild leaves these out by their names, and it never saw them. A
@@ -887,6 +914,7 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     let deks = find_deks(&document);
     let headlines = find_headlines(&document);
     drop_named_notes(&document);
+    drop_cookie_notices(&document);
     let lead_figure = find_lead_figure(&document);
     let mut readability = Readability::with_document(document, Some(page), Some(config))
         .map_err(|error| refusal(&error))?;
@@ -1314,6 +1342,19 @@ mod tests {
         );
         let article = extract(&html, "https://example.org/tides").expect("an article");
         assert_eq!(article.dek, None);
+    }
+
+    #[test]
+    fn a_consent_box_left_open_over_the_story_is_taken_out_before_extraction() {
+        let html = format!(
+            r#"<html><head><title>Tides</title></head><body><h1>Tides</h1>
+            <article><p>{SENTENCES}</p><p>{SENTENCES}</p></article>
+            <div class="modal-overlay"><div id="site-consent-content"><div role="heading">Manage privacy preferences</div>
+            <p class="modal-description">We and our vendors use cookies and similar methods to store and access information on a device and process personal data for advertising, measurement, audience research and services development.</p></div></div></body></html>"#
+        );
+        let article = extract(&html, "https://example.org/tides").expect("an article");
+        assert!(!article.content.contains("vendors"), "{}", article.content);
+        assert!(!article.content.contains("privacy preferences"));
     }
 
     #[test]
