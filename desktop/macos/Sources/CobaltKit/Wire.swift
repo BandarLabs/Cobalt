@@ -536,17 +536,22 @@ public struct Browser: Decodable, Equatable, Sendable, Identifiable {
     public var id: String
     public var title: String
     public var setUp: Bool
+    /// Whether the extension in this browser has reached the kobo command,
+    /// which is the only sign that the step in the browser was taken. A
+    /// server from before it was told is read as not yet.
+    public var contacted: Bool
     /// The one thing left to do in the browser itself, as the command
     /// prints it. Empty when nothing is left.
     public var step: String
 
-    enum CodingKeys: String, CodingKey { case id, title, setUp, step }
+    enum CodingKeys: String, CodingKey { case id, title, setUp, contacted, step }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? id
         setUp = try container.decodeIfPresent(Bool.self, forKey: .setUp) ?? false
+        contacted = try container.decodeIfPresent(Bool.self, forKey: .contacted) ?? false
         step = try container.decodeIfPresent(String.self, forKey: .step) ?? ""
     }
 }

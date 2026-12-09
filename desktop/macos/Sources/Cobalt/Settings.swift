@@ -312,7 +312,7 @@ private struct BrowserSection: View {
                 BrowserLabel(browser: browser)
                 Text(Chrome.browserState(browser))
             }
-            if browser.setUp, !step.instruction.isEmpty {
+            if browser.setUp, !browser.contacted, !step.instruction.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Prose(step.paths.isEmpty ? step.instruction : "One step is left, in \(browser.title) itself. \(step.instruction)")
                     ForEach(step.paths, id: \.self) { path in
@@ -330,6 +330,13 @@ private struct BrowserSection: View {
                             }
                             .controlSize(.small)
                             .accessibilityLabel("Copy the folder’s path")
+                            // The folder is under a hidden one, so the
+                            // browser's picker does not list it. Finder
+                            // shows it once it is selected there.
+                            Button("Show in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                            }
+                            .controlSize(.small)
                         }
                     }
                     ForEach(step.notes, id: \.self) { note in

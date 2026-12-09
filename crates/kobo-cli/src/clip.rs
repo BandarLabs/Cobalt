@@ -93,7 +93,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         Some(("install", rest)) => return super::clip_install::install(rest),
         Some(("uninstall", rest)) => return super::clip_install::uninstall(rest),
         // Not in the usage: `kobo update` runs it with the new release.
-        Some(("refresh", _)) => return super::clip_install::refresh_safari_service().map(|_| ()),
+        Some(("refresh", _)) => return super::clip_install::refresh_installed().map(|_| ()),
         _ => {}
     }
     let notify = arguments.iter().any(|word| word == "--notify");

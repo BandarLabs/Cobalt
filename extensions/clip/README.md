@@ -10,7 +10,9 @@ Kobo as a clean article. There are three ways to send the page you are on:
 
 A notification follows the article as it goes: Sending to your Kobo, then
 Landed on your Kobo, or Waiting for your Kobo when the reader is asleep, or
-the reason it could not be sent.
+the reason it could not be sent. The toolbar button says the same, for a
+computer with the browser's notifications turned off: a mark on the button
+while it goes and for a few seconds after, and the sentence in its tooltip.
 
 A browser may keep a new extension's button in its extensions menu until you
 pin it to the toolbar. The shortcut is a suggestion the browser may decline
@@ -35,7 +37,9 @@ Install tells the browser where `kobo` is and copies this folder to
 `~/.config/kobo/clip/extension`. Then, once:
 
 - Chrome, Edge, Brave and Chromium: open the extensions page, turn on
-  Developer mode, choose Load unpacked and pick that folder.
+  Developer mode, choose Load unpacked and pick that folder. The picker
+  hides `.config`, so press Cmd+Shift+G on a Mac, or Ctrl+L on Linux, and
+  paste the folder's path.
 - Firefox: open `about:debugging#/runtime/this-firefox`, choose Load
   Temporary Add-on and pick `manifest.json` in that folder. Firefox forgets
   a temporary add-on when it restarts.
