@@ -603,6 +603,8 @@ const SEND_USAGE: &str = concat!(
     "--to APP chooses the app yourself, for a file more than one app opens.\n",
     "--to books sends a PDF or a Markdown file to Books as a document. Books\n",
     "lists a PDF or a Kobo EPUB, and the Kobo's own reader opens it.\n",
+    "A file sent to Books under the name of one already there replaces it,\n",
+    "and the same file sent again is left as it is.\n",
     "--replace sends to an app that keeps one thing at a time (Panels keeps\n",
     "one comic) without asking first.\n",
     "--preview renders or checks the file on this computer; nothing is sent.\n",
