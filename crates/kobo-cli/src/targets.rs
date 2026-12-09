@@ -506,7 +506,10 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
         "wallpaper",
         &["ls", "add", "choose", "border", "logo", "rm"],
     ),
+    ReaderCommand::receives("wallpaper", &["get"]),
     ReaderCommand::sends("sleep", &["status", "stay", "after"]),
+    ReaderCommand::sends("updates", &["status", "notes", "cobalt", "apps", "channel"]),
+    ReaderCommand::sends("timezone", &["status", "set", "clear"]),
     ReaderCommand::sends("vault", &["init", "push", "plan", "ingest", "ls", "rm"]),
     ReaderCommand::sends("fieldbook", &["push", "ls"]),
     ReaderCommand::receives("fieldbook", &["export"]),
@@ -525,6 +528,11 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
     ReaderCommand::sends("secret", &["set", "list", "remove"]),
     ReaderCommand::sends("trust", &["set", "list", "remove"]),
     ReaderCommand::sends("sync", &["setup"]),
+    // Over the cable by default; over Wi-Fi only when a reader is named.
+    ReaderCommand {
+        defaults: false,
+        ..ReaderCommand::receives("apps", &["installed"])
+    },
     ReaderCommand::receives("export", &[]).help_when_bare(),
     ReaderCommand {
         flags: Flags::Reader,

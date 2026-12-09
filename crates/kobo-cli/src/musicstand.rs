@@ -562,10 +562,28 @@ fn push(arguments: &[String], plan_only: bool) -> Result<(), String> {
 }
 
 fn list(arguments: &[String]) -> Result<(), String> {
-    let manifest = match parse_target(arguments)? {
+    let (as_json, arguments) = super::take_json(arguments);
+    let manifest = match parse_target(&arguments)? {
         Target::Device(host) => read_manifest(&host)?,
         Target::Sim => read_local_manifest()?,
     };
+    if as_json {
+        let scores: Vec<serde_json::Value> = manifest
+            .scores
+            .iter()
+            .map(|score| serde_json::json!({ "id": score.id, "title": score.title, "pages": score.pages }))
+            .collect();
+        let failures: Vec<serde_json::Value> = manifest
+            .failures
+            .iter()
+            .map(|failure| serde_json::json!({ "input": failure.input, "reason": failure.reason }))
+            .collect();
+        crate::console::Console::print_json(
+            "musicstand ls",
+            &serde_json::json!({ "scores": scores, "failures": failures }),
+        );
+        return Ok(());
+    }
     if manifest.scores.is_empty() {
         println!("The Music Stand shelf is empty.");
     }

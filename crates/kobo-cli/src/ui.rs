@@ -51,6 +51,7 @@
 //! [`server`], and each has a test that sees it refuse.
 
 mod api;
+mod companions;
 // The saved readers are renamed and forgotten by the same functions from
 // `kobo readers` as from the window, so the two cannot come to differ.
 pub(crate) mod arrival;
