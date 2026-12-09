@@ -120,13 +120,13 @@ final class PageLoad: NSObject, WKNavigationDelegate {
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
     ) {
-        // Only the page's own answer counts: a frame inside it, an
-        // advertisement say, may fail without the page being missing.
-        let code = navigationResponse.isForMainFrame
-            ? (navigationResponse.response as? HTTPURLResponse)?.statusCode
-            : nil
         MainActor.assumeIsolated {
-            if let code { self.status = code }
+            // Only the page's own answer counts: a frame inside it, an
+            // advertisement say, may fail without the page being missing.
+            if navigationResponse.isForMainFrame,
+               let code = (navigationResponse.response as? HTTPURLResponse)?.statusCode {
+                self.status = code
+            }
             decisionHandler(.allow)
         }
     }
