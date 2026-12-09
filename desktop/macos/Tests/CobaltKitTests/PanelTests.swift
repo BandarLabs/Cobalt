@@ -16,6 +16,37 @@ import Testing
         #expect(PanelApp.shown(for: []).isEmpty)
     }
 
+    @Test("A score is found in the job's text as kobo musicstand score --json prints it, after the lines it says first")
+    func madeScoreFromJob() throws {
+        let text = """
+        Listening for the notes in /tmp/drop-1/melody.wav…
+        Drawing the pages…
+        {"command":"musicstand score","data":{"bars":5,"beats_per_bar":4,"bpm":99.5,"folder":"/tmp/drop-2/Melody band","key":"G major","midi":"/tmp/drop-2/Melody band/Melody band.mid","musicxml":"/tmp/drop-2/Melody band/Melody band.musicxml","notes":11,"pages":["/tmp/drop-2/Melody band/page-01.png"],"parts":["electric piano"],"title":"Melody band"},"version":1}
+
+        """
+        let made = try #require(MadeScore.from(jobText: text))
+        #expect(made.title == "Melody band")
+        #expect(made.pages.count == 1)
+        #expect(made.parts == ["electric piano"])
+        #expect(made.summary == "G major, 4/4, 99.5 beats a minute, 5 bars")
+        #expect(MadeScore.from(jobText: "kobo: no notes were heard; try a louder or longer recording\n") == nil)
+        #expect(MadeScore.from(jobText: #"{"command":"musicstand models","data":{"solo":true,"band":false,"folder":"/x"},"version":1}"#) == nil)
+    }
+
+    @Test("Whether the score models are installed is read as kobo musicstand models status prints it")
+    func scoreModelsDecode() throws {
+        let models = try decode(ScoreModels.self, #"{"band":false,"folder":"/Users/owner/.local/share/kobo/musicstand-models","solo":true}"#)
+        #expect(models.solo && !models.band)
+    }
+
+    @Test("Music Stand's setup jobs are named for what they do to the models")
+    @MainActor
+    func modelsJobTitles() {
+        #expect(Companion.helperTitle(.musicstand, "models") == "Installing Music Stand's models")
+        #expect(Companion.helperTitle(.musicstand, "remove-models") == "Removing Music Stand's models")
+        #expect(Companion.helperTitle(.birds, "listen") == "Starting the Birds listener")
+    }
+
     @Test("Sleep settings are read as kobo sleep status prints them")
     func sleepDecodes() throws {
         let sleep = try decode(SleepSettings.self, """

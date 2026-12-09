@@ -48,6 +48,8 @@ extension EnvironmentValues {
 struct PanelJobRow: View {
     @EnvironmentObject private var store: Companion
     var forSettings = false
+    /// Music Stand has two places that start jobs; each row shows its own.
+    var forListening = false
     var forBackup = false
     @Environment(\.panelApp) private var app
 
@@ -55,6 +57,7 @@ struct PanelJobRow: View {
         guard let job = store.panels.job else { return nil }
         if forSettings { return store.panels.jobForSettings ? job : nil }
         if forBackup { return store.panels.jobForBackup ? job : nil }
+        guard store.panels.jobForListening == forListening else { return nil }
         return store.panels.jobFor == app ? job : nil
     }
 
@@ -357,6 +360,7 @@ private struct MusicStandPanel: View {
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
             }
+            ListenSection()
             Section("On Your Kobo") {
                 if let shelf = store.panels.scores.value {
                     if shelf.scores.isEmpty {

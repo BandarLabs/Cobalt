@@ -301,6 +301,11 @@ pub const ROUTES: &[Route] = &[
         handle: companions::helper,
     },
     Route {
+        method: "POST",
+        path: "/api/musicstand/score",
+        handle: companions::score,
+    },
+    Route {
         method: "GET",
         path: "/api/job",
         handle: job,

@@ -60,6 +60,43 @@ reader, or `--sim` to try a command on the simulator.
 
 Only send scores you have the right to use.
 
+## Scores from a recording
+
+`kobo musicstand score` writes a score from a recording or a MIDI file, into a
+folder you can send as it is:
+
+```sh
+kobo musicstand models install           # once, about 360 MB
+kobo musicstand score take.wav --title "Evening Song"
+kobo musicstand push "Evening Song"
+```
+
+- A recording is heard by basic-pitch, which hears one instrument or voice.
+  `--band` hears a whole band instead, one part per instrument, with dettato;
+  install it with `kobo musicstand models install --band` (about 740 MB more,
+  and about 120 MB of weights the first time it runs).
+- `kobo` finds the beat, the bars and the key itself, and Verovio draws the
+  pages. A melody goes on one staff, anything wider on two.
+- With a band, `--part all` (the default) puts every part on two staves like a
+  piano, `--part melody` keeps the top line, and `--part NAME` one instrument.
+  The command lists the parts it heard.
+- `--tempo BPM` sets the beat when it was read wrong.
+- Beside the pages are the MusicXML, for any notation program, and the MIDI
+  that was heard. A push sends only the pages.
+- Scores of a whole band are a starting point, not an engraving; expect to
+  correct them.
+
+The models are not part of Cobalt. They are installed only when you ask, in a
+Python environment of their own under `~/.local/share/kobo/musicstand-models`
+(`KOBO_MUSICSTAND_MODELS` moves it), and `kobo musicstand models remove`
+deletes it. The Mac app's Music Stand panel does the same from its Listen
+section, and records from the microphone or from what the Mac is playing
+(macOS 14.2 or later) for it.
+
+dettato's code and weights are Apache-2.0, but some of the music its band and
+drum parts learned from is licensed for non-commercial use only. Use `--band`
+for your own practice, not for scores you sell.
+
 ## Permissions
 
 - `keep-awake`: keeps the screen on while a score is open.

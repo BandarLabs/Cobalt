@@ -146,6 +146,8 @@ running that command:
 | See which apps a reader has over Wi-Fi, for the app panels (Mac app) | `kobo apps installed --reader NAME --json` |
 | Frame panel: list, send and remove photos (Mac app) | `kobo frame ls`, `push FOLDER --fit crop --album NAME`, `rm ID` |
 | Music Stand panel: list, send and remove scores (Mac app) | `kobo musicstand ls`, `push FILE...`, `rm ID` |
+| Music Stand panel: make a score from a recording (Mac app) | `kobo musicstand score RECORDING --title TITLE --band --part PART` |
+| Music Stand panel: set up or remove the models that hear notes (Mac app) | `kobo musicstand models status`, `install --band`, `remove` |
 | Vault panel: find notes folders, compare, send and list notes (Mac app) | `kobo vault find`, `plan FOLDER`, `push FOLDER --exclude NAME`, `ls` |
 | Flashcards panel: import a deck (Mac app) | `kobo send DECK.apkg` |
 | Birds panel: listen to a station, see how it goes, stop (Mac app) | `kobo birds listen --source URL`, `status`, `stop` |
@@ -450,7 +452,7 @@ unless you name another target.
 | [Fieldbook](../apps/fieldbook/README.md) | `kobo fieldbook new`, `inspect`, `photos`, `push`, `ls`, `export` | Prepares field packs and fetches checklists |
 | [Flashcards](../apps/flashcards/README.md) | `kobo flashcards import`, `verify`, `preview`, `push`, `stage`, `status`, `export-review-log` | Converts Anki packages and sends them over Wi-Fi or USB |
 | [Frame](../apps/frame/README.md) | `kobo frame preview`, `init`, `plan`, `push`, `restore`, `ls`, `rm` | Prepares and sends photo albums |
-| [Music Stand](../apps/musicstand/README.md) | `kobo musicstand init`, `plan`, `push`, `ls`, `rm` | Sends scores from PDF or images |
+| [Music Stand](../apps/musicstand/README.md) | `kobo musicstand init`, `plan`, `push`, `ls`, `rm`, `score`, `models` | Sends scores from PDF or images, and writes scores from recordings |
 | [Needles](../apps/needles/README.md) | `kobo needles setup`, `converter`, `preview`, `prepare`, `push` | Converts and sends knitting patterns |
 | [Nonograms](../apps/nonograms/README.md) | `kobo nonograms preview`, `push` | Turns photos into puzzles |
 | [Panels](../apps/panels/README.md) | `kobo panels inspect`, `preview`, `push` | Checks and sends CBZ comics |

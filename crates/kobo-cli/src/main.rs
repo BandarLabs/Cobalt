@@ -9611,7 +9611,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   send FILE [--to APP] [--replace] [--later]  Send a file to the app that opens it;
                          a book waits for a reader that is asleep
   frame init | push PHOTOS [--fit crop|pad] | plan | restore | ls | rm ID   Photos for Frame
-  musicstand init | push SCORE.pdf | plan | ls | rm ID  Scores for Music Stand
+  musicstand init | push SCORE.pdf | plan | ls | rm ID | score RECORDING | models  Scores for Music Stand
   wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
                          The picture the reader shows while it sleeps
   sleep status | stay on|off | after MINUTES  How the reader sleeps

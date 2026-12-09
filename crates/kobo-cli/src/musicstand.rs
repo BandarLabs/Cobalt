@@ -1,6 +1,11 @@
 //! Owner-attended Music Stand shelf management: prepare scores on the host
 //! and publish them over the already-paired SSH channel or into the simulator.
 
+#[path = "musicstand_notation.rs"]
+mod notation;
+#[path = "musicstand_score.rs"]
+mod score;
+
 use kobo_music_host::{
     decode_page, digest, plan, ImportFailure, IncomingScore, Manifest, Panel, Push, MANIFEST,
     MAX_SCORES,
@@ -30,6 +35,12 @@ const USAGE: &str = concat!(
                      \x20      kobo musicstand init ",
     crate::targets::target_choice!(),
     "\n\
+                     \x20      kobo musicstand score RECORDING|MIDI [--title TITLE] [--band] [--part PART] [--json]\n\
+                     \x20      kobo musicstand models status|install [--band]|remove\n\
+                     \n\
+                     score hears the notes in a recording, or reads a MIDI file, and draws\n\
+                     the score's pages into a folder to push; models installs what it needs.\n\
+                     kobo musicstand score --help and kobo musicstand models --help say more.\n\
                      \n\
                      A SCORE is a PDF, a PNG or JPEG page, or a folder. Each PDF in a\n\
                      folder becomes its own score; the page images directly in a\n\
@@ -52,6 +63,17 @@ enum Target {
 }
 
 pub fn command(arguments: &[String]) -> Result<(), String> {
+    match arguments.first().map(String::as_str) {
+        Some("score") if arguments.len() == 1 || super::wants_help(&arguments[1..]) => {
+            return super::print_command_help(score::SCORE_USAGE);
+        }
+        Some("models") if arguments.len() == 1 || super::wants_help(&arguments[1..]) => {
+            return super::print_command_help(score::MODELS_USAGE);
+        }
+        Some("score") => return score::score_command(&arguments[1..]),
+        Some("models") => return score::models_command(&arguments[1..]),
+        _ => {}
+    }
     if super::wants_help(arguments) {
         return super::print_command_help(USAGE);
     }

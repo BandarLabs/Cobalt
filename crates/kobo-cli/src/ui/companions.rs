@@ -102,6 +102,11 @@ const QUESTIONS: &[Question] = &[
         words: &["vault", "find"],
         of_reader: false,
     },
+    Question {
+        name: "scoremodels",
+        words: &["musicstand", "models", "status"],
+        of_reader: false,
+    },
 ];
 
 /// The command line for a question, with `--json` and the reader.
@@ -610,6 +615,8 @@ fn station(value: &str) -> Option<&str> {
 /// - Birds: `listen` with `source`, `stop`.
 /// - Sync: `setup` with `folder` and `which` (vault, frame, books or out),
 ///   `run`, `stop`, `pause`, `resume`.
+/// - Music Stand: `models`, with `band` for the band model too, and
+///   `remove-models`.
 pub fn helper(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let body = match request.json() {
         Ok(body) => body,
@@ -695,9 +702,96 @@ pub fn helper(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
             };
             (Kind::Computer, title, words(&["sync", action]))
         }
+        ("musicstand", "models") => {
+            let band = body.get("band").and_then(Value::as_bool) == Some(true);
+            let mut line = words(&["musicstand", "models", "install"]);
+            if band {
+                line.push("--band".to_owned());
+            }
+            (Kind::Computer, "Installing Music Stand's models", line)
+        }
+        ("musicstand", "remove-models") => (
+            Kind::Computer,
+            "Removing Music Stand's models",
+            words(&["musicstand", "models", "remove"]),
+        ),
         _ => return bad("The window cannot do that."),
     };
     start_command(shared, kind, title, None, line, None, || {})
+}
+
+/// A score's title as the page gives it: the name of the folder its pages
+/// go in, so one line with nothing a folder name cannot hold.
+fn score_title(value: &str) -> Option<&str> {
+    album_name(value).filter(|title| !title.starts_with('.') && !title.contains(['/', '\\', ':']))
+}
+
+/// The command line that makes a score from the recording in `drop`, into
+/// a folder named after the title inside the empty drop folder `into`.
+fn score_line(scratch: &Path, body: &Value) -> Result<(Vec<String>, PathBuf), &'static str> {
+    let Some((recording, entries)) = dropped(scratch, text(body, "drop")) else {
+        return Err("Record or choose the music again.");
+    };
+    let [file] = entries.as_slice() else {
+        return Err("Choose one recording at a time.");
+    };
+    let into = text(body, "into")
+        .and_then(|name| drop_folder(scratch, name))
+        .filter(|folder| fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none()))
+        .ok_or("Make the score again.")?;
+    let title = text(body, "title")
+        .and_then(score_title)
+        .ok_or("A title is one line of up to 60 characters, without slashes or colons.")?;
+    let mut line = vec![
+        "musicstand".to_owned(),
+        "score".to_owned(),
+        file.clone(),
+        "--title".to_owned(),
+        title.to_owned(),
+        "--out".to_owned(),
+        into.join(title).display().to_string(),
+        "--json".to_owned(),
+    ];
+    if body.get("band").and_then(Value::as_bool) == Some(true) {
+        line.push("--band".to_owned());
+    }
+    if let Some(part) = text(body, "part").filter(|part| *part != "all") {
+        line.extend([
+            "--part".to_owned(),
+            album_name(part)
+                .ok_or("Choose a part the score heard.")?
+                .to_owned(),
+        ]);
+    }
+    Ok((line, recording))
+}
+
+/// `POST /api/musicstand/score`: makes a score from a recording, as a job.
+///
+/// `{drop, into, title, band, part}`. The recording is the one file in the
+/// drop folder `drop`, which goes once the job ends. The pages go into a
+/// folder named after the title in `into`, a second, empty drop folder, so
+/// that the window can show them and then send `into` with a push.
+pub fn score(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let (line, recording) = match score_line(&shared.machine.scratch, &body) {
+        Ok(found) => found,
+        Err(why) => return bad(why),
+    };
+    start_command(
+        shared,
+        Kind::Computer,
+        "Making the score",
+        None,
+        line,
+        None,
+        move || {
+            let _ = fs::remove_dir_all(recording);
+        },
+    )
 }
 
 #[cfg(test)]
@@ -788,6 +882,33 @@ mod tests {
         if let Some(home) = kobo_abi::home_directory() {
             assert!(owner_folder(&home.display().to_string()).is_err());
         }
+    }
+
+    #[test]
+    fn a_score_is_made_from_one_recording_into_an_empty_folder_under_a_plain_title() {
+        let scratch = std::env::temp_dir().join(format!("kobo-score-test-{}", std::process::id()));
+        let recording = fresh_folder(&scratch, "drop");
+        let into = fresh_folder(&scratch, "drop");
+        fs::create_dir_all(&recording).unwrap();
+        fs::create_dir_all(&into).unwrap();
+        fs::write(recording.join("take.wav"), b"RIFF").unwrap();
+        let name = |folder: &Path| folder.file_name().unwrap().to_string_lossy().into_owned();
+        let body = |title: &str, part: &str| json!({"drop": name(&recording), "into": name(&into), "title": title, "band": true, "part": part});
+        let (line, _) = score_line(&scratch, &body("Air on G", "melody")).expect("made");
+        assert_eq!(&line[..2], ["musicstand", "score"]);
+        assert!(line.contains(&"--band".to_owned()) && line.contains(&"melody".to_owned()));
+        assert!(line.iter().any(|word| word.ends_with("/Air on G")));
+        let (all, _) = score_line(&scratch, &body("Air", "all")).expect("made");
+        assert!(!all.contains(&"--part".to_owned()));
+        for hostile in ["../x", "a/b", ".hidden", "--out", ""] {
+            assert!(
+                score_line(&scratch, &body(hostile, "all")).is_err(),
+                "{hostile}"
+            );
+        }
+        fs::write(into.join("left"), b"").unwrap();
+        assert!(score_line(&scratch, &body("Air", "all")).is_err());
+        let _ = fs::remove_dir_all(&scratch);
     }
 
     #[test]
