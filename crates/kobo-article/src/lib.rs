@@ -364,8 +364,9 @@ pub fn fetch_page(address: &str, fetch: &dyn Fetch) -> Result<WebPage, Refusal> 
 ///
 /// The two widget class names are for sites that put a picture puzzle in a
 /// page of their own: the page names only the site, and one paragraph says
-/// why the puzzle is there.
-const CHECK_MARKS: [&str; 12] = [
+/// why the puzzle is there. The last is the path a check that has the
+/// browser work out a sum loads its script from, served by the site itself.
+const CHECK_MARKS: [&str; 13] = [
     "<title>just a moment...</title>",
     "cf-chl",
     "challenge-platform",
@@ -378,6 +379,7 @@ const CHECK_MARKS: [&str; 12] = [
     "captcha-delivery.com",
     "g-recaptcha",
     "h-captcha",
+    "/.within.website/",
 ];
 
 /// The most readable text a check for people carries: a line or two, and a
@@ -1213,6 +1215,17 @@ mod tests {
         }
         article.push_str("<form><div class=\"g-recaptcha\"></div></form></body></html>");
         assert!(!is_a_check_for_people(&article));
+    }
+
+    /// A check that has the browser work out a sum, served from the site's
+    /// own address, is a check like any other.
+    #[test]
+    fn a_page_that_sets_the_browser_a_sum_is_a_check_for_people() {
+        let check = "<html><head><title>A quick browser check</title><script type=\"module\" \
+                     src=\"/.within.website/x/static/js/main.mjs\"></script></head><body>\
+                     <h1>A quick browser check</h1><p>Your browser is given a sum to work out, \
+                     which takes a few seconds, and then the page opens.</p></body></html>";
+        assert!(is_a_check_for_people(check));
     }
 
     /// A long article that happens to mention a captcha is not taken for one.
