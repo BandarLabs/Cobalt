@@ -26,6 +26,10 @@ final class PageLoad: NSObject, WKNavigationDelegate {
     private let window: NSWindow
     private var failure: String?
     private var finished = false
+    /// The HTTP status of the last page the window itself moved to, so a
+    /// page that says "not found" is reported as missing rather than handed
+    /// back as if it were the article.
+    private var status: Int?
 
     private init(width: CGFloat, height: CGFloat) {
         let configuration = WKWebViewConfiguration()
@@ -53,7 +57,8 @@ final class PageLoad: NSObject, WKNavigationDelegate {
     }
 
     /// Loads `address`, writes the finished page to `output`, and prints the
-    /// address it finally came from. Answers the exit status.
+    /// address it finally came from, then `status N` with the HTTP status the
+    /// page came with when it came over HTTP. Answers the exit status.
     static func run(address: URL, into output: URL) async -> Int32 {
         let load = PageLoad(width: 1280, height: 1600)
         load.view.load(URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: limit))
@@ -104,10 +109,27 @@ final class PageLoad: NSObject, WKNavigationDelegate {
             return 4
         }
         print(view.url?.absoluteString ?? "")
+        if let status { print("status \(status)") }
         return 0
     }
 
     // MARK: - WKNavigationDelegate
+
+    nonisolated func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            // Only the page's own answer counts: a frame inside it, an
+            // advertisement say, may fail without the page being missing.
+            if navigationResponse.isForMainFrame,
+               let code = (navigationResponse.response as? HTTPURLResponse)?.statusCode {
+                self.status = code
+            }
+            decisionHandler(.allow)
+        }
+    }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         MainActor.assumeIsolated { self.finished = true }

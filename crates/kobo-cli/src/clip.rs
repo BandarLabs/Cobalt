@@ -364,7 +364,15 @@ fn page_in_a_browser(address: &str) -> Option<Result<(String, String), String>> 
     eprintln!("Loading it the way a browser would");
     let out = std::env::temp_dir().join(format!("kobo-page-{}.html", std::process::id()));
     let _ = fs::remove_file(&out);
-    let answer = run_page_reader(&reader, address, &out);
+    let answer = run_page_reader(&reader, address, &out).and_then(|said| {
+        let (ended_at, status) = page_reader_answer(&said);
+        match status {
+            Some(code) if is_missing(code) => Err(format!(
+                "the site answers that there is no page at this address ({code})"
+            )),
+            _ => Ok(ended_at),
+        }
+    });
     let page = answer.and_then(|ended_at| {
         let bytes =
             fs::read(&out).map_err(|error| format!("its page could not be read: {error}"))?;
@@ -378,6 +386,28 @@ fn page_in_a_browser(address: &str) -> Option<Result<(String, String), String>> 
     });
     let _ = fs::remove_file(&out);
     Some(page)
+}
+
+/// The address a page ended at and the HTTP status it came with, from what
+/// the page reader printed: the address on its first line, and `status N`
+/// on a later one. An app from before the status was printed says only the
+/// address, and its page is taken as it always was.
+fn page_reader_answer(said: &str) -> (String, Option<u16>) {
+    let mut lines = said.lines().map(str::trim);
+    let ended_at = lines.next().unwrap_or_default().to_owned();
+    let status = lines.find_map(|line| line.strip_prefix("status ")?.trim().parse().ok());
+    (ended_at, status)
+}
+
+/// Whether a status says the page is not there: not found, or gone for good.
+///
+/// A browser draws the site's own "page not found" page as readily as an
+/// article, and that page has a headline and a paragraph, so it was cut into
+/// a book that said only that the page was missing. Other errors are left
+/// alone: a site that refuses anything but a browser, or that sends its
+/// check for people with an error status, still has the article behind it.
+fn is_missing(status: u16) -> bool {
+    matches!(status, 404 | 410)
 }
 
 /// The program that loads a page as a browser would, when there is one.
@@ -868,6 +898,28 @@ fn size(bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_page_reader_answer_is_read_with_and_without_a_status() {
+        assert_eq!(
+            super::page_reader_answer("https://example.org/a\nstatus 404\n"),
+            ("https://example.org/a".to_owned(), Some(404))
+        );
+        assert_eq!(
+            super::page_reader_answer("https://example.org/a\n"),
+            ("https://example.org/a".to_owned(), None)
+        );
+        assert_eq!(super::page_reader_answer(""), (String::new(), None));
+    }
+
+    #[test]
+    fn only_not_found_and_gone_count_as_a_missing_page() {
+        assert!(super::is_missing(404));
+        assert!(super::is_missing(410));
+        for code in [200, 301, 403, 429, 503] {
+            assert!(!super::is_missing(code), "{code}");
+        }
+    }
+
     use super::*;
 
     fn words(line: &str) -> Vec<String> {
