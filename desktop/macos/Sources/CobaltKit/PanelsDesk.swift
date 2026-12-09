@@ -51,6 +51,9 @@ public struct PanelsDesk: Equatable, Sendable {
     /// True for a job that is Settings' rather than a panel's: sending
     /// sleep pictures.
     public var jobForSettings = false
+    /// The job is a backup, restore or repair of the Kobo.
+    public var jobForBackup = false
+    public var lastBackup = Reading<LastBackup>()
 
     public init() {}
 }
@@ -132,6 +135,7 @@ extension Companion {
     public func loadSleep() async { await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer } }
     public func loadUpdates() async { await ask(\.updates, "updates") { (answer: UpdateChoices) in answer } }
     public func loadReleases() async { await ask(\.releases, "notes") { (answer: ReleaseNotes) in answer } }
+    public func loadLastBackup() async { await ask(\.lastBackup, "lastbackup") { (answer: LastBackup) in answer } }
     public func loadZone() async { await ask(\.zone, "timezone") { (answer: ReaderTimeZone) in answer } }
     public func loadFrame() async { await ask(\.frame, "frame") { (answer: FrameShelf) in answer } }
     public func loadScores() async { await ask(\.scores, "musicstand") { (answer: ScoreShelf) in answer } }
@@ -292,13 +296,29 @@ extension Companion {
         panels.job = nil
         panels.jobFor = nil
         panels.jobForSettings = false
+        panels.jobForBackup = false
     }
 
-    private func startPanelJob(_ id: Int, for app: PanelApp?, title: String) {
+    private func startPanelJob(_ id: Int, for app: PanelApp?, title: String, backup: Bool = false) {
         let kind: JobKind = title.hasPrefix("Stopping") || title.hasPrefix("Pausing") || title.hasPrefix("Resuming") || title == "Starting Sync" ? .computer : .send
         panels.job = FollowedJob(id: id, kind: kind, title: title, volume: nil, began: clock)
         panels.jobFor = app
-        panels.jobForSettings = app == nil
+        panels.jobForSettings = app == nil && !backup
+        panels.jobForBackup = backup
+    }
+
+    /// Backs up, restores or repairs the Kobo over Wi-Fi: "backup",
+    /// "restore" or "repair". Restore and repair back it up first.
+    public func readerJob(_ action: String) async {
+        guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
+        panels.problem = ""
+        do {
+            let id = try await client.helper("reader", action, reader: panels.reader)
+            let title = action == "backup" ? "Backing up" : action == "restore" ? "Restoring the newest backup" : "Repairing"
+            startPanelJob(id, for: nil, title: title, backup: true)
+        } catch {
+            panels.problem = heard(error).sentence
+        }
     }
 
     /// Reads again what a finished panel job changed.
@@ -310,7 +330,9 @@ extension Companion {
         case .birds: await loadBirds()
         case .syncthing: await loadSync()
         case .flashcards: break
-        case nil: await loadSleep()
+        case nil:
+            await loadLastBackup()
+            await loadSleep()
         }
     }
 

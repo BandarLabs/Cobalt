@@ -48,11 +48,13 @@ extension EnvironmentValues {
 struct PanelJobRow: View {
     @EnvironmentObject private var store: Companion
     var forSettings = false
+    var forBackup = false
     @Environment(\.panelApp) private var app
 
     private var job: FollowedJob? {
         guard let job = store.panels.job else { return nil }
         if forSettings { return store.panels.jobForSettings ? job : nil }
+        if forBackup { return store.panels.jobForBackup ? job : nil }
         return store.panels.jobFor == app ? job : nil
     }
 

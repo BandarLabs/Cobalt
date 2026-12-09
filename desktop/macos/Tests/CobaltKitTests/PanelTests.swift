@@ -40,6 +40,16 @@ import Testing
         #expect(unknown.releases.isEmpty)
     }
 
+    @Test("The last backup is read as kobo backup last prints it, and a Kobo never backed up has none")
+    func lastBackupDecodes() throws {
+        let backup = try decode(LastBackup.self, #"{"bytes":21852384,"folder":"/b/N1/20261203T230139Z","taken":"2026-12-03T23:01:39Z"}"#)
+        #expect(backup.bytes == 21_852_384)
+        #expect(backup.takenDate == Date(timeIntervalSince1970: 1_796_338_899))
+        let none = try decode(LastBackup.self, #"{"bytes":0,"folder":null,"taken":null}"#)
+        #expect(none.taken == nil)
+        #expect(none.takenDate == nil)
+    }
+
     @Test("A time zone's offset is written the way a clock writes one")
     func offsets() throws {
         let zones = try decode(TimeZoneList.self, """

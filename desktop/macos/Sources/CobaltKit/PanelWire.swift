@@ -86,6 +86,19 @@ public struct ReleaseNotes: Decodable, Equatable, Sendable {
     public var releases: [Release]
 }
 
+/// The newest backup of a Kobo on this Mac, as `kobo backup last` reads it.
+public struct LastBackup: Decodable, Equatable, Sendable {
+    /// When it was taken, as `2026-12-03T23:01:39Z`; none when there is no
+    /// backup yet.
+    public var taken: String?
+    public var bytes: Int
+    public var folder: String?
+
+    public var takenDate: Date? {
+        taken.flatMap { try? Date($0, strategy: .iso8601) }
+    }
+}
+
 public struct UpdateChoices: Decodable, Equatable, Sendable {
     public var cobalt: Bool
     public var apps: Bool

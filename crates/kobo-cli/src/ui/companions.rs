@@ -58,6 +58,11 @@ const QUESTIONS: &[Question] = &[
         of_reader: true,
     },
     Question {
+        name: "lastbackup",
+        words: &["backup", "last"],
+        of_reader: true,
+    },
+    Question {
         name: "timezone",
         words: &["timezone", "status"],
         of_reader: true,
@@ -661,6 +666,25 @@ pub fn helper(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
                 return refusal;
             }
             (Kind::Send, "Setting up Sync", line)
+        }
+        // Over Wi-Fi to a saved reader. Restore and repair each back the
+        // reader up before changing anything, and the window asked first.
+        ("reader", action @ ("backup" | "restore" | "repair")) => {
+            let (title, mut line) = match action {
+                "backup" => ("Backing up", words(&["backup"])),
+                "restore" => (
+                    "Restoring the newest backup",
+                    words(&["restore", "--yes", "--non-interactive"]),
+                ),
+                _ => (
+                    "Repairing",
+                    words(&["repair", "--yes", "--non-interactive"]),
+                ),
+            };
+            if let Err(refusal) = to_reader(&mut line) {
+                return refusal;
+            }
+            (Kind::Send, title, line)
         }
         ("sync", action @ ("run" | "stop" | "pause" | "resume")) => {
             let title = match action {

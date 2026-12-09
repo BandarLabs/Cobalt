@@ -641,6 +641,7 @@ enum Scenarios {
             ] as [[String: Any]],
         ] as [String: Any]]),
         "updates": ok(["cobalt": true, "apps": true, "channel": "stable"]),
+        "lastbackup": ok(["taken": "2026-11-19T08:30:00Z", "bytes": 21_852_384, "folder": "/Users/owner/.local/share/kobo/backups/N000/20261119T083000Z"]),
         "notes": ok([
             "installed": "0.3.37",
             "channel": "stable",
@@ -715,6 +716,7 @@ enum Scenarios {
                     await store.loadSleep()
                     await store.loadUpdates()
                     await store.loadReleases()
+                    await store.loadLastBackup()
                     await store.loadZones()
                     await store.loadZone()
                     for picture in store.panels.sleep.value?.wallpaper.pictures ?? [] {

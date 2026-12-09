@@ -78,6 +78,7 @@ struct ReaderSettings: View {
                 UpdatesSection()
                 SoftwareUpdateSection()
                 TimeZoneSection()
+                BackupSection()
             }
         }
     }
@@ -413,6 +414,66 @@ private struct ReleaseNotesView: View {
         }
         .textSelection(.enabled)
         .padding(.vertical, 4)
+    }
+}
+
+/// The Kobo's newest backup on this Mac, and the three things done with
+/// backups over Wi-Fi. Restore and repair change the Kobo, so each asks
+/// first, and each backs the Kobo up before it changes anything.
+private struct BackupSection: View {
+    @EnvironmentObject private var store: Companion
+    @State private var asking: String?
+
+    private var backup: LastBackup? { store.panels.lastBackup.value }
+    private var busy: Bool { store.panels.job?.running == true }
+
+    private var lastSaid: String {
+        guard let backup, let date = backup.takenDate else { return "Never" }
+        let when = date.formatted(.relative(presentation: .named))
+        return "\(when), \(ByteCountFormatter.string(fromByteCount: Int64(backup.bytes), countStyle: .file))"
+    }
+
+    var body: some View {
+        Section("Backup") {
+            if store.panels.lastBackup.value != nil {
+                LabeledContent("Last backup") {
+                    if let folder = backup?.folder {
+                        Button(lastSaid) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
+                            .buttonStyle(.link)
+                            .help("Show in Finder")
+                    } else {
+                        Text(lastSaid)
+                    }
+                }
+            }
+            PanelJobRow(forBackup: true)
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Button("Repair…") { asking = "repair" }
+                Button("Restore…") { asking = "restore" }
+                    .disabled(backup?.taken == nil)
+                Button("Back Up Now") { Task { await store.readerJob("backup") } }
+            }
+            .disabled(busy)
+            ProblemRow(text: store.panels.lastBackup.problem)
+        }
+        .task(id: store.panels.reader) { await store.loadLastBackup() }
+        .confirmationDialog(
+            asking == "restore" ? "Restore the newest backup?" : "Repair Cobalt on this Kobo?",
+            isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })
+        ) {
+            if asking == "restore" {
+                Button("Restore") { Task { await store.readerJob("restore") } }
+            } else {
+                Button("Repair") { Task { await store.readerJob("repair") } }
+            }
+        } message: {
+            if asking == "restore" {
+                Text("Apps' data on the Kobo goes back to the backup from \(backup?.takenDate?.formatted(date: .abbreviated, time: .shortened) ?? "before"). The Kobo is backed up first. Close Cobalt on the Kobo first, with Wi-Fi left on.")
+            } else {
+                Text("Repair fixes what stops Cobalt from starting from the Kobo's menu. Your data is backed up first, and apps' data is never changed.")
+            }
+        }
     }
 }
 
