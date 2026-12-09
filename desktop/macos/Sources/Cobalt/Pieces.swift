@@ -24,6 +24,8 @@ enum Metrics {
 final class Desk: ObservableObject {
     /// The owner has asked to add another reader and is being shown how.
     @Published var addingReader = false
+    /// The saved Kobo whose settings are open over the window, by name.
+    @Published var readerSettings: String?
     /// Raised to send the keyboard to the web address field, from the menu.
     @Published var addressFocus = 0
     /// Something is being held over the window and has not been let go.

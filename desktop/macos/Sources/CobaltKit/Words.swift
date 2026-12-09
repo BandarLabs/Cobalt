@@ -192,9 +192,9 @@ public enum FirstRun {
     public static func notFoundCauses(_ stage: SetupStage) -> [String] {
         switch stage {
         case .several:
-            return ["Put the others to sleep and look again."]
+            return ["Put the others to sleep and scan again."]
         case .noNetwork:
-            return ["Join the Wi-Fi the reader is on and look again."]
+            return ["Join the Wi-Fi the reader is on and scan again."]
         default:
             return [
                 "The reader may be asleep. Wake it and choose Cobalt from its menu.",

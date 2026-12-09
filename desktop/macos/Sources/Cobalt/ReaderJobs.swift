@@ -570,7 +570,7 @@ struct LookAgainButtons: View {
         if stage == .notFound {
             Button("Open Local Network Settings") { NSWorkspace.shared.open(Privacy.localNetwork(origin: store.origin).settings) }
         }
-        Button("Look Again") { Task { await store.lookAgain() } }
+        Button("Scan Again") { Task { await store.lookAgain() } }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
     }
