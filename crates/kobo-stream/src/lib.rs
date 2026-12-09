@@ -1157,6 +1157,68 @@ pub fn record_paired_hosts(hosts: &[String]) -> Result<(), String> {
 /// without a port.
 const PAIRED_HOST: &str = "paired";
 
+/// Whether this computer has paired a reader's Paperterm, and whether that
+/// pairing still reaches it from where the computer is now.
+#[derive(Debug, Eq, PartialEq)]
+pub struct PairingState {
+    /// The hosts the reader was given, empty when no pairing reached one.
+    pub paired: Vec<String>,
+    /// This computer's address on the network it is on now, when it has one.
+    pub address: Option<String>,
+    /// Whether a session started now would answer at one of `paired`.
+    pub reaches: bool,
+}
+
+/// What [`PairingState`] says, read without changing anything.
+///
+/// A window that opens a session for the owner has to know before it starts
+/// whether the reader will find it, because the session itself only says so
+/// once it is running, in a terminal the window cannot read. It answers the
+/// question the session would: after renewing the certificate for this
+/// computer's current address, does the certificate still name a host the
+/// reader was given? A reader paired by name or by tailnet address still
+/// does after a move; one paired by an address the router handed out does
+/// not. Nothing is renewed here; the session does that when it starts.
+///
+/// # Errors
+/// Fails only when the configuration folder cannot be named.
+pub fn pairing_state() -> Result<PairingState, String> {
+    let directory = identity_dir()?;
+    let minted = directory.join("cert.pem").is_file() && directory.join("pairing").is_file();
+    let paired: Vec<String> = std::fs::read_to_string(directory.join(PAIRED_HOST))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let served = std::fs::read_to_string(directory.join("hosts")).unwrap_or_default();
+    let address = lan_address();
+    let reaches = minted && still_reaches(&paired, &served, address.as_deref());
+    Ok(PairingState {
+        paired,
+        address,
+        reaches,
+    })
+}
+
+/// Whether a host the reader was given is among those a session would serve
+/// once it has renewed for `current`.
+fn still_reaches(paired: &[String], served: &str, current: Option<&str>) -> bool {
+    let after = match current.and_then(|current| hosts_after_move(served, current)) {
+        Some(renewal) => renewal.hosts,
+        None => served
+            .lines()
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    };
+    paired
+        .iter()
+        .any(|paired| after.iter().any(|host| host.eq_ignore_ascii_case(paired)))
+}
+
 /// Renews the certificate if this computer moved, and returns what the owner
 /// needs to hear about the reader's pairing, if anything.
 fn check_pairing_is_still_served() -> Result<Option<String>, String> {
@@ -1977,6 +2039,54 @@ mod tests {
             start,
             "Computer address:\n  192.0.2.10:9332\n  studio.example.ts.net:9332\nOpen Paperterm on your reader."
         );
+    }
+
+    #[test]
+    fn a_pairing_by_local_address_stops_reaching_once_the_computer_has_another() {
+        let paired = ["192.168.1.20".to_owned()];
+        assert!(super::still_reaches(
+            &paired,
+            "192.168.1.20\n",
+            Some("192.168.1.20")
+        ));
+        assert!(!super::still_reaches(
+            &paired,
+            "192.168.1.20\n",
+            Some("192.168.1.31")
+        ));
+    }
+
+    #[test]
+    fn a_pairing_by_name_or_tailnet_address_still_reaches_after_a_move() {
+        let served = "192.168.1.20\nstudio.example.ts.net\n100.101.102.103\n";
+        for host in [
+            "studio.example.ts.net",
+            "STUDIO.example.ts.net",
+            "100.101.102.103",
+        ] {
+            assert!(
+                super::still_reaches(&[host.to_owned()], served, Some("192.168.1.31")),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_record_of_a_pairing_never_reaches() {
+        assert!(!super::still_reaches(
+            &[],
+            "192.168.1.20\n",
+            Some("192.168.1.20")
+        ));
+    }
+
+    #[test]
+    fn without_a_current_address_the_saved_hosts_are_what_a_session_serves() {
+        assert!(super::still_reaches(
+            &["192.168.1.20".to_owned()],
+            "192.168.1.20\n",
+            None
+        ));
     }
 
     #[test]

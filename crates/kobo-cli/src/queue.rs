@@ -131,7 +131,7 @@ fn name_of<'a>(store: &'a Store, serial: &str) -> Option<&'a str> {
 ///
 /// A queue is looked at to answer "is that still waiting from this
 /// morning?", which wants "3 hours" and not a timestamp to subtract from.
-fn age_words(since: u64, now: u64) -> String {
+pub(crate) fn age_words(since: u64, now: u64) -> String {
     let seconds = now.saturating_sub(since);
     let (count, unit) = match seconds {
         0..=89 => return "just now".to_owned(),

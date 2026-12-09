@@ -33,6 +33,13 @@ public struct PanelsDesk: Equatable, Sendable {
     public var vaults: [FoundVault] = []
     public var birds = Reading<BirdsListener>()
     public var sync = Reading<SyncState>()
+    public var paperterm = Reading<PapertermState>()
+    /// Set when the owner asked for a terminal while a stream was already
+    /// sharing on Paperterm's port: a second one would find the port taken.
+    public var streamInTheWay = false
+    /// A terminal is to open once the pairing or the stopping that is
+    /// running now has worked.
+    var terminalOwed = false
     public var scoreModels = Reading<ScoreModels>()
     /// The score being made from a recording, until it is sent or put away.
     public var draft: ScoreDraft?
@@ -195,6 +202,85 @@ extension Companion {
     public func loadNotes() async { await ask(\.notes, "vault") { (answer: NoteShelf) in answer } }
     public func loadBirds() async { await ask(\.birds, "birds", ofReader: false) { (answer: BirdsListener) in answer } }
     public func loadSync() async { await ask(\.sync, "sync", ofReader: false) { (answer: SyncState) in answer } }
+    public func loadPaperterm() async { await ask(\.paperterm, "paperterm", ofReader: false) { (answer: PapertermState) in answer } }
+
+    /// Opens a Terminal window sharing a session with Paperterm.
+    ///
+    /// Asks first, because what it finds decides what comes before the
+    /// window. A stream already sharing on the port is said, not doubled:
+    /// the second would stop at once on a port in use. A pairing that no
+    /// longer reaches this Mac, or none at all, is made over Wi-Fi first,
+    /// and the window opens once it has worked. Otherwise the window opens
+    /// at once.
+    public func openPaperterm() async {
+        guard panels.job?.running != true else { return }
+        panels.problem = ""
+        panels.streamInTheWay = false
+        await loadPaperterm()
+        guard let state = panels.paperterm.value else { return }
+        if state.running != nil {
+            panels.streamInTheWay = true
+        } else if let other = state.listener {
+            panels.problem = Self.portTaken(other, port: state.port)
+        } else if !state.reaches {
+            await owe(.paperterm, "pair")
+        } else {
+            openTerminal(state)
+        }
+    }
+
+    /// Stops the stream that was in the way, then opens a fresh one.
+    public func stopStreamAndOpen() async {
+        guard panels.job?.running != true else { return }
+        panels.streamInTheWay = false
+        await owe(.paperterm, "stop")
+    }
+
+    /// Leaves the stream that was in the way running.
+    public func keepStream() {
+        panels.streamInTheWay = false
+    }
+
+    /// Starts a Paperterm job with a terminal owed at its end.
+    private func owe(_ app: PanelApp, _ action: String) async {
+        panels.terminalOwed = true
+        await helper(app, action)
+        if panels.job?.running != true || panels.jobFor != app {
+            panels.terminalOwed = false
+        }
+    }
+
+    /// Opens the terminal a finished Paperterm job was owed, when it worked.
+    ///
+    /// The job's own last words tell the owner to run the command the
+    /// window is about to run for them, so the job is put away rather than
+    /// left saying so.
+    private func papertermJobFinished() async {
+        let owed = panels.terminalOwed
+        panels.terminalOwed = false
+        await loadPaperterm()
+        guard owed, panels.job?.ok == true, let state = panels.paperterm.value else { return }
+        panels.job = nil
+        panels.jobFor = nil
+        if state.running != nil {
+            panels.streamInTheWay = true
+        } else {
+            openTerminal(state)
+        }
+    }
+
+    private func openTerminal(_ state: PapertermState) {
+        do {
+            try showTerminal(state.launcher, ["stream", "terminal"])
+        } catch {
+            panels.problem = "Terminal did not open."
+        }
+    }
+
+    static func portTaken(_ listener: PortListener, port: Int) -> String {
+        guard let name = listener.name else { return "Port \(port) is in use." }
+        return "Port \(port) is in use by \(name)."
+    }
 
     public func loadZones() async {
         guard panels.zones.isEmpty, let client else { return }
@@ -338,6 +424,7 @@ extension Companion {
         let what: String
         switch app {
         case .birds: what = "birds"
+        case .paperterm: what = "paperterm"
         case .musicstand: what = "musicstand"
         default: what = "sync"
         }
@@ -411,6 +498,7 @@ extension Companion {
         case .vault: await loadNotes()
         case .birds: await loadBirds()
         case .syncthing: await loadSync()
+        case .paperterm: await papertermJobFinished()
         case .flashcards: break
         case nil:
             await loadLastBackup()
@@ -433,6 +521,8 @@ extension Companion {
         case (.birds, _): return "Stopping the Birds listener"
         case (.musicstand, "models"): return "Installing Music Stand's models"
         case (.musicstand, _): return "Removing Music Stand's models"
+        case (.paperterm, "pair"): return "Pairing Paperterm"
+        case (.paperterm, _): return "Stopping the stream"
         case (_, "setup"): return "Setting up Sync"
         case (_, "run"): return "Starting Sync"
         case (_, "pause"): return "Pausing Sync"

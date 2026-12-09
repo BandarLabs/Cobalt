@@ -298,6 +298,59 @@ public struct BirdsListener: Decodable, Equatable, Sendable {
     }
 }
 
+/// Paperterm's side on this computer, as `kobo stream status --json`
+/// prints it: whether a reader was paired with it, whether that pairing
+/// still reaches it from where it is now, and what holds the port.
+public struct PapertermState: Decodable, Equatable, Sendable {
+    /// A pairing reached a reader from this computer.
+    public var paired: Bool
+    /// And a session started now would answer where the reader dials.
+    public var reaches: Bool
+    public var pairedHosts: [String]
+    /// This computer's address on the network it is on now.
+    public var address: String?
+    public var port: Int
+    public var listener: PortListener?
+    /// The kobo command a terminal should run: the installed launcher,
+    /// which stays the current release across updates.
+    public var launcher: String
+
+    public init(paired: Bool, reaches: Bool, pairedHosts: [String] = [], address: String? = nil, port: Int = 9332, listener: PortListener? = nil, launcher: String = "kobo") {
+        self.paired = paired
+        self.reaches = reaches
+        self.pairedHosts = pairedHosts
+        self.address = address
+        self.port = port
+        self.listener = listener
+        self.launcher = launcher
+    }
+
+    /// A stream already sharing on the port, which a second one would
+    /// find taken.
+    public var running: PortListener? {
+        guard let listener, listener.stream else { return nil }
+        return listener
+    }
+}
+
+/// Whatever is listening on Paperterm's port.
+public struct PortListener: Decodable, Equatable, Sendable {
+    /// Unknown when the port is taken and nothing would say by what.
+    public var pid: Int?
+    public var name: String?
+    /// Whether it is a `kobo stream`, which the panel may stop.
+    public var stream: Bool
+    /// Seconds since 1970 when it started.
+    public var since: Int?
+
+    public init(pid: Int?, name: String?, stream: Bool, since: Int? = nil) {
+        self.pid = pid
+        self.name = name
+        self.stream = stream
+        self.since = since
+    }
+}
+
 /// One of the reader's folders that Sync keeps in step with this computer.
 public struct SyncFolder: Decodable, Equatable, Sendable, Identifiable {
     /// kobo-vault, kobo-frame, kobo-books or kobo-out.
@@ -380,6 +433,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
     case vault
     case flashcards
     case birds
+    case paperterm
     case syncthing
 
     public var id: String { rawValue }
@@ -391,6 +445,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
         case .vault: return "Vault"
         case .flashcards: return "Flashcards"
         case .birds: return "Birds"
+        case .paperterm: return "Paperterm"
         case .syncthing: return "Sync"
         }
     }
@@ -402,6 +457,7 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
         case .vault: return "doc.text"
         case .flashcards: return "rectangle.on.rectangle"
         case .birds: return "bird"
+        case .paperterm: return "terminal"
         case .syncthing: return "arrow.triangle.2.circlepath"
         }
     }

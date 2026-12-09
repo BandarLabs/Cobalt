@@ -2138,3 +2138,46 @@ fn a_plan_wrapped_for_a_terminal_is_one_entry_per_change_again() {
     );
     assert!(joined("").is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn the_paperterm_panel_reads_the_stream_status_and_pairs_or_stops_with_the_stream_commands() {
+    let (running, desk) = running("paperterm");
+    let page = running.open();
+    let status = json!({"command": "stream status", "data": {"paired": true, "reaches": false}});
+    std::fs::write(desk.root.join("kobo.stdout"), format!("{status}\n")).expect("said");
+    let reply = page.get("/api/reader/read?what=paperterm");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json(), json!({"paired": true, "reaches": false}));
+    assert_eq!(
+        desk.commands().last().expect("a run"),
+        "stream status --json"
+    );
+
+    // Pairing goes to a reader, so it names a saved one and nothing else.
+    let pair = json!({"what": "paperterm", "action": "pair", "reader": "kobo"}).to_string();
+    assert_eq!(page.post("/api/helper", &pair).status, 400);
+    assert!(!desk
+        .commands()
+        .iter()
+        .any(|line| line.starts_with("stream init")));
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let reply = page.post("/api/helper", &pair);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Pairing Paperterm");
+    assert_eq!(
+        desk.commands().last().expect("a run"),
+        "stream init --reader kobo"
+    );
+
+    let stop = json!({"what": "paperterm", "action": "stop"}).to_string();
+    let reply = page.post("/api/helper", &stop);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Stopping the stream");
+    assert_eq!(desk.commands().last().expect("a run"), "stream stop");
+
+    let open = json!({"what": "paperterm", "action": "terminal"}).to_string();
+    assert_eq!(page.post("/api/helper", &open).status, 400);
+}

@@ -187,6 +187,13 @@ public final class Companion: ObservableObject {
     /// has had to start a server of its own, whose output only it reads.
     public var jobsEchoInTerminal: Bool
 
+    /// Opens a Terminal window running the `kobo` command at a path with
+    /// these arguments. A test or a render puts something in its place
+    /// that opens nothing.
+    public var showTerminal: @MainActor (String, [String]) throws -> Void = { launcher, arguments in
+        try TerminalWindow.open(launcher: launcher, arguments: arguments)
+    }
+
     private let connect: Connect
     private let now: @Sendable () -> Date
     var client: Client?
