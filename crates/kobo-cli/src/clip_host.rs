@@ -226,11 +226,15 @@ pub(crate) fn handle_with(
     };
     say("Sending to your Kobo");
     match send(&article) {
-        Ok(delivery::Landing::Landed { already, .. }) => done(
+        Ok(delivery::Landing::Landed {
+            already, updated, ..
+        }) => done(
             "landed",
             &article.title,
             &if already {
                 format!("Already on your Kobo: {}", article.title)
+            } else if updated {
+                format!("Updated on your Kobo: {}", article.title)
             } else {
                 format!("Landed on your Kobo: {}", article.title)
             },
@@ -365,6 +369,7 @@ mod tests {
                     reader: "the reader".to_owned(),
                     also: 0,
                     already: false,
+                    updated: false,
                 })
             },
         );

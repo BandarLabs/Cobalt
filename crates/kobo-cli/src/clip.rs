@@ -39,6 +39,8 @@ background sending is on (kobo queue background on) or Cobalt is open. Sync
 on the reader's Articles shelf fetches it too, and so does the next clip that
 finds the reader awake. --later keeps it waiting without trying now. --out
 saves it to a file or folder on this computer instead and sends nothing.
+A page clipped again replaces the copy the reader has, under the same name,
+when anything in it changed, and leaves it alone when nothing did.
 
 kobo clip sync sends what is waiting now, books kept by kobo send among it.
 kobo queue lists what is waiting and removes what was sent by mistake.
@@ -174,9 +176,20 @@ fn clip(arguments: &[String]) -> Result<String, String> {
             delivery::send_now(&queue, &article, reader_for(&target), serial.as_deref())?
         };
         match landing {
-            delivery::Landing::Landed { also, already, .. } => {
+            delivery::Landing::Landed {
+                also,
+                already,
+                updated,
+                ..
+            } => {
                 let mut said = if already {
                     format!("Already on your Kobo: {}.", clipping.title)
+                } else if updated {
+                    format!(
+                        "Updated on your Kobo: {} ({pictures}, {}).",
+                        clipping.title,
+                        size(clipping.epub.len())
+                    )
                 } else {
                     format!(
                         "Landed on your Kobo: {} ({pictures}, {}).",
