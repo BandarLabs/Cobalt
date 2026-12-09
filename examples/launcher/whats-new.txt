@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.66
-Paperterm: the terminal fills the screen on every Kobo, upright and sideways, at every text size.
-Music Stand: the computer can write a score from a recording or a MIDI file.
-Mac app: panels for reader apps and the reader's settings, with backup and restore.
-Sending: articles sent together arrive in the order you sent them.
+0.3.67
+Sending again: an article or book sent again replaces the older copy on your Kobo.
+Paperterm: menus fit the screen, and Back stays in reach while it reconnects.
+Mac app: a Paperterm panel pairs the reader and opens a terminal for you.
+Browsers: setup shows when the extension works, and its button shows each result.
