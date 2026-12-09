@@ -94,6 +94,54 @@ fn the_stream_authority_says_which_file_is_missing() {
 }
 
 #[test]
+fn a_mistyped_stream_verb_names_the_nearest_verb_and_keeps_the_reference_on_help() {
+    let error = super::stream_command(&["int".into()]).expect_err("not a verb");
+    assert!(
+        error.starts_with("Unknown stream command 'int'. Did you mean init?\n"),
+        "{error}"
+    );
+    assert!(error.contains("kobo stream --help"), "{error}");
+    assert!(!error.contains("certificate"), "{error}");
+    let error = super::stream_command(&["xyzzy".into()]).expect_err("not a verb");
+    assert!(
+        error.starts_with("Unknown stream command 'xyzzy'.\n"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_port_held_by_another_stream_is_one_sentence_naming_it_and_the_ways_out() {
+    let held = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("a free port");
+    let port = held.local_addr().expect("its address").port();
+    let error = super::bind_stream_port(port).expect_err("the port is held");
+    assert!(
+        error.contains(&format!("Port {port}")) || error.contains(&format!("port {port}")),
+        "{error}"
+    );
+    assert!(error.contains("--port"), "{error}");
+    assert!(!error.contains("os error"), "{error}");
+    assert_eq!(
+        super::port_in_use(9332, Some((4242, "kobo".to_owned()))),
+        "Another kobo stream is already sharing on port 9332 (pid 4242). \
+         Press Ctrl+] in its terminal or run kill 4242, or choose another port with --port."
+    );
+    assert!(
+        super::port_in_use(9332, Some((7, "nginx".to_owned()))).contains("in use by nginx (pid 7)")
+    );
+    assert!(super::port_in_use(9332, None).contains("most likely by another kobo stream"));
+}
+
+#[test]
+fn the_port_holder_is_read_from_the_first_process_in_the_listing() {
+    assert_eq!(
+        super::parse_port_holder("p4242\nckobo\nf5\n"),
+        Some((4242, "kobo".to_owned()))
+    );
+    assert_eq!(super::parse_port_holder(""), None);
+    assert_eq!(super::parse_port_holder("garbage"), None);
+}
+
+#[test]
 fn companion_help_exits_successfully() {
     super::parser_command(&["--help".into()]).expect("parser help");
     assert!(super::PARSER_USAGE.contains("parser inspect FILE"));
