@@ -41,6 +41,10 @@
 	</dict>
 	<key>NSRemovableVolumesUsageDescription</key>
 	<string>Cobalt reads your Kobo’s storage while it is plugged in, to see which reader it is and what is on it, and writes to it only when you install, update or remove something.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Cobalt listens while you record in Music Stand, to write what you play or sing as a score. Nothing is recorded until you press Record.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Cobalt records the music this Mac is playing while you record in Music Stand, to write it as a score. Nothing is recorded until you press Record.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Cobalt looks for your Kobo on your Wi-Fi network after installing, and sends it the books and articles you choose.</string>
 	<key>CFBundleDocumentTypes</key>

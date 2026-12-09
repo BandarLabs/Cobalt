@@ -6,8 +6,8 @@ use crate::{
     Emphasis, Failure, FieldKind, Fold, FontHandle, Freeform, Glyph, InlineFormula, LayoutIssue,
     LayoutIssueKind, NavBar, Node, NodeId, OptionRow, Overlay, OverlayKind, ParagraphPresentation,
     Percent, QuoteRole, RichTextSpan, Row, RowLead, RowState, Screen, ScreenAccent, ScreenBuilder,
-    SlotWidth, Space, StandardState, TerminalLook, Tile, TilePicture, TileShape, TopBar,
-    TransferFailure, JOIN_WIFI, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHOICE_OPTIONS, MAX_COLUMNS,
+    SlotWidth, Space, StandardState, TerminalLook, TerminalRun, Tile, TilePicture, TileShape,
+    TopBar, TransferFailure, JOIN_WIFI, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHOICE_OPTIONS, MAX_COLUMNS,
     MAX_OPTIONS, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_SELECTION_ACTIONS, MAX_STEPS, MAX_TERMINAL_ROWS,
 };
 
@@ -2342,7 +2342,41 @@ impl ScreenBuilder {
             rows,
             cursor,
             look,
+            styles: Vec::new(),
         });
+        self
+    }
+
+    /// [`Self::terminal_in`] with the rows' styled runs: the colours, bold,
+    /// dim, underline and inverse the program in the terminal asked for.
+    ///
+    /// `styles` holds one list of runs per row, counted in columns. The
+    /// renderer draws the program's colours on a colour panel, pushed far
+    /// enough from their field to be read, and on a grey one turns a field
+    /// into the nearest grey and keeps letters ink or paper. Needs a runtime
+    /// of protocol [`kobo_protocol::TERMINAL_STYLE_VERSION`] from the first
+    /// release carrying it; an older one draws the rows plain.
+    #[must_use]
+    pub fn terminal_styled<I, R>(
+        mut self,
+        rows: I,
+        styles: Vec<Vec<TerminalRun>>,
+        cursor: Option<Caret>,
+        look: TerminalLook,
+    ) -> Self
+    where
+        I: IntoIterator<Item = R>,
+        R: Into<String>,
+    {
+        self = self.terminal_in(rows, cursor, look);
+        if let Some(Node::Terminal {
+            styles: slot, rows, ..
+        }) = self.nodes.last_mut()
+        {
+            let mut styles = styles;
+            styles.truncate(rows.len());
+            *slot = styles;
+        }
         self
     }
     /// A grid of buttons.

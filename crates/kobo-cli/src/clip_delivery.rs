@@ -792,16 +792,23 @@ pub fn waiting(queue: &Path) -> Vec<Waiting> {
             Some(waiting)
         })
         .collect();
-    found.sort_by_key(|waiting| {
-        let millis: u128 = waiting
-            .id
-            .split('-')
-            .next()
-            .and_then(|stamp| stamp.parse().ok())
-            .unwrap_or(0);
-        (millis, waiting.id.clone())
-    });
+    found.sort_by_key(|waiting| queue_order(&waiting.id));
     found
+}
+
+/// Where an item stands in the queue: when it was queued, then by which
+/// process, then which of that process's items it was, all as numbers.
+///
+/// Compared as text, the count put the tenth item of a millisecond before the
+/// ninth, so two articles sent together could arrive the other way round.
+fn queue_order(id: &str) -> (u128, u128, u128, String) {
+    let mut parts = id.split('-').map(|part| part.parse().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        id.to_owned(),
+    )
 }
 
 fn load(queue: &Path, waiting: &Waiting) -> std::io::Result<Parcel> {
@@ -1773,6 +1780,13 @@ mod tests {
         fs::write(queue.join("1-1-1.epub"), b"half").expect("a book alone");
         assert!(waiting(&queue).is_empty());
         let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn items_queued_in_one_millisecond_keep_the_order_they_were_queued_in() {
+        let mut ids = vec!["1700-42-10", "1700-42-9", "1699-42-11", "1700-41-12"];
+        ids.sort_by_key(|id| queue_order(id));
+        assert_eq!(ids, ["1699-42-11", "1700-41-12", "1700-42-9", "1700-42-10"]);
     }
 
     #[test]

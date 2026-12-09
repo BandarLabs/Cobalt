@@ -143,9 +143,30 @@ running that command:
 | Update Cobalt on this computer (Mac app) | `kobo update` |
 | Check that a saved reader answers over Wi-Fi (Mac app) | `kobo wait --reader NAME --timeout 20` |
 | Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
+| See which apps a reader has over Wi-Fi, for the app panels (Mac app) | `kobo apps installed --reader NAME --json` |
+| Frame panel: list, send and remove photos (Mac app) | `kobo frame ls`, `push FOLDER --fit crop --album NAME`, `rm ID` |
+| Music Stand panel: list, send and remove scores (Mac app) | `kobo musicstand ls`, `push FILE...`, `rm ID` |
+| Music Stand panel: make a score from a recording (Mac app) | `kobo musicstand score RECORDING --title TITLE --band --part PART` |
+| Music Stand panel: set up or remove the models that hear notes (Mac app) | `kobo musicstand models status`, `install --band`, `remove` |
+| Vault panel: find notes folders, compare, send and list notes (Mac app) | `kobo vault find`, `plan FOLDER`, `push FOLDER --exclude NAME`, `ls` |
+| Flashcards panel: import a deck (Mac app) | `kobo send DECK.apkg` |
+| Birds panel: listen to a station, see how it goes, stop (Mac app) | `kobo birds listen --source URL`, `status`, `stop` |
+| Sync panel: choose folders, start, pause, resume, stop (Mac app) | `kobo sync setup FOLDER --folder vault`, `run`, `status`, `pause`, `resume`, `stop` |
+| Reader settings: sleep (Mac app) | `kobo sleep status`, `kobo sleep stay on`, `kobo sleep after MINUTES` |
+| Reader settings: sleep wallpaper (Mac app) | `kobo wallpaper ls`, `choose NAME`, `add FILE`, `rm NAME`, `border on`, `logo top`, `get NAME --out FILE` |
+| Reader settings: backup (Mac app) | `kobo backup last`, `kobo backup`, `kobo restore --yes`, `kobo repair --yes` |
+| Reader settings: updates (Mac app) | `kobo updates status`, `kobo updates notes`, `kobo updates cobalt off`, `apps on`, `channel beta` |
+| Reader settings: time zone (Mac app) | `kobo timezone list`, `status`, `set ZONE`, `clear` |
 
-The five marked Mac app are in the Mac app's menus, its Reader place and its app pages.
-The page a browser shows does not have them yet.
+The ones marked Mac app are in the Mac app's menus, its Reader place, its
+app pages, the panels listed under the reader's name in its sidebar and the
+Reader pane of its Settings. The page a browser shows does not have them yet.
+
+A panel is listed only for an app the reader has. The window asks the reader
+which apps it has with `kobo apps installed` over Wi-Fi, reads them off the
+cable when it is plugged in, and remembers the answer, so the panels are
+there while the reader is asleep. Light, warmth and the radios stay on the
+reader: they have no stored setting for a computer to change.
 
 `kobo COMMAND --help` describes each one, and `kobo help` lists them all.
 
@@ -431,7 +452,7 @@ unless you name another target.
 | [Fieldbook](../apps/fieldbook/README.md) | `kobo fieldbook new`, `inspect`, `photos`, `push`, `ls`, `export` | Prepares field packs and fetches checklists |
 | [Flashcards](../apps/flashcards/README.md) | `kobo flashcards import`, `verify`, `preview`, `push`, `stage`, `status`, `export-review-log` | Converts Anki packages and sends them over Wi-Fi or USB |
 | [Frame](../apps/frame/README.md) | `kobo frame preview`, `init`, `plan`, `push`, `restore`, `ls`, `rm` | Prepares and sends photo albums |
-| [Music Stand](../apps/musicstand/README.md) | `kobo musicstand init`, `plan`, `push`, `ls`, `rm` | Sends scores from PDF or images |
+| [Music Stand](../apps/musicstand/README.md) | `kobo musicstand init`, `plan`, `push`, `ls`, `rm`, `score`, `models` | Sends scores from PDF or images, and writes scores from recordings |
 | [Needles](../apps/needles/README.md) | `kobo needles setup`, `converter`, `preview`, `prepare`, `push` | Converts and sends knitting patterns |
 | [Nonograms](../apps/nonograms/README.md) | `kobo nonograms preview`, `push` | Turns photos into puzzles |
 | [Panels](../apps/panels/README.md) | `kobo panels inspect`, `preview`, `push` | Checks and sends CBZ comics |

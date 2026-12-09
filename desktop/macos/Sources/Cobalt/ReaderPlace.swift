@@ -48,6 +48,16 @@ struct ReaderPlace: View {
                 }
             }
         }
+        .sheet(isPresented: Binding(
+            get: { desk.readerSettings != nil && !desk.rendering },
+            set: { if !$0 { desk.readerSettings = nil } }
+        )) {
+            if let name = desk.readerSettings {
+                ReaderSettingsSheet(name: name)
+                    .environmentObject(store)
+                    .environmentObject(desk)
+            }
+        }
         .onChange(of: store.chosen.reader?.menuCorner) { corner in
             if let corner { UserDefaults.standard.set(corner, forKey: "menuCorner") }
         }
@@ -411,6 +421,14 @@ struct SavedReaders: View {
                             if let battery = battery(of: link) {
                                 BatteryLevel(battery: battery)
                             }
+                            Button {
+                                openSettings(of: link)
+                            } label: {
+                                Image(systemName: "gearshape")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Settings for “\(link.name)”")
+                            .accessibilityLabel("Settings for \(link.name)")
                             Menu {
                                 choices(for: link)
                             } label: {
@@ -429,19 +447,13 @@ struct SavedReaders: View {
                         }
                     }
                     .contextMenu { choices(for: link) }
-                    // The setting is read and changed over Wi-Fi, so only a
-                    // reader found there is asked. One plugged in has the
-                    // switch on its own page, above this list.
-                    if link.volume == nil, case .at = store.reader.onWifi[link.name] {
-                        KeepWifiOn(name: link.name)
-                    }
                 }
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
                     if store.saved.contains(where: { $0.volume == nil }) {
-                        Button("Look Again") { Task { await store.lookForSavedReaders(again: true) } }
+                        Button("Scan for Devices") { Task { await store.lookForSavedReaders(again: true) } }
                             .disabled(store.reader.onWifi.values.contains(.looking))
-                            .help("Look for the saved readers on this Wi-Fi")
+                            .help("Scan this Wi-Fi for the saved Kobos")
                     }
                     Button("Add Another Reader…") { desk.addingReader = true }
                 }
@@ -451,8 +463,14 @@ struct SavedReaders: View {
 
     @ViewBuilder
     private func choices(for link: SavedLink) -> some View {
+        Button("Settings…") { openSettings(of: link) }
+        Divider()
         Button("Rename…") { Questions.askToRename(link.name, store: store) }
         Button("Forget…", role: .destructive) { Questions.askToForget(link.name, store: store) }
+    }
+
+    private func openSettings(of link: SavedLink) {
+        desk.readerSettings = link.name
     }
 
     /// The battery the last look read, beside the address it read it at.
@@ -466,7 +484,7 @@ struct SavedReaders: View {
     private func status(of link: SavedLink) -> String? {
         if link.volume != nil { return "Connected" }
         switch store.reader.onWifi[link.name] {
-        case .looking: return "Looking on Wi-Fi…"
+        case .looking: return "Scanning Wi-Fi…"
         case .at(let address, _): return "On Wi-Fi at \(address)"
         case .missing: return "Not found on this Wi-Fi"
         case nil: return nil

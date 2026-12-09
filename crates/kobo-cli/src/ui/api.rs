@@ -24,6 +24,7 @@ use kobo_protocol::DeviceError;
 use serde_json::{json, Value};
 
 use super::arrival;
+use super::companions;
 use super::http::{Malformed, Response};
 use super::jobs::{self, Finish, Kind};
 use super::page;
@@ -268,6 +269,41 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/apps/connect",
         handle: connect_account,
+    },
+    Route {
+        method: "GET",
+        path: "/api/reader/read",
+        handle: companions::read,
+    },
+    Route {
+        method: "POST",
+        path: "/api/reader/change",
+        handle: companions::change,
+    },
+    Route {
+        method: "GET",
+        path: "/api/reader/picture",
+        handle: companions::picture,
+    },
+    Route {
+        method: "POST",
+        path: "/api/drop",
+        handle: companions::new_drop,
+    },
+    Route {
+        method: "POST",
+        path: "/api/app/push",
+        handle: companions::push,
+    },
+    Route {
+        method: "POST",
+        path: "/api/helper",
+        handle: companions::helper,
+    },
+    Route {
+        method: "POST",
+        path: "/api/musicstand/score",
+        handle: companions::score,
     },
     Route {
         method: "GET",
@@ -544,19 +580,19 @@ fn release_here(named: Option<&Path>) -> Result<String, String> {
 }
 
 /// A string field of a JSON body.
-fn text<'a>(body: &'a Value, field: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(body: &'a Value, field: &str) -> Option<&'a str> {
     body.get(field).and_then(Value::as_str)
 }
 
-fn bad(message: &str) -> Response {
+pub(super) fn bad(message: &str) -> Response {
     Response::refusal(400, "Bad Request", "bad_request", message)
 }
 
-fn conflict(kind: &str, message: &str) -> Response {
+pub(super) fn conflict(kind: &str, message: &str) -> Response {
     Response::refusal(409, "Conflict", kind, console::display(message))
 }
 
-fn failed(message: &str) -> Response {
+pub(super) fn failed(message: &str) -> Response {
     Response::refusal(
         500,
         "Internal Server Error",
@@ -638,7 +674,7 @@ fn reader_is_free(shared: &Shared) -> Result<(), Response> {
 }
 
 /// Starts this program again as a job.
-fn start_command(
+pub(super) fn start_command(
     shared: &Arc<Shared>,
     kind: Kind,
     title: &str,
@@ -2234,6 +2270,14 @@ fn check_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 /// A question with no reader to put it to is answered as not found, the way
 /// every question here answers something that is not there. A change is
 /// refused as a check is.
+pub(super) fn reader_named(
+    machine: &Machine,
+    named: Option<&str>,
+    question: bool,
+) -> Result<String, Response> {
+    wifi_reader(machine, named, question)
+}
+
 fn wifi_reader(machine: &Machine, named: Option<&str>, question: bool) -> Result<String, Response> {
     let saved = saved_readers(machine);
     let not_found = |message: &str| Response::refusal(404, "Not Found", "not_found", message);

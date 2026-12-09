@@ -1,0 +1,812 @@
+import AppKit
+import CobaltKit
+import ImageIO
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The panel for one app the reader has: what it holds, how to add to it,
+/// and whatever runs on this computer for it. Each control runs the `kobo`
+/// command a terminal would type, through the window's server.
+struct AppPanel: View {
+    @EnvironmentObject private var store: Companion
+    var app: PanelApp
+
+    var body: some View {
+        Page {
+            Group {
+                switch app {
+                case .frame: FramePanel()
+                case .musicstand: MusicStandPanel()
+                case .vault: VaultPanel()
+                case .flashcards: FlashcardsPanel()
+                case .birds: BirdsPanel()
+                case .syncthing: SyncPanel()
+                }
+            }
+            .environment(\.panelApp, app)
+        }
+        .navigationTitle(app.title)
+    }
+}
+
+private struct PanelAppKey: EnvironmentKey {
+    static let defaultValue: PanelApp = .frame
+}
+
+extension EnvironmentValues {
+    var panelApp: PanelApp {
+        get { self[PanelAppKey.self] }
+        set { self[PanelAppKey.self] = newValue }
+    }
+}
+
+// MARK: - Shared rows
+
+/// The job a panel started, as one row: going, done with what the command
+/// said last, or stopped with why.
+struct PanelJobRow: View {
+    @EnvironmentObject private var store: Companion
+    var forSettings = false
+    /// Music Stand has two places that start jobs; each row shows its own.
+    var forListening = false
+    var forBackup = false
+    @Environment(\.panelApp) private var app
+
+    private var job: FollowedJob? {
+        guard let job = store.panels.job else { return nil }
+        if forSettings { return store.panels.jobForSettings ? job : nil }
+        if forBackup { return store.panels.jobForBackup ? job : nil }
+        guard store.panels.jobForListening == forListening else { return nil }
+        return store.panels.jobFor == app ? job : nil
+    }
+
+    var body: some View {
+        if let job {
+            if job.running {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(job.title)
+                    Spacer(minLength: 8)
+                    Elapsed(Said.elapsed(store.clock.timeIntervalSince(job.began)))
+                }
+            } else if job.ok == true {
+                Notice(lastLine(job.text) ?? "Done.", kind: .done) {
+                    Button("OK") { store.dismissPanelJob() }
+                }
+            } else {
+                Notice("\(job.title) failed.", detail: job.whyFailed, kind: .caution) {
+                    Button("OK") { store.dismissPanelJob() }
+                }
+            }
+        }
+    }
+
+    /// The command's own last sentence, which is what it says it did.
+    private func lastLine(_ text: String) -> String? {
+        text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
+    }
+}
+
+/// When a reading was made, and a way to make it again.
+struct ReadAtRow<Value: Equatable & Sendable>: View {
+    @EnvironmentObject private var store: Companion
+    var reading: Reading<Value>
+    var again: () async -> Void
+
+    private func readAt(_ at: Date) -> String {
+        let seconds = store.clock.timeIntervalSince(at)
+        return seconds < 60 ? "Updated just now" : "Updated \(Said.elapsed(seconds)) ago"
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if reading.busy {
+                ProgressView().controlSize(.small)
+                Text("Fetching from your Kobo…").foregroundStyle(.secondary)
+            } else if let at = reading.at {
+                Text(readAt(at)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button {
+                Task { await again() }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .disabled(reading.busy)
+            .help("Refresh")
+        }
+        .font(.callout)
+    }
+}
+
+/// The reason something could not be read or changed, when there is one.
+struct ProblemRow: View {
+    var text: String
+
+    var body: some View {
+        if !text.isEmpty {
+            Notice(text, kind: .caution)
+        }
+    }
+}
+
+/// Files chosen in an open panel, or nothing when it was cancelled.
+@MainActor
+func chooseFiles(_ types: [UTType], many: Bool = true, folders: Bool = false, prompt: String = "Choose") -> [URL] {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = types
+    panel.allowsMultipleSelection = many
+    panel.canChooseDirectories = folders
+    panel.canChooseFiles = !folders
+    panel.prompt = prompt
+    return panel.runModal() == .OK ? panel.urls : []
+}
+
+/// Copies files into a folder, keeping their names and numbering any that
+/// would land on a name already taken.
+func copy(_ files: [URL], into folder: URL) throws {
+    let manager = FileManager.default
+    for file in files {
+        var target = folder.appendingPathComponent(file.lastPathComponent)
+        var number = 2
+        while manager.fileExists(atPath: target.path) {
+            let stem = file.deletingPathExtension().lastPathComponent
+            target = folder.appendingPathComponent("\(stem) \(number)").appendingPathExtension(file.pathExtension)
+            number += 1
+        }
+        try manager.copyItem(at: file, to: target)
+    }
+}
+
+/// Writes photos chosen in the Photos picker out as files Frame can read.
+///
+/// A JPEG or PNG is written as it came. Anything else, such as the HEIC an
+/// iPhone takes, is written as a JPEG with its metadata kept, because the
+/// date the camera took it is what Frame sorts and labels by.
+enum PhotoExport {
+    static func write(_ items: [PhotosPickerItem], into folder: URL) async throws {
+        for (index, item) in items.enumerated() {
+            guard let data = try await item.loadTransferable(type: Data.self) else { continue }
+            try write(data, number: index + 1, into: folder)
+        }
+    }
+
+    static func write(_ data: Data, number: Int, into folder: URL) throws {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String? else { return }
+        let stem = name(of: source) ?? "Photo \(number)"
+        if type == UTType.jpeg.identifier || type == UTType.png.identifier {
+            let ending = type == UTType.png.identifier ? "png" : "jpg"
+            try data.write(to: unique(stem, ending, in: folder))
+            return
+        }
+        let target = unique(stem, "jpg", in: folder)
+        guard let destination = CGImageDestinationCreateWithURL(target as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImageFromSource(destination, source, 0, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary)
+        CGImageDestinationFinalize(destination)
+    }
+
+    /// The date and time the camera took it, as a file name.
+    private static func name(of source: CGImageSource) -> String? {
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let exif = properties?[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        guard let taken = exif?[kCGImagePropertyExifDateTimeOriginal] as? String else { return nil }
+        // "2024:08:12 18:04:33" as "2024-08-12 18.04.33".
+        let parts = taken.split(separator: " ")
+        guard parts.count == 2 else { return nil }
+        return parts[0].replacingOccurrences(of: ":", with: "-") + " " + parts[1].replacingOccurrences(of: ":", with: ".")
+    }
+
+    private static func unique(_ stem: String, _ ending: String, in folder: URL) -> URL {
+        var target = folder.appendingPathComponent(stem).appendingPathExtension(ending)
+        var number = 2
+        while FileManager.default.fileExists(atPath: target.path) {
+            target = folder.appendingPathComponent("\(stem) \(number)").appendingPathExtension(ending)
+            number += 1
+        }
+        return target
+    }
+}
+
+// MARK: - Frame
+
+private struct FramePanel: View {
+    @EnvironmentObject private var store: Companion
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var files: [URL] = []
+    @State private var album = ""
+    @State private var fit = "crop"
+    @State private var replace = false
+
+    private var chosen: Int { photos.count + files.count }
+    private var busy: Bool { store.panels.job?.running == true }
+
+    var body: some View {
+        Sections {
+            Section("Add Photos") {
+                HStack(spacing: 8) {
+                    PhotosPicker(selection: $photos, maxSelectionCount: 200, matching: .images, photoLibrary: .shared()) {
+                        Text("Add from Photos…")
+                    }
+                    Button("Add Files…") {
+                        files = chooseFiles([.image], folders: false)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .disabled(busy)
+                if chosen > 0 {
+                    LabeledContent("Selected", value: chosen == 1 ? "1 photo" : "\(chosen) photos")
+                    TextField("Album", text: $album, prompt: Text(today))
+                    Picker("Scaling", selection: $fit) {
+                        Text("Fill Screen").tag("crop")
+                        Text("Fit to Screen").tag("pad")
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle("Replace what is on the reader", isOn: $replace)
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button("Cancel") { reset() }
+                        Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") { send() }
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                    }
+                    .disabled(busy)
+                }
+                PanelJobRow()
+                ProblemRow(text: store.panels.problem)
+            }
+            Section {
+                if let shelf = store.panels.frame.value {
+                    if shelf.photos.isEmpty {
+                        Text("No Photos").foregroundStyle(.secondary)
+                    }
+                    ForEach(shelf.albums, id: \.name) { album in
+                        DisclosureGroup {
+                            ForEach(album.photos) { photo in
+                                LabeledContent((photo.name as NSString).deletingPathExtension, value: taken(photo))
+                                    .contextMenu {
+                                        Button("Remove from Frame") {
+                                            Task { await store.changeReader("frame.rm", to: photo.id) }
+                                        }
+                                    }
+                            }
+                        } label: {
+                            LabeledContent(album.name, value: album.photos.count == 1 ? "1 photo" : "\(album.photos.count) photos")
+                        }
+                    }
+                }
+                ProblemRow(text: store.panels.frame.problem)
+                ReadAtRow(reading: store.panels.frame) { await store.loadFrame() }
+            } header: {
+                Text("On Your Kobo")
+            }
+        }
+        .task(id: store.panels.reader) { await store.loadFrame() }
+    }
+
+    private func reset() {
+        photos = []
+        files = []
+        album = ""
+        replace = false
+    }
+
+    /// The album photos go into when none is named: the day they were
+    /// sent, so each sending stays together on the reader.
+    private var today: String {
+        store.clock.formatted(.dateTime.day().month(.wide).year())
+    }
+
+    private func taken(_ photo: FramePhoto) -> String {
+        guard let seconds = photo.taken else { return "" }
+        return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .omitted)
+    }
+
+    private func send() {
+        let items = photos
+        let urls = files
+        let typed = album.trimmingCharacters(in: .whitespaces)
+        let options = PushOptions(fit: fit, album: typed.isEmpty ? today : typed, replace: replace)
+        reset()
+        Task {
+            await store.push(.frame, server: "frame", options: options) { folder in
+                try copy(urls, into: folder)
+                try await PhotoExport.write(items, into: folder)
+            }
+        }
+    }
+}
+
+// MARK: - Music Stand
+
+private struct MusicStandPanel: View {
+    @EnvironmentObject private var store: Companion
+    @State private var files: [URL] = []
+    @State private var title = ""
+    @State private var replace = false
+
+    private var busy: Bool { store.panels.job?.running == true }
+    private var pages: [URL] { files.filter { $0.pathExtension.lowercased() != "pdf" } }
+
+    var body: some View {
+        Sections {
+            Section("Add Scores") {
+                HStack {
+                    Button("Add Files…") {
+                        files = chooseFiles([.pdf, .png, .jpeg])
+                    }
+                    .disabled(busy)
+                    Spacer(minLength: 0)
+                }
+                if !files.isEmpty {
+                    LabeledContent("Chosen", value: summary)
+                    if !pages.isEmpty {
+                        TextField("Title", text: $title, prompt: Text("Required for images"))
+                    }
+                    Toggle("Replace what is on the reader", isOn: $replace)
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button("Cancel") { reset() }
+                        Button("Send") { send() }
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(!pages.isEmpty && cleanTitle.isEmpty)
+                    }
+                    .disabled(busy)
+                }
+                PanelJobRow()
+                ProblemRow(text: store.panels.problem)
+            }
+            ListenSection()
+            Section("On Your Kobo") {
+                if let shelf = store.panels.scores.value {
+                    if shelf.scores.isEmpty {
+                        Text("No Scores").foregroundStyle(.secondary)
+                    }
+                    ForEach(shelf.scores) { score in
+                        LabeledContent(score.title, value: score.pages == 1 ? "1 page" : "\(score.pages) pages")
+                            .contextMenu {
+                                Button("Remove from Music Stand") {
+                                    Task { await store.changeReader("musicstand.rm", to: score.id) }
+                                }
+                            }
+                    }
+                    ForEach(shelf.failures, id: \.input) { failure in
+                        Notice("Couldn’t open \(failure.input).", detail: failure.reason, kind: .caution)
+                    }
+                }
+                ProblemRow(text: store.panels.scores.problem)
+                ReadAtRow(reading: store.panels.scores) { await store.loadScores() }
+            }
+        }
+        .task(id: store.panels.reader) { await store.loadScores() }
+    }
+
+    private var summary: String {
+        let pdfs = files.count - pages.count
+        var parts: [String] = []
+        if pdfs > 0 { parts.append(pdfs == 1 ? "1 PDF" : "\(pdfs) PDFs") }
+        if !pages.isEmpty { parts.append(pages.count == 1 ? "1 page picture" : "\(pages.count) page pictures") }
+        return parts.joined(separator: ", ")
+    }
+
+    /// The title the page pictures are kept under: a folder name, so
+    /// nothing a folder name cannot hold.
+    private var cleanTitle: String {
+        title.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    }
+
+    private func reset() {
+        files = []
+        title = ""
+        replace = false
+    }
+
+    private func send() {
+        let pdfs = files.filter { $0.pathExtension.lowercased() == "pdf" }
+        let pictures = pages
+        let name = cleanTitle
+        let options = PushOptions(replace: replace)
+        reset()
+        Task {
+            await store.push(.musicstand, server: "musicstand", options: options) { folder in
+                try copy(pdfs, into: folder)
+                if !pictures.isEmpty {
+                    // Page pictures in one folder are one score, named
+                    // after the folder.
+                    let score = folder.appendingPathComponent(name, isDirectory: true)
+                    try FileManager.default.createDirectory(at: score, withIntermediateDirectories: true)
+                    try copy(pictures, into: score)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Vault
+
+private struct VaultPanel: View {
+    @EnvironmentObject private var store: Companion
+    @State private var folder: String?
+    @State private var leaveOut = ""
+    @State private var replace = false
+
+    private var busy: Bool { store.panels.job?.running == true }
+
+    var body: some View {
+        Sections {
+            Section("On This Mac") {
+                Picker("Folder", selection: Binding(get: { folder ?? "" }, set: { choose($0.isEmpty ? nil : $0) })) {
+                    if folder == nil { Text("None").tag("") }
+                    ForEach(store.panels.vaults) { vault in
+                        Text(vault.name).tag(vault.path)
+                    }
+                    if let folder, !store.panels.vaults.contains(where: { $0.path == folder }) {
+                        Text((folder as NSString).lastPathComponent).tag(folder)
+                    }
+                }
+                HStack {
+                    if let folder {
+                        Text((folder as NSString).abbreviatingWithTildeInPath)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Choose Folder…") {
+                        if let picked = chooseFiles([.folder], many: false, folders: true).first {
+                            choose(picked.path)
+                        }
+                    }
+                }
+                TextField("Exclude", text: $leaveOut, prompt: Text("Folder names, separated by commas"))
+                Toggle("Delete notes missing from this folder", isOn: $replace)
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("Preview Changes") { send(plan: true) }
+                    Button("Send") { send(plan: false) }
+                        .buttonStyle(.borderedProminent)
+                }
+                .disabled(folder == nil || busy)
+                PanelJobRow()
+                ProblemRow(text: store.panels.problem)
+            }
+            Section("On Your Kobo") {
+                if let shelf = store.panels.notes.value {
+                    if shelf.notes.isEmpty {
+                        Text("No Notes").foregroundStyle(.secondary)
+                    } else {
+                        LabeledContent("Notes", value: "\(shelf.notes.count)")
+                        // Folder by folder only when there is more than one.
+                        ForEach(shelf.folders.count > 1 ? shelf.folders : [], id: \.name) { folder in
+                            LabeledContent(folder.name.isEmpty ? "Top Level" : folder.name, value: "\(folder.count)")
+                        }
+                    }
+                }
+                ProblemRow(text: store.panels.notes.problem)
+                ReadAtRow(reading: store.panels.notes) { await store.loadNotes() }
+            }
+        }
+        .task(id: store.panels.reader) {
+            folder = PanelMemory.notesFolder(of: store.panels.reader)
+            await store.loadVaults()
+            if folder == nil, let first = store.panels.vaults.first { choose(first.path) }
+            await store.loadNotes()
+        }
+    }
+
+    private func choose(_ path: String?) {
+        folder = path
+        PanelMemory.setNotesFolder(path, of: store.panels.reader)
+    }
+
+    private func send(plan: Bool) {
+        guard let folder else { return }
+        let exclude = leaveOut.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let options = PushOptions(replace: replace, exclude: exclude, plan: plan)
+        Task { await store.pushNotes(folder: folder, options: options) }
+    }
+}
+
+// MARK: - Flashcards
+
+private struct FlashcardsPanel: View {
+    @EnvironmentObject private var store: Companion
+    @ObservedObject private var downloads = DeckWatch.shared
+    @State private var search = ""
+
+    private var sending: FollowedJob? {
+        guard let job = store.send.job, store.send.jobFor == .file else { return nil }
+        return job
+    }
+
+    var body: some View {
+        Sections {
+            Section("Find Decks") {
+                HStack(spacing: 8) {
+                    TextField("Search", text: $search, prompt: Text("Spanish, anatomy, capitals"))
+                        .labelsHidden()
+                        .onSubmit(find)
+                    Button("Find on AnkiWeb", action: find)
+                }
+                Text("Opens in your browser. Download a deck, then import it here.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Import") {
+                HStack {
+                    Button("Import Deck…") {
+                        if let deck = chooseFiles(Self.decks, many: false).first {
+                            Task { await store.offer(file: deck) }
+                        }
+                    }
+                    .disabled(sending?.running == true)
+                    Spacer(minLength: 0)
+                }
+                Toggle("Suggest decks from Downloads", isOn: $downloads.on)
+                ForEach(downloads.arrived, id: \.self) { deck in
+                    LabeledContent(deck.lastPathComponent) {
+                        HStack {
+                            Button("Import") {
+                                downloads.take(deck)
+                                Task { await store.offer(file: deck) }
+                            }
+                            Button("Ignore") { downloads.take(deck) }
+                        }
+                    }
+                }
+                if let job = sending {
+                    if job.running {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(job.title)
+                        }
+                    } else if job.ok == true {
+                        Notice("Sent to your Kobo.", kind: .done)
+                    } else {
+                        Notice("\(job.title) failed.", detail: job.whyFailed, kind: .caution)
+                    }
+                }
+                if case .idle(let problem) = store.send.file, !problem.isEmpty {
+                    Notice(problem, kind: .caution)
+                }
+            }
+        }
+    }
+
+    static let decks: [UTType] = ["apkg", "colpkg"].compactMap { UTType(filenameExtension: $0) }
+
+    private func find() {
+        var parts = URLComponents(string: "https://ankiweb.net/shared/decks")
+        let words = search.trimmingCharacters(in: .whitespaces)
+        if !words.isEmpty { parts?.queryItems = [URLQueryItem(name: "search", value: words)] }
+        if let url = parts?.url { NSWorkspace.shared.open(url) }
+    }
+}
+
+/// Decks that land in Downloads while the owner has asked to be offered
+/// them. Only names ending .apkg or .colpkg that were not there when
+/// watching began are offered; nothing is imported without a click.
+@MainActor
+final class DeckWatch: ObservableObject {
+    /// One for the app: the folder is watched while the app runs, whichever
+    /// panel is open.
+    static let shared = DeckWatch()
+
+    @Published var arrived: [URL] = []
+    @Published var on: Bool {
+        didSet {
+            UserDefaults.standard.set(on, forKey: "offerDownloadedDecks")
+            on ? start() : stop()
+        }
+    }
+
+    private var seen: Set<String> = []
+    private var source: DispatchSourceFileSystemObject?
+    private let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+
+    private init() {
+        on = UserDefaults.standard.bool(forKey: "offerDownloadedDecks")
+        if on { start() }
+    }
+
+    func take(_ deck: URL) {
+        arrived.removeAll { $0 == deck }
+    }
+
+    private func decks() -> [URL] {
+        guard let folder else { return [] }
+        let names = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return names.filter { ["apkg", "colpkg"].contains($0.pathExtension.lowercased()) }
+    }
+
+    private func start() {
+        guard source == nil, let folder else { return }
+        seen = Set(decks().map(\.path))
+        let descriptor = open(folder.path, O_EVTONLY)
+        guard descriptor >= 0 else { return }
+        let watch = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: .write, queue: .main)
+        watch.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.look() }
+        }
+        watch.setCancelHandler { close(descriptor) }
+        watch.resume()
+        source = watch
+    }
+
+    private func stop() {
+        source?.cancel()
+        source = nil
+        arrived = []
+    }
+
+    private func look() {
+        for deck in decks() where !seen.contains(deck.path) {
+            seen.insert(deck.path)
+            arrived.append(deck)
+        }
+    }
+}
+
+// MARK: - Birds
+
+private struct BirdsPanel: View {
+    @EnvironmentObject private var store: Companion
+    @State private var address = ""
+
+    private var listener: BirdsListener? { store.panels.birds.value }
+    private var busy: Bool { store.panels.job?.running == true }
+
+    var body: some View {
+        Sections {
+            Section("Station") {
+                TextField("Address", text: $address, prompt: Text("http://localhost:8080"))
+                    .disabled(listener?.running == true)
+                Toggle("Listen", isOn: Binding(
+                    get: { listener?.running == true },
+                    set: { on in
+                        Task {
+                            if on {
+                                await store.helper(.birds, "listen", fields: ["source": source])
+                            } else {
+                                await store.helper(.birds, "stop")
+                            }
+                        }
+                    }
+                ))
+                .disabled(busy || listener == nil)
+                if let listener, listener.running {
+                    LabeledContent("Status", value: status(listener))
+                    if listener.state == "failing", let cause = listener.cause {
+                        Notice("Can’t reach your Kobo.", detail: cause, kind: .caution)
+                    }
+                }
+                PanelJobRow()
+                ProblemRow(text: store.panels.problem)
+                ProblemRow(text: store.panels.birds.problem)
+            }
+            // The station draws the collage the reader is sent, so while
+            // deliveries work it is the same picture.
+            if let listener, listener.running, listener.state == "working",
+               let url = URL(string: (listener.source ?? source) + "/collage.png") {
+                Section("Preview") {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image.resizable().scaledToFit()
+                                .accessibilityLabel("Bird collage")
+                        case .failure:
+                            Text("Preview unavailable.").foregroundStyle(.secondary)
+                        default:
+                            ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                        }
+                    }
+                    .frame(maxHeight: 360)
+                }
+            }
+        }
+        .task {
+            await store.loadBirds()
+            if address.isEmpty { address = listener?.source ?? "" }
+        }
+    }
+
+    private var source: String {
+        let typed = address.trimmingCharacters(in: .whitespaces)
+        return typed.isEmpty ? "http://localhost:8080" : typed
+    }
+
+    private func status(_ listener: BirdsListener) -> String {
+        switch listener.state {
+        case "starting": return "Starting"
+        case "failing": return "Not delivering"
+        default:
+            guard let at = listener.deliveredAt else { return "Listening" }
+            let ago = store.clock.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(at)))
+            return "Last sent \(Said.elapsed(ago)) ago"
+        }
+    }
+}
+
+// MARK: - Sync
+
+private struct SyncPanel: View {
+    @EnvironmentObject private var store: Companion
+
+    private var sync: SyncState? { store.panels.sync.value }
+    private var busy: Bool { store.panels.job?.running == true }
+
+    private static let folders: [(which: String, title: String)] = [
+        ("vault", "Notes for Vault"),
+        ("frame", "Photos for Frame"),
+        ("books", "Books"),
+        ("out", "From Your Kobo"),
+    ]
+
+    var body: some View {
+        Sections {
+            Section("Folders on This Mac") {
+                ForEach(Self.folders, id: \.which) { folder in
+                    let linked = sync?.folders.first { $0.which == folder.which }
+                    LabeledContent {
+                        HStack(spacing: 8) {
+                            if let linked {
+                                Text((linked.path as NSString).abbreviatingWithTildeInPath)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Button(linked == nil ? "Choose…" : "Change…") { link(folder.which) }
+                                .disabled(busy)
+                        }
+                    } label: {
+                        Text(folder.title)
+                        if let linked {
+                            Text(state(linked))
+                        }
+                    }
+                }
+            }
+            Section {
+                Toggle("Sync", isOn: Binding(
+                    get: { sync?.running == true },
+                    set: { on in Task { await store.helper(.syncthing, on ? "run" : "stop") } }
+                ))
+                .disabled(busy || sync?.setUp != true)
+                if sync?.running == true {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button("Pause") { Task { await store.helper(.syncthing, "pause") } }
+                        Button("Resume") { Task { await store.helper(.syncthing, "resume") } }
+                    }
+                    .disabled(busy)
+                }
+                PanelJobRow()
+                ProblemRow(text: store.panels.problem)
+                ProblemRow(text: store.panels.sync.problem)
+                ReadAtRow(reading: store.panels.sync) { await store.loadSync() }
+            }
+        }
+        .task { await store.loadSync() }
+    }
+
+    private func state(_ folder: SyncFolder) -> String {
+        var parts = [folder.state.prefix(1).uppercased() + folder.state.dropFirst()]
+        if let at = folder.lastChange {
+            parts.append("changed \(Said.elapsed(store.clock.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(at))))) ago")
+        }
+        if folder.errors > 0 { parts.append(folder.errors == 1 ? "1 error" : "\(folder.errors) errors") }
+        return parts.joined(separator: ", ")
+    }
+
+    private func link(_ which: String) {
+        guard let picked = chooseFiles([.folder], many: false, folders: true, prompt: "Choose").first else { return }
+        Task { await store.helper(.syncthing, "setup", fields: ["folder": picked.path, "which": which]) }
+    }
+}

@@ -1362,7 +1362,7 @@ struct FirstRunTests {
         let asked = stage.asked.count
         await store.lookForSavedReaders()
         #expect(stage.asked.count == asked)
-        // Look Again does.
+        // Scan for Devices does.
         await store.lookForSavedReaders(again: true)
         #expect(stage.asked.count == asked + 1)
     }

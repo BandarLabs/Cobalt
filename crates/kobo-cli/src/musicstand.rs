@@ -1,6 +1,11 @@
 //! Owner-attended Music Stand shelf management: prepare scores on the host
 //! and publish them over the already-paired SSH channel or into the simulator.
 
+#[path = "musicstand_notation.rs"]
+mod notation;
+#[path = "musicstand_score.rs"]
+mod score;
+
 use kobo_music_host::{
     decode_page, digest, plan, ImportFailure, IncomingScore, Manifest, Panel, Push, MANIFEST,
     MAX_SCORES,
@@ -30,6 +35,12 @@ const USAGE: &str = concat!(
                      \x20      kobo musicstand init ",
     crate::targets::target_choice!(),
     "\n\
+                     \x20      kobo musicstand score RECORDING|MIDI [--title TITLE] [--band] [--part PART] [--json]\n\
+                     \x20      kobo musicstand models status|install [--band]|remove\n\
+                     \n\
+                     score hears the notes in a recording, or reads a MIDI file, and draws\n\
+                     the score's pages into a folder to push; models installs what it needs.\n\
+                     kobo musicstand score --help and kobo musicstand models --help say more.\n\
                      \n\
                      A SCORE is a PDF, a PNG or JPEG page, or a folder. Each PDF in a\n\
                      folder becomes its own score; the page images directly in a\n\
@@ -52,6 +63,17 @@ enum Target {
 }
 
 pub fn command(arguments: &[String]) -> Result<(), String> {
+    match arguments.first().map(String::as_str) {
+        Some("score") if arguments.len() == 1 || super::wants_help(&arguments[1..]) => {
+            return super::print_command_help(score::SCORE_USAGE);
+        }
+        Some("models") if arguments.len() == 1 || super::wants_help(&arguments[1..]) => {
+            return super::print_command_help(score::MODELS_USAGE);
+        }
+        Some("score") => return score::score_command(&arguments[1..]),
+        Some("models") => return score::models_command(&arguments[1..]),
+        _ => {}
+    }
     if super::wants_help(arguments) {
         return super::print_command_help(USAGE);
     }
@@ -562,10 +584,28 @@ fn push(arguments: &[String], plan_only: bool) -> Result<(), String> {
 }
 
 fn list(arguments: &[String]) -> Result<(), String> {
-    let manifest = match parse_target(arguments)? {
+    let (as_json, arguments) = super::take_json(arguments);
+    let manifest = match parse_target(&arguments)? {
         Target::Device(host) => read_manifest(&host)?,
         Target::Sim => read_local_manifest()?,
     };
+    if as_json {
+        let scores: Vec<serde_json::Value> = manifest
+            .scores
+            .iter()
+            .map(|score| serde_json::json!({ "id": score.id, "title": score.title, "pages": score.pages }))
+            .collect();
+        let failures: Vec<serde_json::Value> = manifest
+            .failures
+            .iter()
+            .map(|failure| serde_json::json!({ "input": failure.input, "reason": failure.reason }))
+            .collect();
+        crate::console::Console::print_json(
+            "musicstand ls",
+            &serde_json::json!({ "scores": scores, "failures": failures }),
+        );
+        return Ok(());
+    }
     if manifest.scores.is_empty() {
         println!("The Music Stand shelf is empty.");
     }

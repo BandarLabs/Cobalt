@@ -217,6 +217,20 @@ The example applications talk to services this project does not own.
 None of them is paid for or rate-limit-exempt. An application that hammers
 them is your responsibility, not theirs.
 
+## Optional Music Stand models
+
+`kobo musicstand models install` installs three Python packages from PyPI
+into a folder of its own, only when asked: basic-pitch 0.4.0 (Apache-2.0),
+which hears notes, and Verovio 6.4.1 (LGPL-3.0), which draws the pages.
+`--band` adds dettato 2.0.1, whose code and weights are Apache-2.0; it fetches
+its weights from Hugging Face the first time it runs. Some of the data
+dettato's band and drum models were trained on is licensed for non-commercial
+use only, and the Music Stand documentation says so where `--band` is
+described. None of these is stored in this repository or in Cobalt release
+artifacts. Verovio runs as its own program, so no LGPL code is linked into
+`kobo`. `kobo` links `resvg` 0.45.1 (Apache-2.0 or MIT, see above) to turn
+the drawn pages into pictures.
+
 ## Optional Tailscale runtime
 
 The Tailscale app downloads the official, unmodified Tailscale 1.104.7 ARM
