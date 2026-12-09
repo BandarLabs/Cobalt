@@ -533,6 +533,32 @@ pub fn run(options: Options) -> Result<i32, String> {
 /// Runs a known companion flow with a reader-facing title.
 /// The title changes presentation only; the command still runs in the same PTY.
 pub fn run_with_title(options: Options, title: &str) -> Result<i32, String> {
+    let listener =
+        listen(options.port).map_err(|error| format!("bind 0.0.0.0:{}: {error}", options.port))?;
+    run_on(listener, options, title)
+}
+
+/// Takes the port a session serves on, before anything is said about it.
+///
+/// A session used to print the computer's addresses, the pairing code and
+/// what to do with them, and only then find the port held by an older
+/// session still running. The owner read a page of instructions that ended
+/// in a bind error. A caller that binds first can say that one thing instead,
+/// and hand the listener to [`run_on`].
+///
+/// # Errors
+/// Returns the operating system's error unchanged, so the caller can tell a
+/// port in use from anything else.
+pub fn listen(port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::bind(("0.0.0.0", port))
+}
+
+/// Runs a session on a listener the caller has already bound with [`listen`].
+///
+/// # Errors
+/// Fails when the identity is missing, the command cannot start, or the
+/// session breaks.
+pub fn run_on(listener: TcpListener, options: Options, title: &str) -> Result<i32, String> {
     if options.command.is_empty() {
         return Err("kobo stream needs a command after --".to_owned());
     }
@@ -543,8 +569,6 @@ pub fn run_with_title(options: Options, title: &str) -> Result<i32, String> {
     }
     let identity = Identity::load()?;
     let tls = kobo_net::serve::TlsServer::from_pem(&identity.certificate, &identity.key)?;
-    let listener = TcpListener::bind(("0.0.0.0", options.port))
-        .map_err(|error| format!("bind 0.0.0.0:{}: {error}", options.port))?;
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("configure listener: {error}"))?;
@@ -1240,7 +1264,47 @@ pub fn pairing_details(port: u16) -> Result<String, String> {
     Ok(format_pairing(&hosts, &identity.pairing, port))
 }
 
+/// What a session prints before it starts: where the reader dials, then the
+/// one thing to do next.
+///
+/// A computer that has paired a reader has nothing left to set up, so it is
+/// told only to open Paperterm; the pairing code is already on the reader. A
+/// computer that never has is given the code and sent to `kobo stream init`.
+/// Paired means [`record_paired_hosts`] has run, which only a pairing that
+/// reached the reader does.
+///
+/// # Errors
+/// Fails when the identity cannot be read.
+pub fn session_start(port: u16) -> Result<String, String> {
+    let identity = Identity::load()?;
+    let directory = identity_dir()?;
+    let hosts = std::fs::read_to_string(directory.join("hosts")).unwrap_or_default();
+    let paired = std::fs::read_to_string(directory.join(PAIRED_HOST))
+        .is_ok_and(|hosts| !hosts.trim().is_empty());
+    Ok(format_session_start(
+        &hosts,
+        &identity.pairing,
+        port,
+        paired,
+    ))
+}
+
+fn format_session_start(hosts: &str, code: &str, port: u16, paired: bool) -> String {
+    if paired {
+        format!(
+            "{}\nOpen Paperterm on your reader.",
+            format_addresses(hosts, port)
+        )
+    } else {
+        format!("{}\n{FIRST_TIME_HELP}", format_pairing(hosts, code, port))
+    }
+}
+
 fn format_pairing(hosts: &str, code: &str, port: u16) -> String {
+    format!("{}\nPairing code: {code}", format_addresses(hosts, port))
+}
+
+fn format_addresses(hosts: &str, port: u16) -> String {
     let addresses = hosts
         .lines()
         .filter(|host| !host.trim().is_empty())
@@ -1252,12 +1316,11 @@ fn format_pairing(hosts: &str, code: &str, port: u16) -> String {
             }
         })
         .collect::<Vec<_>>();
-    let address_help = if addresses.is_empty() {
+    if addresses.is_empty() {
         "No network address saved. Run kobo stream init --host COMPUTER_IP first.".to_owned()
     } else {
         format!("Computer address:\n{}", addresses.join("\n"))
-    };
-    format!("{address_help}\nPairing code: {code}")
+    }
 }
 
 fn config_dir() -> Result<PathBuf, String> {
@@ -1900,6 +1963,35 @@ mod tests {
             None
         );
         assert_eq!(super::pairing_notice(None, "192.168.1.31", None), None);
+    }
+
+    #[test]
+    fn a_paired_computer_starts_a_session_with_its_addresses_and_one_next_step() {
+        let start = super::format_session_start(
+            "192.0.2.10\nstudio.example.ts.net\n",
+            "ABC123",
+            9332,
+            true,
+        );
+        assert_eq!(
+            start,
+            "Computer address:\n  192.0.2.10:9332\n  studio.example.ts.net:9332\nOpen Paperterm on your reader."
+        );
+    }
+
+    #[test]
+    fn a_computer_that_never_paired_is_given_the_code_and_sent_to_init() {
+        let start = super::format_session_start("192.0.2.10\n", "ABC123", 9332, false);
+        assert!(start.starts_with("Computer address:\n  192.0.2.10:9332\nPairing code: ABC123\n"));
+        assert!(start.contains("First time: run kobo stream init"));
+    }
+
+    #[test]
+    fn a_port_already_held_is_refused_with_the_error_kind_the_caller_can_name() {
+        let held = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("a free port");
+        let port = held.local_addr().expect("its address").port();
+        let error = super::listen(port).expect_err("the port is held");
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
     }
 
     #[test]

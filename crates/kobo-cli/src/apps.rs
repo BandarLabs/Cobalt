@@ -182,7 +182,7 @@ fn suggestions(apps: &[kobo_catalog::App], wanted: &str) -> Vec<String> {
 }
 
 /// The number of single-letter edits between two names.
-fn distance(left: &str, right: &str) -> usize {
+pub(crate) fn distance(left: &str, right: &str) -> usize {
     let right: Vec<char> = right.chars().collect();
     let mut previous: Vec<usize> = (0..=right.len()).collect();
     for (row, left) in left.chars().enumerate() {
