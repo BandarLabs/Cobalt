@@ -616,6 +616,7 @@ enum Scenarios {
             ["id": "s2", "title": "Prelude in C major", "pages": 2],
             ["id": "s3", "title": "Scarborough Fair", "pages": 1],
         ], "failures": [] as [Any]]),
+        "scoremodels": ok(["solo": true, "band": true, "folder": "/Users/owner/.local/share/kobo/musicstand-models"]),
         "vault": ok(["notes": [
             ["id": "n1", "path": "index.md", "bytes": 420, "synced": false],
             ["id": "n2", "path": "Journal/2026-12-01.md", "bytes": 1200, "synced": false],
@@ -675,7 +676,10 @@ enum Scenarios {
                 store.panel = app
                 switch app {
                 case .frame: await store.loadFrame()
-                case .musicstand: await store.loadScores()
+                case .musicstand:
+                    Listener.shared.pretend()
+                    await store.loadScores()
+                    await store.loadScoreModels()
                 case .vault:
                     await store.loadVaults()
                     await store.loadNotes()
@@ -686,6 +690,90 @@ enum Scenarios {
                 await act?(store)
             }
         )
+    }
+
+    /// A page of a score as `kobo musicstand score` draws one: a title and
+    /// systems of two staves with notes on them, in grey on white.
+    private static func scorePage(_ number: Int, in folder: URL) -> String {
+        let url = folder.appendingPathComponent(String(format: "page-%02d.png", number))
+        let width = 1500, height = 2000
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return url.path }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        if number == 1 {
+            let title = NSAttributedString(string: "Evening Song", attributes: [.font: NSFont.systemFont(ofSize: 64), .foregroundColor: NSColor.black])
+            title.draw(at: NSPoint(x: (CGFloat(width) - title.size().width) / 2, y: 1830))
+        }
+        NSColor.black.setFill()
+        var seed = UInt32(number * 7919)
+        func next() -> Int {
+            seed = seed &* 1_103_515_245 &+ 12345
+            return Int((seed >> 16) % 9)
+        }
+        for system in 0..<4 {
+            for staff in 0..<2 {
+                let top = CGFloat(1700 - system * 420 - staff * 150)
+                for line in 0..<5 {
+                    NSRect(x: 90, y: top - CGFloat(line) * 22, width: 1320, height: 3).fill()
+                }
+                for bar in 0...4 {
+                    NSRect(x: 90 + CGFloat(bar) * 330, y: top - 88, width: 4, height: 91).fill()
+                }
+                for beat in 0..<16 where staff == 0 || beat % 2 == 0 {
+                    let x = 150 + CGFloat(beat) * 80 + (beat >= 4 ? 10 : 0)
+                    let y = top - 100 + CGFloat(next()) * 11
+                    NSBezierPath(ovalIn: NSRect(x: x, y: y, width: 26, height: 20)).fill()
+                    NSRect(x: x + 23, y: y + 10, width: 3, height: 70).fill()
+                }
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: url)
+        return url.path
+    }
+
+    private static var listening: [Scenario] {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("cobalt-render-score-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let clip = file("Recording.wav", bytes: 3_700_000)
+        let drop = ok(["drop": "drop-1", "folder": folder.path])
+        let pages = [scorePage(1, in: folder), scorePage(2, in: folder)]
+        let made: [String: Any] = [
+            "title": "Evening Song", "folder": folder.path, "pages": pages, "musicxml": folder.appendingPathComponent("Evening Song.musicxml").path,
+            "midi": NSNull(), "bpm": 92, "beats_per_bar": 4, "key": "D major", "bars": 24, "notes": 181, "parts": ["piano", "bass", "voice"],
+        ]
+        let madeLine = json(["command": "musicstand score", "version": 1, "data": made])
+        let making = ["POST /api/drop": drop, "POST /api/musicstand/score": ok(["job": 21])]
+        let recorded: @MainActor (Companion) async -> Void = { _ in Listener.shared.pretend(seconds: 42, clip: clip) }
+        let noModels = ok(["solo": false, "band": false, "folder": "/Users/owner/.local/share/kobo/musicstand-models"])
+        return [
+            panel("panel-musicstand-recording", .musicstand) { _ in
+                Listener.shared.pretend(recording: true, level: 0.62, seconds: 14, source: Listener.canHearThisMac ? .mac : .microphone)
+            },
+            panel("panel-musicstand-recorded", .musicstand, act: recorded),
+            panel("panel-musicstand-setup", .musicstand, reads: ["scoremodels": noModels], act: recorded),
+            panel("panel-musicstand-installing", .musicstand, reads: ["scoremodels": noModels], routes: ["POST /api/helper": ok(["job": 22]), "GET /api/job": job(22, "Installing Music Stand's models", running: true, kind: "computer", volume: nil)]) { store in
+                await recorded(store)
+                await store.helper(.musicstand, "models")
+            },
+            panel("panel-musicstand-making", .musicstand, routes: with(making, ["GET /api/job": job(21, "Making the score", running: true, text: "Listening for the notes in Recording.wav…\n", kind: "computer", volume: nil)])) { store in
+                await recorded(store)
+                await store.makeScore(from: clip, title: "Evening Song", band: true, part: "all")
+            },
+            panel("panel-musicstand-made", .musicstand, routes: with(making, ["GET /api/job": job(21, "Making the score", running: false, ok: true, text: "Listening for the notes in Recording.wav…\nDrawing the pages…\n" + madeLine + "\n", kind: "computer", volume: nil)])) { store in
+                await recorded(store)
+                await store.makeScore(from: clip, title: "Evening Song", band: true, part: "all")
+                await store.tick()
+            },
+            panel("panel-musicstand-unheard", .musicstand, routes: with(making, ["GET /api/job": job(21, "Making the score", running: false, ok: false, text: "Listening for the notes in Recording.wav…\nkobo: no notes were heard; try a louder or longer recording\n", kind: "computer", volume: nil)])) { store in
+                await recorded(store)
+                await store.makeScore(from: clip, title: "Evening Song", band: false, part: "all")
+                await store.tick()
+            },
+        ]
     }
 
     private static var panels: [Scenario] {
@@ -700,6 +788,7 @@ enum Scenarios {
             panel("panel-frame-empty", .frame, reads: ["frame": ok(["photos": [] as [Any]])]),
             panel("panel-frame-unreachable", .frame, reads: ["frame": unreachable]),
             panel("panel-musicstand", .musicstand),
+        ] + listening + [
             panel("panel-vault", .vault),
             panel("panel-flashcards", .flashcards),
             panel("panel-birds-off", .birds),

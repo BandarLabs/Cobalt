@@ -411,3 +411,59 @@ public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
         allCases.filter { installed.contains($0.rawValue) }
     }
 }
+
+// MARK: - Scores from music
+
+/// Whether the models that hear notes are on this computer, as
+/// `kobo musicstand models status --json` says.
+public struct ScoreModels: Decodable, Equatable, Sendable {
+    /// One instrument or voice, and the engraver every score needs.
+    public var solo: Bool
+    /// A whole band as well.
+    public var band: Bool
+    public var folder: String
+}
+
+/// A score `kobo musicstand score --json` made: where its pages are, and
+/// what the notes were read as.
+public struct MadeScore: Decodable, Equatable, Sendable {
+    public var title: String
+    public var folder: String
+    public var pages: [String]
+    public var bpm: Double
+    public var beatsPerBar: Int
+    public var key: String
+    public var bars: Int
+    public var notes: Int
+    /// The instruments heard, which are the parts one can ask for.
+    public var parts: [String]
+
+    /// The last thing the command printed, when it is the score it made.
+    public static func from(jobText text: String) -> MadeScore? {
+        struct Envelope: Decodable {
+            var command: String
+            var data: MadeScore
+        }
+        for line in text.split(separator: "\n").reversed() where line.hasPrefix("{") {
+            if let envelope = try? Wire.decode(Envelope.self, from: Data(line.utf8)), envelope.command == "musicstand score" {
+                return envelope.data
+            }
+        }
+        return nil
+    }
+
+    /// What the notes were read as, in a line: key, bar, tempo and length.
+    public var summary: String {
+        let tempo = bpm.rounded() == bpm ? String(Int(bpm)) : String(format: "%.1f", bpm)
+        return "\(key), \(beatsPerBar)/4, \(tempo) beats a minute, \(bars == 1 ? "1 bar" : "\(bars) bars")"
+    }
+}
+
+/// A score made from a recording and not yet sent: the drop folder its
+/// pages are in, and, once it is made, what was made.
+public struct ScoreDraft: Equatable, Sendable {
+    public var into: String
+    public var title: String
+    public var band: Bool
+    public var made: MadeScore?
+}

@@ -365,11 +365,22 @@ public final class Client: Sendable {
     /// Starts, stops or sets up a helper on this computer: the Birds
     /// listener (`listen`, `stop`) or Sync (`setup`, `run`, `stop`,
     /// `pause`, `resume`).
-    public func helper(_ what: String, _ action: String, fields: [String: String] = [:], reader: String?) async throws -> Int {
+    public func helper(_ what: String, _ action: String, fields: [String: String] = [:], flags: [String: Bool] = [:], reader: String?) async throws -> Int {
         var body: [String: Field] = ["what": .text(what), "action": .text(action)]
         for (key, value) in fields { body[key] = .text(value) }
+        for (key, value) in flags { body[key] = .flag(value) }
         if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
         return try await (change("/api/helper", body) as JobStarted).job
+    }
+
+    /// Starts making a score from the one recording in the drop folder
+    /// `drop`, with its pages going into the empty drop folder `into`.
+    public func makeScore(drop: String, into: String, title: String, band: Bool, part: String) async throws -> Int {
+        let body: [String: Field] = [
+            "drop": .text(drop), "into": .text(into), "title": .text(title),
+            "band": .flag(band), "part": .text(part),
+        ]
+        return try await (change("/api/musicstand/score", body) as JobStarted).job
     }
 
     // Sending and sorting.
