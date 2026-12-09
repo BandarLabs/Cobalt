@@ -76,6 +76,7 @@ struct ReaderSettings: View {
                 SleepSection()
                 if store.panels.sleep.value != nil { WallpaperSection() }
                 UpdatesSection()
+                SoftwareUpdateSection()
                 TimeZoneSection()
             }
         }
@@ -301,6 +302,117 @@ private struct UpdatesSection: View {
         } message: {
             Text("Beta updates arrive earlier and are less tested. If you switch back, you stay on beta until stable catches up.")
         }
+    }
+}
+
+/// The Cobalt the Kobo runs and, when its channel has newer releases, all
+/// that they change, in the words of their release notes. The Kobo's own
+/// Settings has room for a few lines of the newest; this has room for all
+/// of it, for every release the update would bring.
+private struct SoftwareUpdateSection: View {
+    @EnvironmentObject private var store: Companion
+
+    private var reading: Reading<ReleaseNotes> { store.panels.releases }
+
+    var body: some View {
+        Section("Software Update") {
+            if let notes = reading.value {
+                if let installed = notes.installed {
+                    LabeledContent("Installed", value: "Cobalt \(installed)")
+                }
+                if notes.releases.isEmpty {
+                    Text("Cobalt is up to date.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(notes.releases) { release in
+                        ReleaseNotesView(release: release)
+                    }
+                }
+            }
+            ProblemRow(text: reading.problem)
+            ReadAtRow(reading: reading) { await store.loadReleases() }
+        }
+        // The channel decides which releases count, so a change of it asks again.
+        .task(id: store.panels.updates.value?.channel) {
+            if store.panels.updates.value != nil { await store.loadReleases() }
+        }
+    }
+}
+
+/// One release's notes, set the way the release page sets them: list items
+/// as a list, bold and links kept, headings as headings.
+private struct ReleaseNotesView: View {
+    var release: ReleaseNotes.Release
+
+    private enum Block: Hashable {
+        case heading(String)
+        case item(String)
+        case paragraph(String)
+    }
+
+    /// The description cut into what is drawn: a list item may run on over
+    /// several lines, and a blank line ends a paragraph.
+    private var blocks: [Block] {
+        var blocks: [Block] = []
+        var open: Block?
+        func close() { if let block = open { blocks.append(block) }; open = nil }
+        for raw in release.notes.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty {
+                close()
+            } else if line.hasPrefix("#") {
+                close()
+                blocks.append(.heading(line.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces)))
+            } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
+                close()
+                open = .item(String(line.dropFirst(2)))
+            } else {
+                switch open {
+                case .item(let text): open = .item(text + " " + line)
+                case .paragraph(let text): open = .paragraph(text + " " + line)
+                default: open = .paragraph(line)
+                }
+            }
+        }
+        close()
+        return blocks
+    }
+
+    private func marked(_ text: String) -> Text {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return Text((try? AttributedString(markdown: text, options: options)) ?? AttributedString(text))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Cobalt \(release.version)").font(.headline)
+                Spacer()
+                if let url = URL(string: release.url), !release.url.isEmpty {
+                    Link("Release Page", destination: url)
+                        .font(.callout)
+                }
+            }
+            ForEach(blocks, id: \.self) { block in
+                switch block {
+                case .heading(let text):
+                    marked(text).font(.subheadline.weight(.semibold))
+                case .item(let text):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("•")
+                        marked(text)
+                    }
+                case .paragraph(let text):
+                    marked(text).foregroundStyle(.secondary)
+                }
+            }
+            if release.notes.isEmpty {
+                Text("No notes were published with this release.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .textSelection(.enabled)
+        .padding(.vertical, 4)
     }
 }
 

@@ -53,6 +53,11 @@ const QUESTIONS: &[Question] = &[
         of_reader: true,
     },
     Question {
+        name: "notes",
+        words: &["updates", "notes"],
+        of_reader: true,
+    },
+    Question {
         name: "timezone",
         words: &["timezone", "status"],
         of_reader: true,

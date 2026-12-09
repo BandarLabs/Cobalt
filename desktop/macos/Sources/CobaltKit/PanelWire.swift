@@ -68,6 +68,24 @@ public struct SleepSettings: Decodable, Equatable, Sendable {
 }
 
 /// How the reader updates itself, as `kobo updates status --json` gives it.
+/// What an update would bring a Kobo: every release on its channel newer
+/// than its Cobalt, newest first, each with its notes whole.
+public struct ReleaseNotes: Decodable, Equatable, Sendable {
+    public struct Release: Decodable, Equatable, Sendable, Identifiable {
+        public var version: String
+        public var published: String
+        public var url: String
+        /// Markdown, as on the release page.
+        public var notes: String
+        public var id: String { version }
+    }
+
+    /// The Kobo's Cobalt; none when it could not be told.
+    public var installed: String?
+    public var channel: String
+    public var releases: [Release]
+}
+
 public struct UpdateChoices: Decodable, Equatable, Sendable {
     public var cobalt: Bool
     public var apps: Bool

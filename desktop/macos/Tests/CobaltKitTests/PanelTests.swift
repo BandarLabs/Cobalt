@@ -27,6 +27,19 @@ import Testing
         #expect(sleep.wallpaper.logo == "bottom")
     }
 
+    @Test("Release notes are read as kobo updates notes prints them, whole and newest first")
+    func releaseNotesDecode() throws {
+        let notes = try decode(ReleaseNotes.self, """
+        {"channel":"beta","installed":"0.3.63","releases":[{"notes":"- Paperterm shows colours.","published":"2026-12-09T10:00:00Z","url":"https://example.org/65","version":"0.3.65"},{"notes":"","published":"","url":"","version":"0.3.64"}]}
+        """)
+        #expect(notes.installed == "0.3.63")
+        #expect(notes.releases.map(\.version) == ["0.3.65", "0.3.64"])
+        #expect(notes.releases.first?.notes == "- Paperterm shows colours.")
+        let unknown = try decode(ReleaseNotes.self, #"{"channel":"stable","installed":null,"releases":[]}"#)
+        #expect(unknown.installed == nil)
+        #expect(unknown.releases.isEmpty)
+    }
+
     @Test("A time zone's offset is written the way a clock writes one")
     func offsets() throws {
         let zones = try decode(TimeZoneList.self, """

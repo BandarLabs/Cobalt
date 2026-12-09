@@ -641,6 +641,20 @@ enum Scenarios {
             ] as [[String: Any]],
         ] as [String: Any]]),
         "updates": ok(["cobalt": true, "apps": true, "channel": "stable"]),
+        "notes": ok([
+            "installed": "0.3.37",
+            "channel": "stable",
+            "releases": [
+                [
+                    "version": "0.3.39", "published": "2026-11-22T10:00:00Z", "url": "https://example.org/releases/v0.3.39",
+                    "notes": "Built from the main branch.\n\n- **Wi-Fi on the reader.** Joining a network from Settings no longer drops the saved password.\n- **Light.** Warmth follows the time of day when it is set to.",
+                ],
+                [
+                    "version": "0.3.38", "published": "2026-11-20T10:00:00Z", "url": "https://example.org/releases/v0.3.38",
+                    "notes": "- **Sleep wallpaper.** Pictures sent from a computer can be fitted to the screen or fill it.",
+                ],
+            ] as [[String: Any]],
+        ]),
         "timezone": ok(["zone": ["id": "Asia/Kolkata", "city": "Kolkata", "offset_minutes": 330]]),
         "zones": ok(["zones": [
             ["id": "Europe/London", "city": "London", "offset_minutes": 0],
@@ -700,6 +714,7 @@ enum Scenarios {
                     await store.loadPanelApps()
                     await store.loadSleep()
                     await store.loadUpdates()
+                    await store.loadReleases()
                     await store.loadZones()
                     await store.loadZone()
                     for picture in store.panels.sleep.value?.wallpaper.pictures ?? [] {

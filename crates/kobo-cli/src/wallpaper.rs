@@ -264,6 +264,9 @@ const UPDATES_USAGE: &str = concat!(
     "usage: kobo updates status [--json] ",
     crate::targets::target_choice!(),
     "\n\
+     \x20      kobo updates notes [--json] ",
+    crate::targets::target_choice!(),
+    "\n\
      \x20      kobo updates cobalt on|off ",
     crate::targets::target_choice!(),
     "\n\
@@ -280,6 +283,10 @@ const UPDATES_USAGE: &str = concat!(
      \n\
      \x20 status              Whether Cobalt and its apps update by themselves,\n\
      \x20                     and which channel they come from.\n\
+     \x20 notes               The full release notes of every release on the\n\
+     \x20                     reader's channel newer than its Cobalt: what an\n\
+     \x20                     update would bring. Read from GitHub by this\n\
+     \x20                     computer.\n\
      \x20 cobalt on|off       Install new Cobalt releases by itself, or not.\n\
      \x20 apps on|off         Update installed apps by themselves, or not.\n\
      \x20 channel stable|beta Take releases from the stable or the beta\n\
@@ -364,6 +371,22 @@ pub fn updates(target: &Target) -> Result<Updates, String> {
         }))
 }
 
+/// The Cobalt release the reader runs, as its install names it. The
+/// simulator has no install of its own to name.
+fn installed_cobalt(target: &Target) -> Result<Option<String>, String> {
+    match target {
+        Target::Sim => Ok(None),
+        Target::Device(host) => {
+            let output = remote(
+                host,
+                &format!("cat '{COBALT_ROOT}/VERSION' 2>/dev/null; true\n"),
+            )?;
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            Ok((!text.is_empty()).then_some(text))
+        }
+    }
+}
+
 /// Changes one of the reader's update choices and keeps the others.
 ///
 /// # Errors
@@ -411,6 +434,26 @@ pub fn updates_command(arguments: &[String]) -> Result<(), String> {
                 crate::console::Console::print_json("updates status", &chosen.json());
             } else {
                 say(chosen);
+            }
+            Ok(())
+        }
+        "notes" => {
+            let (as_json, rest) = super::take_json(rest);
+            let (named, target) = parse_for(UPDATES_USAGE, &rest)?;
+            if !named.is_empty() {
+                return Err(UPDATES_USAGE.to_owned());
+            }
+            let beta = updates(&target)?.beta;
+            let installed = installed_cobalt(&target)?;
+            let listing = crate::release_notes::fetch()?;
+            let releases = crate::release_notes::newer(&listing, beta, installed.as_deref());
+            if as_json {
+                crate::console::Console::print_json(
+                    "updates notes",
+                    &crate::release_notes::answer(installed.as_deref(), beta, &releases),
+                );
+            } else {
+                crate::release_notes::print(installed.as_deref(), beta, &releases);
             }
             Ok(())
         }

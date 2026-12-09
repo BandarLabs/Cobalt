@@ -24,6 +24,7 @@ public struct PanelsDesk: Equatable, Sendable {
     public var installed = Reading<[String]>()
     public var sleep = Reading<SleepSettings>()
     public var updates = Reading<UpdateChoices>()
+    public var releases = Reading<ReleaseNotes>()
     public var zone = Reading<ReaderTimeZone>()
     public var zones: [TimeZoneChoice] = []
     public var frame = Reading<FrameShelf>()
@@ -130,6 +131,7 @@ extension Companion {
 
     public func loadSleep() async { await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer } }
     public func loadUpdates() async { await ask(\.updates, "updates") { (answer: UpdateChoices) in answer } }
+    public func loadReleases() async { await ask(\.releases, "notes") { (answer: ReleaseNotes) in answer } }
     public func loadZone() async { await ask(\.zone, "timezone") { (answer: ReaderTimeZone) in answer } }
     public func loadFrame() async { await ask(\.frame, "frame") { (answer: FrameShelf) in answer } }
     public func loadScores() async { await ask(\.scores, "musicstand") { (answer: ScoreShelf) in answer } }
