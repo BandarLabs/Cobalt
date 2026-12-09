@@ -35,13 +35,15 @@ import Testing
         #expect(zones.zones.map(\.offset) == ["GMT+5:30", "GMT", "GMT-3:30", ""])
     }
 
-    @Test("Frame's photos are grouped by album in the order the albums first appear")
+    @Test("Frame's photos are grouped by album in the order the albums first appear, and a photo sent alone is in none")
     func albums() throws {
         let shelf = try decode(FrameShelf.self, """
-        {"photos":[{"id":"a","taken":"2024-08-01","album":"Goa","name":"Beach"},{"id":"b","taken":"","album":"","name":"Loose"},{"id":"c","taken":"2024-08-02","album":"Goa","name":"Fort"}]}
+        {"photos":[{"id":"a","taken":1786376612,"album":"Goa","name":"Beach.jpg"},{"id":"b","taken":null,"album":"","name":"Loose.jpg"},{"id":"c","taken":1786612907,"album":"Goa","name":"Fort.jpg"},{"id":"d","taken":1786995969,"album":"harbour.jpg","name":"harbour.jpg"}]}
         """)
         #expect(shelf.albums.map(\.name) == ["Goa", "Photos"])
         #expect(shelf.albums.first?.photos.map(\.id) == ["a", "c"])
+        #expect(shelf.albums.last?.photos.map(\.id) == ["b", "d"])
+        #expect(shelf.photos.first?.taken == 1_786_376_612)
     }
 
     @Test("Vault's notes are counted by the folder they are in, top level first")

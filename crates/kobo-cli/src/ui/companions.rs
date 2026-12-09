@@ -338,6 +338,15 @@ pub fn picture(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
             "The reader offers no picture by that name.",
         );
     };
+    // The pictures Cobalt ships are in this command already: answering
+    // them here spares a process, and the reader a connection, each.
+    if let Some((_, _, bytes)) = name.strip_prefix("cobalt.").and_then(|file| {
+        crate::SHIPPED_WALLPAPERS
+            .iter()
+            .find(|(shipped, _, _)| *shipped == file)
+    }) {
+        return Response::picture(bytes);
+    }
     let reader = match reader_named(
         &shared.machine,
         request.head.query("reader").as_deref(),
@@ -498,12 +507,15 @@ pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
                 Some(fit @ ("crop" | "pad")) => line.extend(["--fit".to_owned(), fit.to_owned()]),
                 Some(_) => return bad("Fit is crop or pad."),
             }
-            if let Some(album) = text(&body, "album").filter(|album| !album.trim().is_empty()) {
-                let Some(album) = album_name(album) else {
-                    return bad("An album name is one line of up to 60 characters.");
-                };
-                line.extend(["--album".to_owned(), album.to_owned()]);
-            }
+            // Without a name Frame would file the photos under the drop
+            // folder's, which means nothing to anyone.
+            let album = text(&body, "album")
+                .filter(|album| !album.trim().is_empty())
+                .unwrap_or("Photos");
+            let Some(album) = album_name(album) else {
+                return bad("An album name is one line of up to 60 characters.");
+            };
+            line.extend(["--album".to_owned(), album.to_owned()]);
             ("Sending photos to Frame", line, Some(folder))
         }
         // Each PDF is a score of its own; the page pictures together are
@@ -549,7 +561,7 @@ pub fn push(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
                 line.extend(["--exclude".to_owned(), exclude.to_owned()]);
             }
             let title = if verb == "plan" {
-                "Comparing the notes with the reader"
+                "Comparing notes with your Kobo"
             } else {
                 "Sending notes to Vault"
             };

@@ -70,7 +70,7 @@ struct PanelJobRow: View {
                     Button("OK") { store.dismissPanelJob() }
                 }
             } else {
-                Notice("\(job.title) did not finish.", detail: job.whyFailed, kind: .caution) {
+                Notice("\(job.title) failed.", detail: job.whyFailed, kind: .caution) {
                     Button("OK") { store.dismissPanelJob() }
                 }
             }
@@ -91,14 +91,14 @@ struct ReadAtRow<Value: Equatable & Sendable>: View {
 
     private func readAt(_ at: Date) -> String {
         let seconds = store.clock.timeIntervalSince(at)
-        return seconds < 60 ? "Read just now" : "Read \(Said.elapsed(seconds)) ago"
+        return seconds < 60 ? "Updated just now" : "Updated \(Said.elapsed(seconds)) ago"
     }
 
     var body: some View {
         HStack(spacing: 8) {
             if reading.busy {
                 ProgressView().controlSize(.small)
-                Text("Asking the reader…").foregroundStyle(.secondary)
+                Text("Fetching from your Kobo…").foregroundStyle(.secondary)
             } else if let at = reading.at {
                 Text(readAt(at)).foregroundStyle(.secondary)
             }
@@ -106,12 +106,12 @@ struct ReadAtRow<Value: Equatable & Sendable>: View {
             Button {
                 Task { await again() }
             } label: {
-                Label("Read Again", systemImage: "arrow.clockwise")
+                Label("Refresh", systemImage: "arrow.clockwise")
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .disabled(reading.busy)
-            .help("Ask the reader again")
+            .help("Refresh")
         }
         .font(.callout)
     }
@@ -224,20 +224,20 @@ private struct FramePanel: View {
             Section("Add Photos") {
                 HStack(spacing: 8) {
                     PhotosPicker(selection: $photos, maxSelectionCount: 200, matching: .images, photoLibrary: .shared()) {
-                        Text("Choose from Photos…")
+                        Text("Add from Photos…")
                     }
-                    Button("Choose Files…") {
+                    Button("Add Files…") {
                         files = chooseFiles([.image], folders: false)
                     }
                     Spacer(minLength: 0)
                 }
                 .disabled(busy)
                 if chosen > 0 {
-                    LabeledContent("Chosen", value: chosen == 1 ? "1 photo" : "\(chosen) photos")
-                    TextField("Album", text: $album, prompt: Text("Optional"))
-                    Picker("Shape", selection: $fit) {
-                        Text("Fill the Screen").tag("crop")
-                        Text("Whole Photo").tag("pad")
+                    LabeledContent("Selected", value: chosen == 1 ? "1 photo" : "\(chosen) photos")
+                    TextField("Album", text: $album, prompt: Text(today))
+                    Picker("Scaling", selection: $fit) {
+                        Text("Fill Screen").tag("crop")
+                        Text("Fit to Screen").tag("pad")
                     }
                     .pickerStyle(.segmented)
                     Toggle("Replace what is on the reader", isOn: $replace)
@@ -256,12 +256,12 @@ private struct FramePanel: View {
             Section {
                 if let shelf = store.panels.frame.value {
                     if shelf.photos.isEmpty {
-                        Text("Frame has no photos yet.").foregroundStyle(.secondary)
+                        Text("No Photos").foregroundStyle(.secondary)
                     }
                     ForEach(shelf.albums, id: \.name) { album in
                         DisclosureGroup {
                             ForEach(album.photos) { photo in
-                                LabeledContent(photo.name, value: photo.taken)
+                                LabeledContent((photo.name as NSString).deletingPathExtension, value: taken(photo))
                                     .contextMenu {
                                         Button("Remove from Frame") {
                                             Task { await store.changeReader("frame.rm", to: photo.id) }
@@ -276,7 +276,7 @@ private struct FramePanel: View {
                 ProblemRow(text: store.panels.frame.problem)
                 ReadAtRow(reading: store.panels.frame) { await store.loadFrame() }
             } header: {
-                Text("On the Reader")
+                Text("On Your Kobo")
             }
         }
         .task(id: store.panels.reader) { await store.loadFrame() }
@@ -289,10 +289,22 @@ private struct FramePanel: View {
         replace = false
     }
 
+    /// The album photos go into when none is named: the day they were
+    /// sent, so each sending stays together on the reader.
+    private var today: String {
+        store.clock.formatted(.dateTime.day().month(.wide).year())
+    }
+
+    private func taken(_ photo: FramePhoto) -> String {
+        guard let seconds = photo.taken else { return "" }
+        return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .omitted)
+    }
+
     private func send() {
         let items = photos
         let urls = files
-        let options = PushOptions(fit: fit, album: album.trimmingCharacters(in: .whitespaces), replace: replace)
+        let typed = album.trimmingCharacters(in: .whitespaces)
+        let options = PushOptions(fit: fit, album: typed.isEmpty ? today : typed, replace: replace)
         reset()
         Task {
             await store.push(.frame, server: "frame", options: options) { folder in
@@ -318,7 +330,7 @@ private struct MusicStandPanel: View {
         Sections {
             Section("Add Scores") {
                 HStack {
-                    Button("Choose Scores…") {
+                    Button("Add Files…") {
                         files = chooseFiles([.pdf, .png, .jpeg])
                     }
                     .disabled(busy)
@@ -327,7 +339,7 @@ private struct MusicStandPanel: View {
                 if !files.isEmpty {
                     LabeledContent("Chosen", value: summary)
                     if !pages.isEmpty {
-                        TextField("Title for the pages", text: $title, prompt: Text("Required"))
+                        TextField("Title", text: $title, prompt: Text("Required for images"))
                     }
                     Toggle("Replace what is on the reader", isOn: $replace)
                     HStack {
@@ -343,10 +355,10 @@ private struct MusicStandPanel: View {
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
             }
-            Section("On the Reader") {
+            Section("On Your Kobo") {
                 if let shelf = store.panels.scores.value {
                     if shelf.scores.isEmpty {
-                        Text("Music Stand has no scores yet.").foregroundStyle(.secondary)
+                        Text("No Scores").foregroundStyle(.secondary)
                     }
                     ForEach(shelf.scores) { score in
                         LabeledContent(score.title, value: score.pages == 1 ? "1 page" : "\(score.pages) pages")
@@ -357,7 +369,7 @@ private struct MusicStandPanel: View {
                             }
                     }
                     ForEach(shelf.failures, id: \.input) { failure in
-                        Notice("\(failure.input) could not be read.", detail: failure.reason, kind: .caution)
+                        Notice("Couldn’t open \(failure.input).", detail: failure.reason, kind: .caution)
                     }
                 }
                 ProblemRow(text: store.panels.scores.problem)
@@ -423,7 +435,7 @@ private struct VaultPanel: View {
 
     var body: some View {
         Sections {
-            Section("Notes on This Mac") {
+            Section("On This Mac") {
                 Picker("Folder", selection: Binding(get: { folder ?? "" }, set: { choose($0.isEmpty ? nil : $0) })) {
                     if folder == nil { Text("None").tag("") }
                     ForEach(store.panels.vaults) { vault in
@@ -447,26 +459,27 @@ private struct VaultPanel: View {
                         }
                     }
                 }
-                TextField("Leave out", text: $leaveOut, prompt: Text("Folder names, separated by commas"))
-                Toggle("Remove notes that are not in this folder", isOn: $replace)
+                TextField("Exclude", text: $leaveOut, prompt: Text("Folder names, separated by commas"))
+                Toggle("Delete notes missing from this folder", isOn: $replace)
                 HStack {
                     Spacer(minLength: 0)
-                    Button("Compare") { send(plan: true) }
-                    Button("Send Changes") { send(plan: false) }
+                    Button("Preview Changes") { send(plan: true) }
+                    Button("Send") { send(plan: false) }
                         .buttonStyle(.borderedProminent)
                 }
                 .disabled(folder == nil || busy)
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
             }
-            Section("On the Reader") {
+            Section("On Your Kobo") {
                 if let shelf = store.panels.notes.value {
                     if shelf.notes.isEmpty {
-                        Text("Vault has no notes yet.").foregroundStyle(.secondary)
+                        Text("No Notes").foregroundStyle(.secondary)
                     } else {
                         LabeledContent("Notes", value: "\(shelf.notes.count)")
-                        ForEach(shelf.folders, id: \.name) { folder in
-                            LabeledContent(folder.name.isEmpty ? "Top level" : folder.name, value: "\(folder.count)")
+                        // Folder by folder only when there is more than one.
+                        ForEach(shelf.folders.count > 1 ? shelf.folders : [], id: \.name) { folder in
+                            LabeledContent(folder.name.isEmpty ? "Top Level" : folder.name, value: "\(folder.count)")
                         }
                     }
                 }
@@ -516,7 +529,7 @@ private struct FlashcardsPanel: View {
                         .onSubmit(find)
                     Button("Find on AnkiWeb", action: find)
                 }
-                Text("AnkiWeb opens in your browser. Download a deck there, then import it here.")
+                Text("Opens in your browser. Download a deck, then import it here.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -530,7 +543,7 @@ private struct FlashcardsPanel: View {
                     .disabled(sending?.running == true)
                     Spacer(minLength: 0)
                 }
-                Toggle("Offer decks that arrive in Downloads", isOn: $downloads.on)
+                Toggle("Suggest decks from Downloads", isOn: $downloads.on)
                 ForEach(downloads.arrived, id: \.self) { deck in
                     LabeledContent(deck.lastPathComponent) {
                         HStack {
@@ -549,9 +562,9 @@ private struct FlashcardsPanel: View {
                             Text(job.title)
                         }
                     } else if job.ok == true {
-                        Notice("\(job.title.replacingOccurrences(of: "Sending ", with: "")) is on the reader.", kind: .done)
+                        Notice("Sent to your Kobo.", kind: .done)
                     } else {
-                        Notice("\(job.title) did not finish.", detail: job.whyFailed, kind: .caution)
+                        Notice("\(job.title) failed.", detail: job.whyFailed, kind: .caution)
                     }
                 }
                 if case .idle(let problem) = store.send.file, !problem.isEmpty {
@@ -665,7 +678,7 @@ private struct BirdsPanel: View {
                 if let listener, listener.running {
                     LabeledContent("Status", value: status(listener))
                     if listener.state == "failing", let cause = listener.cause {
-                        Notice("Nothing is reaching the reader.", detail: cause, kind: .caution)
+                        Notice("Can’t reach your Kobo.", detail: cause, kind: .caution)
                     }
                 }
                 PanelJobRow()
@@ -676,14 +689,14 @@ private struct BirdsPanel: View {
             // deliveries work it is the same picture.
             if let listener, listener.running, listener.state == "working",
                let url = URL(string: (listener.source ?? source) + "/collage.png") {
-                Section("What the Reader Shows") {
+                Section("Preview") {
                     AsyncImage(url: url) { phase in
                         switch phase {
                         case .success(let image):
                             image.resizable().scaledToFit()
-                                .accessibilityLabel("The collage of birds the reader shows")
+                                .accessibilityLabel("Bird collage")
                         case .failure:
-                            Text("The station did not send its picture.").foregroundStyle(.secondary)
+                            Text("Preview unavailable.").foregroundStyle(.secondary)
                         default:
                             ProgressView().frame(maxWidth: .infinity, minHeight: 120)
                         }
@@ -706,7 +719,7 @@ private struct BirdsPanel: View {
     private func status(_ listener: BirdsListener) -> String {
         switch listener.state {
         case "starting": return "Starting"
-        case "failing": return "Not reaching the reader"
+        case "failing": return "Not delivering"
         default:
             guard let at = listener.deliveredAt else { return "Listening" }
             let ago = store.clock.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(at)))
@@ -727,7 +740,7 @@ private struct SyncPanel: View {
         ("vault", "Notes for Vault"),
         ("frame", "Photos for Frame"),
         ("books", "Books"),
-        ("out", "From the Reader"),
+        ("out", "From Your Kobo"),
     ]
 
     var body: some View {
@@ -754,8 +767,8 @@ private struct SyncPanel: View {
                     }
                 }
             }
-            Section("Sync") {
-                Toggle("Keep in step", isOn: Binding(
+            Section {
+                Toggle("Sync", isOn: Binding(
                     get: { sync?.running == true },
                     set: { on in Task { await store.helper(.syncthing, on ? "run" : "stop") } }
                 ))
@@ -787,7 +800,7 @@ private struct SyncPanel: View {
     }
 
     private func link(_ which: String) {
-        guard let picked = chooseFiles([.folder], many: false, folders: true, prompt: "Keep in Step").first else { return }
+        guard let picked = chooseFiles([.folder], many: false, folders: true, prompt: "Choose").first else { return }
         Task { await store.helper(.syncthing, "setup", fields: ["folder": picked.path, "which": which]) }
     }
 }

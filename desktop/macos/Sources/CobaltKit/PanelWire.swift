@@ -119,12 +119,13 @@ public struct TimeZoneList: Decodable, Equatable, Sendable {
 /// One photo in Frame.
 public struct FramePhoto: Decodable, Equatable, Sendable, Identifiable {
     public var id: String
-    /// When it was taken, as Frame keeps it.
-    public var taken: String
+    /// When it was taken, in seconds since 1970, as Frame keeps it: from
+    /// the camera's record, or the file's date when there is none.
+    public var taken: Int?
     public var album: String
     public var name: String
 
-    public init(id: String, taken: String, album: String, name: String) {
+    public init(id: String, taken: Int?, album: String, name: String) {
         self.id = id
         self.taken = taken
         self.album = album
@@ -143,7 +144,9 @@ public struct FrameShelf: Decodable, Equatable, Sendable {
         var order: [String] = []
         var held: [String: [FramePhoto]] = [:]
         for photo in photos {
-            let album = photo.album.isEmpty ? "Photos" : photo.album
+            // A photo sent on its own is filed under its own file name,
+            // which is no album at all.
+            let album = photo.album.isEmpty || photo.album == photo.name ? "Photos" : photo.album
             if held[album] == nil { order.append(album) }
             held[album, default: []].append(photo)
         }

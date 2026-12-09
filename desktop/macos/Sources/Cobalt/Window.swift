@@ -31,7 +31,7 @@ struct RootView: View {
             // app: choosing another reader can take it away.
             if let app = store.panel, store.link == .connected, store.panelApps.contains(app) {
                 AppPanel(app: app)
-                    .navigationSubtitle(store.panelReader.map { "On \($0)" } ?? "")
+                    .navigationSubtitle(store.panelReader ?? "")
             } else {
                 detail
                     .navigationTitle(store.place == .reader ? Chrome.readerTitle(store.chosen) : store.place.title)
@@ -224,10 +224,9 @@ struct Sidebar: View {
                     .tag(SidebarItem.place(place))
             }
             // The apps on the reader that something on this computer helps
-            // with, and only those. The heading names the reader, because
-            // the list is that reader's and another has its own.
-            if let reader = store.panelReader, !store.panelApps.isEmpty {
-                Section("On \(reader)") {
+            // with, and only those.
+            if store.panelReader != nil, !store.panelApps.isEmpty {
+                Section("App Settings") {
                     ForEach(store.panelApps) { app in
                         Label(app.title, systemImage: app.symbol)
                             .tag(SidebarItem.panel(app))
@@ -240,6 +239,14 @@ struct Sidebar: View {
             guard store.link == .connected else { return }
             await store.loadSend()
             await store.loadPanelApps()
+        }
+        // A reader asleep when the window opened could not say which apps
+        // it has. Coming back to the window is when the owner has likely
+        // woken it, so the question is asked again while the answer is
+        // still not known.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard store.link == .connected, store.panels.installed.value == nil else { return }
+            Task { await store.loadPanelApps() }
         }
     }
 

@@ -15,7 +15,7 @@ struct ReaderSettings: View {
         Group {
             if store.panelReader == nil {
                 Section {
-                    Text("No reader is saved on this computer. Install Cobalt from the Reader place to save one.")
+                    Text("No Kobo is set up on this Mac. Install Cobalt from Reader in the sidebar to add one.")
                         .foregroundStyle(.secondary)
                 }
             } else if let unanswered {
@@ -82,7 +82,7 @@ private struct SleepSection: View {
                     set: { on in Task { await store.changeReader("sleep.stay", to: on ? "on" : "off") } }
                 )) {
                     Text("Stay in Cobalt when asleep")
-                    Text("Wakes on the same screen.")
+                    Text("Wakes up where you left off.")
                 }
                 .disabled(changing)
                 if sleep.stay {
@@ -125,7 +125,7 @@ private struct WallpaperSection: View {
                         .disabled(changing)
                         .contextMenu {
                             if picture.sent {
-                                Button("Remove from the Reader") {
+                                Button("Remove from Kobo") {
                                     Task { await store.changeReader("wallpaper.rm", to: picture.name) }
                                 }
                             }
@@ -134,12 +134,12 @@ private struct WallpaperSection: View {
                     }
                 }
                 .padding(.vertical, 4)
-                Picker("Picture", selection: Binding(
+                Picker("Scaling", selection: Binding(
                     get: { wallpaper.border },
                     set: { border in Task { await store.changeReader("wallpaper.border", to: border ? "on" : "off") } }
                 )) {
-                    Text("Fill the Screen").tag(false)
-                    Text("With Border").tag(true)
+                    Text("Fill Screen").tag(false)
+                    Text("Fit to Screen").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .disabled(changing)
@@ -203,12 +203,11 @@ private struct WallpaperSection: View {
                             Image(systemName: "book.closed")
                                 .font(.title3)
                                 .foregroundStyle(.secondary)
-                        } else {
-                            ProgressView().controlSize(.small)
                         }
                     }
                     .frame(width: 60, height: 80)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .animation(.easeOut(duration: 0.2), value: data != nil)
                     .overlay {
                         RoundedRectangle(cornerRadius: 6)
                             .strokeBorder(picture.chosen ? Color.accentColor : Color.secondary.opacity(0.3), lineWidth: picture.chosen ? 3 : 1)
@@ -265,10 +264,10 @@ private struct UpdatesSection: View {
             ProblemRow(text: store.panels.updates.problem)
             ReadAtRow(reading: store.panels.updates) { await store.loadUpdates() }
         }
-        .confirmationDialog("Take updates from the beta channel?", isPresented: $askingBeta) {
-            Button("Use Beta") { Task { await store.changeReader("updates.channel", to: "beta") } }
+        .confirmationDialog("Switch to beta updates?", isPresented: $askingBeta) {
+            Button("Switch to Beta") { Task { await store.changeReader("updates.channel", to: "beta") } }
         } message: {
-            Text("Beta releases arrive first and are tested less. Going back to stable waits for stable to catch up.")
+            Text("Beta updates arrive earlier and are less tested. If you switch back, you stay on beta until stable catches up.")
         }
     }
 }

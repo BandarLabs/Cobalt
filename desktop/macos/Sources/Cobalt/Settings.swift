@@ -48,6 +48,9 @@ enum SettingsWindow {
             // taller than the screen would be a window taller than the
             // screen.
             host.sizingOptions = []
+            // The tab controller names the window after the selected
+            // pane's own title, so each pane has one.
+            host.title = tab.title
             let item = NSTabViewItem(viewController: host)
             item.label = tab.title
             item.identifier = tab.rawValue
@@ -102,6 +105,9 @@ private final class SettingsTabs: NSTabViewController {
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        // The window is made before it has a pane to name it after, and
+        // the controller would otherwise leave it Untitled.
+        if let label = tabView.selectedTabViewItem?.label { view.window?.title = label }
         fit()
     }
 

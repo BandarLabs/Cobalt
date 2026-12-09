@@ -603,11 +603,11 @@ enum Scenarios {
     private static let panelReads: [String: StandIn.Reply] = [
         "apps": ok(["cobalt_version": "0.3.64", "apps": ["birds", "flashcards", "frame", "lichess", "musicstand", "readeck", "syncthing", "vault"]]),
         "frame": ok(["photos": [
-            ["id": "f1", "taken": "12 Aug 2024", "album": "Goa", "name": "Morning at Palolem"],
-            ["id": "f2", "taken": "12 Aug 2024", "album": "Goa", "name": "Fort Aguada"],
-            ["id": "f3", "taken": "13 Aug 2024", "album": "Goa", "name": "Spice farm"],
-            ["id": "f4", "taken": "2 Mar 2025", "album": "Family", "name": "Grandmother's garden"],
-            ["id": "f5", "taken": "21 Dec 2025", "album": "Family", "name": "Winter lunch"],
+            ["id": "f1", "taken": 1723446000, "album": "Goa", "name": "Morning at Palolem"],
+            ["id": "f2", "taken": 1723446000, "album": "Goa", "name": "Fort Aguada"],
+            ["id": "f3", "taken": 1723532400, "album": "Goa", "name": "Spice farm"],
+            ["id": "f4", "taken": 1740900000, "album": "Family", "name": "Grandmother's garden"],
+            ["id": "f5", "taken": 1766300000, "album": "Family", "name": "Winter lunch"],
         ]]),
         "musicstand": ok(["scores": [
             ["id": "s1", "title": "Gymnopédie No. 1", "pages": 3],
