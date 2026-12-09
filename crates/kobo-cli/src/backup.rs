@@ -62,6 +62,7 @@ pub const APPS_LIST: &str = "apps.tsv";
 /// The usage, with each choice explained.
 pub const USAGE: &str = concat!(
     "usage: kobo backup [--device IP | --reader NAME | --volume PATH] [--out DIR]\n",
+    "       kobo backup last [--json] [--device IP | --reader NAME | --volume PATH]\n",
     "\n",
     "Copies your Cobalt data off the reader to this computer: what apps saved,\n",
     "their keys and accounts, dictionaries and Sync's folders. Programs the\n",
@@ -77,6 +78,10 @@ pub const USAGE: &str = concat!(
     "  --out DIR      Where to put the backup folder, instead of\n",
     "                 ~/.local/share/kobo/backups/SERIAL/. Choose a disk that\n",
     "                 keeps file permissions, or the backup cannot be private.\n",
+    "\n",
+    "kobo backup last says when the newest backup of the reader was taken, how\n",
+    "big it is and where it is. It reads this computer only; a saved reader need\n",
+    "not be awake.\n",
     "\n",
     "With no reader named, it uses the one plugged in over USB, and otherwise the\n",
     "reader kobo setup saved."
@@ -1521,6 +1526,9 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     if crate::wants_help(arguments) {
         return crate::print_command_help(USAGE);
     }
+    if arguments.first().is_some_and(|word| word == "last") {
+        return last_command(&arguments[1..]);
+    }
     let (target, rest) = crate::targets::TargetArgs::parse(arguments)?;
     let mut volume = None;
     let mut out = None;
@@ -1679,6 +1687,46 @@ fn announce(source: &Source, backup: &Backup) -> Result<(), String> {
 
 /// Picks the reader from the command line: a volume, a target, the one
 /// plugged in, or the saved one, in that order. Repair picks the same way.
+/// `kobo backup last`: the newest backup of a reader, from this computer's
+/// backup folders. A saved reader is known by the serial saved with it, so
+/// nothing is asked of the reader.
+fn last_command(arguments: &[String]) -> Result<(), String> {
+    let (as_json, rest) = crate::take_json(arguments);
+    let (target, rest) = crate::targets::TargetArgs::parse(&rest)?;
+    let volume = match rest.as_slice() {
+        [] => None,
+        [flag, path] if flag == "--volume" => Some(PathBuf::from(path)),
+        _ => return Err(crate::console::usage(USAGE)),
+    };
+    let source = reader_source(&target, volume.as_deref())?;
+    let serial = match &source {
+        Source::Volume(reader) => reader.serial.clone(),
+        Source::Remote { serial, .. } => serial.clone(),
+    };
+    let found = latest(&root()?, &serial);
+    if as_json {
+        crate::console::Console::print_json(
+            "backup last",
+            &serde_json::json!({
+                "taken": found.as_ref().map(|backup| backup.taken.clone()),
+                "bytes": found.as_ref().map_or(0, |backup| backup.bytes),
+                "folder": found.as_ref().map(|backup| backup.folder.display().to_string()),
+            }),
+        );
+    } else {
+        match found {
+            Some(backup) => println!(
+                "The newest backup was taken {}, {}, in {}",
+                backup.taken,
+                size_text(backup.bytes),
+                backup.folder.display()
+            ),
+            None => println!("This reader has not been backed up to this computer."),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn reader_source(
     target: &crate::targets::TargetArgs,
     volume: Option<&Path>,

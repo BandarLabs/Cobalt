@@ -307,6 +307,71 @@ public final class Client: Sendable {
         try await ask("/api/job", ["id": String(id), "from": String(offset)])
     }
 
+    // App panels and the reader's settings.
+
+    /// Asks one of the questions the server keeps a list of (`apps`,
+    /// `sleep`, `updates`, `timezone`, `frame`, `musicstand`, `vault`,
+    /// `zones`, `birds`, `sync`, `vaults`), each a `kobo` command's own
+    /// `--json` answer. A question about a reader goes over Wi-Fi.
+    public func read<Answer: Decodable>(_ what: String, reader: String? = nil) async throws -> Answer {
+        var query = ["what": what]
+        if let reader, !reader.isEmpty { query["reader"] = reader }
+        return try await ask("/api/reader/read", query, within: patience.overWifi)
+    }
+
+    /// Makes one change to a saved reader with its `kobo` command, and
+    /// answers what the reader then holds.
+    public func changeReader<Now: Decodable & Equatable & Sendable>(_ what: String, to value: String, reader: String?) async throws -> Changed<Now> {
+        var body: [String: Field] = ["what": .text(what), "value": .text(value)]
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await change("/api/reader/change", body, within: patience.overWifi)
+    }
+
+    /// One sleep picture, as the bytes of an image.
+    public func sleepPicture(named name: String, reader: String?) async throws -> Data {
+        var query = ["name": name]
+        if let reader, !reader.isEmpty { query["reader"] = reader }
+        let request = try request("/api/reader/picture", query, method: "GET", within: patience.overWifi)
+        do {
+            let (data, response) = try await transport.data(for: request)
+            return try Self.accepted(data, response)
+        } catch let failure as Failure {
+            throw failure
+        } catch {
+            throw Self.failure(from: error)
+        }
+    }
+
+    /// A new empty folder on this computer to copy photos or scores into.
+    public func newDrop() async throws -> DropFolder {
+        try await change("/api/drop", [:])
+    }
+
+    /// Starts a push to Frame or Music Stand from a drop folder, or to Vault
+    /// from a folder of the owner's.
+    public func push(app: String, drop: String? = nil, folder: String? = nil, options: PushOptions = PushOptions(), reader: String?) async throws -> Int {
+        var body: [String: Field] = ["app": .text(app)]
+        if let drop { body["drop"] = .text(drop) }
+        if let folder { body["folder"] = .text(folder) }
+        if let fit = options.fit { body["fit"] = .text(fit) }
+        if let album = options.album, !album.isEmpty { body["album"] = .text(album) }
+        if options.replace { body["replace"] = .flag(true) }
+        if options.plan { body["plan"] = .flag(true) }
+        if !options.exclude.isEmpty { body["exclude"] = .list(options.exclude) }
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await (change("/api/app/push", body) as JobStarted).job
+    }
+
+    /// Starts, stops or sets up a helper on this computer: the Birds
+    /// listener (`listen`, `stop`) or Sync (`setup`, `run`, `stop`,
+    /// `pause`, `resume`).
+    public func helper(_ what: String, _ action: String, fields: [String: String] = [:], reader: String?) async throws -> Int {
+        var body: [String: Field] = ["what": .text(what), "action": .text(action)]
+        for (key, value) in fields { body[key] = .text(value) }
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await (change("/api/helper", body) as JobStarted).job
+    }
+
     // Sending and sorting.
 
     /// A value in a request body. The bodies are small and flat, and

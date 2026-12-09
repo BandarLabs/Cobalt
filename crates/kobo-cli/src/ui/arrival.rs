@@ -143,7 +143,7 @@ pub fn progress(text: &str, running: bool, ok: Option<bool>) -> Value {
     }
     if said("It could not be saved on this computer") {
         notes.push(
-            "The reader was found, and this computer could not save it. Look again to retry."
+            "The reader was found, and this computer could not save it. Scan again to retry."
                 .to_owned(),
         );
     }

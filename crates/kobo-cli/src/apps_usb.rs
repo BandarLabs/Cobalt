@@ -55,6 +55,10 @@ be on it; kobo setup installs it.
   --eject         Eject the reader when the command has finished
   --json          Print one JSON object instead of text
 
+Over Wi-Fi, kobo apps installed --reader NAME lists the ids of the apps a
+saved reader has, without the cable. It reads which programs are in place and
+checks no signatures; installing and removing still need the cable.
+
 APP is the app's id or its name as the Store shows it. Quote a name with a
 space in it: kobo apps install \"music stand\".
 

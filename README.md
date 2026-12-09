@@ -190,6 +190,12 @@ installs, updates and removes apps over the cable, and sends files and web
 articles to the reader over Wi-Fi. On a Mac the window is a native app;
 elsewhere it is a page in your browser.
 
+The Mac app also has a panel for each app on the reader that takes
+something from a computer: photos for Frame from the Photos library, scores
+for Music Stand, an Obsidian vault or any notes folder for Vault, Anki decks
+for Flashcards, the Birds listener, and Sync's folders. Its Settings change
+the reader's sleep, sleep wallpaper, updates and time zone.
+
 To get the Mac app, run the installer in Terminal. It puts Cobalt in
 Applications and installs the `kobo` command beside it:
 

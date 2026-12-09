@@ -1,0 +1,413 @@
+import Foundation
+
+// What the window reads and changes to help with the apps on a reader and
+// with the reader's own settings. Each shape is what one `kobo` command
+// prints with `--json`, so the window and a terminal read the same thing.
+
+/// The apps a saved reader has, asked over Wi-Fi: ids only.
+public struct AppsOverWifi: Decodable, Equatable, Sendable {
+    public var cobaltVersion: String?
+    public var apps: [String]
+
+    public init(cobaltVersion: String?, apps: [String]) {
+        self.cobaltVersion = cobaltVersion
+        self.apps = apps
+    }
+}
+
+/// One picture the reader can show while asleep.
+public struct SleepPicture: Decodable, Equatable, Sendable, Identifiable {
+    public var name: String
+    public var title: String
+    /// Sent from a computer, and so the only kind that can be removed.
+    public var sent: Bool
+    public var chosen: Bool
+    public var id: String { name }
+
+    /// Cobalt's own picture, drawn at each sleep, which has no file to show.
+    public var drawn: Bool { name == "cobalt" }
+
+    public init(name: String, title: String, sent: Bool, chosen: Bool) {
+        self.name = name
+        self.title = title
+        self.sent = sent
+        self.chosen = chosen
+    }
+}
+
+/// The sleep wallpaper as `kobo wallpaper ls --json` gives it.
+public struct Wallpapers: Decodable, Equatable, Sendable {
+    public var chosen: String
+    /// True when the picture sits inside a white border.
+    public var border: Bool
+    /// "top" or "bottom".
+    public var logo: String
+    public var pictures: [SleepPicture]
+
+    public init(chosen: String, border: Bool, logo: String, pictures: [SleepPicture]) {
+        self.chosen = chosen
+        self.border = border
+        self.logo = logo
+        self.pictures = pictures
+    }
+}
+
+/// How the reader sleeps, as `kobo sleep status --json` gives it.
+public struct SleepSettings: Decodable, Equatable, Sendable {
+    public var stay: Bool
+    public var afterMinutes: Int
+    public var afterChoices: [Int]
+    public var wallpaper: Wallpapers
+
+    public init(stay: Bool, afterMinutes: Int, afterChoices: [Int], wallpaper: Wallpapers) {
+        self.stay = stay
+        self.afterMinutes = afterMinutes
+        self.afterChoices = afterChoices
+        self.wallpaper = wallpaper
+    }
+}
+
+/// How the reader updates itself, as `kobo updates status --json` gives it.
+/// What an update would bring a Kobo: every release on its channel newer
+/// than its Cobalt, newest first, each with its notes whole.
+public struct ReleaseNotes: Decodable, Equatable, Sendable {
+    public struct Release: Decodable, Equatable, Sendable, Identifiable {
+        public var version: String
+        public var published: String
+        public var url: String
+        /// Markdown, as on the release page.
+        public var notes: String
+        public var id: String { version }
+    }
+
+    /// The Kobo's Cobalt; none when it could not be told.
+    public var installed: String?
+    public var channel: String
+    public var releases: [Release]
+}
+
+/// The newest backup of a Kobo on this Mac, as `kobo backup last` reads it.
+public struct LastBackup: Decodable, Equatable, Sendable {
+    /// When it was taken, as `2026-12-03T23:01:39Z`; none when there is no
+    /// backup yet.
+    public var taken: String?
+    public var bytes: Int
+    public var folder: String?
+
+    public var takenDate: Date? {
+        taken.flatMap { try? Date($0, strategy: .iso8601) }
+    }
+}
+
+public struct UpdateChoices: Decodable, Equatable, Sendable {
+    public var cobalt: Bool
+    public var apps: Bool
+    /// "stable" or "beta".
+    public var channel: String
+
+    public init(cobalt: Bool, apps: Bool, channel: String) {
+        self.cobalt = cobalt
+        self.apps = apps
+        self.channel = channel
+    }
+}
+
+/// One time zone the reader offers.
+public struct TimeZoneChoice: Decodable, Equatable, Sendable, Identifiable, Hashable {
+    public var id: String
+    public var city: String
+    public var offsetMinutes: Int?
+
+    public init(id: String, city: String, offsetMinutes: Int?) {
+        self.id = id
+        self.city = city
+        self.offsetMinutes = offsetMinutes
+    }
+
+    /// "GMT+5:30", as a clock's offset is usually written.
+    public var offset: String {
+        guard let minutes = offsetMinutes else { return "" }
+        if minutes == 0 { return "GMT" }
+        let sign = minutes < 0 ? "-" : "+"
+        let hours = abs(minutes) / 60
+        let rest = abs(minutes) % 60
+        return rest == 0 ? "GMT\(sign)\(hours)" : "GMT\(sign)\(hours):\(String(format: "%02d", rest))"
+    }
+}
+
+public struct ReaderTimeZone: Decodable, Equatable, Sendable {
+    public var zone: TimeZoneChoice?
+
+    public init(zone: TimeZoneChoice?) { self.zone = zone }
+}
+
+public struct TimeZoneList: Decodable, Equatable, Sendable {
+    public var zones: [TimeZoneChoice]
+
+    public init(zones: [TimeZoneChoice]) { self.zones = zones }
+}
+
+/// One photo in Frame.
+public struct FramePhoto: Decodable, Equatable, Sendable, Identifiable {
+    public var id: String
+    /// When it was taken, in seconds since 1970, as Frame keeps it: from
+    /// the camera's record, or the file's date when there is none.
+    public var taken: Int?
+    public var album: String
+    public var name: String
+
+    public init(id: String, taken: Int?, album: String, name: String) {
+        self.id = id
+        self.taken = taken
+        self.album = album
+        self.name = name
+    }
+}
+
+public struct FrameShelf: Decodable, Equatable, Sendable {
+    public var photos: [FramePhoto]
+
+    public init(photos: [FramePhoto]) { self.photos = photos }
+
+    /// The albums in the order their first photo appears, each with its
+    /// photos, so the list reads the way Frame shows them.
+    public var albums: [(name: String, photos: [FramePhoto])] {
+        var order: [String] = []
+        var held: [String: [FramePhoto]] = [:]
+        for photo in photos {
+            // A photo sent on its own is filed under its own file name,
+            // which is no album at all.
+            let album = photo.album.isEmpty || photo.album == photo.name ? "Photos" : photo.album
+            if held[album] == nil { order.append(album) }
+            held[album, default: []].append(photo)
+        }
+        return order.map { ($0, held[$0] ?? []) }
+    }
+}
+
+/// Something an app could not take, and why.
+public struct ShelfFailure: Decodable, Equatable, Sendable {
+    public var input: String
+    public var reason: String
+}
+
+public struct Score: Decodable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var pages: Int
+
+    public init(id: String, title: String, pages: Int) {
+        self.id = id
+        self.title = title
+        self.pages = pages
+    }
+}
+
+public struct ScoreShelf: Decodable, Equatable, Sendable {
+    public var scores: [Score]
+    public var failures: [ShelfFailure]
+
+    public init(scores: [Score], failures: [ShelfFailure] = []) {
+        self.scores = scores
+        self.failures = failures
+    }
+}
+
+public struct Note: Decodable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var path: String
+    public var bytes: Int
+    /// Delivered by Sync rather than pushed from here.
+    public var synced: Bool
+
+    public init(id: String, path: String, bytes: Int, synced: Bool) {
+        self.id = id
+        self.path = path
+        self.bytes = bytes
+        self.synced = synced
+    }
+}
+
+public struct NoteShelf: Decodable, Equatable, Sendable {
+    public var notes: [Note]
+    public var failures: [ShelfFailure]
+
+    public init(notes: [Note], failures: [ShelfFailure] = []) {
+        self.notes = notes
+        self.failures = failures
+    }
+
+    /// The folders the notes are in, with how many each holds, so a vault
+    /// of a thousand notes is a short list.
+    public var folders: [(name: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for note in notes {
+            let parts = note.path.split(separator: "/")
+            let folder = parts.count > 1 ? String(parts[0]) : ""
+            counts[folder, default: 0] += 1
+        }
+        return counts.keys.sorted { left, right in
+            if left.isEmpty { return true }
+            if right.isEmpty { return false }
+            return left.localizedStandardCompare(right) == .orderedAscending
+        }.map { ($0, counts[$0] ?? 0) }
+    }
+}
+
+/// A notes vault found on this computer.
+public struct FoundVault: Decodable, Equatable, Sendable, Identifiable, Hashable {
+    public var name: String
+    public var path: String
+    /// Seconds since 1970 when the notes app last opened it.
+    public var opened: Int?
+    public var id: String { path }
+
+    public init(name: String, path: String, opened: Int?) {
+        self.name = name
+        self.path = path
+        self.opened = opened
+    }
+}
+
+public struct FoundVaults: Decodable, Equatable, Sendable {
+    public var vaults: [FoundVault]
+
+    public init(vaults: [FoundVault]) { self.vaults = vaults }
+}
+
+/// The Birds listener on this computer.
+public struct BirdsListener: Decodable, Equatable, Sendable {
+    public var running: Bool
+    /// stopped, starting, working or failing.
+    public var state: String
+    public var source: String?
+    /// Seconds since 1970 when a collage last reached the reader.
+    public var deliveredAt: Int?
+    public var failingSince: Int?
+    public var cause: String?
+    public var log: String
+
+    public init(running: Bool, state: String, source: String?, deliveredAt: Int? = nil, failingSince: Int? = nil, cause: String? = nil, log: String = "") {
+        self.running = running
+        self.state = state
+        self.source = source
+        self.deliveredAt = deliveredAt
+        self.failingSince = failingSince
+        self.cause = cause
+        self.log = log
+    }
+}
+
+/// One of the reader's folders that Sync keeps in step with this computer.
+public struct SyncFolder: Decodable, Equatable, Sendable, Identifiable {
+    /// kobo-vault, kobo-frame, kobo-books or kobo-out.
+    public var id: String
+    public var direction: String
+    public var path: String
+    public var state: String
+    public var lastChange: Int?
+    public var errors: Int
+
+    public init(id: String, direction: String, path: String, state: String, lastChange: Int?, errors: Int) {
+        self.id = id
+        self.direction = direction
+        self.path = path
+        self.state = state
+        self.lastChange = lastChange
+        self.errors = errors
+    }
+
+    /// vault, frame, books or out.
+    public var which: String { id.hasPrefix("kobo-") ? String(id.dropFirst(5)) : id }
+}
+
+/// Sync on this computer. `setUp` is false until a folder has been paired.
+public struct SyncState: Decodable, Equatable, Sendable {
+    public var setUp: Bool
+    public var running: Bool
+    public var folders: [SyncFolder]
+
+    enum CodingKeys: String, CodingKey { case setUp, running, folders }
+
+    public init(setUp: Bool, running: Bool, folders: [SyncFolder]) {
+        self.setUp = setUp
+        self.running = running
+        self.folders = folders
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        folders = try container.decodeIfPresent([SyncFolder].self, forKey: .folders) ?? []
+        running = try container.decodeIfPresent(Bool.self, forKey: .running) ?? false
+        setUp = try container.decodeIfPresent(Bool.self, forKey: .setUp) ?? true
+    }
+}
+
+/// What a change said, and what the reader holds afterwards.
+public struct Changed<Now: Decodable & Equatable & Sendable>: Decodable, Equatable, Sendable {
+    public var said: String
+    public var now: Now
+}
+
+/// A folder the server made for the window to copy files into.
+public struct DropFolder: Decodable, Equatable, Sendable {
+    public var drop: String
+    public var folder: String
+}
+
+/// Everything a push may carry besides what is pushed.
+public struct PushOptions: Equatable, Sendable {
+    public var fit: String?
+    public var album: String?
+    public var replace = false
+    public var exclude: [String] = []
+    public var plan = false
+
+    public init(fit: String? = nil, album: String? = nil, replace: Bool = false, exclude: [String] = [], plan: Bool = false) {
+        self.fit = fit
+        self.album = album
+        self.replace = replace
+        self.exclude = exclude
+        self.plan = plan
+    }
+}
+
+/// The apps that have a panel in the window, in the order the sidebar
+/// lists them, and what each panel is called there.
+public enum PanelApp: String, CaseIterable, Sendable, Identifiable {
+    case frame
+    case musicstand
+    case vault
+    case flashcards
+    case birds
+    case syncthing
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .frame: return "Frame"
+        case .musicstand: return "Music Stand"
+        case .vault: return "Vault"
+        case .flashcards: return "Flashcards"
+        case .birds: return "Birds"
+        case .syncthing: return "Sync"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .frame: return "photo.on.rectangle"
+        case .musicstand: return "music.note.list"
+        case .vault: return "doc.text"
+        case .flashcards: return "rectangle.on.rectangle"
+        case .birds: return "bird"
+        case .syncthing: return "arrow.triangle.2.circlepath"
+        }
+    }
+
+    /// The panels for the apps a reader has, in sidebar order.
+    public static func shown(for installed: [String]) -> [PanelApp] {
+        allCases.filter { installed.contains($0.rawValue) }
+    }
+}

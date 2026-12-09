@@ -53,6 +53,7 @@ mod queue;
 mod readers;
 mod readlater;
 mod receipts;
+mod release_notes;
 mod repair;
 mod report;
 mod restore;
@@ -517,6 +518,18 @@ const ALIASES: &[(&str, &str)] = &[
 /// `-s` because that is what `adb` calls it and the muscle memory is real;
 /// `--device` because that is what this tool called it first and what every
 /// example still says.
+/// Takes `--json` out of a command line, wherever it stands, and says
+/// whether it was there. The rest is left for the command's own parser,
+/// which still refuses anything it does not know.
+fn take_json(arguments: &[String]) -> (bool, Vec<String>) {
+    let rest: Vec<String> = arguments
+        .iter()
+        .filter(|argument| *argument != "--json")
+        .cloned()
+        .collect();
+    (rest.len() != arguments.len(), rest)
+}
+
 fn is_device_flag(argument: &str) -> bool {
     argument == "--device" || argument == "-s"
 }
@@ -1398,6 +1411,8 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "musicstand" => musicstand::command(&arguments[1..]),
         "wallpaper" => wallpaper::command(&arguments[1..]),
         "sleep" => wallpaper::sleep_command(&arguments[1..]),
+        "updates" => wallpaper::updates_command(&arguments[1..]),
+        "timezone" => wallpaper::timezone_command(&arguments[1..]),
         "post" => post::command(&arguments[1..]),
         "readlater" => readlater::command(&arguments[1..]),
         "connect" => account::command(&arguments[1..]),
@@ -9600,6 +9615,9 @@ Send things to your apps. These go to the reader kobo setup saved; add
   wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
                          The picture the reader shows while it sleeps
   sleep status | stay on|off | after MINUTES  How the reader sleeps
+  updates status | notes | cobalt on|off | apps on|off | channel stable|beta
+                         How the reader updates itself
+  timezone status | set ZONE | clear | list  The reader's time zone
   vault init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
   flashcards --help      Import Anki decks and stage them for Flashcards
   fieldbook --help       Field packs in, eBird checklists out
@@ -9723,7 +9741,9 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "sync",
     "trust",
     "ui",
+    "timezone",
     "update",
+    "updates",
     "vault",
     "wallpaper",
 ];
