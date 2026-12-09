@@ -61,6 +61,7 @@ mod runtime_dev;
 mod sent_history;
 mod server_secret;
 mod stream_demo;
+mod stream_status;
 mod vault;
 mod wallpaper;
 // Only the `device-write` build dispatches to this, but its tests decide what
@@ -2341,7 +2342,9 @@ fn port_in_use(port: u16, holder: Option<(u32, String)>) -> String {
 }
 
 /// The verbs `kobo stream` takes before any flag.
-const STREAM_VERBS: [&str; 5] = ["init", "demo", "terminal", "monitor", "pairing"];
+const STREAM_VERBS: [&str; 7] = [
+    "init", "demo", "terminal", "monitor", "pairing", "status", "stop",
+];
 
 /// What a word that is not a stream verb gets: the nearest verb, when one is
 /// a slip of the finger away, and the short usage.
@@ -2358,7 +2361,7 @@ fn unknown_stream_verb(word: &str) -> String {
 }
 
 const STREAM_SHORT_USAGE: &str =
-    "usage: kobo stream init | terminal | monitor | demo | pairing [--port PORT]\n\
+    "usage: kobo stream init | terminal | monitor | demo | pairing | status | stop [--port PORT]\n\
                                   \x20      kobo stream [OPTIONS] -- COMMAND [ARG ...]\n\
                                   More: kobo stream --help";
 
@@ -2428,14 +2431,20 @@ Other sessions:
 Keep the computer awake. Press Ctrl+] on the computer to stop sharing.
 For custom commands and other advanced options: kobo stream --help";
 
-fn stream_command(arguments: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME] [--host ADDRESS ...] [--tailnet]\n\
+/// What `kobo stream --help` prints.
+const STREAM_USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME] [--host ADDRESS ...] [--tailnet]\n\
                          \x20      kobo stream demo [--port PORT]\n\
                          \x20      kobo stream terminal|monitor [--port PORT]\n\
                          \x20      kobo stream pairing [--port PORT]\n\
+                         \x20      kobo stream status [--port PORT] [--json]\n\
+                         \x20      kobo stream stop [--port PORT]\n\
                          \x20      kobo stream [--grid COLSxROWS] [--controls | --interactive] \
                          [--read-only] [--port PORT] -- COMMAND [ARG ...]\n\
                          Host-only. The reader never opens a shell; it paints rows this command serves.\n\
+                         \n\
+                         status says whether Paperterm is paired with this computer and still reaches it\n\
+                         where it is now, and what is listening on the port. stop ends a kobo stream left\n\
+                         running on the port; anything else listening there is left alone.\n\
                          \n\
                          init gives the reader where to reach this computer:\n\
                          \x20 (neither)       This computer's address on the network it is on, which works while\n\
@@ -2449,12 +2458,14 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
                          \x20                 name when --tailnet is given too.\n\
                          When this computer is on a tailnet, the certificate names its tailnet name and\n\
                          address either way, unless you name the hosts yourself with --host.";
+
+fn stream_command(arguments: &[String]) -> Result<(), String> {
     if arguments.is_empty() {
         println!("{STREAM_START}");
         return Ok(());
     }
     if wants_help(arguments) {
-        return print_command_help(USAGE);
+        return print_command_help(STREAM_USAGE);
     }
     if arguments == ["__connection-check"] {
         return stream_demo::run();
@@ -2462,13 +2473,15 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
     match arguments[0].as_str() {
         "init" => return stream_init(&arguments[1..]),
         "demo" | "terminal" | "monitor" | "pairing" => return stream_companion(arguments),
+        "status" => return stream_status::status(&arguments[1..]),
+        "stop" => return stream_status::stop(&arguments[1..]),
         word if !word.starts_with('-') => return Err(unknown_stream_verb(word)),
         _ => {}
     }
     let separator = arguments
         .iter()
         .position(|argument| argument == "--")
-        .ok_or(USAGE)?;
+        .ok_or(STREAM_USAGE)?;
     let mut grid = kobo_stream::Grid::fallback();
     let mut controls = false;
     let mut interactive = false;
@@ -2477,7 +2490,7 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
     while index < separator {
         match arguments[index].as_str() {
             "--grid" => {
-                grid = kobo_stream::Grid::parse(arguments.get(index + 1).ok_or(USAGE)?)?;
+                grid = kobo_stream::Grid::parse(arguments.get(index + 1).ok_or(STREAM_USAGE)?)?;
                 index += 2;
             }
             "--controls" => {
@@ -2497,7 +2510,7 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
             "--port" => {
                 port = arguments
                     .get(index + 1)
-                    .ok_or(USAGE)?
+                    .ok_or(STREAM_USAGE)?
                     .parse::<u16>()
                     .map_err(|_| "--port must be 1 through 65535")?;
                 if port == 0 {
@@ -2505,7 +2518,7 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
                 }
                 index += 2;
             }
-            _ => return Err(USAGE.to_owned()),
+            _ => return Err(STREAM_USAGE.to_owned()),
         }
     }
     let command = arguments[separator + 1..].to_vec();
