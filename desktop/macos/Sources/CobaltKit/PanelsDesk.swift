@@ -167,8 +167,9 @@ extension Companion {
         let name = panels.reader
         if ofReader, name.isEmpty { return nil }
         guard !panels[keyPath: slot].busy else { return nil }
+        // What it said last stays until this answer replaces it: a
+        // question given up half way leaves the last word standing.
         panels[keyPath: slot].busy = true
-        panels[keyPath: slot].problem = ""
         do {
             let answer: Answer = try await client.read(what, reader: ofReader ? name : nil)
             guard panels.reader == name else { return nil }

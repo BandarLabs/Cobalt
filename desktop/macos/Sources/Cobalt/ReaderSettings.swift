@@ -16,6 +16,12 @@ struct ReaderSettingsSheet: View {
     @EnvironmentObject private var desk: Desk
     var name: String
 
+    private var unanswered: Bool {
+        let panels = store.panels
+        return panels.sleep.value == nil && panels.updates.value == nil && panels.zone.value == nil
+            && !panels.sleep.busy && !panels.sleep.problem.isEmpty
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Text(name)
@@ -25,6 +31,16 @@ struct ReaderSettingsSheet: View {
                 ReaderSettings(name: name)
             }
             .formStyle(.grouped)
+            // On the form, which stays, and not inside it: a modifier on a
+            // group is given to each view in it, so the load would start
+            // once per section and stop whenever the sections changed.
+            // The questions go to the Kobo the panels follow, so these
+            // settings make it that one first.
+            .task(id: name) {
+                if store.panelReader != name { store.sendTo(reader: name) }
+                store.settlePanels()
+                await ReaderSettings.load(store)
+            }
             Divider()
             HStack {
                 Spacer()
@@ -33,7 +49,9 @@ struct ReaderSettingsSheet: View {
             }
             .padding(12)
         }
-        .frame(width: 540, height: 680)
+        // Only the one notice when the Kobo did not answer, so the sheet
+        // is no taller than that.
+        .frame(width: 540, height: unanswered ? 240 : 680)
     }
 }
 
@@ -46,7 +64,7 @@ struct ReaderSettings: View {
             if let unanswered {
                 Section {
                     Notice(unanswered, kind: .caution) {
-                        Button("Try Again") { Task { await load() } }
+                        Button("Try Again") { Task { await Self.load(store) } }
                     }
                 }
             } else {
@@ -61,13 +79,6 @@ struct ReaderSettings: View {
                 TimeZoneSection()
             }
         }
-        // The questions go to the Kobo the panels follow, so these
-        // settings make it that one first.
-        .task(id: name) {
-            if store.panelReader != name { store.sendTo(reader: name) }
-            store.settlePanels()
-            await load()
-        }
     }
 
     /// The reason, when the Kobo answered none of the questions: the same
@@ -80,7 +91,7 @@ struct ReaderSettings: View {
         return panels.sleep.problem
     }
 
-    private func load() async {
+    static func load(_ store: Companion) async {
         async let sleep: Void = store.loadSleep()
         async let updates: Void = store.loadUpdates()
         async let zone: Void = store.loadZone()

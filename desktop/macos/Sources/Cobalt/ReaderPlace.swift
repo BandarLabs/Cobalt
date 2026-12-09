@@ -451,9 +451,9 @@ struct SavedReaders: View {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
                     if store.saved.contains(where: { $0.volume == nil }) {
-                        Button("Look Again") { Task { await store.lookForSavedReaders(again: true) } }
+                        Button("Scan for Devices") { Task { await store.lookForSavedReaders(again: true) } }
                             .disabled(store.reader.onWifi.values.contains(.looking))
-                            .help("Look for the saved readers on this Wi-Fi")
+                            .help("Scan this Wi-Fi for the saved Kobos")
                     }
                     Button("Add Another Reader…") { desk.addingReader = true }
                 }
@@ -484,7 +484,7 @@ struct SavedReaders: View {
     private func status(of link: SavedLink) -> String? {
         if link.volume != nil { return "Connected" }
         switch store.reader.onWifi[link.name] {
-        case .looking: return "Looking on Wi-Fi…"
+        case .looking: return "Scanning Wi-Fi…"
         case .at(let address, _): return "On Wi-Fi at \(address)"
         case .missing: return "Not found on this Wi-Fi"
         case nil: return nil
