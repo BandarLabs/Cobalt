@@ -3,13 +3,13 @@
   "display_name": "Paperterm",
   "short_label": "Paperterm",
   "summary": "Pair with a computer to mirror a terminal session on e-ink. Needs your computer.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "minimum_cobalt_version": "0.3.66",
   "glyph": "keyboard",
   "capabilities": [
     "network"
   ],
-  "release_notes": "The terminal fills the screen on every Kobo, upright and sideways, at every text size. Sideways shows 80 columns across the whole width.",
+  "release_notes": "Back and the menu stay on screen while Paperterm connects, reconnects or has ended, so a lost connection never leaves you stuck on the terminal.",
   "setup": {
     "steps": [
       {

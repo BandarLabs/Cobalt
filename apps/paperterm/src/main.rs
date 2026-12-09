@@ -701,6 +701,14 @@ impl Paperterm {
             && !self.pairing_save_failed
             && self.pairing_read != PairingRead::Temporary)
     }
+    /// Whether the terminal shows a session that is there to be read and
+    /// typed into: the one state in which its bar keeps out of sight. A note
+    /// beside a live session, that typing is paused or that the pairing is
+    /// not saved, leaves it live: the rows are still the session's, and the
+    /// note's own control or the called-back bar is the way on.
+    fn session_live(&self) -> bool {
+        self.view == View::Watching && self.session.is_some() && self.failure.is_none()
+    }
     fn show(&self, context: &mut Context) {
         context.set_screen(
             self.screen()
@@ -830,7 +838,7 @@ impl Paperterm {
                         Input::None | Input::Full => screen,
                     };
                 }
-                terminal_page(screen.build()).with_text_scale(Some(self.scale))
+                terminal_page(screen.build(), self.session_live()).with_text_scale(Some(self.scale))
             }
         }
     }
@@ -925,7 +933,7 @@ impl Paperterm {
             (Input::None | Input::Full, _) => screen,
         }
         .build();
-        terminal_page(screen)
+        terminal_page(screen, true)
     }
     fn retain_grid(&mut self, grid: (u16, u16)) {
         if self.viewport == grid {
@@ -1885,14 +1893,27 @@ impl KoboApp for Paperterm {
     }
 }
 
-/// The terminal's page: a reading screen whose top bar keeps out of sight
-/// until the band it would fill is touched, as Frame and Birds keep theirs.
+/// The terminal's page: a reading screen whose top bar, over a live session,
+/// keeps out of sight until the band it would fill is touched, as Frame and
+/// Birds keep theirs.
 ///
 /// A terminal is read the way a page is, and the rows the bar and the
 /// status band gave back are rows of the session. Being a reading screen is
 /// what hides the band, and only a screen without a band may hide its bar.
-fn terminal_page(screen: Screen) -> Screen {
-    screen.with_reading(true).with_auto_hidden_top_bar(true)
+///
+/// Only a live session gives the bar up. While Paperterm connects or
+/// reconnects, and once a session has ended, there is no session to give the
+/// rows to, and the bar is the way out: on a reader whose computer had gone
+/// to sleep, "Connection lost. Reconnecting." sat over the last rows with no
+/// Back and no dots in sight, and touches at the top did not call the bar
+/// back until the computer answered again. Kept drawn, the bar is laid out
+/// above the line that says what is wrong, so the rows under it are measured
+/// with it there, and the grid a live session is given, which is measured
+/// with the bar out of sight, does not change.
+fn terminal_page(screen: Screen, hides_bar: bool) -> Screen {
+    screen
+        .with_reading(true)
+        .with_auto_hidden_top_bar(hides_bar)
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -2175,6 +2196,82 @@ mod tests {
         }
     }
 
+    /// On this panel, both ways up and at every terminal size, the dots menu
+    /// over the terminal keeps its words inside its rows and itself inside
+    /// the panel. The terminal is a reading screen, so a menu's rows are set
+    /// in the book's face at the terminal's size; they were measured in the
+    /// interface's, and sideways on a Clara "Turn the other way" ran past the
+    /// menu's right edge.
+    fn the_dots_menu_fits_one_panel(profile: &kobo_profile::DeviceProfile, base: DisplayMetrics) {
+        for sideways in [false, true] {
+            let page = base.oriented(if sideways {
+                Orientation::Landscape
+            } else {
+                Orientation::Portrait
+            });
+            let runner = kobo_sdk::AppRunner::with_metrics(Paperterm::default(), base);
+            let context = runner.context();
+            for scale in TextScale::STEPS {
+                let mut app = typing();
+                app.sideways = sideways;
+                app.settle_scale(&context);
+                app.scale = scale;
+                app.more_open = true;
+                let label = format!("{} sideways={sideways} terminal {scale:?}", profile.id);
+                // As the runtime shows it: the bar the menu hangs from stays
+                // drawn while the menu is open.
+                let chrome = Chrome::with_back(true);
+                let screen = kobo_ui::ensure_way_back_revealed(
+                    app.screen(),
+                    &chrome,
+                    "paperterm",
+                    kobo_ui::TopBarState::Hidden,
+                );
+                let layout = screen.layout_with(&page, &chrome);
+                let frame = layout
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == kobo_ui::LayoutKind::Overlay)
+                    .expect("the menu")
+                    .rect;
+                assert!(
+                    frame.x >= 0
+                        && frame.y >= 0
+                        && frame.x + frame.width <= page.width
+                        && frame.y + frame.height <= page.height,
+                    "{label}: the menu at {frame:?} leaves the panel"
+                );
+                let titles: Vec<_> = layout
+                    .nodes
+                    .iter()
+                    .filter(|node| node.kind == kobo_ui::LayoutKind::RowTitle)
+                    .collect();
+                assert_eq!(titles.len(), app.more_items().len(), "{label}: rows");
+                kobo_ui::with_reading_scale(scale, || {
+                    for title in &titles {
+                        for line in &title.text_lines {
+                            let wide = kobo_ui::measure_text_in(
+                                line,
+                                kobo_ui::FontSize::Body,
+                                kobo_ui::Face::Reading,
+                            )
+                            .0;
+                            assert!(
+                                wide <= title.rect.width
+                                    && title.rect.x + wide <= frame.x + frame.width,
+                                "{label}: {line:?} is {wide} wide in a row of {} at {}",
+                                title.rect.width,
+                                title.rect.x
+                            );
+                        }
+                    }
+                });
+                let issues = screen.diagnostics(&page, &chrome).issues;
+                assert!(issues.is_empty(), "{label}: {issues:?}");
+            }
+        }
+    }
+
     fn screens_fit_one_panel(profile: &kobo_profile::DeviceProfile) {
         let base = DisplayMetrics {
             width: i32::try_from(profile.width).expect("profile width"),
@@ -2184,6 +2281,7 @@ mod tests {
         };
         kobo_text::install(base).expect("the bundled faces load");
         terminal_fills_one_panel(profile, base);
+        the_dots_menu_fits_one_panel(profile, base);
         for text_scale in kobo_ui::TextScale::STEPS {
             let metrics = DisplayMetrics {
                 width: i32::try_from(profile.width).expect("profile width"),
@@ -4301,16 +4399,15 @@ mod tests {
 
     #[test]
     fn the_terminal_hides_its_top_bar_like_a_picture_does() {
-        for app in [
-            typing(),
-            Paperterm {
-                view: View::Ended,
-                ..typing()
-            },
-        ] {
-            let screen = app.screen();
-            assert!(screen.reading && screen.auto_hide_top_bar);
+        let screen = typing().screen();
+        assert!(screen.reading && screen.auto_hide_top_bar);
+        // An ended session is not live, and keeps the way out in sight.
+        let ended = Paperterm {
+            view: View::Ended,
+            ..typing()
         }
+        .screen();
+        assert!(ended.reading && !ended.auto_hide_top_bar);
         // The other screens keep theirs.
         let menu = Paperterm {
             view: View::PairingMenu,
@@ -4318,6 +4415,85 @@ mod tests {
         }
         .screen();
         assert!(!menu.auto_hide_top_bar);
+    }
+
+    #[test]
+    fn a_terminal_without_a_live_session_always_shows_back_and_the_dots() {
+        let lost = || Paperterm {
+            session: None,
+            lease: None,
+            reached: Reached::Before,
+            failure: Some(OFF_AIR.into()),
+            rows: vec!["last row from the computer".to_owned(); 60],
+            ..typing()
+        };
+        let reconnecting = lost();
+        let not_connected = Paperterm {
+            reached: Reached::Saved,
+            failure: Some(NOT_ANSWERING.into()),
+            ..lost()
+        };
+        let connecting = Paperterm {
+            failure: None,
+            ..lost()
+        };
+        let ended = Paperterm {
+            view: View::Ended,
+            ..typing()
+        };
+        for (state, app) in [
+            ("reconnecting", &reconnecting),
+            ("not connected", &not_connected),
+            ("connecting", &connecting),
+            ("ended", &ended),
+        ] {
+            for metrics in [
+                CLARA_BW_METRICS,
+                CLARA_BW_METRICS.oriented(Orientation::Landscape),
+            ] {
+                let label = format!("{state} at {}x{}", metrics.width, metrics.height);
+                // As the runtime first draws a screen: with a bar that asked
+                // to hide out of sight, before any touch has called it back.
+                let chrome = Chrome::with_back(true);
+                let screen = kobo_ui::ensure_way_back_revealed(
+                    app.screen(),
+                    &chrome,
+                    "paperterm",
+                    kobo_ui::TopBarState::Hidden,
+                );
+                let layout = screen.layout_with(&metrics, &chrome);
+                assert!(
+                    layout.rect_of_action(ActionId::BACK).is_some(),
+                    "{label}: no Back"
+                );
+                assert!(
+                    layout.rect_of_action(action_id(MORE)).is_some(),
+                    "{label}: no dots"
+                );
+                // The bar is laid out above the rows rather than over them,
+                // and the rows that do not fit under it are left off rather
+                // than drawn past the foot.
+                let bar = layout
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == kobo_ui::LayoutKind::TopBar)
+                    .expect("a bar")
+                    .rect;
+                let grid = layout
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == kobo_ui::LayoutKind::TerminalGrid)
+                    .expect("a terminal")
+                    .rect;
+                assert!(grid.y >= bar.y + bar.height, "{label}: rows under the bar");
+                assert!(
+                    grid.y + grid.height <= metrics.height,
+                    "{label}: rows past the foot"
+                );
+                let issues = screen.diagnostics(&metrics, &chrome).issues;
+                assert!(issues.is_empty(), "{label}: {issues:?}");
+            }
+        }
     }
 
     #[test]
