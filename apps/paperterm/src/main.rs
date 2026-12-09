@@ -509,12 +509,11 @@ impl Paperterm {
         self.upright_scale = size();
         self.sideways_scale = size();
     }
-    /// The panel as the terminal is measured on it: the way it lies, and the
-    /// type size in force.
+    /// The panel as the terminal is measured on it: the way it lies. The
+    /// interface size stays the owner's; the terminal's own size rides on the
+    /// screen, so the bar is measured at the size the reader draws it.
     fn page_metrics(&self, context: &Context) -> DisplayMetrics {
-        let mut metrics = context.metrics().oriented(self.orientation());
-        metrics.text_scale = self.scale;
-        metrics
+        context.metrics().oriented(self.orientation())
     }
     /// Works out the type size in force and the columns it gives, after the
     /// page has turned, the owner has chosen, or the choices were read back.
@@ -529,9 +528,7 @@ impl Paperterm {
         self.columns = Self::columns_at(&page, self.scale);
     }
     fn columns_at(page: &DisplayMetrics, scale: TextScale) -> u16 {
-        let mut metrics = *page;
-        metrics.text_scale = scale;
-        Self::grid_for(Input::None, false, &metrics).0
+        Self::grid_at(Input::None, false, page, scale).0
     }
     /// The largest type that still gives [`SIDEWAYS_COLUMNS`] across this
     /// panel held sideways, or the smallest there is on a panel too narrow
@@ -863,7 +860,12 @@ impl Paperterm {
             return if self.viewport.0 > 0 && self.viewport.1 > 0 {
                 self.viewport
             } else {
-                Self::grid_for(self.input, self.keyboard_open, &self.page_metrics(context))
+                Self::grid_at(
+                    self.input,
+                    self.keyboard_open,
+                    &self.page_metrics(context),
+                    self.scale,
+                )
             };
         }
         if self.input_notice.is_none()
@@ -871,12 +873,32 @@ impl Paperterm {
             && !self.pairing_save_failed
             && self.pairing_read != PairingRead::Temporary
         {
-            return Self::grid_for(self.input, self.keyboard_open, &self.page_metrics(context));
+            return Self::grid_at(
+                self.input,
+                self.keyboard_open,
+                &self.page_metrics(context),
+                self.scale,
+            );
         }
         kobo_sdk::terminal_grid_for(&self.screen(), &self.page_metrics(context))
     }
+    /// The grid with the terminal at the interface's own size.
+    #[cfg(test)]
     fn grid_for(input: Input, keyboard_open: bool, metrics: &DisplayMetrics) -> (u16, u16) {
-        kobo_sdk::terminal_grid_for(&Self::screen_for_grid(input, keyboard_open), metrics)
+        Self::grid_at(input, keyboard_open, metrics, metrics.text_scale)
+    }
+    /// The grid with the terminal set at `scale` and everything around it at
+    /// the interface's size, as the reader draws the screen.
+    fn grid_at(
+        input: Input,
+        keyboard_open: bool,
+        metrics: &DisplayMetrics,
+        scale: TextScale,
+    ) -> (u16, u16) {
+        kobo_sdk::terminal_grid_for(
+            &Self::screen_for_grid(input, keyboard_open).with_text_scale(Some(scale)),
+            metrics,
+        )
     }
     fn screen_for_grid(input: Input, keyboard_open: bool) -> Screen {
         let mut screen = ScreenBuilder::new("paperterm-grid").top_bar("Paperterm");
@@ -2066,6 +2088,93 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    /// On this panel, both ways up, at every type size Paperterm offers and
+    /// with the reader's interface at its smallest and largest, the grid asked
+    /// of the computer is the grid the reader lays out, and a full row of it
+    /// reaches across the panel. They once disagreed: the grid was counted in
+    /// the chosen size and the reader drew the cells at the interface's, so
+    /// eighty columns sideways filled two thirds of the panel.
+    fn terminal_fills_one_panel(profile: &kobo_profile::DeviceProfile, base: DisplayMetrics) {
+        for interface in [TextScale::STEPS[0], TextScale::Default, TextScale::STEPS[8]] {
+            for sideways in [false, true] {
+                let orientation = if sideways {
+                    Orientation::Landscape
+                } else {
+                    Orientation::Portrait
+                };
+                let upright = DisplayMetrics {
+                    text_scale: interface,
+                    ..base
+                };
+                let page = upright.oriented(orientation);
+                let runner = kobo_sdk::AppRunner::with_metrics(Paperterm::default(), upright);
+                let context = runner.context();
+                let mut app = typing();
+                app.sideways = sideways;
+                app.look = TerminalLook::Paper;
+                app.settle_scale(&context);
+                if sideways {
+                    assert!(
+                        app.columns >= SIDEWAYS_COLUMNS || app.scale == TextScale::STEPS[0],
+                        "{} sideways gives {} columns at {:?}",
+                        profile.id,
+                        app.columns,
+                        app.scale
+                    );
+                }
+                for scale in TextScale::STEPS {
+                    app.scale = scale;
+                    let (columns, rows) = app.grid(&context);
+                    let label = format!(
+                        "{} {orientation:?} interface {interface:?} terminal {scale:?}",
+                        profile.id
+                    );
+                    assert!(columns > 0 && rows > 0, "{label}: no grid");
+                    app.rows = vec!["█".repeat(usize::from(columns) + 8); usize::from(rows) + 4];
+                    app.styles = Vec::new();
+                    let screen = app.screen();
+                    // A reading screen is drawn without the status band.
+                    let chrome = Chrome::with_back(true);
+                    let layout = screen.layout_with(&page, &chrome);
+                    let grid = layout
+                        .nodes
+                        .iter()
+                        .find(|node| node.kind == kobo_ui::LayoutKind::TerminalGrid)
+                        .expect("a terminal");
+                    assert_eq!(
+                        grid.text_lines.len(),
+                        usize::from(rows),
+                        "{label}: rows laid out"
+                    );
+                    assert_eq!(
+                        grid.text_lines[0].chars().count(),
+                        usize::from(columns),
+                        "{label}: columns laid out"
+                    );
+                    let mut surface = kobo_ui::Surface::new(
+                        usize::try_from(page.width).expect("a width"),
+                        usize::try_from(page.height).expect("a height"),
+                    );
+                    kobo_ui::render_with(&screen, &page, &chrome, &mut surface, None);
+                    // A row in the middle, clear of the bar that is drawn
+                    // over the top rows when it is called back.
+                    let y = usize::try_from(grid.rect.y + grid.rect.height / 2).expect("a row");
+                    let inked = (0..surface.width)
+                        .rev()
+                        .find(|&x| surface.pixels[y * surface.width + x] == 0)
+                        .expect("ink");
+                    let right = usize::try_from(grid.rect.x + grid.rect.width).expect("an edge");
+                    let cell =
+                        usize::try_from(grid.rect.width).expect("a width") / usize::from(columns);
+                    assert!(
+                        inked + 1 + cell >= right,
+                        "{label}: a full row ends at {inked}, the terminal at {right}"
+                    );
+                }
+            }
+        }
+    }
+
     fn screens_fit_one_panel(profile: &kobo_profile::DeviceProfile) {
         let base = DisplayMetrics {
             width: i32::try_from(profile.width).expect("profile width"),
@@ -2074,6 +2183,7 @@ mod tests {
             text_scale: kobo_ui::TextScale::Default,
         };
         kobo_text::install(base).expect("the bundled faces load");
+        terminal_fills_one_panel(profile, base);
         for text_scale in kobo_ui::TextScale::STEPS {
             let metrics = DisplayMetrics {
                 width: i32::try_from(profile.width).expect("profile width"),

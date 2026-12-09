@@ -3,13 +3,13 @@
   "display_name": "Paperterm",
   "short_label": "Paperterm",
   "summary": "Pair with a computer to mirror a terminal session on e-ink. Needs your computer.",
-  "version": "0.3.0",
-  "minimum_cobalt_version": "0.3.65",
+  "version": "0.3.1",
+  "minimum_cobalt_version": "0.3.66",
   "glyph": "keyboard",
   "capabilities": [
     "network"
   ],
-  "release_notes": "Programs look as they do on your computer: colours on colour Kobos, grey shades on others, bold, underline, and logos and frames drawn from block and box characters. Text size is in the menu, and sideways fits 80 columns.",
+  "release_notes": "The terminal fills the screen on every Kobo, upright and sideways, at every text size. Sideways shows 80 columns across the whole width.",
   "setup": {
     "steps": [
       {

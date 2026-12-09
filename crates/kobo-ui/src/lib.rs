@@ -346,6 +346,17 @@ pub fn terminal_grid(width: i32, height: i32) -> (u16, u16) {
     (columns as u16, rows as u16)
 }
 
+/// The cell a terminal on the screen being laid out or drawn is set in.
+///
+/// A terminal's type follows the size its screen chose, the way a book's does,
+/// and not the size of the interface around it. An app that offers its own
+/// type size sets it on the screen, and the bar, the keys and the menus stay
+/// at the size the owner set for the whole reader. Without a size of its own
+/// the screen's terminal follows the interface, as it always has.
+fn terminal_cell() -> (i32, i32) {
+    with_text_scale(reading_scale(), || mono_cell(TERMINAL_SIZE))
+}
+
 fn terminal_row_prefix(row: &str, columns: usize) -> String {
     let mut used = 0_usize;
     let mut clipped = String::new();
@@ -11131,7 +11142,7 @@ fn layout_node(
             look,
             styles,
         } => {
-            let (cell_width, cell_height) = mono_cell(TERMINAL_SIZE);
+            let (cell_width, cell_height) = terminal_cell();
             let columns = (width / max(1, cell_width)).clamp(0, MAX_TERMINAL_COLUMNS as i32);
             let visible_rows = if legacy_typography() && !flow_height_bound() {
                 usize::MAX
@@ -12112,7 +12123,11 @@ pub fn terminal_grid_for(screen: &Screen, metrics: &DisplayMetrics) -> (u16, u16
                 .saturating_sub(metrics.space(Space::Tight))
         },
     );
-    terminal_grid(terminal.rect.width, available)
+    // Counted in the cells the terminal is drawn in, which follow the
+    // screen's own size when it has one.
+    with_text_scale(screen.text_scale.unwrap_or(metrics.text_scale), || {
+        terminal_grid(terminal.rect.width, available)
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16830,6 +16845,12 @@ fn validate_layout_nodes(layout: &Layout, metrics: &DisplayMetrics, issues: &mut
             field_count_style(node).1
         } else if matches!(
             node.kind,
+            LayoutKind::TerminalGrid | LayoutKind::TerminalCursor | LayoutKind::TerminalRun(_)
+        ) {
+            // Checked in the size the terminal is laid out and drawn in.
+            reading_scale()
+        } else if matches!(
+            node.kind,
             LayoutKind::CellLabel(false) | LayoutKind::ToneLabel(_, false)
         ) {
             key_label_style(node).1
@@ -19689,7 +19710,7 @@ fn paint_layout(
                 fill_clipped(surface, node.rect, palette.terminal_field(look), clip);
             }
             LayoutKind::TerminalGrid => {
-                let (_, cell_height) = mono_cell(TERMINAL_SIZE);
+                let (_, cell_height) = terminal_cell();
                 let mut line_y = node.rect.y;
                 for line in &node.text_lines {
                     draw_terminal_line(
@@ -22052,6 +22073,23 @@ fn draw_figures(
 /// and a character the face lacks is set as the nearest it has.
 #[allow(clippy::too_many_arguments)]
 fn draw_terminal_line(
+    surface: &mut Surface,
+    line: &str,
+    x: i32,
+    y: i32,
+    paint: Paint,
+    solid: Paint,
+    bold: bool,
+    clip: Rect,
+) {
+    with_text_scale(reading_scale(), || {
+        draw_terminal_cells(surface, line, x, y, paint, solid, bold, clip);
+    });
+}
+
+/// [`draw_terminal_line`] with the terminal's own size already in force.
+#[allow(clippy::too_many_arguments)]
+fn draw_terminal_cells(
     surface: &mut Surface,
     line: &str,
     x: i32,
