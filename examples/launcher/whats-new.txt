@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.65
-Paperterm: programs show their colours on colour Kobos and grey shades on others.
-Frames and logos: box, block and braille characters in a terminal draw as whole shapes.
-Text size: Paperterm's menu sets the terminal's text size, kept for each way you hold the reader.
-Sideways: Paperterm fits 80 columns by default.
+0.3.66
+Paperterm: the terminal fills the screen on every Kobo, upright and sideways, at every text size.
+Music Stand: the computer can write a score from a recording or a MIDI file.
+Mac app: panels for reader apps and the reader's settings, with backup and restore.
+Sending: articles sent together arrive in the order you sent them.
