@@ -940,17 +940,18 @@ mod tests {
         }
         let notes = home.join("Notes");
         let old = home.join("Old");
-        super::fs::write(
-            settings.join("obsidian.json"),
-            format!(
-                r#"{{"vaults":{{"a":{{"path":"{}","ts":2000000}},"b":{{"path":"{}","ts":1000000}},"c":{{"path":"{}/Gone","ts":3000000}},"d":{{"path":"{}","ts":500}}}}}}"#,
-                notes.display(),
-                old.display(),
-                home.display(),
-                notes.display()
-            ),
-        )
-        .unwrap();
+        // Built as JSON rather than pasted into it: a Windows path's
+        // backslashes are escapes in JSON, and a list written by hand there
+        // did not parse, so only the cloud folder was found.
+        let list = serde_json::json!({
+            "vaults": {
+                "a": {"path": notes, "ts": 2_000_000},
+                "b": {"path": old, "ts": 1_000_000},
+                "c": {"path": home.join("Gone"), "ts": 3_000_000},
+                "d": {"path": notes, "ts": 500},
+            }
+        });
+        super::fs::write(settings.join("obsidian.json"), list.to_string()).unwrap();
         let found = super::find_vaults(&home);
         let names: Vec<&str> = found.iter().map(|vault| vault.name.as_str()).collect();
         assert_eq!(names, ["Notes", "Old", "Phone"]);
