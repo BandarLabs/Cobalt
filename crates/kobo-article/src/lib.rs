@@ -353,10 +353,85 @@ pub fn fetch_page(address: &str, fetch: &dyn Fetch) -> Result<WebPage, Refusal> 
     if is_a_check_for_people(&html) {
         return Err(Refusal::Blocked);
     }
+    let html = if is_plain_text(&html) {
+        plain_text_page(&html)
+    } else {
+        html
+    };
     Ok(WebPage {
         html,
         address: answer.address,
     })
+}
+
+/// Tags any web page has near its top. A file with none of them in its
+/// first few kilobytes is plain text, however its address ends.
+const PAGE_TAGS: [&str; 9] = [
+    "<!doctype",
+    "<html",
+    "<head",
+    "<body",
+    "<title",
+    "<meta",
+    "<p",
+    "<div",
+    "<br",
+];
+
+/// Whether a fetched document is plain text rather than a web page.
+fn is_plain_text(text: &str) -> bool {
+    let mut end = text.len().min(8 * 1024);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = text[..end].to_ascii_lowercase();
+    !PAGE_TAGS.iter().any(|tag| head.contains(tag))
+}
+
+/// The longest first block of a text file that is taken for its title.
+const TEXT_TITLE_CHARS: usize = 120;
+
+/// A plain text file as a page of paragraphs.
+///
+/// A text file parts its paragraphs with blank lines and wraps its lines at
+/// a fixed width. Read as a web page it was one paragraph, so a book of
+/// fifty thousand words opened as a single block with no breaks at all.
+/// Each run of lines between blank lines is one paragraph here, its lines
+/// joined with spaces, and a short first run is the title.
+fn plain_text_page(text: &str) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            if !current.is_empty() {
+                blocks.push(current.join(" "));
+                current.clear();
+            }
+        } else {
+            current.push(line);
+        }
+    }
+    if !current.is_empty() {
+        blocks.push(current.join(" "));
+    }
+    let title = blocks
+        .first()
+        .filter(|first| first.chars().count() <= TEXT_TITLE_CHARS)
+        .cloned();
+    let mut page = String::from("<!DOCTYPE html><html><head>");
+    if let Some(title) = &title {
+        page.push_str(&format!("<title>{}</title>", body::escape(title)));
+    }
+    page.push_str("</head><body><article>");
+    if let Some(title) = &title {
+        page.push_str(&format!("<h1>{}</h1>", body::escape(title)));
+    }
+    for block in blocks.iter().skip(usize::from(title.is_some())) {
+        page.push_str(&format!("<p>{}</p>", body::escape(block)));
+    }
+    page.push_str("</article></body></html>");
+    page
 }
 
 /// Marks the services that stand between a site and a download leave on the
@@ -1183,6 +1258,29 @@ mod tests {
         assert_eq!(
             clip(check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
             Err(Refusal::Blocked)
+        );
+    }
+
+    /// A text file is read as paragraphs parted by blank lines, its wrapped
+    /// lines joined, and its short first line as the title. A web page that
+    /// merely has no paragraphs near its top is left as it is.
+    #[test]
+    fn a_plain_text_file_is_read_as_paragraphs_under_its_title() {
+        let text = "Tides of the Harbour\n\nBy Jane Doe\n \nThe tide comes in twice a day,\npulled by the moon.\n\nThe boats sit\non the mud.\n";
+        assert!(is_plain_text(text));
+        let page = plain_text_page(text);
+        assert_eq!(
+            page,
+            "<!DOCTYPE html><html><head><title>Tides of the Harbour</title></head><body><article>\
+             <h1>Tides of the Harbour</h1><p>By Jane Doe</p>\
+             <p>The tide comes in twice a day, pulled by the moon.</p>\
+             <p>The boats sit on the mud.</p></article></body></html>"
+        );
+        assert!(!is_plain_text(
+            "<html><body><section>Tides</section></body></html>"
+        ));
+        assert!(
+            plain_text_page("Salt & sand < tide").contains("<h1>Salt &amp; sand &lt; tide</h1>")
         );
     }
 
