@@ -32,6 +32,9 @@ public struct PanelsDesk: Equatable, Sendable {
     public var vaults: [FoundVault] = []
     public var birds = Reading<BirdsListener>()
     public var sync = Reading<SyncState>()
+    public var scoreModels = Reading<ScoreModels>()
+    /// The score being made from a recording, until it is sent or put away.
+    public var draft: ScoreDraft?
     /// Sleep pictures fetched to show, by name.
     public var pictures: [String: Data] = [:]
     /// The change that has been asked for and not answered, by its name,
@@ -45,6 +48,12 @@ public struct PanelsDesk: Equatable, Sendable {
     /// True for a job that is Settings' rather than a panel's: sending
     /// sleep pictures.
     public var jobForSettings = false
+    /// True for a job Music Stand's Listen section started: making a
+    /// score, sending it, or setting up the models. It is shown there
+    /// rather than beside the files chosen to send.
+    public var jobForListening = false
+    /// Why the Listen section's last request did not start.
+    public var listenProblem = ""
 
     public init() {}
 }
@@ -121,6 +130,50 @@ extension Companion {
         if let answer, panels.reader == name {
             PanelMemory.remember(answer.apps, of: name, at: clock)
         }
+    }
+
+    public func loadScoreModels() async {
+        await ask(\.scoreModels, "scoremodels", ofReader: false) { (answer: ScoreModels) in answer }
+    }
+
+    /// Makes a score from `recording` as a job: the recording is copied
+    /// into one drop folder, and the pages are made in another, which is
+    /// what is sent once the owner has looked at them.
+    public func makeScore(from recording: URL, title: String, band: Bool, part: String) async {
+        guard let client, panels.job?.running != true else { return }
+        panels.listenProblem = ""
+        do {
+            let source = try await client.newDrop()
+            let copied = URL(fileURLWithPath: source.folder, isDirectory: true).appendingPathComponent(recording.lastPathComponent)
+            try? FileManager.default.removeItem(at: copied)
+            try FileManager.default.copyItem(at: recording, to: copied)
+            let into = try await client.newDrop()
+            let id = try await client.makeScore(drop: source.drop, into: into.drop, title: title, band: band, part: part)
+            panels.draft = ScoreDraft(into: into.drop, title: title, band: band, made: nil)
+            startPanelJob(id, for: .musicstand, title: "Making the score", listening: true)
+        } catch {
+            panels.listenProblem = heard(error).sentence
+        }
+    }
+
+    /// Sends the score that was made to Music Stand, as one score.
+    public func sendScore() async {
+        guard let client, panels.job?.running != true, let draft = panels.draft, draft.made != nil,
+              !panels.reader.isEmpty else { return }
+        panels.listenProblem = ""
+        do {
+            let id = try await client.push(app: "musicstand", drop: draft.into, reader: panels.reader)
+            panels.draft = nil
+            startPanelJob(id, for: .musicstand, title: Self.pushTitle("musicstand"), listening: true)
+        } catch {
+            panels.listenProblem = heard(error).sentence
+        }
+    }
+
+    /// Puts the score that was made away without sending it.
+    public func discardScore() {
+        guard panels.job?.running != true else { return }
+        panels.draft = nil
     }
 
     public func loadSleep() async { await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer } }
@@ -250,15 +303,25 @@ extension Companion {
     }
 
     /// Starts, stops or sets up the Birds listener or Sync.
-    public func helper(_ app: PanelApp, _ action: String, fields: [String: String] = [:]) async {
+    public func helper(_ app: PanelApp, _ action: String, fields: [String: String] = [:], flags: [String: Bool] = [:]) async {
         guard let client, panels.job?.running != true else { return }
         panels.problem = ""
-        let what = app == .birds ? "birds" : "sync"
+        let what: String
+        switch app {
+        case .birds: what = "birds"
+        case .musicstand: what = "musicstand"
+        default: what = "sync"
+        }
+        panels.listenProblem = ""
         do {
-            let id = try await client.helper(what, action, fields: fields, reader: panels.reader)
-            startPanelJob(id, for: app, title: Self.helperTitle(app, action))
+            let id = try await client.helper(what, action, fields: fields, flags: flags, reader: panels.reader)
+            startPanelJob(id, for: app, title: Self.helperTitle(app, action), listening: app == .musicstand)
         } catch {
-            panels.problem = heard(error).sentence
+            if app == .musicstand {
+                panels.listenProblem = heard(error).sentence
+            } else {
+                panels.problem = heard(error).sentence
+            }
         }
     }
 
@@ -267,20 +330,39 @@ extension Companion {
         panels.job = nil
         panels.jobFor = nil
         panels.jobForSettings = false
+        panels.jobForListening = false
     }
 
-    private func startPanelJob(_ id: Int, for app: PanelApp?, title: String) {
-        let kind: JobKind = title.hasPrefix("Stopping") || title.hasPrefix("Pausing") || title.hasPrefix("Resuming") || title == "Starting Sync" ? .computer : .send
+    private func startPanelJob(_ id: Int, for app: PanelApp?, title: String, listening: Bool = false) {
+        let computer = title.hasPrefix("Stopping") || title.hasPrefix("Pausing") || title.hasPrefix("Resuming")
+            || title == "Starting Sync" || title == "Making the score" || title.hasSuffix("Music Stand's models")
+        let kind: JobKind = computer ? .computer : .send
         panels.job = FollowedJob(id: id, kind: kind, title: title, volume: nil, began: clock)
         panels.jobFor = app
         panels.jobForSettings = app == nil
+        panels.jobForListening = listening
     }
 
     /// Reads again what a finished panel job changed.
     func panelJobFinished() async {
         switch panels.jobFor {
         case .frame: await loadFrame()
-        case .musicstand: await loadScores()
+        case .musicstand:
+            if var draft = panels.draft, draft.made == nil, let job = panels.job, job.title == "Making the score" {
+                draft.made = job.ok == true ? MadeScore.from(jobText: job.text) : nil
+                panels.draft = draft.made == nil ? nil : draft
+                // The pages say it was made; the command's last line is
+                // the score as JSON, which is no sentence to show.
+                if draft.made != nil {
+                    panels.job = nil
+                    panels.jobFor = nil
+                    panels.jobForListening = false
+                }
+            } else if panels.job?.title.hasSuffix("Music Stand's models") == true {
+                await loadScoreModels()
+            } else {
+                await loadScores()
+            }
         case .vault: await loadNotes()
         case .birds: await loadBirds()
         case .syncthing: await loadSync()
@@ -302,6 +384,8 @@ extension Companion {
         switch (app, action) {
         case (.birds, "listen"): return "Starting the Birds listener"
         case (.birds, _): return "Stopping the Birds listener"
+        case (.musicstand, "models"): return "Installing Music Stand's models"
+        case (.musicstand, _): return "Removing Music Stand's models"
         case (_, "setup"): return "Setting up Sync"
         case (_, "run"): return "Starting Sync"
         case (_, "pause"): return "Pausing Sync"
