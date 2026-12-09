@@ -361,7 +361,11 @@ pub fn fetch_page(address: &str, fetch: &dyn Fetch) -> Result<WebPage, Refusal> 
 
 /// Marks the services that stand between a site and a download leave on the
 /// page they send instead of the one asked for.
-const CHECK_MARKS: [&str; 10] = [
+///
+/// The two widget class names are for sites that put a picture puzzle in a
+/// page of their own: the page names only the site, and one paragraph says
+/// why the puzzle is there.
+const CHECK_MARKS: [&str; 12] = [
     "<title>just a moment...</title>",
     "cf-chl",
     "challenge-platform",
@@ -372,6 +376,8 @@ const CHECK_MARKS: [&str; 10] = [
     "_incapsula_resource",
     "ddos-guard",
     "captcha-delivery.com",
+    "g-recaptcha",
+    "h-captcha",
 ];
 
 /// The most readable text a check for people carries: a line or two, and a
@@ -1184,6 +1190,29 @@ mod tests {
             clip(check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
             Err(Refusal::Blocked)
         );
+    }
+
+    /// A site's own page around a picture puzzle, which names only the site
+    /// and explains the puzzle in a paragraph, is a check like any other.
+    #[test]
+    fn a_page_holding_only_a_picture_puzzle_is_a_check_for_people() {
+        let check = "<html><head><title>example.org</title></head><body>\
+                     <h1>One more step</h1><p>Please complete the security check to reach \
+                     example.org.</p><form><div class=\"g-recaptcha\" data-sitekey=\"x\"></div>\
+                     </form><p>Completing it shows that a person is asking, and opens the \
+                     site for a while.</p></body></html>";
+        assert!(is_a_check_for_people(check));
+        assert_eq!(
+            clip(check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::Blocked)
+        );
+        // An article with a comment form under it is still the article.
+        let mut article = String::from("<html><body><h1>Tides</h1>");
+        for n in 1..=8 {
+            article.push_str(&paragraph(n));
+        }
+        article.push_str("<form><div class=\"g-recaptcha\"></div></form></body></html>");
+        assert!(!is_a_check_for_people(&article));
     }
 
     /// A long article that happens to mention a captcha is not taken for one.
