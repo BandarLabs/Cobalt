@@ -13,12 +13,11 @@ import SwiftUI
 @MainActor
 enum SettingsWindow {
     enum Tab: String, CaseIterable {
-        case general, reader, browsers
+        case general, browsers
 
         var title: String {
             switch self {
             case .general: return "General"
-            case .reader: return "Reader"
             case .browsers: return "Browsers"
             }
         }
@@ -26,7 +25,6 @@ enum SettingsWindow {
         var symbol: String {
             switch self {
             case .general: return "gearshape"
-            case .reader: return "book.closed"
             case .browsers: return "globe"
             }
         }
@@ -78,7 +76,6 @@ enum SettingsWindow {
         let pane: AnyView
         switch tab {
         case .general: pane = AnyView(SettingsPane(tall: tall) { GeneralSettings() })
-        case .reader: pane = AnyView(SettingsPane(tall: tall) { ReaderSettings() })
         case .browsers: pane = AnyView(SettingsPane(tall: tall) { BrowserSettings() })
         }
         let placed = pane

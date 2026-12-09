@@ -4,41 +4,74 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The reader's own settings, the ones its Settings app has that make sense
-/// from a computer: how it sleeps and what it shows asleep, how it updates,
-/// and its time zone. Each is read from the reader over Wi-Fi and changed
-/// with the `kobo` command that changes it.
+/// One Kobo's own settings, the ones its Settings app has that make sense
+/// from a computer: Wi-Fi while idle, how it sleeps and what it shows
+/// asleep, how it updates, and its time zone. Each is read from the Kobo
+/// over Wi-Fi and changed with the `kobo` command that changes it.
+///
+/// Each saved Kobo has its own, so they open from that Kobo's row in Reader
+/// rather than from the app's Settings, which are this Mac's.
+struct ReaderSettingsSheet: View {
+    @EnvironmentObject private var store: Companion
+    @EnvironmentObject private var desk: Desk
+    var name: String
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(name)
+                .font(.headline)
+                .padding(.top, 16)
+            Form {
+                ReaderSettings(name: name)
+            }
+            .formStyle(.grouped)
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { desk.readerSettings = nil }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(12)
+        }
+        .frame(width: 540, height: 680)
+    }
+}
+
 struct ReaderSettings: View {
     @EnvironmentObject private var store: Companion
+    var name: String
 
     var body: some View {
         Group {
-            if store.panelReader == nil {
-                Section {
-                    Text("No Kobo is set up on this Mac. Install Cobalt from Reader in the sidebar to add one.")
-                        .foregroundStyle(.secondary)
-                }
-            } else if let unanswered {
-                readerPicker
+            if let unanswered {
                 Section {
                     Notice(unanswered, kind: .caution) {
                         Button("Try Again") { Task { await load() } }
                     }
                 }
             } else {
-                readerPicker
+                // Read and changed over Wi-Fi, so only offered for a Kobo
+                // that was found there.
+                if case .at = store.reader.onWifi[name] {
+                    Section("Wi-Fi") { KeepWifiOn(name: name) }
+                }
                 SleepSection()
                 if store.panels.sleep.value != nil { WallpaperSection() }
                 UpdatesSection()
                 TimeZoneSection()
             }
         }
-        .task(id: store.link == .connected) { await store.loadSend() }
-        .task(id: store.panels.reader) { await load() }
+        // The questions go to the Kobo the panels follow, so these
+        // settings make it that one first.
+        .task(id: name) {
+            if store.panelReader != name { store.sendTo(reader: name) }
+            store.settlePanels()
+            await load()
+        }
     }
 
-    /// The reason, when the reader answered none of the questions: the
-    /// same one for each, so it is said once.
+    /// The reason, when the Kobo answered none of the questions: the same
+    /// one for each, so it is said once.
     private var unanswered: String? {
         let panels = store.panels
         guard panels.sleep.value == nil, panels.updates.value == nil, panels.zone.value == nil,
@@ -53,18 +86,6 @@ struct ReaderSettings: View {
         async let zone: Void = store.loadZone()
         await store.loadZones()
         _ = await (sleep, updates, zone)
-    }
-
-    @ViewBuilder
-    private var readerPicker: some View {
-        let names = store.send.info?.readers.map(\.name) ?? []
-        if names.count > 1 {
-            Section {
-                Picker("Reader", selection: Binding(get: { store.panelReader ?? "" }, set: { store.sendTo(reader: $0) })) {
-                    ForEach(names, id: \.self) { Text($0).tag($0) }
-                }
-            }
-        }
     }
 }
 

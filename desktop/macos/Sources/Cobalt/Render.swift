@@ -125,7 +125,13 @@ enum Renderer {
         if case .settings(let tab) = surface {
             return SettingsWindow.make(store: staged.store, desk: staged.desk, opening: tab)
         }
-        let host = NSHostingController(rootView: ConnectSheet()
+        let sheet: AnyView
+        if case .readerSettings(let name) = surface {
+            sheet = AnyView(ReaderSettingsSheet(name: name))
+        } else {
+            sheet = AnyView(ConnectSheet())
+        }
+        let host = NSHostingController(rootView: sheet
             .environmentObject(staged.store)
             .environmentObject(staged.desk)
             .environment(\.controlActiveState, .key))

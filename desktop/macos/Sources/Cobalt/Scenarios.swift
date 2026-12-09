@@ -119,6 +119,8 @@ enum Scenarios {
         case window
         case connectSheet
         case settings(SettingsWindow.Tab)
+        /// One Kobo's settings sheet, for the Kobo named.
+        case readerSettings(String)
     }
 
     @MainActor
@@ -704,7 +706,7 @@ enum Scenarios {
                         await store.loadSleepPicture(picture.name)
                     }
                 },
-                surface: .settings(.reader)
+                surface: .readerSettings("Clara")
             ),
             Scenario(
                 name: "settings-reader-unreachable",
@@ -717,7 +719,7 @@ enum Scenarios {
                     await store.loadZones()
                     await store.loadZone()
                 },
-                surface: .settings(.reader)
+                surface: .readerSettings("Clara")
             ),
         ]
     }
