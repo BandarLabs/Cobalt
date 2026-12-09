@@ -897,7 +897,10 @@ mod tests {
         let (line, _) = score_line(&scratch, &body("Air on G", "melody")).expect("made");
         assert_eq!(&line[..2], ["musicstand", "score"]);
         assert!(line.contains(&"--band".to_owned()) && line.contains(&"melody".to_owned()));
-        assert!(line.iter().any(|word| word.ends_with("/Air on G")));
+        // Compared as a path, so the separator is whatever the system uses.
+        assert!(line
+            .iter()
+            .any(|word| Path::new(word).ends_with("Air on G")));
         let (all, _) = score_line(&scratch, &body("Air", "all")).expect("made");
         assert!(!all.contains(&"--part".to_owned()));
         for hostile in ["../x", "a/b", ".hidden", "--out", ""] {
