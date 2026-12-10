@@ -553,6 +553,7 @@ pub fn rebuild(
     drop_pull_quotes(&mut body.nodes);
     drop_repeated_lines(&mut body.nodes);
     drop_furniture_figures(&mut body.nodes);
+    unwrap_layout_quotes(&mut body.nodes);
     let header = drop_header_lines(&mut body.nodes, byline, dek);
     body.dateline = header.dateline;
     body.credit = header.credit;
@@ -834,6 +835,53 @@ fn drop_furniture_figures(nodes: &mut Vec<Node>) {
         }
         _ => true,
     });
+}
+
+/// How many paragraphs of prose a quotation has to hold to be the page's
+/// indentation rather than a quotation.
+const LAYOUT_QUOTE_PARAGRAPHS: usize = 3;
+
+/// Takes the story out of a quotation that holds most of it.
+///
+/// Pages written before style sheets indented their text by setting it in
+/// a quotation, often one inside another, and a newspaper's archive of
+/// first chapters came out as a book of one long quotation, set in the
+/// reader's quotation style from the first word to the last. A quotation
+/// that holds more than half of the body's words and several paragraphs of
+/// prose is that indentation, and its paragraphs are the story's own.
+fn unwrap_layout_quotes(nodes: &mut Vec<Node>) {
+    loop {
+        let total = letters_kept(nodes).max(1);
+        let at = nodes.iter().position(|node| match node {
+            Node::Element(element) if element.name == "blockquote" => {
+                prose_in_quote(&element.children) >= LAYOUT_QUOTE_PARAGRAPHS
+                    && letters_kept(&element.children) * 2 > total
+            }
+            _ => false,
+        });
+        let Some(at) = at else {
+            return;
+        };
+        if let Node::Element(quote) = nodes.remove(at) {
+            for (offset, child) in quote.children.into_iter().enumerate() {
+                nodes.insert(at + offset, child);
+            }
+        }
+    }
+}
+
+/// The paragraphs of prose in a quotation, and in the quotations inside it.
+fn prose_in_quote(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|node| match node {
+            Node::Element(inner) if inner.name == "blockquote" => prose_in_quote(&inner.children),
+            Node::Element(inner) if inner.name == "p" => {
+                usize::from(letters_kept(&inner.children) >= PROSE_LETTERS)
+            }
+            _ => 0,
+        })
+        .sum()
 }
 
 /// The most words a paragraph set wholly in bold may have to be taken for
@@ -1551,7 +1599,49 @@ fn prose_paragraphs(text: &str) -> Option<Vec<String>> {
                 .join(" "),
         );
     }
+    let paragraphs = reflowed(paragraphs);
     (paragraphs.len() > 1).then_some(paragraphs)
+}
+
+/// The longest line, in digits, taken for a page's number when it stands
+/// alone between paragraphs.
+const PAGE_NUMBER_DIGITS: usize = 4;
+
+/// Paragraphs of text parted by blank lines, put back together where a
+/// blank line fell inside a sentence.
+///
+/// A scanned book's text keeps the scan's page breaks as blank lines, often
+/// with the page's number on a line of its own, so a sentence ran "until
+/// it drowns. A few" in one paragraph and "insects, such as water-beetles"
+/// in the next, with "199" between. A line of nothing but a page's number
+/// is left out, and a paragraph that stops without ending its sentence is
+/// joined to the next when that one starts with a small letter, as no new
+/// paragraph does.
+pub(crate) fn reflowed(paragraphs: Vec<String>) -> Vec<String> {
+    let mut joined: Vec<String> = Vec::with_capacity(paragraphs.len());
+    for paragraph in paragraphs {
+        let line = paragraph.trim();
+        let page_number = !line.is_empty()
+            && line.len() <= PAGE_NUMBER_DIGITS
+            && line.chars().all(|c| c.is_ascii_digit());
+        if page_number {
+            continue;
+        }
+        let goes_on = joined.last().is_some_and(|before| {
+            before
+                .chars()
+                .last()
+                .is_some_and(|last| last.is_alphanumeric() || matches!(last, ',' | ';' | '-'))
+        }) && line.chars().next().is_some_and(char::is_lowercase);
+        match joined.last_mut() {
+            Some(before) if goes_on => {
+                before.push(' ');
+                before.push_str(line);
+            }
+            _ => joined.push(paragraph),
+        }
+    }
+    joined
 }
 
 /// Whether a short line, lowercased, is a publication asking its reader to
@@ -3228,6 +3318,13 @@ fn has_content(nodes: &[Node]) -> bool {
 fn tidy(nodes: &mut Vec<Node>) {
     join_text(nodes);
     for node in nodes.iter_mut() {
+        if let Node::Text(text) = node {
+            if let Some(spaced) = spaced_sentences(text) {
+                *text = spaced;
+            }
+        }
+    }
+    for node in nodes.iter_mut() {
         if let Node::Element(element) = node {
             if !matches!(element.name, "pre" | "code") {
                 tidy(&mut element.children);
@@ -3290,6 +3387,50 @@ fn drop_empty_sections(nodes: &mut Vec<Node>) {
             nodes.remove(index);
         }
     }
+}
+
+/// Text with a space put back between two sentences that run together.
+///
+/// A page typed by hand, or a text file joined from its lines, may leave
+/// out the space after a full stop: "two dozen amyls.All this had been
+/// rounded up". Where a word of three or more small letters ends a sentence
+/// and the next sentence starts with a capital and a small letter, with no
+/// space between, the space is put back. Addresses, abbreviations and names
+/// such as "U.S.A" or "example.com" never have that shape.
+fn spaced_sentences(text: &str) -> Option<String> {
+    let characters: Vec<char> = text.chars().collect();
+    let mut at_breaks = Vec::new();
+    for at in 3..characters.len().saturating_sub(2) {
+        let ends = matches!(characters[at], '.' | '!' | '?');
+        let before = characters[at - 3..at].iter().all(char::is_ascii_lowercase);
+        let after =
+            characters[at + 1].is_ascii_uppercase() && characters[at + 2].is_ascii_lowercase();
+        if !(ends && before && after) {
+            continue;
+        }
+        let word_start = characters[..at]
+            .iter()
+            .rposition(|c| c.is_whitespace())
+            .map_or(0, |space| space + 1);
+        let word = &characters[word_start..at];
+        let looks_like_address = word
+            .iter()
+            .any(|c| matches!(c, '.' | '/' | '@' | ':' | '_'));
+        if !looks_like_address {
+            at_breaks.push(at + 1);
+        }
+    }
+    if at_breaks.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + at_breaks.len());
+    for (at, character) in characters.iter().enumerate() {
+        if at_breaks.contains(&at) {
+            out.push(' ');
+        }
+        out.push(*character);
+    }
+    Some(out)
 }
 
 /// Joins neighbouring runs of text and collapses the spaces where they met,
@@ -4464,6 +4605,57 @@ mod tests {
             twice.matches("From the October 2005 issue").count(),
             2,
             "a refrain said twice stays"
+        );
+    }
+
+    /// A newspaper archive's first chapter, indented by setting the whole
+    /// of it in a quotation.
+    #[test]
+    fn a_quotation_holding_most_of_the_story_is_the_page_indenting_it() {
+        let out = written(&format!(
+            "<body><blockquote><blockquote><p><b>CHAPTER ONE</b></p><p>{PROSE}</p><p>{PROSE}</p><p>{PROSE}</p></blockquote></blockquote></body>"
+        ));
+        assert!(!out.contains("<blockquote>"), "{out}");
+        let quoted = written(&format!(
+            "<body><p>{PROSE}</p><blockquote><p>A short quotation.</p></blockquote><p>{PROSE}</p></body>"
+        ));
+        assert!(
+            quoted.contains("<blockquote><p>A short quotation.</p>"),
+            "{quoted}"
+        );
+    }
+
+    #[test]
+    fn two_sentences_run_together_get_their_space_back() {
+        assert_eq!(
+            spaced_sentences("two dozen amyls.All this had been").as_deref(),
+            Some("two dozen amyls. All this had been")
+        );
+        assert_eq!(
+            spaced_sentences("handle this situation?One toke").as_deref(),
+            Some("handle this situation? One toke")
+        );
+        assert_eq!(
+            spaced_sentences("see example.com/Path and the U.S.A today"),
+            None
+        );
+        assert_eq!(spaced_sentences("node.js.Then"), None);
+    }
+
+    #[test]
+    fn a_page_break_inside_a_sentence_is_mended_and_its_number_left_out() {
+        let paragraphs = [
+            "until it drowns. A few",
+            "199",
+            "insects, such as water-beetles, contrive.",
+            "A new paragraph.",
+        ];
+        assert_eq!(
+            reflowed(paragraphs.iter().map(|line| (*line).to_owned()).collect()),
+            [
+                "until it drowns. A few insects, such as water-beetles, contrive.",
+                "A new paragraph."
+            ]
         );
     }
 }

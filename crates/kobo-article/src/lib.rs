@@ -421,6 +421,7 @@ fn plain_text_page(text: &str) -> String {
     if !current.is_empty() {
         blocks.push(current.join(" "));
     }
+    let blocks = body::reflowed(blocks);
     let title = blocks
         .first()
         .filter(|first| first.chars().count() <= TEXT_TITLE_CHARS)
