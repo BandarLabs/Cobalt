@@ -31,6 +31,7 @@
 mod articles;
 mod covers;
 mod ranges;
+mod reading;
 
 use articles::{Kept, Said};
 use covers::{Cover, Described, Recent, Thumb, DESCRIBED};
@@ -38,6 +39,7 @@ use kobo_bookview::positions::{Progress, KEY as READING};
 use kobo_bookview::{BookView, Step};
 use kobo_read::Outcome;
 use kobo_sdk::clock::Clock as _;
+use kobo_sdk::clock::Snapshot;
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
     action_id, document_preview, typographic_cover, ActionId, BandAlign, BannerLevel, Context,
@@ -46,6 +48,7 @@ use kobo_sdk::{
     TileShape, MAX_STORE_VALUE,
 };
 use ranges::{Arrival, Assembly, Fault};
+use reading::{Day, Log};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::process::ExitCode;
 
@@ -74,6 +77,8 @@ const KEEP_ARTICLE: &str = "keep-article";
 const CANCEL_OPEN: &str = "cancel-open";
 const OPEN_AGAIN: &str = "open-again";
 const SEARCH: &str = "search";
+const STATS: &str = "reading-stats";
+const SHARE: &str = "share-card";
 const CLEAR_SEARCH: &str = "clear-search";
 
 /// How long after one check Books leaves the computer alone when it comes
@@ -90,6 +95,24 @@ const RECENT: &str = "recent-v1";
 const ORDER: &str = "library-order-v1";
 /// How many recently opened books are remembered.
 const RECENT_LIMIT: usize = 24;
+
+/// The longest gap between two page turns that still counts as reading.
+///
+/// A reader who stops for longer than this has put the book down, and the
+/// minutes they were away are not minutes they read. It is deliberately
+/// generous: a long chapter, a footnote and a slow page are all well under
+/// it, and a reader interrupted mid-sentence for a minute has not stopped
+/// reading.
+const IDLE_GAP_MS: u64 = 5 * 60 * 1000;
+
+/// The shortest sitting worth a line in the record, in seconds.
+///
+/// Opening a book to check a name and closing it again is not reading, and a
+/// record full of ten-second days would make the streak a lie.
+const SHORTEST_SITTING_SECONDS: u32 = 30;
+
+/// The days of the week, Monday first, for a day number's own weekday.
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /// How many covers are kept in the store.
 ///
 /// An application's store holds 256 values. The rest are left for the
@@ -425,6 +448,10 @@ enum View {
     Unreadable(usize),
     /// Asking before an article is deleted, which cannot be undone.
     ConfirmDelete,
+    /// How much has been read here, and for how long.
+    Stats,
+    /// The card made from those numbers, offered to a computer.
+    Card,
 }
 
 struct Books {
@@ -494,6 +521,38 @@ struct Books {
     /// arriving, so the note about it says that rather than calling it
     /// damaged.
     replaced: bool,
+    /// What has been read on this reader, by day.
+    log: Log,
+    /// The stretch of time the open book has been read for, if one is open.
+    sitting: Option<Sitting>,
+    /// What the last sitting added, or something that went wrong, said once
+    /// on the screen it was left on.
+    note: Option<String>,
+    /// The card being made for a computer, if one is.
+    card: Option<kobo_sdk::exports::Export>,
+    /// Where the card was asked for from, which is where Back returns to.
+    card_from: View,
+}
+
+/// A stretch of time with one book open.
+///
+/// Reading is measured to the last page turned rather than to the moment the
+/// book was closed: a book left open while the owner makes tea is not
+/// tea-time reading, and a reader who falls asleep over a chapter did not read
+/// until morning. A gap longer than [`IDLE_GAP_MS`] is not counted, and the
+/// time before it is, so a sitting that spans a nap still records the reading
+/// on either side of it.
+#[derive(Clone, Debug)]
+struct Sitting {
+    /// The reader's own day this sitting began on, which is the day its
+    /// minutes belong to even when it runs past midnight.
+    day: u64,
+    /// Unix milliseconds of the last moment counted.
+    at: u64,
+    /// Milliseconds counted so far.
+    read: u64,
+    /// Pages turned, which a page turned back and forward again counts twice.
+    turned: u32,
 }
 
 /// How the owner has the Library shelf: its order, and a search of it.
@@ -564,6 +623,11 @@ impl Books {
             ranges: Ranges::Unasked,
             fetching: None,
             replaced: false,
+            log: Log::default(),
+            sitting: None,
+            note: None,
+            card: None,
+            card_from: View::Stats,
         }
     }
 
@@ -630,6 +694,8 @@ impl Books {
             View::Reading => self.reading().with_own_back(true),
             View::Unreadable(index) => self.unreadable(index),
             View::ConfirmDelete => self.confirm_delete(),
+            View::Stats => self.stats_screen(),
+            View::Card => self.card_screen(),
         };
         context.set_screen(screen);
         self.read_next(context);
@@ -796,6 +862,11 @@ impl Books {
                     .tile_grid(TileShape::Portrait, tiles);
             }
         }
+        if let Some(today) = today() {
+            screen = screen
+                .section_with_value("Reading", format!("{} this week", spent(self.log.week(today).seconds)))
+                .section_link(STATS, "Your stats");
+        }
         screen.build()
     }
 
@@ -822,6 +893,16 @@ impl Books {
             .iter()
             .find(|recent| recent.id == document.id)
             .cloned();
+        // How much longer the book runs for, at the pace this reader has been
+        // going at in it. Left out until there is a pace to say it with, and
+        // for the last page, which has nothing left after it.
+        let left = place
+            .as_ref()
+            .filter(|place| place.pages > place.page)
+            .zip(self.log.pace())
+            .map(|(place, pace)| (place.pages - place.page).saturating_mul(pace))
+            .filter(|seconds| *seconds >= 60)
+            .map(|seconds| format!("About {} left", spent(seconds)));
         let about: Build = Box::new(move |slot: ScreenBuilder| {
             // A level down from the page's own heading: the title of one book
             // beside its cover, not a headline over the whole page. At the
@@ -838,6 +919,10 @@ impl Books {
                 Some(place) => slot
                     .secondary(format!("Page {} of {}", place.page, place.pages))
                     .progress(place.percent()),
+                None => slot,
+            };
+            let slot = match left {
+                Some(left) => slot.secondary(left),
                 None => slot,
             };
             slot.spacer(Space::Medium)
@@ -1023,6 +1108,10 @@ impl Books {
     /// that stopped short.
     fn notices(&self, screen: ScreenBuilder) -> ScreenBuilder {
         let screen = self.place_notice(screen);
+        let screen = match &self.note {
+            Some(note) => screen.banner(BannerLevel::Info, note.clone()),
+            None => screen,
+        };
         if !self.truncated {
             return screen;
         }
@@ -2181,6 +2270,8 @@ impl Books {
             self.opened = Some(document.id.clone());
             self.reading_id = Some(id);
             self.view = View::Reading;
+            self.note = None;
+            self.begin_sitting();
         } else {
             self.book.close(context);
             self.open_title = None;
@@ -2192,6 +2283,8 @@ impl Books {
     fn close_reader(&mut self, context: &mut Context) {
         self.keep_position(context);
         self.note_reading(context);
+        self.finished_book(context);
+        self.leaving_book(context, true);
         self.book.close(context);
         self.open_title = None;
         self.opened = None;
@@ -2216,11 +2309,257 @@ impl Books {
         self.note_place(context);
     }
 
+    /// Starts counting how long the book just opened is read for.
+    ///
+    /// Nothing is counted without a clock: a reader whose time is unset gets
+    /// no reading record rather than one full of days that never happened.
+    fn begin_sitting(&mut self) {
+        let (Some(day), Some(now)) = (today(), now_millis()) else {
+            self.sitting = None;
+            return;
+        };
+        self.sitting = Some(Sitting {
+            day,
+            at: now,
+            read: 0,
+            turned: 0,
+        });
+    }
+
+    /// Counts the time since the last moment counted, unless the book was put
+    /// down in between.
+    fn tick(&mut self) {
+        let Some(now) = now_millis() else {
+            return;
+        };
+        let Some(sitting) = self.sitting.as_mut() else {
+            return;
+        };
+        let gap = now.saturating_sub(sitting.at);
+        if gap <= IDLE_GAP_MS {
+            sitting.read = sitting.read.saturating_add(gap);
+        }
+        sitting.at = now;
+    }
+
+    /// Notes a page turned, which is also the moment a sitting is measured to.
+    fn turned_page(&mut self) {
+        self.tick();
+        if let Some(sitting) = self.sitting.as_mut() {
+            sitting.turned = sitting.turned.saturating_add(1);
+        }
+    }
+
+    /// Ends the sitting and writes what it added, returning what that was.
+    fn end_sitting(&mut self, context: &mut Context) -> Option<Day> {
+        self.tick();
+        let sitting = self.sitting.take()?;
+        let seconds = u32::try_from(sitting.read / 1000).unwrap_or(u32::MAX);
+        if seconds < SHORTEST_SITTING_SECONDS && sitting.turned == 0 {
+            return None;
+        }
+        self.log.add(sitting.day, seconds, sitting.turned);
+        context.store().save(reading::RECORD, self.log.encode());
+        Some(Day {
+            seconds,
+            pages: sitting.turned,
+        })
+    }
+
+    /// Notes the open book as finished when its last page is reached.
+    fn finished_book(&mut self, context: &mut Context) {
+        let Some((id, page, pages)) = self.open_place() else {
+            return;
+        };
+        if pages < 2 || page < pages {
+            return;
+        }
+        let Some(day) = today() else {
+            return;
+        };
+        let before = self.log.finished_count();
+        self.log.finish(day, &id);
+        if self.log.finished_count() != before {
+            context.store().save(reading::RECORD, self.log.encode());
+        }
+    }
+
+    /// Ends the sitting a screen is leaving, and says what it came to when the
+    /// owner is the one who ended it.
+    fn leaving_book(&mut self, context: &mut Context, say: bool) {
+        if let Some(read) = self.end_sitting(context) {
+            if say && read.seconds >= SHORTEST_SITTING_SECONDS {
+                self.note = Some(sitting_words(read));
+            }
+        }
+    }
+
+    /// How much has been read here, and for how long.
+    fn stats_screen(&self) -> Screen {
+        let Some(today) = today() else {
+            return ScreenBuilder::new("books-stats")
+                .top_bar("Reading")
+                .owns_back(true)
+                .splash(
+                    Some(Glyph::Chart),
+                    "This reader's clock is not set",
+                    "Reading is counted by the day, so these numbers need the date and time. \
+                     Set them in the Kobo reader's settings and come back.",
+                )
+                .button(BACK, "Back")
+                .build();
+        };
+        let week = self.log.week(today);
+        let all = self.log.total();
+        let mut facts = vec![
+            ("Today".to_owned(), spent(self.log.day(today).seconds)),
+            ("Last seven days".to_owned(), spent(week.seconds)),
+            ("Streak".to_owned(), days_word(self.log.streak(today))),
+            (
+                "Books finished".to_owned(),
+                self.log.finished_count().to_string(),
+            ),
+            ("All time".to_owned(), spent(all.seconds)),
+        ];
+        if let Some((day, best)) = self.log.best() {
+            facts.push((
+                "Best day".to_owned(),
+                format!("{} · {}", spent(best.seconds), day_words(day, today)),
+            ));
+        }
+        let mut screen = ScreenBuilder::new("books-stats")
+            .top_bar("Reading")
+            .owns_back(true)
+            .heading(spent(week.seconds))
+            .secondary("read in the last seven days");
+        if all.pages == 0 {
+            screen = screen.secondary(
+                "Nothing has been read on this reader yet. Open a book here and this page fills in.",
+            );
+        }
+        screen = screen.facts(facts).section("Day by day").facts(
+            self.log
+                .recent(today, 7)
+                .into_iter()
+                .map(|(day, read)| (day_words(day, today), spent(read.seconds))),
+        );
+        screen.button(SHARE, "Share card").build()
+    }
+
+    /// The card an owner shares.
+    ///
+    /// The numbers an avid reader quotes, set as a page rather than as a
+    /// photograph of one: a month's hours at the head, then the run of days,
+    /// the books finished and the week that led here. `note` is for the panel
+    /// only, because the picture that is shared is the card and nothing else.
+    fn share_card(&self, today: u64, note: Option<&str>) -> Screen {
+        let month = self.log.month(today);
+        let all = self.log.total();
+        let facts = [
+            ("Streak".to_owned(), days_word(self.log.streak(today))),
+            (
+                "Books finished".to_owned(),
+                self.log.finished_count().to_string(),
+            ),
+            ("All time".to_owned(), spent(all.seconds)),
+        ];
+        let mut screen = ScreenBuilder::new("books-share")
+            .owns_back(true)
+            .spacer(Space::Large)
+            .secondary("Read on a Kobo, in Cobalt")
+            .heading(spent(month.seconds))
+            .secondary("in the last thirty days")
+            .divider()
+            .facts(facts)
+            .section("The last seven days")
+            .facts(
+                self.log
+                    .recent(today, 7)
+                    .into_iter()
+                    .map(|(day, read)| (day_words(day, today), spent(read.seconds))),
+            );
+        if let Some(note) = note {
+            screen = screen.spacer(Space::Large).secondary(note.to_owned());
+        }
+        screen.build()
+    }
+
+    /// The card, as it stands: the card itself once it is ready, and the
+    /// export's own screen while it is being made or if it failed.
+    fn card_screen(&self) -> Screen {
+        let Some(today) = today() else {
+            return self.stats_screen();
+        };
+        match self.card.as_ref() {
+            Some(export) if !export.is_ready() => export.screen(),
+            _ => self.share_card(
+                today,
+                Some("Saved for your computer. Open Cobalt there to receive it."),
+            ),
+        }
+    }
+
+    /// Draws the card and offers the picture to a paired computer.
+    ///
+    /// The picture is the card drawn by the same code that put it on the
+    /// panel, so what is shared is the card at the panel's own resolution and
+    /// not a screenshot of a screen with a status strip across the top.
+    fn save_card(&mut self, context: &mut Context) {
+        let Some(today) = today() else {
+            self.note = Some("The card needs this reader's clock to be set.".to_owned());
+            return;
+        };
+        let metrics = context.metrics();
+        let (Ok(width), Ok(height)) = (
+            usize::try_from(metrics.width),
+            usize::try_from(metrics.height),
+        ) else {
+            return;
+        };
+        let card = self.share_card(today, None);
+        let mut surface = kobo_ui::Surface::new(width, height);
+        kobo_ui::render(&card, &mut surface, None);
+        let (panel_width, panel_height) = (
+            u32::try_from(metrics.width).unwrap_or(0),
+            u32::try_from(metrics.height).unwrap_or(0),
+        );
+        let picture = kobo_image::encode_png_grey(panel_width, panel_height, &surface.pixels);
+        match picture
+            .map_err(|error| format!("{error:?}"))
+            .and_then(|bytes| {
+                kobo_sdk::exports::Export::new(
+                    "Reading card",
+                    kobo_sdk::exports::Format::Png,
+                    bytes,
+                )
+            }) {
+            Ok(mut export) => {
+                export.begin(context);
+                self.card = Some(export);
+                self.card_from = View::Stats;
+                self.view = View::Card;
+                self.note = None;
+            }
+            Err(reason) => {
+                context.log(
+                    kobo_sdk::LogLevel::Warn,
+                    format!("the reading card was refused: {reason}"),
+                );
+                self.note = Some("This card could not be prepared.".to_owned());
+            }
+        }
+    }
+
     fn read_action(&mut self, context: &mut Context, action: ActionId) -> bool {
         if !matches!(self.view, View::Reading) {
             return false;
         }
+        let before = self.book.reader_mut().map(|reader| reader.page_number());
         if let Some(outcome) = self.book.act(context, action) {
+            let after = self.book.reader_mut().map(|reader| reader.page_number());
+            if before != after {
+                self.turned_page();
+            }
             self.after_reader(context, outcome);
             return true;
         }
@@ -2584,6 +2923,7 @@ impl KoboApp for Books {
 
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(READING);
+        context.store().load(reading::RECORD);
         context.store().load(DESCRIBED);
         context.store().load(RECENT);
         context.store().load(articles::RECORD);
@@ -2601,6 +2941,11 @@ impl KoboApp for Books {
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         match key {
             READING => self.reading_loaded(context, result),
+            reading::RECORD => {
+                if self.log.load(result) && matches!(self.view, View::Home | View::Shelf(_)) {
+                    self.show(context);
+                }
+            }
             key if covers::described_part(key).is_some() => {
                 let index = covers::described_part(key).unwrap_or_default();
                 if index != self.described_parts || self.record != Record::Unread {
@@ -2711,12 +3056,27 @@ impl KoboApp for Books {
     /// offered to a computer, and the answers about that file are the
     /// reader's.
     fn on_shelf(&mut self, context: &mut Context, name: &str, result: StoreResult) {
+        if let Some(card) = self.card.as_mut() {
+            if card.on_shelf(context, name, &result) && matches!(self.view, View::Card) {
+                self.show(context);
+            }
+        }
         if self.book.shelved(context, name, &result) && matches!(self.view, View::Reading) {
             self.show(context);
         }
     }
 
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        // The card on its way to a computer answers on its own keys, and
+        // anything it does not claim is Books' own.
+        if let Some(card) = self.card.as_mut() {
+            if card.on_save(context, key, &result) {
+                if matches!(self.view, View::Card) {
+                    self.show(context);
+                }
+                return;
+            }
+        }
         if self.book.saved(context, key, &result) {
             if matches!(self.view, View::Reading) {
                 self.show(context);
@@ -2748,6 +3108,12 @@ impl KoboApp for Books {
         if matches!(self.view, View::Home | View::Shelf(_)) {
             context.device().list_library();
         }
+        // A book still open is being read again, so its sitting starts over
+        // from the moment the owner came back rather than from before they
+        // left.
+        if matches!(self.view, View::Reading) && self.sitting.is_none() {
+            self.begin_sitting();
+        }
         // The pairing may have been written while Books was away, and the
         // computer may have something by now.
         context.store().load(articles::HOSTS);
@@ -2766,6 +3132,7 @@ impl KoboApp for Books {
     fn on_background(&mut self, context: &mut Context) {
         self.keep_position(context);
         self.note_reading(context);
+        self.leaving_book(context, false);
         if self.record == Record::Changed {
             self.save_described(context);
         }
@@ -2777,11 +3144,13 @@ impl KoboApp for Books {
     fn on_suspend(&mut self, context: &mut Context) {
         self.keep_position(context);
         self.note_reading(context);
+        self.leaving_book(context, false);
     }
 
     fn on_exit(&mut self, context: &mut Context) {
         self.keep_position(context);
         self.note_reading(context);
+        self.leaving_book(context, false);
         if self.record == Record::Changed {
             self.save_described(context);
         }
@@ -2829,6 +3198,17 @@ impl KoboApp for Books {
             }
             return;
         }
+        if action == action_id(STATS) {
+            self.note = None;
+            self.view = View::Stats;
+            self.show(context);
+            return;
+        }
+        if action == action_id(SHARE) {
+            self.save_card(context);
+            self.show(context);
+            return;
+        }
         if let Some(shelf) = Shelf::ALL
             .into_iter()
             .find(|shelf| action == action_id(shelf.name()))
@@ -2861,6 +3241,7 @@ impl KoboApp for Books {
         if action == action_id(BACK) || action == ActionId::BACK {
             self.view = match self.view {
                 View::Unreadable(_) => self.came_from,
+                View::Card => self.card_from,
                 _ => View::Home,
             };
             self.show(context);
@@ -3012,6 +3393,82 @@ fn now_millis() -> Option<u64> {
         .now()
         .ok()
         .map(|now| now.unix_millis)
+}
+
+/// The reader's own day, as the count of days since 1970 in its own offset.
+///
+/// A day, not a date: a sitting belongs to the day the owner was living in,
+/// which is the only day they would recognise, and counting days rather than
+/// dates means months, leap years and the hour a session began need no
+/// arithmetic at all.
+fn today() -> Option<u64> {
+    let now = kobo_sdk::clock::SystemClock::reader().now().ok()?;
+    u64::try_from(now.local_day()?).ok()
+}
+
+/// A length of time as an owner says it: "42 min", "3h 20m", "12h".
+///
+/// A day nothing was read on has no length, and saying "0 min" of it would
+/// read as a measurement rather than as a day off.
+fn spent(seconds: u32) -> String {
+    match seconds {
+        0 => "—".to_owned(),
+        seconds if seconds < 60 => "under a minute".to_owned(),
+        seconds if seconds < 3600 => format!("{} min", seconds / 60),
+        _ => {
+            let (hours, minutes) = (seconds / 3600, seconds % 3600 / 60);
+            if minutes == 0 {
+                format!("{hours}h")
+            } else {
+                format!("{hours}h {minutes:02}m")
+            }
+        }
+    }
+}
+
+/// A run of days as an owner says it: "1 day", "6 days".
+fn days_word(days: u32) -> String {
+    if days == 1 {
+        "1 day".to_owned()
+    } else {
+        format!("{days} days")
+    }
+}
+
+/// What one sitting came to, said when the owner closes the book.
+fn sitting_words(read: Day) -> String {
+    match read.pages {
+        0 => format!("You read for {}.", spent(read.seconds)),
+        1 => format!("You read for {} and turned a page.", spent(read.seconds)),
+        pages => format!("You read for {} and turned {pages} pages.", spent(read.seconds)),
+    }
+}
+
+/// The weekday of a day number, Monday first: 1 January 1970 was a Thursday.
+fn weekday(day: u64) -> usize {
+    usize::try_from(day % 7).map_or(0, |rest| (rest + 3) % 7)
+}
+
+/// A day number as the owner would say it: "Today", "Yesterday", "Mon 8".
+fn day_words(day: u64, today: u64) -> String {
+    if day == today {
+        return "Today".to_owned();
+    }
+    if day.saturating_add(1) == today {
+        return "Yesterday".to_owned();
+    }
+    // A day number is a civil date once it is read at no offset at all, which
+    // is what the record means by a day: the date the owner was living in.
+    let date = Snapshot {
+        unix_millis: day.saturating_mul(86_400_000),
+        monotonic_millis: 0,
+        utc_offset_minutes: 0,
+    }
+    .date();
+    match date {
+        Some(date) => format!("{} {}", WEEKDAYS[weekday(day)], date.day),
+        None => String::new(),
+    }
 }
 
 /// A name as a search compares it: in lower case and without its accents.
