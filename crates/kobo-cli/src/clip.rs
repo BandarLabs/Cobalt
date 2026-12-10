@@ -30,7 +30,10 @@ author and the date, and ends with a link back to the page. Pictures are
 fitted to the reader's screen and turned grey; --colour keeps their colour,
 and --no-pictures leaves them out. An arXiv abstract page becomes a book of
 the paper itself where arXiv serves the paper as a web page, and of the
-abstract with a note where it does not.
+abstract with a note where it does not. A page that keeps its story behind a
+paywall, or hands out only the opening of it, is read from a copy of the page
+that the Wayback Machine or archive.today kept, when one of them holds the
+story, and the command says which.
 
 The book goes to your Kobo's Articles shelf, the saved reader unless a
 target is named. A reader that is asleep or away gets it later: it waits on
@@ -149,11 +152,12 @@ fn clip(arguments: &[String]) -> Result<String, String> {
         .as_deref()
         .map(|out| destination(Some(out)))
         .transpose()?;
-    let clipping = make(&request.source, &request.options).inspect_err(|why| {
+    let made = make(&request.source, &request.options).inspect_err(|why| {
         if folder.is_none() {
             note_failed(&request.source, why);
         }
     })?;
+    let clipping = &made.clipping;
     let pictures = match clipping.pictures {
         1 => "1 picture".to_owned(),
         count => format!("{count} pictures"),
@@ -166,7 +170,7 @@ fn clip(arguments: &[String]) -> Result<String, String> {
             size(clipping.epub.len())
         )
     } else {
-        let article = article_of(&clipping, Some(request.source.page()));
+        let article = article_of(clipping, Some(request.source.page()));
         let queue = delivery::queue_folder();
         let serial = named_serial(&target)?;
         let landing = if request.later {
@@ -209,6 +213,17 @@ fn clip(arguments: &[String]) -> Result<String, String> {
                 super::books::GOES_LATER
             ),
         }
+    };
+    // A book read from an archive's copy says so where the send is said, and
+    // not only in the note under it: what landed is not the page it was sent
+    // from.
+    let said = match &made.copy {
+        Some(copy) => format!(
+            "{}. It was read from {}'s copy of the page.",
+            said.trim_end_matches('.'),
+            copy.keeper.name()
+        ),
+        None => said,
     };
     println!("{said}");
     for note in &clipping.notes {
@@ -258,11 +273,16 @@ pub(crate) fn note_failed(source: &Source, why: &str) {
     record(&delivery::queue_folder(), &failed);
 }
 
+/// A book made from a page, and the archive its text was read from when the
+/// page itself would not give the story up.
+pub(crate) struct Made {
+    pub clipping: kobo_article::Clipping,
+    /// The copy the text came from, when it was not the page itself.
+    pub copy: Option<kobo_article::archive::Snapshot>,
+}
+
 /// Reads the page and makes the book.
-pub(crate) fn make(
-    source: &Source,
-    options: &kobo_article::Options,
-) -> Result<kobo_article::Clipping, String> {
+pub(crate) fn make(source: &Source, options: &kobo_article::Options) -> Result<Made, String> {
     let fetch = kobo_article::Web;
     match source {
         Source::File { path, url } => {
@@ -272,33 +292,166 @@ pub(crate) fn make(
         }
         Source::Html { html, url } => kobo_article::clip_rendered(html, url, &fetch, options),
         Source::Selection { html, url } => kobo_article::clip(html, url, &fetch, options),
-        Source::Address(address) => {
-            eprintln!("Fetching {address}");
-            // Read against wherever the address redirected to, so the page's
-            // pictures and links resolve as they did in the browser.
-            match kobo_article::clip_address(address, &fetch, options) {
-                Err(refusal) if a_browser_may_help(&refusal) => match page_in_a_browser(address) {
-                    None => Err(refusal),
-                    Some(Err(why)) => {
-                        eprintln!("The page could not be loaded as a browser would: {why}");
-                        Err(refusal)
-                    }
-                    Some(Ok((html, page))) => {
-                        kobo_article::clip_rendered(&html, &page, &fetch, options)
-                    }
-                },
-                Ok(downloaded) if is_thin(&downloaded) => match page_in_a_browser(address) {
-                    Some(Ok((html, page))) => Ok(fuller(
-                        downloaded,
-                        kobo_article::clip_rendered(&html, &page, &fetch, options).ok(),
-                    )),
-                    _ => Ok(downloaded),
-                },
-                answer => answer,
+        Source::Address(address) => return from_the_address(address, &fetch, options),
+    }
+    .map(|clipping| Made {
+        clipping,
+        copy: None,
+    })
+    .map_err(|refusal| said_of(&refusal))
+}
+
+/// The book of a page at an address, with the fallbacks a download alone
+/// does not reach: the page as this computer's browser shows it, and a copy
+/// of the page an archive kept.
+fn from_the_address(
+    address: &str,
+    fetch: &dyn kobo_article::Fetch,
+    options: &kobo_article::Options,
+) -> Result<Made, String> {
+    eprintln!("Fetching {address}");
+    match from_the_page(address, fetch, options) {
+        // A page behind a paywall says as much, and a page that came back too
+        // thin to be the story may be the same page kept short. Either way a
+        // copy of it is asked for, and sent when it holds the story the page
+        // would not give up.
+        Err(refusal) if a_copy_may_hold_the_story(&refusal) => {
+            match from_an_archive(address, fetch, options, None) {
+                Some((clipping, copy)) => Ok(Made {
+                    clipping,
+                    copy: Some(copy),
+                }),
+                None => Err(format!(
+                    "No copy of the page in an archive held the story either. {}",
+                    said_of(&refusal)
+                )),
             }
         }
+        Ok(clipping) if is_thin(&clipping) => {
+            match from_an_archive(address, fetch, options, Some(&clipping)) {
+                Some((copied, copy)) => Ok(Made {
+                    clipping: copied,
+                    copy: Some(copy),
+                }),
+                None => Ok(Made {
+                    clipping,
+                    copy: None,
+                }),
+            }
+        }
+        answer => answer
+            .map(|clipping| Made {
+                clipping,
+                copy: None,
+            })
+            .map_err(|refusal| said_of(&refusal)),
     }
-    .map_err(|refusal| said_of(&refusal))
+}
+
+/// The book of the page at `address`, as the download has it and then as a
+/// browser shows it.
+fn from_the_page(
+    address: &str,
+    fetch: &dyn kobo_article::Fetch,
+    options: &kobo_article::Options,
+) -> Result<kobo_article::Clipping, kobo_article::Refusal> {
+    // Read against wherever the address redirected to, so the page's
+    // pictures and links resolve as they did in the browser.
+    match kobo_article::clip_address(address, fetch, options) {
+        Err(refusal) if a_browser_may_help(&refusal) => match page_in_a_browser(address) {
+            None => Err(refusal),
+            Some(Err(why)) => {
+                eprintln!("The page could not be loaded as a browser would: {why}");
+                Err(refusal)
+            }
+            Some(Ok((html, page))) => kobo_article::clip_rendered(&html, &page, fetch, options),
+        },
+        Ok(downloaded) if is_thin(&downloaded) => match page_in_a_browser(address) {
+            Some(Ok((html, page))) => Ok(fuller(
+                downloaded,
+                kobo_article::clip_rendered(&html, &page, fetch, options).ok(),
+            )),
+            _ => Ok(downloaded),
+        },
+        answer => answer,
+    }
+}
+
+/// Whether a refusal is one an archive's copy of the page may answer.
+///
+/// Only a paywall. A page that was not found, an address that is not a web
+/// page, and a computer that is offline are not mended by a copy, and a
+/// check for people is a page no archive was let through either.
+fn a_copy_may_hold_the_story(refusal: &kobo_article::Refusal) -> bool {
+    matches!(refusal, kobo_article::Refusal::Paywalled)
+}
+
+/// The fewest letters a copy from an archive must hold to be sent in place
+/// of the page: the same as [`THIN_LETTERS`], because a copy that short is
+/// the same stub the page gave.
+const COPY_LETTERS: usize = THIN_LETTERS;
+
+/// Whether a copy from an archive holds enough of the story to be sent in
+/// place of what the page gave.
+///
+/// `had` is what the page gave when it gave anything. A copy has to hold
+/// clearly more of the story than that, by the same measure [`fuller`] uses,
+/// so a short post is not replaced by an equally short copy of itself. A page
+/// that gave nothing at all is replaced by any copy that holds more than a
+/// stub.
+fn copy_is_worth_sending(
+    copy: &kobo_article::Clipping,
+    had: Option<&kobo_article::Clipping>,
+) -> bool {
+    if copy.letters < COPY_LETTERS {
+        return false;
+    }
+    match had {
+        Some(had) => copy.letters > had.letters + had.letters / 2,
+        None => true,
+    }
+}
+
+/// The book of a copy of the page from an archive, when one holds the story
+/// the page would not give up, with the note that says where it was read.
+fn from_an_archive(
+    address: &str,
+    fetch: &dyn kobo_article::Fetch,
+    options: &kobo_article::Options,
+    had: Option<&kobo_article::Clipping>,
+) -> Option<(kobo_article::Clipping, kobo_article::archive::Snapshot)> {
+    for copy in kobo_article::archive::copies(address, fetch) {
+        eprintln!("Reading {}'s copy of the page", copy.keeper.name());
+        let Ok(mut clipping) = kobo_article::clip_address(&copy.address, fetch, options) else {
+            continue;
+        };
+        if !copy_is_worth_sending(&clipping, had) {
+            eprintln!(
+                "{}'s copy holds too little of the story either",
+                copy.keeper.name()
+            );
+            continue;
+        }
+        clipping.notes.push(copy_note(address, &copy));
+        return Some((clipping, copy));
+    }
+    None
+}
+
+/// The note under a book made from a copy: which archive kept it, the day it
+/// was taken, where the copy is, and the page it stands in for, so the book
+/// says where its text came from and which page it was sent from.
+fn copy_note(address: &str, copy: &kobo_article::archive::Snapshot) -> String {
+    let taken = copy
+        .day()
+        .map(|day| format!(", taken {day}"))
+        .unwrap_or_default();
+    format!(
+        "The page itself held too little of the story, so this is {}'s copy of it{taken}: {}. \
+         The book still says it came from {address}.",
+        copy.keeper.name(),
+        copy.address
+    )
 }
 
 /// Whether a browser might get the article where a download did not.
@@ -1104,5 +1257,166 @@ mod tests {
         assert_eq!(kept(400, Some(600)), "downloaded");
         // A browser that could not make a book at all.
         assert_eq!(kept(400, None), "downloaded");
+    }
+
+    /// A fetch that answers from a table of addresses, and says the site
+    /// could not be reached for anything else.
+    struct Serves(Vec<(String, String)>);
+
+    impl kobo_article::Fetch for Serves {
+        fn fetch(
+            &self,
+            request: &kobo_article::Request<'_>,
+        ) -> Result<kobo_article::Answer, String> {
+            self.0
+                .iter()
+                .find(|(asked, _)| request.address.starts_with(asked.as_str()))
+                .map(|(_, body)| kobo_article::Answer {
+                    body: body.as_bytes().to_vec(),
+                    address: request.address.to_owned(),
+                })
+                .ok_or_else(|| "the site could not be reached".to_owned())
+        }
+    }
+
+    /// A page whose story is `letters` letters long, in paragraphs.
+    fn story(letters: usize) -> String {
+        let sentence = "The tide came in over the marsh and the birds went up. ";
+        let mut body = String::new();
+        while body.len() < letters {
+            body.push_str("<p>");
+            for _ in 0..4 {
+                body.push_str(sentence);
+            }
+            body.push_str("</p>");
+        }
+        format!(
+            "<!DOCTYPE html><html><head><title>Tides</title>\
+             <meta property=\"og:site_name\" content=\"Example\"></head>\
+             <body><article><h1>Tides</h1>{body}</article></body></html>"
+        )
+    }
+
+    /// The answer the availability API gives for a page it holds.
+    fn held(copy: &str, taken: &str) -> String {
+        format!(
+            "{{\"archived_snapshots\":{{\"closest\":{{\"available\":true,\"url\":\"{copy}\",\"timestamp\":\"{taken}\"}}}}}}"
+        )
+    }
+
+    const STORY: &str = "https://example.org/story";
+    const ASKED: &str = "https://archive.org/wayback/available?url=";
+    const COPY: &str = "https://web.archive.org/web/20251203123456id_/https://example.org/story";
+
+    #[test]
+    fn a_page_behind_a_paywall_is_read_from_the_copy_an_archive_kept() {
+        let served = Serves(vec![
+            (
+                ASKED.to_owned(),
+                held(
+                    "http://web.archive.org/web/20251203123456/https://example.org/story",
+                    "20251203123456",
+                ),
+            ),
+            (COPY.to_owned(), story(3_000)),
+        ]);
+        let options = kobo_article::Options::default();
+        let (clipping, copy) =
+            from_an_archive(STORY, &served, &options, None).expect("a copy of the page");
+        assert_eq!(copy.keeper, kobo_article::archive::Keeper::Wayback);
+        assert!(clipping.letters >= COPY_LETTERS, "{}", clipping.letters);
+        let note = clipping.notes.join(" ");
+        assert!(note.contains("the Wayback Machine"), "{note}");
+        assert!(note.contains("taken 3 December 2025"), "{note}");
+        assert!(note.contains(COPY), "{note}");
+        assert!(note.contains(STORY), "{note}");
+    }
+
+    #[test]
+    fn a_page_no_archive_holds_gives_no_book_and_a_stub_is_passed_over() {
+        let options = kobo_article::Options::default();
+        // The API says it holds nothing.
+        let none = Serves(vec![(
+            ASKED.to_owned(),
+            "{\"archived_snapshots\":{}}".to_owned(),
+        )]);
+        assert!(from_an_archive(STORY, &none, &options, None).is_none());
+        // The copy it holds is the same stub the page gave.
+        let stub = Serves(vec![
+            (
+                ASKED.to_owned(),
+                held(
+                    "http://web.archive.org/web/20251203123456/https://example.org/story",
+                    "20251203123456",
+                ),
+            ),
+            (COPY.to_owned(), story(120)),
+        ]);
+        assert!(from_an_archive(STORY, &stub, &options, None).is_none());
+        // An archive that cannot be reached at all.
+        let offline = Serves(Vec::new());
+        assert!(from_an_archive(STORY, &offline, &options, None).is_none());
+    }
+
+    #[test]
+    fn a_copy_replaces_the_page_only_when_it_holds_clearly_more() {
+        assert!(!copy_is_worth_sending(
+            &clipping("stub", THIN_LETTERS - 1),
+            None
+        ));
+        assert!(copy_is_worth_sending(
+            &clipping("story", THIN_LETTERS),
+            None
+        ));
+        // A short post is not replaced by an equally short copy of itself.
+        assert!(!copy_is_worth_sending(
+            &clipping("copy", 900),
+            Some(&clipping("page", 800))
+        ));
+        assert!(copy_is_worth_sending(
+            &clipping("copy", 1_500),
+            Some(&clipping("page", 800))
+        ));
+    }
+
+    #[test]
+    fn only_a_paywall_is_worth_asking_an_archive_about() {
+        use kobo_article::Refusal;
+        assert!(a_copy_may_hold_the_story(&Refusal::Paywalled));
+        for refusal in [
+            Refusal::NotAnArticle,
+            Refusal::MostlyLeftOut,
+            Refusal::Blocked,
+            Refusal::BadAddress("nonsense".to_owned()),
+            Refusal::Unreachable("this computer is offline".to_owned()),
+        ] {
+            assert!(!a_copy_may_hold_the_story(&refusal), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn a_copy_says_which_archive_kept_it_and_which_page_it_stands_in_for() {
+        let copy = kobo_article::archive::Snapshot {
+            keeper: kobo_article::archive::Keeper::Wayback,
+            address: COPY.to_owned(),
+            taken: Some("20251203123456".to_owned()),
+        };
+        let note = copy_note(STORY, &copy);
+        assert!(note.contains("the Wayback Machine"), "{note}");
+        assert!(note.contains("taken 3 December 2025"), "{note}");
+        assert!(note.contains(COPY), "{note}");
+        assert!(
+            note.ends_with(&format!("The book still says it came from {STORY}.")),
+            "{note}"
+        );
+        // A copy the archive did not date says where it is and nothing about
+        // a day it was taken.
+        let undated = kobo_article::archive::Snapshot {
+            taken: None,
+            ..copy
+        };
+        let note = copy_note(STORY, &undated);
+        assert!(!note.contains("taken"), "{note}");
+        assert!(note.contains(COPY), "{note}");
     }
 }

@@ -21,11 +21,15 @@
 //!
 //! Everything is bounded: the page, the number of pictures, the bytes and
 //! time spent on each, and the book. A page that cannot be made into a book
-//! is refused with a sentence that says why.
+//! is refused with a sentence that says why. A page that keeps its story
+//! behind a paywall can be read from a copy of it that an archive kept,
+//! which [`archive`] finds and which is clipped exactly as the page would
+//! have been.
 //!
 //! This is a host crate. Nothing that runs on the reader depends on it.
 
 pub mod address;
+pub mod archive;
 pub mod body;
 pub mod book;
 pub mod extract;

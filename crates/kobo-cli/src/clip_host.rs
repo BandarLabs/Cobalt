@@ -224,9 +224,9 @@ fn handle(bytes: &[u8], say: &mut dyn FnMut(&str)) -> String {
         say,
         |asked| {
             let source = source_of(asked);
-            let clipping = super::clip::make(&source, &super::clip::reader_options())
+            let made = super::clip::make(&source, &super::clip::reader_options())
                 .inspect_err(|why| super::clip::note_failed(&source, why))?;
-            Ok(super::clip::article_of(&clipping, Some(source.page())))
+            Ok(super::clip::article_of(&made.clipping, Some(source.page())))
         },
         |article| {
             delivery::send_now(

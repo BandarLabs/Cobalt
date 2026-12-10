@@ -322,6 +322,16 @@ An arXiv abstract page (`https://arxiv.org/abs/...`) becomes a book of the
 paper itself where arXiv serves the paper as a web page. Where it does not,
 the book is the abstract page and the command says so.
 
+A page that keeps its story behind a paywall, or hands a download only the
+opening of it, is read from a copy of the page that an archive kept: the
+Wayback Machine is asked first and archive.today after it. A copy that holds
+the story is sent in the page's place, the command says which archive it was
+read from, and the book still says it came from the page you sent. Where
+neither archive holds the story, the command says so and nothing is sent,
+rather than the stub the page itself gave. A page that is simply short is not
+a paywall, so a copy only replaces it when the copy holds clearly more of the
+story.
+
 Pictures are fitted to the reader's screen and turned grey. `--colour`
 keeps their colour and `--no-pictures` leaves them out. At most 40 pictures
 are fetched and an article that goes to the reader is kept under 4 MB, the
