@@ -1329,6 +1329,12 @@ impl<'a> Files<'a> {
     }
 }
 
+/// Runs a script on the reader for any of this file's commands.
+///
+/// Wallpaper, sleep, updates and the time zone all read and write the
+/// reader's files through here, so a failure names the reader's shell and
+/// not one of them: a sleeping reader asked for its update choices was
+/// reported as a failed wallpaper change.
 fn remote(host: &str, script: &str) -> Result<super::RemoteShellOutput, String> {
     let output = super::run_remote_shell(&format!("root@{host}"), script, TRANSFER_TIMEOUT)
         .map_err(super::unreachable_device)?;
@@ -1337,10 +1343,7 @@ fn remote(host: &str, script: &str) -> Result<super::RemoteShellOutput, String> 
     } else {
         Err(super::unreachable_if_ssh_gave_up(
             super::remote_shell_error(
-                format!(
-                    "The wallpaper change on {host} exited with {}",
-                    output.status
-                ),
+                format!("The reader's shell on {host} exited with {}", output.status),
                 &output.stdout,
                 &output.stderr,
             ),
