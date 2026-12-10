@@ -1963,16 +1963,29 @@ pub fn present(
         None
     };
     let rebooting = reboot_reason.is_some();
+    let mut announced = false;
     if rebooting {
         let (glyph, summary, _) = reboot_reason.expect("reboot reason");
-        if let Err(error) = announce_reboot(&display, whole_screen, glyph, summary) {
+        match announce_reboot(&display, whole_screen, glyph, summary) {
+            Ok(()) => announced = true,
             // Not fatal. Failing to explain the reboot is worse than not
             // rebooting, but it is not a reason to leave the radio broken.
-            trace(&format!("could not show the restart notice: {error}"));
+            Err(error) => trace(&format!("could not show the restart notice: {error}")),
         }
     }
-    // Reverse order, on every path.
-    let restored = restore_screen(&display, &backup, whole_screen);
+    // Reverse order, on every path but one. A reader about to restart keeps
+    // the notice up until the restart takes the panel. The stock reader's
+    // screen used to be put back first, and what the owner saw was the
+    // notice, then the Kobo screen they had left, dead to the touch for the
+    // seconds the restart took to begin, then the restart: two steps where
+    // there is one, and the middle one looked like a reader that had come
+    // back and hung. The saved screen still goes back where no restart
+    // follows, and where the notice could not be drawn.
+    let restored = if announced {
+        Ok(())
+    } else {
+        restore_screen(&display, &backup, whole_screen)
+    };
     let _ignored = touch.release();
     // The panel and the touch descriptor are given up *before* the reader is
     // started, not after it. Holding the display open while the reader brings
@@ -2514,14 +2527,15 @@ fn show_launch_screen(display: &DisplaySession, whole_screen: Rect) -> Result<Pa
 /// purpose: the owner needs to know what they will see next and that it is
 /// expected, and the reason is in the log for whoever asks. A paragraph about
 /// radios read as an apology for a fault.
-const RESTART_NOTICE: &str = "Exiting to the Kobo interface, then rebooting. This is normal.";
+const RESTART_NOTICE: &str = "Rebooting to the Kobo interface. This is normal.";
 
 /// Tells the reader a restart is coming, and that it is not a fault.
 ///
-/// Painted *before* the screen is restored rather than instead of it, so the
-/// guarantee that a session always puts the reader's own screen back holds even
-/// on the path that ends in a reboot. If the reboot then fails, the panel is
-/// already back to normal and nothing has to undo this.
+/// It is the last thing the session draws, and it stays on the panel until
+/// the restart itself takes it: see where it is called for why the reader's
+/// own screen is not put back over it. If the restart is then refused, the
+/// notice is what stays, which is nearer the truth than a picture of a
+/// reader that is not running.
 ///
 /// It exists because the reboot below was silent. The only warning was a line
 /// on a developer's terminal, so from the owner's chair a Bluetooth connection
@@ -2558,15 +2572,14 @@ fn announce_reboot(
     // the whole notice is drawn rather than diffed against the session's last
     // frame.
     Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)?;
-    // Long enough to be read by someone who has just looked down at a reader
-    // that appeared to be doing nothing. The reboot that follows costs far
-    // more than this, so the wait is not what makes the wait long.
-    thread::sleep(NOTICE_DWELL);
-    Ok(())
+    // The panel is given up next, and the notice has to be on it whole by
+    // then. Nothing waits beyond that: the notice is read while the reader
+    // shuts down, which takes longer than the reading does.
+    display
+        .finish_pending()
+        .map(|_| ())
+        .map_err(|error| format!("finish drawing the restart notice: {error}"))
 }
-
-/// How long the restart notice stays up before the screen is put back.
-const NOTICE_DWELL: Duration = Duration::from_secs(5);
 
 /// The two answers the consent notice offers.
 const CONSENT_ACCEPT: ActionId = ActionId(9001);
