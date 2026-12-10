@@ -1,0 +1,8 @@
+{
+  "add-menu.png": "The Add button: a place for the weather, or an item for the list",
+  "places.png": "The places the weather is shown for, with Add a place at the foot of the screen",
+  "place-results.png": "Places found for Springfield, each one added with a tap",
+  "weather.png": "Springfield's weather: the current reading and the day ahead",
+  "list.png": "An item added to the list, ready to tick",
+  "ticked.png": "A ticked item, counted in the heading above it"
+}

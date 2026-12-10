@@ -18,12 +18,12 @@ clean
 shot places
 tap Add a place
 wait-for Search for a city
-type Bengaluru
+type Springfield
 tap Search
-wait-for Bengaluru, Karnataka
+wait-for Which place?
 clean
 shot place-results
-tap Bengaluru, Karnataka
+tap Springfield, Illinois
 wait-for Weather
 wait-for now
 wait 600

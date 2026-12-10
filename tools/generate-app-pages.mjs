@@ -47,6 +47,7 @@ const screenshots = {
   frame: ["frame.png", "Ansel Adams's The Tetons and the Snake River filling the Frame screen on a Kobo Clara BW."],
   gallery: ["components.png", "Cobalt typography and interface components on a Kobo"],
   grimoire: ["grimoire.png", "Grimoire initiative order showing the active combatant and round counter on a Kobo."],
+  glance: ["glance.png", "Glance on a sleeping Kobo: today marked on the month page, the weather, the list and the book."],
   gutenbird: ["gutenbird.png", "Popular Project Gutenberg books with their covers in Gutenbird on a Kobo"],
   habits: ["habits.png", "Habits today screen on a Kobo Clara BW, with Read 20 pages checked off and two more habits due."],
   hn: ["hackernews.png", "A ranked list of Show HN stories on a Kobo"],
@@ -104,6 +105,7 @@ const categories = {
   fieldbook: "Productivity",
   flashcards: "Productivity",
   frame: "Devices",
+  glance: "Productivity",
   gallery: "Developer",
   grimoire: "Reference",
   gutenbird: "Reading",
@@ -426,7 +428,9 @@ const capabilityNames = {
   "hold-wifi": "keeping Wi-Fi connected",
   "keep-awake": "keeping the screen on",
   network: "the network",
-  "scheduled-wake": "waking on a schedule"
+  "reading-now": "the book you are reading and how far through it you are",
+  "scheduled-wake": "waking on a schedule",
+  "sleep-screen": "keeping its screen on the panel while the reader sleeps"
 };
 const capabilitySentence = app => {
   if (app.capabilities.length === 0) return "Nothing beyond its own storage";

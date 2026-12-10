@@ -45,6 +45,7 @@
         "draft",
         "fieldbook",
         "flashcards",
+        "glance",
         "grimoire",
         "habits",
         "kitchencard",
@@ -425,6 +426,50 @@
       {
         "name": "gallery/controls.png",
         "caption": "A search field, filter chips and playback controls",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
+    "glance": [
+      {
+        "name": "glance.png",
+        "caption": "Glance on a sleeping Kobo: today marked on the month page, the weather, the list and the book.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "glance/add-menu.png",
+        "caption": "The Add button: a place for the weather, or an item for the list",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "glance/places.png",
+        "caption": "The places the weather is shown for, with Add a place at the foot of the screen",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "glance/place-results.png",
+        "caption": "Places found for Springfield, each one added with a tap",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "glance/weather.png",
+        "caption": "Springfield's weather: the current reading and the day ahead",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "glance/list.png",
+        "caption": "An item added to the list, ready to tick",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "glance/ticked.png",
+        "caption": "A ticked item, counted in the heading above it",
         "width": 1072,
         "height": 1448
       }
