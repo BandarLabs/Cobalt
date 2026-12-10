@@ -9,12 +9,12 @@ working through, and the book they left open.
 - **Today.** The weekday and the date, then the month as a calendar page with
   today ringed. The calendar is drawn from the reader's own clock and time
   zone, so it is right on a device that has never been online.
-- **Weather.** Current conditions and the two days after, for the place on
-  screen. The first place is guessed from the network on first run; after that
-  places are added by name, the way Apple Weather adds them, and the reader
-  switches between them by tapping one.
-- **The list.** Items typed on the panel, ticked on the panel. Two are drawn
-  and the rest are counted in the section heading, because a sleeping panel has
+- **Weather.** Current conditions and the day ahead, for the place on screen.
+  The first place is guessed from the network on first run; after that places
+  are added by name, the way Apple Weather adds them, and the reader switches
+  between them by tapping one.
+- **The list.** Items typed on the panel, ticked on the panel. One row is
+  drawn, and the heading says how many are left, because a sleeping panel has
   one page and no scrolling.
 - **Now reading.** The title of the book the reader is in the middle of, and
   how far through it they are, from the stock reader's own library.
