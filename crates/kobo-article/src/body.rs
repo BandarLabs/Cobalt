@@ -1047,7 +1047,7 @@ fn drop_repeated_pictures(nodes: &mut Vec<Node>, pictures: usize) {
 }
 
 /// The text of nodes, for judging a line.
-fn plain_text(nodes: &[Node], out: &mut String) {
+pub(crate) fn plain_text(nodes: &[Node], out: &mut String) {
     for node in nodes {
         match node {
             Node::Text(text) => out.push_str(text),

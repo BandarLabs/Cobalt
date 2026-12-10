@@ -448,11 +448,9 @@ fn plain_text_page(text: &str) -> String {
 /// page of their own: the page names only the site, and one paragraph says
 /// why the puzzle is there. The last is the path a check that has the
 /// browser work out a sum loads its script from, served by the site itself.
-/// The two questions after it are how a check drawn by a site's own script
-/// reads once a browser has shown it, with no service's mark left on it: a
-/// financial site's check came out of the page reader as a book titled "Are
-/// you a robot?".
-const CHECK_MARKS: [&str; 15] = [
+/// The questions after them, in their own list, are how a check drawn by a
+/// site's own script reads once a browser has shown it.
+const CHECK_MARKS: [&str; 13] = [
     "<title>just a moment...</title>",
     "cf-chl",
     "challenge-platform",
@@ -466,9 +464,19 @@ const CHECK_MARKS: [&str; 15] = [
     "g-recaptcha",
     "h-captcha",
     "/.within.website/",
+];
+
+/// How a check drawn by a site's own script reads once a browser has shown
+/// it, with no service's mark left on it. A financial site's check came out
+/// of the page reader as a book titled "Are you a robot?".
+const CHECK_QUESTIONS: [&str; 2] = [
     "are you a robot?",
     "unusual activity from your computer network",
 ];
+
+/// The most letters a book found on a check for people holds: the check's
+/// few lines, the site's name and a line of its own advertising.
+const CHECK_BOOK_LETTERS: usize = 1500;
 
 /// The most readable text a check for people carries: a line or two, and a
 /// button. A page with more to read than this is a page, whatever it quotes.
@@ -486,8 +494,31 @@ fn is_a_check_for_people(html: &str) -> bool {
         return false;
     }
     let lower = html.to_ascii_lowercase();
-    CHECK_MARKS.iter().any(|mark| lower.contains(mark))
+    CHECK_MARKS
+        .iter()
+        .chain(CHECK_QUESTIONS.iter())
+        .any(|mark| lower.contains(mark))
         && readable_chars(&lower) <= CHECK_TEXT_CHARS
+}
+
+/// Whether what was found on a page is a check for people asking its
+/// question.
+///
+/// A page the browser has shown carries the site's whole layout and its
+/// scripts around the check, so it can be too large and say too much for
+/// the check on the page itself, and a financial site's check went out as
+/// a book that way. What the extractor finds on such a page is the check's
+/// own few lines, and those are asked instead.
+fn is_a_check_found(article: &extract::Article, body: &body::Body) -> bool {
+    if body::letters_kept(&body.nodes) > CHECK_BOOK_LETTERS {
+        return false;
+    }
+    let mut text = article.title.to_lowercase();
+    body::plain_text(&body.nodes, &mut text);
+    let text = text.to_lowercase();
+    CHECK_QUESTIONS
+        .iter()
+        .any(|question| text.contains(question))
 }
 
 /// Roughly how much a page gives to read: the characters outside its tags,
@@ -822,6 +853,9 @@ fn rebuilt_body(
     }
     if is_behind_a_paywall(article, &body) {
         return Err(Refusal::Paywalled);
+    }
+    if is_a_check_found(article, &body) {
+        return Err(Refusal::Blocked);
     }
     if !has_words(&body.nodes) {
         return Err(Refusal::NotAnArticle);
@@ -1381,6 +1415,34 @@ mod tests {
                      </body></html>";
         assert_eq!(
             clip(check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::Blocked)
+        );
+    }
+
+    /// The same check as a browser shows it, inside the site's layout and
+    /// with more to read than a check alone, is refused on what was found.
+    #[test]
+    fn a_robot_check_shown_inside_a_site_layout_is_a_check_for_people() {
+        let mut check = String::from(
+            "<html><head><title>Bloomberg - Are you a robot?</title></head><body>\
+             <nav><a href=\"/markets\">Markets</a><a href=\"/tech\">Technology</a></nav>\
+             <main><h2>We've detected unusual activity from your computer network</h2>\
+             <p>To continue, please click the box below to let us know you're not a \
+             robot.</p><h3>Why did this happen?</h3><p>Please make sure your browser \
+             supports JavaScript and cookies and that you are not blocking them from \
+             loading. For more information you can review our Terms of Service and \
+             Cookie Policy.</p><h3>Need Help?</h3><p>For inquiries related to this \
+             message please contact our support team and provide the reference ID \
+             below.</p><p>Block reference ID: b5556ef9-f4ab-11f1-adae-8a6281185736</p>\
+             <p>Get the most important global markets news at your fingertips with a \
+             subscription.</p></main>",
+        );
+        while check.len() < 70 * 1024 {
+            check.push_str("<script>var layout = 'drawn by the site';</script>");
+        }
+        check.push_str("</body></html>");
+        assert_eq!(
+            clip(&check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
             Err(Refusal::Blocked)
         );
     }
