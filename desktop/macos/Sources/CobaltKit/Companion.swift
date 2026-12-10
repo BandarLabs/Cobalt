@@ -203,6 +203,10 @@ public final class Companion: ObservableObject {
     private var unconnectedSince: Date?
     private var shotsInFlight = 0
     private var shotsWaiting: [String] = []
+    /// The update this window started by itself, while it runs. It is no
+    /// place's, so nothing shows it, until the owner opens the errand that
+    /// updates this computer and it becomes that errand's.
+    public internal(set) var backgroundUpdate: Int?
 
     public init(
         place: Place = .reader,
@@ -370,6 +374,9 @@ public final class Companion: ObservableObject {
             unconnectedSince = nil
         }
         if first { resume(fresh.jobs) }
+        if let id = backgroundUpdate, !fresh.jobs.contains(where: { $0.id == id && $0.running }) {
+            backgroundUpdate = nil
+        }
         settle()
     }
 
@@ -859,8 +866,20 @@ public final class Companion: ObservableObject {
         // request is out: the answer is a job, and it has to find the desk
         // it was started from and not another errand's.
         guard errand.job?.running != true, !errand.starting else { return }
+        // An update the window started by itself is the update the owner
+        // has come to start, already under way. It is shown as it would be
+        // had they pressed the button, where starting a second would only
+        // be refused as busy.
+        if wanted == .update, let id = backgroundUpdate {
+            backgroundUpdate = nil
+            errand = ErrandDesk(open: .update, job: FollowedJob(id: id, kind: .computer, title: Self.updating, volume: nil, began: now()))
+            return
+        }
         errand = ErrandDesk(open: wanted)
     }
+
+    /// What the server calls the job that updates this computer.
+    static let updating = "Updating Cobalt on this computer"
 
     public func closeErrand() {
         guard errand.job?.running != true, !errand.starting else { return }
@@ -877,7 +896,7 @@ public final class Companion: ObservableObject {
             switch open {
             case .update:
                 let id = try await client.update()
-                errand.job = FollowedJob(id: id, kind: .computer, title: "Updating Cobalt on this computer", volume: nil, began: now())
+                errand.job = FollowedJob(id: id, kind: .computer, title: Self.updating, volume: nil, began: now())
             case .check:
                 let id = try await client.checkReader(send.reader)
                 errand.job = FollowedJob(id: id, kind: .send, title: "Checking the reader", volume: nil, began: now())
