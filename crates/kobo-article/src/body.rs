@@ -545,11 +545,80 @@ pub fn rebuild(
     };
     drop_repeated_pictures(&mut body.nodes, body.pictures.len());
     tidy(&mut body.nodes);
+    drop_pull_quotes(&mut body.nodes);
     let header = drop_header_lines(&mut body.nodes, byline, dek);
     body.dateline = header.dateline;
     body.credit = header.credit;
     mark_opening_pictures(&body.nodes, &mut body.pictures);
     body
+}
+
+/// The fewest words a pull quote has. A line shorter than this repeated in
+/// the paragraph beside it is as likely an echo the writer meant.
+const PULL_QUOTE_WORDS: usize = 6;
+
+/// The longest a pull quote is, in letters: a sentence or two.
+const PULL_QUOTE_LETTERS: usize = 300;
+
+/// How many blocks either side of a pull quote are looked through for the
+/// paragraph it was lifted from.
+const PULL_QUOTE_REACH: usize = 2;
+
+/// A block's words, lowercased, without punctuation, each with a space on
+/// either side, so that one can be looked for inside another.
+fn spoken_words(nodes: &[Node]) -> String {
+    let mut text = String::new();
+    plain_text(nodes, &mut text);
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    format!(" {} ", words.join(" "))
+}
+
+/// Leaves out a pull quote: a sentence of the story printed large beside
+/// the paragraph it comes from.
+///
+/// A page sets the pull quote in a floated box of its own, which once the
+/// page's style is gone is a paragraph saying a sentence that the next
+/// paragraph then says again, word for word. A short block whose words all
+/// stand, in order, in a longer paragraph a block or two away is that
+/// sentence a second time.
+fn drop_pull_quotes(nodes: &mut Vec<Node>) {
+    let said: Vec<Option<String>> = nodes
+        .iter()
+        .map(|node| match node {
+            Node::Element(element) if matches!(element.name, "p" | "blockquote") => {
+                Some(spoken_words(&element.children))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut lifted = vec![false; nodes.len()];
+    for (at, quote) in said.iter().enumerate() {
+        let Some(quote) = quote else {
+            continue;
+        };
+        let words = quote.split_whitespace().count();
+        let letters = quote.chars().filter(|c| !c.is_whitespace()).count();
+        if words < PULL_QUOTE_WORDS || letters > PULL_QUOTE_LETTERS {
+            continue;
+        }
+        let near = at.saturating_sub(PULL_QUOTE_REACH)..(at + PULL_QUOTE_REACH + 1).min(said.len());
+        lifted[at] = near
+            .filter(|other| *other != at && !lifted[*other])
+            .any(|other| {
+                said[other].as_ref().is_some_and(|story| {
+                    story.len() > quote.len() && story.contains(quote.as_str())
+                })
+            });
+    }
+    let mut index = 0;
+    nodes.retain(|_| {
+        index += 1;
+        !lifted[index - 1]
+    });
 }
 
 /// Marks the pictures the story opens with: those in its first block, when
@@ -3947,5 +4016,21 @@ mod tests {
             r#"<body><p>Before.</p><img alt="A map of the harbour" width="140" height="120" src="/map.png"><p>After.</p></body>"#,
         );
         assert_eq!(body.pictures.len(), 1);
+    }
+
+    #[test]
+    fn a_pull_quote_beside_the_paragraph_it_was_lifted_from_is_left_out() {
+        let out = written(
+            r#"<body><p>The city has so many spare parts from so many civilizations.</p>
+            <div class="floated-snippet"><q>Istanbul suffers from its own unkillable, unplanned, and unpredictable success. </q></div>
+            <p>If it weren't hard enough, Istanbul suffers from its own unkillable, unplanned, and unpredictable success. Despite being located on a fault line, it grows.</p>
+            <p>No, it grows.</p></body>"#,
+        );
+        assert!(!out.contains("\u{201c}Istanbul"), "{out}");
+        assert_eq!(out.matches("unkillable").count(), 1, "{out}");
+        assert!(
+            out.contains("<p>No, it grows.</p>"),
+            "a short echo stays: {out}"
+        );
     }
 }
