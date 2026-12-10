@@ -1504,6 +1504,12 @@ pub fn present(
         .stop(STOP_GRACE)
         .map_err(|error| format!("stop the reader: {error}"))?;
     wifi_trace.checkpoint(WifiTraceEvent::NickelStopped);
+    // The firmware goes on reporting hardware events to the reader that was
+    // just stopped. Read and dropped from here until it is started again.
+    let status_drain = kobo_hal::reader::StatusDrain::start();
+    if status_drain.is_none() {
+        trace("the firmware's hardware reports are not being read");
+    }
     trace(&format!(
         "launch: panel takeover after {} ms",
         launch_started.elapsed().as_millis()
@@ -1897,6 +1903,8 @@ pub fn present(
             )
         });
     }
+    // The pipe is the reader's own again before it starts.
+    drop(status_drain);
     let restarted = match reader.start(START_GRACE) {
         Ok(pid) => pid,
         Err(error) => {

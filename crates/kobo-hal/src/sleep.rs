@@ -394,17 +394,9 @@ const KERNEL_LOG_LIMIT: Duration = Duration::from_millis(250);
 #[must_use]
 pub fn last_wake_reason() -> Option<String> {
     use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut log = fs::File::open(KERNEL_LOG).ok()?;
     // Without this a read at the end of the log waits for the next record.
-    #[cfg(target_os = "linux")]
-    const DO_NOT_WAIT: i32 = 0o4000;
-    #[cfg(not(target_os = "linux"))]
-    const DO_NOT_WAIT: i32 = 0x0004;
-    let mut log = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(DO_NOT_WAIT)
-        .open(KERNEL_LOG)
-        .ok()?;
+    kobo_abi::set_nonblocking(&log).ok()?;
     let started = Instant::now();
     let mut record = [0_u8; 8192];
     let mut last = None;
