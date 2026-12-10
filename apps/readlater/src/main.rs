@@ -477,21 +477,28 @@ impl ReadLater {
                     .secondary(provider.token_guidance())
             };
         }
-        page.choose(
-            "Articles to keep",
-            [
-                ("depth-20", "20 newest"),
-                ("depth-50", "50 newest"),
-                ("depth-100", "100 newest"),
-            ],
-        )
-        .chosen(match self.depth {
-            100 => 2,
-            50 => 1,
-            _ => 0,
-        })
-        .button("services", "Change service")
-        .build()
+        let page = page
+            .choose(
+                "Articles to keep",
+                [
+                    ("depth-20", "20 newest"),
+                    ("depth-50", "50 newest"),
+                    ("depth-100", "100 newest"),
+                ],
+            )
+            .chosen(match self.depth {
+                100 => 2,
+                50 => 1,
+                _ => 0,
+            });
+        // Readwise is the one service here that reports highlights, and its
+        // screen is one tap from the queue through this button.
+        let page = if provider.has_highlights() {
+            page.button("highlights", "Highlights")
+        } else {
+            page
+        };
+        page.button("services", "Change service").build()
     }
 
     /// The first-run screen for a service whose key arrives from a computer.
@@ -611,13 +618,14 @@ impl ReadLater {
     fn queue_prefix(&self) -> ScreenBuilder {
         let provider = self.provider();
         let tabs = provider.tabs();
+        // The bar holds two controls, and Sync and Settings are the two the
+        // queue needs on every service. Highlights, which only Readwise
+        // reports, sits one tap in on the settings screen rather than being
+        // asked for here and dropped.
         let mut page = ScreenBuilder::new("readlater")
             .top_bar("Read Later")
             .top_bar_action("sync", "Sync")
             .top_bar_glyph("settings", "Settings", Glyph::Settings);
-        if provider.has_highlights() {
-            page = page.top_bar_action("highlights", "Highlights");
-        }
         let selected = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
         page = page.tabs(
             selected,
