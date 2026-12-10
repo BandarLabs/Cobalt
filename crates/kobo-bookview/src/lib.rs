@@ -646,7 +646,9 @@ impl BookView {
 
     /// How many plates are still waiting to become pixels.
     ///
-    /// For an application that logs what opening a document cost.
+    /// For an application that logs what opening a document cost. A plate
+    /// given back to make room for nearer ones is waiting again until the
+    /// reader comes near it.
     #[must_use]
     pub fn queued(&self) -> usize {
         self.sources
@@ -960,7 +962,8 @@ impl BookView {
         let metrics = context.metrics();
         let mut offered = std::mem::take(&mut self.offered);
         // In the order the text refers to them rather than the order they
-        // happened to arrive, so the queue decodes down the document.
+        // happened to arrive, so that a document with more pictures than the
+        // ceiling loses its last ones rather than whichever arrived last.
         let order: Vec<String> = self.reader.as_ref().map_or_else(Vec::new, |reader| {
             reader
                 .pictures_wanted()
