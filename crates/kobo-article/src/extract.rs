@@ -800,20 +800,71 @@ fn find_headlines(document: &Document) -> Vec<String> {
 /// among them to be recognised and cut. The headline printed on the page is
 /// what its writer called it, so when the title only repeats it and goes
 /// on, the headline is the title.
+///
+/// The two are matched letter for letter, ignoring case, spaces and
+/// punctuation, since a page punctuates its headline as it likes: a
+/// magazine printed "Nora Ephron: On Maintenance" and titled the window
+/// "Nora Ephron on Maintenance - Remembering Nora Ephron".
 fn headline_of(headlines: &[String], title: &str) -> Option<String> {
-    let said = comparable(title);
     headlines
         .iter()
         .find(|headline| {
-            let printed = comparable(headline);
             headline.split_whitespace().count() >= HEADLINE_WORDS
-                && said.strip_prefix(printed.as_str()).is_some_and(|rest| {
+                && rest_after(title, headline).is_some_and(|rest| {
+                    // The headline's own closing mark, a question mark or a
+                    // full stop, comes before the separator.
+                    let rest = rest
+                        .trim_start_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace());
                     SEPARATORS
                         .iter()
                         .any(|separator| rest.starts_with(separator))
                 })
         })
         .cloned()
+}
+
+/// What `title` goes on with after the letters and digits of `printed`, in
+/// order and ignoring case, when it starts with them.
+fn rest_after<'a>(title: &'a str, printed: &str) -> Option<&'a str> {
+    let mut wanted = printed
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .peekable();
+    wanted.peek()?;
+    for (at, c) in title.char_indices() {
+        if !c.is_alphanumeric() {
+            continue;
+        }
+        for lower in c.to_lowercase() {
+            if wanted.next() != Some(lower) {
+                return None;
+            }
+        }
+        if wanted.peek().is_none() {
+            return Some(&title[at + c.len_utf8()..]);
+        }
+    }
+    None
+}
+
+/// Marks a page sets before its title in the window's title bar, where they
+/// point at the headline: a guillemet, an arrow, a bullet, a bar.
+const TITLE_MARKS: [char; 10] = [
+    '\u{bb}', '\u{ab}', '\u{203a}', '\u{2039}', '\u{2022}', '\u{b7}', '|', '>', '\u{2192}',
+    '\u{25b8}',
+];
+
+/// The title without the marks a page sets before it. A sports site titled
+/// every story "» Sea of Crises", and the book's headline opened with the
+/// mark.
+fn without_marks(title: &str) -> String {
+    let trimmed = title.trim_start_matches(|c: char| TITLE_MARKS.contains(&c) || c.is_whitespace());
+    if trimmed.is_empty() {
+        title.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// Lowercased words with whitespace collapsed, for comparing two lines.
@@ -1257,11 +1308,6 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
         .as_deref()
         .and_then(|image| address::resolve(page, image));
     let site = site_of(&labels, page, article.site_name);
-    let title = without_site(
-        &cleaned(Some(article.title)).unwrap_or_default(),
-        site.as_deref(),
-    );
-    let title = headline_of(&headlines, &title).unwrap_or(title);
     // An organisation credited as the author is the publisher again, or a
     // wiki's "Contributors to" line: neither is a byline.
     let byline = with_names_apart(byline_of(article.byline), &labels.authors).filter(|byline| {
@@ -1270,6 +1316,12 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
             .iter()
             .any(|name| name.eq_ignore_ascii_case(byline))
     });
+    let title = without_marks(&cleaned(Some(article.title)).unwrap_or_default());
+    let title = without_site(&title, site.as_deref());
+    // A title that names its writer after the headline names them where
+    // the byline does.
+    let title = without_site(&title, byline.as_deref());
+    let title = headline_of(&headlines, &title).unwrap_or(title);
     Ok(Article {
         dek: dek_for(&deks, &title),
         title,
@@ -1942,5 +1994,47 @@ mod tests {
             ["ContentHeaderDek", "Content", "Header", "Dek"]
         );
         assert_eq!(humps("dek").collect::<Vec<_>>(), ["dek"]);
+    }
+
+    #[test]
+    fn marks_before_the_title_and_the_writer_named_after_it_are_left_out() {
+        let page = |title: &str, author: &str| {
+            format!(
+                r#"<html><head><title>{title}</title><meta name="author" content="{author}"></head><body>
+                <article><p class="byline">By {author}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+            )
+        };
+        let title = |title: &str, author: &str| {
+            extract(&page(title, author), "https://example.org/features/story")
+                .expect("an article")
+                .title
+        };
+        assert_eq!(
+            title(" &raquo; Sea of Crises", "Brian Phillips"),
+            "Sea of Crises"
+        );
+        assert_eq!(
+            title("In the Maze | Dayna Tortorici", "Dayna Tortorici"),
+            "In the Maze"
+        );
+        assert_eq!(title("A | B", "Someone Else"), "A | B");
+    }
+
+    #[test]
+    fn a_printed_headline_stands_for_the_title_whatever_its_punctuation() {
+        let headlines = vec!["Nora Ephron: On Maintenance".to_owned()];
+        assert_eq!(
+            headline_of(
+                &headlines,
+                "Nora Ephron on Maintenance - Remembering Nora Ephron"
+            )
+            .as_deref(),
+            Some("Nora Ephron: On Maintenance")
+        );
+        assert_eq!(
+            headline_of(&headlines, "Nora Ephron on Maintenance Tips"),
+            None,
+            "the title has to go on after a separator"
+        );
     }
 }
