@@ -6,12 +6,12 @@ Read your saved articles on your Kobo, online or off, from
 
 <table>
 <tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/readlater-services.png" alt="Choosing the service on first run"><br>Choosing the service on first run</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/readlater-queue.png" alt="The unread list after a sync, with reading times"><br>The unread list after a sync, with reading times</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/readlater-article.png" alt="An essay open for reading, with star and archive controls"><br>An essay open for reading, with star and archive controls</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/readlater-starred.png" alt="The Starred tab"><br>The Starred tab</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/readlater-setup.png" alt="Connecting Wallabag from a computer"><br>Connecting Wallabag from a computer</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/readlater-later.png" alt="Readwise Reader's Later place"><br>Readwise Reader's Later place</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/readlater-highlights.png" alt="Highlights from Readwise Reader, with where each came from"><br>Highlights from Readwise Reader</td>
 </tr>
 </table>
 

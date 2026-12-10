@@ -2381,6 +2381,131 @@ mod tests {
         std::fs::write(std::path::Path::new(&directory).join(name), png).unwrap();
     }
 
+    /// The four screens the README shows, written when a capture directory is
+    /// set and skipped otherwise, like every other quality capture.
+    #[test]
+    fn readme_screenshots() {
+        capture_queue(&ReadLater::default(), "readlater-services.png");
+        capture_queue(&wallabag_queue(), "readlater-queue.png");
+        capture_queue(&readwise_later(), "readlater-later.png");
+        capture_queue(&readwise_highlights(), "readlater-highlights.png");
+    }
+
+    fn capture_entry(id: &str, title: &str, site: &str, minutes: u64, list: Tab) -> Entry {
+        Entry {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            site: site.to_owned(),
+            reading_time: minutes,
+            position: 0,
+            content: String::new(),
+            starred: list == Tab::Starred,
+            archived: list == Tab::Archive,
+            list,
+        }
+    }
+
+    fn wallabag_queue() -> ReadLater {
+        ReadLater {
+            provider: Some(Provider::Wallabag),
+            server: "https://bag.example".into(),
+            depth: 50,
+            entries: vec![
+                capture_entry(
+                    "41",
+                    "The quiet economics of a village bakery",
+                    "theparisreview.org",
+                    14,
+                    Tab::Unread,
+                ),
+                capture_entry(
+                    "40",
+                    "What the tide leaves behind",
+                    "granta.com",
+                    9,
+                    Tab::Unread,
+                ),
+                capture_entry(
+                    "39",
+                    "A short history of the pencil",
+                    "laphamsquarterly.org",
+                    6,
+                    Tab::Unread,
+                ),
+                capture_entry(
+                    "38",
+                    "Notes on walking in winter",
+                    "thecleaverquarterly.com",
+                    11,
+                    Tab::Unread,
+                ),
+            ],
+            ..ReadLater::default()
+        }
+    }
+
+    fn readwise_later() -> ReadLater {
+        ReadLater {
+            provider: Some(Provider::Readwise),
+            signed_in: true,
+            depth: 50,
+            tab: Tab::Later,
+            entries: vec![
+                capture_entry(
+                    "01a1b2c3d4e56f708192a3b4c5d6e7f8",
+                    "The case for reading slowly",
+                    "The New Yorker",
+                    17,
+                    Tab::Later,
+                ),
+                capture_entry(
+                    "01a1b2c3d4e56f708192a3b4c5d6e7f9",
+                    "How maps lie, politely",
+                    "Aeon",
+                    12,
+                    Tab::Later,
+                ),
+                capture_entry(
+                    "01a1b2c3d4e56f708192a3b4c5d6e7fa",
+                    "The last lighthouse keeper",
+                    "The Atlantic",
+                    21,
+                    Tab::Later,
+                ),
+            ],
+            ..ReadLater::default()
+        }
+    }
+
+    fn readwise_highlights() -> ReadLater {
+        ReadLater {
+            provider: Some(Provider::Readwise),
+            signed_in: true,
+            view: Some(View::Highlights),
+            highlights: vec![
+                Highlight {
+                    text: "A map is an argument about what matters, drawn quietly enough to look like a fact.".into(),
+                    note: String::new(),
+                    source: "How maps lie, politely".into(),
+                    when: "2026-12-08".into(),
+                },
+                Highlight {
+                    text: "The keeper's job was never the light. It was the walking up the stairs to check it.".into(),
+                    note: "For Dad.".into(),
+                    source: "The last lighthouse keeper".into(),
+                    when: "2026-12-06".into(),
+                },
+                Highlight {
+                    text: "Slowness is not a virtue in itself, but it is the only way to notice what a fast reading leaves out.".into(),
+                    note: String::new(),
+                    source: "The case for reading slowly".into(),
+                    when: "2026-12-03".into(),
+                },
+            ],
+            ..ReadLater::default()
+        }
+    }
+
     #[test]
     fn setup_and_queue_fit_the_clara_panel() {
         for app in [
