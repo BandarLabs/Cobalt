@@ -153,6 +153,167 @@ fn find_lead_figure(document: &Document) -> Option<String> {
     None
 }
 
+/// Marks each block found by [`mark_story_parts`] with its group and its
+/// place in the group, so that which of them survived extraction can be
+/// read off the extractor's answer.
+const PART_MARK: &str = "data-cobalt-part";
+
+/// The fewest letters in a paragraph that count it as the story's prose: a
+/// couple of lines of a column, longer than any label, credit or button.
+const PART_PROSE_LETTERS: usize = 120;
+
+/// One block of a story that a page has split into several.
+struct StoryPart {
+    group: usize,
+    /// The block's mark, as an attribute selector.
+    selector: String,
+    /// The block as it stood before extraction.
+    html: String,
+    /// The opening words of its first paragraph, to see whether its text
+    /// came through without its mark.
+    opening: String,
+}
+
+/// The opening words of the first paragraph of the story a block holds
+/// itself: a `p` among its own children, long enough to be prose and not
+/// mostly a link.
+fn prose_opening(node: &NodeRef<'_>) -> Option<String> {
+    node.element_children().into_iter().find_map(|child| {
+        if !child.has_name("p") {
+            return None;
+        }
+        let total = letters(&child);
+        let linked: usize = child
+            .descendants_it()
+            .filter(|inner| inner.has_name("a"))
+            .map(|link| letters(&link))
+            .sum();
+        (total >= PART_PROSE_LETTERS && linked * 2 < total)
+            .then(|| comparable(&child.text()).chars().take(80).collect())
+    })
+}
+
+/// Whether a block sits in one of the page's own parts, by what an element
+/// around it is or what it is called.
+fn in_furniture(node: &NodeRef<'_>) -> bool {
+    std::iter::once(*node)
+        .chain(node.ancestors_it(None))
+        .take_while(|element| !element.is("body, html"))
+        .any(|element| {
+            element.is("nav, aside, footer, form, header") || crate::body::names_furniture(&element)
+        })
+}
+
+/// Finds the blocks a story is split into, and marks them.
+///
+/// A page laid out in rows sets a wide picture between two stretches of the
+/// story by closing the story's column, giving the picture a row of its
+/// own, and opening a new column after it. Each column is a box with the
+/// same class as the others, and the extractor keeps only the box that
+/// scores best: a magazine piece came out as its last two thirds, starting
+/// at "Furthermore", because its first sixteen paragraphs sat in the box
+/// before the picture. Boxes that hold paragraphs of prose themselves and
+/// share a tag and a class are taken here for parts of one story, so that
+/// they can be put back together afterwards. A box without a class is never
+/// one, since every page has those, and nor is one inside a menu, a side
+/// note or anything named as furniture.
+fn mark_story_parts(document: &Document) -> Vec<StoryPart> {
+    // Boxes by tag and class, each with the opening of its prose.
+    type Group<'a> = ((String, String), Vec<(NodeRef<'a>, String)>);
+    let mut groups: Vec<Group<'_>> = Vec::new();
+    for node in document.select("div, section").nodes() {
+        let class = node
+            .attr("class")
+            .map(|class| comparable(&class))
+            .unwrap_or_default();
+        if class.is_empty() {
+            continue;
+        }
+        let Some(opening) = prose_opening(node) else {
+            continue;
+        };
+        if in_furniture(node) {
+            continue;
+        }
+        let key = (node.node_name().unwrap_or_default().to_string(), class);
+        match groups.iter_mut().find(|(known, _)| *known == key) {
+            Some((_, members)) => members.push((*node, opening)),
+            None => groups.push((key, vec![(*node, opening)])),
+        }
+    }
+    let mut parts = Vec::new();
+    for (group, (_, members)) in groups
+        .into_iter()
+        .filter(|(_, members)| members.len() > 1)
+        .enumerate()
+    {
+        for (place, (node, opening)) in members.into_iter().enumerate() {
+            let mark = format!("{group}-{place}");
+            node.set_attr(PART_MARK, &mark);
+            parts.push(StoryPart {
+                group,
+                selector: format!("[{PART_MARK}=\"{mark}\"]"),
+                html: node.html().to_string(),
+                opening,
+            });
+        }
+    }
+    parts
+}
+
+/// Puts back the parts of a split story that extraction left out, each in
+/// its place beside the parts it kept.
+///
+/// Only a group the extractor kept a part of is looked at, since that is the
+/// story; a group it kept none of is some other run of boxes on the page. A
+/// part whose words came through anyway, without its mark, is not added a
+/// second time.
+fn join_story_parts(content: &str, parts: &[StoryPart]) -> String {
+    if parts.is_empty() || !content.contains(PART_MARK) {
+        return content.to_owned();
+    }
+    let document = Document::from(content);
+    let kept = |part: &StoryPart| document.select(&part.selector).nodes().first().copied();
+    let groups: std::collections::BTreeSet<usize> = parts
+        .iter()
+        .filter(|part| kept(part).is_some())
+        .map(|part| part.group)
+        .collect();
+    let text = comparable(&document.select("body").text());
+    let mut joined = false;
+    for group in groups {
+        // A missing part goes after the last part before it that is there,
+        // or, when none is, before the first part that is.
+        let mut last: Option<NodeRef<'_>> = None;
+        let mut waiting: Vec<&str> = Vec::new();
+        for part in parts.iter().filter(|part| part.group == group) {
+            if let Some(found) = kept(part) {
+                for html in waiting.drain(..) {
+                    found.before_html(html);
+                }
+                last = Some(found);
+                continue;
+            }
+            if text.contains(&part.opening) {
+                continue;
+            }
+            joined = true;
+            match last {
+                Some(before) => {
+                    before.after_html(part.html.as_str());
+                    last = before.next_element_sibling().or(Some(before));
+                }
+                None => waiting.push(&part.html),
+            }
+        }
+    }
+    if joined {
+        document.html().to_string()
+    } else {
+        content.to_owned()
+    }
+}
+
 /// Elements that stand as blocks of their own among a run of text, and so
 /// end the paragraph before them without being part of one.
 const STANDS_ALONE: &str = "p, div, table, ul, ol, dl, blockquote, pre, hr, figure, \
@@ -915,6 +1076,7 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     let headlines = find_headlines(&document);
     drop_named_notes(&document);
     drop_cookie_notices(&document);
+    let story_parts = mark_story_parts(&document);
     let lead_figure = find_lead_figure(&document);
     let mut readability = Readability::with_document(document, Some(page), Some(config))
         .map_err(|error| refusal(&error))?;
@@ -922,6 +1084,7 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     if article.text_content.trim().is_empty() {
         return Err(Refusal::NotAnArticle);
     }
+    let content = join_story_parts(&article.content, &story_parts);
     let lead_image = article
         .image
         .as_deref()
@@ -951,8 +1114,8 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
         ),
         language: language_of(article.lang),
         lead_image,
-        lead_figure: lead_figure.filter(|_| !article.content.contains(LEAD_MARK)),
-        content: article.content.to_string(),
+        lead_figure: lead_figure.filter(|_| !content.contains(LEAD_MARK)),
+        content,
         canonical: canonical_of(labels.canonical.as_deref(), page),
         page_text,
     })
@@ -1462,5 +1625,53 @@ mod tests {
             extract(html, "https://example.org/login"),
             Err(Refusal::NotAnArticle)
         );
+    }
+
+    /// A political magazine's story as a browser renders it, trimmed: its
+    /// first stretch in one column, a picture in a row of its own, and the
+    /// rest in a second column of the same class, which scores higher.
+    #[test]
+    fn the_columns_a_story_is_split_into_around_a_picture_are_joined_in_order() {
+        let column = |paragraphs: &str| {
+            format!(r#"<div class="mx-auto w-full max-w-[630px] text-left">{paragraphs}</div>"#)
+        };
+        let first = format!(
+            r#"<p class="is-first-paragraph">Opening paragraph. {SENTENCES}</p><p>Second paragraph. {SENTENCES}</p>"#
+        );
+        let rest = (1..=6).fold(String::new(), |mut rest, number| {
+            rest.push_str(&format!(
+                "<p>Later paragraph {number}. {SENTENCES} {SENTENCES}</p>"
+            ));
+            rest
+        });
+        let html = format!(
+            r#"<html><head><title>The Endgame</title></head><body><main>
+            <div class="grid"><div class="rail"><a href="/latest">Latest news</a></div>{}<div class="rail"><a href="/most-read">Most read</a></div></div>
+            <div class="grid"><figure><img src="/photo.jpg" width="1200" height="800"><figcaption>A rally.</figcaption></figure></div>
+            <div class="grid"><div class="rail"><a href="/latest">Latest news</a></div>{}<div class="rail"><a href="/most-read">Most read</a></div></div>
+            <aside><div class="card">{}</div><div class="card">{}</div></aside>
+            </main></body></html>"#,
+            column(&first),
+            column(&rest),
+            format_args!("<p>Elsewhere one. {SENTENCES}</p>"),
+            format_args!("<p>Elsewhere two. {SENTENCES}</p>"),
+        );
+        let content = extract(&html, "https://example.org/news/endgame")
+            .expect("an article")
+            .content;
+        let opening = content
+            .find("Opening paragraph.")
+            .expect("the opening is kept");
+        let second = content
+            .find("Second paragraph.")
+            .expect("the second paragraph is kept");
+        let later = content
+            .find("Later paragraph 1.")
+            .expect("the later column is kept");
+        assert!(opening < second && second < later, "{content}");
+        assert_eq!(content.matches("Opening paragraph.").count(), 1);
+        // Boxes of one class in a side note are never parts of the story.
+        assert!(!content.contains("data-cobalt-part=\"1-"), "{content}");
+        assert!(content.matches("Elsewhere one.").count() <= 1, "{content}");
     }
 }
