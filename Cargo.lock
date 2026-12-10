@@ -1298,6 +1298,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-glance"
+version = "0.3.67"
+dependencies = [
+ "kobo-json",
+ "kobo-sdk",
+ "kobo-ui",
+]
+
+[[package]]
 name = "kobo-grimoire"
 version = "0.3.67"
 dependencies = [

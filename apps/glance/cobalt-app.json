@@ -1,0 +1,15 @@
+{
+  "id": "glance",
+  "display_name": "Glance",
+  "short_label": "Glance",
+  "summary": "The sleep screen: today's date as a calendar page, the weather, your list, and the book you are reading.",
+  "page_description": "Glance is what the reader shows while it sleeps. A month page with today marked, the weather for places you choose, a list you tick on the panel, and the book you left open. No account and no key: the forecast comes from Open-Meteo and the first place comes from the network.",
+  "version": "0.1.0",
+  "release_notes": "First release.",
+  "glyph": "sunrise",
+  "capabilities": [
+    "network",
+    "sleep-screen",
+    "reading-now"
+  ]
+}
