@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1a41a8">
 <title>Audiobooks for Kobo e-readers | Cobalt</title>
-<meta name="description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic. Install it on a supported Kobo e-reader with Cobalt.">
+<meta name="description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Copy books from your own Audiobookshelf server, or make one from a topic. Install it on a supported Kobo e-reader with Cobalt.">
 <link rel="canonical" href="https://bandarlabs.github.io/Cobalt/apps/audiobook/">
 <link rel="icon" href="../../logo.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Audiobooks for Kobo e-readers | Cobalt">
-<meta property="og:description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic. Install it on a supported Kobo e-reader with Cobalt.">
+<meta property="og:description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Copy books from your own Audiobookshelf server, or make one from a topic. Install it on a supported Kobo e-reader with Cobalt.">
 <meta property="og:url" content="https://bandarlabs.github.io/Cobalt/apps/audiobook/">
 <meta property="og:site_name" content="Cobalt">
 <meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/audiobook.png">
@@ -19,17 +19,17 @@
 <meta property="og:image:alt" content="An audiobook player with cover art and playback controls on a Kobo">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Audiobooks for Kobo e-readers | Cobalt">
-<meta name="twitter:description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic. Install it on a supported Kobo e-reader with Cobalt.">
+<meta name="twitter:description" content="Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Copy books from your own Audiobookshelf server, or make one from a topic. Install it on a supported Kobo e-reader with Cobalt.">
 <meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/apps/audiobook.png">
 <meta name="twitter:image:alt" content="An audiobook player with cover art and playback controls on a Kobo">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-8ETzpFQJyGJbh9nrQkoffikR/iT7TJtc2jHRA8S3goQ='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-rqt1dvCiNX5kjoXZdd4DJrhCgnMlqOudbzOOK4fk4Qc='; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cobalt-install-relay.anandabhishek.workers.dev; base-uri 'none'; form-action 'self'">
 <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@graph": [
     {
       "@type": "SoftwareApplication",
       "name": "Audiobooks",
-      "description": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic.",
+      "description": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Copy books from your own Audiobookshelf server, or make one from a topic.",
       "url": "https://bandarlabs.github.io/Cobalt/apps/audiobook/",
       "image": {
         "@type": "ImageObject",
@@ -41,7 +41,7 @@
       "applicationSuite": "Cobalt",
       "applicationCategory": "MultimediaApplication",
       "operatingSystem": "Cobalt on supported Kobo e-readers",
-      "softwareVersion": "2.0.3",
+      "softwareVersion": "2.1.0",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -97,13 +97,13 @@
     <div>
       <p class="crumb"><a href="../../#apps">Apps</a> / <a href="../../#reading">Reading and listening</a></p>
       <h1>Audiobooks</h1>
-      <p class="lede">Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Or make one from a topic.</p>
+      <p class="lede">Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Copy books from your own Audiobookshelf server, or make one from a topic.</p>
       <div class="actions">
         <a class="btn primary" href="#setup-panel">Install on your Kobo</a>
         <a href="https://github.com/BandarLabs/Cobalt/tree/main/examples/audiobook">Source code on GitHub</a>
       </div>
       <dl class="facts">
-        <div><dt>Version</dt><dd>2.0.3</dd></div>
+        <div><dt>Version</dt><dd>2.1.0</dd></div>
         <div><dt>Needs</dt><dd>Cobalt 0.3.34 or newer</dd></div>
         <div><dt>May use</dt><dd>The network, sound, Bluetooth headphones, Bluetooth control</dd></div>
       </dl>
@@ -130,6 +130,8 @@
         <code class="setup-command">kobo setup</code></li>
       <li>Plug the reader in, open its storage and copy audiobooks into a folder called Audiobooks: an .m4b, .m4a, .mp3, .ogg, .opus, .flac or .wav file is one book, and a folder of numbered files is one book with a part per file.</li>
       <li>Open Audiobooks, tap a book, and connect headphones or a speaker when asked. Tapping a book later carries on where you left it.</li>
+      <li>To read the books on your own Audiobookshelf server, make an API key there (Settings, then API keys), then run the command below with the server's address. The key is checked and kept by the reader.
+        <code class="setup-command">kobo connect audiobook</code></li>
       <li>To make a book from a topic instead, create an API key with Exa, OpenAI and ElevenLabs, save them in ~/.exa, ~/.openai and ~/.elevenlabs, and install each with its command. It shows the time and cost before anything is spent.
         <code class="setup-command">kobo secret set exa</code></li>
     </ol>
@@ -168,8 +170,8 @@
     <p class="status" id="install-status" role="status" aria-live="polite"></p>
   </section>
   <section class="section whats-new">
-    <h2>New in 2.0.3</h2>
-    <p>A book made from a topic is listed by its name in words, not a file name cut off mid-word.</p>
+    <h2>New in 2.1.0</h2>
+    <p>Books from your own Audiobookshelf server: connect it once from your computer with kobo connect audiobook, then browse the server's shelf on the reader, copy a book onto it, and play it offline like any other.</p>
   </section>
   <section class="section">
     <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>
