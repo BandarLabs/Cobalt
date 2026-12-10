@@ -3058,8 +3058,33 @@ impl Reader {
     /// waited for.
     #[must_use]
     pub fn pictures_on_page(&self) -> Vec<&str> {
+        self.pictures_drawn_on(self.page())
+    }
+
+    /// The page each picture is first drawn on, counted from nought.
+    ///
+    /// What an application asks in order to know which pictures are near the
+    /// page being read and which are far from it. The runtime holds only so
+    /// many of an application's pictures, and a long read with two dozen
+    /// photographs in it is more than that: the ones worth holding are the
+    /// ones a page turn or two away, and the ones worth letting go are at the
+    /// other end of the article. A picture the measured book does not draw
+    /// anywhere is not in the map.
+    #[must_use]
+    pub fn picture_pages(&self) -> BTreeMap<&str, usize> {
+        let mut pages = BTreeMap::new();
+        for (index, page) in self.pages.iter().enumerate() {
+            for name in self.pictures_drawn_on(page) {
+                pages.entry(name).or_insert(index);
+            }
+        }
+        pages
+    }
+
+    /// Every picture one measured page refers to, in the order it does.
+    fn pictures_drawn_on<'a>(&'a self, page: &'a [Piece]) -> Vec<&'a str> {
         let mut wanted = Vec::new();
-        for piece in self.page() {
+        for piece in page {
             let Some(at) = usize::try_from(piece.block).ok() else {
                 continue;
             };
