@@ -2956,9 +2956,10 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
         Message::DropFont { handle } => push_u32(&mut payload, handle.0),
         Message::Notices(list) => notices::push_list(&mut payload, list, frame.version)?,
         Message::OpenDocument { id } => push_string(&mut payload, id)?,
-        Message::PrepareSuspend { generation } => push_u64(&mut payload, *generation),
+        Message::PrepareSuspend { generation } | Message::SleepScreen { generation } => {
+            push_u64(&mut payload, *generation);
+        }
         Message::ScheduledWake { occurrence } => push_u64(&mut payload, *occurrence),
-        Message::SleepScreen { generation } => push_u64(&mut payload, *generation),
         Message::Resume { generation, reason } => {
             push_u64(&mut payload, *generation);
             payload.push(*reason as u8);
@@ -3505,14 +3506,18 @@ fn begin_picture_layout(
     Ok((begin_picture_tag(format), 12))
 }
 
+/// The tag and length of a screen, which is measured rather than counted, so
+/// the measurement carries the limit it is checking against.
+fn set_screen_layout(screen: &Screen, version: u8) -> Result<(u8, usize), ProtocolError> {
+    let mut count = 0;
+    Ok((3, encoded_screen_len(screen, 0, &mut count, version)?))
+}
+
 fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
     match message {
         Message::Hello { name } => Ok((1, encoded_string_len(name)?)),
         Message::Welcome { .. } => Ok((2, if version >= ACCENT_VERSION { 8 } else { 7 })),
-        Message::SetScreen(screen) => {
-            let mut count = 0;
-            Ok((3, encoded_screen_len(screen, 0, &mut count, version)?))
-        }
+        Message::SetScreen(screen) => set_screen_layout(screen, version),
         Message::SetOrientation(_) => orientation_layout(version),
         Message::Action { .. } => Ok((4, 4)),
         Message::TextHold { start, end, .. } => {
@@ -4967,6 +4972,28 @@ fn valid_cobalt_version(version: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// The one book the owner is in the middle of: a title, who wrote it, and how
+/// far through they are.
+fn decode_reading_now(reader: &mut Reader<'_>) -> Result<DeviceResult, ProtocolError> {
+    let title = reader.string()?;
+    if title.is_empty() || title.len() > MAX_LIBRARY_TITLE_LEN {
+        return Err(ProtocolError::InvalidValue("reading title"));
+    }
+    let author = reader.string()?;
+    if author.len() > MAX_LIBRARY_TITLE_LEN {
+        return Err(ProtocolError::InvalidValue("reading author"));
+    }
+    let percent = reader.u8()?;
+    if percent > 100 {
+        return Err(ProtocolError::InvalidValue("reading percent"));
+    }
+    Ok(DeviceResult::ReadingNow(ReadingNow {
+        title,
+        author,
+        percent,
+    }))
+}
+
 fn decode_device_result(
     reader: &mut Reader<'_>,
     version: u8,
@@ -5046,25 +5073,7 @@ fn decode_device_result(
             }
             Ok(DeviceResult::Secrets { present })
         }
-        40 => {
-            let title = reader.string()?;
-            if title.is_empty() || title.len() > MAX_LIBRARY_TITLE_LEN {
-                return Err(ProtocolError::InvalidValue("reading title"));
-            }
-            let author = reader.string()?;
-            if author.len() > MAX_LIBRARY_TITLE_LEN {
-                return Err(ProtocolError::InvalidValue("reading author"));
-            }
-            let percent = reader.u8()?;
-            if percent > 100 {
-                return Err(ProtocolError::InvalidValue("reading percent"));
-            }
-            Ok(DeviceResult::ReadingNow(ReadingNow {
-                title,
-                author,
-                percent,
-            }))
-        }
+        40 => decode_reading_now(reader),
         19 => decode_library_result(reader),
         20 => decode_library_document(reader),
         23 if version >= AUDIOBOOK_VERSION => decode_audio_library(reader),
