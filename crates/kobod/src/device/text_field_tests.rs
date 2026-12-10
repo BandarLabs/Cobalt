@@ -42,6 +42,7 @@ pub(super) fn hosted(name: &str) -> (Hosted, std::os::unix::net::UnixStream, Pat
         tasks: TaskRunner::simulated(root.join("data")),
         declared: kobo_policy::Declared::all(),
         shells: kobo_shell::Shells::new(&[]),
+        held_answers: super::HeldAnswers::default(),
         screen: None,
         pictures: super::PictureCache::default(),
         fonts: kobod::fonts::FontOwner::default(),

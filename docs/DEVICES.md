@@ -521,8 +521,15 @@ its radio wakes up.
 writes every tap, every screen and every task result. It is the only view into
 what a session is actually doing. The runtime writes it only when started with
 `KOBO_BLACKBOX=1`, because a synchronous write per event is not something to
-impose on a session nobody is debugging; `kobo logs` says so rather than
-showing an empty file when the trace is not there.
+impose on a session nobody is debugging.
+
+Every session also writes a journal, `/mnt/onboard/.kobo-journal.log`, with no
+switch: a dated line in UTC for each sleep and wake, each sleep that was
+refused and why, each background update, each application that ended, and why
+the session itself ended. It is a few lines an hour, kept across sessions and
+restarts and trimmed to its newer half past 128 kB, so a reader that restarted
+by itself still says what it was doing. `kobo logs` reads the journal when the
+trace is not there.
 
 ### Wi-Fi across a session
 

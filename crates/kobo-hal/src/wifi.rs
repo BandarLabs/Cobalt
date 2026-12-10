@@ -181,7 +181,17 @@ impl Wifi {
             return Ok(());
         }
         for command in association_recovery_commands() {
-            self.command(command)?;
+            // The scan goes the way every other scan does, so a supplicant
+            // that is already scanning counts as having taken it. It answers
+            // that request busy, and scanning by itself is what a supplicant
+            // with no association is usually doing: read as a failure, the
+            // busy answer ended the recovery before the two commands that do
+            // the recovering were ever sent.
+            if command == ["scan"] {
+                self.request_scan()?;
+            } else {
+                self.command(command)?;
+            }
             if self.associated()? {
                 return Ok(());
             }
