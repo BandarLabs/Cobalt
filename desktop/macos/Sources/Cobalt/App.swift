@@ -563,9 +563,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let reader = store.chosen.reader
         let readerBusy = store.running.contains { $0.kind == .reader } || store.reader.plan != nil
         let advice = reader.map { Advice.standing(of: $0, on: store.computer) }
-        // The reader whose apps can be changed now: writable, with nothing
-        // else being written to it.
-        let appsReader = store.appsBusy || store.appsReader?.writable == false ? nil : store.appsReader
+        // The reader whose apps can be changed now, on the cable or on
+        // Wi-Fi: writable, with nothing else being written to it.
+        let appsTarget = store.appsBusy || store.appsTarget?.plugged?.writable == false ? nil : store.appsTarget
         switch item.action {
         case #selector(showPlace(_:)):
             item.state = (item.representedObject as? String) == store.place.rawValue ? .on : .off
@@ -605,13 +605,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(sendWaiting(_:)):
             return working && store.send.info?.waiting.isEmpty == false && store.send.job?.running != true
         case #selector(updateAllApps(_:)):
-            return working && appsReader != nil && !store.storefront.updates.isEmpty
+            return working && appsTarget != nil && !store.storefront.updates.isEmpty
         case #selector(getOpenApp(_:)):
-            let offer = openApp.map { StoreWords.offer(for: $0, reader: reader, hasCatalog: store.apps.catalog != nil) }
+            let offer = openApp.map { StoreWords.offer(for: $0, target: store.storeTarget, hasCatalog: store.apps.catalog != nil) }
             item.title = offer == .update ? "Update" : "Get"
-            return working && appsReader != nil && (offer == .get || offer == .update)
+            return working && appsTarget != nil && (offer == .get || offer == .update)
         case #selector(removeOpenApp(_:)):
-            return working && appsReader != nil && openApp?.isInstalled == true
+            return working && appsTarget != nil && openApp?.isInstalled == true
         case #selector(repairReader(_:)):
             return working && !readerBusy && reader?.writable == true && reader?.repair.contains(where: \.fixable) == true
         case #selector(backUpReader(_:)):

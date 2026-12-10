@@ -34,6 +34,9 @@ public struct Patience: Equatable, Sendable {
     /// waits for. Each command it runs there may take up to 45 seconds, and
     /// a change runs two: the change, then a reading of what it came to.
     public var overWifi: TimeInterval = 100
+    /// The catalog fetched by a reader on Wi-Fi, over its own radio, which
+    /// the server gives two minutes after waking it.
+    public var catalogOverWifi: TimeInterval = 180
 
     public init() {}
 
@@ -44,6 +47,37 @@ public struct Patience: Equatable, Sendable {
         uploadSilence = everything
         picture = everything
         overWifi = everything
+        catalogOverWifi = everything
+    }
+}
+
+/// How the server is told which reader an apps request is for: by where
+/// its card is mounted, or by the name it is saved under for Wi-Fi.
+public enum AppsReader: Equatable, Sendable {
+    case cable(String)
+    case wifi(String)
+
+    public init(_ target: AppsTarget) {
+        switch target {
+        case .cable(let reader): self = .cable(reader.volume)
+        case .wifi(let name): self = .wifi(name)
+        }
+    }
+
+    var overWifi: Bool {
+        if case .wifi = self { return true }
+        return false
+    }
+
+    var query: [String: String] {
+        switch self {
+        case .cable(let volume): return ["volume": volume]
+        case .wifi(let name): return ["reader": name]
+        }
+    }
+
+    var body: [String: Client.Field] {
+        query.mapValues { .text($0) }
     }
 }
 
@@ -138,22 +172,45 @@ public final class Client: Sendable {
         try await (change("/api/readers/forget", ["name": .text(name)]) as SavedAnswer).saved
     }
 
-    /// What is on the reader. No network is involved.
+    /// What is on the reader. On the cable no network is involved; on Wi-Fi
+    /// the reader is asked, and given as long as any question put to it.
     public func apps(volume: String) async throws -> [AppEntry] {
-        try await (ask("/api/apps", ["volume": volume]) as AppsAnswer).apps
+        try await apps(on: .cable(volume))
     }
 
-    /// The signed catalog, each entry marked with what the reader has.
+    public func apps(on reader: AppsReader) async throws -> [AppEntry] {
+        try await (ask("/api/apps", reader.query, within: reader.overWifi ? patience.overWifi : nil) as AppsAnswer).apps
+    }
+
+    /// The signed catalog, each entry marked with what the reader has. On
+    /// Wi-Fi the reader fetches and checks it itself, over its own radio.
     public func catalog(volume: String) async throws -> [AppEntry] {
-        try await (change("/api/apps/catalog", ["volume": .text(volume)], within: patience.catalog) as AppsAnswer).apps
+        try await catalog(on: .cable(volume))
+    }
+
+    public func catalog(on reader: AppsReader) async throws -> [AppEntry] {
+        let within = reader.overWifi ? patience.catalogOverWifi : patience.catalog
+        return try await (change("/api/apps/catalog", reader.body, within: within) as AppsAnswer).apps
     }
 
     public func installApps(volume: String, ids: [String]) async throws -> Int {
-        try await (change("/api/apps/install", ["volume": .text(volume), "ids": .list(ids)]) as JobStarted).job
+        try await installApps(on: .cable(volume), ids: ids)
+    }
+
+    public func installApps(on reader: AppsReader, ids: [String]) async throws -> Int {
+        var body = reader.body
+        body["ids"] = .list(ids)
+        return try await (change("/api/apps/install", body) as JobStarted).job
     }
 
     public func removeApp(volume: String, id: String) async throws -> AppRemoved {
-        try await change("/api/apps/remove", ["volume": .text(volume), "id": .text(id)])
+        try await removeApp(on: .cable(volume), id: id)
+    }
+
+    public func removeApp(on reader: AppsReader, id: String) async throws -> AppRemoved {
+        var body = reader.body
+        body["id"] = .text(id)
+        return try await change("/api/apps/remove", body, within: reader.overWifi ? patience.overWifi : nil)
     }
 
     /// Every app the kobo command knows of. No reader and no network.

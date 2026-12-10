@@ -32,8 +32,8 @@ private struct Found: View {
     private var locked: Bool { store.appsReader?.writable == false }
 
     var body: some View {
-        let offer = StoreWords.offer(for: entry, reader: store.chosen.reader, hasCatalog: store.apps.catalog != nil)
-        let obstacle = StoreWords.obstacle(to: entry, reader: store.chosen.reader, hasCatalog: store.apps.catalog != nil)
+        let offer = StoreWords.offer(for: entry, target: store.storeTarget, hasCatalog: store.apps.catalog != nil)
+        let obstacle = StoreWords.obstacle(to: entry, target: store.storeTarget, hasCatalog: store.apps.catalog != nil)
         Page(width: 860) {
             StoreNotes()
             header(offer: offer, obstacle: obstacle)
@@ -123,7 +123,7 @@ private struct Found: View {
                     case .none:
                         EmptyView()
                     }
-                    if entry.isInstalled, store.appsReader != nil {
+                    if entry.isInstalled, store.appsTarget != nil {
                         Menu {
                             Button("Remove…", role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title, store: store) }
                                 .disabled(store.appsBusy || locked)

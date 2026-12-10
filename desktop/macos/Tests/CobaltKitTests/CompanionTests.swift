@@ -675,6 +675,59 @@ struct AppsPlaceTests {
         }
     }
 
+    @Test("With nothing plugged in, a saved reader found on Wi-Fi has its apps read, installed and removed by name, and nothing asks to be ejected")
+    func overWifi() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}]"#
+        let stage = StandIn.stage(StandIn.routes([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null}], "saved": [{"name": "clara", "volume": null}]}"#),
+            "GET /api/apps": .json(200, installed),
+            "POST /api/apps/catalog": .json(200, catalog),
+            "POST /api/apps/install": .json(200, #"{"job": 12}"#),
+            "GET /api/job": .json(200, jobJSON(id: 12, title: "Installing an app", running: false, ok: "true", text: "Installed Almanac 1.0.0.\n", next: 24, volume: nil)),
+            "POST /api/apps/remove": .json(200, #"{"apps": [], "removed": {"id": "rss", "title": "Feeds"}}"#),
+        ]))
+        defer { stage.close() }
+        let store = companion(stage, place: .apps)
+        await store.start()
+        // Before it has been found, there is nowhere to install, and the
+        // page says what would do.
+        #expect(store.appsTarget == nil)
+        await store.lookForSavedReaders()
+        #expect(store.appsTarget == .wifi("clara"))
+
+        await store.loadApps()
+        #expect(store.shelf.updates == ["rss"])
+        let read = try #require(stage.asked.first { $0.path == "/api/apps" })
+        #expect(read.query == ["reader": "clara"])
+        let fetched = try #require(stage.asked.first { $0.path == "/api/apps/catalog" })
+        #expect(try JSONSerialization.jsonObject(with: fetched.body) as? [String: String] == ["reader": "clara"])
+
+        await store.installApps(["almanac"])
+        let asked = try #require(stage.asked.first { $0.path == "/api/apps/install" })
+        let body = try #require(try JSONSerialization.jsonObject(with: asked.body) as? [String: Any])
+        #expect(body["reader"] as? String == "clara")
+        #expect(body["volume"] == nil)
+        #expect(body["ids"] as? [String] == ["almanac"])
+        #expect(store.apps.changed == false)
+
+        await store.removeApp(id: "rss", title: "Feeds")
+        #expect(store.apps.said == "Feeds is removed. Its data is kept.")
+        #expect(store.apps.changed == false)
+    }
+
+    @Test("A job installing over Wi-Fi asks to keep the reader awake, not plugged in, before the window closes")
+    func wifiQuitQuestion() async {
+        let stage = StandIn.stage(StandIn.routes([
+            "GET /api/state": .json(200, stateJSON(jobs: jobJSON(id: 12, title: "Installing an app", running: true, volume: nil))),
+            "GET /api/job": .json(200, jobJSON(id: 12, title: "Installing an app", running: true, volume: nil)),
+        ]))
+        defer { stage.close() }
+        let store = companion(stage, place: .apps)
+        await store.start()
+        #expect(store.quitQuestion?.detail == "It finishes by itself if you quit. Keep the reader awake, on Wi-Fi with Cobalt open, until it has.")
+    }
+
     @Test("A reader without Cobalt has no apps to list and none are asked for")
     func noCobalt() async {
         let stage = StandIn.stage(StandIn.routes(["GET /api/state": .json(200, stateJSON(readers: readerJSON()))]))
