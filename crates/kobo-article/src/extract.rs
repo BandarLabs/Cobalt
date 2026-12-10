@@ -572,6 +572,212 @@ fn name_captions(document: &Document) {
     }
 }
 
+/// Class names a page gives a heading set inside its story, written
+/// without their hyphens: a chapter's number and name, a section's head, a
+/// kicker over it.
+const HEADING_NAMES: [&str; 13] = [
+    "chapterhead",
+    "chaptertitle",
+    "sectionhead",
+    "sectionheading",
+    "sectiontitle",
+    "subhead",
+    "subheading",
+    "subhed",
+    "crosshead",
+    "title",
+    "subtitle",
+    "kicker",
+    "hed",
+];
+
+/// Words in a class that say a short line is about the story rather than
+/// a part of it, which a heading's name beside them does not change.
+const NOT_HEADING_WORDS: [&str; 7] = [
+    "byline", "author", "date", "time", "credit", "caption", "meta",
+];
+
+/// The longest line, in letters, taken for a heading by its class: a dozen
+/// short words.
+const NAMED_HEADING_LETTERS: usize = 100;
+
+/// How many boxes after a heading are looked through for the prose it
+/// heads.
+const HEADING_REACH: usize = 12;
+
+/// Whether a class names its element as a heading inside the story.
+fn names_a_heading(node: &NodeRef<'_>) -> bool {
+    node.attr("class").is_some_and(|class| {
+        let words: Vec<String> = class
+            .split_whitespace()
+            .map(|name| {
+                name.chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect::<String>()
+                    .to_ascii_lowercase()
+            })
+            .collect();
+        let about = class
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| {
+                NOT_HEADING_WORDS
+                    .iter()
+                    .any(|known| word.eq_ignore_ascii_case(known))
+            });
+        !about
+            && words
+                .iter()
+                .any(|word| HEADING_NAMES.contains(&word.as_str()))
+    })
+}
+
+/// Whether a paragraph is running prose, by its length.
+fn is_prose(node: &NodeRef<'_>) -> bool {
+    node.has_name("p") && letters(node) >= PART_PROSE_LETTERS
+}
+
+/// Rewrites a short box that is named as a heading, and stands between
+/// paragraphs of the story, as a heading.
+///
+/// A long feature set the number and the name of each chapter in boxes
+/// its style sheet made large, "1. Don't tell your mother" over "The Teen",
+/// and the extractor rewrote each box as a plain paragraph, so the book ran
+/// its chapters together with nothing to show where one began. A box is
+/// taken for a heading only when its class says so, it holds a line of a
+/// dozen words or fewer that does not end a sentence, prose comes before
+/// it and soon after it, and it sits nowhere a page keeps its own parts or
+/// a picture's. The first of two such boxes side by side is the heading and
+/// the second the line under it, and a box holding nothing but them is
+/// taken away so that it is not judged as an empty block.
+fn name_headings(document: &Document) {
+    let order: Vec<NodeRef<'_>> = document.select("p, div").nodes().to_vec();
+    let mut seen_prose = false;
+    let mut renamed: Vec<NodeRef<'_>> = Vec::new();
+    for (at, node) in order.iter().enumerate() {
+        if is_prose(node) {
+            seen_prose = true;
+            continue;
+        }
+        if !seen_prose || !names_a_heading(node) || crate::body::names_a_caption(node) {
+            continue;
+        }
+        if node.is(
+            "header *, nav *, aside *, footer *, figure *, figcaption *, form *, a *, li *, \
+             h1 *, h2 *, h3 *, h4 *, h5 *, h6 *",
+        ) {
+            continue;
+        }
+        let holds_blocks = node
+            .descendants_it()
+            .any(|inner| inner.is_element() && inner.is(STANDS_ALONE));
+        let holds_picture = node
+            .descendants_it()
+            .any(|inner| inner.is("img, picture, video, iframe, svg"));
+        let text = node.text();
+        let line = text.trim();
+        let size = letters(node);
+        let ends_a_sentence = line.ends_with(['.', '!', '?', ',', ';']);
+        let linked: usize = node
+            .descendants_it()
+            .filter(|inner| inner.has_name("a"))
+            .map(|link| letters(&link))
+            .sum();
+        if holds_blocks
+            || holds_picture
+            || size == 0
+            || size > NAMED_HEADING_LETTERS
+            || line.split_whitespace().count() > 12
+            || ends_a_sentence
+            || linked * 2 > size
+        {
+            continue;
+        }
+        let heads_prose = order
+            .iter()
+            .skip(at + 1)
+            .take(HEADING_REACH)
+            .any(|later| is_prose(later));
+        if !heads_prose {
+            continue;
+        }
+        let under = node
+            .prev_element_sibling()
+            .is_some_and(|before| renamed.iter().any(|done| done.id == before.id));
+        node.rename(if under { "h3" } else { "h2" });
+        renamed.push(*node);
+    }
+    for heading in &renamed {
+        let Some(wrapper) = heading.parent() else {
+            continue;
+        };
+        let only_headings = wrapper.has_name("div")
+            && wrapper.children().iter().all(|child| {
+                (child.is_text() && child.text().trim().is_empty())
+                    || renamed.iter().any(|done| done.id == child.id)
+            });
+        if only_headings {
+            heading.unwrap_node();
+        }
+    }
+}
+
+/// The address a style gives as an element's background picture.
+fn background_address(style: &str) -> Option<&str> {
+    let at = style.find("background-image")?;
+    let rest = &style[at..];
+    let open = rest.find("url(")? + 4;
+    let close = rest[open..].find(')')? + open;
+    let address = rest[open..close].trim().trim_matches(['"', '\'']).trim();
+    (!address.is_empty() && !address.starts_with("data:")).then_some(address)
+}
+
+/// The fewest words a background picture's description has for the
+/// picture to be one of the story's: a phrase, not a label.
+const BACKGROUND_DESCRIPTION_WORDS: usize = 3;
+
+/// Rewrites an element that shows a described picture as its background as
+/// a figure holding that picture.
+///
+/// A long feature drew each chapter's photograph as the background of a
+/// box, through its style, and described it in the box's title for screen
+/// readers. The book saw no picture at all, only the words lettered over
+/// it. A box whose style names a background picture and that describes it,
+/// in a title, a label or as an image by its role, is the picture: the
+/// description is the picture's own, and the words lettered over it stay
+/// in the figure, where the caption set after it is matched against them.
+/// A box with no description, or one of a word or two, is decoration.
+fn picture_backgrounds(document: &Document) {
+    for node in document.select("[style*=background-image]").nodes() {
+        let Some(style) = node.attr("style") else {
+            continue;
+        };
+        let Some(address) = background_address(&style) else {
+            continue;
+        };
+        if node.is("img, picture, svg, figure, a, button, header *, nav *, footer *, aside *") {
+            continue;
+        }
+        let described = node.attr("title").or_else(|| node.attr("aria-label"));
+        let description = described.as_deref().map(str::trim).unwrap_or_default();
+        let shown_as_image = node.attr("role").is_some_and(|role| role.trim() == "img");
+        let words = description.split_whitespace().count();
+        if words < BACKGROUND_DESCRIPTION_WORDS && !(shown_as_image && words > 0) {
+            continue;
+        }
+        let holds_picture = node.descendants_it().any(|inner| inner.is("img, picture"));
+        if holds_picture {
+            continue;
+        }
+        node.prepend_html(format!(
+            r#"<img src="{}" alt="{}">"#,
+            crate::body::escape(address),
+            crate::body::escape(description)
+        ));
+        node.rename("figure");
+        node.remove_attr("style");
+    }
+}
+
 /// Gives an `img` that names no source of its own the list its `picture`
 /// offers.
 ///
@@ -1293,7 +1499,9 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     let headlines = find_headlines(&document);
     drop_named_notes(&document);
     drop_cookie_notices(&document);
+    picture_backgrounds(&document);
     name_captions(&document);
+    name_headings(&document);
     let story_parts = mark_story_parts(&document);
     let lead_figure = find_lead_figure(&document);
     let mut readability = Readability::with_document(document, Some(page), Some(config))
@@ -2035,6 +2243,72 @@ mod tests {
             headline_of(&headlines, "Nora Ephron on Maintenance Tips"),
             None,
             "the title has to go on after a separator"
+        );
+    }
+
+    /// A long feature's chapter head, trimmed: the number and the name in
+    /// two boxes its style sheet sets large, between paragraphs.
+    #[test]
+    fn a_short_box_named_as_a_heading_between_paragraphs_becomes_a_heading() {
+        let html = format!(
+            r#"<html><head><title>The Egg Trade</title></head><body><article>
+            <p>{SENTENCES} {SENTENCES}</p><p>{SENTENCES} {SENTENCES}</p>
+            <div class="chapterhead"><div class="subtitle">1. <br> Don't tell your mother</div> <div class="title">The Teen</div></div>
+            <p>{SENTENCES} {SENTENCES}</p><p>{SENTENCES} {SENTENCES}</p>
+            <div class="kicker">This line ends a sentence.</div>
+            <div class="author-title">Jane Doe</div>
+            <p>{SENTENCES} {SENTENCES}</p><p>{SENTENCES} {SENTENCES}</p></article></body></html>"#
+        );
+        let content = extract(&html, "https://example.org/egg-trade")
+            .expect("an article")
+            .content;
+        assert!(
+            content.contains("<h2 class=\"subtitle\">1. <br> Don't tell your mother</h2>"),
+            "{content}"
+        );
+        assert!(
+            content.contains("<h3 class=\"title\">The Teen</h3>"),
+            "{content}"
+        );
+        assert!(
+            !content.contains("chapterhead"),
+            "the box around them is gone: {content}"
+        );
+        assert!(!content.contains("<h2 class=\"kicker\""), "{content}");
+        assert!(!content.contains("<h2 class=\"author-title\""), "{content}");
+    }
+
+    #[test]
+    fn a_box_showing_a_described_picture_as_its_background_becomes_a_figure() {
+        let html = format!(
+            r#"<html><head><title>The Egg Trade</title></head><body><article>
+            <p>{SENTENCES}</p>
+            <div class="backgroundFixedPic" style="background-image:url(https://example.org/photos/teen.jpg)" title="A seated young woman looks through a window."><div class="fullwidthBlurb">A teenage girl in Varanasi, India.</div></div>
+            <div class="cir" style="background-image: url('img/eggs/egg1.png');"></div>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+        );
+        let content = extract(&html, "https://example.org/egg-trade")
+            .expect("an article")
+            .content;
+        assert!(
+            content.contains(r#"<img src="https://example.org/photos/teen.jpg" alt="A seated young woman looks through a window.">"#),
+            "{content}"
+        );
+        assert!(
+            content.contains("<figure class=\"backgroundFixedPic\""),
+            "{content}"
+        );
+        assert!(
+            !content.contains("egg1.png\""),
+            "an undescribed background is decoration: {content}"
+        );
+        assert_eq!(
+            background_address("color: red; background-image: url(\"/a b.jpg\")"),
+            Some("/a b.jpg")
+        );
+        assert_eq!(
+            background_address("background-image:url(data:image/png;base64,AAAA)"),
+            None
         );
     }
 }

@@ -4033,4 +4033,20 @@ mod tests {
             "a short echo stays: {out}"
         );
     }
+
+    /// A picture with its caption lettered over it, and the caption and the
+    /// credit set again in a wrapper of their own after it.
+    #[test]
+    fn a_caption_wrapper_after_a_figure_becomes_its_caption_and_the_lettering_over_it_goes() {
+        let out = written(
+            r#"<body><figure class="backgroundFixedPic"><img src="/teen.jpg" alt="A seated young woman."><p>A teenage girl in Varanasi, India. <span>She was lured into selling her eggs.</span></p></figure>
+            <div class="fullWidthCaptionWrapper"><figcaption class="caption">A teenage girl in Varanasi, India. <span>She was lured into selling her eggs.</span></figcaption> <figcaption class="credit">Photographer: Jane Doe</figcaption></div>
+            <p>She wakes early.</p></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<figure><img src=\"images/0.jpg\" alt=\"A seated young woman.\"/><figcaption>A teenage girl in Varanasi, India. She was lured into selling her eggs. Photographer: Jane Doe</figcaption>\n</figure>\n\
+             <p>She wakes early.</p>\n"
+        );
+    }
 }
