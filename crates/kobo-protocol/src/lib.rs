@@ -4214,7 +4214,7 @@ fn decode_device_request(
             Ok(DeviceRequest::SetFrontlight { percent })
         }
         9 => fixed_argument(reader, 0).map(|()| DeviceRequest::ReadFrontlight),
-        67 => fixed_argument(reader, 0).map(|()| DeviceRequest::ReadNow),
+        67 => Ok(DeviceRequest::ReadNow),
         10 => Ok(DeviceRequest::ReadBluetooth),
         11 => Ok(DeviceRequest::SetBluetooth {
             enabled: read_boolean(reader, "Bluetooth enabled")?,
@@ -4669,6 +4669,15 @@ fn encode_device_result(
         }
         DeviceResult::UpdateChannel(channel) => output.extend_from_slice(&[18, channel.wire()]),
         DeviceResult::ReadingNow(reading) => {
+            if reading.title.is_empty() || reading.title.len() > MAX_LIBRARY_TITLE_LEN {
+                return Err(ProtocolError::InvalidValue("reading title"));
+            }
+            if reading.author.len() > MAX_LIBRARY_TITLE_LEN {
+                return Err(ProtocolError::InvalidValue("reading author"));
+            }
+            if reading.percent > 100 {
+                return Err(ProtocolError::InvalidValue("reading percent"));
+            }
             output.push(40);
             push_string(output, &reading.title)?;
             push_string(output, &reading.author)?;

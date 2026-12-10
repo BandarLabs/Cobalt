@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn suspend_messages_are_bounded_generation_scoped_and_version_gated() {
     for message in [
+        Message::SleepScreen { generation: 9 },
         Message::ScheduledWake { occurrence: 9 },
         Message::PrepareSuspend { generation: 9 },
         Message::SuspendReady {
@@ -54,4 +55,48 @@ fn suspend_messages_are_bounded_generation_scoped_and_version_gated() {
         message: Message::PrepareSuspend { generation: 0 }
     })
     .is_err());
+}
+
+#[test]
+fn the_book_being_read_round_trips_and_refuses_what_a_panel_could_not_draw() {
+    let frame = Frame {
+        version: VERSION,
+        request_id: 3,
+        message: Message::DeviceRequest(DeviceRequest::ReadNow),
+    };
+    let bytes = encode(&frame).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), frame);
+
+    let answer = Frame {
+        version: VERSION,
+        request_id: 3,
+        message: Message::DeviceResult(DeviceResult::ReadingNow(ReadingNow {
+            title: "Piranesi".into(),
+            author: "Susanna Clarke".into(),
+            percent: 42,
+        })),
+    };
+    let bytes = encode(&answer).unwrap();
+    assert_eq!(decode(&bytes).unwrap(), answer);
+
+    for (title, author, percent) in [
+        (String::new(), String::new(), 0),
+        ("x".repeat(MAX_LIBRARY_TITLE_LEN + 1), String::new(), 0),
+        ("Piranesi".to_owned(), "y".repeat(MAX_LIBRARY_TITLE_LEN + 1), 0),
+        ("Piranesi".to_owned(), String::new(), 101),
+    ] {
+        let refused = Frame {
+            version: VERSION,
+            request_id: 3,
+            message: Message::DeviceResult(DeviceResult::ReadingNow(ReadingNow {
+                title,
+                author,
+                percent,
+            })),
+        };
+        assert!(
+            encode(&refused).is_err(),
+            "a reading answer a panel could not draw was encoded"
+        );
+    }
 }

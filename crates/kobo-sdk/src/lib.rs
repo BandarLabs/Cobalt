@@ -4693,6 +4693,7 @@ mod tests {
             metrics: DisplayMetrics::default(),
             colour_panel: false,
             retrying: Vec::new(),
+            sleep_screen: false,
         }
     }
 
@@ -5441,6 +5442,7 @@ mod tests {
             metrics: CLARA_BW_METRICS,
             colour_panel: false,
             retrying: Vec::new(),
+            sleep_screen: false,
         };
         assert!(context
             .put_colour_picture(PictureHandle(1), 2, 2, vec![0; 4])

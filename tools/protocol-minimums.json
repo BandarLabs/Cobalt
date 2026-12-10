@@ -12,6 +12,8 @@
     "18": "0.3.34"
   },
   "capabilities": {
-    "audio": "0.3.33"
+    "audio": "0.3.33",
+    "sleep-screen": "0.3.68",
+    "reading-now": "0.3.68"
   }
 }
