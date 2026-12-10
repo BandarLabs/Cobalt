@@ -958,6 +958,70 @@ fn line_key(text: &str) -> String {
         .to_owned()
 }
 
+/// The fewest words a preformatted block has to hold to be taken for prose
+/// set as plain text rather than for code or a poem: a book, or a chapter.
+const PROSE_PRE_WORDS: usize = 1000;
+
+/// The most of a block's letters and marks that may be the brackets and
+/// operators code is written with, in thousandths, for it to be prose.
+const PROSE_PRE_CODE_MARKS: usize = 5;
+
+/// The paragraphs of a preformatted block that is prose rather than code.
+///
+/// A library's "full text" page sets a whole book in one preformatted block,
+/// wrapped at the width of the scan with its paragraphs parted by blank
+/// lines. Kept as it was, the book read as a grey box of fixed-width type
+/// with every line broken where the scan broke it. A block that long with
+/// almost none of the marks code is written with is read as paragraphs
+/// instead; a listing, or a poem set in its own lines, is far shorter or
+/// full of those marks and is kept as it is.
+fn prose_paragraphs(text: &str) -> Option<Vec<String>> {
+    if text.split_whitespace().count() < PROSE_PRE_WORDS {
+        return None;
+    }
+    let marks = text.chars().filter(|c| !c.is_whitespace()).count().max(1);
+    let code = text
+        .chars()
+        .filter(|c| {
+            matches!(
+                c,
+                '{' | '}' | '[' | ']' | ';' | '=' | '<' | '>' | '|' | '\\' | '$'
+            )
+        })
+        .count();
+    if code * 1000 > marks * PROSE_PRE_CODE_MARKS {
+        return None;
+    }
+    let mut paragraphs = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() {
+            if !current.is_empty() {
+                paragraphs.push(
+                    current
+                        .join(" ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+                current.clear();
+            }
+        } else {
+            current.push(line);
+        }
+    }
+    if !current.is_empty() {
+        paragraphs.push(
+            current
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    (paragraphs.len() > 1).then_some(paragraphs)
+}
+
 /// Whether a short line, lowercased, is a publication asking its reader to
 /// pay or sign up: by [`PITCHES`] anywhere, or by [`PITCH_OPENINGS`] at the
 /// start of one of its sentences.
@@ -1717,6 +1781,24 @@ impl Walk<'_> {
         true
     }
 
+    /// A preformatted block: kept as it is, or read as paragraphs when it is
+    /// prose set as plain text ([`prose_paragraphs`]).
+    fn preformatted_block(&mut self, node: &NodeRef<'_>, out: &mut Vec<Node>) {
+        self.code += 1;
+        let text = preformatted(node);
+        self.code -= 1;
+        if let Some(paragraphs) = prose_paragraphs(&text) {
+            for paragraph in paragraphs {
+                out.push(Node::Element(Element::new(
+                    "p",
+                    vec![Node::Text(paragraph)],
+                )));
+            }
+        } else if !text.trim().is_empty() {
+            out.push(Node::Element(Element::new("pre", vec![Node::Text(text)])));
+        }
+    }
+
     fn block(&mut self, node: &NodeRef<'_>, name: &str, depth: usize, out: &mut Vec<Node>) {
         if depth > MAX_DEPTH {
             out.push(Node::Element(Element::new(
@@ -1783,14 +1865,7 @@ impl Walk<'_> {
                 let content = self.flow(&children, depth);
                 out.push(Node::Element(Element::new("blockquote", content)));
             }
-            "pre" => {
-                self.code += 1;
-                let text = preformatted(node);
-                self.code -= 1;
-                if !text.trim().is_empty() {
-                    out.push(Node::Element(Element::new("pre", vec![Node::Text(text)])));
-                }
-            }
+            "pre" => self.preformatted_block(node, out),
             "figure" => out.extend(self.figure(node, depth)),
             "figcaption" | "caption" => {
                 // Met outside a figure or table: the caption of the picture
@@ -3188,6 +3263,20 @@ mod tests {
                 "<p>{PROSE}</p>\n<p>Subscribe to the tide tables if you sail, the harbour master said.</p>\n<p>{PROSE}</p>\n"
             )
         );
+    }
+
+    #[test]
+    fn a_book_set_in_one_preformatted_block_is_read_as_paragraphs_and_code_is_kept() {
+        let wrapped = "The tide comes in twice a day,  pulled by the moon\nand the sun, and the harbour fills with it.\n\n".repeat(60);
+        let out = written(&format!("<body><pre>{wrapped}</pre></body>"));
+        assert!(!out.contains("<pre>"), "{}", &out[..200]);
+        assert_eq!(
+            out.matches("<p>The tide comes in twice a day, pulled by the moon and the sun, and the harbour fills with it.</p>").count(),
+            60
+        );
+        let listing = "fn tide(hour: u32) -> u32 { hour % 12 }\n\n".repeat(120);
+        let out = written(&format!("<body><p>{PROSE}</p><pre>{listing}</pre></body>"));
+        assert!(out.contains("<pre>"));
     }
 
     #[test]
