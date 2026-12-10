@@ -2,7 +2,7 @@
   "id": "audiobook",
   "display_name": "Audiobooks",
   "short_label": "Audiobooks",
-  "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Copy books from your own Audiobookshelf server, or make one from a topic.",
+  "summary": "Play the audiobooks on your Kobo, with chapters, speed, a sleep timer and your place kept. Copy books from your own server, or make one from a topic.",
   "version": "2.1.0",
   "glyph": "headphones",
   "capabilities": [
@@ -11,7 +11,7 @@
     "bluetooth-audio",
     "bluetooth-control"
   ],
-  "release_notes": "Books from your own Audiobookshelf server: connect it once from your computer with kobo connect audiobook, then browse the server's shelf on the reader, copy a book onto it, and play it offline like any other.",
+  "release_notes": "Books from your own Audiobookshelf server: connect it once from your computer, then browse its shelf, copy a book onto the reader and play it offline.",
   "setup": {
     "steps": [
       {
@@ -25,7 +25,7 @@
         "text": "Open Audiobooks, tap a book, and connect headphones or a speaker when asked. Tapping a book later carries on where you left it."
       },
       {
-        "text": "To read the books on your own Audiobookshelf server, make an API key there (Settings, then API keys), then run the command below with the server's address. The key is checked and kept by the reader.",
+        "text": "To read the books on your own Audiobookshelf server, make an API key there and run the command below with its address.",
         "command": "kobo connect audiobook"
       },
       {
