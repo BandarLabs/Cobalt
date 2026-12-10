@@ -810,6 +810,9 @@ fn rebuilt_body(
     if lost(&body) && body.left_to_names > 0 {
         body = rebuild(body::Names::Ignored);
     }
+    if let Some(published) = &article.published {
+        body::drop_repeated_date(&mut body.nodes, published);
+    }
     if is_behind_a_paywall(article, &body) {
         return Err(Refusal::Paywalled);
     }

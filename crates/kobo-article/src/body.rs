@@ -271,6 +271,33 @@ const STAND_INS: [&str; 9] = [
     "empty.",
 ];
 
+/// The largest side, in pixels, a picture with no description may be
+/// declared at and still be taken for an ornament: a drop capital, a
+/// flourish between sections, a mark at the end of a piece.
+const ORNAMENT_SIDE: u32 = 150;
+
+/// How many times wider than tall a picture no taller than
+/// [`LETTERING_HEIGHT`] and with no description is declared, at least, to
+/// be a strip of lettering or a rule.
+const STRIP_RATIO: u32 = 5;
+
+/// Whether a picture the page describes as nothing is declared as an
+/// ornament: small on both sides, or a low strip.
+///
+/// A magazine drew the first letter of its story as a picture before the
+/// paragraph that also starts with it, and set a strip of lettered words
+/// over the byline; both came out in the book, the capital filling half a
+/// page. A picture of the story is described, or drawn larger than this,
+/// or both; an ornament is neither, and the page says so by giving it no
+/// words.
+fn is_an_ornament(width: Option<u32>, height: Option<u32>) -> bool {
+    let (Some(width), Some(height)) = (width, height) else {
+        return false;
+    };
+    (width <= ORNAMENT_SIDE && height <= ORNAMENT_SIDE)
+        || (height <= LETTERING_HEIGHT && width >= height.saturating_mul(STRIP_RATIO))
+}
+
 /// A declared side under this is a rule, a strip of lettering or a gap, not
 /// an illustration, whatever the other side measures.
 const STRIP_SIDE: u32 = 24;
@@ -613,6 +640,64 @@ const MONTH_WORDS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
 
+/// Whether a short date line names the day `date`, written `YYYY-MM-DD`:
+/// its year, its month by name or number, and its day.
+fn names_the_day(text: &str, date: &str) -> bool {
+    let (Some(year), Some(month), Some(day)) = (
+        date.get(..4),
+        date.get(5..7).and_then(|month| month.parse::<usize>().ok()),
+        date.get(8..10).and_then(|day| day.parse::<u32>().ok()),
+    ) else {
+        return false;
+    };
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let numbers: Vec<u32> = words.iter().filter_map(|word| word.parse().ok()).collect();
+    let named_month = MONTH_WORDS
+        .get(month.wrapping_sub(1))
+        .is_some_and(|name| words.iter().any(|word| word.starts_with(name)));
+    let numbered_month = u32::try_from(month).is_ok_and(|month| numbers.contains(&month));
+    words.contains(&year)
+        && numbers.contains(&day)
+        && (named_month || numbered_month)
+        && is_date_line(text)
+}
+
+/// The most blocks of the body looked through for a date line that only
+/// repeats the opening's date.
+const DATE_REACH: usize = 12;
+
+/// Leaves out a line near the top of the story that gives only the date the
+/// opening already prints.
+///
+/// The header lines are looked at only until the story starts, and a page
+/// that opens with a few sentences of introduction sets its date after them:
+/// a long feature printed "December 12, 2024" as a paragraph of its own
+/// under the introduction, right under the opening that said the same. Only
+/// a line naming that very day, before the story's first picture or
+/// heading, is taken: a diary's dated entries further down are its own.
+pub fn drop_repeated_date(nodes: &mut Vec<Node>, published: &str) {
+    let found = nodes.iter().take(DATE_REACH).position(|node| match node {
+        Node::Element(element) if element.name == "p" => {
+            let mut text = String::new();
+            plain_text(&element.children, &mut text);
+            text.trim().len() <= 60 && names_the_day(text.trim(), published)
+        }
+        _ => false,
+    });
+    let before_pictures = nodes.iter().take(found.unwrap_or(0)).all(|node| {
+        !matches!(node, Node::Picture(_))
+            && rank(node).is_none()
+            && !matches!(node, Node::Element(element) if element.name == "figure")
+    });
+    if let (Some(at), true) = (found, before_pictures) {
+        nodes.remove(at);
+    }
+}
+
 /// Whether a short line is a date: a year, and a month by name or number.
 fn is_date_line(text: &str) -> bool {
     let lower = text.to_lowercase();
@@ -660,6 +745,61 @@ fn is_reading_time(key: &str) -> bool {
     counted && unit && matches!(rest.as_slice(), [] | ["read"] | ["to", "read"])
 }
 
+/// How a line crediting the art that opens a story starts.
+const ART_CREDITS: [&str; 8] = [
+    "illustration by",
+    "illustrations by",
+    "photograph by",
+    "photographs by",
+    "photography by",
+    "photo by",
+    "photos by",
+    "art by",
+];
+
+/// Whether a header paragraph is a stack of credits, one to a line: the
+/// writer's name and who made the art over the story.
+///
+/// A magazine sets "By Alana Massey" and "Illustration by Ana Benaroya" in
+/// one paragraph parted by a line break, under its title art. Weighed as one
+/// line it is too long to be a byline and was printed as the story's first
+/// paragraph. Each line is weighed on its own here, and the paragraph goes
+/// only when every line is a credit and one of them names the writer.
+fn credit_lines(children: &[Node], byline: Option<&str>) -> bool {
+    let mut lines = vec![String::new()];
+    for child in children {
+        match child {
+            Node::Element(element) if element.name == "br" => lines.push(String::new()),
+            other => {
+                if let Some(line) = lines.last_mut() {
+                    plain_text(std::slice::from_ref(other), line);
+                }
+            }
+        }
+    }
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| comparable(line))
+        .filter(|line| !line.is_empty())
+        .collect();
+    let names_writer = |line: &str| {
+        line.split_whitespace().count() <= 6
+            && match byline {
+                Some(byline) => line == byline || line.strip_prefix("by ") == Some(byline),
+                None => line.starts_with("by ") && !line.contains(['.', ':', '?']),
+            }
+    };
+    let credits_art = |line: &str| {
+        line.split_whitespace().count() <= 8
+            && ART_CREDITS.iter().any(|start| line.starts_with(start))
+    };
+    lines.len() > 1
+        && lines.iter().any(|line| names_writer(line))
+        && lines
+            .iter()
+            .all(|line| names_writer(line) || credits_art(line))
+}
+
 /// Leaves out the article's own header lines that the opening already says:
 /// a credit naming the author and the line about them under it, a dateline,
 /// the standfirst, and a section label above the headline that is only a
@@ -685,15 +825,17 @@ fn drop_header_lines(nodes: &mut Vec<Node>, byline: Option<&str>, dek: Option<&s
             index += 1;
             continue;
         }
-        if element.name != "p" {
-            break;
-        }
         let mut text = String::new();
         plain_text(&element.children, &mut text);
         let key = comparable(&text);
-        if dek.as_deref() == Some(key.as_str()) {
+        // The standfirst, set again as a heading or a paragraph.
+        if (element.name == "p" || is_heading(element.name)) && dek.as_deref() == Some(key.as_str())
+        {
             nodes.remove(index);
             continue;
+        }
+        if element.name != "p" {
+            break;
         }
         // The line about the writer: their name and what they do, or what
         // they do alone, starting in lower case because the name above it
@@ -728,7 +870,8 @@ fn drop_header_lines(nodes: &mut Vec<Node>, byline: Option<&str>, dek: Option<&s
         if dated && header.dateline.is_none() {
             header.dateline = Some(collapse_whitespace(text.trim()));
         }
-        if names_writer || signed || label || dated || is_reading_time(&key) {
+        let credits = credit_lines(&element.children, byline.as_deref());
+        if names_writer || signed || label || dated || credits || is_reading_time(&key) {
             credited |= names_writer || signed;
             nodes.remove(index);
         } else {
@@ -2496,6 +2639,9 @@ impl Walk<'_> {
         if !declared.is_empty() && declared.iter().all(|side| *side < ICON_SIDE) {
             return None;
         }
+        if alt.is_empty() && is_an_ornament(width, height) {
+            return None;
+        }
 
         // Every source the page offers, with the width each stands for.
         // Earlier entries win ties, so a lazy page's real source beats the
@@ -3753,5 +3899,53 @@ mod tests {
             out.contains(">share</a> it."),
             "a word linked in a sentence stays: {out}"
         );
+    }
+
+    #[test]
+    fn a_line_near_the_top_that_only_gives_the_opening_date_is_left_out() {
+        let mut body = rebuilt(
+            r#"<body><p>A single cell.</p><p>The human egg is a precious resource, exchanged in markets open, gray or black, and we follow it across the world from a clinic in India.</p>
+            <p>December 12, 2024</p><img src="/egg.jpg" width="800" height="500"><p>December 12, 2024</p></body>"#,
+        );
+        drop_repeated_date(&mut body.nodes, "2024-12-12");
+        let out = written_from(&body);
+        assert_eq!(out.matches("December 12, 2024").count(), 1, "{out}");
+        assert!(
+            out.ends_with("</figure>\n<p>December 12, 2024</p>\n"),
+            "{out}"
+        );
+        let mut other = rebuilt(
+            "<body><p>The human egg is a precious resource, exchanged in markets open, gray or black, and we follow it across the world from a clinic in India to Greece.</p><p>December 11, 2024</p></body>",
+        );
+        drop_repeated_date(&mut other.nodes, "2024-12-12");
+        assert!(written_from(&other).contains("December 11, 2024"));
+    }
+
+    /// A magazine's opening: the standfirst again as a heading, a strip of
+    /// lettering, the writer and the illustrator in one paragraph, and the
+    /// first letter of the story drawn as a picture.
+    #[test]
+    fn title_art_a_repeated_standfirst_stacked_credits_and_a_drawn_capital_are_left_out() {
+        let out = written(
+            r#"<body><h2>What the tide left behind.</h2>
+            <figure><img alt="" width="350" height="54" src="/art/getting-it.jpeg"></figure>
+            <p><strong>By Jane Doe</strong><br><em>Illustration by Ann Lee</em></p>
+            <figure><img alt="" width="132" height="139" src="/art/t.png"></figure>
+            <p>The Great Chill Massacre of 2014 was not premeditated.</p>
+            <figure><img alt="" width="350" height="1210" src="/art/chill.jpeg"></figure></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<p>The Great Chill Massacre of 2014 was not premeditated.</p>\n\
+             <figure><img src=\"images/0.jpg\" alt=\"\"/></figure>\n"
+        );
+    }
+
+    #[test]
+    fn a_described_small_picture_is_still_a_picture() {
+        let body = rebuilt(
+            r#"<body><p>Before.</p><img alt="A map of the harbour" width="140" height="120" src="/map.png"><p>After.</p></body>"#,
+        );
+        assert_eq!(body.pictures.len(), 1);
     }
 }

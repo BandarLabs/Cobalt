@@ -645,12 +645,39 @@ fn names_a_dek(node: &NodeRef<'_>) -> bool {
             && attribute
                 .value
                 .split(|c: char| !c.is_ascii_alphanumeric())
+                .flat_map(humps)
                 .any(|word| {
                     DEK_WORDS
                         .iter()
                         .any(|known| word.eq_ignore_ascii_case(known))
                 })
     })
+}
+
+/// A word and the words it is made of when written with capitals for
+/// spaces: `ContentHeaderDek` is itself and `Content`, `Header` and `Dek`.
+///
+/// Pages whose style sheets are written alongside their components name
+/// each element after its component, run together that way and followed by
+/// a code, so the standfirst of a magazine's essays was called
+/// `SplitScreenContentHeaderDek-juwmcJ`. Read only as a whole word that
+/// never says "dek", and the standfirst came out as the story's first
+/// paragraph, with the date under it.
+fn humps(word: &str) -> impl Iterator<Item = &str> {
+    let mut starts: Vec<usize> = word
+        .char_indices()
+        .zip(word.chars().skip(1))
+        .filter(|((_, before), after)| before.is_ascii_lowercase() && after.is_ascii_uppercase())
+        .map(|((at, _), _)| at + 1)
+        .collect();
+    let whole = starts.is_empty();
+    starts.insert(0, 0);
+    starts.push(word.len());
+    let parts: Vec<&str> = starts
+        .windows(2)
+        .map(|pair| &word[pair[0]..pair[1]])
+        .collect();
+    std::iter::once(word).chain(parts.into_iter().skip(usize::from(whole)))
 }
 
 /// The standfirst set under one first-level heading, if the page marks one.
@@ -1893,5 +1920,27 @@ mod tests {
             .expect("an article")
             .lead_figure
             .is_some());
+    }
+
+    #[test]
+    fn a_standfirst_named_in_a_run_together_component_class_is_found() {
+        let html = format!(
+            r#"<html><head><title>Is Abortion Sacred?</title></head><body><header>
+            <h1 class="BaseText-fEwdHD SplitScreenContentHeaderHed-fzFWyi">Is Abortion Sacred?</h1>
+            <div class="BaseText-fEwdHD SplitScreenContentHeaderDek-juwmcJ">Abortion is often talked about as a grave act.</div>
+            </header><article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+        );
+        assert_eq!(
+            extract(&html, "https://example.org/sacred")
+                .expect("an article")
+                .dek
+                .as_deref(),
+            Some("Abortion is often talked about as a grave act.")
+        );
+        assert_eq!(
+            humps("ContentHeaderDek").collect::<Vec<_>>(),
+            ["ContentHeaderDek", "Content", "Header", "Dek"]
+        );
+        assert_eq!(humps("dek").collect::<Vec<_>>(), ["dek"]);
     }
 }
