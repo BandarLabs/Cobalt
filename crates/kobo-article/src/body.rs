@@ -545,10 +545,13 @@ pub fn rebuild(
     };
     drop_repeated_pictures(&mut body.nodes, body.pictures.len());
     tidy(&mut body.nodes);
+    caption_lone_pictures(&mut body.nodes, &body.pictures);
     drop_pull_quotes(&mut body.nodes);
     let header = drop_header_lines(&mut body.nodes, byline, dek);
     body.dateline = header.dateline;
     body.credit = header.credit;
+    lift_bold_headings(&mut body.nodes);
+    plain_lead(&mut body.nodes);
     mark_opening_pictures(&body.nodes, &mut body.pictures);
     body
 }
@@ -619,6 +622,188 @@ fn drop_pull_quotes(nodes: &mut Vec<Node>) {
         index += 1;
         !lifted[index - 1]
     });
+}
+
+/// The most words a line under a lone picture may have and be its caption.
+const LONE_CAPTION_WORDS: usize = 40;
+
+/// The picture a block holds and nothing else, inside however many inline
+/// wrappers.
+fn lone_picture(nodes: &[Node]) -> Option<usize> {
+    let worded: Vec<&Node> = nodes
+        .iter()
+        .filter(|node| !matches!(node, Node::Text(text) if text.trim().is_empty()))
+        .collect();
+    match worded.as_slice() {
+        [Node::Picture(index)] => Some(*index),
+        [Node::Element(inner)]
+            if matches!(inner.name, "strong" | "b" | "em" | "i" | "span" | "a") =>
+        {
+            lone_picture(&inner.children)
+        }
+        _ => None,
+    }
+}
+
+/// What a block says inside the bold it is wholly set in, if it is.
+fn inside_bold(nodes: &[Node]) -> Option<&[Node]> {
+    let worded: Vec<&Node> = nodes
+        .iter()
+        .filter(|node| !matches!(node, Node::Text(text) if text.trim().is_empty()))
+        .collect();
+    match worded.as_slice() {
+        [Node::Element(inner)] if matches!(inner.name, "strong" | "b") => {
+            Some(inside_bold(&inner.children).unwrap_or(&inner.children))
+        }
+        _ => None,
+    }
+}
+
+/// Makes a figure of a paragraph holding only a picture and the line after
+/// it that says the picture's description.
+///
+/// A magazine's investigation set each photograph in a paragraph of its
+/// own and the caption, in bold, in the paragraph after it, with the same
+/// words as the photograph's description. In the book the caption read as
+/// a line of the story, or once its bold was taken for a heading, as a
+/// heading. A line that says what the picture before it was described as
+/// is its caption.
+fn caption_lone_pictures(nodes: &mut Vec<Node>, pictures: &[Picture]) {
+    let mut placed: Vec<Node> = Vec::with_capacity(nodes.len());
+    let mut rest = std::mem::take(nodes).into_iter().peekable();
+    while let Some(node) = rest.next() {
+        let picture = match &node {
+            Node::Element(element) if element.name == "p" => lone_picture(&element.children),
+            _ => None,
+        };
+        let caption = picture.and_then(|index| match rest.peek() {
+            Some(Node::Element(next)) if next.name == "p" => {
+                let mut line = String::new();
+                plain_text(&next.children, &mut line);
+                let alt = pictures
+                    .get(index)
+                    .map_or("", |picture| picture.alt.as_str());
+                let describes = !line_key(alt).is_empty() && line_key(&line) == line_key(alt);
+                (describes && line.split_whitespace().count() <= LONE_CAPTION_WORDS).then(|| {
+                    inside_bold(&next.children)
+                        .map_or_else(|| next.children.clone(), <[Node]>::to_vec)
+                })
+            }
+            _ => None,
+        });
+        match (picture, caption) {
+            (Some(index), Some(line)) => {
+                rest.next();
+                placed.push(Node::Element(Element::new(
+                    "figure",
+                    vec![
+                        Node::Picture(index),
+                        Node::Element(Element::new("figcaption", line)),
+                    ],
+                )));
+            }
+            _ => placed.push(node),
+        }
+    }
+    *nodes = placed;
+}
+
+/// The most words a paragraph set wholly in bold may have to be taken for
+/// a heading.
+const BOLD_HEADING_WORDS: usize = 12;
+
+/// The fewest letters of the paragraph after a bold line for the line to
+/// head it.
+const HEADED_LETTERS: usize = 60;
+
+/// Makes a heading of a short paragraph set wholly in bold that heads the
+/// paragraph after it.
+///
+/// Many pages mark a section's heading only by setting a paragraph in
+/// bold, and the book kept it as one more paragraph: a long history's
+/// sections, "Like a Club Between the Eyes" among them, ran on without a
+/// break. A paragraph wholly in bold of a dozen words or fewer, that does
+/// not end a sentence, is not a link and is followed by a paragraph of the
+/// story, is a heading. A byline set in bold is not, and neither is a bold
+/// line with nothing after it.
+fn lift_bold_headings(nodes: &mut [Node]) {
+    for at in 0..nodes.len() {
+        let heads = matches!(nodes.get(at + 1), Some(Node::Element(next))
+            if next.name == "p" && inside_bold(&next.children).is_none()
+                && letters_kept(&next.children) >= HEADED_LETTERS);
+        let Node::Element(element) = &mut nodes[at] else {
+            continue;
+        };
+        if element.name != "p" || !heads {
+            continue;
+        }
+        let Some(inner) = inside_bold(&element.children) else {
+            continue;
+        };
+        let mut said = String::new();
+        plain_text(inner, &mut said);
+        let line = said.trim();
+        let a_link = inner
+            .iter()
+            .any(|node| matches!(node, Node::Element(anchor) if anchor.name == "a"));
+        let signed = line.to_lowercase().starts_with("by ");
+        let ends_a_sentence = line.ends_with(['.', '!', '?', ',', ';', ':']);
+        let words = line.split_whitespace().count();
+        if a_link
+            || signed
+            || ends_a_sentence
+            || words == 0
+            || words > BOLD_HEADING_WORDS
+            || !line.chars().any(char::is_alphabetic)
+        {
+            continue;
+        }
+        let inner = inner.to_vec();
+        *element = Element::new("h3", inner);
+    }
+}
+
+/// The most words a bold opening may have and be the story's lead-in.
+const LEAD_IN_WORDS: usize = 10;
+
+/// Sets in plain type the bold words a story's first paragraph opens with.
+///
+/// A magazine opens its story with the first words in small capitals or
+/// another style of lead-in, and the page writes them as bold. In the book
+/// the first paragraph opened with a bold phrase that read as a label: "Here
+/// is what I know". The bold opening of the first paragraph is set plain;
+/// bold anywhere else is the writer's and is kept.
+fn plain_lead(nodes: &mut [Node]) {
+    let Some(Node::Element(first)) = nodes.iter_mut().find(|node| {
+        matches!(node, Node::Element(element) if element.name == "p" && has_content(&element.children))
+    }) else {
+        return;
+    };
+    let opening = first
+        .children
+        .iter()
+        .position(|node| !matches!(node, Node::Text(text) if text.trim().is_empty()));
+    let Some(opening) = opening else {
+        return;
+    };
+    let lead = match &first.children[opening] {
+        Node::Element(bold) if matches!(bold.name, "strong" | "b") => {
+            let mut said = String::new();
+            plain_text(&bold.children, &mut said);
+            let words = said.split_whitespace().count();
+            (words > 0 && words <= LEAD_IN_WORDS).then(|| bold.children.clone())
+        }
+        _ => None,
+    };
+    let rest_says = first.children[opening + 1..].iter().any(|node| match node {
+        Node::Text(text) => !text.trim().is_empty(),
+        Node::Element(element) => has_content(&element.children),
+        Node::Picture(_) => false,
+    });
+    if let (Some(lead), true) = (lead, rest_says) {
+        first.children.splice(opening..=opening, lead);
+        join_text(&mut first.children);
+    }
 }
 
 /// Marks the pictures the story opens with: those in its first block, when
@@ -4047,6 +4232,66 @@ mod tests {
             out,
             "<figure><img src=\"images/0.jpg\" alt=\"A seated young woman.\"/><figcaption>A teenage girl in Varanasi, India. She was lured into selling her eggs. Photographer: Jane Doe</figcaption>\n</figure>\n\
              <p>She wakes early.</p>\n"
+        );
+    }
+
+    #[test]
+    fn a_short_paragraph_wholly_in_bold_that_heads_the_next_becomes_a_heading() {
+        let out = written(&format!(
+            "<body><p>{PROSE}</p><p><b>Like a Club Between the Eyes</b></p><p>{PROSE}</p>\
+             <p><strong>This one ends a sentence.</strong></p><p>{PROSE}</p>\
+             <p><b><a href=\"/next\">Next page of the story</a></b></p><p>{PROSE}</p>\
+             <p><b>A bold line with little after it</b></p><p>Short.</p></body>"
+        ));
+        assert!(
+            out.contains("<h3>Like a Club Between the Eyes</h3>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("<p><strong>This one ends a sentence.</strong></p>"),
+            "{out}"
+        );
+        assert!(!out.contains("<h3><a"), "a link is not a heading: {out}");
+        assert!(
+            out.contains("<p><strong>A bold line with little after it</strong></p>"),
+            "{out}"
+        );
+    }
+
+    /// A magazine's investigation: each photograph in a bold paragraph of
+    /// its own, its caption in bold in the next, saying its description.
+    #[test]
+    fn a_line_that_says_the_description_of_the_lone_picture_before_it_is_its_caption() {
+        let out = written(&format!(
+            "<body><p>{PROSE}</p><p><strong><img src=\"/tier.jpg\" width=\"800\" height=\"500\" alt=\"Inmates wait while their tier is searched.\"></strong></p>\
+             <p><strong>Inmates wait while their tier is searched. </strong></p><p>{PROSE}</p>\
+             <p><img src=\"/road.jpg\" width=\"800\" height=\"500\" alt=\"A road.\"></p><p>{PROSE}</p></body>"
+        ));
+        assert!(
+            out.contains("<figure><img src=\"images/0.jpg\" alt=\"Inmates wait while their tier is searched.\"/><figcaption>Inmates wait while their tier is searched."),
+            "{out}"
+        );
+        assert_eq!(
+            out.matches("Inmates wait while their tier is searched.")
+                .count(),
+            2,
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("<p>{PROSE}</p>\n<p>{PROSE}</p>"))
+                || out.matches(PROSE).count() == 3
+        );
+    }
+
+    #[test]
+    fn the_bold_words_a_story_opens_with_are_set_plain_and_bold_elsewhere_is_kept() {
+        let out = written(
+            "<body><p><strong>Here is what I know</strong> about Harry Potter: nothing.</p>\
+             <p>Later a <strong>bold</strong> word stays.</p></body>",
+        );
+        assert_eq!(
+            out,
+            "<p>Here is what I know about Harry Potter: nothing.</p>\n<p>Later a <strong>bold</strong> word stays.</p>\n"
         );
     }
 }
