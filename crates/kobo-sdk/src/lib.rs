@@ -3042,6 +3042,27 @@ impl Device<'_> {
         self.load_audio(AudioSource::Library(id.into()));
     }
 
+    /// Prepares a book assembled from several of this application's own
+    /// shelf blobs, in the order given: the parts of a book that arrived as
+    /// a folder of files.
+    ///
+    /// Returns `false` without queueing when the title is unusable, no part
+    /// is named, or any name is not a valid shelf key.
+    pub fn load_shelf_parts(&mut self, title: impl Into<String>, names: Vec<String>) -> bool {
+        let title = title.into();
+        let usable = !title.is_empty()
+            && title.len() <= kobo_protocol::MAX_SHELF_PARTS_TITLE
+            && !title.chars().any(char::is_control)
+            && !names.is_empty()
+            && names.len() <= kobo_protocol::MAX_SHELF_PARTS
+            && names.iter().all(|name| kobo_protocol::is_valid_key(name));
+        if !usable {
+            return false;
+        }
+        self.load_audio(AudioSource::ShelfParts { title, names });
+        true
+    }
+
     /// Asks what the prepared source says about itself, answered with
     /// [`DeviceResult::AudioDetail`] once a load has finished.
     pub fn read_audio_detail(&mut self) {

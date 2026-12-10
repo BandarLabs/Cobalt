@@ -5889,6 +5889,40 @@ fn host_applications(
                                                         |source| audio.load(source),
                                                     )
                                                 }
+                                                // Every part is resolved through the
+                                                // application's own shelf, so the frame
+                                                // names keys and never paths. One part
+                                                // that is not there fails the load rather
+                                                // than playing a book with a hole in it.
+                                                kobo_protocol::AudioSource::ShelfParts {
+                                                    title,
+                                                    names,
+                                                } => {
+                                                    let paths = names
+                                                        .iter()
+                                                        .map(|name| {
+                                                            apps[index].shelf.published_path(name)
+                                                        })
+                                                        .collect::<Option<Vec<_>>>();
+                                                    paths.map_or(
+                                                        kobo_protocol::DeviceResult::Failed(
+                                                            kobo_protocol::DeviceError::NotFound,
+                                                        ),
+                                                        |paths| {
+                                                            // The source is matched by
+                                                            // reference in the builds that
+                                                            // emulate the device, as the
+                                                            // stream's URL is above, so the
+                                                            // title is taken by value.
+                                                            audio.load(
+                                                                kobo_hal::audio::Source::Parts {
+                                                                    title: title.clone(),
+                                                                    paths,
+                                                                },
+                                                            )
+                                                        },
+                                                    )
+                                                }
                                             },
                                         )
                                     }

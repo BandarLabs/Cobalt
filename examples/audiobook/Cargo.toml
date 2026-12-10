@@ -10,6 +10,8 @@ publish = false
 kobo-doc = { path = "../../crates/kobo-doc" }
 kobo-image = { path = "../../crates/kobo-image" }
 kobo-json = { path = "../../crates/kobo-json" }
+kobo-net = { path = "../../crates/kobo-net" }
+kobo-protocol = { path = "../../crates/kobo-protocol" }
 kobo-sdk = { path = "../../crates/kobo-sdk" }
 
 [lints]

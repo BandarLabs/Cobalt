@@ -126,6 +126,16 @@ fn every_device_request_round_trips() {
         DeviceRequest::LoadAudio {
             source: AudioSource::Library("0/Audiobooks/The Quiet Shelf.m4b".to_owned()),
         },
+        // A book that arrived as a folder of files: one book, a part a name.
+        DeviceRequest::LoadAudio {
+            source: AudioSource::ShelfParts {
+                title: "The Quiet Shelf".to_owned(),
+                names: vec![
+                    "abs-quiet-000.mp3".to_owned(),
+                    "abs-quiet-001.mp3".to_owned(),
+                ],
+            },
+        },
         DeviceRequest::ListAudio,
         DeviceRequest::ReadAudioDetail,
         DeviceRequest::SetAudioSpeed { percent: 125 },
