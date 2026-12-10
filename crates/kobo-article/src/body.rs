@@ -570,6 +570,11 @@ const PULL_QUOTE_WORDS: usize = 6;
 /// The longest a pull quote is, in letters: a sentence or two.
 const PULL_QUOTE_LETTERS: usize = 300;
 
+/// The fewest words a pull quote set apart as a heading or a figure has: a
+/// sentence, which a section's heading of a few words naming a phrase of
+/// the story is not.
+const SET_APART_QUOTE_WORDS: usize = 10;
+
 /// The longest a pull quote set apart as a heading or a figure is, in
 /// letters: such a box may hold a longer passage.
 const SET_APART_QUOTE_LETTERS: usize = 600;
@@ -633,7 +638,12 @@ fn drop_pull_quotes(nodes: &mut Vec<Node>) {
         } else {
             PULL_QUOTE_LETTERS
         };
-        if words < PULL_QUOTE_WORDS || letters > longest {
+        let fewest = if apart {
+            SET_APART_QUOTE_WORDS
+        } else {
+            PULL_QUOTE_WORDS
+        };
+        if words < fewest || letters > longest {
             continue;
         }
         let near = if apart {
@@ -2124,18 +2134,25 @@ fn is_loose_caption(node: &Node) -> bool {
 /// the caption and no picture. That figure is only the caption's box, so
 /// the caption inside is placed as if the box were not there; left in it,
 /// a magazine's illustration credit was a figure with nothing to show and
-/// was lost.
+/// was lost. A caption from such a box with no picture before it is the
+/// caption of a picture the page draws some other way, a video or an
+/// animation, and goes with that picture as the box did.
 fn place_captions(nodes: &mut Vec<Node>) {
     let mut placed: Vec<Node> = Vec::with_capacity(nodes.len());
     let mut dropped = false;
-    let unboxed: Vec<Node> = nodes
+    // Each node, and whether it came out of a caption's own box.
+    let unboxed: Vec<(Node, bool)> = nodes
         .drain(..)
         .flat_map(|node| match node {
-            Node::Element(figure) if is_a_caption_box(&figure) => figure.children,
-            node => vec![node],
+            Node::Element(figure) if is_a_caption_box(&figure) => figure
+                .children
+                .into_iter()
+                .map(|child| (child, true))
+                .collect(),
+            node => vec![(node, false)],
         })
         .collect();
-    for node in unboxed {
+    for (node, boxed) in unboxed {
         if !is_loose_caption(&node) {
             dropped = false;
             let mut node = node;
@@ -2158,7 +2175,7 @@ fn place_captions(nodes: &mut Vec<Node>) {
             dropped = true;
             continue;
         }
-        if !caption_joins(&mut placed, &line) {
+        if !caption_joins(&mut placed, &line) && !boxed {
             push_paragraph(line, &mut placed);
         }
     }
@@ -4367,6 +4384,12 @@ mod tests {
             "<figure><img src=\"images/0.jpg\" alt=\"chains\"/><figcaption>Illustration by Chloe Cushman</figcaption>\n</figure>\n\
              <p>In the weeks since the draft leaked.</p>\n"
         );
+        // A caption box with no picture before it goes with the picture the
+        // page drew some other way.
+        let out = written(
+            r#"<body><p>Before.</p><figure class="video"><figcaption>Photo by Jane Doe via Wire</figcaption></figure><p>After.</p></body>"#,
+        );
+        assert_eq!(out, "<p>Before.</p>\n<p>After.</p>\n");
     }
 
     /// A feature letters its caption over a picture drawn by its style
@@ -4574,6 +4597,13 @@ mod tests {
         ));
         assert!(!out.contains("<h3>But education"), "{out}");
         assert!(out.contains("<h3>Motivated reasoning</h3>"), "{out}");
+        let named = written(&format!(
+            "<body><p>{PROSE}</p><h3>The Six Sins of the Meritocracy</h3><p>These are the six sins of the meritocracy, as the critics count them.</p></body>"
+        ));
+        assert!(
+            named.contains("<h3>The Six Sins of the Meritocracy</h3>"),
+            "a heading naming a phrase stays: {named}"
+        );
         assert!(
             !out.contains("<figure>"),
             "a figure of words lifted from the story goes too: {out}"
