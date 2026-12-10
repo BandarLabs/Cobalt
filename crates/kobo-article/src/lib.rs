@@ -145,6 +145,9 @@ pub enum Refusal {
     NotAnArticle,
     /// The site answered with a check for people instead of the page.
     Blocked,
+    /// The page says its story is behind a paywall, and holds too little
+    /// of it to be the story.
+    Paywalled,
     /// Most of what was found sits in menus, side notes or forms, which a
     /// book leaves out, so what would be saved is not the article.
     MostlyLeftOut,
@@ -189,6 +192,9 @@ impl std::fmt::Display for Refusal {
             Self::Blocked => out.write_str(
                 "The site answered with a check for people instead of the page, so it could \
                  not be read here.",
+            ),
+            Self::Paywalled => out.write_str(
+                "This story is behind a paywall, so the page holds too little of it to send.",
             ),
             Self::MostlyLeftOut => out.write_str(
                 "Most of this page's text is in menus, side notes or forms, which a book \
@@ -731,6 +737,31 @@ fn has_pictures(nodes: &[body::Node]) -> bool {
     })
 }
 
+/// The fewest letters of a story a page that says it is behind a paywall
+/// may hold and still be taken for the whole story: about four hundred
+/// words.
+///
+/// A metered page that has not let the reader in shows its lead picture
+/// and its caption, or that and the handful of paragraphs anyone may read,
+/// which measured a couple of thousand letters. Some sites set the same
+/// flag on every page and serve every word all the same, and the shortest
+/// such story among a hundred and sixty clipped was well over twice this.
+const PAYWALLED_LETTERS: usize = 2500;
+
+/// Whether what was found is the part of a story a paywall lets through.
+///
+/// A metered news site came out as a book of its lead picture, the
+/// picture's credit and the line saying where it came from, and the owner
+/// had no way to know the story was missing until they opened it on the
+/// reader. The page says plainly in its structured data that the story is
+/// not free to read, and with that and a body far shorter than any story,
+/// saying so is better than sending the picture. Neither alone is enough:
+/// the flag is set on many stories served whole, and many short pages are
+/// complete.
+fn is_behind_a_paywall(article: &extract::Article, body: &body::Body) -> bool {
+    article.paywalled && body::letters_kept(&body.nodes) < PAYWALLED_LETTERS
+}
+
 /// The article rebuilt for a book, with its lead figure put back, and
 /// checked to be most of what the extractor found.
 ///
@@ -778,6 +809,9 @@ fn rebuilt_body(
     let mut body = rebuild(body::Names::Trusted);
     if lost(&body) && body.left_to_names > 0 {
         body = rebuild(body::Names::Ignored);
+    }
+    if is_behind_a_paywall(article, &body) {
+        return Err(Refusal::Paywalled);
     }
     if !has_words(&body.nodes) {
         return Err(Refusal::NotAnArticle);
@@ -1471,5 +1505,59 @@ mod tests {
             paragraph(3),
         );
         assert_eq!(written(&html).as_deref(), Ok("<p>Shown.</p>\n"));
+    }
+
+    /// A metered news page as a browser shows it before the reader is let
+    /// in: the lead picture and its credit, under structured data that says
+    /// the story is not free.
+    fn metered_page(flag: &str, story: &str) -> String {
+        format!(
+            r#"<!DOCTYPE html><html><head><title>What Is Glitter? - The New York Times</title>
+            <script type="application/ld+json">{{"@type":"NewsArticle","headline":"What Is Glitter?",{flag}}}</script></head>
+            <body><article id="story"><header><figure><img src="https://example.org/glitter.jpg" width="600" height="480" alt="">
+            <figcaption><span>Ah, the shimmer of aluminum metalized polyethylene terephthalate.</span><span>Chris Maggio</span></figcaption></figure>
+            <h1>What Is Glitter?</h1></header><section name="articleBody" class="meteredContent">{story}</section></article></body></html>"#
+        )
+    }
+
+    #[test]
+    fn a_story_behind_a_paywall_is_refused_when_the_page_holds_too_little_of_it() {
+        let not_free = r#""hasPart":{"@type":"WebPageElement","isAccessibleForFree":false,"cssSelector":".meteredContent"}"#;
+        let teaser = paragraph(1);
+        assert_eq!(
+            clip(
+                &metered_page(not_free, &teaser),
+                PAGE,
+                &Serves(""),
+                &Options::default()
+            )
+            .map(|_| ()),
+            Err(Refusal::Paywalled)
+        );
+        assert!(Refusal::Paywalled.to_string().contains("behind a paywall"));
+        // The same page with no flag is a short article, not a paywall.
+        assert_ne!(
+            clip(
+                &metered_page(r#""isAccessibleForFree":true"#, &teaser),
+                PAGE,
+                &Serves(""),
+                &Options::default()
+            )
+            .map(|_| ()),
+            Err(Refusal::Paywalled)
+        );
+    }
+
+    #[test]
+    fn a_whole_story_is_kept_even_when_its_page_says_it_is_not_free() {
+        let story: String = (1..=40).map(paragraph).collect();
+        let clipping = clip(
+            &metered_page(r#""isAccessibleForFree":false"#, &story),
+            PAGE,
+            &Serves(""),
+            &Options::default(),
+        )
+        .expect("a book");
+        assert!(clipping.letters > PAYWALLED_LETTERS);
     }
 }

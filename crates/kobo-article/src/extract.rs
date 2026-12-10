@@ -35,6 +35,8 @@ pub struct Article {
     pub canonical: Option<String>,
     /// How much of the whole page's text is link text.
     pub page_text: PageText,
+    /// The page's structured data says the story is behind a paywall.
+    pub paywalled: bool,
 }
 
 /// A page's text weighed against its links, measured on the page as it
@@ -743,6 +745,8 @@ struct Labels {
     canonical: Option<String>,
     /// Who the page's metadata says wrote it, by name.
     authors: Vec<String>,
+    /// The page's structured data says the story is not free to read.
+    paywalled: bool,
 }
 
 /// The metadata pages name their writers in, each a plain name where it is
@@ -815,12 +819,14 @@ fn labels(document: &Document) -> Labels {
         .first()
         .map(|node| node.text().to_string());
     let mut organisations = Vec::new();
+    let mut paywalled = false;
     for script in document
         .select(r#"script[type="application/ld+json"]"#)
         .nodes()
     {
         if let Ok(value) = kobo_json::parse(&script.text()) {
             organisations_in(&value, &mut organisations, 0);
+            paywalled |= says_not_free(&value, 0);
         }
     }
     let canonical = document
@@ -833,7 +839,38 @@ fn labels(document: &Document) -> Labels {
         organisations,
         authors: authors_in(document),
         canonical,
+        paywalled,
     }
+}
+
+/// Whether a block of structured data says the story is not free to read:
+/// `isAccessibleForFree` set false on the article, or on the part of the
+/// page it names with `hasPart`, in a block, a list of them, or a graph.
+///
+/// This is how a publication tells search engines which pages sit behind
+/// its paywall, so it is the page's own word on the matter. It is only
+/// ever weighed together with how much of the story arrived, since some
+/// sites set it on every page and still serve every word.
+fn says_not_free(value: &kobo_json::Value, depth: u8) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    if let Some(items) = value.as_array() {
+        return items
+            .iter()
+            .take(32)
+            .any(|item| says_not_free(item, depth + 1));
+    }
+    let flag = value.get("isAccessibleForFree").is_some_and(|flag| {
+        flag.as_bool() == Some(false)
+            || flag
+                .as_str()
+                .is_some_and(|said| said.trim().eq_ignore_ascii_case("false"))
+    });
+    flag || ["@graph", "hasPart"]
+        .iter()
+        .filter_map(|key| value.get(key))
+        .any(|inner| says_not_free(inner, depth + 1))
 }
 
 /// The address a page says it lives at.
@@ -1118,6 +1155,7 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
         content,
         canonical: canonical_of(labels.canonical.as_deref(), page),
         page_text,
+        paywalled: labels.paywalled,
     })
 }
 
@@ -1673,5 +1711,34 @@ mod tests {
         // Boxes of one class in a side note are never parts of the story.
         assert!(!content.contains("data-cobalt-part=\"1-"), "{content}");
         assert!(content.matches("Elsewhere one.").count() <= 1, "{content}");
+    }
+
+    /// The not-free flag is read from an article's structured data, set on
+    /// the article or on the part of the page it names, and never from a
+    /// flag that says the page is free.
+    #[test]
+    fn a_page_says_it_is_behind_a_paywall_in_its_structured_data() {
+        let flagged = |data: &str| {
+            let html = format!(
+                r#"<html><head><title>Glitter</title><script type="application/ld+json">{data}</script></head>
+                <body><article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+            );
+            extract(&html, "https://example.org/glitter")
+                .expect("an article")
+                .paywalled
+        };
+        assert!(flagged(
+            r#"{"@type":"NewsArticle","isAccessibleForFree":false}"#
+        ));
+        assert!(flagged(
+            r#"{"@type":"NewsArticle","hasPart":{"@type":"WebPageElement","isAccessibleForFree":false,"cssSelector":".meteredContent"}}"#
+        ));
+        assert!(flagged(
+            r#"{"@graph":[{"@type":"WebSite"},{"@type":"Article","isAccessibleForFree":"False"}]}"#
+        ));
+        assert!(!flagged(
+            r#"{"@type":"NewsArticle","isAccessibleForFree":true}"#
+        ));
+        assert!(!flagged(r#"{"@type":"NewsArticle"}"#));
     }
 }
