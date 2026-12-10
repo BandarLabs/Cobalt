@@ -3235,6 +3235,10 @@ impl KoboApp for Settings {
             self.release_held_level(context);
         }
         match result {
+            // Settings never asks what the owner is reading, so this answer
+            // cannot arrive here. Named rather than wildcarded so a result
+            // added later still has to be considered.
+            DeviceResult::ReadingNow(_) => {}
             DeviceResult::Bluetooth {
                 available,
                 enabled,

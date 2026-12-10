@@ -547,6 +547,7 @@ impl DeviceServices {
                 }
                 None => DeviceResult::Failed(DeviceError::InvalidInput),
             },
+            DeviceRequest::ReadNow => self.read_now(),
             DeviceRequest::ListLibrary => self.list_library(),
             DeviceRequest::ReadLibrary { id } => self.read_library(&id),
             DeviceRequest::ReadLibraryRange { id, offset, length } => {
@@ -568,6 +569,18 @@ impl DeviceServices {
             }
             Err(crate::library::Removal::Refused) => DeviceResult::Failed(DeviceError::Backend),
         }
+    }
+
+    /// The one book the owner is in the middle of, read from the stock
+    /// reader's own record rather than from a shelf.
+    fn read_now(&self) -> DeviceResult {
+        if let Some(reason) = self.refusal(Capability::ReadingNow) {
+            return DeviceResult::Denied(reason);
+        }
+        crate::library::reading_now().map_or(
+            DeviceResult::Failed(DeviceError::NotFound),
+            DeviceResult::ReadingNow,
+        )
     }
 
     fn list_library(&self) -> DeviceResult {
@@ -1154,6 +1167,7 @@ pub fn request_capability(request: &DeviceRequest) -> Option<Capability> {
         // A secret typed into a field is held to the same per-name review as
         // one set directly, by the host, before the field is drawn.
         | DeviceRequest::TypeText { .. } => return None,
+        DeviceRequest::ReadNow => Capability::ReadingNow,
         DeviceRequest::ListLibrary
         | DeviceRequest::ReadLibrary { .. }
         | DeviceRequest::ReadLibraryRange { .. }

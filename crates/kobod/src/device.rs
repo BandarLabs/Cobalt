@@ -3852,6 +3852,10 @@ fn host_applications(
         // then, so it is asked again until it can or the cover is opened.
         let mut cover_asks_sleep: Option<Instant> = None;
         let mut power = kobod::power::Power::default();
+        // The suspend attempt whose sleep screen the application on the
+        // panel has drawn, if it has drawn one. Cleared once the reader has
+        // slept or the attempt has ended.
+        let mut sleep_screen: Option<u64> = None;
         let mut power_button = kobod::power::Button::default();
         // Set to drop the rest of a gesture, through the finger lifting:
         // one that woke the panel and was spent doing so, or one that was
@@ -5259,6 +5263,22 @@ fn host_applications(
                                 last_activity = Instant::now();
                             }
                         }
+                        Message::SleepScreen { generation } => {
+                            // Only the application on the panel can say what
+                            // the panel keeps while the reader sleeps, and
+                            // only one that declared the capability. A stale
+                            // generation is a frame from an attempt that has
+                            // already ended, and is dropped.
+                            if id == front
+                                && apps[index]
+                                    .declared
+                                    .holds(kobo_policy::Capability::SleepScreen)
+                                && power.state() == kobod::power::State::Preparing
+                                && generation == power.generation()
+                            {
+                                sleep_screen = Some(generation);
+                            }
+                        }
                         Message::SetScreen(mut screen) => {
                             if let Some(local) = screen.reading_font {
                                 screen.reading_font = apps[index].fonts.resolve(local);
@@ -6486,7 +6506,13 @@ fn host_applications(
                             last: None,
                         };
                         let mut failures = 0;
-                        let mut picture_up = false;
+                        // The application on the panel may have drawn what the
+                        // reader should keep while it sleeps. When it has,
+                        // nothing is painted over it: on a reader that sleeps
+                        // in place the panel holds that screen until the owner
+                        // comes back.
+                        let mut picture_up = sleep_screen == Some(generation);
+                        sleep_screen = None;
                         let mut rest = if apps.iter().any(|app| app.shells.is_open()) {
                             Some(None)
                         } else if free_to_sleep() {

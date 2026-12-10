@@ -3,7 +3,7 @@ use crate::{AppRunner, Command, KoboApp};
 
 #[derive(Debug)]
 pub(super) struct Barrier {
-    generation: u64,
+    pub(super) generation: u64,
     replied: bool,
     pub failed: bool,
 }

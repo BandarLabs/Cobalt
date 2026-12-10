@@ -549,6 +549,8 @@ pub enum Command {
         generation: u64,
         ready: bool,
     },
+    /// The screen just drawn is the one to keep while the reader sleeps.
+    SleepScreen { generation: u64 },
     Log {
         level: LogLevel,
         message: String,
@@ -602,6 +604,10 @@ pub struct Context {
     /// fresh for every callback and anything kept in it would be forgotten
     /// before the answer arrived.
     retrying: Vec<(TaskId, Task)>,
+    /// Set when the application marked the screen it just drew as the one to
+    /// keep while the reader sleeps. Turned into a command by the runner,
+    /// which is the only thing that knows which suspend attempt is under way.
+    sleep_screen: bool,
 }
 
 impl Context {
@@ -612,6 +618,19 @@ impl Context {
     /// [`DisplayMetrics::oriented`] for the direction they request.
     pub fn set_orientation(&mut self, orientation: Orientation) {
         self.commands.push(Command::SetOrientation(orientation));
+    }
+
+    /// Marks the screen just drawn as the one to keep while the reader
+    /// sleeps.
+    ///
+    /// Only does anything in [`KoboApp::on_suspend`], and only for an
+    /// application that declares the `sleep-screen` capability: the runtime
+    /// has asked the application to get ready to sleep, the application has
+    /// drawn the panel it wants kept, and this says so. A runtime that paints
+    /// the owner's own sleeping picture over it ignores the mark, and a reader
+    /// handed back to Kobo for its own sleep screen never shows it.
+    pub fn sleep_screen(&mut self) {
+        self.sleep_screen = true;
     }
 
     /// A context that measures for the panel held `orientation`, and does
@@ -2774,6 +2793,15 @@ impl Device<'_> {
         self.request(DeviceRequest::ListLibrary);
     }
 
+    /// Asks for the book the owner is in the middle of, answered with
+    /// [`DeviceResult::ReadingNow`].
+    ///
+    /// Requires the `reading-now` capability. One book and how far through it
+    /// they are, which is not the same question as what is on their shelf.
+    pub fn read_now(&mut self) {
+        self.request(DeviceRequest::ReadNow);
+    }
+
     /// Reads one listed document by the identifier the listing returned.
     pub fn read_library(&mut self, id: impl Into<String>) {
         self.request(DeviceRequest::ReadLibrary { id: id.into() });
@@ -3544,6 +3572,7 @@ impl<A: KoboApp> AppRunner<A> {
             metrics: self.metrics,
             colour_panel: self.colour_panel,
             retrying: Vec::new(),
+            sleep_screen: false,
         }
     }
 
@@ -3856,6 +3885,7 @@ impl<A: KoboApp> AppRunner<A> {
             metrics: self.metrics,
             colour_panel: self.colour_panel,
             retrying: Vec::new(),
+            sleep_screen: false,
         };
         if std::mem::take(&mut self.settled) {
             context.settle();
@@ -3877,6 +3907,13 @@ impl<A: KoboApp> AppRunner<A> {
             self.retrying.insert(task, work);
         }
         let mut commands = context.take_commands();
+        if std::mem::take(&mut context.sleep_screen) {
+            if let Some(barrier) = &self.suspend_barrier {
+                commands.push(Command::SleepScreen {
+                    generation: barrier.generation,
+                });
+            }
+        }
         // An application cancelling a task names it by the identifier it was
         // given, which is not what the runtime is holding once a second
         // attempt is in the air. Left untranslated the cancel would name
@@ -4171,6 +4208,7 @@ impl Client {
                 Command::SuspendReady { generation, ready } => {
                     Message::SuspendReady { generation, ready }
                 }
+                Command::SleepScreen { generation } => Message::SleepScreen { generation },
                 Command::Log { level, message } => Message::Log { level, message },
                 Command::Device(request) => Message::DeviceRequest(request),
                 Command::Spawn { task, work } => Message::Spawn { task, work },
