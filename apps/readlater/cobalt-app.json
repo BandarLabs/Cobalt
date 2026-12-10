@@ -5,7 +5,7 @@
   "summary": "Read your saved articles from Wallabag, Linkwarden, Readeck or Readwise Reader. Needs an account.",
   "page_description": "Bring saved articles from Wallabag, Linkwarden, Readeck or Readwise Reader to your Kobo, then star or archive them as you read.",
   "version": "0.3.0",
-  "release_notes": "One queue for four read-later services: Wallabag, Linkwarden, Readeck and Readwise Reader. Choose a service on first run; each keeps its own list and its own sign-in. Readwise Reader adds a Highlights screen. An existing Wallabag list and sign-in carry over unchanged.",
+  "release_notes": "One queue for four services: Wallabag, Linkwarden, Readeck and Readwise Reader. Choose one on first run; each keeps its own list and sign-in. Readwise adds a Highlights screen. An existing Wallabag list and sign-in carry over.",
   "glyph": "bookmark",
   "capabilities": [
     "network"
