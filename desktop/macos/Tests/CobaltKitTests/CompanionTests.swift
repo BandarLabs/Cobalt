@@ -1367,6 +1367,32 @@ struct FirstRunTests {
         #expect(stage.asked.count == asked + 1)
     }
 
+    @Test("A reader found on Wi-Fi is still there under its new name after it is renamed, with no second look")
+    func renamedReaderStaysOnWifi() async throws {
+        let battery = Battery(percent: 64, charging: false)
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: #""saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]"#)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null, "battery": {"percent": 64, "charging": false}}, {"name": "study", "address": null, "moved_from": null}], "saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]}"#),
+            "POST /api/readers/rename": .json(200, #"{"saved": [{"name": "bedside", "volume": null}, {"name": "study", "volume": null}]}"#),
+            "GET /api/reader/wifi": .json(200, #"{"on": true, "supported": true, "pending_restart": null}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.lookForSavedReaders()
+        await store.readWifi(of: "clara")
+
+        let asked = stage.asked.count
+        await store.rename(saved: "clara", to: "bedside")
+        #expect(store.reader.onWifi["bedside"] == .at("192.168.1.23", battery: battery))
+        #expect(store.reader.onWifi["clara"] == nil)
+        #expect(store.reader.onWifi["study"] == .missing)
+        #expect(store.reader.wifi["bedside"] == .read(ReaderWifi(on: true, supported: true, pendingRestart: nil)))
+        #expect(store.reader.wifi["clara"] == nil)
+        #expect(stage.asked.count == asked + 1)
+    }
+
     @Test("A reader found on Wi-Fi keeps the battery its look read, and looking again clears it with the address")
     func batteryFromTheLook() async throws {
         let saved = #""saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}, {"name": "attic", "volume": null}]"#
