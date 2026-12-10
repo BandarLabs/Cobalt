@@ -569,7 +569,7 @@ fn name_captions(document: &Document) {
             continue;
         }
         node.rename("figcaption");
-        set_as_figure(&node);
+        set_as_figure(node);
     }
 }
 
