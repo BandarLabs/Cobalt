@@ -76,6 +76,50 @@ pub fn set_nonblocking(fd: &impl AsRawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Waits until this open file holds the exclusive advisory lock on what it
+/// names, and keeps it until the file is closed.
+///
+/// Two programs on the reader write its installed applications: the session
+/// that is running, and the one a computer starts over SSH to install an app
+/// from the Mac. A lock inside one process does nothing for the other, and
+/// the kernel's lock is the one both can see. It is released when the file
+/// is closed, including when its holder dies, so a lock can never be left
+/// behind by a program that crashed.
+///
+/// # Errors
+///
+/// Returns the kernel's error, notably when the filesystem keeps no locks.
+#[cfg(unix)]
+pub fn lock_exclusive(file: &File) -> io::Result<()> {
+    loop {
+        // SAFETY: flock takes the borrowed live descriptor and an integer
+        // operation, and keeps no pointer.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// Windows has no `flock`, and nothing on Windows writes a reader's
+/// applications from two processes at once, so the lock is said to be
+/// unavailable and the caller goes on without it.
+///
+/// # Errors
+///
+/// Always, as unsupported.
+#[cfg(windows)]
+pub fn lock_exclusive(file: &File) -> io::Result<()> {
+    let _ = file;
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "advisory file locks are not used on Windows",
+    ))
+}
+
 /// The account's home directory, where the host tools keep keys, readers and
 /// configuration.
 ///

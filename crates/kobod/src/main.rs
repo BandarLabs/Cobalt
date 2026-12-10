@@ -105,6 +105,7 @@ mod consent;
 mod device;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod syncthing;
+mod wifi_apps;
 // The Tailscale supervisor is made of process groups, signals and device
 // nodes, and runs nowhere but the reader, so a Windows host build leaves it
 // out and says so if asked.
@@ -221,13 +222,32 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     {
         return beta_store_maintenance(&arguments[1..]);
     }
+    // A computer asking over SSH to list, install or remove an app. It is
+    // the Store's own transaction and needs no unlock: whoever can run this
+    // already has the reader's root login, and the packages it writes are
+    // only ever ones the built-in key signed.
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "--apps")
+    {
+        return match wifi_apps::command(Path::new("/mnt/onboard/.adds/cobalt"), &arguments[1..]) {
+            Ok(said) => {
+                println!("{said}");
+                Ok(())
+            }
+            Err(said) => {
+                println!("{said}");
+                Err("the apps request did not succeed".into())
+            }
+        };
+    }
     if arguments.len() == 2 && arguments[0] == "--resolve-app" {
         let path = app_store::resolve_launch(Path::new("/mnt/onboard/.adds/cobalt"), &arguments[1])
             .map_err(|error| format!("resolve application: {error}"))?;
         println!("path={}", path.display());
         return Ok(());
     }
-    Err("usage: kobod [--sim-socket PATH --frame PATH] [--present APP] [--fetch URL BYTES] [--key-test SECONDS] [--app-link status|unpair] [--syncthing] [--tailscale] [--resolve-app APP] [--beta-store identity|status APP|catalog-digest|refresh|install APP|uninstall APP]".into())
+    Err("usage: kobod [--sim-socket PATH --frame PATH] [--present APP] [--fetch URL BYTES] [--key-test SECONDS] [--app-link status|unpair] [--syncthing] [--tailscale] [--apps installed|available|install APP|remove APP] [--resolve-app APP] [--beta-store identity|status APP|catalog-digest|refresh|install APP|uninstall APP]".into())
 }
 
 /// A narrow device-side surface for the host acceptance harness.

@@ -265,6 +265,19 @@ pub fn catalog_sizes_using(
         .collect())
 }
 
+/// [`catalog_sizes_using`] with Cobalt's built-in release key, for the
+/// reader answering a computer that asked over Wi-Fi.
+///
+/// # Errors
+///
+/// As [`catalog_sizes_using`].
+pub fn catalog_sizes(
+    root: &Path,
+    channel: UpdateChannel,
+) -> Result<Vec<(String, u64)>, DeviceError> {
+    catalog_sizes_using(root, channel, &public_key()?)
+}
+
 /// Lists every installed Store application whose signed manifest verifies.
 ///
 /// This is what the launcher draws its first screen from, so it checks the
@@ -716,7 +729,7 @@ fn admit_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<Admitted
         // no such copy the first failure is what is reported.
         Err(failure) => {
             let restored = {
-                let _alone = swapping();
+                let _alone = swapping(root);
                 restore_kept_copy(root, id, key)
             };
             match restored {
@@ -984,7 +997,7 @@ fn read_channel_catalog(
     channel: UpdateChannel,
     key: &Ed25519PublicKey,
 ) -> Result<Catalog, DeviceError> {
-    let _alone = catalog_swapping();
+    let _alone = catalog_swapping(root);
     recover_channel_catalog_cache(root, channel, key)?;
     let cache = catalog_cache(root, channel);
     read_catalog_directory(&cache, key)
@@ -1285,12 +1298,75 @@ fn installed_component_read_error(error: &std::io::Error) -> DeviceError {
 /// background update now runs beside the loop, and a launcher listing its
 /// applications just then would have taken the swap for an interrupted one
 /// and put the old version back over the new.
+///
+/// The session is not the only program that swaps: a computer installing an
+/// app over Wi-Fi starts another on the reader. So the same moment is also
+/// held across processes, by the kernel's lock on a file beside the catalog.
 static SWAPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn swapping() -> std::sync::MutexGuard<'static, ()> {
-    SWAPPING
+fn swapping(root: &Path) -> Held {
+    let mutex = SWAPPING
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Held {
+        file: across_processes(root, SWAP_LOCK),
+        _mutex: Some(mutex),
+    }
+}
+
+/// Exclusive use of something on the reader, for as long as it is kept: by
+/// the threads of this process, and by every other process that asks.
+///
+/// The file is released before the mutex, so a thread of this process that
+/// was waiting on the mutex never finds the file still locked by the thread
+/// it waited for.
+pub struct Held {
+    file: Option<fs::File>,
+    _mutex: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        drop(self.file.take());
+    }
+}
+
+const SWAP_LOCK: &str = "swap.lock";
+const CATALOG_LOCK: &str = "catalog.lock";
+const WRITES_LOCK: &str = "writes.lock";
+
+/// The kernel's lock on one file beside the catalog, or nothing.
+///
+/// Nothing when the file cannot be made or locked: a card mounted read-only
+/// on a computer, a filesystem that keeps no locks, or Windows. Each of those
+/// has one writer at most, which is the only case where going on without the
+/// lock is the same as having it.
+fn across_processes(root: &Path, name: &str) -> Option<fs::File> {
+    let directory = cache_root(root);
+    fs::create_dir_all(&directory).ok()?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join(name))
+        .ok()?;
+    kobo_abi::lock_exclusive(&file).ok()?;
+    Some(file)
+}
+
+/// Held by whatever writes to the installed applications, from the first
+/// check to the last rename, so that two writers never work on one app's
+/// staged copy at once.
+///
+/// The session holds it for each install and removal it makes, and so does
+/// `kobod --apps` when a computer asks over Wi-Fi. A listing does not take
+/// it, so the launcher is never held behind a download.
+#[must_use]
+pub fn writing(root: &Path) -> Held {
+    Held {
+        file: across_processes(root, WRITES_LOCK),
+        _mutex: None,
+    }
 }
 
 fn recover_interrupted_transaction(
@@ -1298,7 +1374,7 @@ fn recover_interrupted_transaction(
     id: &str,
     key: &Ed25519PublicKey,
 ) -> Result<(), DeviceError> {
-    let _alone = swapping();
+    let _alone = swapping(root);
     let apps = apps_root(root);
     let current = apps.join(id);
     let removed = apps.join(format!("{id}.removed"));
@@ -1379,7 +1455,7 @@ fn read_installed_or_kept(
         // With none, the failure is the answer.
         Err(failure) => {
             let restored = {
-                let _alone = swapping();
+                let _alone = swapping(root);
                 restore_kept_copy(root, id, key)
             };
             match restored {
@@ -1421,7 +1497,7 @@ fn stage_and_swap(
     sync_directory(&apps)?;
     // From here until the new version is in place the live folder may be
     // missing, so nothing looks for an interrupted swap meanwhile.
-    let _alone = swapping();
+    let _alone = swapping(root);
     remove_directory(&previous)?;
     let retired = if safe_directory(&current)? {
         rename_synced(&current, &previous, &apps)?;
@@ -1456,12 +1532,19 @@ fn write_catalog_cache(root: &Path, json: &[u8], signature: &[u8]) -> Result<(),
 /// arrive together, and a read can fall between a swap's two renames. Only
 /// the writing is held: the fetch that came before it waits on the network
 /// and holds nothing.
+///
+/// A refresh asked for by a computer over Wi-Fi runs in a process of its
+/// own, so this is held across processes too.
 static CATALOG_SWAPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn catalog_swapping() -> std::sync::MutexGuard<'static, ()> {
-    CATALOG_SWAPPING
+fn catalog_swapping(root: &Path) -> Held {
+    let mutex = CATALOG_SWAPPING
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Held {
+        file: across_processes(root, CATALOG_LOCK),
+        _mutex: Some(mutex),
+    }
 }
 
 fn write_channel_catalog_cache(
@@ -1470,7 +1553,7 @@ fn write_channel_catalog_cache(
     json: &[u8],
     signature: &[u8],
 ) -> Result<(), DeviceError> {
-    let _alone = catalog_swapping();
+    let _alone = catalog_swapping(root);
     let store = cache_root(root);
     fs::create_dir_all(&store).map_err(|_| DeviceError::Backend)?;
     sync_directory(root)?;
@@ -1803,6 +1886,44 @@ mod tests {
             std::env::temp_dir().join(format!("cobalt-app-store-{}-{name}", std::process::id()));
         let _ignored = fs::remove_dir_all(&root);
         root
+    }
+
+    // The lock is the kernel's, and a second open of the same file is a
+    // second holder to it, which is what a process started over SSH is to
+    // the session. Two threads with a file each stand in for the two.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_writer_waits_until_the_first_has_let_go() {
+        let root = root();
+        let first = writing(&root);
+        assert!(first.file.is_some(), "the lock file could not be locked");
+        let (said, heard) = std::sync::mpsc::channel();
+        let second_root = root.clone();
+        let second = std::thread::spawn(move || {
+            let held = writing(&second_root);
+            said.send(held.file.is_some()).expect("send");
+        });
+        assert!(heard
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err());
+        drop(first);
+        assert_eq!(
+            heard.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true)
+        );
+        second.join().expect("second writer");
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_card_that_cannot_be_written_goes_on_without_the_lock() {
+        let root = root();
+        fs::create_dir_all(&root).expect("root");
+        // A file where the store's folder would be is what a card mounted
+        // read-only amounts to here: the lock file cannot be made.
+        fs::write(root.join("store"), b"not a folder").expect("blocker");
+        assert!(writing(&root).file.is_none());
+        let _ignored = fs::remove_dir_all(root);
     }
 
     fn release(seed: &[u8; 32]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
