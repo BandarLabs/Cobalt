@@ -397,7 +397,7 @@ const SAFARI_SCRIPT: &str = include_str!("clip_safari.sh");
 /// always starts the current release, when there is one beside this
 /// program's release folder. A release folder's own command stops being the
 /// current one at the next update.
-fn lasting_command(kobo: &Path) -> PathBuf {
+pub(crate) fn lasting_command(kobo: &Path) -> PathBuf {
     kobo.parent()
         .and_then(Path::parent)
         .and_then(Path::parent)

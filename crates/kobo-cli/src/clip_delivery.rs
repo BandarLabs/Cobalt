@@ -658,6 +658,9 @@ pub struct Waiting {
     pub(crate) digest: Option<String>,
     /// The page an article was made from.
     pub url: Option<String>,
+    /// The version of the kobo that put it in the queue. None for one kept
+    /// before queued things said so.
+    pub(crate) written_by: Option<String>,
 }
 
 impl Waiting {
@@ -697,6 +700,9 @@ impl Waiting {
         if let Some(url) = &self.url {
             record = record.set("url", url.as_str());
         }
+        if let Some(version) = &self.written_by {
+            record = record.set("written_by", version.as_str());
+        }
         record.build().to_json()
     }
 }
@@ -730,6 +736,7 @@ pub fn enqueue(queue: &Path, article: &Article, reader: Option<&str>) -> Result<
             .url
             .as_deref()
             .map(crate::sent_history::kept_address),
+        written_by: Some(VERSION.to_owned()),
     };
     write_whole(&waiting.file(queue), &article.epub)?;
     write_whole(
@@ -806,6 +813,7 @@ pub fn enqueue_book(queue: &Path, book: KeptBook<'_>) -> Result<Kept, String> {
         reader: book.reader.map(str::to_owned),
         digest: Some(book.digest.to_owned()),
         url: None,
+        written_by: Some(VERSION.to_owned()),
     };
     let file = waiting.file(queue);
     let partial = file.with_extension("writing");
@@ -867,6 +875,7 @@ pub fn waiting(queue: &Path) -> Vec<Waiting> {
                 reader: text("reader"),
                 digest: text("sha256"),
                 url: text("url"),
+                written_by: text("written_by"),
             };
             // A record without its file is a write that never finished, or
             // one whose file somebody took away; either way there is
@@ -951,7 +960,8 @@ pub struct Report {
     /// How many are still waiting.
     pub waiting: usize,
     /// How many of those are waiting for a different reader than this one,
-    /// which is not a problem and is not reported as one.
+    /// or for a newer kobo than this one, neither of which is a problem or
+    /// reported as one.
     pub elsewhere: usize,
     /// How many of those were sent to a reader by name and waited because
     /// this reader was not asked who it is. It may be the very reader they
@@ -995,6 +1005,28 @@ impl Report {
     pub fn landed_words(&self) -> String {
         things_word(self.delivered.len().saturating_sub(self.books), self.books)
     }
+}
+
+/// This kobo's version, as each thing it puts in the queue records it.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Whether this kobo may send `entry` at all, whichever reader it reaches.
+///
+/// A window that stays open through an update keeps running the kobo it
+/// came with, and both it and the newer kobo the update put in place work the
+/// same queue. The older one sends a thing as its own version knows how, and
+/// that is not always what the newer one promised when it kept it. An older
+/// window once took a batch of articles kept to replace the copies on the
+/// reader, found those copies there, and let every one of them go as already
+/// delivered, so none arrived. A thing kept by a newer kobo is left for one
+/// that knows what it meant. A version that does not read is newer than any
+/// this kobo knows of. Things kept before records said who kept them are
+/// sent as they always were.
+fn sendable_here(entry: &Waiting) -> bool {
+    entry
+        .written_by
+        .as_deref()
+        .is_none_or(|writer| kobo_app_store::cobalt_version_at_least(VERSION, writer))
 }
 
 /// Which of the things waiting a sync may take.
@@ -1127,6 +1159,10 @@ pub(crate) fn sync_only(
     let queued = in_sending_order(waiting(queue));
     let mut left = queued.len();
     for entry in &queued {
+        if !sendable_here(entry) {
+            report.elsewhere += 1;
+            continue;
+        }
         if !addressed.takes(entry) {
             if entry.reader.is_some() && addressed.serial.is_none() {
                 report.unconfirmed += 1;
@@ -1397,7 +1433,7 @@ impl Drop for Claim {
         let marker = &self.marker;
         let id = &self.id;
         guarded(queue, || {
-            if claim_token(marker).is_some_and(|(held, _)| &held == id) {
+            if claim_token(marker).is_some_and(|held| &held.id == id) {
                 let _ = fs::remove_file(marker.join(TOKEN));
                 let _ = fs::remove_dir(marker);
             }
@@ -1428,27 +1464,76 @@ fn guarded<T>(queue: &Path, work: impl FnOnce() -> T) -> Option<T> {
     Some(done)
 }
 
-/// The name and expiry in a claim's token, when it has one that reads.
-fn claim_token(marker: &Path) -> Option<(String, u64)> {
+/// What a claim's token says: whose it is, by its name and the process
+/// that made it, and the moment it may be taken over.
+struct Token {
+    id: String,
+    expires: u64,
+    pid: Option<u32>,
+}
+
+/// The token in a claim, when it has one that reads.
+fn claim_token(marker: &Path) -> Option<Token> {
     let text = fs::read_to_string(marker.join(TOKEN)).ok()?;
     let value = |key: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
             .map(str::trim)
     };
-    Some((value("id")?.to_owned(), value("expires")?.parse().ok()?))
+    Some(Token {
+        id: value("id")?.to_owned(),
+        expires: value("expires")?.parse().ok()?,
+        pid: value("pid").and_then(|pid| pid.parse().ok()),
+    })
 }
 
 /// Whether the claim at `marker` may be taken over.
+///
+/// A claim is held for as long as its holder's sync could rightly take, which
+/// can be hours. A holder that has stopped, because the window it ran in was
+/// quit half way through a send, can never let its claim go, and waiting out
+/// those hours blocked every send from every other companion. So a claim
+/// whose process is gone from this computer is taken at once, and the expiry
+/// is left for the holders that cannot be asked about.
 ///
 /// A claim with no token that reads was made by a companion from before
 /// claims carried one, or is being made this moment, and is honoured for as
 /// long as the longest sync could still be running.
 fn claim_is_stale(marker: &Path) -> bool {
     match claim_token(marker) {
-        Some((_, expires)) => seconds_now() > expires,
+        Some(token) => seconds_now() > token.expires || token.pid.is_some_and(process_is_gone),
         None => age_of(marker).is_some_and(|age| age > UNMARKED_CLAIM),
     }
+}
+
+/// Whether no process with this number is running on this computer.
+///
+/// The kernel is asked through `kill -0`, which sends nothing. Only its plain
+/// "no such process" counts as gone: a process another account runs refuses
+/// the signal and is still running, and a `kill` that could not be started
+/// says nothing either way. In every case but the first the claim waits for
+/// its expiry, because taking a running holder's claim sends what it is
+/// sending a second time, and waiting only costs time.
+#[cfg(unix)]
+fn process_is_gone(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|asked| {
+            !asked.status.success()
+                && String::from_utf8_lossy(&asked.stderr).contains("No such process")
+        })
+}
+
+/// Where there is no `kill` to ask, every holder is taken to be running and
+/// its claim is honoured until its expiry, as it was before processes were
+/// asked about at all.
+#[cfg(not(unix))]
+fn process_is_gone(_pid: u32) -> bool {
+    false
 }
 
 fn age_of(path: &Path) -> Option<Duration> {
@@ -2439,6 +2524,67 @@ mod tests {
         let _ = fs::remove_dir_all(&queue);
     }
 
+    /// Rewrites the record of the thing queued as `id` as if the kobo of
+    /// `version` had kept it, or one from before records said.
+    fn kept_by(queue: &Path, id: &str, version: Option<&str>) {
+        let mut kept = waiting(queue)
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .expect("it waits");
+        kept.written_by = version.map(str::to_owned);
+        fs::write(queue.join(format!("{id}.json")), kept.record()).expect("its record");
+    }
+
+    #[test]
+    fn everything_kept_says_which_kobo_kept_it() {
+        let queue = scratch("written-by");
+        enqueue(&queue, &article("Tides"), None).expect("queued");
+        keep_book(&queue, "Novel.epub", 10, None);
+        let found = waiting(&queue);
+        assert_eq!(found.len(), 2);
+        for entry in found {
+            assert_eq!(entry.written_by.as_deref(), Some(VERSION));
+        }
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_thing_kept_by_a_newer_kobo_is_left_in_the_queue_for_it() {
+        let queue = scratch("kept-by-newer");
+        let newer = enqueue(&queue, &article("Newer"), None).expect("queued");
+        kept_by(&queue, &newer.id, Some("999.0.0"));
+        let unread = enqueue(&queue, &article("Unread"), None).expect("queued");
+        kept_by(&queue, &unread.id, Some("1.0.0-next"));
+        enqueue(&queue, &article("Ours"), None).expect("queued");
+        let mut tried = Vec::new();
+        let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
+            tried.push(article.title.clone());
+            Ok(Saved::Already(article.file_name.clone()))
+        });
+        assert_eq!(tried, ["Ours"], "neither was sent nor let go");
+        assert_eq!((report.waiting, report.elsewhere), (2, 2));
+        assert_eq!(report.problem, None, "a newer kobo will send them");
+        let left: Vec<_> = waiting(&queue).into_iter().map(|w| w.title).collect();
+        assert_eq!(left, ["Newer", "Unread"]);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_thing_kept_by_this_kobo_an_older_one_or_one_from_before_is_sent() {
+        let queue = scratch("kept-by-older");
+        let older = enqueue(&queue, &article("Older"), None).expect("queued");
+        kept_by(&queue, &older.id, Some("0.3.1"));
+        let before = enqueue(&queue, &article("Before"), None).expect("queued");
+        kept_by(&queue, &before.id, None);
+        enqueue(&queue, &article("Ours"), None).expect("queued");
+        let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
+            Ok(Saved::New(article.file_name.clone()))
+        });
+        assert_eq!(report.delivered, ["Older", "Before", "Ours"]);
+        assert!(waiting(&queue).is_empty());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
     #[test]
     fn a_waiting_book_is_no_epub_a_companion_from_before_would_send_as_an_article() {
         let queue = scratch("book-suffix");
@@ -2698,6 +2844,62 @@ mod tests {
         drop(second);
         assert!(!queue.join(MARKER).exists());
         assert!(Claim::take(&queue, Duration::from_secs(60)).is_some());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    /// Leaves a claim on `queue` as process `pid` would have made it, held
+    /// for an hour from now.
+    fn claim_owned_by(queue: &Path, pid: u32) {
+        let marker = queue.join(MARKER);
+        fs::create_dir(&marker).expect("a claim folder");
+        fs::write(
+            marker.join(TOKEN),
+            format!(
+                "pid={pid}\nid=elsewhere\nexpires={}\n",
+                seconds_now() + 3600
+            ),
+        )
+        .expect("its token");
+    }
+
+    #[test]
+    fn a_claim_whose_owner_is_still_running_is_honoured_until_its_expiry() {
+        let queue = scratch("claim-owner-running");
+        claim_owned_by(&queue, std::process::id());
+        assert!(Claim::take(&queue, Duration::from_secs(60)).is_none());
+        let kept = enqueue(&queue, &article("On its way"), None).expect("queued");
+        assert!(remove(&queue, &kept.id).is_err());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_whose_owner_has_exited_is_taken_at_once() {
+        let queue = scratch("claim-owner-exited");
+        let mut gone = std::process::Command::new("true")
+            .spawn()
+            .expect("a process to outlive");
+        let pid = gone.id();
+        gone.wait().expect("it exited");
+        claim_owned_by(&queue, pid);
+        let taken = Claim::take(&queue, Duration::from_secs(60)).expect("taken over");
+        assert_eq!(
+            claim_token(&taken.marker).and_then(|token| token.pid),
+            Some(std::process::id())
+        );
+        drop(taken);
+        assert!(!queue.join(MARKER).exists());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_held_by_a_process_this_account_cannot_signal_is_still_honoured() {
+        // The first process runs as the system and refuses an ordinary
+        // account's signal, which says it is running, not that it is gone.
+        let queue = scratch("claim-owner-other-account");
+        claim_owned_by(&queue, 1);
+        assert!(Claim::take(&queue, Duration::from_secs(60)).is_none());
         let _ = fs::remove_dir_all(&queue);
     }
 
