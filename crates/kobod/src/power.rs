@@ -343,9 +343,10 @@ pub enum InPlace {
     /// Earlier sleeps kept ending with nobody there, so this session stopped
     /// trusting them.
     Spent,
-    /// A terminal is open. Its programs would be frozen mid-command, and the
-    /// shell's own guard against sleep is not overruled here, even by the
-    /// power button, which may still hand the reader back.
+    /// A terminal is open. Its programs would be frozen mid-command, so the
+    /// kernel is not put to sleep under them. The runtime rests the reader
+    /// instead when the owner presses the power button: handing it back was
+    /// a restart, which ended those programs for good.
     Terminal,
     /// The battery does not say it is discharging. Suspending a `MediaTek`
     /// reader on a cable is reported to hang its kernel, and a full battery
@@ -440,10 +441,11 @@ pub fn may_sleep_in_place(
     }
 }
 
-/// How soon after waking a press of the power button is taken to be the
-/// press that woke it. The kernel reports that press only once it is awake,
-/// and read as an ordinary press its release would put the reader straight
-/// back to sleep.
+/// How soon after waking a press of the power button is taken to be part of
+/// waking it. The kernel reports the press that woke it only once it is
+/// awake, and read as an ordinary press its release would put the reader
+/// straight back to sleep. A second press this soon is the same owner, who
+/// pressed, saw the sleeping picture still there, and pressed again.
 pub const WAKING_PRESS_MILLIS: u64 = 2_000;
 
 /// How long a reader that woke with nobody there stays awake before it
@@ -472,6 +474,9 @@ pub enum Again {
 #[derive(Debug, Default)]
 pub struct WakeWatch {
     woke_at: Option<u64>,
+    /// When the reader last woke, kept after the owner has been seen, for
+    /// telling which presses of the power button belong to that wake.
+    last_woke: Option<u64>,
     owner_seen: bool,
     unexpected: u32,
 }
@@ -479,17 +484,24 @@ pub struct WakeWatch {
 impl WakeWatch {
     pub fn woke(&mut self, now: u64) {
         self.woke_at = Some(now);
+        self.last_woke = Some(now);
         self.owner_seen = false;
     }
 
-    /// Whether a press of the power button at `now` is the one that woke the
-    /// reader, to be spent on waking it. Only the first press counts, so a
-    /// second press soon after is an ordinary one.
+    /// Whether a press of the power button at `now` belongs to waking the
+    /// reader, to be spent on that.
+    ///
+    /// Every press inside the window counts, not only the first, and whether
+    /// or not the owner has been seen some other way. Counting only the
+    /// first made the second press of an owner who thought the first had
+    /// done nothing an ordinary one, so the reader went back to sleep as
+    /// they looked at it. And a cover being opened was the owner seen, so
+    /// the press that followed it was ordinary too: opening the cover and
+    /// pressing the button put the reader to sleep.
     pub fn waking_press(&mut self, now: u64) -> bool {
-        let waking = !self.owner_seen
-            && self
-                .woke_at
-                .is_some_and(|at| now.saturating_sub(at) < WAKING_PRESS_MILLIS);
+        let waking = self
+            .last_woke
+            .is_some_and(|at| now.saturating_sub(at) < WAKING_PRESS_MILLIS);
         if waking {
             self.owner();
         }
@@ -800,17 +812,32 @@ mod tests {
     }
 
     #[test]
-    fn the_press_that_woke_the_reader_is_spent_on_waking_it_and_the_next_is_not() {
+    fn every_press_soon_after_a_wake_is_spent_on_waking_and_a_later_one_is_not() {
         let mut watch = WakeWatch::default();
         assert!(!watch.waking_press(10), "no wake, no waking press");
         watch.woke(1_000);
         assert!(watch.waking_press(1_300));
+        assert_eq!(watch.due(1_400), None, "the owner is there");
         assert!(
-            !watch.waking_press(1_600),
-            "a second press is the owner's own"
+            watch.waking_press(1_600),
+            "a second press this soon is the same owner, still waking it"
+        );
+        assert!(
+            !watch.waking_press(1_000 + WAKING_PRESS_MILLIS),
+            "a press after that is the owner's own"
         );
         watch.woke(5_000);
         assert!(!watch.waking_press(5_000 + WAKING_PRESS_MILLIS));
+    }
+
+    #[test]
+    fn a_press_after_the_cover_was_opened_still_belongs_to_the_wake() {
+        let mut watch = WakeWatch::default();
+        watch.woke(1_000);
+        // The cover is seen before the press that came with it.
+        watch.owner();
+        assert_eq!(watch.due(1_100), None);
+        assert!(watch.waking_press(1_200));
     }
 
     #[test]

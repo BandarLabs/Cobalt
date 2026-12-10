@@ -4413,6 +4413,10 @@ fn wait_for_device(arguments: &[String]) -> Result<(), String> {
 /// the host and the runtime for the device: a common constant would mean one
 /// crate depending on the other for a string neither owns.
 const DEVICE_TRACE_LOG: &str = "/mnt/onboard/.kobo-blackbox.log";
+/// Where the runtime's journal lands on the device: the few dated lines
+/// every session writes about sleeping, waking and ending, kept across
+/// sessions and restarts. Named here for the same reason as the trace.
+const DEVICE_JOURNAL_LOG: &str = "/mnt/onboard/.kobo-journal.log";
 /// The most trace lines a single `kobo logs` may print without `--lines`.
 const DEFAULT_TRACE_LINES: u32 = 200;
 const MAXIMUM_TRACE_LINES: u32 = 10_000;
@@ -4437,6 +4441,11 @@ struct LogRequest<'a> {
 /// is a plain `tail -f` over the same bounded SSH session everything else
 /// uses, with output inherited rather than captured so lines appear as they
 /// happen rather than in one lump at the end.
+///
+/// A reader that was never started with the trace on still has the journal,
+/// and that is read instead. It used to answer "no trace on this device
+/// yet", which is every reader but a developer's, and the readers people
+/// report restarts from are those.
 fn device_logs(arguments: &[String]) -> Result<(), String> {
     let request = parse_logs(arguments)?;
     let remote = format!("root@{}", request.host);
@@ -4465,17 +4474,7 @@ fn device_logs(arguments: &[String]) -> Result<(), String> {
             request.host
         );
     }
-    let script = format!(
-        "if [ ! -f {log} ]; then\n\
-         echo 'no trace on this device yet' >&2\n\
-         echo 'the runtime only writes one when started with KOBO_BLACKBOX=1' >&2\n\
-         exit 3\n\
-         fi\n\
-         exec tail -n {lines}{follow} {log}\n",
-        log = DEVICE_TRACE_LOG,
-        lines = request.lines,
-        follow = if request.follow { " -f" } else { "" },
-    );
+    let script = log_script(request.lines, request.follow);
     let mut command = remote_shell_command(&remote);
     command
         .stdin(Stdio::piped())
@@ -4499,12 +4498,34 @@ fn device_logs(arguments: &[String]) -> Result<(), String> {
     match status.code() {
         Some(0) | None => Ok(()),
         // The script's own refusal, already explained on stderr.
-        Some(3) => Err("no trace to read".to_owned()),
+        Some(3) => Err("no trace or journal to read".to_owned()),
         Some(code) => Err(unreachable_device(format!(
             "reading the trace from {} failed with status {code}",
             request.host
         ))),
     }
+}
+
+/// What the reader's shell runs for `kobo logs`: the trace where there is
+/// one, the journal where there is not, and a refusal that says what would
+/// write either where there is neither.
+fn log_script(lines: u32, follow: bool) -> String {
+    format!(
+        "if [ -f {trace} ]; then\n\
+         exec tail -n {lines}{follow} {trace}\n\
+         fi\n\
+         if [ -f {journal} ]; then\n\
+         echo 'no trace on this device; reading the journal {journal} instead' >&2\n\
+         exec tail -n {lines}{follow} {journal}\n\
+         fi\n\
+         echo 'no trace and no journal on this device yet' >&2\n\
+         echo 'the runtime writes a trace only when started with KOBO_BLACKBOX=1' >&2\n\
+         echo 'and a journal from the first session of a version that has one' >&2\n\
+         exit 3\n",
+        trace = DEVICE_TRACE_LOG,
+        journal = DEVICE_JOURNAL_LOG,
+        follow = if follow { " -f" } else { "" },
+    )
 }
 
 /// How long a one-off command is given before the connection is abandoned.
@@ -4633,7 +4654,9 @@ fn signal_of(_status: ExitStatus) -> u8 {
 fn parse_logs(arguments: &[String]) -> Result<LogRequest<'_>, String> {
     const USAGE: &str =
         "usage: kobo logs --device <host> [--follow|-f] [--dump|-d] [--lines|-t <count>] \
-         [--clear|-c]";
+         [--clear|-c]\n\
+         \x20      Prints the runtime's trace, or on a reader with no trace its journal:\n\
+         \x20      the dated lines every session writes about sleeping, waking and ending.";
     let (host, mut rest) = match arguments {
         [device, host, rest @ ..] if is_device_flag(device) => (host.as_str(), rest),
         _ => return Err(USAGE.to_owned()),

@@ -141,6 +141,19 @@ const DRIVER_SETTINGS: [&str; 3] = ["rtw_country_code", "reg_alpha2", "mod_para"
 /// driver does not say.
 const NXP_CONFIGURATION: &str = "mod_para=nxp/wifi_mod_para_sd8987.conf";
 
+/// The shortest time asleep that counts as having slept.
+///
+/// The kernel takes the request, starts to suspend and can be woken again
+/// before it has finished: by a radio that was not as far down as it read,
+/// most of all, which wakes this chip within milliseconds. The write then
+/// returns as if the reader had slept. Taken at its word, that put the
+/// session's screen back up with the light on, waited a quarter of a minute
+/// for an owner who was not there, and went through the whole of going to
+/// sleep again, twenty times over before the session gave up. A sleep this
+/// short is nobody waking the reader: an owner's press is found waiting in
+/// the queue before the next attempt and ends the sleep there.
+pub const SHORTEST_SLEEP: Duration = Duration::from_secs(1);
+
 #[derive(Debug)]
 pub enum SleepError {
     /// The deep-sleep flag could not be set, so nothing was attempted.
@@ -149,6 +162,8 @@ pub enum SleepError {
     Interrupted,
     /// Every attempt was refused. Carries how many and the last refusal.
     Refused { attempts: u32, last: io::Error },
+    /// The kernel took every attempt and each time was awake again at once.
+    Bounced { attempts: u32 },
 }
 
 impl std::fmt::Display for SleepError {
@@ -159,6 +174,11 @@ impl std::fmt::Display for SleepError {
             Self::Refused { attempts, last } => write!(
                 formatter,
                 "the kernel refused to sleep {attempts} times, last with: {last}"
+            ),
+            Self::Bounced { attempts } => write!(
+                formatter,
+                "the kernel woke at once {attempts} times{}",
+                last_wake_reason().map_or_else(String::new, |reason| format!(" ({reason})"))
             ),
         }
     }
@@ -318,15 +338,30 @@ impl KernelSleep {
             let since_boot = self.since_boot();
             let started = Instant::now();
             match fs::write(self.power.join("state"), "mem") {
-                Ok(()) => return Ok(asleep(since_boot, self.since_boot(), started.elapsed())),
+                Ok(()) => {
+                    let woke = self.since_boot();
+                    let asleep = asleep(since_boot, woke, started.elapsed());
+                    // Only where the boot clock was read both times: without
+                    // it the sleep's length is not known, and an unknown
+                    // length is taken as a sleep.
+                    let bounced = since_boot.is_some() && woke.is_some() && asleep < SHORTEST_SLEEP;
+                    if !bounced {
+                        return Ok(asleep);
+                    }
+                    if attempt >= attempts {
+                        return Err(SleepError::Bounced { attempts });
+                    }
+                }
                 Err(last) if attempt >= attempts => {
                     return Err(SleepError::Refused { attempts, last })
                 }
-                Err(_) => {
-                    attempt += 1;
-                    wait(RETRY_AFTER);
-                }
+                Err(_) => {}
             }
+            // After a bounce as after a refusal: the charger driver refuses
+            // an attempt made within a second of the last resume, and a
+            // bounce is a resume.
+            attempt += 1;
+            wait(RETRY_AFTER);
         }
     }
 
@@ -337,6 +372,67 @@ impl KernelSleep {
         let seconds = text.split_whitespace().next()?.parse::<f64>().ok()?;
         Duration::try_from_secs_f64(seconds).ok()
     }
+}
+
+/// Where the kernel's own log is read, one record to a read.
+const KERNEL_LOG: &str = "/dev/kmsg";
+
+/// How long reading the kernel's log for its last wake may take. The log is
+/// a ring of a few thousand records and reading it takes milliseconds; the
+/// limit is for a log something else is writing as fast as it is read.
+const KERNEL_LOG_LIMIT: Duration = Duration::from_millis(250);
+
+/// What the kernel says woke it last, in its own words, or `None` where it
+/// does not say or its log cannot be read.
+///
+/// The `MediaTek` kernel writes one line after every resume, "wake up by"
+/// and a name: the power key and cover share one, the radio chip has
+/// another, the charger and the clock theirs. It is the only place the
+/// reason is recorded, and it is what tells a reader woken by its owner from
+/// one woken by a radio that was never quite off. Read only to be written
+/// into the session's log, so nothing depends on its wording.
+#[must_use]
+pub fn last_wake_reason() -> Option<String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // Without this a read at the end of the log waits for the next record.
+    #[cfg(target_os = "linux")]
+    const DO_NOT_WAIT: i32 = 0o4000;
+    #[cfg(not(target_os = "linux"))]
+    const DO_NOT_WAIT: i32 = 0x0004;
+    let mut log = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(DO_NOT_WAIT)
+        .open(KERNEL_LOG)
+        .ok()?;
+    let started = Instant::now();
+    let mut record = [0_u8; 8192];
+    let mut last = None;
+    while started.elapsed() < KERNEL_LOG_LIMIT {
+        match log.read(&mut record) {
+            Ok(0) => break,
+            Ok(read) => {
+                if let Some(reason) = wake_reason_in(&String::from_utf8_lossy(&record[..read])) {
+                    last = Some(reason);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            // A record overwritten while it was being read: the next read
+            // starts from the oldest one still there.
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {}
+            Err(_) => break,
+        }
+    }
+    last
+}
+
+/// The wake the kernel names in one record of its log, if it names one. A
+/// record is its priority, sequence and time, a semicolon, then the text.
+fn wake_reason_in(record: &str) -> Option<String> {
+    let text = record.split_once(';').map_or(record, |(_, text)| text);
+    let line = text.lines().next()?;
+    let at = line.find("wake up by")?;
+    Some(line[at..].trim().to_owned())
 }
 
 /// How long the kernel slept: the boot clock's advance less the monotonic
@@ -960,6 +1056,48 @@ mod tests {
             fs::read_to_string(root.join("power/state-extended")).unwrap(),
             "0"
         );
+    }
+
+    #[test]
+    fn a_kernel_that_wakes_at_once_is_asked_again_and_then_given_up_as_bounced() {
+        let root = root("bounced");
+        let sleep = kernel(&root, "freeze mem").expect("a kernel");
+        // A boot clock that does not move across the write is a sleep of no
+        // length at all.
+        fs::write(root.join("uptime"), "400.00 12.00\n").expect("a boot clock");
+        let mut waited = Vec::new();
+        let mut asked = 0;
+        let outcome = sleep.enter(
+            |pause| waited.push(pause),
+            || {
+                asked += 1;
+                false
+            },
+        );
+        assert!(matches!(
+            outcome,
+            Err(SleepError::Bounced { attempts: ATTEMPTS })
+        ));
+        assert_eq!(asked, ATTEMPTS);
+        assert!(waited[1..].iter().all(|pause| *pause == RETRY_AFTER));
+        assert_eq!(
+            fs::read_to_string(root.join("power/state-extended")).unwrap(),
+            "0"
+        );
+    }
+
+    #[test]
+    fn the_kernels_wake_is_read_from_one_record_of_its_log() {
+        assert_eq!(
+            wake_reason_in("6,2417,88123456,-;[SPM] wake up by R12_EINT_EVENT_B, timer_out = 12\n")
+                .as_deref(),
+            Some("wake up by R12_EINT_EVENT_B, timer_out = 12")
+        );
+        assert_eq!(
+            wake_reason_in("6,2418,88123999,-;PM: resume of devices complete\n SUBSYSTEM=x\n"),
+            None
+        );
+        assert_eq!(wake_reason_in(""), None);
     }
 
     #[test]

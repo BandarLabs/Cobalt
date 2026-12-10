@@ -817,6 +817,38 @@ fn secret_files_accept_raw_and_assignment_forms() {
 }
 
 #[test]
+fn a_reader_with_no_trace_has_its_journal_read_instead() {
+    use std::fs;
+    let scratch = std::env::temp_dir().join(format!("kobo-log-script-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).expect("a scratch folder");
+    let trace = scratch.join("trace.log");
+    let journal = scratch.join("journal.log");
+    let script = super::log_script(2, false)
+        .replace(super::DEVICE_TRACE_LOG, &trace.to_string_lossy())
+        .replace(super::DEVICE_JOURNAL_LOG, &journal.to_string_lossy());
+    let run = || {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .output()
+            .expect("a shell to run the script")
+    };
+    // Neither: the refusal the caller reads as nothing to show.
+    assert_eq!(run().status.code(), Some(3));
+    // A journal alone is read, and only its last lines.
+    fs::write(&journal, "one\ntwo\nthree\n").expect("a journal");
+    let read = run();
+    assert_eq!(read.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&read.stdout), "two\nthree\n");
+    assert!(String::from_utf8_lossy(&read.stderr).contains("reading the journal"));
+    // A trace is what a developer asked for, so it wins.
+    fs::write(&trace, "tap\n").expect("a trace");
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "tap\n");
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+#[test]
 fn a_log_request_reads_the_way_adb_logcat_does() {
     let arguments = |parts: &[&str]| {
         parts
