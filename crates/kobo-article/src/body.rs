@@ -157,7 +157,7 @@ const COOKIE_NOTICES: [&str; 11] = [
 
 /// Whole lines a page puts between paragraphs that say nothing about the
 /// story. Compared lowercased, without trailing punctuation.
-const FURNITURE_LINES: [&str; 32] = [
+const FURNITURE_LINES: [&str; 34] = [
     "advertisement",
     "advertisements",
     "ad",
@@ -176,6 +176,7 @@ const FURNITURE_LINES: [&str; 32] = [
     "copy link",
     "press enter or click to view image in full size",
     "click to enlarge",
+    "click on slides to enlarge",
     "click to expand",
     "tap to enlarge",
     "enlarge this image",
@@ -190,6 +191,7 @@ const FURNITURE_LINES: [&str; 32] = [
     "after newsletter promotion",
     "skip to content",
     "skip to main content",
+    "read more",
 ];
 
 /// Phrases in which a publication asks its own reader to pay or sign up.
@@ -368,8 +370,9 @@ const ICON_WINDOW_SHARE: u32 = 15;
 /// How a line pointing at another story starts. Such a line is left out only
 /// when it is mostly link, so a sentence that starts "Related: the tide" and
 /// goes on in prose is kept. A link to the story read aloud points away
-/// from the book the same way.
-const ELSEWHERE_PREFIXES: [&str; 10] = [
+/// from the book the same way, and so does a link to the next page of a
+/// piece served in pages, which the book has already joined.
+const ELSEWHERE_PREFIXES: [&str; 11] = [
     "read more",
     "read also",
     "also read",
@@ -380,6 +383,7 @@ const ELSEWHERE_PREFIXES: [&str; 10] = [
     "don't miss",
     "most read",
     "listen to this",
+    "next:",
 ];
 
 /// Attributes a lazy page writes its real picture into.
@@ -547,6 +551,8 @@ pub fn rebuild(
     tidy(&mut body.nodes);
     caption_lone_pictures(&mut body.nodes, &body.pictures);
     drop_pull_quotes(&mut body.nodes);
+    drop_repeated_lines(&mut body.nodes);
+    drop_furniture_figures(&mut body.nodes);
     let header = drop_header_lines(&mut body.nodes, byline, dek);
     body.dateline = header.dateline;
     body.credit = header.credit;
@@ -562,6 +568,10 @@ const PULL_QUOTE_WORDS: usize = 6;
 
 /// The longest a pull quote is, in letters: a sentence or two.
 const PULL_QUOTE_LETTERS: usize = 300;
+
+/// The longest a pull quote set apart as a heading or a figure is, in
+/// letters: such a box may hold a longer passage.
+const SET_APART_QUOTE_LETTERS: usize = 600;
 
 /// How many blocks either side of a pull quote are looked through for the
 /// paragraph it was lifted from.
@@ -588,6 +598,13 @@ fn spoken_words(nodes: &[Node]) -> String {
 /// paragraph then says again, word for word. A short block whose words all
 /// stand, in order, in a longer paragraph a block or two away is that
 /// sentence a second time.
+///
+/// A page may instead set the quote as a heading, or as a figure with no
+/// picture, and float it wherever it fits, pages away from its paragraph:
+/// an essay's quotes came out as headings of thirty words. A heading or a
+/// figure of words alone that says a sentence of the story's paragraphs,
+/// wherever they are, is that quote. A paragraph is only ever compared
+/// with its neighbours, since a writer may repeat a line on purpose.
 fn drop_pull_quotes(nodes: &mut Vec<Node>) {
     let said: Vec<Option<String>> = nodes
         .iter()
@@ -595,6 +612,10 @@ fn drop_pull_quotes(nodes: &mut Vec<Node>) {
             Node::Element(element) if matches!(element.name, "p" | "blockquote") => {
                 Some(spoken_words(&element.children))
             }
+            _ if is_set_apart(node) => match node {
+                Node::Element(element) => Some(spoken_words(&element.children)),
+                _ => None,
+            },
             _ => None,
         })
         .collect();
@@ -603,17 +624,29 @@ fn drop_pull_quotes(nodes: &mut Vec<Node>) {
         let Some(quote) = quote else {
             continue;
         };
+        let apart = is_set_apart(&nodes[at]);
         let words = quote.split_whitespace().count();
         let letters = quote.chars().filter(|c| !c.is_whitespace()).count();
-        if words < PULL_QUOTE_WORDS || letters > PULL_QUOTE_LETTERS {
+        let longest = if apart {
+            SET_APART_QUOTE_LETTERS
+        } else {
+            PULL_QUOTE_LETTERS
+        };
+        if words < PULL_QUOTE_WORDS || letters > longest {
             continue;
         }
-        let near = at.saturating_sub(PULL_QUOTE_REACH)..(at + PULL_QUOTE_REACH + 1).min(said.len());
+        let near = if apart {
+            0..said.len()
+        } else {
+            at.saturating_sub(PULL_QUOTE_REACH)..(at + PULL_QUOTE_REACH + 1).min(said.len())
+        };
         lifted[at] = near
-            .filter(|other| *other != at && !lifted[*other])
+            .filter(|other| *other != at && !lifted[*other] && !is_set_apart(&nodes[*other]))
             .any(|other| {
                 said[other].as_ref().is_some_and(|story| {
-                    story.len() > quote.len() && story.contains(quote.as_str())
+                    story.len() > quote.len()
+                        && (story.contains(quote.as_str())
+                            || (apart && abridged_from(quote, story)))
                 })
             });
     }
@@ -622,6 +655,40 @@ fn drop_pull_quotes(nodes: &mut Vec<Node>) {
         index += 1;
         !lifted[index - 1]
     });
+}
+
+/// Whether a quote says a passage of the story with words left out: all its
+/// words, in order, within a stretch of the story no more than twice its
+/// length. A magazine shortens the sentence it sets apart, "But education
+/// can produce illusory confidence" from "But education, even when done
+/// skillfully, can produce illusory confidence".
+fn abridged_from(quote: &str, story: &str) -> bool {
+    let quote: Vec<&str> = quote.split_whitespace().collect();
+    let story: Vec<&str> = story.split_whitespace().collect();
+    let Some(first) = quote.first() else {
+        return false;
+    };
+    let reach = quote.len() * 2;
+    story.iter().enumerate().any(|(start, word)| {
+        if word != first {
+            return false;
+        }
+        let mut wanted = quote.iter().skip(1).peekable();
+        for said in story.iter().skip(start + 1).take(reach - 1) {
+            if wanted.peek() == Some(&said) {
+                wanted.next();
+            }
+        }
+        wanted.peek().is_none()
+    })
+}
+
+/// Whether a block is set apart from the story's paragraphs: a heading, or
+/// a figure holding words and no picture.
+fn is_set_apart(node: &Node) -> bool {
+    matches!(node, Node::Element(element)
+        if (is_heading(element.name) && element.name != "h1")
+            || (element.name == "figure" && !has_picture(&element.children)))
 }
 
 /// The most words a line under a lone picture may have and be its caption.
@@ -706,6 +773,67 @@ fn caption_lone_pictures(nodes: &mut Vec<Node>, pictures: &[Picture]) {
         }
     }
     *nodes = placed;
+}
+
+/// How many times a short line has to stand in the body to be the page's
+/// own furniture rather than the story's.
+const REPEATED_LINE_TIMES: usize = 3;
+
+/// The most words a line said again and again may have to be furniture.
+const REPEATED_LINE_WORDS: usize = 15;
+
+/// Says once a short line a page sets again and again.
+///
+/// A magazine's piece spread over six pages ended each with "From the
+/// October 2005 issue", and the book joined the pages and said it six
+/// times. A line of a few words standing three times or more is said where
+/// it first stands. A line said twice may be a refrain, and is kept.
+fn drop_repeated_lines(nodes: &mut Vec<Node>) {
+    let said: Vec<Option<String>> = nodes
+        .iter()
+        .map(|node| match node {
+            Node::Element(element) if element.name == "p" => {
+                let words = spoken_words(&element.children);
+                let count = words.split_whitespace().count();
+                (PULL_QUOTE_WORDS..=REPEATED_LINE_WORDS)
+                    .contains(&count)
+                    .then_some(words)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut seen: Vec<&String> = Vec::new();
+    let mut keep = vec![true; nodes.len()];
+    for (at, line) in said.iter().enumerate() {
+        let Some(line) = line else {
+            continue;
+        };
+        let times = said.iter().flatten().filter(|other| *other == line).count();
+        if times >= REPEATED_LINE_TIMES {
+            keep[at] = !seen.contains(&line);
+            seen.push(line);
+        }
+    }
+    let mut index = 0;
+    nodes.retain(|_| {
+        index += 1;
+        keep[index - 1]
+    });
+}
+
+/// Leaves out a figure that holds no picture and only a line of the page's
+/// furniture: a newsletter's promotion set in a figure's box.
+fn drop_furniture_figures(nodes: &mut Vec<Node>) {
+    nodes.retain(|node| match node {
+        Node::Element(element) if element.name == "figure" && !has_picture(&element.children) => {
+            let mut line = String::new();
+            plain_text(&element.children, &mut line);
+            let key = line_key(&line);
+            !(FURNITURE_LINES.contains(&key.as_str())
+                || (line.len() <= PITCH_BYTES && is_a_pitch(&key)))
+        }
+        _ => true,
+    });
 }
 
 /// The most words a paragraph set wholly in bold may have to be taken for
@@ -4292,6 +4420,50 @@ mod tests {
         assert_eq!(
             out,
             "<p>Here is what I know about Harry Potter: nothing.</p>\n<p>Later a <strong>bold</strong> word stays.</p>\n"
+        );
+    }
+
+    #[test]
+    fn a_heading_that_says_a_passage_of_the_story_with_words_left_out_is_a_pull_quote() {
+        let out = written(&format!(
+            "<body><p>{PROSE}</p><h3>But education can produce illusory confidence in all of us</h3>\
+             <p>{PROSE}</p><p>{PROSE}</p><h3>Motivated reasoning</h3><p>{PROSE}</p>\
+             <p>But education, even when done skillfully, can produce illusory confidence in all of us, as studies of drivers show.</p>\
+             <figure><p>The harbour fills and empties with it, which is why the boats sit on the mud.</p></figure></body>"
+        ));
+        assert!(!out.contains("<h3>But education"), "{out}");
+        assert!(out.contains("<h3>Motivated reasoning</h3>"), "{out}");
+        assert!(
+            !out.contains("<figure>"),
+            "a figure of words lifted from the story goes too: {out}"
+        );
+        assert!(abridged_from(" a b c d ", " x a y b z c d w "));
+        assert!(!abridged_from(" a b c d ", " a x x x x x x x x b c d "));
+    }
+
+    #[test]
+    fn a_short_line_said_three_times_is_said_once_and_furniture_in_a_figure_goes() {
+        let line = "<p>From the October 2005 issue of the magazine</p>";
+        let out = written(&format!(
+            "<body><p>{PROSE}</p>{line}<p>{PROSE}</p>{line}<p>{PROSE}</p>{line}\
+             <figure><p>skip past newsletter promotion</p></figure><p>Read More</p><p>{PROSE}</p></body>"
+        ));
+        assert_eq!(
+            out.matches("From the October 2005 issue").count(),
+            1,
+            "{out}"
+        );
+        assert!(
+            !out.contains("newsletter") && !out.contains("Read More"),
+            "{out}"
+        );
+        let twice = written(&format!(
+            "<body><p>{PROSE}</p>{line}<p>{PROSE}</p>{line}</body>"
+        ));
+        assert_eq!(
+            twice.matches("From the October 2005 issue").count(),
+            2,
+            "a refrain said twice stays"
         );
     }
 }
