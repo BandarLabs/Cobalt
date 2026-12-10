@@ -2378,4 +2378,132 @@ mod tests {
             context.set_screen(screen);
         }
     }
+
+    /// The runtime an application's pictures are handed to, as far as a
+    /// picture's lifetime goes: the same bounded cache the reader keeps, with
+    /// the same rule for what falls out of it, and nothing said to the
+    /// application when something does.
+    fn hand_over(runtime: &mut kobo_ui::PictureCache, commands: Vec<Command>) {
+        for command in commands {
+            match command {
+                Command::PutPicture {
+                    handle,
+                    width,
+                    height,
+                    format,
+                    pixels,
+                } => {
+                    let _ = runtime.put_report_with(handle, width, height, format, pixels);
+                }
+                Command::DropPicture(handle) => runtime.remove(handle),
+                _ => {}
+            }
+        }
+    }
+
+    /// Carries the pipeline to a standstill against `runtime`, with a fresh
+    /// context per pass for the reason [`drain`] gives.
+    fn settle_against(view: &mut BookView, runtime: &mut kobo_ui::PictureCache) {
+        let mut passes = 0;
+        while let Some(task) = view.plating {
+            let mut context = Context::default();
+            let _ = view.woke(&mut context, task, &TaskOutcome::Completed(Vec::new()));
+            hand_over(runtime, context.take_commands());
+            passes += 1;
+            assert!(passes < 10_000, "the pipeline never came to rest");
+        }
+    }
+
+    /// An article the way a newspaper's long read arrives: a photograph every
+    /// few paragraphs, two dozen of them, each the width of the panel.
+    fn photographed(photographs: usize) -> Document {
+        let photograph = kobo_image::encode_png_grey(1072, 714, &vec![128; 1072 * 714])
+            .expect("a png of a photograph");
+        let mut blocks = prose(2);
+        let mut images = BTreeMap::new();
+        for index in 1..=photographs {
+            let name = format!("images/{index}.jpg");
+            blocks.push(Block::Picture {
+                name: name.clone(),
+                alt: "A photograph".to_owned(),
+                illustration: true,
+            });
+            blocks.extend(prose(3));
+            images.insert(name, photograph.clone());
+        }
+        Document {
+            blocks,
+            images,
+            ..Document::default()
+        }
+    }
+
+    /// The pictures on the page being read, and whether the runtime still
+    /// holds each one, drawing them as the panel would.
+    fn on_the_page(view: &BookView, runtime: &kobo_ui::PictureCache) -> Vec<(String, bool)> {
+        use kobo_ui::Pictures;
+        let reader = view.reader().expect("a book");
+        reader
+            .pictures_on_page()
+            .into_iter()
+            .map(|name| {
+                let handle = reader
+                    .picture_named(name)
+                    .expect("the picture was reserved")
+                    .handle;
+                (name.to_owned(), runtime.get(handle).is_some())
+            })
+            .collect()
+    }
+
+    /// An article of two dozen photographs draws the ones on the page being
+    /// read, forwards and back.
+    ///
+    /// The runtime holds eight megabytes of one application's pictures and
+    /// lets the least recently drawn fall out without saying so. A long read
+    /// clipped from a newspaper carried twenty-four photographs, which fitted
+    /// to the plate's box come to fourteen megabytes of greys. Every one was
+    /// decoded once, in the order the text named them, and its source thrown
+    /// away; the later ones pushed the earlier ones out, nothing ever sent
+    /// them again, and the article showed a white frame over every caption on
+    /// the Clara BW for as long as anybody cared to turn its pages.
+    #[test]
+    fn an_article_of_two_dozen_photographs_draws_the_ones_on_the_page_being_read() {
+        let mut runtime = kobo_ui::PictureCache::default();
+        let mut context = Context::default();
+        let mut view = BookView::new();
+        view.open(&mut context, photographed(24), Memory::default());
+        hand_over(&mut runtime, context.take_commands());
+        settle_against(&mut view, &mut runtime);
+
+        let mut seen = 0;
+        let turn = |view: &mut BookView, runtime: &mut kobo_ui::PictureCache, name: &str| {
+            let mut context = Context::default();
+            assert!(
+                view.act(&mut context, kobo_sdk::action_id(name)).is_some(),
+                "{name} was not answered"
+            );
+            hand_over(runtime, context.take_commands());
+            settle_against(view, runtime);
+        };
+        loop {
+            let page = view.reader().expect("a book").page_number();
+            for (name, held) in on_the_page(&view, &runtime) {
+                seen += 1;
+                assert!(held, "{name} on page {page} was left white");
+            }
+            if !view.reader().expect("a book").can_go_forward() {
+                break;
+            }
+            turn(&mut view, &mut runtime, kobo_read::action::FORWARD);
+        }
+        assert_eq!(seen, 24, "not every photograph was on a page");
+        while view.reader().expect("a book").page_number() > 1 {
+            turn(&mut view, &mut runtime, kobo_read::action::BACK);
+            let page = view.reader().expect("a book").page_number();
+            for (name, held) in on_the_page(&view, &runtime) {
+                assert!(held, "{name} on page {page} was left white on the way back");
+            }
+        }
+    }
 }
