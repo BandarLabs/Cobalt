@@ -623,6 +623,36 @@ fn store_failed(failure: &usb::Failure) -> Response {
     Response::refusal(status, reason, kind, &failure.said)
 }
 
+/// Asks a saved reader on Wi-Fi about its apps with `kobo apps`, and
+/// answers with what `shape` makes of the command's JSON.
+///
+/// The reader is the one named, and it has to be saved here: the name is
+/// put on a command line only once the store has it. The reader does the
+/// fetching, the checking and the writing, so nothing here holds the store
+/// lock a reader on the cable needs; a reader asked twice at once keeps its
+/// own writes apart.
+fn over_wifi(
+    shared: &Arc<Shared>,
+    named: &str,
+    words: &[&str],
+    question: bool,
+    shape: impl FnOnce(&Value) -> Result<Value, Response>,
+) -> Response {
+    let name = match wifi_reader(&shared.machine, Some(named), question) {
+        Ok(name) => name,
+        Err(refusal) => return refusal,
+    };
+    let mut line: Vec<String> = std::iter::once("apps")
+        .chain(words.iter().copied())
+        .map(str::to_owned)
+        .collect();
+    line.extend(["--json".to_owned(), "--reader".to_owned(), name]);
+    match companions::run_json(&shared.machine.program, &line).and_then(|data| shape(&data)) {
+        Ok(answer) => Response::ok(&answer),
+        Err(refusal) => refusal,
+    }
+}
+
 /// Refuses to start writing to a card that is mounted read-only.
 ///
 /// A reader's card comes up read-only when its filesystem was left dirty,
@@ -1314,6 +1344,21 @@ fn megabytes(bytes: u64) -> String {
 /// as the reader does at its next start, and there is no way to ask it not
 /// to. It changes nothing an owner chose and is the same whoever asks.
 fn installed_apps(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    if let Some(reader) = request.head.query("reader") {
+        return over_wifi(shared, &reader, &["installed"], true, |data| {
+            // Only a reader whose Cobalt can be asked gives the details. An
+            // older one still names its apps, which is not enough to offer
+            // an update against, and installing on it would be refused.
+            let entries = data.get("entries").ok_or_else(|| {
+                conflict(
+                    "too_old",
+                    "The Cobalt on this reader is too old to change its apps over Wi-Fi. \
+                     Update it from the reader's Settings, or plug the reader in.",
+                )
+            })?;
+            Ok(json!({ "apps": entries, "reader": data.get("reader") }))
+        });
+    }
     let volume = request.head.query("volume");
     with_installation(shared, volume.as_deref(), false, |installation| {
         let apps = installation.installed(&shared.machine.key)?;
@@ -1329,6 +1374,11 @@ fn catalog(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
+    if let Some(reader) = text(&body, "reader") {
+        return over_wifi(shared, reader, &["available"], false, |data| {
+            Ok(json!({ "apps": data.get("apps"), "reader": data.get("reader") }))
+        });
+    }
     with_installation(shared, text(&body, "volume"), true, |installation| {
         let machine = &shared.machine;
         let apps = installation.available(&machine.key, |url, most| (machine.fetch)(url, most))?;
@@ -1343,10 +1393,6 @@ fn install_apps(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
-    let reader = match named_reader(shared, text(&body, "volume")) {
-        Ok(reader) => reader,
-        Err(refusal) => return refusal,
-    };
     let ids: Option<Vec<String>> = body.get("ids").and_then(Value::as_array).and_then(|ids| {
         ids.iter()
             .map(|id| {
@@ -1359,17 +1405,34 @@ fn install_apps(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let Some(ids) = ids.filter(|ids| !ids.is_empty() && ids.len() <= MOST_APPS) else {
         return bad("Name the apps to install by their ids.");
     };
+    let title = if ids.len() == 1 {
+        "Installing an app"
+    } else {
+        "Installing apps"
+    };
+    // Over Wi-Fi the reader does the work and this runs the command that
+    // asks it to, as a job, so the window follows it as it follows one on
+    // the cable.
+    if let Some(reader) = text(&body, "reader") {
+        let name = match wifi_reader(&shared.machine, Some(reader), false) {
+            Ok(name) => name,
+            Err(refusal) => return refusal,
+        };
+        let mut line = vec!["apps".to_owned(), "install".to_owned()];
+        line.extend(ids);
+        line.extend(["--reader".to_owned(), name]);
+        return start_command(shared, Kind::Reader, title, None, line, None, || {});
+    }
+    let reader = match named_reader(shared, text(&body, "volume")) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
     if let Err(refusal) = card_takes_writes(shared, &reader) {
         return refusal;
     }
     let installation = match usb::Installation::on(&reader.volume) {
         Ok(installation) => installation,
         Err(error) => return conflict("no_cobalt", &error),
-    };
-    let title = if ids.len() == 1 {
-        "Installing an app"
-    } else {
-        "Installing apps"
     };
     let working = Arc::clone(shared);
     let started = shared.jobs.start(
@@ -1505,6 +1568,15 @@ fn remove_app(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let Some(id) = text(&body, "id").filter(|id| kobo_protocol::valid_app_id(id)) else {
         return bad("Name the app to remove by its id.");
     };
+    if let Some(reader) = text(&body, "reader") {
+        return over_wifi(shared, reader, &["remove", id], false, |data| {
+            Ok(json!({
+                "apps": data.get("apps"),
+                "removed": data.get("removed"),
+                "reader": data.get("reader"),
+            }))
+        });
+    }
     with_installation(shared, text(&body, "volume"), true, |installation| {
         let key = &shared.machine.key;
         let before = installation.installed(key)?;
