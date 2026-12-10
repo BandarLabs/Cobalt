@@ -203,6 +203,12 @@ impl Log {
         count
     }
 
+    /// How many days anything was read on.
+    #[must_use]
+    pub fn days_read(&self) -> usize {
+        self.days.values().filter(|day| day.any()).count()
+    }
+
     /// The best day on record, and which day it was.
     #[must_use]
     pub fn best(&self) -> Option<(u64, Day)> {
@@ -222,12 +228,6 @@ impl Log {
     #[must_use]
     pub fn finished_on(&self, day: u64) -> usize {
         self.finished.iter().filter(|book| book.day == day).count()
-    }
-
-    /// The most recent book finished, if one has been.
-    #[must_use]
-    pub fn last_finished(&self) -> Option<&Finished> {
-        self.finished.last()
     }
 
     /// Seconds per page, over everything on record, or `None` until there is
@@ -287,9 +287,11 @@ pub fn decode(bytes: &[u8]) -> Log {
                 else {
                     continue;
                 };
-                let (Ok(day), Ok(seconds), Ok(pages)) =
-                    (day.parse::<u64>(), seconds.parse::<u32>(), pages.parse::<u32>())
-                else {
+                let (Ok(day), Ok(seconds), Ok(pages)) = (
+                    day.parse::<u64>(),
+                    seconds.parse::<u32>(),
+                    pages.parse::<u32>(),
+                ) else {
                     continue;
                 };
                 log.days.insert(
@@ -342,12 +344,30 @@ mod tests {
     fn a_day_adds_up_and_the_record_survives_the_store() {
         let mut log = log(&[(DAY, 600, 9), (DAY, 300, 4), (DAY - 1, 60, 1)]);
         log.finish(DAY, "1/books/river.epub");
-        assert_eq!(log.day(DAY), Day { seconds: 900, pages: 13 });
+        assert_eq!(
+            log.day(DAY),
+            Day {
+                seconds: 900,
+                pages: 13
+            }
+        );
         let read = decode(&log.encode());
-        assert_eq!(read.day(DAY), Day { seconds: 900, pages: 13 });
-        assert_eq!(read.day(DAY - 1), Day { seconds: 60, pages: 1 });
+        assert_eq!(
+            read.day(DAY),
+            Day {
+                seconds: 900,
+                pages: 13
+            }
+        );
+        assert_eq!(
+            read.day(DAY - 1),
+            Day {
+                seconds: 60,
+                pages: 1
+            }
+        );
         assert_eq!(read.finished_count(), 1);
-        assert_eq!(read.last_finished().map(|book| book.day), Some(DAY));
+        assert_eq!(read.finished_on(DAY), 1);
     }
 
     #[test]
@@ -373,7 +393,13 @@ mod tests {
     #[test]
     fn the_week_is_seven_days_and_missing_days_are_zero() {
         let log = log(&[(DAY, 600, 5), (DAY - 6, 60, 1), (DAY - 7, 900, 9)]);
-        assert_eq!(log.week(DAY), Day { seconds: 660, pages: 6 });
+        assert_eq!(
+            log.week(DAY),
+            Day {
+                seconds: 660,
+                pages: 6
+            }
+        );
         let recent = log.recent(DAY, 7);
         assert_eq!(recent.len(), 7);
         assert_eq!(recent.first().map(|(day, _)| *day), Some(DAY - 6));
@@ -382,9 +408,25 @@ mod tests {
     }
 
     #[test]
+    fn days_read_counts_only_days_something_was_read_on() {
+        let mut log = log(&[(DAY, 600, 5), (DAY - 1, 0, 0)]);
+        log.add(DAY - 2, 0, 3);
+        assert_eq!(log.days_read(), 2);
+    }
+
+    #[test]
     fn the_best_day_is_the_longest_one() {
         let log = log(&[(DAY, 600, 5), (DAY - 1, 1800, 30)]);
-        assert_eq!(log.best(), Some((DAY - 1, Day { seconds: 1800, pages: 30 })));
+        assert_eq!(
+            log.best(),
+            Some((
+                DAY - 1,
+                Day {
+                    seconds: 1800,
+                    pages: 30
+                }
+            ))
+        );
         assert_eq!(Log::default().best(), None);
     }
 
@@ -406,16 +448,20 @@ mod tests {
     #[test]
     fn a_line_this_build_does_not_know_is_skipped() {
         let read = decode(b"v1\nd\t20000\t600\t5\nx\tlater\tthing\nf\t20000\tbook\nd\tbad\n");
-        assert_eq!(read.day(20_000), Day { seconds: 600, pages: 5 });
+        assert_eq!(
+            read.day(20_000),
+            Day {
+                seconds: 600,
+                pages: 5
+            }
+        );
         assert_eq!(read.finished_count(), 1);
     }
 
     #[test]
     fn a_refused_read_leaves_the_record_usable() {
         let mut log = Log::default();
-        assert!(!log.load(StoreResult::Denied(
-            kobo_sdk::StoreError::Unwritable
-        )));
+        assert!(!log.load(StoreResult::Denied(kobo_sdk::StoreError::Unwritable)));
         log.add(DAY, 600, 5);
         assert_eq!(log.day(DAY).seconds, 600);
     }

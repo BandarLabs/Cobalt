@@ -800,6 +800,19 @@ impl Books {
             let picture = self.cover(context, HERO_HANDLE, index);
             screen = self.continuing(screen, index, picture);
         }
+        // The Reading line is for a reader who has read here, and it stands
+        // above the shelves rather than under them: a home screen with a
+        // book being read and three piles of covers has no room left at the
+        // foot, and a way into the numbers that is below the fold is no way
+        // in at all.
+        if self.log.total().any() {
+            if let Some(today) = today() {
+                screen = screen.section("Reading").section_link(
+                    STATS,
+                    format!("{} this week", spent(self.log.week(today).seconds)),
+                );
+            }
+        }
         let piles: Vec<_> = Shelf::ALL
             .into_iter()
             .enumerate()
@@ -861,11 +874,6 @@ impl Books {
                     .section("Start reading")
                     .tile_grid(TileShape::Portrait, tiles);
             }
-        }
-        if let Some(today) = today() {
-            screen = screen
-                .section_with_value("Reading", format!("{} this week", spent(self.log.week(today).seconds)))
-                .section_link(STATS, "Your stats");
         }
         screen.build()
     }
@@ -2384,6 +2392,13 @@ impl Books {
         }
     }
 
+    /// The record of what has been read here, which arrives once.
+    fn log_loaded(&mut self, context: &mut Context, result: StoreResult) {
+        if self.log.load(result) && matches!(self.view, View::Home | View::Shelf(_)) {
+            self.show(context);
+        }
+    }
+
     /// Ends the sitting a screen is leaving, and says what it came to when the
     /// owner is the one who ended it.
     fn leaving_book(&mut self, context: &mut Context, say: bool) {
@@ -2421,6 +2436,12 @@ impl Books {
             ),
             ("All time".to_owned(), spent(all.seconds)),
         ];
+        if self.log.finished_on(today) > 0 {
+            facts.push((
+                "Finished today".to_owned(),
+                self.log.finished_on(today).to_string(),
+            ));
+        }
         if let Some((day, best)) = self.log.best() {
             facts.push((
                 "Best day".to_owned(),
@@ -2454,23 +2475,52 @@ impl Books {
     /// only, because the picture that is shared is the card and nothing else.
     fn share_card(&self, today: u64, note: Option<&str>) -> Screen {
         let month = self.log.month(today);
-        let all = self.log.total();
-        let facts = [
-            ("Streak".to_owned(), days_word(self.log.streak(today))),
-            (
-                "Books finished".to_owned(),
-                self.log.finished_count().to_string(),
-            ),
-            ("All time".to_owned(), spent(all.seconds)),
-        ];
+        let streak = self.log.streak(today);
+        let finished = self.log.finished_count();
+        let days = self.log.days_read();
         let mut screen = ScreenBuilder::new("books-share")
             .owns_back(true)
             .spacer(Space::Large)
-            .secondary("Read on a Kobo, in Cobalt")
             .heading(spent(month.seconds))
-            .secondary("in the last thirty days")
+            .secondary("read in the last thirty days")
             .divider()
-            .facts(facts)
+            .band(
+                BandAlign::Top,
+                [
+                    (
+                        SlotWidth::Fill,
+                        Box::new(move |slot: ScreenBuilder| {
+                            slot.heading(streak.to_string()).secondary(if streak == 1 {
+                                "day streak"
+                            } else {
+                                "days in a row"
+                            })
+                        })
+                            as Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>,
+                    ),
+                    (
+                        SlotWidth::Fill,
+                        Box::new(move |slot: ScreenBuilder| {
+                            slot.heading(finished.to_string())
+                                .secondary(if finished == 1 {
+                                    "book finished"
+                                } else {
+                                    "books finished"
+                                })
+                        }),
+                    ),
+                    (
+                        SlotWidth::Fill,
+                        Box::new(move |slot: ScreenBuilder| {
+                            slot.heading(days.to_string()).secondary(if days == 1 {
+                                "day read"
+                            } else {
+                                "days read"
+                            })
+                        }),
+                    ),
+                ],
+            )
             .section("The last seven days")
             .facts(
                 self.log
@@ -2479,9 +2529,9 @@ impl Books {
                     .map(|(day, read)| (day_words(day, today), spent(read.seconds))),
             );
         if let Some(note) = note {
-            screen = screen.spacer(Space::Large).secondary(note.to_owned());
+            screen = screen.spacer(Space::Medium).secondary(note.to_owned());
         }
-        screen.build()
+        screen.fill().secondary("Books on Cobalt").build()
     }
 
     /// The card, as it stands: the card itself once it is ready, and the
@@ -2941,11 +2991,7 @@ impl KoboApp for Books {
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         match key {
             READING => self.reading_loaded(context, result),
-            reading::RECORD => {
-                if self.log.load(result) && matches!(self.view, View::Home | View::Shelf(_)) {
-                    self.show(context);
-                }
-            }
+            reading::RECORD => self.log_loaded(context, result),
             key if covers::described_part(key).is_some() => {
                 let index = covers::described_part(key).unwrap_or_default();
                 if index != self.described_parts || self.record != Record::Unread {
@@ -3440,7 +3486,10 @@ fn sitting_words(read: Day) -> String {
     match read.pages {
         0 => format!("You read for {}.", spent(read.seconds)),
         1 => format!("You read for {} and turned a page.", spent(read.seconds)),
-        pages => format!("You read for {} and turned {pages} pages.", spent(read.seconds)),
+        pages => format!(
+            "You read for {} and turned {pages} pages.",
+            spent(read.seconds)
+        ),
     }
 }
 
@@ -3615,8 +3664,8 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        articles, covers, fixtures, Books, Document, Kind, Shelf, View, CONTINUE, DESCRIBED,
-        READING, RECENT, SHELF_PAGE,
+        articles, covers, fixtures, reading, Books, Document, Kind, Shelf, View, CONTINUE,
+        DESCRIBED, READING, RECENT, SHELF_PAGE,
     };
     use kobo_sdk::prelude::*;
     use kobo_sdk::{
@@ -3716,6 +3765,7 @@ mod tests {
         let more = described.as_ref().is_some_and(|record| !record.is_empty());
         for (key, value) in [
             (READING, reading),
+            (reading::RECORD, None),
             (DESCRIBED, described),
             (RECENT, recent),
             (articles::RECORD, None),
@@ -5295,6 +5345,7 @@ mod tests {
         let mut parts = kept.into_iter().map(|(_, value)| value);
         for (key, value) in [
             (READING.to_owned(), None),
+            (reading::RECORD.to_owned(), None),
             (DESCRIBED.to_owned(), parts.next()),
             (RECENT.to_owned(), None),
             (articles::RECORD.to_owned(), None),
@@ -5365,6 +5416,7 @@ mod tests {
         runner.start();
         for (key, value) in [
             (READING, None),
+            (reading::RECORD, None),
             (DESCRIBED, record),
             (RECENT, None),
             (articles::RECORD, None),
@@ -5537,6 +5589,33 @@ mod tests {
         // A value this build has no order for leaves the shelf alone.
         let runner = on_a_named_shelf(Some(b"order-by-colour"));
         assert_eq!(runner.app().library.order, super::Order::Recent);
+    }
+
+    #[test]
+    fn a_reader_who_has_read_here_is_offered_the_numbers_and_the_card_says_the_same() {
+        let mut runner = on_a_named_shelf(None);
+        let today = super::today().expect("a reader has a clock");
+        runner.app_mut().log.add(today, 25 * 60, 18);
+        runner.app_mut().log.finish(today, "0/a.epub");
+        let mut context = Context::default();
+        let home = runner.app_mut().home(&mut context);
+        assert!(words(&home).contains("this week"), "{}", words(&home));
+        let stats = shown(runner.action(action_id(super::STATS)));
+        let said = words(&stats);
+        for wanted in ["Reading", "25 min", "Today", "1 day", "Share card"] {
+            assert!(said.contains(wanted), "{wanted} in: {said}");
+        }
+        let card = runner.app().share_card(today, None);
+        let printed = words(&card);
+        for wanted in ["25 min", "book finished", "Books on Cobalt"] {
+            assert!(printed.contains(wanted), "{wanted} in: {printed}");
+        }
+        assert!(
+            !printed.contains("Share card") && !printed.contains("Reading"),
+            "the card carries no chrome: {printed}"
+        );
+        let back = shown(runner.action(ActionId::BACK));
+        assert!(words(&back).contains("Your books"), "{}", words(&back));
     }
 
     #[test]
@@ -5884,7 +5963,7 @@ mod tests {
         };
         // Replies come back in the order Books asked: its start-up records
         // first, then each part it asks for on reading the one before.
-        for key in [READING, DESCRIBED, RECENT] {
+        for key in [READING, reading::RECORD, DESCRIBED, RECENT] {
             answer(key.to_owned(), None);
         }
         let commands = answer(articles::part_key(0), Some(part("old", false)));
@@ -6048,6 +6127,7 @@ mod tests {
         let mut commands = Vec::new();
         for (key, value) in [
             (READING, None),
+            (reading::RECORD, None),
             (DESCRIBED, None),
             (RECENT, None),
             (articles::RECORD, None),
@@ -6093,6 +6173,7 @@ mod tests {
         let mut commands = Vec::new();
         for (key, value) in [
             (READING, None),
+            (reading::RECORD, None),
             (DESCRIBED, None),
             (RECENT, None),
             (articles::RECORD, None),
