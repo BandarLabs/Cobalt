@@ -1054,6 +1054,81 @@ impl Agent {
         }
     }
 
+    /// Registers a service that is on, and runs a release folder's own kobo,
+    /// again with the program this one would register, and says whether it
+    /// did.
+    ///
+    /// `kobo update` runs this with the new release, through `kobo clip
+    /// refresh`. A service set up before services ran the installer's
+    /// launcher names the release that set it up, and the system went on
+    /// starting that release after every update. Registered again, it is
+    /// stopped and started on the release now selected. A service that is
+    /// off stays off, one that already runs this program is not touched, and
+    /// one that runs a kobo from somewhere else, such as a copy built from
+    /// source, is the owner's choice and is left as it is. The folder the
+    /// service watches is kept, whatever folder the update was run with.
+    ///
+    /// # Errors
+    ///
+    /// When the service file cannot be written, or the system will not start
+    /// the service again. The file is then taken away, as turning it on takes
+    /// it away, so the owner is not told it is on when it is not.
+    pub fn refresh(&mut self) -> Result<bool, String> {
+        let Some(text) = self.file().and_then(|file| fs::read_to_string(file).ok()) else {
+            return Ok(false);
+        };
+        let Some((program, config)) = self.registered(&text) else {
+            return Ok(false);
+        };
+        if program == self.program || !self.is_release_beside_launcher(&program) {
+            return Ok(false);
+        }
+        self.config = config;
+        self.set(true)?;
+        // Enabling a unit that is already running leaves the old release
+        // running, so it is restarted to start the new one.
+        if self.kind == Kind::Systemd {
+            (self.run)("systemctl", &["--user", "restart", "cobalt-queue.service"]);
+        }
+        Ok(true)
+    }
+
+    /// The program a written service runs, and the folder it was told to
+    /// keep its state in, when it names one.
+    fn registered(&self, text: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+        let between = |text: &str, after: &str, open: &str, close: &str| {
+            let rest = &text[text.find(after)? + after.len()..];
+            let rest = &rest[rest.find(open)? + open.len()..];
+            Some(rest[..rest.find(close)?].to_owned())
+        };
+        match self.kind {
+            Kind::Launchd => {
+                let tag =
+                    |key| between(text, key, "<string>", "</string>").map(|found| unxml(&found));
+                Some((
+                    PathBuf::from(tag("<key>ProgramArguments</key>")?),
+                    tag("<key>KOBO_CONFIG_DIR</key>").map(PathBuf::from),
+                ))
+            }
+            Kind::Systemd => Some((
+                PathBuf::from(between(text, "ExecStart=", "\"", "\" queue watch")?),
+                between(text, "Environment=\"KOBO_CONFIG_DIR=", "", "\"\n").map(PathBuf::from),
+            )),
+            Kind::None => None,
+        }
+    }
+
+    /// Whether `program` is a release's own kobo in the installation whose
+    /// launcher this service would now run: `hosts/<release>/kobo` beside
+    /// the `launcher` folder.
+    fn is_release_beside_launcher(&self, program: &Path) -> bool {
+        let launcher = self.program.parent();
+        let hosts = program.parent().and_then(Path::parent);
+        launcher.is_some_and(|folder| folder.ends_with("launcher"))
+            && hosts.is_some_and(|folder| folder.ends_with("hosts"))
+            && launcher.and_then(Path::parent) == hosts.and_then(Path::parent)
+    }
+
     /// Whether the watcher is running now, as the system tells it.
     fn running(&self) -> bool {
         match self.kind {
@@ -1173,6 +1248,13 @@ fn xml(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+/// A property list's string as the text it stands for.
+fn unxml(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 /// `kobo queue background`.
@@ -1628,6 +1710,138 @@ mod tests {
         assert!(agent
             .plist()
             .contains(&format!("<string>{}</string>", launcher.display())));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An installation in `root`, with the service set up by the kobo at
+    /// `registered` when one is given. Answers the service as the release
+    /// that runs from the launcher would refresh it.
+    fn installation(
+        root: &Path,
+        kind: Kind,
+        registered: Option<&Path>,
+        ran: &Arc<Mutex<Vec<String>>>,
+    ) -> Agent {
+        let home = root.join("home");
+        if let Some(program) = registered {
+            Agent {
+                program: program.to_owned(),
+                config: Some(PathBuf::from("/srv/a & b/kobo")),
+                ..agent(kind, &home, &Arc::new(Mutex::new(Vec::new())))
+            }
+            .set(true)
+            .expect("set up by the release");
+        }
+        Agent {
+            program: root.join("launcher").join("kobo"),
+            ..agent(kind, &home, ran)
+        }
+    }
+
+    #[test]
+    fn a_service_pinned_to_a_release_is_registered_again_with_the_launcher_once() {
+        let root = scratch("refresh-launchd");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let pinned = root.join("hosts").join("0.3.66-a1b2").join("kobo");
+        let mut agent = installation(&root, Kind::Launchd, Some(&pinned), &ran);
+        assert_eq!(agent.refresh(), Ok(true));
+        let plist = fs::read_to_string(agent.file().expect("a file")).expect("still on");
+        assert!(plist.contains(&format!(
+            "<string>{}</string>",
+            xml(&root.join("launcher").join("kobo").display().to_string())
+        )));
+        assert!(
+            plist.contains("<string>/srv/a &amp; b/kobo</string>"),
+            "it watches the folder it was set up to"
+        );
+        let asked = ran.lock().expect("the list").clone();
+        assert!(asked[0].starts_with("launchctl bootout gui/"), "{asked:?}");
+        assert!(
+            asked[1].starts_with("launchctl bootstrap gui/"),
+            "{asked:?}"
+        );
+        assert_eq!(
+            agent.refresh(),
+            Ok(false),
+            "a second refresh changes nothing"
+        );
+        assert_eq!(ran.lock().expect("the list").len(), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_pinned_systemd_unit_is_written_again_and_restarted_on_the_new_release() {
+        let root = scratch("refresh-systemd");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let pinned = root.join("hosts").join("0.3.66-a1b2").join("kobo");
+        let mut agent = installation(&root, Kind::Systemd, Some(&pinned), &ran);
+        assert_eq!(agent.refresh(), Ok(true));
+        let unit = fs::read_to_string(agent.file().expect("a file")).expect("still on");
+        assert!(unit.contains(&format!(
+            "ExecStart=\"{}\" queue watch",
+            root.join("launcher").join("kobo").display()
+        )));
+        assert!(unit.contains("Environment=\"KOBO_CONFIG_DIR=/srv/a & b/kobo\""));
+        assert_eq!(
+            ran.lock().expect("the list").last().map(String::as_str),
+            Some("systemctl --user restart cobalt-queue.service")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_refresh_never_turns_background_sending_on() {
+        let root = scratch("refresh-off");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let mut agent = installation(&root, Kind::Launchd, None, &ran);
+        assert_eq!(agent.refresh(), Ok(false));
+        assert_eq!(agent.state(), Background::Off);
+        assert!(ran.lock().expect("the list").is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_service_running_a_kobo_from_elsewhere_is_left_as_the_owner_set_it() {
+        let root = scratch("refresh-elsewhere");
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        for program in [
+            PathBuf::from("/Users/a & b/src/target/release/kobo"),
+            scratch("refresh-other-installation")
+                .join("hosts")
+                .join("0.3.66-a1b2")
+                .join("kobo"),
+        ] {
+            let mut agent = installation(&root, Kind::Launchd, Some(&program), &ran);
+            let file = agent.file().expect("a file");
+            let before = fs::read_to_string(&file).expect("on");
+            assert_eq!(agent.refresh(), Ok(false), "{}", program.display());
+            assert_eq!(fs::read_to_string(&file).expect("still on"), before);
+        }
+        assert!(ran.lock().expect("the list").is_empty());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(scratch("refresh-other-installation"));
+    }
+
+    #[test]
+    fn a_refresh_the_system_refuses_says_so_in_the_words_turning_it_on_uses() {
+        let root = scratch("refresh-refused");
+        let pinned = root.join("hosts").join("0.3.66-a1b2").join("kobo");
+        let mut agent = Agent {
+            run: Box::new(|_, arguments| arguments.first() != Some(&"bootstrap")),
+            ..installation(
+                &root,
+                Kind::Launchd,
+                Some(&pinned),
+                &Arc::new(Mutex::new(Vec::new())),
+            )
+        };
+        let refused = agent.refresh().expect_err("refused");
+        assert!(refused.starts_with("The system would not start background sending"));
+        assert_eq!(
+            agent.state(),
+            Background::Off,
+            "never said to be on when it is not"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }
