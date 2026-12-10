@@ -726,45 +726,95 @@ fn look(queue: &Path, memory: &mut Memory, seen: &mut Seen) -> Vec<String> {
     said
 }
 
+/// How a watch ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Watched {
+    /// It was told to stop, or it looked once as asked.
+    Stopped,
+    /// A newer kobo was installed and selected while it ran, and it stood
+    /// down so that the newer one sends.
+    Superseded,
+}
+
 /// Watches until told to stop, looking every [`LOOK_EVERY`].
 ///
 /// `stopped` is asked between looks. A watcher that finds another already
 /// at work stands aside for as long as that one keeps looking, and takes
 /// over when it stops, so closing the window hands the watch to the
 /// background service and the other way about with nothing to arrange.
-pub fn watch_until(mut stopped: impl FnMut() -> bool, mut say: impl FnMut(&str), once: bool) {
-    let queue = delivery::queue_folder();
-    let path = seen_path();
+pub fn watch_until(stopped: impl FnMut() -> bool, say: impl FnMut(&str), once: bool) -> Watched {
+    watch_in(
+        &delivery::queue_folder(),
+        &seen_path(),
+        superseded,
+        stopped,
+        say,
+        once,
+    )
+}
+
+/// Whether this process is an installed kobo that an update has replaced.
+///
+/// An update selects a new release and leaves running whatever was already
+/// running. A window still open runs the kobo it came with, and so does a
+/// background service started from a release's own folder. Both went on
+/// watching the queue and taking its claim, and sent what a newer kobo had
+/// kept the way the older one knew how. A kobo that was not installed by the
+/// installer, such as one built from source, is never replaced this way.
+fn superseded() -> bool {
+    crate::installed_host().is_some_and(|host| !host.running)
+}
+
+/// The watch itself, on `queue`, writing down that it looks at `seen`, and
+/// asking `superseded` before each look whether a newer kobo has taken over.
+fn watch_in(
+    queue: &Path,
+    seen: &Path,
+    mut superseded: impl FnMut() -> bool,
+    mut stopped: impl FnMut() -> bool,
+    mut say: impl FnMut(&str),
+    once: bool,
+) -> Watched {
     let me = std::process::id();
     let mut memory = Memory::default();
     loop {
-        let mut seen = Seen::load(&path);
-        if seen.another_is_watching(me, super::steps::now()) {
+        let mut facts = Seen::load(seen);
+        if superseded() {
+            // Let go of the watch at once, so a newer watcher does not wait
+            // out the time this one's last look still vouches for.
+            if facts.pid == Some(me) {
+                facts.pid = None;
+                facts.looked = None;
+                facts.save(seen);
+            }
+            return Watched::Superseded;
+        }
+        if facts.another_is_watching(me, super::steps::now()) {
             if once {
                 say("Another kobo queue watch is already looking for the reader.");
-                return;
+                return Watched::Stopped;
             }
         } else {
             // Claimed before the look, which can take as long as the books
             // it sends, so a watcher started meanwhile sees this one.
-            seen.pid = Some(me);
-            seen.looked = Some(super::steps::now());
-            seen.save(&path);
-            for line in look(&queue, &mut memory, &mut seen) {
+            facts.pid = Some(me);
+            facts.looked = Some(super::steps::now());
+            facts.save(seen);
+            for line in look(queue, &mut memory, &mut facts) {
                 say(&line);
             }
-            seen.looked = Some(super::steps::now());
-            seen.save(&path);
+            facts.looked = Some(super::steps::now());
+            facts.save(seen);
         }
         if once {
-            return;
+            return Watched::Stopped;
         }
         // Slept a second at a time, so that being told to stop is answered
         // now and not at the end of half a minute.
         let woken = Instant::now() + LOOK_EVERY;
         while Instant::now() < woken {
             if stopped() {
-                return;
+                return Watched::Stopped;
             }
             std::thread::sleep(Duration::from_secs(1));
         }
@@ -772,6 +822,10 @@ pub fn watch_until(mut stopped: impl FnMut() -> bool, mut say: impl FnMut(&str),
 }
 
 /// `kobo queue watch`.
+///
+/// Ends with an error when a newer kobo has been selected. The background
+/// service runs this through the installer's launcher, and the system starts
+/// a service that failed again, so the watch comes back on the new release.
 fn watch(arguments: &[String]) -> Result<(), String> {
     let once = match arguments {
         [] => false,
@@ -784,8 +838,14 @@ fn watch(arguments: &[String]) -> Result<(), String> {
              Control-C to stop."
         );
     }
-    watch_until(|| false, |line| println!("{line}"), once);
-    Ok(())
+    match watch_until(|| false, |line| println!("{line}"), once) {
+        Watched::Stopped => Ok(()),
+        Watched::Superseded => Err(
+            "A newer kobo has been installed, so this one stopped watching. Run kobo queue \
+             watch again to watch with the new one."
+                .to_owned(),
+        ),
+    }
 }
 
 /// Whether what is waiting is sent with nothing left open.
@@ -840,9 +900,7 @@ impl Agent {
     pub fn here() -> Self {
         Self {
             home: kobo_abi::home_directory().unwrap_or_default(),
-            program: std::env::current_exe()
-                .and_then(fs::canonicalize)
-                .unwrap_or_else(|_| PathBuf::from("kobo")),
+            program: lasting_program(std::env::current_exe().and_then(fs::canonicalize)),
             config: std::env::var_os("KOBO_CONFIG_DIR").map(PathBuf::from),
             kind: if cfg!(target_os = "macos") {
                 Kind::Launchd
@@ -1076,6 +1134,21 @@ impl Agent {
         }
         Ok(self.state())
     }
+}
+
+/// The program the service runs: the installer's launcher when this kobo
+/// is an installed release, else this program.
+///
+/// A release's own folder holds the kobo of that release for good. A
+/// service registered with it ran that release after every update, and
+/// nothing started it again, so it went on sending as the old kobo knew how
+/// while the newer one was the one the owner had. The launcher starts
+/// whichever release is selected each time the service starts.
+fn lasting_program(exe: std::io::Result<PathBuf>) -> PathBuf {
+    exe.map_or_else(
+        |_| PathBuf::from("kobo"),
+        |exe| crate::clip_install::lasting_command(&exe),
+    )
 }
 
 /// Writes the file that describes the service, making its folder first: a
@@ -1492,5 +1565,69 @@ mod tests {
         };
         assert!(why.contains("kobo queue watch"));
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_watch_stands_down_once_a_newer_kobo_is_selected_and_lets_go_of_the_watch() {
+        let folder = scratch("watch-superseded");
+        let seen = folder.join("watch");
+        Seen {
+            pid: Some(std::process::id()),
+            looked: Some(crate::steps::now()),
+            ..Seen::default()
+        }
+        .save(&seen);
+        let ended = watch_in(
+            &folder.join("queue"),
+            &seen,
+            || true,
+            || panic!("it does not wait to be told to stop"),
+            |line| panic!("it says nothing: {line}"),
+            false,
+        );
+        assert_eq!(ended, Watched::Superseded);
+        let left = Seen::load(&seen);
+        assert_eq!((left.pid, left.looked), (None, None));
+        assert!(!left.another_is_watching(0, crate::steps::now()));
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_watch_not_replaced_by_an_update_looks_and_says_it_is_watching() {
+        let folder = scratch("watch-current");
+        let seen = folder.join("watch");
+        let ended = watch_in(
+            &folder.join("queue"),
+            &seen,
+            || false,
+            || false,
+            |_| {},
+            true,
+        );
+        assert_eq!(ended, Watched::Stopped);
+        assert_eq!(Seen::load(&seen).pid, Some(std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_background_service_runs_the_installers_launcher_and_not_a_release_folder() {
+        let root = scratch("lasting");
+        let release = root.join("hosts").join("0.3.68-beta");
+        fs::create_dir_all(&release).expect("a release folder");
+        let kobo = release.join("kobo");
+        fs::write(&kobo, b"").expect("its kobo");
+        // Built from source, or copied somewhere by hand: there is no
+        // launcher, and the program itself is all there is to run.
+        assert_eq!(lasting_program(Ok(kobo.clone())), kobo);
+        let launcher = root.join("launcher").join("kobo");
+        fs::create_dir_all(root.join("launcher")).expect("the launcher folder");
+        fs::write(&launcher, b"").expect("the launcher");
+        assert_eq!(lasting_program(Ok(kobo)), launcher);
+        let mut agent = Agent::pretend(&root.join("home"));
+        agent.program = lasting_program(Ok(release.join("kobo")));
+        assert!(agent
+            .plist()
+            .contains(&format!("<string>{}</string>", launcher.display())));
+        let _ = fs::remove_dir_all(&root);
     }
 }
