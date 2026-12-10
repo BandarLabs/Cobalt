@@ -5,10 +5,12 @@
 //! and nothing more: no app has to be told. `kobo send novel.epub` makes that
 //! copy over Wi-Fi into the card's `Books` folder, the way a clipped article
 //! reaches `Articles`, and with the same promises, kept by the same code in
-//! [`super::clip_delivery`]: nothing half written is ever listed, a different
-//! file of the same name is kept and the new one numbered, a book the reader
-//! already holds is recognised and not copied again, and a notice says it
-//! arrived.
+//! [`super::clip_delivery`]: nothing half written is ever listed, a book the
+//! reader already holds is recognised and not copied again, and a notice says
+//! it arrived. A file sent under the name of one already in the folder, with
+//! different contents, replaces it: a name is the only thing an arbitrary file
+//! is known by, and sending a corrected edition of a book under the same name
+//! is a request for that edition, not for a second copy beside the first.
 //!
 //! What differs from an article is size. An article is a few megabytes made
 //! on this computer to fit; a book is whatever the owner has. So the card is
@@ -319,6 +321,15 @@ impl Outcome {
                     format!(" as {name}")
                 }
             ),
+            Saved::Updated(name) => {
+                let mut said =
+                    format!("Sent {file} to Books on {reader}. It replaced the older {name}.");
+                if let Some(note) = reading_note(landed.kind, landed.bytes) {
+                    said.push('\n');
+                    said.push_str(&note);
+                }
+                said
+            }
             Saved::New(name) => {
                 let mut said = if *name == landed.wanted {
                     format!("Sent {file} to Books on {reader}.")
@@ -383,9 +394,13 @@ impl Outcome {
         let new: Vec<&Landed> = self
             .landed
             .iter()
-            .filter(|landed| matches!(landed.saved, Saved::New(_)))
+            .filter(|landed| landed.saved.wrote())
             .collect();
         let already = self.landed.len() - new.len();
+        let replaced = new
+            .iter()
+            .filter(|landed| matches!(landed.saved, Saved::Updated(_)))
+            .count();
         let mut lines = Vec::new();
         if self.landed.is_empty() {
             // Nothing was tried, or the reader was gone before the first
@@ -410,9 +425,19 @@ impl Outcome {
                     }
                 ));
             }
+            if replaced > 0 {
+                lines.push(format!(
+                    "{} an older file of the same name.",
+                    if replaced == 1 {
+                        "1 replaced".to_owned()
+                    } else {
+                        format!("{replaced} each replaced")
+                    }
+                ));
+            }
         }
         for landed in &new {
-            let Saved::New(name) = &landed.saved else {
+            let (Saved::New(name) | Saved::Updated(name)) = &landed.saved else {
                 continue;
             };
             if *name != landed.wanted {
@@ -544,9 +569,11 @@ pub struct Destination {
 fn note_book_sent(queue: &Path, wanted: &str, saved: &Saved) {
     use crate::sent_history::{record, Entry, Outcome};
     let mut sent = Entry::now(wanted, "book", Outcome::Sent);
-    if matches!(saved, Saved::Already(_)) {
-        sent.note = Some("It was already on your Kobo.".to_owned());
-    }
+    sent.note = match saved {
+        Saved::Already(_) => Some("It was already on your Kobo.".to_owned()),
+        Saved::Updated(_) => Some("It was updated on your Kobo.".to_owned()),
+        Saved::New(_) => None,
+    };
     record(queue, &sent);
 }
 
@@ -629,7 +656,7 @@ fn send_taking(
             }
             match deliver(reader, &book, patience_for(book.len())) {
                 Ok(saved) => {
-                    taken += usize::from(matches!(saved, Saved::New(_)));
+                    taken += usize::from(saved.wrote());
                     note_book_sent(queue, &book.wanted(), &saved);
                     outcome.landed.push(Landed {
                         wanted: book.wanted(),
@@ -795,6 +822,13 @@ fn shelve_in_folders(card: &Path, inbox: &Path, book: &Book) -> Result<Saved, St
             return Err(no_room(&book.wanted(), book.len(), free, "the simulator"));
         }
     }
+    let wanted = book.wanted();
+    let older = folder.join(&wanted);
+    if older.is_file() {
+        delivery::replace(&older, &book.bytes, "book")?;
+        delivery::announce(inbox, "send", &notice(book, &wanted), "book")?;
+        return Ok(Saved::Updated(wanted));
+    }
     let name = delivery::place(&folder, &book.stem, book.suffix, &book.bytes, "book")?;
     delivery::announce(inbox, "send", &notice(book, &name), "book")?;
     Ok(Saved::New(name))
@@ -889,7 +923,8 @@ pub(crate) fn patience_for(bytes: u64) -> Duration {
 /// book on the shelf would read the whole shelf. The card is asked for
 /// `needed_kilobytes` before anything is written. What arrives is hashed
 /// again before it is given a name, so a transfer cut short or altered never
-/// becomes a book that will not open.
+/// becomes a book that will not open. A file already holding the name, with
+/// other contents since no copy matched, is replaced by it in place.
 ///
 /// Everything that follows the book is a function defined before it, and the
 /// part after is that function's name alone. A connection that drops near
@@ -915,13 +950,21 @@ pub(crate) fn device_script(book: &Book, needed_kilobytes: u64) -> (String, Stri
          finish() {{\n\
          set -- $(sha256sum \"$partial\")\n\
          if [ \"$1\" != \"$digest\" ]; then printf 'damaged\\n'; exit 0; fi\n\
-         {settling}{announcing}\
+         older=\"$dir/$stem{suffix}\"\n\
+         if [ -f \"$older\" ]; then\n\
+         {replacing}\
+         else\n\
+         {settling}\
+         fi\n\
+         {announcing}\
          }}\n\
          : > \"$partial\"\n",
         opening = delivery::opening_script(DEVICE_BOOKS, &book.stem),
         count = book.bytes.len(),
         digest = book.digest,
         room = super::room_script(needed_kilobytes),
+        suffix = book.suffix,
+        replacing = delivery::REPLACING_SCRIPT,
         settling = delivery::settling_script(book.suffix),
         announcing = delivery::announcing_script("send", &before, &after),
     );
@@ -1089,7 +1132,7 @@ mod tests {
     }
 
     #[test]
-    fn a_different_book_with_the_same_name_is_numbered_and_the_first_is_kept() {
+    fn a_different_book_with_the_same_name_replaces_the_first_and_is_announced_again() {
         let card = scratch("clash");
         let inbox = card.join("inbox");
         let first = new(shelve_in_folders(
@@ -1097,37 +1140,53 @@ mod tests {
             &inbox,
             &book("Tides.epub", b"first edition"),
         ));
-        let second = new(shelve_in_folders(
-            &card,
-            &inbox,
-            &book("Tides.epub", b"second edition"),
-        ));
+        assert_eq!(first, "Tides.epub");
         assert_eq!(
-            (first.as_str(), second.as_str()),
-            ("Tides.epub", "Tides (2).epub")
+            shelve_in_folders(&card, &inbox, &book("Tides.epub", b"second edition")),
+            Ok(Saved::Updated("Tides.epub".to_owned()))
         );
         assert_eq!(
-            fs::read(card.join("Books").join("Tides.epub")).expect("kept"),
-            b"first edition"
+            fs::read(card.join("Books").join("Tides.epub")).expect("replaced"),
+            b"second edition"
         );
-        // The number goes before the whole suffix, or a Kobo EPUB would stop
-        // being one.
+        assert_eq!(fs::read_dir(card.join("Books")).expect("listed").count(), 1);
+        assert_eq!(records(&inbox).len(), 2, "the new edition is announced");
+        // A Kobo EPUB is known by its whole suffix, however it was spelled
+        // on this computer.
         new(shelve_in_folders(
             &card,
             &inbox,
             &book("Purchase.kepub.epub", b"one"),
         ));
-        let again = new(shelve_in_folders(
-            &card,
-            &inbox,
-            &book("Purchase.KEPUB.EPUB", b"two"),
-        ));
-        assert_eq!(again, "Purchase (2).kepub.epub");
+        assert_eq!(
+            shelve_in_folders(&card, &inbox, &book("Purchase.KEPUB.EPUB", b"two")),
+            Ok(Saved::Updated("Purchase.kepub.epub".to_owned()))
+        );
         let hidden = fs::read_dir(card.join("Books"))
             .expect("listed")
             .flatten()
             .any(|entry| entry.file_name().to_string_lossy().starts_with('.'));
         assert!(!hidden, "no partial file is left behind");
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    #[test]
+    fn a_name_held_by_something_other_than_a_file_is_never_replaced_and_the_book_is_numbered() {
+        let card = scratch("clash-folder");
+        let inbox = card.join("inbox");
+        let held = card.join("Books").join("Purchase.kepub.epub");
+        fs::create_dir_all(&held).expect("a folder of that name");
+        // The number goes before the whole suffix, or a Kobo EPUB would stop
+        // being one.
+        assert_eq!(
+            new(shelve_in_folders(
+                &card,
+                &inbox,
+                &book("Purchase.kepub.epub", b"one")
+            )),
+            "Purchase (2).kepub.epub"
+        );
+        assert!(held.is_dir());
         let _ = fs::remove_dir_all(&card);
     }
 
@@ -1166,7 +1225,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_reader_script_saves_a_book_once_numbers_a_clash_and_reports_the_copy_it_had() {
+    fn the_reader_script_saves_a_book_once_replaces_a_new_edition_and_reports_the_copy_it_had() {
         let card = scratch("script");
         // Longer than two slices, so the pieces have to join exactly.
         let long: Vec<u8> = (0..2 * crate::UPLOAD_SLICE + 12_345)
@@ -1181,7 +1240,18 @@ mod tests {
         assert_eq!(run_script(&card, &novel, 1), "already=Bleak House.epub");
         assert_eq!(
             run_script(&card, &book("Bleak House.epub", b"another edition"), 1),
-            "saved=Bleak House (2).epub"
+            "updated=Bleak House.epub"
+        );
+        assert_eq!(
+            fs::read(card.join("Books").join("Bleak House.epub")).expect("replaced"),
+            b"another edition"
+        );
+        // A folder that happens to hold a book's name is not a book to
+        // replace, so the book takes the next number instead.
+        fs::create_dir_all(card.join("Books").join("Atlas.pdf")).expect("a folder of that name");
+        assert_eq!(
+            run_script(&card, &book("Atlas.pdf", b"%PDF-1.4 maps"), 1),
+            "saved=Atlas (2).pdf"
         );
         // Two records written in the same second are ordered by the shell's
         // process number, so they are looked for rather than counted off.
@@ -1193,8 +1263,17 @@ mod tests {
         announced.sort();
         assert_eq!(
             announced,
-            ["Books/Bleak House (2).epub", "Books/Bleak House.epub"],
-            "the copy the reader had was not announced again"
+            [
+                "Books/Atlas (2).pdf",
+                "Books/Bleak House.epub",
+                "Books/Bleak House.epub"
+            ],
+            "the copy the reader had was not announced again, and the new edition was"
+        );
+        assert_eq!(
+            fs::read_dir(card.join("Books")).expect("listed").count(),
+            3,
+            "one edition of the novel, the folder and the atlas"
         );
         let hidden = fs::read_dir(card.join("Books"))
             .expect("listed")
@@ -1372,6 +1451,10 @@ mod tests {
             "Tides.epub is already in the Books folder on \"desk\" as Old name.epub, so \
              nothing was sent."
         );
+        assert_eq!(
+            landed(Saved::Updated("Tides.epub".to_owned())).said("Tides.epub", "\"desk\""),
+            "Sent Tides.epub to Books on \"desk\". It replaced the older Tides.epub."
+        );
     }
 
     #[test]
@@ -1425,13 +1508,20 @@ mod tests {
                     kind: Kind::Epub,
                     bytes: 1_000,
                 },
+                Landed {
+                    wanted: "Four.epub".to_owned(),
+                    saved: Saved::Updated("Four.epub".to_owned()),
+                    kind: Kind::Epub,
+                    bytes: 1_000,
+                },
             ],
             ..Outcome::default()
         };
         assert_eq!(
             outcome.said("shelf", "\"desk\""),
-            "Sent 2 files from shelf to Books on \"desk\".\n\
+            "Sent 3 files from shelf to Books on \"desk\".\n\
              1 was already there and not sent again.\n\
+             1 replaced an older file of the same name.\n\
              Two.epub was saved as Two (2).epub, because a different Two.epub was already there."
         );
     }

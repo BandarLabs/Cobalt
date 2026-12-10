@@ -21,6 +21,7 @@ struct AppPanel: View {
                 case .vault: VaultPanel()
                 case .flashcards: FlashcardsPanel()
                 case .birds: BirdsPanel()
+                case .paperterm: PapertermPanel()
                 case .syncthing: SyncPanel()
                 }
             }
@@ -731,6 +732,97 @@ private struct BirdsPanel: View {
             let ago = store.clock.timeIntervalSince(Date(timeIntervalSince1970: TimeInterval(at)))
             return "Last sent \(Said.elapsed(ago)) ago"
         }
+    }
+}
+
+// MARK: - Paperterm
+
+/// Paperterm mirrors a terminal session this Mac serves. The panel says
+/// whether the reader is paired with this Mac and whether a stream is
+/// already sharing, and opens a Terminal window running
+/// `kobo stream terminal`, pairing first when it has to.
+private struct PapertermPanel: View {
+    @EnvironmentObject private var store: Companion
+
+    private var state: PapertermState? { store.panels.paperterm.value }
+    private var busy: Bool { store.panels.job?.running == true }
+
+    var body: some View {
+        Sections {
+            Section("On This Mac") {
+                if let state {
+                    LabeledContent {
+                        Text(pairing(state))
+                    } label: {
+                        Text("Pairing")
+                        if let hosts = pairedHosts(state) {
+                            Text(hosts)
+                        }
+                    }
+                    LabeledContent {
+                        Text(stream(state))
+                    } label: {
+                        Text("Stream")
+                        Text("Port \(String(state.port))")
+                    }
+                    if store.panels.streamInTheWay, state.running != nil {
+                        Notice("A stream is already sharing on port \(String(state.port)).", detail: "Stop it to open a new one.", kind: .caution) {
+                            Button("Stop It") { Task { await store.stopStreamAndOpen() } }
+                            Button("Cancel") { store.keepStream() }
+                        }
+                    }
+                }
+                HStack {
+                    Spacer(minLength: 0)
+                    Button(state?.reaches == false ? "Pair and Open Terminal" : "Open Terminal") {
+                        Task { await store.openPaperterm() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || state == nil || heldByAnother)
+                }
+                PanelJobRow()
+                ProblemRow(text: store.panels.problem)
+                ProblemRow(text: store.panels.paperterm.problem)
+                ReadAtRow(reading: store.panels.paperterm) { await store.loadPaperterm() }
+            }
+        }
+        .task { await store.loadPaperterm() }
+        // The stream runs in Terminal. Coming back from it is when what it
+        // did, started or stopped, is worth reading again.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await store.loadPaperterm() }
+        }
+    }
+
+    /// Something other than a stream holds the port, which only its owner
+    /// can free.
+    private var heldByAnother: Bool {
+        guard let listener = state?.listener else { return false }
+        return !listener.stream
+    }
+
+    private func pairing(_ state: PapertermState) -> String {
+        if !state.paired { return "Not paired" }
+        return state.reaches ? "Paired" : "Needs pairing again"
+    }
+
+    private func pairedHosts(_ state: PapertermState) -> String? {
+        guard state.paired, !state.pairedHosts.isEmpty else { return nil }
+        let hosts = state.pairedHosts.joined(separator: ", ")
+        if state.reaches { return hosts }
+        guard let now = state.address else { return "Paired at \(hosts)" }
+        return "Paired at \(hosts), this Mac is now at \(now)"
+    }
+
+    private func stream(_ state: PapertermState) -> String {
+        guard let listener = state.listener else { return "Not running" }
+        guard listener.stream else {
+            return listener.name.map { "In use by \($0)" } ?? "In use"
+        }
+        guard let since = listener.since else { return "Running" }
+        let start = Date(timeIntervalSince1970: TimeInterval(since))
+        let today = Calendar.current.isDate(start, inSameDayAs: store.clock)
+        return "Running since \(start.formatted(date: today ? .omitted : .abbreviated, time: .shortened))"
     }
 }
 

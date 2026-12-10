@@ -25,8 +25,31 @@ function makeMenus() {
   });
 }
 
-api.runtime.onInstalled.addListener(makeMenus);
-api.runtime.onStartup.addListener(makeMenus);
+// Says hello to Cobalt's kobo command and closes the connection when it
+// answers. Nothing is sent; the command only notes that the extension got
+// through, which is how Cobalt's window learns the extension was loaded and
+// stops saying there is a step left.
+function greet() {
+  let port;
+  try {
+    port = api.runtime.connectNative(HOST);
+  } catch {
+    return;
+  }
+  port.onMessage.addListener(() => port.disconnect());
+  // Read so the browser does not log a host that is not set up yet as an
+  // error nobody looked at.
+  port.onDisconnect.addListener(() => void api.runtime.lastError);
+  port.postMessage({ type: "hello" });
+}
+
+function started() {
+  makeMenus();
+  greet();
+}
+
+api.runtime.onInstalled.addListener(started);
+api.runtime.onStartup.addListener(started);
 
 // Runs inside the page. It must stand alone: the browser copies its source
 // into the tab, so nothing outside it is in reach.
@@ -84,34 +107,75 @@ function notify(id, title, message) {
   });
 }
 
+// The toolbar button carries the outcome too. Notifications are the
+// browser's to show, and a computer with them turned off for the browser
+// showed nothing at all: a click looked like it did nothing. The badge and
+// the button's tooltip need no permission and are always drawn.
+const BADGES = {
+  sending: { text: "\u2026", color: "#5f5f5f" },
+  landed: { text: "\u2713", color: "#2e6b3a" },
+  waiting: { text: "\u2713", color: "#5f5f5f" },
+  failed: { text: "!", color: "#b3261e" }
+};
+
+const DEFAULT_TITLE = "Send page to Kobo";
+
+// How long an outcome stays on the button before it goes back to plain.
+const BADGE_FOR_MS = 8000;
+
+let badgeTimer = null;
+
+function badge(state, sentence) {
+  const shown = BADGES[state];
+  clearTimeout(badgeTimer);
+  api.action.setBadgeBackgroundColor({ color: shown.color });
+  api.action.setBadgeText({ text: shown.text });
+  api.action.setTitle({ title: sentence });
+  if (state === "sending") return;
+  badgeTimer = setTimeout(() => {
+    api.action.setBadgeText({ text: "" });
+    api.action.setTitle({ title: DEFAULT_TITLE });
+  }, BADGE_FOR_MS);
+}
+
+// One outcome, said on the button and in a notification.
+function tell(id, state, title, message) {
+  badge(state, message ? `${title}: ${message}` : title);
+  notify(id, title, message);
+}
+
+function failed(message) {
+  tell(`send-to-kobo-${Date.now()}`, "failed", "Could not send to your Kobo", message);
+}
+
 const NOT_SET_UP =
   "Cobalt's kobo command is not set up for this browser. In a terminal, run kobo clip install.";
 
 function send(ask) {
   const id = `send-to-kobo-${Date.now()}`;
-  notify(id, "Sending to your Kobo", ask.title || ask.url);
+  tell(id, "sending", "Sending to your Kobo", ask.title || ask.url);
   let finished = false;
   let port;
   try {
     port = api.runtime.connectNative(HOST);
   } catch {
-    notify(id, "Could not send to your Kobo", NOT_SET_UP);
+    tell(id, "failed", "Could not send to your Kobo", NOT_SET_UP);
     return;
   }
   port.onMessage.addListener(reply => {
     if (reply.type !== "done") return;
     finished = true;
     if (reply.outcome === "landed") {
-      notify(id, "Landed on your Kobo", reply.title);
+      tell(id, "landed", "Landed on your Kobo", reply.title);
     } else if (reply.outcome === "waiting") {
-      notify(id, "Waiting for your Kobo", reply.message);
+      tell(id, "waiting", "Waiting for your Kobo", reply.message);
     } else {
-      notify(id, "Could not send to your Kobo", reply.message);
+      tell(id, "failed", "Could not send to your Kobo", reply.message);
     }
     port.disconnect();
   });
   port.onDisconnect.addListener(() => {
-    if (!finished) notify(id, "Could not send to your Kobo", NOT_SET_UP);
+    if (!finished) tell(id, "failed", "Could not send to your Kobo", NOT_SET_UP);
   });
   port.postMessage(ask);
 }
@@ -125,7 +189,7 @@ function isWebPage(url) {
 // button, the shortcut or the menu, so this is called from nowhere else.
 function sendPage(tab, url) {
   if (!tab || !isWebPage(url)) {
-    notify(`send-to-kobo-${Date.now()}`, "Could not send to your Kobo", "Only web pages can be sent.");
+    failed("Only web pages can be sent.");
     return;
   }
   api.scripting
@@ -201,14 +265,14 @@ function selectionTextAsHtml(text) {
 function sendSelection(info, tab) {
   const url = info.pageUrl || (tab && tab.url);
   if (!tab || !isWebPage(url)) {
-    notify(`send-to-kobo-${Date.now()}`, "Could not send to your Kobo", "Only web pages can be sent.");
+    failed("Only web pages can be sent.");
     return;
   }
   const title = tab.title || "";
   const sendText = () => {
     const selection = selectionTextAsHtml(info.selectionText);
     if (!selection) {
-      notify(`send-to-kobo-${Date.now()}`, "Could not send to your Kobo", "Nothing was selected.");
+      failed("Nothing was selected.");
       return;
     }
     send({ kind: "selection", url, title, selection });
@@ -238,7 +302,7 @@ api.action.onClicked.addListener(tab => sendPage(tab, tab && tab.url));
 api.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "send-link") {
     if (!isWebPage(info.linkUrl)) {
-      notify(`send-to-kobo-${Date.now()}`, "Could not send to your Kobo", "Only links to web pages can be sent.");
+      failed("Only links to web pages can be sent.");
       return;
     }
     send({ url: info.linkUrl, title: info.linkText || info.selectionText || "" });

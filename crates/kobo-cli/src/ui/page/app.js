@@ -14,6 +14,7 @@ import {
   appFacts,
   appStanding,
   browserStep,
+  browserState,
   chosenReader,
   elapsed,
   fileSize,
@@ -1015,8 +1016,8 @@ function drawBrowser() {
     const step = browserStep(browser.step, browser.title);
     const act = verb => setBrowser(browser, verb);
     return h("li", { class: browser.set_up ? "tall" : null },
-      h("div", null, h("span", { class: "name" }, browser.title), h("span", { class: "state" }, browser.set_up ? "Set up" : "Not set up")),
-      browser.set_up && h("div", { class: "wide step" },
+      h("div", null, h("span", { class: "name" }, browser.title), h("span", { class: "state" }, browserState(browser, step))),
+      browser.set_up && !browser.contacted && h("div", { class: "wide step" },
         h("p", null, step.paths.length > 0 ? `One step is left, in ${browser.title} itself. ${step.instruction}` : step.instruction),
         step.paths.map(path => h("p", { class: "row" }, h("span", { class: "path" }, pathText(path)), copyButton(path))),
         step.notes.map(text => h("p", { class: "quiet" }, text))),

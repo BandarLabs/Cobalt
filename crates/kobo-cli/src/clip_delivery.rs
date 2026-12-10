@@ -171,10 +171,28 @@ impl Reader {
 pub enum Saved {
     /// Saved under this name and announced.
     New(String),
-    /// The reader already had this article, under this name, so nothing was
-    /// saved or announced. The same page clipped again, or reached under
-    /// another address, is the same article and not a second copy.
+    /// The reader had an older copy under this name, and it was replaced with
+    /// this one and announced again.
+    ///
+    /// A page changes after it is first clipped, and the clipper gets better
+    /// at reading pages, so sending one again is a request for the copy as it
+    /// is now. Keeping the old one, as the reader once did, left the owner no
+    /// way to get the new one short of deleting the old by hand. The name is
+    /// kept, so the shelf and anything else that knows the file by its path
+    /// still finds it.
+    Updated(String),
+    /// The reader already had exactly this, under this name, so nothing was
+    /// saved or announced.
     Already(String),
+}
+
+impl Saved {
+    /// Whether something was written to the reader, a new file or a newer
+    /// copy over an old one.
+    #[must_use]
+    pub fn wrote(&self) -> bool {
+        !matches!(self, Self::Already(_))
+    }
 }
 
 /// Why an article did not land.
@@ -189,9 +207,11 @@ pub enum Missed {
 
 /// Copies one article to `reader` and announces it there.
 ///
-/// Returns the name it was saved under on the reader, which is the title's
-/// file name or the first numbered one free, so an article never replaces
-/// another with the same title.
+/// Returns the name it was saved under on the reader. An article the reader
+/// already has, found by the identifier every clip of one page carries, is
+/// replaced in place under the name it had. Anything else takes the title's
+/// file name or the first numbered one free, so an article never replaces a
+/// different one that happens to share its title.
 ///
 /// The copy is given at most `patience`, so a sync with a deadline ends by
 /// it rather than one copy past it.
@@ -218,7 +238,9 @@ pub(crate) fn deliver_to_folders(
         .and_then(|()| fs::create_dir_all(inbox))
         .map_err(|error| format!("could not make the articles folder: {error}"))?;
     if let Some(mark) = identity_of(&article.epub) {
-        let held = fs::read_dir(&folder)
+        // In name order, the order the reader's shell lists them in, so the
+        // simulator replaces the same copy the reader would.
+        let mut held: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(&folder)
             .into_iter()
             .flatten()
             .flatten()
@@ -227,12 +249,25 @@ pub(crate) fn deliver_to_folders(
                 path.extension()
                     .is_some_and(|extension| extension == "epub")
             })
-            .find(|path| fs::read(path).is_ok_and(|bytes| contains(&bytes, mark.as_bytes())));
-        if let Some(held) = held {
-            let name = held
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned());
-            return Ok(Saved::Already(name.unwrap_or_default()));
+            .filter_map(|path| {
+                let bytes = fs::read(&path).ok()?;
+                contains(&bytes, mark.as_bytes()).then_some((path, bytes))
+            })
+            .collect();
+        held.sort_by(|one, other| one.0.cmp(&other.0));
+        let name_of = |path: &Path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        if let Some((same, _)) = held.iter().find(|(_, bytes)| *bytes == article.epub) {
+            return Ok(Saved::Already(name_of(same)));
+        }
+        if let Some((older, _)) = held.first() {
+            replace(older, &article.epub, "article")?;
+            let name = name_of(older);
+            announce(inbox, "clip", &notice(article, &name), "article")?;
+            return Ok(Saved::Updated(name));
         }
     }
     let name = place(
@@ -281,6 +316,23 @@ pub(crate) fn place(
     };
     let _ = fs::remove_file(&partial);
     Ok(name)
+}
+
+/// Puts `bytes` in place of the file at `path`, which keeps its name.
+///
+/// Written under a hidden name beside it and renamed over it, so anything
+/// reading the folder sees the old file or the new one and never half of
+/// either. `what` is the thing being saved, for the sentence a failure is
+/// reported in.
+pub(crate) fn replace(path: &Path, bytes: &[u8], what: &str) -> Result<(), String> {
+    let folder = path.parent().unwrap_or_else(|| Path::new("."));
+    let partial = folder.join(format!(".{}.writing", unique()));
+    fs::write(&partial, bytes)
+        .and_then(|()| fs::rename(&partial, path))
+        .map_err(|error| {
+            let _ = fs::remove_file(&partial);
+            format!("could not replace the {what}: {error}")
+        })
 }
 
 /// Drops a notice record into `inbox`, so the reader says `what` arrived.
@@ -343,9 +395,10 @@ fn deliver_to_device(host: &str, article: &Article, patience: Duration) -> Resul
 /// What the reader at `host` did with `what`, from what its script said.
 ///
 /// The script's last word is the only thing believed: `saved=` once the file
-/// and its notice are both in place, `already=` when it found the copy it
-/// had. Anything else is a miss, and which kind decides whether trying again
-/// later can help.
+/// and its notice are both in place, `updated=` once a newer copy and its
+/// notice have replaced an older one, `already=` when it found exactly this
+/// copy there. Anything else is a miss, and which kind decides whether trying
+/// again later can help.
 pub(crate) fn taken(
     host: &str,
     output: &super::RemoteShellOutput,
@@ -355,6 +408,9 @@ pub(crate) fn taken(
     if output.status.success() {
         if let Some(name) = said.lines().find_map(|line| line.strip_prefix("saved=")) {
             return Ok(Saved::New(name.to_owned()));
+        }
+        if let Some(name) = said.lines().find_map(|line| line.strip_prefix("updated=")) {
+            return Ok(Saved::Updated(name.to_owned()));
         }
         if let Some(name) = said.lines().find_map(|line| line.strip_prefix("already=")) {
             return Ok(Saved::Already(name.to_owned()));
@@ -378,31 +434,58 @@ pub(crate) fn taken(
 /// Every value travels base64 encoded in a quoted here-document or argument,
 /// so no byte of a title is ever read by the reader's shell. The book is
 /// written under a hidden name and moved into place, so Books never lists
-/// half of one, and the notice follows only once the book is there. A book
-/// already on the shelf, archived or not, is found by its identifier first
-/// and nothing is written.
+/// half of one, and the notice follows only once the book is there.
+///
+/// A copy already on the shelf, archived or not, is found by its identifier
+/// first. One with exactly these bytes, found by its hash, means there is
+/// nothing to write. Otherwise the first copy in name order is replaced in
+/// place and keeps its name, and any older duplicates beside it are left
+/// alone, because they are the owner's files and not this script's to take.
 pub(crate) fn device_script(article: &Article) -> String {
     let mark = super::base64_encode(identity_of(&article.epub).unwrap_or_default().as_bytes());
     let (before, after) = notice_halves(article);
     format!(
         "{opening}\
          mark=$(printf '%s' '{mark}' | base64 -d)\n\
+         digest='{digest}'\n\
+         older=''\n\
          if [ -n \"$mark\" ]; then\n\
          for held in \"$dir\"/*.epub; do\n\
-         if [ -f \"$held\" ] && grep -qF -- \"$mark\" \"$held\"; then printf 'already=%s\\n' \"${{held##*/}}\"; exit 0; fi\n\
+         [ -f \"$held\" ] && grep -qF -- \"$mark\" \"$held\" || continue\n\
+         set -- $(sha256sum < \"$held\")\n\
+         if [ \"$1\" = \"$digest\" ]; then printf 'already=%s\\n' \"${{held##*/}}\"; exit 0; fi\n\
+         [ -n \"$older\" ] || older=\"$held\"\n\
          done\n\
          fi\n\
          partial=\"$dir/.clip-$$.writing\"\n\
          base64 -d > \"$partial\" <<'KOBO_ARTICLE'\n\
          {epub}\n\
          KOBO_ARTICLE\n\
-         {settling}{announcing}",
+         if [ -n \"$older\" ]; then\n\
+         {replacing}\
+         else\n\
+         {settling}\
+         fi\n\
+         {announcing}",
         opening = opening_script(DEVICE_ARTICLES, stem_of(&article.file_name)),
+        digest = crate::sha256::hex_digest(&article.epub),
         epub = super::base64_encode(&article.epub),
+        replacing = REPLACING_SCRIPT,
         settling = settling_script(".epub"),
         announcing = announcing_script("clip", &before, &after),
     )
 }
+
+/// The lines that move a finished `$partial` over the file at `$older`,
+/// leaving its name in `$name` and `updated` in `$said`.
+///
+/// A rename over a file replaces it in one step, so Books lists the old copy
+/// or the new one, whole, at every moment. The partial is taken away again if the
+/// move fails, so a failed update leaves the card as it was.
+pub(crate) const REPLACING_SCRIPT: &str = "name=\"${older##*/}\"\n\
+     if ! mv -f \"$partial\" \"$older\"; then rm -f \"$partial\"; exit 1; fi\n\
+     sync\n\
+     said=updated\n";
 
 /// How a script that saves into `dir` on the reader begins: the folder and
 /// the inbox made, and `$stem` holding the name to save under.
@@ -423,7 +506,7 @@ pub(crate) fn opening_script(dir: &str, stem: &str) -> String {
 
 /// The lines that move a finished `$partial` into `$dir` as `$stem` and
 /// `suffix`, or under the first numbered name that is free, leaving the name
-/// it took in `$name`.
+/// it took in `$name` and `saved` in `$said`.
 ///
 /// Looking for a free name and then moving onto it leaves a moment between
 /// the two, and two sends that finish in it both find the same name free:
@@ -450,11 +533,14 @@ pub(crate) fn settling_script(suffix: &str) -> String {
          name=\"$stem ($n){suffix}\"; n=$((n + 1))\n\
          done\n\
          if ! mv -f \"$partial\" \"$dir/$name\"; then rm -f \"$dir/$name\"; exit 1; fi\n\
-         sync\n"
+         sync\n\
+         said=saved\n"
     )
 }
 
-/// The lines that announce `$name` and report it saved, which end a script.
+/// The lines that announce `$name` and report it as `$said`, which end a
+/// script. `$said` is `saved` for a new file and `updated` for one that
+/// replaced an older copy, set by whichever of the two moves put it there.
 ///
 /// `before` and `after` are the notice record either side of the name, which
 /// only the reader knows once it has found a free one. The record is moved
@@ -465,7 +551,7 @@ pub(crate) fn announcing_script(tag: &str, before: &str, after: &str) -> String 
          {{ printf '%s' '{before}' | base64 -d; printf '%s' \"$name\"; printf '%s' '{after}' | base64 -d; }} > \"$record\"\n\
          mv \"$record\" \"$inbox/{tag}-$(date +%s)-$$.json\"\n\
          sync\n\
-         printf 'saved=%s\\n' \"$name\"\n",
+         printf '%s=%s\\n' \"$said\" \"$name\"\n",
         before = super::base64_encode(before.as_bytes()),
         after = super::base64_encode(after.as_bytes()),
     )
@@ -851,10 +937,15 @@ pub fn remove(queue: &Path, id: &str) -> Result<bool, String> {
 /// What a sync did.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Report {
-    /// The titles that landed, in the order they went.
+    /// The titles that landed, in the order they went, counting a newer copy
+    /// that replaced an older one: the reader has something it did not have,
+    /// and Books lists the card again for it.
     pub delivered: Vec<String>,
     /// How many of those were books and not articles.
     pub books: usize,
+    /// The queue entries that replaced an older copy on the reader. Each is
+    /// in `delivered` as well.
+    pub updated: Vec<String>,
     /// The queue entries the reader already had, which were let go.
     pub already: Vec<String>,
     /// How many are still waiting.
@@ -1080,12 +1171,20 @@ pub(crate) fn sync_only(
             }
         };
         match send(&parcel, time_left) {
-            Ok(Saved::New(_)) => {
+            Ok(saved @ (Saved::New(_) | Saved::Updated(_))) => {
                 forget(queue, entry);
                 left -= 1;
-                note_sent(queue, entry, None);
+                let updated = matches!(saved, Saved::Updated(_));
+                note_sent(
+                    queue,
+                    entry,
+                    updated.then_some("It was updated on your Kobo."),
+                );
                 report.delivered.push(entry.title.clone());
                 report.books += usize::from(entry.held == Held::Book);
+                if updated {
+                    report.updated.push(entry.id.clone());
+                }
             }
             // Not an arrival, so not counted as one.
             Ok(Saved::Already(_)) => {
@@ -1138,11 +1237,14 @@ fn note_sent(queue: &Path, entry: &Waiting, note: Option<&str>) {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Landing {
     /// On the reader. `also` counts articles that had been waiting and went
-    /// with it. `already` is an article the reader had before this clip.
+    /// with it. `already` is an article the reader had exactly as it is, so
+    /// nothing was written. `updated` is one the reader had an older copy of,
+    /// which this clip replaced.
     Landed {
         reader: String,
         also: usize,
         already: bool,
+        updated: bool,
     },
     /// Kept on this computer for the next sync, and why.
     Waiting { why: String },
@@ -1196,6 +1298,7 @@ pub(crate) fn send_with(
         reader: reader.label(),
         also: report.delivered.len().saturating_sub(usize::from(!already)),
         already,
+        updated: report.updated.contains(&kept.id),
     })
 }
 
@@ -1545,8 +1648,22 @@ mod tests {
         }
     }
 
+    /// A later clip of the same page, as a page edited since or a better
+    /// clipper makes it: the same identifier with more in the book.
+    fn reclipped(title: &str, address: &str) -> Article {
+        let mut article = clipped(title, address);
+        article
+            .epub
+            .extend_from_slice(b"..a paragraph the first clip missed");
+        article
+    }
+
+    fn inbox_count(inbox: &Path) -> usize {
+        fs::read_dir(inbox).expect("the inbox").count()
+    }
+
     #[test]
-    fn the_same_article_clipped_again_is_not_a_second_copy() {
+    fn the_same_article_clipped_again_unchanged_is_not_a_second_copy() {
         let card = scratch("same-card");
         let inbox = card.join("inbox");
         let first = new(deliver_to_folders(
@@ -1578,9 +1695,82 @@ mod tests {
         let _ = fs::remove_dir_all(&card);
     }
 
+    #[test]
+    fn an_article_clipped_again_with_new_contents_replaces_the_old_copy_under_its_name() {
+        let card = scratch("updated-card");
+        let inbox = card.join("inbox");
+        let page = "www-lesswrong-com-posts-near-the-end";
+        let first = new(deliver_to_folders(
+            &card,
+            &inbox,
+            &clipped("Near the end", page),
+        ));
+        // Renamed on the card since, as an owner tidying over USB might.
+        let shelf = card.join("Articles");
+        fs::rename(shelf.join(&first), shelf.join("Knuth.epub")).expect("renamed");
+        let newer = reclipped("Near the end", page);
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &newer),
+            Ok(Saved::Updated("Knuth.epub".to_owned()))
+        );
+        assert_eq!(
+            fs::read(shelf.join("Knuth.epub")).expect("replaced"),
+            newer.epub
+        );
+        let names: Vec<String> = fs::read_dir(&shelf)
+            .expect("listed")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["Knuth.epub"],
+            "no second copy and nothing half written"
+        );
+        assert_eq!(inbox_count(&inbox), 2, "the newer copy is announced");
+        // The same newer copy sent once more is already there.
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &newer),
+            Ok(Saved::Already("Knuth.epub".to_owned()))
+        );
+        assert_eq!(inbox_count(&inbox), 2);
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    #[test]
+    fn of_two_older_copies_the_first_by_name_is_replaced_and_the_other_is_left_alone() {
+        let card = scratch("duplicates-card");
+        let inbox = card.join("inbox");
+        let page = "example-org-tides";
+        let shelf = card.join("Articles");
+        fs::create_dir_all(&shelf).expect("the shelf");
+        let older = clipped("Tides", page);
+        // Two copies an older companion left, the second copied by hand.
+        fs::write(shelf.join("Tides.epub"), &older.epub).expect("one copy");
+        fs::write(shelf.join("Tides (2).epub"), &older.epub).expect("another");
+        let newer = reclipped("Tides", page);
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &newer),
+            Ok(Saved::Updated("Tides (2).epub".to_owned())),
+            "the first in name order, as the reader's shell lists them"
+        );
+        assert_eq!(
+            fs::read(shelf.join("Tides.epub")).expect("kept"),
+            older.epub
+        );
+        // A copy with exactly these bytes anywhere among them means there is
+        // nothing to write, even when it is not the first.
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &older),
+            Ok(Saved::Already("Tides.epub".to_owned()))
+        );
+        assert_eq!(inbox_count(&inbox), 1);
+        let _ = fs::remove_dir_all(&card);
+    }
+
     #[cfg(unix)]
     #[test]
-    fn the_reader_script_saves_an_article_once_and_reports_the_copy_it_had() {
+    fn the_reader_script_saves_an_article_once_replaces_a_newer_clip_and_reports_the_copy_it_had() {
         let card = scratch("script-card");
         let run = |article: &Article| {
             let script = device_script(article)
@@ -1603,12 +1793,45 @@ mod tests {
             run(&clipped("Electronic paper", page)),
             "already=Electronic paper.epub"
         );
+        let newer = reclipped("Electronic paper", page);
+        assert_eq!(run(&newer), "updated=Electronic paper.epub");
+        assert_eq!(
+            fs::read(card.join("Articles").join("Electronic paper.epub")).expect("replaced"),
+            newer.epub
+        );
+        assert_eq!(run(&newer), "already=Electronic paper.epub");
         assert_eq!(
             run(&article("Electronic paper")),
             "saved=Electronic paper (2).epub"
         );
-        let announced = fs::read_dir(card.join("inbox")).expect("the inbox").count();
-        assert_eq!(announced, 2);
+        let mut announced: Vec<String> = fs::read_dir(card.join("inbox"))
+            .expect("the inbox")
+            .flatten()
+            .map(|entry| {
+                let record = kobo_json::parse(&fs::read_to_string(entry.path()).expect("read"))
+                    .expect("a whole record");
+                record
+                    .get("path")
+                    .and_then(kobo_json::Value::as_str)
+                    .expect("a path")
+                    .to_owned()
+            })
+            .collect();
+        announced.sort();
+        assert_eq!(
+            announced,
+            [
+                "Articles/Electronic paper (2).epub",
+                "Articles/Electronic paper.epub",
+                "Articles/Electronic paper.epub"
+            ],
+            "the first copy, the newer clip over it, and the different article"
+        );
+        let hidden = fs::read_dir(card.join("Articles"))
+            .expect("listed")
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with('.'));
+        assert!(!hidden, "no partial file is left behind");
         let _ = fs::remove_dir_all(&card);
     }
 
@@ -1719,6 +1942,62 @@ mod tests {
     }
 
     #[test]
+    fn a_sync_counts_a_newer_copy_as_arrived_and_the_history_says_it_was_updated() {
+        let queue = scratch("updated-queue");
+        enqueue(&queue, &article("One"), None).expect("queued");
+        enqueue(&queue, &article("Two"), None).expect("queued");
+        let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
+            Ok(if article.title == "One" {
+                Saved::Updated(article.file_name.clone())
+            } else {
+                Saved::Already(article.file_name.clone())
+            })
+        });
+        assert_eq!(
+            report.delivered,
+            ["One"],
+            "Books lists the card again for it"
+        );
+        assert_eq!(report.updated.len(), 1);
+        assert_eq!(report.already.len(), 1);
+        let notes: Vec<Option<String>> = crate::sent_history::recent(&queue, 10)
+            .into_iter()
+            .map(|entry| entry.note)
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                Some("It was already on your Kobo.".to_owned()),
+                Some("It was updated on your Kobo.".to_owned())
+            ]
+        );
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_clip_that_replaced_an_older_copy_lands_as_updated() {
+        let queue = scratch("updated-send-queue");
+        let landing = send_with(
+            &queue,
+            &article("Tides"),
+            Ok(Reader::Simulator),
+            None,
+            |_, parcel, _| Ok(Saved::Updated(parcel.file_name.clone())),
+        )
+        .expect("sent");
+        assert_eq!(
+            landing,
+            Landing::Landed {
+                reader: "the simulator".to_owned(),
+                also: 0,
+                already: false,
+                updated: true,
+            }
+        );
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
     fn a_second_article_with_the_same_title_takes_the_next_number() {
         let card = scratch("again-card");
         let inbox = card.join("inbox");
@@ -1745,11 +2024,17 @@ mod tests {
             .find("( set -C; : > \"$dir/$name\" )")
             .expect("the name is taken only if nothing has it");
         let saved = script
-            .find("mv -f \"$partial\"")
+            .find("mv -f \"$partial\" \"$dir/$name\"")
             .expect("the book is moved into place");
+        let replaced = script
+            .find("mv -f \"$partial\" \"$older\"")
+            .expect("a newer copy is moved over the older one");
         let announced = script.find("mv \"$record\"").expect("the notice is moved");
         assert!(claimed < saved, "the name is taken before the book moves");
-        assert!(saved < announced, "the notice must follow the book");
+        assert!(
+            saved < announced && replaced < announced,
+            "the notice must follow the book"
+        );
     }
 
     #[test]
@@ -2267,6 +2552,7 @@ mod tests {
                 reader: "the reader at 192.168.1.9".to_owned(),
                 also: 1,
                 already: false,
+                updated: false,
             }
         );
         assert!(waiting(&queue).is_empty());

@@ -1551,16 +1551,27 @@ fn is_set_up(machine: &Machine, browser: Browser) -> bool {
     }
 }
 
+/// Each browser here, whether it is set up, and whether the extension in it
+/// has reached `kobo`, which is the step the browser's own window takes and
+/// the only sign that it was taken.
 fn browsers_json(machine: &Machine) -> Value {
     let extension = machine.config.join("clip").join("extension");
-    let found: Vec<Value> = browsers_here(machine)
+    let here = browsers_here(machine);
+    let set_up: Vec<Browser> = here
+        .iter()
+        .copied()
+        .filter(|browser| is_set_up(machine, *browser))
+        .collect();
+    let found: Vec<Value> = here
         .into_iter()
         .map(|browser| {
             json!({
                 "id": browser.id(),
                 "title": browser.title(),
-                "set_up": is_set_up(machine, browser),
-                "step": clip_install::steps(browser, &extension),
+                "set_up": set_up.contains(&browser),
+                "contacted": set_up.contains(&browser)
+                    && clip_install::contacted(&machine.config, browser, &set_up),
+                "step": clip_install::steps(browser, Os::current(), &extension),
             })
         })
         .collect();

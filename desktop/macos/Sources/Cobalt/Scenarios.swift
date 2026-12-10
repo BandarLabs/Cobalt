@@ -603,7 +603,7 @@ enum Scenarios {
     // kobo command printed with --json against the simulator.
 
     private static let panelReads: [String: StandIn.Reply] = [
-        "apps": ok(["cobalt_version": "0.3.64", "apps": ["birds", "flashcards", "frame", "lichess", "musicstand", "readeck", "syncthing", "vault"]]),
+        "apps": ok(["cobalt_version": "0.3.64", "apps": ["birds", "flashcards", "frame", "lichess", "musicstand", "paperterm", "readeck", "syncthing", "vault"]]),
         "frame": ok(["photos": [
             ["id": "f1", "taken": 1723446000, "album": "Goa", "name": "Morning at Palolem"],
             ["id": "f2", "taken": 1723446000, "album": "Goa", "name": "Fort Aguada"],
@@ -630,6 +630,7 @@ enum Scenarios {
         ]]),
         "birds": ok(["running": false, "state": "stopped", "source": "http://localhost:8080", "delivered_at": NSNull(), "failing_since": NSNull(), "cause": NSNull(), "log": "/Users/owner/.local/state/cobalt/birds/listener.log"]),
         "sync": ok(["set_up": false]),
+        "paperterm": ok(["paired": true, "reaches": true, "paired_hosts": ["192.168.1.40", "studio.tail0000.ts.net"], "address": "192.168.1.40", "port": 9332, "listener": NSNull(), "launcher": "/Users/owner/.local/share/kobo/launcher/kobo"]),
         "sleep": ok(["stay": true, "after_minutes": 15, "after_choices": [5, 15, 30, 60], "wallpaper": [
             "chosen": "cobalt.great-wave.jpg", "border": false, "logo": "bottom",
             "pictures": [
@@ -685,6 +686,7 @@ enum Scenarios {
                     await store.loadNotes()
                 case .flashcards: break
                 case .birds: await store.loadBirds()
+                case .paperterm: await store.loadPaperterm()
                 case .syncthing: await store.loadSync()
                 }
                 await act?(store)
@@ -782,6 +784,9 @@ enum Scenarios {
             ["id": "kobo-vault", "direction": "sendonly", "path": "/Users/owner/Documents/Notes", "state": "idle", "last_change": Int(noon.timeIntervalSince1970) - 600, "errors": 0],
             ["id": "kobo-out", "direction": "receiveonly", "path": "/Users/owner/Kobo", "state": "idle", "last_change": NSNull(), "errors": 0],
         ] as [[String: Any]]])
+        let papertermUnpaired = ok(["paired": false, "reaches": false, "paired_hosts": [] as [String], "address": "192.168.1.40", "port": 9332, "listener": NSNull(), "launcher": "/x/kobo"])
+        let papertermMoved = ok(["paired": true, "reaches": false, "paired_hosts": ["192.168.1.20"], "address": "192.168.1.40", "port": 9332, "listener": NSNull(), "launcher": "/x/kobo"])
+        let papertermRunning = ok(["paired": true, "reaches": true, "paired_hosts": ["192.168.1.40"], "address": "192.168.1.40", "port": 9332, "listener": ["pid": 51116, "name": "kobo", "stream": true, "since": Int(noon.timeIntervalSince1970) - 1_700], "launcher": "/x/kobo"])
         let birdsFailing = ok(["running": true, "state": "failing", "source": "http://localhost:8080", "delivered_at": NSNull(), "failing_since": Int(noon.timeIntervalSince1970) - 300, "cause": "The station at http://localhost:8080 did not answer.", "log": "/x"])
         return [
             panel("panel-frame", .frame),
@@ -793,6 +798,23 @@ enum Scenarios {
             panel("panel-flashcards", .flashcards),
             panel("panel-birds-off", .birds),
             panel("panel-birds-failing", .birds, reads: ["birds": birdsFailing]),
+            panel("panel-paperterm-unpaired", .paperterm, reads: ["paperterm": papertermUnpaired]),
+            panel("panel-paperterm-paired", .paperterm),
+            panel("panel-paperterm-moved", .paperterm, reads: ["paperterm": papertermMoved]),
+            panel("panel-paperterm-running", .paperterm, reads: ["paperterm": papertermRunning]),
+            panel("panel-paperterm-in-the-way", .paperterm, reads: ["paperterm": papertermRunning]) { store in
+                store.showTerminal = { _, _ in }
+                await store.openPaperterm()
+            },
+            panel("panel-paperterm-pairing", .paperterm, reads: ["paperterm": papertermUnpaired], routes: ["POST /api/helper": ok(["job": 31]), "GET /api/job": .silence]) { store in
+                store.showTerminal = { _, _ in }
+                await store.openPaperterm()
+            },
+            panel("panel-paperterm-unreachable", .paperterm, reads: ["paperterm": papertermUnpaired], routes: ["POST /api/helper": ok(["job": 32]), "GET /api/job": job(32, "Pairing Paperterm", running: false, ok: false, text: "Minting the certificate for this computer at 192.168.1.40.\nkobo: \"Clara\" is not answering. Wake it (press power), check Wi-Fi in Cobalt Settings, and run this again.\n", kind: "send", volume: nil)]) { store in
+                store.showTerminal = { _, _ in }
+                await store.openPaperterm()
+                await store.tick()
+            },
             panel("panel-sync-unset", .syncthing),
             panel("panel-sync-running", .syncthing, reads: ["sync": syncRunning]),
             Scenario(

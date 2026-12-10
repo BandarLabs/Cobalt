@@ -103,6 +103,11 @@ const QUESTIONS: &[Question] = &[
         of_reader: false,
     },
     Question {
+        name: "paperterm",
+        words: &["stream", "status"],
+        of_reader: false,
+    },
+    Question {
         name: "scoremodels",
         words: &["musicstand", "models", "status"],
         of_reader: false,
@@ -617,6 +622,10 @@ fn station(value: &str) -> Option<&str> {
 ///   `run`, `stop`, `pause`, `resume`.
 /// - Music Stand: `models`, with `band` for the band model too, and
 ///   `remove-models`.
+/// - Paperterm: `pair`, which pairs the reader with this computer over
+///   Wi-Fi, and `stop`, which ends a stream left running on the port. The
+///   window opens the terminal that shares a session itself, because that
+///   is a window of the owner's and not a job of the server's.
 pub fn helper(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let body = match request.json() {
         Ok(body) => body,
@@ -710,10 +719,42 @@ pub fn helper(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
             }
             (Kind::Computer, "Installing Music Stand's models", line)
         }
+        ("paperterm", action) => return paperterm(shared, &body, action),
         ("musicstand", "remove-models") => (
             Kind::Computer,
             "Removing Music Stand's models",
             words(&["musicstand", "models", "remove"]),
+        ),
+        _ => return bad("The window cannot do that."),
+    };
+    start_command(shared, kind, title, None, line, None, || {})
+}
+
+/// Paperterm's helpers: `pair` pairs the reader with this computer, which
+/// goes to the reader over Wi-Fi, and `stop` ends a stream left running on
+/// this computer's port.
+fn paperterm(shared: &Arc<Shared>, body: &Value, action: &str) -> Response {
+    let words = |list: &[&str]| {
+        list.iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<String>>()
+    };
+    let (kind, title, line) = match action {
+        "pair" => {
+            let reader = match reader_named(&shared.machine, text(body, "reader"), false) {
+                Ok(name) => name,
+                Err(refusal) => return refusal,
+            };
+            (
+                Kind::Send,
+                "Pairing Paperterm",
+                words(&["stream", "init", "--reader", &reader]),
+            )
+        }
+        "stop" => (
+            Kind::Computer,
+            "Stopping the stream",
+            words(&["stream", "stop"]),
         ),
         _ => return bad("The window cannot do that."),
     };
@@ -864,6 +905,18 @@ mod tests {
     }
 
     #[test]
+    fn paperterm_is_asked_about_this_computer_and_not_the_reader() {
+        let paperterm = QUESTIONS
+            .iter()
+            .find(|question| question.name == "paperterm")
+            .unwrap();
+        assert_eq!(
+            question_line(paperterm, Some("Clara")).join(" "),
+            "stream status --json"
+        );
+    }
+
+    #[test]
     fn a_station_is_plain_http_and_one_word() {
         assert_eq!(
             station("http://localhost:8080/"),
@@ -897,7 +950,10 @@ mod tests {
         let (line, _) = score_line(&scratch, &body("Air on G", "melody")).expect("made");
         assert_eq!(&line[..2], ["musicstand", "score"]);
         assert!(line.contains(&"--band".to_owned()) && line.contains(&"melody".to_owned()));
-        assert!(line.iter().any(|word| word.ends_with("/Air on G")));
+        // Compared as a path, so the separator is whatever the system uses.
+        assert!(line
+            .iter()
+            .any(|word| Path::new(word).ends_with("Air on G")));
         let (all, _) = score_line(&scratch, &body("Air", "all")).expect("made");
         assert!(!all.contains(&"--part".to_owned()));
         for hostile in ["../x", "a/b", ".hidden", "--out", ""] {

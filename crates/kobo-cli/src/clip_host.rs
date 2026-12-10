@@ -170,19 +170,52 @@ pub fn done(outcome: &str, title: &str, message: &str) -> String {
 
 /// Serves the browser until it closes the connection.
 ///
+/// Before anything else it notes that the extension got through, which is
+/// how the companion knows the extension was loaded at all: see
+/// [`super::clip_install::record_contact`]. The browser passes the caller's
+/// origin after the verb.
+///
 /// # Errors
 ///
 /// Only when the browser's side of the pipe fails.
 pub fn run() -> Result<(), String> {
+    let arguments: Vec<String> = std::env::args()
+        .skip_while(|word| word != "native-host")
+        .skip(1)
+        .collect();
+    let _ = super::clip_install::record_contact(
+        &delivery::config_root(),
+        &arguments,
+        super::clip_install::caller(),
+    );
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     while let Some(bytes) = read_message(&mut input)? {
+        if let Some(reply) = greeting(&bytes) {
+            write_message(&mut output, &reply)?;
+            continue;
+        }
         let reply = handle(&bytes, &mut |text| {
             let _ = write_message(&mut output, &progress(text));
         });
         write_message(&mut output, &reply)?;
     }
     Ok(())
+}
+
+/// The answer to the extension's hello, or `None` for anything else.
+///
+/// The extension says hello when it is loaded and when the browser starts,
+/// only so that the host runs and leaves its mark. It is answered so the
+/// extension can close the connection, and nothing is made or sent.
+pub(crate) fn greeting(bytes: &[u8]) -> Option<String> {
+    let value = kobo_json::parse(std::str::from_utf8(bytes).ok()?).ok()?;
+    (value.get("type").and_then(kobo_json::Value::as_str) == Some("hello")).then(|| {
+        kobo_json::ObjectBuilder::new()
+            .set("type", "hello")
+            .build()
+            .to_json()
+    })
 }
 
 fn handle(bytes: &[u8], say: &mut dyn FnMut(&str)) -> String {
@@ -226,11 +259,15 @@ pub(crate) fn handle_with(
     };
     say("Sending to your Kobo");
     match send(&article) {
-        Ok(delivery::Landing::Landed { already, .. }) => done(
+        Ok(delivery::Landing::Landed {
+            already, updated, ..
+        }) => done(
             "landed",
             &article.title,
             &if already {
                 format!("Already on your Kobo: {}", article.title)
+            } else if updated {
+                format!("Updated on your Kobo: {}", article.title)
             } else {
                 format!("Landed on your Kobo: {}", article.title)
             },
@@ -250,6 +287,19 @@ pub(crate) fn handle_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hello_is_answered_with_a_hello_and_a_page_is_not_taken_for_one() {
+        assert_eq!(
+            greeting(br#"{"type":"hello"}"#).as_deref(),
+            Some(r#"{"type":"hello"}"#)
+        );
+        assert_eq!(
+            greeting(br#"{"url":"https://example.org/","title":"hello"}"#),
+            None
+        );
+        assert_eq!(greeting(b"not json"), None);
+    }
 
     fn framed(json: &str) -> Vec<u8> {
         let mut bytes = u32::try_from(json.len())
@@ -365,6 +415,7 @@ mod tests {
                     reader: "the reader".to_owned(),
                     also: 0,
                     already: false,
+                    updated: false,
                 })
             },
         );

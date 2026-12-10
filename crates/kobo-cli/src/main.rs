@@ -61,6 +61,7 @@ mod runtime_dev;
 mod sent_history;
 mod server_secret;
 mod stream_demo;
+mod stream_status;
 mod vault;
 mod wallpaper;
 // Only the `device-write` build dispatches to this, but its tests decide what
@@ -603,6 +604,8 @@ const SEND_USAGE: &str = concat!(
     "--to APP chooses the app yourself, for a file more than one app opens.\n",
     "--to books sends a PDF or a Markdown file to Books as a document. Books\n",
     "lists a PDF or a Kobo EPUB, and the Kobo's own reader opens it.\n",
+    "A file sent to Books under the name of one already there replaces it,\n",
+    "and the same file sent again is left as it is.\n",
     "--replace sends to an app that keeps one thing at a time (Panels keeps\n",
     "one comic) without asking first.\n",
     "--preview renders or checks the file on this computer; nothing is sent.\n",
@@ -2234,24 +2237,22 @@ fn stream_companion(arguments: &[String]) -> Result<(), String> {
             );
         }
     };
-    let pairing = kobo_stream::pairing_instructions(port)?;
     if arguments[0] == "pairing" {
-        println!("{pairing}");
+        println!("{}", kobo_stream::pairing_instructions(port)?);
         return Ok(());
     }
-    eprintln!("{pairing}\n");
     #[cfg(unix)]
     let shell = std::env::var("SHELL").ok();
     #[cfg(windows)]
     let shell = std::env::var("COMSPEC").ok();
     let (command, title) = stream_preset(&arguments[0], shell.as_deref())?;
-    eprintln!(
-        "Open Paperterm on your reader and connect to this computer. Keep the computer awake."
-    );
+    let listener = bind_stream_port(port)?;
+    eprintln!("{}", kobo_stream::session_start(port)?);
     if arguments[0] == "demo" {
         eprintln!("This check echoes text; it does not run commands. Type exit to finish.");
     }
-    kobo_stream::run_with_title(
+    kobo_stream::run_on(
+        listener,
         kobo_stream::Options {
             grid: kobo_stream::Grid::fallback(),
             controls: true,
@@ -2263,6 +2264,108 @@ fn stream_companion(arguments: &[String]) -> Result<(), String> {
     )
     .map(|_| ())
 }
+
+/// Takes the session's port before a word of the startup text is printed.
+///
+/// The usual reason it is taken is an older session still sharing in
+/// another terminal, and the owner who hit that read the addresses, the
+/// pairing code and three lines of advice before a raw bind error. Now the
+/// port is taken first, and a port in use is one sentence that says what
+/// holds it, when that can be found out, and the two ways out.
+fn bind_stream_port(port: u16) -> Result<std::net::TcpListener, String> {
+    kobo_stream::listen(port).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            port_in_use(port, port_holder(port))
+        } else {
+            format!("Could not share on port {port}: {error}")
+        }
+    })
+}
+
+/// The process listening on a port, as its pid and command name.
+///
+/// Asked of lsof, which every Mac has and most Linux systems do. It is only
+/// a better sentence, so anything short of a clear answer within a couple of
+/// seconds is no answer.
+#[cfg(unix)]
+fn port_holder(port: u16) -> Option<(u32, String)> {
+    let mut child = Command::new("lsof")
+        .args(["-nP", "-sTCP:LISTEN", "-Fpc"])
+        .arg(format!("-iTCP:{port}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ignored = child.kill();
+            let _reaped = child.wait();
+            return None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut listing = String::new();
+    child.stdout.take()?.read_to_string(&mut listing).ok()?;
+    parse_port_holder(&listing)
+}
+
+#[cfg(not(unix))]
+const fn port_holder(_port: u16) -> Option<(u32, String)> {
+    None
+}
+
+/// The first process in lsof's field output, which lists a `p` line for the
+/// pid and a `c` line for the command name.
+#[cfg(any(unix, test))]
+fn parse_port_holder(listing: &str) -> Option<(u32, String)> {
+    let mut lines = listing.lines();
+    let pid = lines.next()?.strip_prefix('p')?.parse().ok()?;
+    let command = lines.next()?.strip_prefix('c')?.to_owned();
+    Some((pid, command))
+}
+
+fn port_in_use(port: u16, holder: Option<(u32, String)>) -> String {
+    match holder {
+        Some((pid, command)) if command == "kobo" => format!(
+            "Another kobo stream is already sharing on port {port} (pid {pid}). \
+             Press Ctrl+] in its terminal or run kill {pid}, or choose another port with --port."
+        ),
+        Some((pid, command)) => format!(
+            "Port {port} is already in use by {command} (pid {pid}). \
+             Stop it, or choose another port with --port."
+        ),
+        None => format!(
+            "Port {port} is already in use, most likely by another kobo stream. \
+             Press Ctrl+] in its terminal to stop it, or choose another port with --port."
+        ),
+    }
+}
+
+/// The verbs `kobo stream` takes before any flag.
+const STREAM_VERBS: [&str; 7] = [
+    "init", "demo", "terminal", "monitor", "pairing", "status", "stop",
+];
+
+/// What a word that is not a stream verb gets: the nearest verb, when one is
+/// a slip of the finger away, and the short usage.
+///
+/// It used to fall through to the custom-command parser, which found no
+/// `--` and printed the whole reference, so a typo of init answered with
+/// twenty lines about certificates. The reference stays on --help.
+fn unknown_stream_verb(word: &str) -> String {
+    let near = STREAM_VERBS
+        .iter()
+        .find(|verb| apps::distance(verb, word) <= 2);
+    let guess = near.map_or_else(String::new, |verb| format!(" Did you mean {verb}?"));
+    format!("Unknown stream command '{word}'.{guess}\n{STREAM_SHORT_USAGE}")
+}
+
+const STREAM_SHORT_USAGE: &str =
+    "usage: kobo stream init | terminal | monitor | demo | pairing | status | stop [--port PORT]\n\
+                                  \x20      kobo stream [OPTIONS] -- COMMAND [ARG ...]\n\
+                                  More: kobo stream --help";
 
 fn stream_preset(name: &str, shell: Option<&str>) -> Result<(Vec<String>, &'static str), String> {
     match name {
@@ -2330,14 +2433,20 @@ Other sessions:
 Keep the computer awake. Press Ctrl+] on the computer to stop sharing.
 For custom commands and other advanced options: kobo stream --help";
 
-fn stream_command(arguments: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME] [--host ADDRESS ...] [--tailnet]\n\
+/// What `kobo stream --help` prints.
+const STREAM_USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME] [--host ADDRESS ...] [--tailnet]\n\
                          \x20      kobo stream demo [--port PORT]\n\
                          \x20      kobo stream terminal|monitor [--port PORT]\n\
                          \x20      kobo stream pairing [--port PORT]\n\
+                         \x20      kobo stream status [--port PORT] [--json]\n\
+                         \x20      kobo stream stop [--port PORT]\n\
                          \x20      kobo stream [--grid COLSxROWS] [--controls | --interactive] \
                          [--read-only] [--port PORT] -- COMMAND [ARG ...]\n\
                          Host-only. The reader never opens a shell; it paints rows this command serves.\n\
+                         \n\
+                         status says whether Paperterm is paired with this computer and still reaches it\n\
+                         where it is now, and what is listening on the port. stop ends a kobo stream left\n\
+                         running on the port; anything else listening there is left alone.\n\
                          \n\
                          init gives the reader where to reach this computer:\n\
                          \x20 (neither)       This computer's address on the network it is on, which works while\n\
@@ -2351,31 +2460,30 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
                          \x20                 name when --tailnet is given too.\n\
                          When this computer is on a tailnet, the certificate names its tailnet name and\n\
                          address either way, unless you name the hosts yourself with --host.";
+
+fn stream_command(arguments: &[String]) -> Result<(), String> {
     if arguments.is_empty() {
         println!("{STREAM_START}");
         return Ok(());
     }
     if wants_help(arguments) {
-        return print_command_help(USAGE);
+        return print_command_help(STREAM_USAGE);
     }
     if arguments == ["__connection-check"] {
         return stream_demo::run();
     }
-    if arguments.first().is_some_and(|argument| argument == "init") {
-        return stream_init(&arguments[1..]);
-    }
-    if arguments.first().is_some_and(|argument| {
-        matches!(
-            argument.as_str(),
-            "demo" | "terminal" | "monitor" | "pairing"
-        )
-    }) {
-        return stream_companion(arguments);
+    match arguments[0].as_str() {
+        "init" => return stream_init(&arguments[1..]),
+        "demo" | "terminal" | "monitor" | "pairing" => return stream_companion(arguments),
+        "status" => return stream_status::status(&arguments[1..]),
+        "stop" => return stream_status::stop(&arguments[1..]),
+        word if !word.starts_with('-') => return Err(unknown_stream_verb(word)),
+        _ => {}
     }
     let separator = arguments
         .iter()
         .position(|argument| argument == "--")
-        .ok_or(USAGE)?;
+        .ok_or(STREAM_USAGE)?;
     let mut grid = kobo_stream::Grid::fallback();
     let mut controls = false;
     let mut interactive = false;
@@ -2384,7 +2492,7 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
     while index < separator {
         match arguments[index].as_str() {
             "--grid" => {
-                grid = kobo_stream::Grid::parse(arguments.get(index + 1).ok_or(USAGE)?)?;
+                grid = kobo_stream::Grid::parse(arguments.get(index + 1).ok_or(STREAM_USAGE)?)?;
                 index += 2;
             }
             "--controls" => {
@@ -2404,7 +2512,7 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
             "--port" => {
                 port = arguments
                     .get(index + 1)
-                    .ok_or(USAGE)?
+                    .ok_or(STREAM_USAGE)?
                     .parse::<u16>()
                     .map_err(|_| "--port must be 1 through 65535")?;
                 if port == 0 {
@@ -2412,16 +2520,25 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
                 }
                 index += 2;
             }
-            _ => return Err(USAGE.to_owned()),
+            _ => return Err(STREAM_USAGE.to_owned()),
         }
     }
-    kobo_stream::run(kobo_stream::Options {
-        grid,
-        controls,
-        interactive,
-        port,
-        command: arguments[separator + 1..].to_vec(),
-    })
+    let command = arguments[separator + 1..].to_vec();
+    let Some(title) = command.first().cloned() else {
+        return Err("kobo stream needs a command after --".to_owned());
+    };
+    let listener = bind_stream_port(port)?;
+    kobo_stream::run_on(
+        listener,
+        kobo_stream::Options {
+            grid,
+            controls,
+            interactive,
+            port,
+            command,
+        },
+        &title,
+    )
     .map(|_| ())
 }
 
@@ -2523,9 +2640,10 @@ fn update_host(arguments: &[String]) -> Result<(), String> {
     if !status.success() {
         return Err(format!("host update exited with {status}"));
     }
-    // The Safari Quick Action holds its own copy of a script, which an
-    // update does not touch. The new release writes its own over it, where
-    // one is installed.
+    // The Safari Quick Action holds its own copy of a script, and the
+    // browsers' launcher and extension folder are copies too, which an
+    // update does not touch. The new release writes its own over them,
+    // where they are installed.
     let _ = Command::new(root.join("launcher/kobo"))
         .args(["clip", "refresh"])
         .stdout(std::process::Stdio::null())
