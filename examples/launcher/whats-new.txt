@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.67
-Sending again: an article or book sent again replaces the older copy on your Kobo.
-Paperterm: menus fit the screen, and Back stays in reach while it reconnects.
-Mac app: a Paperterm panel pairs the reader and opens a terminal for you.
-Browsers: setup shows when the extension works, and its button shows each result.
+0.3.68
+Store: refreshing apps on a slow network no longer stalls or restarts the reader.
+Sleep: a sleep that fails keeps your session instead of restarting the reader.
+Mac app: it updates itself in the background while it is idle.
+Articles: subscription pitches, consent boxes and error pages stay out of what you send.
