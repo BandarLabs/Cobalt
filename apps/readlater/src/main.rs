@@ -551,10 +551,10 @@ impl ReadLater {
                 .splash(
                     Some(Glyph::Bookmark),
                     match self.tab {
-                        Tab::Unread => "Nothing to read",
-                        Tab::Later => "Nothing saved for later",
-                        Tab::Starred => "Nothing starred",
-                        Tab::Archive => "Nothing archived",
+                        Tab::Unread => "No saved articles",
+                        Tab::Later => "No articles saved for later",
+                        Tab::Starred => "No starred articles",
+                        Tab::Archive => "No archived articles",
                     },
                     format!("Sync {} to add some.", provider.name()),
                 )
