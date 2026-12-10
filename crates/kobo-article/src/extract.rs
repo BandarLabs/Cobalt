@@ -569,6 +569,42 @@ fn name_captions(document: &Document) {
             continue;
         }
         node.rename("figcaption");
+        set_as_figure(&node);
+    }
+}
+
+/// Makes the box a caption sits in a figure, when the box holds only the
+/// caption and the picture it captions.
+///
+/// The extractor clears a box whose words are mostly a link, and counts a
+/// caption element as neither prose nor picture. A magazine set a map and a
+/// child's drawing in such boxes, each captioned with a link to a related
+/// story, and once the captions were named the boxes went, pictures and
+/// all. A figure is the one box the extractor never clears that way, and a
+/// box holding a picture and its caption is one.
+fn set_as_figure(caption: &NodeRef<'_>) {
+    let Some(parent) = caption.parent() else {
+        return;
+    };
+    if !parent.is("div") || parent.is("figure *") {
+        return;
+    }
+    let others: Vec<_> = parent
+        .element_children()
+        .into_iter()
+        .filter(|child| child.id != caption.id)
+        .collect();
+    let picture_only = !others.is_empty()
+        && others.iter().all(|child| {
+            child.is("img, picture")
+                || (child.descendants_it().any(|inner| inner.is("img, picture"))
+                    && letters(child) == 0
+                    && !child
+                        .descendants_it()
+                        .any(|inner| inner.is_element() && inner.is(STANDS_ALONE)))
+        });
+    if picture_only {
+        parent.rename("figure");
     }
 }
 
@@ -2164,6 +2200,22 @@ mod tests {
             content.contains(">Photographer: Jane Doe</figcaption>"),
             "{content}"
         );
+    }
+
+    /// A magazine boxed a map with a caption that only pointed at a related
+    /// story, and the extractor cleared the box once the caption was named.
+    #[test]
+    fn a_picture_boxed_with_a_caption_linking_elsewhere_stays_in_the_story() {
+        let html = format!(
+            r#"<html><head><title>The Prison</title></head><body><article>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p>
+            <div class="inline"><p><img src="https://example.org/map.png" alt="Facilities"></p><div class="caption"><a href="https://example.org/numbers"><strong>Related: The company, by the numbers</strong></a></div></div>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+        );
+        let content = extract(&html, "https://example.org/prison")
+            .expect("an article")
+            .content;
+        assert!(content.contains("map.png"), "{content}");
     }
 
     /// A magazine sets its main photograph in the header and again, served
