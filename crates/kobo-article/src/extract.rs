@@ -155,6 +155,75 @@ fn find_lead_figure(document: &Document) -> Option<String> {
     None
 }
 
+/// What tells one picture from another however a page serves it: its
+/// description, and the name of its file without the folders, sizes and
+/// crops a picture service puts in front of it.
+fn picture_marks(node: &NodeRef<'_>) -> Vec<String> {
+    let mut marks = Vec::new();
+    for image in std::iter::once(*node)
+        .chain(node.descendants_it())
+        .filter(|inner| inner.has_name("img"))
+    {
+        if let Some(alt) = image.attr("alt").map(|alt| comparable(&alt)) {
+            if alt.len() >= 8 {
+                marks.push(alt);
+            }
+        }
+        let source = ["src", "data-src"]
+            .iter()
+            .find_map(|attribute| image.attr(attribute))
+            .or_else(|| {
+                image
+                    .attr("srcset")
+                    .and_then(|set| set.split_whitespace().next().map(Into::into))
+            });
+        if let Some(source) = source {
+            let path = source.split(['?', '#']).next().unwrap_or_default();
+            let file = path.rsplit('/').next().unwrap_or_default().to_lowercase();
+            if file.len() >= 8 && file.contains('.') {
+                marks.push(file);
+            }
+        }
+    }
+    marks
+}
+
+/// Whether the story already opens with the picture of the lead figure.
+///
+/// A page may set its main picture in the header and again at the top of
+/// the story, served from two addresses, so the copy in the story is not
+/// the marked figure and the figure was put back above it: a magazine
+/// story opened with the same photograph twice, each with its credit. The
+/// two are known for one picture by their description or their file's
+/// name, looked for before the story's first paragraph.
+fn opens_with_picture_of(content: &str, figure: &str) -> bool {
+    let figure = Document::from(figure);
+    let Some(figure_root) = figure.select("body").nodes().first().copied() else {
+        return false;
+    };
+    let wanted = picture_marks(&figure_root);
+    if wanted.is_empty() {
+        return false;
+    }
+    let content = Document::from(content);
+    let Some(root) = content.select("body").nodes().first().copied() else {
+        return false;
+    };
+    for node in root.descendants_it() {
+        if node.has_name("p") && letters(&node) >= 100 {
+            return false;
+        }
+        if node.has_name("img")
+            && picture_marks(&node)
+                .iter()
+                .any(|mark| wanted.contains(mark))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Marks each block found by [`mark_story_parts`] with its group and its
 /// place in the group, so that which of them survived extraction can be
 /// read off the extractor's answer.
@@ -1185,7 +1254,9 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
         ),
         language: language_of(article.lang),
         lead_image,
-        lead_figure: lead_figure.filter(|_| !content.contains(LEAD_MARK)),
+        lead_figure: lead_figure.filter(|figure| {
+            !content.contains(LEAD_MARK) && !opens_with_picture_of(&content, figure)
+        }),
         content,
         canonical: canonical_of(labels.canonical.as_deref(), page),
         page_text,
@@ -1797,5 +1868,30 @@ mod tests {
             content.contains(">Photographer: Jane Doe</figcaption>"),
             "{content}"
         );
+    }
+
+    /// A magazine sets its main photograph in the header and again, served
+    /// from another address, at the top of the story.
+    #[test]
+    fn the_lead_figure_is_not_put_back_over_a_story_that_opens_with_the_same_picture() {
+        let html = format!(
+            r#"<html><head><title>War on Science</title></head><body><article>
+            <header><h1>War on Science</h1><figure><img alt="ffwaronscience2f" src="https://media.example.org/photos/593/3:2/w_2560/ff_waronscience2_f.jpg"><div class="caption">Andrew Zuckerman</div></figure></header>
+            <div class="body"><figure><img alt="ffwaronscience2f" src="https://media.example.org/photos/5ae/master/w_1600/ff_waronscience2_f.jpg"><div class="caption">Andrew Zuckerman</div></figure>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></div></article></body></html>"#
+        );
+        let article = extract(&html, "https://example.org/war-on-science").expect("an article");
+        assert!(
+            article.content.contains("photos/5ae/"),
+            "{}",
+            article.content
+        );
+        assert_eq!(article.lead_figure, None);
+        // A story that opens with a different picture still gets the lead.
+        let other = html.replace("ffwaronscience2f\" src=\"https://media.example.org/photos/5ae/master/w_1600/ff_waronscience2_f.jpg", "a harbour\" src=\"https://media.example.org/photos/5ae/master/w_1600/harbour_view.jpg");
+        assert!(extract(&other, "https://example.org/war-on-science")
+            .expect("an article")
+            .lead_figure
+            .is_some());
     }
 }
