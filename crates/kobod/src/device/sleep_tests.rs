@@ -1,4 +1,4 @@
-use super::{hand_to, input_waiting, Applied, Event};
+use super::{hand_to, input_waiting, Applied, Event, HeldAnswers};
 use kobo_hal::touch::TouchEvent;
 use kobo_protocol::{Frame, Message, UpdateChannel};
 use std::io::Read;
@@ -86,4 +86,28 @@ fn looking_for_input_spends_touches_and_keeps_everything_else_for_the_loop() {
         }
         _ => panic!("the finished update was lost"),
     }
+}
+
+#[test]
+fn a_quick_answer_waits_behind_a_slow_one_and_they_go_out_in_the_order_asked() {
+    use kobo_protocol::{DenyReason, DeviceResult};
+    let quick = || DeviceResult::Done;
+    let slow = || DeviceResult::Denied(DenyReason::Busy);
+    let mut held = HeldAnswers::default();
+    // With nothing outstanding an answer goes straight out.
+    assert_eq!(held.now(1, quick()), Some(quick()));
+    // Two slow requests, and a quick one asked after each.
+    held.later(2);
+    assert_eq!(held.now(3, quick()), None);
+    held.later(4);
+    assert_eq!(held.now(5, quick()), None);
+    // The second slow one finishes first. Nothing may pass the first.
+    assert!(held.ready(4, slow()).is_empty());
+    // The first finishes, and everything goes in the order it was asked.
+    assert_eq!(
+        held.ready(2, slow()),
+        vec![(2, slow()), (3, quick()), (4, slow()), (5, quick())]
+    );
+    // And the next answer goes straight out again.
+    assert_eq!(held.now(6, quick()), Some(quick()));
 }

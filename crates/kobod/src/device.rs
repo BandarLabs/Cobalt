@@ -1184,6 +1184,145 @@ enum Event {
     AutoUpdate(crate::autoupdate::Plan),
     /// One part of a background update has been applied on its own thread.
     Updated(Applied),
+    /// A request that waits on the network has its answer.
+    Answered(Answer),
+}
+
+/// The answer to a request that was worked on beside the loop, see
+/// [`answered_later`], with what the loop has to do about it.
+struct Answer {
+    /// Who asked, and under which request.
+    app: u64,
+    request_id: u32,
+    result: kobo_protocol::DeviceResult,
+    /// The channel a catalog was refreshed from, which is then the one the
+    /// Store's installs come from.
+    refreshed: Option<kobo_protocol::UpdateChannel>,
+    /// An application that was replaced or removed, whose running copy the
+    /// loop stops.
+    stop: Option<String>,
+}
+
+/// What the worker brings back: the answer and the two things in [`Answer`]
+/// the loop does about it.
+type Worked = (
+    kobo_protocol::DeviceResult,
+    Option<kobo_protocol::UpdateChannel>,
+    Option<String>,
+);
+
+/// How many requests may be waiting on the network at once. An application
+/// asking for more is told the reader is busy.
+const ANSWERS_AT_ONCE: usize = 4;
+
+/// Held by a request that talks to the install relay, so two of them never
+/// rewrite the link's saved state at once.
+static LINK_CALLS: Mutex<()> = Mutex::new(());
+
+/// The work behind a request that waits on the network, for the requests
+/// that do: refreshing the catalog, installing, removing and updating, and
+/// everything asked of the install relay. `None` for every other request.
+///
+/// These were answered on the session's loop, and the loop served nothing
+/// else until the network had answered: no touch, no button, no screen. On
+/// a good connection that is a second. On a poor one it is the whole of the
+/// network's patience, three minutes and more, and the Store sat on
+/// "Refreshing apps" with a reader that took no press, then acted on all of
+/// them at once. A reader that has just woken is exactly where the network
+/// is poor, since Wi-Fi is still coming back. And the relay's requests did
+/// not keep the heartbeat up while they waited, so a stall of a minute
+/// restarted the reader.
+///
+/// The work runs on a thread of its own and its answer comes back as an
+/// event. Writes to the installed applications go one at a time, as do the
+/// relay's, by the same locks the background updates hold.
+fn answered_later(
+    request: &kobo_protocol::DeviceRequest,
+    store_channel: kobo_protocol::UpdateChannel,
+) -> Option<Box<dyn FnOnce() -> Worked + Send>> {
+    use kobo_protocol::DeviceRequest as Request;
+    let root = Path::new(COBALT_ROOT);
+    let link = || {
+        LINK_CALLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    Some(match request {
+        // Settings checked the signed manifest before asking, and the
+        // runtime checks it again: what replaces the installation is not
+        // decided by an application's word. It becomes the installation at
+        // the next start, not here.
+        Request::Update { url, sha256 } => {
+            let (url, sha256) = (url.clone(), sha256.clone());
+            Box::new(move || {
+                let _alone = store_writes();
+                let result = match crate::update::apply_requested(&url, &sha256) {
+                    Ok(()) => kobo_protocol::DeviceResult::Done,
+                    Err(error) => {
+                        trace(&format!("update refused: {error}"));
+                        kobo_protocol::DeviceResult::Failed(error)
+                    }
+                };
+                (result, None, None)
+            })
+        }
+        Request::RefreshAppCatalog => Box::new(move || {
+            let _alone = store_writes();
+            let channel = crate::autoupdate::preferences(root).channel;
+            let result = crate::app_store::refresh(root, channel);
+            let refreshed = result.is_ok().then_some(channel);
+            (app_store_result(result), refreshed, None)
+        }),
+        Request::InstallApp { id } => {
+            let id = id.clone();
+            Box::new(move || {
+                let _alone = store_writes();
+                let result = crate::app_store::install(root, &id, store_channel);
+                let stop = result.is_ok().then_some(id);
+                (app_store_done(result), None, stop)
+            })
+        }
+        Request::UninstallApp { id } => {
+            let id = id.clone();
+            Box::new(move || {
+                let _alone = store_writes();
+                let result = crate::app_store::uninstall(root, &id);
+                let stop = result.is_ok().then_some(id);
+                (app_store_done(result), None, stop)
+            })
+        }
+        Request::ReadAppLink => Box::new(move || {
+            let _alone = link();
+            (app_link_result(crate::app_link::read(root)), None, None)
+        }),
+        Request::BeginAppLink => Box::new(move || {
+            let _alone = link();
+            (app_link_result(crate::app_link::begin(root)), None, None)
+        }),
+        // A poll can carry a queued install, which downloads a whole
+        // package and writes it, so it holds both locks, the relay's first.
+        Request::PollAppLink => Box::new(move || {
+            let _alone = link();
+            let _writing = store_writes();
+            let result = crate::app_link::poll(root);
+            let stop = match &result {
+                Ok(kobo_protocol::DeviceResult::RemoteInstall(outcome)) => {
+                    remote_installed_id(outcome).map(str::to_owned)
+                }
+                _ => None,
+            };
+            (app_link_result(result), None, stop)
+        }),
+        Request::DisconnectAppLink => Box::new(move || {
+            let _alone = link();
+            (
+                app_link_result(crate::app_link::disconnect(root)),
+                None,
+                None,
+            )
+        }),
+        _ => return None,
+    })
 }
 
 /// What applying one part of a background update came to.
@@ -2879,6 +3018,10 @@ struct Hosted {
     declared: Declared,
     /// The terminal this application may run a program on, or a refusal.
     shells: kobo_shell::Shells,
+    /// Answers this application is owed, in the order it asked, from the
+    /// first one that is still being worked on beside the loop. See
+    /// [`Hosted::answer`].
+    held_answers: HeldAnswers,
     /// The last screen this application drew, foreground or not.
     ///
     /// Held for every application rather than only the front one, because that
@@ -3333,7 +3476,88 @@ impl AppLaunch {
     }
 }
 
+/// The answers one application is owed, from the first that is still being
+/// worked on, in the order it asked for them. Empty when nothing is.
+#[derive(Default)]
+struct HeldAnswers(std::collections::VecDeque<(u32, Option<kobo_protocol::DeviceResult>)>);
+
+impl HeldAnswers {
+    /// An answer that is ready now: given back to be sent if nothing older
+    /// is outstanding, and held in its place if something is.
+    fn now(
+        &mut self,
+        request_id: u32,
+        result: kobo_protocol::DeviceResult,
+    ) -> Option<kobo_protocol::DeviceResult> {
+        if self.0.is_empty() {
+            return Some(result);
+        }
+        self.0.push_back((request_id, Some(result)));
+        None
+    }
+
+    /// A request whose answer comes later.
+    fn later(&mut self, request_id: u32) {
+        self.0.push_back((request_id, None));
+    }
+
+    /// The answer to a request noted by [`HeldAnswers::later`]. Gives back
+    /// every answer that can now be sent, oldest first: this one if nothing
+    /// older is outstanding, and the ready ones held behind it.
+    fn ready(
+        &mut self,
+        request_id: u32,
+        result: kobo_protocol::DeviceResult,
+    ) -> Vec<(u32, kobo_protocol::DeviceResult)> {
+        if let Some(slot) = self
+            .0
+            .iter_mut()
+            .find(|(id, result)| *id == request_id && result.is_none())
+        {
+            slot.1 = Some(result);
+        }
+        let mut send = Vec::new();
+        while matches!(self.0.front(), Some((_, Some(_)))) {
+            if let Some((id, Some(result))) = self.0.pop_front() {
+                send.push((id, result));
+            }
+        }
+        send
+    }
+}
+
 impl Hosted {
+    /// Answers a device request, after every answer this application is
+    /// still owed for an earlier one.
+    ///
+    /// An application pairs each answer with the oldest request it has not
+    /// had one for, so answers have to arrive in the order the requests were
+    /// made. That was free while every request was answered where it was
+    /// read. A request that waits on the network is now answered later, see
+    /// [`answered_later`], and a quick answer sent past it would be taken
+    /// for the slow one's: the Store would read its list of installed
+    /// applications as the reply to a relay call. So from the first answer
+    /// still outstanding, the ones behind it are held and go out with it.
+    fn answer(&mut self, request_id: u32, result: kobo_protocol::DeviceResult) {
+        if let Some(result) = self.held_answers.now(request_id, result) {
+            let _ = reply(self, request_id, Message::DeviceResult(result));
+        }
+    }
+
+    /// Notes that the answer to this request comes later, so the ones asked
+    /// for after it wait their turn.
+    fn answer_later(&mut self, request_id: u32) {
+        self.held_answers.later(request_id);
+    }
+
+    /// Gives the answer to a request noted by [`Hosted::answer_later`], and
+    /// sends it and everything held behind it that is ready.
+    fn answered(&mut self, request_id: u32, result: kobo_protocol::DeviceResult) {
+        for (id, result) in self.held_answers.ready(request_id, result) {
+            let _ = reply(self, id, Message::DeviceResult(result));
+        }
+    }
+
     // Still a `Result`, though it no longer fails, so the many places that
     // send read as they did. See [`hand_to`] for what became of the failure.
     #[allow(
@@ -3605,6 +3829,10 @@ fn host_applications(
         let mut pending_updates: Option<crate::autoupdate::Plan> = None;
         // Whether a part of one is being applied on its own thread now.
         let mut updating: Option<Instant> = None;
+        // How many requests are waiting on the network beside the loop, and
+        // since when there has been at least one.
+        let mut answering: usize = 0;
+        let mut answering_since: Option<Instant> = None;
         // Set when a cover was closed and the reader could not sleep just
         // then, so it is asked again until it can or the cover is opened.
         let mut cover_asks_sleep: Option<Instant> = None;
@@ -3946,7 +4174,10 @@ fn host_applications(
             // A package being written in the background holds the idle limit
             // off too, for a while: sleeping takes Wi-Fi from under its
             // download, and the package would then wait for the next check.
-            let writing_update = updating.is_some_and(|since| since.elapsed() < UPDATE_HOLDS_SLEEP);
+            // So does anything the owner asked for that is still waiting on
+            // the network: an install they are watching is not idleness.
+            let writing_update = updating.is_some_and(|since| since.elapsed() < UPDATE_HOLDS_SLEEP)
+                || answering_since.is_some_and(|since| since.elapsed() < BLOCKING_WORK_LIMIT);
             if now >= idle_at
                 && !held
                 && !app_holds
@@ -4168,6 +4399,26 @@ fn host_applications(
                 Err(RecvTimeoutError::Timeout) | Ok(Event::TaskReady) => {}
                 Ok(Event::AutoUpdate(plan)) => {
                     pending_updates = Some(plan);
+                }
+                Ok(Event::Answered(answer)) => {
+                    answering = answering.saturating_sub(1);
+                    if answering == 0 {
+                        answering_since = None;
+                    }
+                    // The owner was waiting on this, so the idle limit
+                    // counts from the answer and not from the tap before it.
+                    last_activity = Instant::now();
+                    if let Some(channel) = answer.refreshed {
+                        store_channel = channel;
+                    }
+                    if let Some(id) = answer.stop.as_deref() {
+                        stop_named_application(&mut apps, id);
+                    }
+                    // An application that has gone in the meantime has no
+                    // use for the answer.
+                    if let Some(index) = index_of(&apps, answer.app) {
+                        apps[index].answered(answer.request_id, answer.result);
+                    }
                 }
                 Ok(Event::Updated(applied)) => {
                     updating = None;
@@ -5269,11 +5520,7 @@ fn host_applications(
                                 (None, _) => None,
                             };
                             match answer {
-                                Some(result) => reply(
-                                    &mut apps[index],
-                                    frame.request_id,
-                                    Message::DeviceResult(result),
-                                )?,
+                                Some(result) => apps[index].answer(frame.request_id, result),
                                 None if id == front => {
                                     pressed = None;
                                     release_due = None;
@@ -5356,6 +5603,40 @@ fn host_applications(
                                     services.observe_battery(battery.percent, battery.charging);
                                 }
                                 battery_read_at = Instant::now();
+                            }
+                            // A request that waits on the network is worked
+                            // on beside the loop and answered when it is
+                            // done, so the panel and the buttons are served
+                            // meanwhile.
+                            let later = (!not_declared && services.refusal_for(&request).is_none())
+                                .then(|| answered_later(&request, store_channel))
+                                .flatten();
+                            if let Some(work) = later {
+                                if answering >= ANSWERS_AT_ONCE {
+                                    apps[index].answer(
+                                        frame.request_id,
+                                        kobo_protocol::DeviceResult::Denied(
+                                            kobo_protocol::DenyReason::Busy,
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                apps[index].answer_later(frame.request_id);
+                                answering += 1;
+                                answering_since.get_or_insert_with(Instant::now);
+                                let (app, request_id) = (apps[index].id, frame.request_id);
+                                let answered = sender.clone();
+                                thread::spawn(move || {
+                                    let (result, refreshed, stop) = work();
+                                    let _ = answered.send(Event::Answered(Answer {
+                                        app,
+                                        request_id,
+                                        result,
+                                        refreshed,
+                                        stop,
+                                    }));
+                                });
+                                continue;
                             }
                             // What a notice request leaves to do once it has
                             // been answered: the launcher hears its answer
@@ -5699,34 +5980,6 @@ fn host_applications(
                                             },
                                         )
                                     }
-                                    // Blocks the message loop like a
-                                    // Bluetooth scan does. The application
-                                    // paints its progress screen before
-                                    // asking, and nothing else is served
-                                    // while the release is fetched and
-                                    // staged, which is exactly the quiet
-                                    // wanted. It becomes the installation
-                                    // at the next start, not here.
-                                    // The heartbeat is not quiet, though: a
-                                    // release takes longer to fetch and
-                                    // unpack than the watchdog waits.
-                                    //
-                                    // Settings checked the signed manifest
-                                    // before asking, and the runtime checks it
-                                    // again: what replaces the installation is
-                                    // not decided by an application's word.
-                                    kobo_protocol::DeviceRequest::Update { url, sha256 } => {
-                                        match while_beating(watchdog, || {
-                                            let _alone = store_writes();
-                                            crate::update::apply_requested(url, sha256)
-                                        }) {
-                                            Ok(()) => kobo_protocol::DeviceResult::Done,
-                                            Err(error) => {
-                                                trace(&format!("update refused: {error}"));
-                                                kobo_protocol::DeviceResult::Failed(error)
-                                            }
-                                        }
-                                    }
                                     kobo_protocol::DeviceRequest::ListInstalledApps => {
                                         app_store_result(crate::app_store::installed(Path::new(
                                             COBALT_ROOT,
@@ -5741,64 +5994,19 @@ fn host_applications(
                                         }
                                         app_store_result(result)
                                     }
-                                    kobo_protocol::DeviceRequest::RefreshAppCatalog => {
-                                        let root = Path::new(COBALT_ROOT);
-                                        let channel = crate::autoupdate::preferences(root).channel;
-                                        let result = while_beating(watchdog, || {
-                                            crate::app_store::refresh(root, channel)
-                                        });
-                                        if result.is_ok() {
-                                            store_channel = channel;
-                                        }
-                                        app_store_result(result)
-                                    }
-                                    kobo_protocol::DeviceRequest::InstallApp { id } => {
-                                        let root = Path::new(COBALT_ROOT);
-                                        let result = while_beating(watchdog, || {
-                                            let _alone = store_writes();
-                                            crate::app_store::install(root, id, store_channel)
-                                        });
-                                        if result.is_ok() {
-                                            stop_named_application(&mut apps, id);
-                                        }
-                                        app_store_done(result)
-                                    }
-                                    kobo_protocol::DeviceRequest::UninstallApp { id } => {
-                                        let result = while_beating(watchdog, || {
-                                            let _alone = store_writes();
-                                            crate::app_store::uninstall(Path::new(COBALT_ROOT), id)
-                                        });
-                                        if result.is_ok() {
-                                            stop_named_application(&mut apps, id);
-                                        }
-                                        app_store_done(result)
-                                    }
-                                    kobo_protocol::DeviceRequest::ReadAppLink => app_link_result(
-                                        crate::app_link::read(Path::new(COBALT_ROOT)),
-                                    ),
-                                    kobo_protocol::DeviceRequest::BeginAppLink => app_link_result(
-                                        crate::app_link::begin(Path::new(COBALT_ROOT)),
-                                    ),
-                                    kobo_protocol::DeviceRequest::PollAppLink => {
-                                        // A poll can carry a queued install,
-                                        // which downloads a whole package.
-                                        let result = while_beating(watchdog, || {
-                                            crate::app_link::poll(Path::new(COBALT_ROOT))
-                                        });
-                                        if let Ok(kobo_protocol::DeviceResult::RemoteInstall(
-                                            outcome,
-                                        )) = &result
-                                        {
-                                            if let Some(id) = remote_installed_id(outcome) {
-                                                stop_named_application(&mut apps, id);
-                                            }
-                                        }
-                                        app_link_result(result)
-                                    }
-                                    kobo_protocol::DeviceRequest::DisconnectAppLink => {
-                                        app_link_result(crate::app_link::disconnect(Path::new(
-                                            COBALT_ROOT,
-                                        )))
+                                    // Answered beside the loop, above,
+                                    // and so never reached here.
+                                    kobo_protocol::DeviceRequest::Update { .. }
+                                    | kobo_protocol::DeviceRequest::RefreshAppCatalog
+                                    | kobo_protocol::DeviceRequest::InstallApp { .. }
+                                    | kobo_protocol::DeviceRequest::UninstallApp { .. }
+                                    | kobo_protocol::DeviceRequest::ReadAppLink
+                                    | kobo_protocol::DeviceRequest::BeginAppLink
+                                    | kobo_protocol::DeviceRequest::PollAppLink
+                                    | kobo_protocol::DeviceRequest::DisconnectAppLink => {
+                                        kobo_protocol::DeviceResult::Denied(
+                                            kobo_protocol::DenyReason::Busy,
+                                        )
                                     }
                                     kobo_protocol::DeviceRequest::ReadAutoUpdate => {
                                         auto_update_result(crate::autoupdate::preferences(
@@ -5957,11 +6165,7 @@ fn host_applications(
                                     &mut status,
                                 )?;
                             }
-                            reply(
-                                &mut apps[index],
-                                frame.request_id,
-                                Message::DeviceResult(result),
-                            )?;
+                            apps[index].answer(frame.request_id, result);
                             if notices_changed {
                                 tell_launcher(&mut apps, &home, &notices, false)?;
                             }
@@ -8444,6 +8648,7 @@ fn start_application(
         // writable root filesystem, so it is the one capability that is never
         // granted by the same blanket line as the rest; when manifests arrive
         // this becomes a declaration, not a wider default.
+        held_answers: HeldAnswers::default(),
         shells: kobo_shell::Shells::new(if name == "terminal" {
             &[kobo_policy::Capability::Shell]
         } else {
