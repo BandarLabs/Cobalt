@@ -2425,6 +2425,7 @@ impl Books {
                 .build();
         };
         let week = self.log.week(today);
+        let month = self.log.month(today);
         let all = self.log.total();
         let mut facts = vec![
             ("Today".to_owned(), spent(self.log.day(today).seconds)),
@@ -2434,6 +2435,7 @@ impl Books {
                 "Books finished".to_owned(),
                 self.log.finished_count().to_string(),
             ),
+            ("Last thirty days".to_owned(), spent(month.seconds)),
             ("All time".to_owned(), spent(all.seconds)),
         ];
         if self.log.finished_on(today) > 0 {
@@ -2484,6 +2486,14 @@ impl Books {
             .heading(spent(month.seconds))
             .secondary("read in the last thirty days")
             .divider()
+            .section("The last seven days")
+            .facts(
+                self.log
+                    .recent(today, 7)
+                    .into_iter()
+                    .map(|(day, read)| (day_words(day, today), spent(read.seconds))),
+            )
+            .fill()
             .band(
                 BandAlign::Top,
                 [
@@ -2521,17 +2531,16 @@ impl Books {
                     ),
                 ],
             )
-            .section("The last seven days")
-            .facts(
-                self.log
-                    .recent(today, 7)
-                    .into_iter()
-                    .map(|(day, read)| (day_words(day, today), spent(read.seconds))),
-            );
-        if let Some(note) = note {
-            screen = screen.spacer(Space::Medium).secondary(note.to_owned());
+            .spacer(Space::Medium);
+        if let Some(open) = self.current() {
+            if let Some(document) = self.documents.get(open) {
+                screen = screen.secondary(format!("Reading {}", document.title));
+            }
         }
-        screen.fill().secondary("Books on Cobalt").build()
+        if let Some(note) = note {
+            screen = screen.secondary(note.to_owned());
+        }
+        screen.secondary("Books on Cobalt").build()
     }
 
     /// The card, as it stands: the card itself once it is ready, and the
