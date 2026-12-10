@@ -816,6 +816,59 @@ fn secret_files_accept_raw_and_assignment_forms() {
     assert_eq!(normalise_secret_value("token=still=raw"), "token=still=raw");
 }
 
+// Runs the script under a shell, as the reader does, so it is for hosts that
+// have one.
+#[cfg(unix)]
+#[test]
+fn a_reader_with_no_trace_has_its_journal_read_instead() {
+    use std::fs;
+    let scratch = std::env::temp_dir().join(format!("kobo-log-script-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).expect("a scratch folder");
+    let trace = scratch.join("trace.log");
+    let journal = scratch.join("journal.log");
+    let script = super::log_script(2, false)
+        .replace(super::DEVICE_TRACE_LOG, &trace.to_string_lossy())
+        .replace(super::DEVICE_JOURNAL_LOG, &journal.to_string_lossy());
+    let run = || {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .output()
+            .expect("a shell to run the script")
+    };
+    // Neither: the refusal the caller reads as nothing to show.
+    assert_eq!(run().status.code(), Some(3));
+    // A journal alone is read, and only its last lines.
+    fs::write(&journal, "one\ntwo\nthree\n").expect("a journal");
+    let read = run();
+    assert_eq!(read.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&read.stdout), "two\nthree\n");
+    assert!(String::from_utf8_lossy(&read.stderr).contains("reading the journal"));
+    // An empty trace is no trace: clearing one must not hide the journal.
+    fs::write(&trace, "").expect("an empty trace");
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "two\nthree\n");
+    // A trace a session is writing is what a developer asked for, so it
+    // wins. The times are set by hand, since two files written in the same
+    // tick of the clock are neither of them the newer.
+    let now = std::time::SystemTime::now();
+    let stamp = |path: &std::path::Path, seconds: u64| {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(now + Duration::from_secs(seconds)))
+            .expect("a time on the file");
+    };
+    fs::write(&trace, "tap\n").expect("a trace");
+    stamp(&journal, 10);
+    stamp(&trace, 20);
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "tap\n");
+    // One left behind by an older session is not: the journal has moved on.
+    stamp(&journal, 30);
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "two\nthree\n");
+    let _ = fs::remove_dir_all(&scratch);
+}
+
 #[test]
 fn a_log_request_reads_the_way_adb_logcat_does() {
     let arguments = |parts: &[&str]| {
