@@ -4545,7 +4545,8 @@ mod tests {
         );
         assert!(!out.contains("<h3><a"), "a link is not a heading: {out}");
         let quoted = written(&format!(
-            "<body><p>{PROSE}</p><p><b>\u{201c}blockchain!\u{201d}</b></p><p>{PROSE}</p></body>"
+            "<body><p>{PROSE}</p><p><b>\u{201c}blockchain!\u{201d}</b></p><p>{PROSE}</p>\
+             <p><b>ooooaaaahhhh\u{2014}</b></p><p>{PROSE}</p></body>"
         ));
         assert!(
             !quoted.contains("<h3>"),

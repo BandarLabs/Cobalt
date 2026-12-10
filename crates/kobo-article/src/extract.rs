@@ -606,11 +606,12 @@ const NAMED_HEADING_LETTERS: usize = 100;
 const HEADING_REACH: usize = 12;
 
 /// Whether a line ends a sentence, or a clause, looking past the quotation
-/// marks and brackets that close after the stop: “blockchain!” ends one.
+/// marks and brackets that close after the stop: “blockchain!” ends one. A
+/// line broken off with a dash, a shout cut short, ends one too.
 pub(crate) fn ends_a_sentence(line: &str) -> bool {
     line.trim_end()
         .trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')', ']', '\u{bb}'])
-        .ends_with(['.', '!', '?', ',', ';', '\u{2026}'])
+        .ends_with(['.', '!', '?', ',', ';', '\u{2026}', '\u{2014}', '\u{2013}'])
 }
 
 /// Whether a class names its element as a heading inside the story.
