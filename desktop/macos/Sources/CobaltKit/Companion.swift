@@ -550,6 +550,15 @@ public final class Companion: ObservableObject {
         }
         do {
             state?.saved = try await client.renameReader(name, to: wanted)
+            // What was last learnt about the reader over Wi-Fi is kept by
+            // its name, and the server has just changed that name. Left
+            // under the old one, the row lost its address and battery and
+            // the place said no reader was connected, as if the reader had
+            // gone, until the owner scanned again for a reader that never
+            // moved. It is the same reader, so what is known of it moves
+            // with the name.
+            reader.onWifi[wanted] = reader.onWifi.removeValue(forKey: name)
+            reader.wifi[wanted] = reader.wifi.removeValue(forKey: name)
         } catch {
             reader.error = heard(error).sentence
         }
