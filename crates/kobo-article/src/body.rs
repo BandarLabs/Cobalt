@@ -933,7 +933,7 @@ fn lift_bold_headings(nodes: &mut [Node]) {
             .iter()
             .any(|node| matches!(node, Node::Element(anchor) if anchor.name == "a"));
         let signed = line.to_lowercase().starts_with("by ");
-        let ends_a_sentence = line.ends_with(['.', '!', '?', ',', ';', ':']);
+        let ends_a_sentence = crate::extract::ends_a_sentence(line) || line.ends_with(':');
         let words = line.split_whitespace().count();
         if a_link
             || signed
@@ -4544,6 +4544,13 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains("<h3><a"), "a link is not a heading: {out}");
+        let quoted = written(&format!(
+            "<body><p>{PROSE}</p><p><b>\u{201c}blockchain!\u{201d}</b></p><p>{PROSE}</p></body>"
+        ));
+        assert!(
+            !quoted.contains("<h3>"),
+            "a quotation that ends a sentence is no heading: {quoted}"
+        );
         assert!(
             out.contains("<p><strong>A bold line with little after it</strong></p>"),
             "{out}"

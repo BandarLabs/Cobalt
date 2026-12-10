@@ -605,6 +605,14 @@ const NAMED_HEADING_LETTERS: usize = 100;
 /// heads.
 const HEADING_REACH: usize = 12;
 
+/// Whether a line ends a sentence, or a clause, looking past the quotation
+/// marks and brackets that close after the stop: “blockchain!” ends one.
+pub(crate) fn ends_a_sentence(line: &str) -> bool {
+    line.trim_end()
+        .trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')', ']', '\u{bb}'])
+        .ends_with(['.', '!', '?', ',', ';', '\u{2026}'])
+}
+
 /// Whether a class names its element as a heading inside the story.
 fn names_a_heading(node: &NodeRef<'_>) -> bool {
     node.attr("class").is_some_and(|class| {
@@ -676,7 +684,7 @@ fn name_headings(document: &Document) {
         let text = node.text();
         let line = text.trim();
         let size = letters(node);
-        let ends_a_sentence = line.ends_with(['.', '!', '?', ',', ';']);
+        let ends_a_sentence = ends_a_sentence(line);
         let linked: usize = node
             .descendants_it()
             .filter(|inner| inner.has_name("a"))
