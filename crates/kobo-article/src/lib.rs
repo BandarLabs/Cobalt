@@ -448,7 +448,11 @@ fn plain_text_page(text: &str) -> String {
 /// page of their own: the page names only the site, and one paragraph says
 /// why the puzzle is there. The last is the path a check that has the
 /// browser work out a sum loads its script from, served by the site itself.
-const CHECK_MARKS: [&str; 13] = [
+/// The two questions after it are how a check drawn by a site's own script
+/// reads once a browser has shown it, with no service's mark left on it: a
+/// financial site's check came out of the page reader as a book titled "Are
+/// you a robot?".
+const CHECK_MARKS: [&str; 15] = [
     "<title>just a moment...</title>",
     "cf-chl",
     "challenge-platform",
@@ -462,6 +466,8 @@ const CHECK_MARKS: [&str; 13] = [
     "g-recaptcha",
     "h-captcha",
     "/.within.website/",
+    "are you a robot?",
+    "unusual activity from your computer network",
 ];
 
 /// The most readable text a check for people carries: a line or two, and a
@@ -1362,6 +1368,21 @@ mod tests {
                      <h1>A quick browser check</h1><p>Your browser is given a sum to work out, \
                      which takes a few seconds, and then the page opens.</p></body></html>";
         assert!(is_a_check_for_people(check));
+    }
+
+    /// A check drawn by the site's own script, as the page reader shows it.
+    #[test]
+    fn a_page_asking_whether_the_reader_is_a_robot_is_a_check_for_people() {
+        let check = "<html><head><title>Bloomberg - Are you a robot?</title></head><body>\
+                     <h2>We've detected unusual activity from your computer network</h2>\
+                     <p>To continue, please click the box below to let us know you're not a \
+                     robot.</p><h3>Why did this happen?</h3><p>Please make sure your browser \
+                     supports JavaScript and cookies.</p><p>Block reference ID: b5556ef9</p>\
+                     </body></html>";
+        assert_eq!(
+            clip(check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::Blocked)
+        );
     }
 
     /// A long article that happens to mention a captcha is not taken for one.
