@@ -12,4 +12,5 @@
 Store: refreshing apps on a slow network no longer stalls or restarts the reader.
 Sleep: a sleep that fails keeps your session instead of restarting the reader.
 Mac app: it updates itself in the background while it is idle.
-Articles: subscription pitches, consent boxes and error pages stay out of what you send.
+Articles: headings, captions and whole stories come through, and paywalled ones are refused.
+Pictures: an article with many photos draws every one as you reach it.
