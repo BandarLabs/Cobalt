@@ -842,9 +842,27 @@ fn a_reader_with_no_trace_has_its_journal_read_instead() {
     assert_eq!(read.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&read.stdout), "two\nthree\n");
     assert!(String::from_utf8_lossy(&read.stderr).contains("reading the journal"));
-    // A trace is what a developer asked for, so it wins.
+    // An empty trace is no trace: clearing one must not hide the journal.
+    fs::write(&trace, "").expect("an empty trace");
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "two\nthree\n");
+    // A trace a session is writing is what a developer asked for, so it
+    // wins. The times are set by hand, since two files written in the same
+    // tick of the clock are neither of them the newer.
+    let now = std::time::SystemTime::now();
+    let stamp = |path: &std::path::Path, seconds: u64| {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(now + Duration::from_secs(seconds)))
+            .expect("a time on the file");
+    };
     fs::write(&trace, "tap\n").expect("a trace");
+    stamp(&journal, 10);
+    stamp(&trace, 20);
     assert_eq!(String::from_utf8_lossy(&run().stdout), "tap\n");
+    // One left behind by an older session is not: the journal has moved on.
+    stamp(&journal, 30);
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "two\nthree\n");
     let _ = fs::remove_dir_all(&scratch);
 }
 

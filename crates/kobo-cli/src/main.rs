@@ -4452,7 +4452,9 @@ fn device_logs(arguments: &[String]) -> Result<(), String> {
     if request.clear {
         // Truncated rather than removed, so a session already holding the file
         // open keeps writing to the same one instead of into a deleted inode.
-        let script = format!(": > {DEVICE_TRACE_LOG}\n");
+        // Only a trace that is there: making an empty one would stand in
+        // front of the journal from then on.
+        let script = format!("if [ -f {DEVICE_TRACE_LOG} ]; then : > {DEVICE_TRACE_LOG}; fi\n");
         let output =
             run_remote_shell(&remote, &script, DEVICE_PROBE_TIMEOUT).map_err(unreachable_device)?;
         if !output.status.success() {
@@ -4506,16 +4508,22 @@ fn device_logs(arguments: &[String]) -> Result<(), String> {
     }
 }
 
-/// What the reader's shell runs for `kobo logs`: the trace where there is
-/// one, the journal where there is not, and a refusal that says what would
-/// write either where there is neither.
+/// What the reader's shell runs for `kobo logs`: the trace where a session
+/// is writing one, the journal where it is not, and a refusal that says
+/// what would write either where there is neither.
+///
+/// A trace counts only if it has something in it and the journal is not
+/// newer. A session with the trace on writes each journal line to the trace
+/// as well, so its trace is never the older of the two; a trace left behind
+/// by a developer session weeks ago is, and it used to stand in front of
+/// the journal for good.
 fn log_script(lines: u32, follow: bool) -> String {
     format!(
-        "if [ -f {trace} ]; then\n\
+        "if [ -s {trace} ] && ! [ {journal} -nt {trace} ]; then\n\
          exec tail -n {lines}{follow} {trace}\n\
          fi\n\
          if [ -f {journal} ]; then\n\
-         echo 'no trace on this device; reading the journal {journal} instead' >&2\n\
+         echo 'no current trace on this device; reading the journal {journal} instead' >&2\n\
          exec tail -n {lines}{follow} {journal}\n\
          fi\n\
          echo 'no trace and no journal on this device yet' >&2\n\

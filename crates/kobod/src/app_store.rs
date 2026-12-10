@@ -714,10 +714,16 @@ fn admit_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<Admitted
         // kept is run instead when it verifies, so a binary that rotted on
         // the card costs the owner one version and not the application. With
         // no such copy the first failure is what is reported.
-        Err(failure) => match restore_kept_copy(root, id, key) {
-            Ok(true) => read().map_err(invalid),
-            _ => Err(invalid(failure)),
-        },
+        Err(failure) => {
+            let restored = {
+                let _alone = swapping();
+                restore_kept_copy(root, id, key)
+            };
+            match restored {
+                Ok(true) => read().map_err(invalid),
+                _ => Err(invalid(failure)),
+            }
+        }
     }
 }
 
@@ -1268,11 +1274,30 @@ fn installed_component_read_error(error: &std::io::Error) -> DeviceError {
     }
 }
 
+/// Held across the moment an install swaps the new version in, and across
+/// any look at whether a swap was interrupted.
+///
+/// An install renames the live folder away and then renames the new one
+/// into its place, and between the two the live folder is missing, which is
+/// exactly what an interrupted install looks like. Installs used to run on
+/// the session's loop, so nothing else could look in that moment. A
+/// background update now runs beside the loop, and a launcher listing its
+/// applications just then would have taken the swap for an interrupted one
+/// and put the old version back over the new.
+static SWAPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn swapping() -> std::sync::MutexGuard<'static, ()> {
+    SWAPPING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn recover_interrupted_transaction(
     root: &Path,
     id: &str,
     key: &Ed25519PublicKey,
 ) -> Result<(), DeviceError> {
+    let _alone = swapping();
     let apps = apps_root(root);
     let current = apps.join(id);
     let removed = apps.join(format!("{id}.removed"));
@@ -1351,10 +1376,16 @@ fn read_installed_or_kept(
         // Whatever went wrong, wrong bytes or a card that would not give
         // them up, a kept copy that verifies is better than the failure.
         // With none, the failure is the answer.
-        Err(failure) => match restore_kept_copy(root, id, key) {
-            Ok(true) => read_installed_manifest(directory, id, key),
-            _ => Err(failure),
-        },
+        Err(failure) => {
+            let restored = {
+                let _alone = swapping();
+                restore_kept_copy(root, id, key)
+            };
+            match restored {
+                Ok(true) => read_installed_manifest(directory, id, key),
+                _ => Err(failure),
+            }
+        }
     }
 }
 
@@ -1387,6 +1418,9 @@ fn stage_and_swap(
     sync_directory(&staging.join("bin"))?;
     sync_directory(&staging)?;
     sync_directory(&apps)?;
+    // From here until the new version is in place the live folder may be
+    // missing, so nothing looks for an interrupted swap meanwhile.
+    let _alone = swapping();
     remove_directory(&previous)?;
     let retired = if safe_directory(&current)? {
         rename_synced(&current, &previous, &apps)?;
