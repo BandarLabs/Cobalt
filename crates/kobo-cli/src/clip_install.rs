@@ -396,12 +396,14 @@ const SAFARI_SCRIPT: &str = include_str!("clip_safari.sh");
 /// The command a Quick Action should run: the installed launcher, which
 /// always starts the current release, when there is one beside this
 /// program's release folder. A release folder's own command stops being the
-/// current one at the next update.
+/// current one at the next update. The two names are joined one at a time
+/// so that Windows gets its own separator: a written `launcher/kobo` would
+/// name the launcher in a spelling the service file then carries as is.
 pub(crate) fn lasting_command(kobo: &Path) -> PathBuf {
     kobo.parent()
         .and_then(Path::parent)
         .and_then(Path::parent)
-        .map(|root| root.join("launcher/kobo"))
+        .map(|root| root.join("launcher").join("kobo"))
         .filter(|launcher| launcher.is_file())
         .unwrap_or_else(|| kobo.to_owned())
 }
