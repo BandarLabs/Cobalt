@@ -141,9 +141,11 @@ mod tests {
 
     #[test]
     fn metadata_queue_omits_article_bodies() {
-        let entries =
-            parse_entries(include_bytes!("../tests/fixtures/entries-metadata.json"), Tab::Unread)
-                .unwrap();
+        let entries = parse_entries(
+            include_bytes!("../tests/fixtures/entries-metadata.json"),
+            Tab::Unread,
+        )
+        .unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].title, "Why the Borrow Checker Exists");
         assert_eq!(entries[0].site, "example.com");

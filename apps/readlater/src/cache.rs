@@ -50,8 +50,7 @@ pub fn decode(bytes: &[u8]) -> Option<Vec<Entry>> {
     let version = value.get("version")?.as_str()?;
     let flags = match version {
         "1" => false,
-        "2" => true,
-        "3" => true,
+        "2" | "3" => true,
         _ => return None,
     };
     let mut seen = std::collections::BTreeSet::new();

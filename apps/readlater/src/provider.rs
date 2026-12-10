@@ -6,7 +6,7 @@
 //! tabs and controls it offers follows from what it can actually do.
 
 use crate::entry::{Entry, Highlight, Tab};
-use crate::{linkwarden, readwise, readeck, wallabag};
+use crate::{linkwarden, readeck, readwise, wallabag};
 use kobo_sdk::{Credential, Task, UpdateMethod};
 
 /// The largest reply an article or a list may be.
@@ -116,12 +116,13 @@ impl Provider {
     pub const fn tab_label(self, tab: Tab) -> &'static str {
         match (self, tab) {
             (Self::Readwise, Tab::Unread) => "Inbox",
-            (Self::Readwise, Tab::Later) => "Later",
             (Self::Readwise, Tab::Starred) => "Shortlist",
             (_, Tab::Unread) => "Unread",
-            (_, Tab::Later) => "Later",
             (_, Tab::Starred) => "Starred",
             (_, Tab::Archive) => "Archive",
+            // Readwise keeps this place apart from its inbox and calls it
+            // Later; so does every other service here.
+            (_, Tab::Later) => "Later",
         }
     }
 
@@ -144,21 +145,24 @@ impl Provider {
     }
 
     /// The page a phone can open to make the key, and what it says.
-    pub const fn key_page(self) -> Option<(&'static str, &'static str)> {
+    pub const fn key_page(self) -> (&'static str, &'static str) {
         match self {
-            Self::Linkwarden => Some((
+            Self::Wallabag => (
+                "/developer",
+                "Opens the page that makes a Wallabag API client.",
+            ),
+            Self::Linkwarden => (
                 "/settings/access-tokens",
                 "Opens the API token page on your Linkwarden server.",
-            )),
-            Self::Readeck => Some((
+            ),
+            Self::Readeck => (
                 "/profile/tokens",
                 "Opens the API token page on your Readeck server.",
-            )),
-            Self::Readwise => Some((
+            ),
+            Self::Readwise => (
                 "https://readwise.io/access_token",
                 "Opens the page where your Readwise token is made.",
-            )),
-            Self::Wallabag => None,
+            ),
         }
     }
 
@@ -222,10 +226,9 @@ impl Provider {
         // Linkwarden has no archive and one flag, so its Starred tab is the
         // pinned links out of the same search.
         Some(match (self, tab) {
-            (Self::Linkwarden, Tab::Starred) => entries
-                .into_iter()
-                .filter(|entry| entry.starred)
-                .collect(),
+            (Self::Linkwarden, Tab::Starred) => {
+                entries.into_iter().filter(|entry| entry.starred).collect()
+            }
             _ => entries,
         })
     }
@@ -254,9 +257,10 @@ impl Provider {
     /// `None` where the service is read-only here.
     pub fn write(self, server: &str, id: &str, kind: OutboxKind) -> Option<Task> {
         let (url, body) = match (self, kind) {
-            (Self::Wallabag, OutboxKind::Archive) => {
-                (wallabag::entry_url(server, id), wallabag::archive_body(true))
-            }
+            (Self::Wallabag, OutboxKind::Archive) => (
+                wallabag::entry_url(server, id),
+                wallabag::archive_body(true),
+            ),
             (Self::Wallabag, OutboxKind::Star) => {
                 (wallabag::entry_url(server, id), wallabag::star_body(true))
             }
@@ -275,9 +279,10 @@ impl Provider {
             (Self::Readwise, OutboxKind::Archive) => {
                 (readwise::update_url(id), readwise::location_body("archive"))
             }
-            (Self::Readwise, OutboxKind::Star) => {
-                (readwise::update_url(id), readwise::location_body("shortlist"))
-            }
+            (Self::Readwise, OutboxKind::Star) => (
+                readwise::update_url(id),
+                readwise::location_body("shortlist"),
+            ),
             (Self::Readwise, OutboxKind::Unstar) => {
                 (readwise::update_url(id), readwise::location_body("later"))
             }
@@ -325,10 +330,7 @@ mod tests {
 
     #[test]
     fn a_service_offers_only_the_tabs_it_can_fill() {
-        assert_eq!(
-            Provider::Linkwarden.tabs(),
-            &[Tab::Unread, Tab::Starred]
-        );
+        assert_eq!(Provider::Linkwarden.tabs(), &[Tab::Unread, Tab::Starred]);
         assert_eq!(
             Provider::Readwise.tabs(),
             &[Tab::Unread, Tab::Later, Tab::Starred, Tab::Archive]
@@ -359,8 +361,9 @@ mod tests {
                 assert_eq!(credential, Some(Credential::bearer(provider.key())));
             }
         }
-        let Task::Update { url, body, .. } =
-            Provider::Readwise.write("", "abc", OutboxKind::Star).unwrap()
+        let Task::Update { url, body, .. } = Provider::Readwise
+            .write("", "abc", OutboxKind::Star)
+            .unwrap()
         else {
             panic!()
         };
@@ -377,10 +380,14 @@ mod tests {
             {"id":1,"name":"Pinned","url":"https://example.org/a","readable":"available","pinnedBy":[{"id":2}]},
             {"id":2,"name":"Plain","url":"https://example.org/b","readable":"available","pinnedBy":[]}
         ]}}"#;
-        let starred = Provider::Linkwarden.parse_queue(Tab::Starred, reply).unwrap();
+        let starred = Provider::Linkwarden
+            .parse_queue(Tab::Starred, reply)
+            .unwrap();
         assert_eq!(starred.len(), 1);
         assert_eq!(starred[0].id, "1");
-        let unread = Provider::Linkwarden.parse_queue(Tab::Unread, reply).unwrap();
+        let unread = Provider::Linkwarden
+            .parse_queue(Tab::Unread, reply)
+            .unwrap();
         assert_eq!(unread.len(), 2);
     }
 

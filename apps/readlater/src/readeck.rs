@@ -25,7 +25,10 @@ pub fn list_url(server: &str, tab: Tab) -> String {
 
 /// Where one bookmark's readable copy is.
 pub fn article_url(server: &str, id: &str) -> String {
-    format!("{}/api/bookmarks/{id}/article", server.trim_end_matches('/'))
+    format!(
+        "{}/api/bookmarks/{id}/article",
+        server.trim_end_matches('/')
+    )
 }
 
 /// Where one bookmark's own document is, which is what the outbox patches.
@@ -44,13 +47,19 @@ pub fn archive_body() -> String {
 pub fn parse_bookmarks(bytes: &[u8], tab: Tab) -> Option<Vec<Entry>> {
     let value = kobo_json::parse(std::str::from_utf8(bytes).ok()?).ok()?;
     let list = value.as_array().filter(|list| list.len() <= LIMIT)?;
+    // One unusable bookmark must not cost the owner the rest of the queue.
     let mut seen = std::collections::BTreeSet::new();
-    list.iter()
-        .filter_map(|bookmark| {
-            let entry = parse_bookmark(bookmark, tab)?;
-            seen.insert(entry.id.clone()).then_some(entry)
-        })
-        .collect::<Option<Vec<_>>>()
+    let kept: Vec<Entry> = list
+        .iter()
+        .filter_map(|bookmark| parse_bookmark(bookmark, tab))
+        .filter(|entry| seen.insert(entry.id.clone()))
+        .collect();
+    // A reply whose items are all unreadable is a shape this app no longer
+    // understands, not an empty queue; keeping the cache is the safer read.
+    if kept.is_empty() && !list.is_empty() {
+        return None;
+    }
+    Some(kept)
 }
 
 fn parse_bookmark(value: &Value, tab: Tab) -> Option<Entry> {
@@ -73,8 +82,7 @@ fn parse_bookmark(value: &Value, tab: Tab) -> Option<Entry> {
         .and_then(Value::as_str)
         .filter(|site| !site.is_empty())
         .or_else(|| value.get("site").and_then(Value::as_str))
-        .map(entry::clean)
-        .unwrap_or_else(|| "Readeck".to_owned());
+        .map_or_else(|| "Readeck".to_owned(), entry::clean);
     Some(Entry {
         id: id.to_owned(),
         title,
@@ -121,7 +129,11 @@ mod tests {
     #[test]
     fn a_reply_that_is_not_a_list_is_refused_rather_than_read_as_empty() {
         assert_eq!(parse_bookmarks(b"[]", Tab::Unread), Some(vec![]));
-        for invalid in [b"{}".as_slice(), b"nope", br#"[{"id":"0123456789ABCDEFGH"}]"#] {
+        for invalid in [
+            b"{}".as_slice(),
+            b"nope",
+            br#"[{"id":"0123456789ABCDEFGH"}]"#,
+        ] {
             assert!(parse_bookmarks(invalid, Tab::Unread).is_none());
         }
     }

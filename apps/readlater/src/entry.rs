@@ -132,10 +132,7 @@ pub fn flag(value: &Value, key: &str) -> bool {
 
 /// A boolean field, as the newer services write one.
 pub fn boolean(value: &Value, key: &str) -> bool {
-    value
-        .get(key)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    value.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// A count of minutes, or zero when the service does not say.
@@ -201,8 +198,7 @@ mod tests {
 
     #[test]
     fn flags_are_read_from_either_shape_a_service_uses() {
-        let value =
-            kobo_json::parse(r#"{"a":1,"b":0,"c":true,"d":false}"#).unwrap();
+        let value = kobo_json::parse(r#"{"a":1,"b":0,"c":true,"d":false}"#).unwrap();
         assert!(flag(&value, "a"));
         assert!(!flag(&value, "b"));
         assert!(flag(&value, "c"));

@@ -36,7 +36,11 @@ pub fn parse_links(bytes: &[u8], tab: Tab) -> Option<Vec<Entry>> {
         .get("links")?
         .as_array()
         .filter(|list| list.len() <= MAX_BATCH)?;
-    Some(list.iter().filter_map(|link| parse_link(link, tab)).collect())
+    Some(
+        list.iter()
+            .filter_map(|link| parse_link(link, tab))
+            .collect(),
+    )
 }
 
 fn parse_link(value: &Value, tab: Tab) -> Option<Entry> {
@@ -52,7 +56,11 @@ fn parse_link(value: &Value, tab: Tab) -> Option<Entry> {
     let url = value.get("url").and_then(Value::as_str).unwrap_or("");
     let host = entry::host_of(url);
     let title = entry::clean(value.get("name").and_then(Value::as_str).unwrap_or(""));
-    let title = if title.is_empty() { host.clone() } else { title };
+    let title = if title.is_empty() {
+        host.clone()
+    } else {
+        title
+    };
     if title.is_empty() {
         return None;
     }

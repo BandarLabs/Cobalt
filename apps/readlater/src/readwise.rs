@@ -22,7 +22,7 @@ pub fn list_url(tab: Tab) -> String {
         Tab::Later => "later",
         Tab::Starred => "shortlist",
         Tab::Archive => "archive",
-        _ => "new",
+        Tab::Unread => "new",
     };
     format!("{HOST}/api/v3/list/?location={location}&limit={LIMIT}&withHtmlContent=true")
 }
@@ -56,14 +56,19 @@ pub fn parse_documents(bytes: &[u8], tab: Tab) -> Option<Vec<Entry>> {
         .get("results")?
         .as_array()
         .filter(|list| list.len() <= LIMIT)?;
+    // One unusable document must not cost the owner the rest of the queue.
     let mut seen = std::collections::BTreeSet::new();
-    results
+    let kept: Vec<Entry> = results
         .iter()
-        .filter_map(|document| {
-            let entry = parse_document(document, tab)?;
-            seen.insert(entry.id.clone()).then_some(entry)
-        })
-        .collect::<Option<Vec<_>>>()
+        .filter_map(|document| parse_document(document, tab))
+        .filter(|entry| seen.insert(entry.id.clone()))
+        .collect();
+    // A reply whose items are all unreadable is a shape this app no longer
+    // understands, not an empty queue; keeping the cache is the safer read.
+    if kept.is_empty() && !results.is_empty() {
+        return None;
+    }
+    Some(kept)
 }
 
 fn parse_document(value: &Value, tab: Tab) -> Option<Entry> {
@@ -172,7 +177,11 @@ pub fn parse_highlights(bytes: &[u8]) -> Option<Vec<Highlight>> {
 /// The day a highlight was made, from the timestamp it was reported with.
 fn day_of(timestamp: &str) -> String {
     let day = timestamp.split('T').next().unwrap_or_default();
-    if day.len() == 10 && day.bytes().all(|byte| byte.is_ascii_digit() || byte == b'-') {
+    if day.len() == 10
+        && day
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'-')
+    {
         day.to_owned()
     } else {
         String::new()
@@ -226,7 +235,10 @@ mod tests {
 
     #[test]
     fn a_reply_that_is_not_a_list_of_results_is_refused() {
-        assert_eq!(parse_documents(br#"{"results":[]}"#, Tab::Unread), Some(vec![]));
+        assert_eq!(
+            parse_documents(br#"{"results":[]}"#, Tab::Unread),
+            Some(vec![])
+        );
         for invalid in [b"nope".as_slice(), b"{}", br#"{"results":{}}"#] {
             assert!(parse_documents(invalid, Tab::Unread).is_none());
         }
