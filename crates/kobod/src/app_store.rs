@@ -729,7 +729,7 @@ fn admit_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<Admitted
         // no such copy the first failure is what is reported.
         Err(failure) => {
             let restored = {
-                let _alone = swapping(root);
+                let _alone = swapping(root, Making::Find);
                 restore_kept_copy(root, id, key)
             };
             match restored {
@@ -997,7 +997,7 @@ fn read_channel_catalog(
     channel: UpdateChannel,
     key: &Ed25519PublicKey,
 ) -> Result<Catalog, DeviceError> {
-    let _alone = catalog_swapping(root);
+    let _alone = catalog_swapping(root, Making::Find);
     recover_channel_catalog_cache(root, channel, key)?;
     let cache = catalog_cache(root, channel);
     read_catalog_directory(&cache, key)
@@ -1302,16 +1302,31 @@ fn installed_component_read_error(error: &std::io::Error) -> DeviceError {
 /// The session is not the only program that swaps: a computer installing an
 /// app over Wi-Fi starts another on the reader. So the same moment is also
 /// held across processes, by the kernel's lock on a file beside the catalog.
+///
+/// Only a swap makes that file. A look for an interrupted swap locks it when
+/// it is there and goes on without it when it is not, because a listing
+/// must leave the card exactly as it found it, and with no file there has
+/// never been a swap from another process to wait for. [`writing`] makes it
+/// before any install begins, so it is always there by the time one swaps.
 static SWAPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn swapping(root: &Path) -> Held {
+fn swapping(root: &Path, making: Making) -> Held {
     let mutex = SWAPPING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     Held {
-        file: across_processes(root, SWAP_LOCK),
+        file: across_processes(root, SWAP_LOCK, making),
         _mutex: Some(mutex),
     }
+}
+
+/// Whether taking a lock may make its file, which is a write to the card.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Making {
+    /// Something is about to be written anyway.
+    Make,
+    /// Only something is being read, or put back as it was.
+    Find,
 }
 
 /// Exclusive use of something on the reader, for as long as it is kept: by
@@ -1341,11 +1356,13 @@ const WRITES_LOCK: &str = "writes.lock";
 /// on a computer, a filesystem that keeps no locks, or Windows. Each of those
 /// has one writer at most, which is the only case where going on without the
 /// lock is the same as having it.
-fn across_processes(root: &Path, name: &str) -> Option<fs::File> {
+fn across_processes(root: &Path, name: &str, making: Making) -> Option<fs::File> {
     let directory = cache_root(root);
-    fs::create_dir_all(&directory).ok()?;
+    if making == Making::Make {
+        fs::create_dir_all(&directory).ok()?;
+    }
     let file = fs::OpenOptions::new()
-        .create(true)
+        .create(making == Making::Make)
         .truncate(false)
         .write(true)
         .open(directory.join(name))
@@ -1363,10 +1380,26 @@ fn across_processes(root: &Path, name: &str) -> Option<fs::File> {
 /// it, so the launcher is never held behind a download.
 #[must_use]
 pub fn writing(root: &Path) -> Held {
+    // The two swaps' files are made now, before anything is fetched, so a
+    // listing that starts while this writer swaps finds a lock to wait on.
+    for name in [SWAP_LOCK, CATALOG_LOCK] {
+        drop(make_lock_file(root, name));
+    }
     Held {
-        file: across_processes(root, WRITES_LOCK),
+        file: across_processes(root, WRITES_LOCK, Making::Make),
         _mutex: None,
     }
+}
+
+fn make_lock_file(root: &Path, name: &str) -> Option<fs::File> {
+    let directory = cache_root(root);
+    fs::create_dir_all(&directory).ok()?;
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join(name))
+        .ok()
 }
 
 fn recover_interrupted_transaction(
@@ -1374,7 +1407,7 @@ fn recover_interrupted_transaction(
     id: &str,
     key: &Ed25519PublicKey,
 ) -> Result<(), DeviceError> {
-    let _alone = swapping(root);
+    let _alone = swapping(root, Making::Find);
     let apps = apps_root(root);
     let current = apps.join(id);
     let removed = apps.join(format!("{id}.removed"));
@@ -1455,7 +1488,7 @@ fn read_installed_or_kept(
         // With none, the failure is the answer.
         Err(failure) => {
             let restored = {
-                let _alone = swapping(root);
+                let _alone = swapping(root, Making::Find);
                 restore_kept_copy(root, id, key)
             };
             match restored {
@@ -1497,7 +1530,7 @@ fn stage_and_swap(
     sync_directory(&apps)?;
     // From here until the new version is in place the live folder may be
     // missing, so nothing looks for an interrupted swap meanwhile.
-    let _alone = swapping(root);
+    let _alone = swapping(root, Making::Make);
     remove_directory(&previous)?;
     let retired = if safe_directory(&current)? {
         rename_synced(&current, &previous, &apps)?;
@@ -1537,12 +1570,12 @@ fn write_catalog_cache(root: &Path, json: &[u8], signature: &[u8]) -> Result<(),
 /// own, so this is held across processes too.
 static CATALOG_SWAPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn catalog_swapping(root: &Path) -> Held {
+fn catalog_swapping(root: &Path, making: Making) -> Held {
     let mutex = CATALOG_SWAPPING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     Held {
-        file: across_processes(root, CATALOG_LOCK),
+        file: across_processes(root, CATALOG_LOCK, making),
         _mutex: Some(mutex),
     }
 }
@@ -1553,7 +1586,7 @@ fn write_channel_catalog_cache(
     json: &[u8],
     signature: &[u8],
 ) -> Result<(), DeviceError> {
-    let _alone = catalog_swapping(root);
+    let _alone = catalog_swapping(root, Making::Make);
     let store = cache_root(root);
     fs::create_dir_all(&store).map_err(|_| DeviceError::Backend)?;
     sync_directory(root)?;
@@ -1912,6 +1945,32 @@ mod tests {
             Ok(true)
         );
         second.join().expect("second writer");
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn listing_the_apps_writes_no_lock_file_to_a_card_that_has_none() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release_for(&seed, "todo", "1.0.0");
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        install_with(&root, "todo", &key, |_, _| Ok(package.clone())).expect("install");
+        for name in [SWAP_LOCK, CATALOG_LOCK, WRITES_LOCK] {
+            let _ignored = fs::remove_file(cache_root(&root).join(name));
+        }
+        assert_eq!(installed_using(&root, &key).expect("listing").len(), 1);
+        catalog_using(&root, UpdateChannel::Stable, &key).expect("catalog");
+        for name in [SWAP_LOCK, CATALOG_LOCK, WRITES_LOCK] {
+            assert!(!cache_root(&root).join(name).exists(), "{name}");
+        }
         let _ignored = fs::remove_dir_all(root);
     }
 

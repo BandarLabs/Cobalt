@@ -129,7 +129,7 @@ running that command:
 | List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
 | Find saved readers on this Wi-Fi after an address change, with each one's battery level | `kobo readers find` |
 | Eject the reader | `kobo readers eject` |
-| See, install, update and remove apps over the cable | `kobo apps installed`, `available`, `install APP...`, `remove APP` |
+| See, install, update and remove apps, over the cable or on Wi-Fi | `kobo apps installed`, `available`, `install APP...`, `remove APP`, each with `--reader NAME` on Wi-Fi |
 | Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |
 | Set up Send to Kobo in a browser, or take it out | `kobo clip install --browser NAME`, `kobo clip uninstall` |
 | Send a file | `kobo send FILE` |
@@ -170,9 +170,10 @@ reader: they have no stored setting for a computer to change.
 
 `kobo COMMAND --help` describes each one, and `kobo help` lists them all.
 
-## Apps on a reader over USB
+## Apps on a reader, plugged in or on Wi-Fi
 
-With the reader plugged in and **Connect** chosen on its screen:
+With the reader plugged in and **Connect** chosen on its screen, or on Wi-Fi
+with Cobalt open:
 
 - `kobo apps installed` lists the apps on the reader. It needs no network.
 - `kobo apps available` fetches the signed catalog for the channel the
@@ -191,6 +192,14 @@ the command has finished, and `--json` prints one JSON object in the
 versioned envelope `kobo devices --json` uses. Cobalt must already be on the
 reader; `kobo setup` installs it. Eject the reader before unplugging it, so
 the change is fully written.
+
+`--reader NAME` or `--device IP` asks a reader on Wi-Fi instead, and with
+nothing plugged in the reader `kobo setup` or `kobo pair` saved is asked. The
+computer sends only the verb and the app's id, over the same SSH login sending
+a book uses. The reader fetches the signed catalog for its own channel and
+checks it, and each package, with the Store it already has, so what it refuses
+over Wi-Fi is what its Store would refuse. A reader whose Cobalt is too old to
+be asked this way says so, and `kobo apps installed` still lists its apps.
 
 ## Which reader a command goes to
 
