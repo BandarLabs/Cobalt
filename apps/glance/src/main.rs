@@ -442,7 +442,7 @@ fn temperature_line(place: &Place) -> String {
     )
 }
 
-fn weather_facts(place: &Place) -> Vec<(String, String)> {
+fn weather_facts(place: &Place, room_for_a_day: bool) -> Vec<(String, String)> {
     let Some(forecast) = &place.forecast else {
         return vec![("Weather".to_string(), "Not fetched yet".to_string())];
     };
@@ -453,7 +453,12 @@ fn weather_facts(place: &Place) -> Vec<(String, String)> {
     // One day ahead is what a glance can hold beside the calendar, the list
     // and the book, with room for the line that says what just happened. The
     // rest of the forecast is fetched and kept anyway.
-    for day in forecast.days.iter().take(1) {
+    //
+    // The line that says what just happened is a banner, and a banner costs a
+    // row: while one is up the panel keeps the current reading and gives up
+    // tomorrow, so the list row underneath it is drawn whole instead of being
+    // cut off by the bottom of the panel.
+    for day in forecast.days.iter().take(usize::from(room_for_a_day)) {
         facts.push((
             format!("{} {}", day.label, describe(day.code).to_lowercase()),
             format!("{} / {}", degrees(day.high), degrees(day.low)),
@@ -606,7 +611,7 @@ impl Glance {
         match self.places.get(self.selected) {
             Some(place) => screen
                 .section_with_value("Weather", place.name.clone())
-                .facts(weather_facts(place)),
+                .facts(weather_facts(place, self.note.is_none())),
             None => screen
                 .section("Weather")
                 .facts([("Where".to_string(), "Not set up yet".to_string())]),
@@ -1288,6 +1293,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_panel_gives_up_tomorrow_while_a_banner_is_up() {
+        use kobo_ui::{Chrome, CLARA_BW_METRICS};
+        let mut glance = sample();
+        glance.reading = None;
+        glance.todos = vec![TodoItem {
+            done: true,
+            text: "post the cobalt pull request".to_string(),
+        }];
+        glance.note = Some((
+            false,
+            "Looking for \u{201c}springfield\u{201d}.".to_string(),
+        ));
+        let panel = glance.panel();
+        let diagnostics = panel.diagnostics(&CLARA_BW_METRICS, &Chrome::measuring(true));
+        assert!(diagnostics.issues.is_empty(), "{:?}", diagnostics.issues);
+        let with_a_banner = format!(
+            "{:?}",
+            panel.layout_with(&CLARA_BW_METRICS, &Chrome::measuring(true))
+        );
+        assert!(
+            with_a_banner.contains("post the cobalt pull request"),
+            "the ticked row is drawn whole under the banner"
+        );
+        assert!(
+            !with_a_banner.contains("11 Dec"),
+            "tomorrow is what the banner costs"
+        );
+
+        glance.note = None;
+        let calm = format!(
+            "{:?}",
+            glance
+                .panel()
+                .layout_with(&CLARA_BW_METRICS, &Chrome::measuring(true))
+        );
+        assert!(
+            calm.contains("11 Dec"),
+            "with no banner the day ahead is back"
+        );
     }
 
     #[test]
