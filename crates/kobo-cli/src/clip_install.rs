@@ -573,7 +573,8 @@ fn write_extension(folder: &Path) -> Result<bool, String> {
 }
 
 /// What `kobo update` runs with the new release: the Safari Quick Action,
-/// and for Chrome and its kin the launcher and the extension's folder.
+/// for Chrome and its kin the launcher and the extension's folder, and the
+/// background sending service.
 ///
 /// A launcher written by an earlier release named that release's own
 /// program, which an update replaces, so the browser went on starting the
@@ -581,12 +582,15 @@ fn write_extension(folder: &Path) -> Result<bool, String> {
 /// that copied it until it is written again; the browser reads it afresh at
 /// its next start. Nothing is written where nothing was installed.
 pub fn refresh_installed() -> Result<bool, String> {
+    // Asked first and its answer taken last, so a failure in either the
+    // service or a browser does not leave the other on the old release.
+    let background = crate::queue::Agent::here().refresh();
     let safari = refresh_safari_service()?;
     let kobo = std::env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|error| format!("could not find this kobo command: {error}"))?;
     let chromium = refresh_extension(&delivery::config_root().join("clip"), Os::current(), &kobo)?;
-    Ok(safari || chromium)
+    Ok(background? || safari || chromium)
 }
 
 /// The Chromium half of [`refresh_installed`], under the companion's own

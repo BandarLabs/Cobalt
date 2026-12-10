@@ -200,16 +200,50 @@ struct SavedReaderPicker: View {
 /// ran the update.
 @MainActor
 enum Relaunch {
+    /// Said to the new copy when it replaces a window the owner could not
+    /// see, so that it opens behind their work and does not take the
+    /// keyboard from whatever they are doing.
+    static let outOfSight = "--out-of-sight"
+    /// Said with it when the app was hidden, so the new copy is too.
+    static let hidden = "--hidden"
+
     /// Opens the newly selected app as a second copy and quits this one
     /// once it has started. In that order, so that an app which fails to
     /// open leaves the owner with the window they had and not with nothing.
+    ///
+    /// The copy opened is the one this window came from, where an update
+    /// has replaced it, and otherwise the one beside the installed command.
     static func open(_ update: HostUpdate) {
-        guard let path = update.app else { return }
+        let bundle = Bundle.main.bundleURL
+        let target = SelfUpdate.relaunchTarget(
+            installed: update,
+            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+            bundle: bundle,
+            onDisk: SelfUpdate.versionOnDisk(of: bundle)
+        ) ?? update.app.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        guard let target else { return }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path, isDirectory: true), configuration: configuration) { _, error in
+        NSWorkspace.shared.openApplication(at: target, configuration: configuration) { _, error in
             guard error == nil else { return }
             Task { @MainActor in NSApp.terminate(nil) }
+        }
+    }
+
+    /// Opens `app` in place of a window the owner cannot see, without
+    /// bringing it forward, and quits this one once it has started.
+    /// `opened` is told whether it did.
+    static func quietly(_ app: URL, hidden: Bool, opened: @escaping @MainActor @Sendable (Bool) -> Void) {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.activates = false
+        configuration.arguments = hidden ? [outOfSight, Self.hidden] : [outOfSight]
+        NSWorkspace.shared.openApplication(at: app, configuration: configuration) { _, error in
+            let worked = error == nil
+            Task { @MainActor in
+                opened(worked)
+                if worked { NSApp.terminate(nil) }
+            }
         }
     }
 }
