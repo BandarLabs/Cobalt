@@ -1433,7 +1433,7 @@ impl Drop for Claim {
         let marker = &self.marker;
         let id = &self.id;
         guarded(queue, || {
-            if claim_token(marker).is_some_and(|(held, _)| &held == id) {
+            if claim_token(marker).is_some_and(|held| &held.id == id) {
                 let _ = fs::remove_file(marker.join(TOKEN));
                 let _ = fs::remove_dir(marker);
             }
@@ -1464,27 +1464,76 @@ fn guarded<T>(queue: &Path, work: impl FnOnce() -> T) -> Option<T> {
     Some(done)
 }
 
-/// The name and expiry in a claim's token, when it has one that reads.
-fn claim_token(marker: &Path) -> Option<(String, u64)> {
+/// What a claim's token says: whose it is, by its name and the process
+/// that made it, and the moment it may be taken over.
+struct Token {
+    id: String,
+    expires: u64,
+    pid: Option<u32>,
+}
+
+/// The token in a claim, when it has one that reads.
+fn claim_token(marker: &Path) -> Option<Token> {
     let text = fs::read_to_string(marker.join(TOKEN)).ok()?;
     let value = |key: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
             .map(str::trim)
     };
-    Some((value("id")?.to_owned(), value("expires")?.parse().ok()?))
+    Some(Token {
+        id: value("id")?.to_owned(),
+        expires: value("expires")?.parse().ok()?,
+        pid: value("pid").and_then(|pid| pid.parse().ok()),
+    })
 }
 
 /// Whether the claim at `marker` may be taken over.
+///
+/// A claim is held for as long as its holder's sync could rightly take, which
+/// can be hours. A holder that has stopped, because the window it ran in was
+/// quit half way through a send, can never let its claim go, and waiting out
+/// those hours blocked every send from every other companion. So a claim
+/// whose process is gone from this computer is taken at once, and the expiry
+/// is left for the holders that cannot be asked about.
 ///
 /// A claim with no token that reads was made by a companion from before
 /// claims carried one, or is being made this moment, and is honoured for as
 /// long as the longest sync could still be running.
 fn claim_is_stale(marker: &Path) -> bool {
     match claim_token(marker) {
-        Some((_, expires)) => seconds_now() > expires,
+        Some(token) => seconds_now() > token.expires || token.pid.is_some_and(process_is_gone),
         None => age_of(marker).is_some_and(|age| age > UNMARKED_CLAIM),
     }
+}
+
+/// Whether no process with this number is running on this computer.
+///
+/// The kernel is asked through `kill -0`, which sends nothing. Only its plain
+/// "no such process" counts as gone: a process another account runs refuses
+/// the signal and is still running, and a `kill` that could not be started
+/// says nothing either way. In every case but the first the claim waits for
+/// its expiry, because taking a running holder's claim sends what it is
+/// sending a second time, and waiting only costs time.
+#[cfg(unix)]
+fn process_is_gone(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|asked| {
+            !asked.status.success()
+                && String::from_utf8_lossy(&asked.stderr).contains("No such process")
+        })
+}
+
+/// Where there is no `kill` to ask, every holder is taken to be running and
+/// its claim is honoured until its expiry, as it was before processes were
+/// asked about at all.
+#[cfg(not(unix))]
+fn process_is_gone(_pid: u32) -> bool {
+    false
 }
 
 fn age_of(path: &Path) -> Option<Duration> {
@@ -2795,6 +2844,62 @@ mod tests {
         drop(second);
         assert!(!queue.join(MARKER).exists());
         assert!(Claim::take(&queue, Duration::from_secs(60)).is_some());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    /// Leaves a claim on `queue` as process `pid` would have made it, held
+    /// for an hour from now.
+    fn claim_owned_by(queue: &Path, pid: u32) {
+        let marker = queue.join(MARKER);
+        fs::create_dir(&marker).expect("a claim folder");
+        fs::write(
+            marker.join(TOKEN),
+            format!(
+                "pid={pid}\nid=elsewhere\nexpires={}\n",
+                seconds_now() + 3600
+            ),
+        )
+        .expect("its token");
+    }
+
+    #[test]
+    fn a_claim_whose_owner_is_still_running_is_honoured_until_its_expiry() {
+        let queue = scratch("claim-owner-running");
+        claim_owned_by(&queue, std::process::id());
+        assert!(Claim::take(&queue, Duration::from_secs(60)).is_none());
+        let kept = enqueue(&queue, &article("On its way"), None).expect("queued");
+        assert!(remove(&queue, &kept.id).is_err());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_whose_owner_has_exited_is_taken_at_once() {
+        let queue = scratch("claim-owner-exited");
+        let mut gone = std::process::Command::new("true")
+            .spawn()
+            .expect("a process to outlive");
+        let pid = gone.id();
+        gone.wait().expect("it exited");
+        claim_owned_by(&queue, pid);
+        let taken = Claim::take(&queue, Duration::from_secs(60)).expect("taken over");
+        assert_eq!(
+            claim_token(&taken.marker).and_then(|token| token.pid),
+            Some(std::process::id())
+        );
+        drop(taken);
+        assert!(!queue.join(MARKER).exists());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_held_by_a_process_this_account_cannot_signal_is_still_honoured() {
+        // The first process runs as the system and refuses an ordinary
+        // account's signal, which says it is running, not that it is gone.
+        let queue = scratch("claim-owner-other-account");
+        claim_owned_by(&queue, 1);
+        assert!(Claim::take(&queue, Duration::from_secs(60)).is_none());
         let _ = fs::remove_dir_all(&queue);
     }
 
