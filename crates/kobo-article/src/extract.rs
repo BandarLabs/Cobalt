@@ -470,6 +470,39 @@ fn drop_named_notes(document: &Document) {
     }
 }
 
+/// The longest a box named as a caption may be and still be rewritten as
+/// one: a few sentences and a credit.
+const CAPTION_BOX_LETTERS: usize = 600;
+
+/// Rewrites a box that is named as a picture's caption or credit, and holds
+/// only a line, as the caption element.
+///
+/// The extractor rewrites a box holding only a line as a plain paragraph,
+/// and the class that said it was a caption goes with the box. A feature's
+/// caption and credit came out as two paragraphs of the story under their
+/// picture that way, the caption said twice where the page had set it over
+/// the picture as well. As a caption element the box is what its name
+/// said, which the extractor leaves alone and the rebuild sets under its
+/// picture.
+fn name_captions(document: &Document) {
+    for node in document.select("div, p").nodes() {
+        if !crate::body::names_a_caption(node) || node.is("figure *, figcaption *") {
+            continue;
+        }
+        let holds_blocks = node
+            .descendants_it()
+            .any(|inner| inner.is_element() && inner.is(STANDS_ALONE));
+        let holds_picture = node
+            .descendants_it()
+            .any(|inner| inner.is("img, picture, video, iframe"));
+        let size = letters(node);
+        if holds_blocks || holds_picture || size == 0 || size > CAPTION_BOX_LETTERS {
+            continue;
+        }
+        node.rename("figcaption");
+    }
+}
+
 /// Gives an `img` that names no source of its own the list its `picture`
 /// offers.
 ///
@@ -1113,6 +1146,7 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     let headlines = find_headlines(&document);
     drop_named_notes(&document);
     drop_cookie_notices(&document);
+    name_captions(&document);
     let story_parts = mark_story_parts(&document);
     let lead_figure = find_lead_figure(&document);
     let mut readability = Readability::with_document(document, Some(page), Some(config))
@@ -1740,5 +1774,28 @@ mod tests {
             r#"{"@type":"NewsArticle","isAccessibleForFree":true}"#
         ));
         assert!(!flagged(r#"{"@type":"NewsArticle"}"#));
+    }
+
+    /// A caption box the extractor would rewrite as a plain paragraph, its
+    /// class and all, comes through as a caption.
+    #[test]
+    fn a_box_named_as_a_caption_comes_through_extraction_as_a_caption() {
+        let html = format!(
+            r#"<html><head><title>The Egg</title></head><body><article>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p>
+            <div class="captionWrapper"><div class="caption">The teen and her mother.</div><div class="credit">Photographer: Jane Doe</div></div>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+        );
+        let content = extract(&html, "https://example.org/egg")
+            .expect("an article")
+            .content;
+        assert!(
+            content.contains("<figcaption class=\"caption\">The teen and her mother.</figcaption>"),
+            "{content}"
+        );
+        assert!(
+            content.contains(">Photographer: Jane Doe</figcaption>"),
+            "{content}"
+        );
     }
 }

@@ -99,7 +99,7 @@ const FURNITURE_WORDS: [&str; 39] = [
 /// and the parts a read-aloud tool is told to skip, which are the controls
 /// and hints around the story. Matched as text, since the spellings are
 /// hyphenated and a word-by-word match would take `only` for one.
-const UNREAD_MARKS: [&str; 7] = [
+const UNREAD_MARKS: [&str; 8] = [
     "sr-only",
     "visually-hidden",
     "visuallyhidden",
@@ -107,6 +107,7 @@ const UNREAD_MARKS: [&str; 7] = [
     "screenreader",
     "a11y-hidden",
     "speechify-ignore",
+    "accessibilitylabel",
 ];
 
 /// ARIA roles that say an element is one of the page's own parts or
@@ -473,6 +474,8 @@ struct Walk<'a> {
     /// is dropped, which the walk does through a shared reference.
     left_to_names: Cell<usize>,
     left_to_kind: Cell<usize>,
+    /// The `img` elements that became pictures of the book.
+    shown: Vec<dom_query::NodeId>,
 }
 
 /// Rebuilds the article at `root` for a book.
@@ -501,8 +504,10 @@ pub fn rebuild(
         prose_words: words_on_prose(root),
         left_to_names: Cell::new(0),
         left_to_kind: Cell::new(0),
+        shown: Vec::new(),
     };
-    let nodes = walk.flow(&root.children(), 0);
+    let mut nodes = walk.flow(&root.children(), 0);
+    place_captions(&mut nodes);
     let mut body = Body {
         nodes,
         pictures: walk.pictures,
@@ -1460,12 +1465,104 @@ fn is_unread(node: &NodeRef<'_>) -> bool {
     })
 }
 
-/// Whether a class says the element is the line under a picture.
-fn names_a_caption(node: &NodeRef<'_>) -> bool {
+/// Whether a class says the element is the line under a picture, or the
+/// credit set beside it.
+pub(crate) fn names_a_caption(node: &NodeRef<'_>) -> bool {
     node.attr("class").is_some_and(|class| {
-        words_of(&class)
-            .any(|word| matches!(word.as_str(), "caption" | "figcaption" | "thumbcaption"))
+        words_of(&class).any(|word| {
+            matches!(
+                word.as_str(),
+                "caption" | "figcaption" | "thumbcaption" | "credit"
+            )
+        })
     })
+}
+
+/// A caption met away from its picture, waiting for [`place_captions`] to
+/// set it under the picture it follows. Never written out as it is.
+fn loose_caption(line: Vec<Node>) -> Node {
+    Node::Element(Element::new("figcaption", line))
+}
+
+/// Whether a node is a caption still waiting to be placed.
+fn is_loose_caption(node: &Node) -> bool {
+    matches!(node, Node::Element(element) if element.name == "figcaption")
+}
+
+/// Sets each caption the walk met away from a picture under the picture
+/// before it, in every run of blocks outside a figure.
+///
+/// A page that lays out its opening in a grid gives the picture one cell
+/// and its caption the next, and the walk, rebuilding one cell at a time,
+/// never saw the two side by side: a magazine's caption came out as a line
+/// of body text under its illustration, which the reader set as a centred
+/// line at the top of the next page. Once the cells are flattened the
+/// caption follows its picture directly, and is put in the figure there.
+///
+/// A caption that only says again the line before it is said once: a page
+/// that letters the caption over a picture drawn by its style sheet, which
+/// no book can show, sets the same words again under it. A credit that
+/// runs on from a caption left out that way goes with it. A caption with
+/// no picture before it and nothing to repeat is an ordinary line.
+///
+/// A page may also wrap the caption cell in a figure of its own, holding
+/// the caption and no picture. That figure is only the caption's box, so
+/// the caption inside is placed as if the box were not there; left in it,
+/// a magazine's illustration credit was a figure with nothing to show and
+/// was lost.
+fn place_captions(nodes: &mut Vec<Node>) {
+    let mut placed: Vec<Node> = Vec::with_capacity(nodes.len());
+    let mut dropped = false;
+    let unboxed: Vec<Node> = nodes
+        .drain(..)
+        .flat_map(|node| match node {
+            Node::Element(figure) if is_a_caption_box(&figure) => figure.children,
+            node => vec![node],
+        })
+        .collect();
+    for node in unboxed {
+        if !is_loose_caption(&node) {
+            dropped = false;
+            let mut node = node;
+            if let Node::Element(element) = &mut node {
+                if element.name != "figure" {
+                    place_captions(&mut element.children);
+                }
+            }
+            placed.push(node);
+            continue;
+        }
+        let Node::Element(caption) = node else {
+            continue;
+        };
+        let line = caption.children;
+        if !has_content(&line) {
+            continue;
+        }
+        if dropped || repeats_the_line_before(&placed, &line) {
+            dropped = true;
+            continue;
+        }
+        if !caption_joins(&mut placed, &line) {
+            push_paragraph(line, &mut placed);
+        }
+    }
+    *nodes = placed;
+}
+
+/// Whether a figure holds captions and nothing else.
+fn is_a_caption_box(figure: &Element) -> bool {
+    figure.name == "figure"
+        && figure.children.iter().any(is_loose_caption)
+        && figure.children.iter().all(|child| {
+            is_loose_caption(child) || matches!(child, Node::Text(text) if text.trim().is_empty())
+        })
+}
+
+/// Whether a line says the same words as the paragraph just before it.
+fn repeats_the_line_before(placed: &[Node], line: &[Node]) -> bool {
+    matches!(placed.last(), Some(Node::Element(before))
+        if before.name == "p" && same_words(&before.children, line))
 }
 
 /// The pictures among nodes, however deep, in order.
@@ -1506,17 +1603,48 @@ fn caption_joins(out: &mut Vec<Node>, line: &[Node]) -> bool {
         }
         // The same caption a second time: a page that sets it once for a
         // narrow window and once for a wide one says it once to a reader.
+        // Different words are the credit, set in a block of its own after
+        // the caption, and run on after it.
         Some(Node::Element(figure))
             if figure.name == "figure"
-                && figure.children.iter().any(|child| {
-                    matches!(child, Node::Element(inner)
-                        if inner.name == "figcaption" && same_words(&inner.children, line))
-                }) =>
+                && figure
+                    .children
+                    .iter()
+                    .any(|child| matches!(child, Node::Picture(_))) =>
         {
-            true
+            for child in &mut figure.children {
+                if let Node::Element(said) = child {
+                    if said.name == "figcaption" {
+                        if !says_already(&said.children, line) {
+                            said.children.push(Node::Text(" ".to_owned()));
+                            said.children.extend(line.iter().cloned());
+                        }
+                        return true;
+                    }
+                }
+            }
+            false
         }
         _ => false,
     }
+}
+
+/// Whether a caption already says the words of a credit set after it: a
+/// photo agency named inside the caption's brackets and again on its own,
+/// "(Copyright: Thinkstock) Thinkstock", is named once.
+fn says_already(caption: &[Node], credit: &[Node]) -> bool {
+    let words = |nodes: &[Node]| {
+        let mut text = String::new();
+        plain_text(nodes, &mut text);
+        let words: Vec<String> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        format!(" {} ", words.join(" "))
+    };
+    let credit = words(credit);
+    credit.trim() != "" && words(caption).contains(&credit)
 }
 
 /// Whether two runs of inline content say the same words.
@@ -1540,7 +1668,7 @@ fn sort_figure(nodes: Vec<Node>, pictures: &mut Vec<Node>, words: &mut Vec<Node>
             Node::Text(_) => words.push(node),
             Node::Element(element) => match element.name {
                 "br" => words.push(Node::Text(" ".to_owned())),
-                "p" => {
+                "p" | "figcaption" => {
                     words.push(Node::Text(" ".to_owned()));
                     if !sort_figure(element.children, pictures, words) {
                         return false;
@@ -1589,7 +1717,7 @@ fn arranged_figure(mut content: Vec<Node>, caption: Vec<Node>) -> Node {
         }
     }
     content.retain(|node| match node {
-        Node::Element(line) if line.name == "p" => {
+        Node::Element(line) if matches!(line.name, "p" | "figcaption") => {
             if lines.iter().any(|said| same_words(said, &line.children)) {
                 false
             } else {
@@ -1619,7 +1747,7 @@ fn arranged_figure(mut content: Vec<Node>, caption: Vec<Node>) -> Node {
         return Node::Element(Element::new("figure", children));
     }
     let mut line = caption;
-    if has_content(&words) {
+    if has_content(&words) && !says_already(&line, &words) {
         if has_content(&line) {
             line.push(Node::Text(" ".to_owned()));
             line.push(Node::Element(Element::new("small", words)));
@@ -1842,10 +1970,13 @@ impl Walk<'_> {
                     out.extend(self.flow(&children, depth));
                     return;
                 }
-                let inline = self.phrasing(&children, depth);
-                if self.is_caption(node) && caption_joins(out, &inline) {
+                if self.is_caption(node) {
+                    if !self.captions_a_picture_left_out(node) {
+                        out.push(loose_caption(self.caption_line(&children, depth)));
+                    }
                     return;
                 }
+                let inline = self.phrasing(&children, depth);
                 push_paragraph(inline, out);
             }
             heading if is_heading(heading) => {
@@ -1891,10 +2022,9 @@ impl Walk<'_> {
             "figure" => out.extend(self.figure(node, depth)),
             "figcaption" | "caption" => {
                 // Met outside a figure or table: the caption of the picture
-                // it follows, or an ordinary line.
-                let inline = self.phrasing(&children, depth);
-                if !caption_joins(out, &inline) {
-                    push_paragraph(inline, out);
+                // it follows, or an ordinary line, once it is placed.
+                if !self.captions_a_picture_left_out(node) {
+                    out.push(loose_caption(self.caption_line(&children, depth)));
                 }
             }
             "table" => self.table(node, depth, out),
@@ -1910,9 +2040,8 @@ impl Walk<'_> {
                     return;
                 }
                 if self.is_caption(node) && !holds_blocks(node) && !holds(node, &["img"]) {
-                    let inline = self.phrasing(&children, depth);
-                    if !caption_joins(out, &inline) {
-                        push_paragraph(inline, out);
+                    if !self.captions_a_picture_left_out(node) {
+                        out.push(loose_caption(self.caption_line(&children, depth)));
                     }
                     return;
                 }
@@ -1921,12 +2050,104 @@ impl Walk<'_> {
         }
     }
 
+    /// Whether a caption stands beside a picture that the book leaves out.
+    ///
+    /// The picture nearest before the caption, among the boxes before it
+    /// and before each of the few boxes around it, is the one it captions.
+    /// When the book leaves that picture out, as a stand-in, an icon or an
+    /// ornament, the caption describes nothing the reader will see: the
+    /// credit under the grey box a column showed in place of its picture,
+    /// "Media Platforms Design Team", came out as the story's first line.
+    fn captions_a_picture_left_out(&self, caption: &NodeRef<'_>) -> bool {
+        let mut node = *caption;
+        for _ in 0..3 {
+            let mut before = node.prev_element_sibling();
+            while let Some(sibling) = before {
+                let image = std::iter::once(sibling)
+                    .chain(sibling.descendants_it())
+                    .filter(|inner| inner.has_name("img"))
+                    .last();
+                if let Some(image) = image {
+                    return !self.shown.contains(&image.id);
+                }
+                before = sibling.prev_element_sibling();
+            }
+            match node.parent() {
+                Some(parent) if !parent.is("body, article, main") => node = parent,
+                _ => break,
+            }
+        }
+        false
+    }
+
+    /// A caption's words, with a space between the parts a page sets side
+    /// by side.
+    ///
+    /// A page writes the caption and the credit as two elements next to
+    /// each other and parts them with its style sheet, which does not come
+    /// along, so read as one line they ran together: "a neighborhood of
+    /// food fanatics.Illustration by Leo Espinosa". A space goes between two
+    /// neighbouring elements of the caption wherever neither brings one and
+    /// the second starts a word. A caption whose parts sit in a single
+    /// wrapper is read inside the wrapper.
+    fn caption_line(&mut self, children: &[NodeRef<'_>], depth: usize) -> Vec<Node> {
+        let mut children = children.to_vec();
+        loop {
+            let worded: Vec<&NodeRef<'_>> = children
+                .iter()
+                .filter(|child| !(child.is_text() && child.text().trim().is_empty()))
+                .collect();
+            match worded.as_slice() {
+                [only] if only.is_element() && only.is("span, div, p") && !is_unread(only) => {
+                    children = only.children();
+                }
+                _ => break,
+            }
+        }
+        let mut line: Vec<Node> = Vec::new();
+        let mut after_element = false;
+        for child in &children {
+            let part = self.phrasing(std::slice::from_ref(child), depth);
+            let mut said = String::new();
+            plain_text(&part, &mut said);
+            if said.is_empty() {
+                continue;
+            }
+            let mut before = String::new();
+            plain_text(&line, &mut before);
+            let runs_on = before
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_whitespace())
+                && said.chars().next().is_some_and(char::is_alphanumeric);
+            if child.is_element() && after_element && runs_on {
+                line.push(Node::Text(" ".to_owned()));
+            }
+            after_element = child.is_element();
+            line.extend(part);
+        }
+        line
+    }
+
     /// Whether a block is named as a caption on a page whose names are
     /// believed, and is short enough to be one.
+    ///
+    /// A block may also be made of nothing but parts named as the caption
+    /// and the credit: the extractor rewrites a caption's box as a plain
+    /// paragraph and drops the box's class, and the names are left only on
+    /// the two lines inside it.
     fn is_caption(&self, node: &NodeRef<'_>) -> bool {
+        let made_of_captions = || {
+            let mut parts = node
+                .children()
+                .into_iter()
+                .filter(|child| !(child.is_text() && child.text().trim().is_empty()))
+                .peekable();
+            parts.peek().is_some() && parts.all(|part| part.is_element() && names_a_caption(&part))
+        };
         self.names == Names::Trusted
-            && names_a_caption(node)
             && node.text().len() <= CAPTION_LETTERS
+            && (names_a_caption(node) || made_of_captions())
     }
 
     fn list(&mut self, node: &NodeRef<'_>, ordered: bool, depth: usize) -> Node {
@@ -1990,7 +2211,7 @@ impl Walk<'_> {
             if child.node_name().as_deref() == Some("figcaption") {
                 // One line of caption, with a credit set in its own block
                 // run on after it rather than broken out as a paragraph.
-                let text = self.phrasing(&child.children(), depth + 1);
+                let text = self.caption_line(&child.children(), depth + 1);
                 if has_content(&text) && !same_words(&caption, &text) {
                     if !caption.is_empty() {
                         caption.push(Node::Text(" ".to_owned()));
@@ -2343,6 +2564,7 @@ impl Walk<'_> {
             });
             self.pictures.len() - 1
         });
+        self.shown.push(image.id);
         Some(Node::Picture(index))
     }
 }
@@ -3419,6 +3641,100 @@ mod tests {
             out,
             "<pre>let x;\nx = 42;</pre>\n<pre>let y = 1;</pre>\n<pre>first line\nsecond line</pre>\n\
              <p><code>cargo build</code></p>\n<p>Run <code>cargo build</code> first.</p>\n"
+        );
+    }
+
+    /// The caption and the credit a page sets side by side, as a news site
+    /// writes them with a label for screen readers between, and as a
+    /// magazine writes them in two named parts of one line.
+    #[test]
+    fn a_caption_and_its_credit_set_side_by_side_are_parted_by_a_space() {
+        let out = written(
+            r#"<body><figure><img src="/glitter.jpg" width="800" height="500" alt=""><figcaption><span>Ah, the shimmer of polyethylene terephthalate.</span><span><span class="iqSOia_accessibilityLabel">Credit...</span><span>Chris Maggio</span></span></figcaption></figure></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<figure><img src=\"images/0.jpg\" alt=\"\"/><figcaption>Ah, the shimmer of polyethylene terephthalate. Chris Maggio</figcaption>\n</figure>\n"
+        );
+        let out = written(
+            r#"<body><img src="/bread.jpg" width="800" height="500" alt=""><p><span class="caption__text">A neighborhood of food fanatics.</span><span class="caption__credit">Illustration by Leo Espinosa</span></p></body>"#,
+        );
+        assert!(
+            out.contains("<figcaption>A neighborhood of food fanatics. Illustration by Leo Espinosa</figcaption>"),
+            "{out}"
+        );
+        // Words that run on into a closing mark are left as they are.
+        let out = written(
+            r#"<body><figure><img src="/a.jpg" width="800" height="500" alt=""><figcaption><em>The Harbour</em>, 1920.</figcaption></figure></body>"#,
+        );
+        assert!(
+            out.contains("<figcaption><em>The Harbour</em>, 1920.</figcaption>"),
+            "{out}"
+        );
+    }
+
+    /// A magazine lays out its opening in a grid: the picture in one cell
+    /// and its caption in the next.
+    #[test]
+    fn a_caption_in_the_cell_after_its_picture_joins_the_picture() {
+        let out = written(
+            r#"<body><header><div class="grid"><div class="cell"><span><picture><img src="/bread.jpg" width="800" height="500" alt="bakery"></picture></span></div></div>
+            <div class="grid"><div class="cell"><div class="caption">The bread united a neighborhood.</div></div></div></header>
+            <p>In Lyon, bakers take one day off a week.</p></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<figure><img src=\"images/0.jpg\" alt=\"bakery\"/><figcaption>The bread united a neighborhood.</figcaption>\n</figure>\n\
+             <p>In Lyon, bakers take one day off a week.</p>\n"
+        );
+        // The caption cell may be a figure of its own, with no picture.
+        let out = written(
+            r#"<body><div class="lead"><figure><picture><img src="/roe.jpg" width="800" height="500" alt="chains"></picture></figure></div>
+            <div class="lead"><figure class="LeadCaptionCredit"><div class="caption"><span class="caption__credit">Illustration by Chloe Cushman</span></div></figure></div>
+            <p>In the weeks since the draft leaked.</p></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<figure><img src=\"images/0.jpg\" alt=\"chains\"/><figcaption>Illustration by Chloe Cushman</figcaption>\n</figure>\n\
+             <p>In the weeks since the draft leaked.</p>\n"
+        );
+    }
+
+    /// A feature letters its caption over a picture drawn by its style
+    /// sheet, then sets the caption and the credit again under it.
+    #[test]
+    fn a_caption_said_again_under_a_picture_the_book_cannot_show_is_said_once() {
+        let out = written(
+            r#"<body><div class="backgroundFixedPic"><div class="blurb">A teenage girl in Varanasi, India.</div></div>
+            <figcaption>A teenage girl in Varanasi, India.</figcaption><figcaption>Photographer: Jane Doe</figcaption>
+            <p>She wakes early.</p>
+            <img src="/mother.jpg" width="800" height="500" alt=""><figcaption>The teen and her mother.</figcaption><figcaption>Photographer: Jane Doe</figcaption></body>"#,
+        );
+        assert_eq!(
+            out,
+            "<p>A teenage girl in Varanasi, India.</p>\n<p>She wakes early.</p>\n\
+             <figure><img src=\"images/0.jpg\" alt=\"\"/><figcaption>The teen and her mother. Photographer: Jane Doe</figcaption>\n</figure>\n"
+        );
+    }
+
+    /// A column shows a grey box in place of its picture and credits it.
+    #[test]
+    fn the_caption_of_a_picture_the_book_leaves_out_goes_with_it() {
+        let out = written(
+            r#"<body><div><div><img src="https://example.org/images/legacy-image-placeholder.png" width="980" height="551"><div><figcaption><span>Media Platforms Design Team</span></figcaption></div></div></div>
+            <p>Here is what I know about it: nothing.</p></body>"#,
+        );
+        assert_eq!(out, "<p>Here is what I know about it: nothing.</p>\n");
+    }
+
+    #[test]
+    fn a_credit_the_caption_already_names_is_not_said_again() {
+        let out = written(
+            r#"<body><figure><img src="/music.jpg" width="800" height="500" alt=""><span>Thinkstock</span><figcaption>(Copyright: Thinkstock)</figcaption></figure></body>"#,
+        );
+        assert!(
+            out.contains("<figcaption>(Copyright: Thinkstock)</figcaption>"),
+            "{out}"
         );
     }
 
