@@ -1003,7 +1003,9 @@ fn serve_application(
             // A host socket owns no panel to keep through a sleep, so the
             // mark is accepted and dropped rather than refused: the
             // application did nothing wrong.
-            Message::ListenForKeys { .. } | Message::TurnSideways { .. } | Message::SleepScreen { .. } => {}
+            Message::ListenForKeys { .. }
+            | Message::TurnSideways { .. }
+            | Message::SleepScreen { .. } => {}
             // Answered as a reader with no sensor answers: nothing here
             // can say which way up a host socket is being held.
             Message::WatchOrientation { watching } => {

@@ -550,7 +550,9 @@ pub enum Command {
         ready: bool,
     },
     /// The screen just drawn is the one to keep while the reader sleeps.
-    SleepScreen { generation: u64 },
+    SleepScreen {
+        generation: u64,
+    },
     Log {
         level: LogLevel,
         message: String,
