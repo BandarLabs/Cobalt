@@ -1235,7 +1235,8 @@ static LINK_CALLS: Mutex<()> = Mutex::new(());
 ///
 /// The work runs on a thread of its own and its answer comes back as an
 /// event. Writes to the installed applications go one at a time, as do the
-/// relay's, by the same locks the background updates hold.
+/// relay's, by the same lock the background updates hold, and that lock is
+/// held for the writing and not for a wait on a catalog or on the relay.
 fn answered_later(
     request: &kobo_protocol::DeviceRequest,
     store_channel: kobo_protocol::UpdateChannel,
@@ -1266,8 +1267,10 @@ fn answered_later(
                 (result, None, None)
             })
         }
+        // Holds nothing while it waits on the network, so an install asked
+        // for meanwhile, and a session that is leaving, do not wait behind
+        // a catalog that is slow to arrive.
         Request::RefreshAppCatalog => Box::new(move || {
-            let _alone = store_writes();
             let channel = crate::autoupdate::preferences(root).channel;
             let result = crate::app_store::refresh(root, channel);
             let refreshed = result.is_ok().then_some(channel);
@@ -1299,12 +1302,11 @@ fn answered_later(
             let _alone = link();
             (app_link_result(crate::app_link::begin(root)), None, None)
         }),
-        // A poll can carry a queued install, which downloads a whole
-        // package and writes it, so it holds both locks, the relay's first.
+        // A poll can carry a queued install, which writes a package, and
+        // takes the writers' lock for that part alone.
         Request::PollAppLink => Box::new(move || {
             let _alone = link();
-            let _writing = store_writes();
-            let result = crate::app_link::poll(root);
+            let result = crate::app_link::poll(root, store_writes);
             let stop = match &result {
                 Ok(kobo_protocol::DeviceResult::RemoteInstall(outcome)) => {
                     remote_installed_id(outcome).map(str::to_owned)
@@ -4190,7 +4192,7 @@ fn host_applications(
             // So does anything the owner asked for that is still waiting on
             // the network: an install they are watching is not idleness.
             let writing_update = updating.is_some_and(|since| since.elapsed() < UPDATE_HOLDS_SLEEP)
-                || answering_since.is_some_and(|since| since.elapsed() < BLOCKING_WORK_LIMIT);
+                || answering_since.is_some_and(|since| since.elapsed() < UPDATE_HOLDS_SLEEP);
             if now >= idle_at
                 && !held
                 && !app_holds

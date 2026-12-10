@@ -984,6 +984,7 @@ fn read_channel_catalog(
     channel: UpdateChannel,
     key: &Ed25519PublicKey,
 ) -> Result<Catalog, DeviceError> {
+    let _alone = catalog_swapping();
     recover_channel_catalog_cache(root, channel, key)?;
     let cache = catalog_cache(root, channel);
     read_catalog_directory(&cache, key)
@@ -1445,12 +1446,31 @@ fn write_catalog_cache(root: &Path, json: &[u8], signature: &[u8]) -> Result<(),
     write_channel_catalog_cache(root, UpdateChannel::Stable, json, signature)
 }
 
+/// Held while a fetched catalog is swapped in, and while the saved one is
+/// read.
+///
+/// The swap goes through one fixed folder beside the saved catalog and
+/// leaves the saved one missing for a moment, and a read first repairs a
+/// swap that looks interrupted. A refresh is fetched beside the session's
+/// loop, by the Store and by the background check alike, so two of them can
+/// arrive together, and a read can fall between a swap's two renames. Only
+/// the writing is held: the fetch that came before it waits on the network
+/// and holds nothing.
+static CATALOG_SWAPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn catalog_swapping() -> std::sync::MutexGuard<'static, ()> {
+    CATALOG_SWAPPING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn write_channel_catalog_cache(
     root: &Path,
     channel: UpdateChannel,
     json: &[u8],
     signature: &[u8],
 ) -> Result<(), DeviceError> {
+    let _alone = catalog_swapping();
     let store = cache_root(root);
     fs::create_dir_all(&store).map_err(|_| DeviceError::Backend)?;
     sync_directory(root)?;
