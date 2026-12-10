@@ -144,6 +144,19 @@ enum Shape {
     Compact,
 }
 
+/// The header a service's key travels under.
+///
+/// Readwise sends a token as `Authorization: Token …`, which the runtime has
+/// no scheme for, so the owner enters the whole header value and the header
+/// name is fixed here.
+fn credential_for(provider: Provider) -> Credential {
+    if provider == Provider::Readwise {
+        Credential::in_header(provider.credential(), "Authorization")
+    } else {
+        Credential::bearer(provider.credential())
+    }
+}
+
 impl ReadLater {
     /// The service this queue reads: the one chosen, or the Wallabag install
     /// an upgraded reader already had.
@@ -714,7 +727,7 @@ impl ReadLater {
             url: provider.queue_url(&self.server(), self.depth.max(20), tab),
             offset: 0,
             max_bytes: provider::MAX_REPLY,
-            credential: Some(Credential::bearer(provider.credential())),
+            credential: Some(credential_for(provider)),
             headers: Vec::new(),
         }) {
             self.task = Some((id, PendingTask::Queue(tab)));
@@ -944,7 +957,7 @@ impl ReadLater {
             url,
             offset: 0,
             max_bytes: provider::MAX_REPLY,
-            credential: Some(Credential::bearer(provider.credential())),
+            credential: Some(credential_for(provider)),
             headers: Vec::new(),
         }) {
             self.task = Some((id, PendingTask::Article(entry_id.to_owned())));
@@ -962,7 +975,7 @@ impl ReadLater {
             url,
             offset: 0,
             max_bytes: provider::MAX_REPLY,
-            credential: Some(Credential::bearer(provider.credential())),
+            credential: Some(credential_for(provider)),
             headers: Vec::new(),
         }) {
             self.task = Some((id, PendingTask::Highlights));

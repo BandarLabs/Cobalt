@@ -7,7 +7,7 @@
 
 use crate::entry::{Entry, Highlight, Tab};
 use crate::{linkwarden, readeck, readwise, wallabag};
-use kobo_sdk::{Credential, Task, UpdateMethod};
+use kobo_sdk::{Task, UpdateMethod};
 
 /// The largest reply an article or a list may be.
 pub const MAX_REPLY: u32 = 512 * 1024;
@@ -139,7 +139,7 @@ impl Provider {
                 "Your Readeck API token. Make one on your server under Profile, API tokens."
             }
             Self::Readwise => {
-                "Your Readwise access token. Make one at readwise.io/access_token in your account."
+                "Type Token, a space, then the access token from readwise.io/access_token. Readwise wants the word Token in front of the key."
             }
         }
     }
@@ -293,7 +293,7 @@ impl Provider {
             url,
             body,
             content_type: "application/json".to_owned(),
-            credential: Some(Credential::bearer(self.credential())),
+            credential: Some(crate::credential_for(self)),
             headers: Vec::new(),
             max_bytes: MAX_REPLY,
         })
@@ -358,7 +358,7 @@ mod tests {
                     panic!("an update")
                 };
                 assert_eq!(method, UpdateMethod::Patch);
-                assert_eq!(credential, Some(Credential::bearer(provider.key())));
+                assert_eq!(credential, Some(crate::credential_for(provider)));
             }
         }
         let Task::Update { url, body, .. } = Provider::Readwise
