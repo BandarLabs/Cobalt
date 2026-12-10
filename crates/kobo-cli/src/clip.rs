@@ -306,12 +306,17 @@ pub(crate) fn make(
 /// A page that fills itself in with scripts arrives as an empty frame, so
 /// it reads as no article, or as one that is mostly menus. A check for
 /// people, or a site that refuses or fails anything that is not a browser,
-/// is the same page kept from a download. A computer that is offline, or an
-/// address that is not a web page, a browser cannot help with.
+/// is the same page kept from a download. A metered site may send a
+/// download the opening of its story and fill in the rest with its script
+/// for a reader it lets in, so a story behind a paywall is asked for again
+/// too. A computer that is offline, or an address that is not a web page, a
+/// browser cannot help with.
 fn a_browser_may_help(refusal: &kobo_article::Refusal) -> bool {
     use kobo_article::Refusal;
     match refusal {
-        Refusal::NotAnArticle | Refusal::MostlyLeftOut | Refusal::Blocked => true,
+        Refusal::NotAnArticle | Refusal::MostlyLeftOut | Refusal::Blocked | Refusal::Paywalled => {
+            true
+        }
         Refusal::Unreachable(why) => !why.contains("offline"),
         _ => false,
     }
@@ -484,8 +489,9 @@ fn said_of(refusal: &kobo_article::Refusal) -> String {
             format!("{refusal} Save the file, then send it with kobo send FILE.")
         }
         // A browser that shows the page can send what it shows, which no
-        // download here could get.
-        Refusal::Blocked | Refusal::NotAnArticle => format!(
+        // download here could get: a subscriber's browser shows the whole
+        // of a story behind a paywall.
+        Refusal::Blocked | Refusal::NotAnArticle | Refusal::Paywalled => format!(
             "{refusal} Open it in Chrome, Edge, Brave or Firefox and use Send to Kobo there, \
              which sends the page as you see it."
         ),

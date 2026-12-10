@@ -145,6 +145,9 @@ pub enum Refusal {
     NotAnArticle,
     /// The site answered with a check for people instead of the page.
     Blocked,
+    /// The page says its story is behind a paywall, and holds too little
+    /// of it to be the story.
+    Paywalled,
     /// Most of what was found sits in menus, side notes or forms, which a
     /// book leaves out, so what would be saved is not the article.
     MostlyLeftOut,
@@ -189,6 +192,9 @@ impl std::fmt::Display for Refusal {
             Self::Blocked => out.write_str(
                 "The site answered with a check for people instead of the page, so it could \
                  not be read here.",
+            ),
+            Self::Paywalled => out.write_str(
+                "This story is behind a paywall, so the page holds too little of it to send.",
             ),
             Self::MostlyLeftOut => out.write_str(
                 "Most of this page's text is in menus, side notes or forms, which a book \
@@ -415,6 +421,7 @@ fn plain_text_page(text: &str) -> String {
     if !current.is_empty() {
         blocks.push(current.join(" "));
     }
+    let blocks = body::reflowed(blocks);
     let title = blocks
         .first()
         .filter(|first| first.chars().count() <= TEXT_TITLE_CHARS)
@@ -441,6 +448,8 @@ fn plain_text_page(text: &str) -> String {
 /// page of their own: the page names only the site, and one paragraph says
 /// why the puzzle is there. The last is the path a check that has the
 /// browser work out a sum loads its script from, served by the site itself.
+/// The questions after them, in their own list, are how a check drawn by a
+/// site's own script reads once a browser has shown it.
 const CHECK_MARKS: [&str; 13] = [
     "<title>just a moment...</title>",
     "cf-chl",
@@ -456,6 +465,18 @@ const CHECK_MARKS: [&str; 13] = [
     "h-captcha",
     "/.within.website/",
 ];
+
+/// How a check drawn by a site's own script reads once a browser has shown
+/// it, with no service's mark left on it. A financial site's check came out
+/// of the page reader as a book titled "Are you a robot?".
+const CHECK_QUESTIONS: [&str; 2] = [
+    "are you a robot?",
+    "unusual activity from your computer network",
+];
+
+/// The most letters a book found on a check for people holds: the check's
+/// few lines, the site's name and a line of its own advertising.
+const CHECK_BOOK_LETTERS: usize = 1500;
 
 /// The most readable text a check for people carries: a line or two, and a
 /// button. A page with more to read than this is a page, whatever it quotes.
@@ -473,8 +494,31 @@ fn is_a_check_for_people(html: &str) -> bool {
         return false;
     }
     let lower = html.to_ascii_lowercase();
-    CHECK_MARKS.iter().any(|mark| lower.contains(mark))
+    CHECK_MARKS
+        .iter()
+        .chain(CHECK_QUESTIONS.iter())
+        .any(|mark| lower.contains(mark))
         && readable_chars(&lower) <= CHECK_TEXT_CHARS
+}
+
+/// Whether what was found on a page is a check for people asking its
+/// question.
+///
+/// A page the browser has shown carries the site's whole layout and its
+/// scripts around the check, so it can be too large and say too much for
+/// the check on the page itself, and a financial site's check went out as
+/// a book that way. What the extractor finds on such a page is the check's
+/// own few lines, and those are asked instead.
+fn is_a_check_found(article: &extract::Article, body: &body::Body) -> bool {
+    if body::letters_kept(&body.nodes) > CHECK_BOOK_LETTERS {
+        return false;
+    }
+    let mut text = article.title.to_lowercase();
+    body::plain_text(&body.nodes, &mut text);
+    let text = text.to_lowercase();
+    CHECK_QUESTIONS
+        .iter()
+        .any(|question| text.contains(question))
 }
 
 /// Roughly how much a page gives to read: the characters outside its tags,
@@ -731,6 +775,31 @@ fn has_pictures(nodes: &[body::Node]) -> bool {
     })
 }
 
+/// The fewest letters of a story a page that says it is behind a paywall
+/// may hold and still be taken for the whole story: about four hundred
+/// words.
+///
+/// A metered page that has not let the reader in shows its lead picture
+/// and its caption, or that and the handful of paragraphs anyone may read,
+/// which measured a couple of thousand letters. Some sites set the same
+/// flag on every page and serve every word all the same, and the shortest
+/// such story among a hundred and sixty clipped was well over twice this.
+const PAYWALLED_LETTERS: usize = 2500;
+
+/// Whether what was found is the part of a story a paywall lets through.
+///
+/// A metered news site came out as a book of its lead picture, the
+/// picture's credit and the line saying where it came from, and the owner
+/// had no way to know the story was missing until they opened it on the
+/// reader. The page says plainly in its structured data that the story is
+/// not free to read, and with that and a body far shorter than any story,
+/// saying so is better than sending the picture. Neither alone is enough:
+/// the flag is set on many stories served whole, and many short pages are
+/// complete.
+fn is_behind_a_paywall(article: &extract::Article, body: &body::Body) -> bool {
+    article.paywalled && body::letters_kept(&body.nodes) < PAYWALLED_LETTERS
+}
+
 /// The article rebuilt for a book, with its lead figure put back, and
 /// checked to be most of what the extractor found.
 ///
@@ -778,6 +847,15 @@ fn rebuilt_body(
     let mut body = rebuild(body::Names::Trusted);
     if lost(&body) && body.left_to_names > 0 {
         body = rebuild(body::Names::Ignored);
+    }
+    if let Some(published) = &article.published {
+        body::drop_repeated_date(&mut body.nodes, published);
+    }
+    if is_behind_a_paywall(article, &body) {
+        return Err(Refusal::Paywalled);
+    }
+    if is_a_check_found(article, &body) {
+        return Err(Refusal::Blocked);
     }
     if !has_words(&body.nodes) {
         return Err(Refusal::NotAnArticle);
@@ -1326,6 +1404,49 @@ mod tests {
         assert!(is_a_check_for_people(check));
     }
 
+    /// A check drawn by the site's own script, as the page reader shows it.
+    #[test]
+    fn a_page_asking_whether_the_reader_is_a_robot_is_a_check_for_people() {
+        let check = "<html><head><title>Bloomberg - Are you a robot?</title></head><body>\
+                     <h2>We've detected unusual activity from your computer network</h2>\
+                     <p>To continue, please click the box below to let us know you're not a \
+                     robot.</p><h3>Why did this happen?</h3><p>Please make sure your browser \
+                     supports JavaScript and cookies.</p><p>Block reference ID: b5556ef9</p>\
+                     </body></html>";
+        assert_eq!(
+            clip(check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::Blocked)
+        );
+    }
+
+    /// The same check as a browser shows it, inside the site's layout and
+    /// with more to read than a check alone, is refused on what was found.
+    #[test]
+    fn a_robot_check_shown_inside_a_site_layout_is_a_check_for_people() {
+        let mut check = String::from(
+            "<html><head><title>Bloomberg - Are you a robot?</title></head><body>\
+             <nav><a href=\"/markets\">Markets</a><a href=\"/tech\">Technology</a></nav>\
+             <main><h2>We've detected unusual activity from your computer network</h2>\
+             <p>To continue, please click the box below to let us know you're not a \
+             robot.</p><h3>Why did this happen?</h3><p>Please make sure your browser \
+             supports JavaScript and cookies and that you are not blocking them from \
+             loading. For more information you can review our Terms of Service and \
+             Cookie Policy.</p><h3>Need Help?</h3><p>For inquiries related to this \
+             message please contact our support team and provide the reference ID \
+             below.</p><p>Block reference ID: b5556ef9-f4ab-11f1-adae-8a6281185736</p>\
+             <p>Get the most important global markets news at your fingertips with a \
+             subscription.</p></main>",
+        );
+        while check.len() < 70 * 1024 {
+            check.push_str("<script>var layout = 'drawn by the site';</script>");
+        }
+        check.push_str("</body></html>");
+        assert_eq!(
+            clip(&check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::Blocked)
+        );
+    }
+
     /// A long article that happens to mention a captcha is not taken for one.
     #[test]
     fn an_article_about_captchas_is_not_a_check_for_people() {
@@ -1471,5 +1592,78 @@ mod tests {
             paragraph(3),
         );
         assert_eq!(written(&html).as_deref(), Ok("<p>Shown.</p>\n"));
+    }
+
+    /// A book publisher's excerpt page as it is served before its script
+    /// runs, trimmed: custom elements that draw everything, and one link.
+    #[test]
+    fn a_page_whose_only_words_are_a_skip_link_is_refused_as_no_article() {
+        let shell = r##"<!DOCTYPE html><html lang="en"><head><title>Excerpt from Hit Makers | Penguin Random House Canada</title>
+            <meta property="og:site_name" content="Penguin Random House Canada"></head><body>
+            <a id="skip-link" href="#main-content">Skip to main content</a>
+            <div class="dialog-off-canvas-main-canvas"><div id="main-page" class="layout-container">
+            <header role="banner"><div id="block-mainnavigation"><main-nav></main-nav></div></header>
+            <main role="main"><a id="main-content" tabindex="-1"></a><div class="layout-content">
+            <div id="block-penguin-content"><div class="layout layout--onecol"><book-excerpt-page></book-excerpt-page></div></div>
+            </div></main><footer role="contentinfo"><nl-signup></nl-signup><footer-nav></footer-nav></footer>
+            </div></div></body></html>"##;
+        assert_eq!(
+            clip(shell, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::NotAnArticle)
+        );
+    }
+
+    /// A metered news page as a browser shows it before the reader is let
+    /// in: the lead picture and its credit, under structured data that says
+    /// the story is not free.
+    fn metered_page(flag: &str, story: &str) -> String {
+        format!(
+            r#"<!DOCTYPE html><html><head><title>What Is Glitter? - The New York Times</title>
+            <script type="application/ld+json">{{"@type":"NewsArticle","headline":"What Is Glitter?",{flag}}}</script></head>
+            <body><article id="story"><header><figure><img src="https://example.org/glitter.jpg" width="600" height="480" alt="">
+            <figcaption><span>Ah, the shimmer of aluminum metalized polyethylene terephthalate.</span><span>Chris Maggio</span></figcaption></figure>
+            <h1>What Is Glitter?</h1></header><section name="articleBody" class="meteredContent">{story}</section></article></body></html>"#
+        )
+    }
+
+    #[test]
+    fn a_story_behind_a_paywall_is_refused_when_the_page_holds_too_little_of_it() {
+        let not_free = r#""hasPart":{"@type":"WebPageElement","isAccessibleForFree":false,"cssSelector":".meteredContent"}"#;
+        let teaser = paragraph(1);
+        assert_eq!(
+            clip(
+                &metered_page(not_free, &teaser),
+                PAGE,
+                &Serves(""),
+                &Options::default()
+            )
+            .map(|_| ()),
+            Err(Refusal::Paywalled)
+        );
+        assert!(Refusal::Paywalled.to_string().contains("behind a paywall"));
+        // The same page with no flag is a short article, not a paywall.
+        assert_ne!(
+            clip(
+                &metered_page(r#""isAccessibleForFree":true"#, &teaser),
+                PAGE,
+                &Serves(""),
+                &Options::default()
+            )
+            .map(|_| ()),
+            Err(Refusal::Paywalled)
+        );
+    }
+
+    #[test]
+    fn a_whole_story_is_kept_even_when_its_page_says_it_is_not_free() {
+        let story: String = (1..=40).map(paragraph).collect();
+        let clipping = clip(
+            &metered_page(r#""isAccessibleForFree":false"#, &story),
+            PAGE,
+            &Serves(""),
+            &Options::default(),
+        )
+        .expect("a book");
+        assert!(clipping.letters > PAYWALLED_LETTERS);
     }
 }
