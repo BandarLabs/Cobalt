@@ -816,6 +816,9 @@ fn secret_files_accept_raw_and_assignment_forms() {
     assert_eq!(normalise_secret_value("token=still=raw"), "token=still=raw");
 }
 
+// Runs the script under a shell, as the reader does, so it is for hosts that
+// have one.
+#[cfg(unix)]
 #[test]
 fn a_reader_with_no_trace_has_its_journal_read_instead() {
     use std::fs;
