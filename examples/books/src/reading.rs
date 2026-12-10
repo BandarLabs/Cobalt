@@ -203,6 +203,15 @@ impl Log {
         count
     }
 
+    /// The first day on record that anything was read on.
+    #[must_use]
+    pub fn first_day(&self) -> Option<u64> {
+        self.days
+            .iter()
+            .find(|(_, day)| day.any())
+            .map(|(day, _)| *day)
+    }
+
     /// How many days anything was read on.
     #[must_use]
     pub fn days_read(&self) -> usize {
@@ -405,6 +414,15 @@ mod tests {
         assert_eq!(recent.first().map(|(day, _)| *day), Some(DAY - 6));
         assert_eq!(recent.last().map(|(day, _)| *day), Some(DAY));
         assert_eq!(recent[3].1, Day::default());
+    }
+
+    #[test]
+    fn the_first_day_is_the_oldest_one_with_reading_on_it() {
+        let mut log = log(&[(DAY, 600, 5)]);
+        log.add(DAY - 9, 60, 1);
+        log.add(DAY - 12, 0, 2);
+        assert_eq!(log.first_day(), Some(DAY - 12));
+        assert_eq!(Log::default().first_day(), None);
     }
 
     #[test]

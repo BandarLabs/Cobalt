@@ -2435,9 +2435,18 @@ impl Books {
                 "Books finished".to_owned(),
                 self.log.finished_count().to_string(),
             ),
-            ("Last thirty days".to_owned(), spent(month.seconds)),
             ("All time".to_owned(), spent(all.seconds)),
         ];
+        // A reader whose whole record is younger than the window would see
+        // the same figure twice under two names, which reads as a bug even
+        // when it is true.
+        if self
+            .log
+            .first_day()
+            .is_some_and(|first| today.saturating_sub(first) >= 29)
+        {
+            facts.insert(1, ("Last thirty days".to_owned(), spent(month.seconds)));
+        }
         if self.log.finished_on(today) > 0 {
             facts.push((
                 "Finished today".to_owned(),
@@ -2493,7 +2502,6 @@ impl Books {
                     .into_iter()
                     .map(|(day, read)| (day_words(day, today), spent(read.seconds))),
             )
-            .fill()
             .band(
                 BandAlign::Top,
                 [
@@ -2531,7 +2539,7 @@ impl Books {
                     ),
                 ],
             )
-            .spacer(Space::Medium);
+            .fill();
         if let Some(open) = self.current() {
             if let Some(document) = self.documents.get(open) {
                 screen = screen.secondary(format!("Reading {}", document.title));
