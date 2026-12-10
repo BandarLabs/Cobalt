@@ -82,7 +82,11 @@ fn the_book_being_read_round_trips_and_refuses_what_a_panel_could_not_draw() {
     for (title, author, percent) in [
         (String::new(), String::new(), 0),
         ("x".repeat(MAX_LIBRARY_TITLE_LEN + 1), String::new(), 0),
-        ("Piranesi".to_owned(), "y".repeat(MAX_LIBRARY_TITLE_LEN + 1), 0),
+        (
+            "Piranesi".to_owned(),
+            "y".repeat(MAX_LIBRARY_TITLE_LEN + 1),
+            0,
+        ),
         ("Piranesi".to_owned(), String::new(), 101),
     ] {
         let refused = Frame {
