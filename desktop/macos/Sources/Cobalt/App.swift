@@ -14,6 +14,11 @@ final class Launch {
     var whenServerStops: (@MainActor (String) -> Void)?
     /// Whether the server in use is the one a terminal started.
     private(set) var servedByTerminal = false
+    /// Whether the server in use is one this app started, from the
+    /// installed command and not from a session or a command a developer
+    /// named. Only such a window is the owner's everyday Cobalt, and only
+    /// it keeps itself up to date.
+    var ownsServer: Bool { server != nil && environment["COBALT_UI_KOBO"] == nil }
 
     private var server: ServerProcess?
     private var firstAttempt = true
@@ -162,8 +167,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.center()
         // After the first run the window comes back where it was left.
         window.setFrameAutosaveName("Cobalt")
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if CommandLine.arguments.contains(Relaunch.outOfSight) {
+            // Opened by a window an update had left behind, at a moment
+            // when that window was out of the owner's sight. This one takes
+            // its place where it was: behind the owner's work, and hidden if
+            // the app was.
+            window.orderBack(nil)
+            if CommandLine.arguments.contains(Relaunch.hidden) { NSApp.hide(nil) }
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
 
         store.$place.dropFirst().sink { place in
             UserDefaults.standard.set(place.rawValue, forKey: "place")
@@ -189,6 +203,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 await store?.tick()
             }
         })
+        // Once a minute is often enough to notice an update finished under
+        // the window and to find a moment to move onto it, and reading one
+        // small file that often costs nothing.
+        polling.append(Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                await self?.keepUpToDate()
+            }
+        })
+    }
+
+    // Keeping this computer up to date.
+
+    private let opened = Date()
+    /// When the newer release last failed to open, so it is not tried
+    /// again every minute.
+    private var relaunchFailed: Date?
+    /// Set from the moment the newer release is asked to open, so it is
+    /// asked once, and cleared only if it did not.
+    private var relaunching = false
+
+    /// The owner's way to turn this off, until there is a setting for it:
+    /// `defaults write io.github.bandarlabs.cobalt AutomaticUpdates -bool false`.
+    private static let automaticUpdatesKey = "AutomaticUpdates"
+    /// When this computer was last asked about, by any window.
+    private static let lastCheckKey = "AutomaticUpdateCheckedAt"
+
+    /// Moves this window onto a newer release installed under it, or asks
+    /// for an update when one is due, whichever there is to do.
+    ///
+    /// Both wait for the owner to be elsewhere. The question waits for the
+    /// app not to be the one in front, so a button pressed meanwhile is not
+    /// refused because an update is busy. The swap also waits for the
+    /// window to be out of sight, hidden, in the Dock or covered, with
+    /// nothing in progress, so nothing the owner is looking at or in the
+    /// middle of goes away. Until then the window says a newer release is
+    /// installed, and the owner can open it at once.
+    private func keepUpToDate() async {
+        guard let store, !relaunching, keepsItselfUpToDate, store.link == .connected,
+              let installed = store.computer?.update else { return }
+        let now = Date()
+        let target = SelfUpdate.relaunchTarget(
+            installed: installed,
+            appVersion: store.appVersion,
+            bundle: Bundle.main.bundleURL,
+            onDisk: SelfUpdate.versionOnDisk(of: Bundle.main.bundleURL)
+        )
+        if let target {
+            if relaunchFailed.map({ now.timeIntervalSince($0) >= SelfUpdate.relaunchRetry }) ?? true, outOfSight, quiet(now: now) {
+                relaunching = true
+                Relaunch.quietly(target, hidden: NSApp.isHidden) { [weak self] opened in
+                    guard !opened else { return }
+                    self?.relaunching = false
+                    self?.relaunchFailed = Date()
+                }
+            }
+            return
+        }
+        let defaults = UserDefaults.standard
+        guard installed.running, !NSApp.isActive, store.computer?.network != false,
+              SelfUpdate.checkIsDue(opened: opened, lastCheck: defaults.object(forKey: Self.lastCheckKey) as? Date, now: now),
+              store.nothingInProgress else { return }
+        // Written before the question and not after its answer, so one that
+        // fails waits as long as one that found nothing.
+        defaults.set(now, forKey: Self.lastCheckKey)
+        await store.updateInBackground()
+    }
+
+    /// Whether this window is the kind that updates itself: a bundled app,
+    /// opened by itself and not by a terminal, running the installed
+    /// command, with the owner not having turned it off.
+    private var keepsItselfUpToDate: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
+            && launch.origin == .finder
+            && launch.ownsServer
+            && (UserDefaults.standard.object(forKey: Self.automaticUpdatesKey) as? Bool ?? true)
+    }
+
+    /// Whether the window is somewhere the owner cannot see it.
+    private var outOfSight: Bool {
+        guard let window, !NSApp.isActive else { return false }
+        return NSApp.isHidden || window.isMiniaturized || !window.isVisible || !window.occlusionState.contains(.visible)
+    }
+
+    /// Whether nothing in the window or behind it would be cut short by
+    /// closing it now.
+    private func quiet(now: Date) -> Bool {
+        guard let store, store.nothingInProgress, window?.attachedSheet == nil,
+              settings?.isVisible != true, desk.readerSettings == nil, !desk.addingReader,
+              !Listener.shared.recording else { return false }
+        let config = SelfUpdate.configFolder(
+            environment: ProcessInfo.processInfo.environment,
+            home: FileManager.default.homeDirectoryForCurrentUser
+        )
+        return !SelfUpdate.queueIsClaimed(config: config, now: now)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

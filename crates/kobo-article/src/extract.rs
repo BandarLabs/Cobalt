@@ -35,6 +35,8 @@ pub struct Article {
     pub canonical: Option<String>,
     /// How much of the whole page's text is link text.
     pub page_text: PageText,
+    /// The page's structured data says the story is behind a paywall.
+    pub paywalled: bool,
 }
 
 /// A page's text weighed against its links, measured on the page as it
@@ -153,6 +155,236 @@ fn find_lead_figure(document: &Document) -> Option<String> {
     None
 }
 
+/// What tells one picture from another however a page serves it: its
+/// description, and the name of its file without the folders, sizes and
+/// crops a picture service puts in front of it.
+fn picture_marks(node: &NodeRef<'_>) -> Vec<String> {
+    let mut marks = Vec::new();
+    for image in std::iter::once(*node)
+        .chain(node.descendants_it())
+        .filter(|inner| inner.has_name("img"))
+    {
+        if let Some(alt) = image.attr("alt").map(|alt| comparable(&alt)) {
+            if alt.len() >= 8 {
+                marks.push(alt);
+            }
+        }
+        let source = ["src", "data-src"]
+            .iter()
+            .find_map(|attribute| image.attr(attribute))
+            .or_else(|| {
+                image
+                    .attr("srcset")
+                    .and_then(|set| set.split_whitespace().next().map(Into::into))
+            });
+        if let Some(source) = source {
+            let path = source.split(['?', '#']).next().unwrap_or_default();
+            let file = path.rsplit('/').next().unwrap_or_default().to_lowercase();
+            if file.len() >= 8 && file.contains('.') {
+                marks.push(file);
+            }
+        }
+    }
+    marks
+}
+
+/// Whether the story already opens with the picture of the lead figure.
+///
+/// A page may set its main picture in the header and again at the top of
+/// the story, served from two addresses, so the copy in the story is not
+/// the marked figure and the figure was put back above it: a magazine
+/// story opened with the same photograph twice, each with its credit. The
+/// two are known for one picture by their description or their file's
+/// name, looked for before the story's first paragraph.
+fn opens_with_picture_of(content: &str, figure: &str) -> bool {
+    let figure = Document::from(figure);
+    let Some(figure_root) = figure.select("body").nodes().first().copied() else {
+        return false;
+    };
+    let wanted = picture_marks(&figure_root);
+    if wanted.is_empty() {
+        return false;
+    }
+    let content = Document::from(content);
+    let Some(root) = content.select("body").nodes().first().copied() else {
+        return false;
+    };
+    for node in root.descendants_it() {
+        if node.has_name("p") && letters(&node) >= 100 {
+            return false;
+        }
+        if node.has_name("img")
+            && picture_marks(&node)
+                .iter()
+                .any(|mark| wanted.contains(mark))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Marks each block found by [`mark_story_parts`] with its group and its
+/// place in the group, so that which of them survived extraction can be
+/// read off the extractor's answer.
+const PART_MARK: &str = "data-cobalt-part";
+
+/// The fewest letters in a paragraph that count it as the story's prose: a
+/// couple of lines of a column, longer than any label, credit or button.
+const PART_PROSE_LETTERS: usize = 120;
+
+/// One block of a story that a page has split into several.
+struct StoryPart {
+    group: usize,
+    /// The block's mark, as an attribute selector.
+    selector: String,
+    /// The block as it stood before extraction.
+    html: String,
+    /// The opening words of its first paragraph, to see whether its text
+    /// came through without its mark.
+    opening: String,
+}
+
+/// The opening words of the first paragraph of the story a block holds
+/// itself: a `p` among its own children, long enough to be prose and not
+/// mostly a link.
+fn prose_opening(node: &NodeRef<'_>) -> Option<String> {
+    node.element_children().into_iter().find_map(|child| {
+        if !child.has_name("p") {
+            return None;
+        }
+        let total = letters(&child);
+        let linked: usize = child
+            .descendants_it()
+            .filter(|inner| inner.has_name("a"))
+            .map(|link| letters(&link))
+            .sum();
+        (total >= PART_PROSE_LETTERS && linked * 2 < total)
+            .then(|| comparable(&child.text()).chars().take(80).collect())
+    })
+}
+
+/// Whether a block sits in one of the page's own parts, by what an element
+/// around it is or what it is called.
+fn in_furniture(node: &NodeRef<'_>) -> bool {
+    std::iter::once(*node)
+        .chain(node.ancestors_it(None))
+        .take_while(|element| !element.is("body, html"))
+        .any(|element| {
+            element.is("nav, aside, footer, form, header") || crate::body::names_furniture(&element)
+        })
+}
+
+/// Finds the blocks a story is split into, and marks them.
+///
+/// A page laid out in rows sets a wide picture between two stretches of the
+/// story by closing the story's column, giving the picture a row of its
+/// own, and opening a new column after it. Each column is a box with the
+/// same class as the others, and the extractor keeps only the box that
+/// scores best: a magazine piece came out as its last two thirds, starting
+/// at "Furthermore", because its first sixteen paragraphs sat in the box
+/// before the picture. Boxes that hold paragraphs of prose themselves and
+/// share a tag and a class are taken here for parts of one story, so that
+/// they can be put back together afterwards. A box without a class is never
+/// one, since every page has those, and nor is one inside a menu, a side
+/// note or anything named as furniture.
+fn mark_story_parts(document: &Document) -> Vec<StoryPart> {
+    // Boxes by tag and class, each with the opening of its prose.
+    type Group<'a> = ((String, String), Vec<(NodeRef<'a>, String)>);
+    let mut groups: Vec<Group<'_>> = Vec::new();
+    for node in document.select("div, section").nodes() {
+        let class = node
+            .attr("class")
+            .map(|class| comparable(&class))
+            .unwrap_or_default();
+        if class.is_empty() {
+            continue;
+        }
+        let Some(opening) = prose_opening(node) else {
+            continue;
+        };
+        if in_furniture(node) {
+            continue;
+        }
+        let key = (node.node_name().unwrap_or_default().to_string(), class);
+        match groups.iter_mut().find(|(known, _)| *known == key) {
+            Some((_, members)) => members.push((*node, opening)),
+            None => groups.push((key, vec![(*node, opening)])),
+        }
+    }
+    let mut parts = Vec::new();
+    for (group, (_, members)) in groups
+        .into_iter()
+        .filter(|(_, members)| members.len() > 1)
+        .enumerate()
+    {
+        for (place, (node, opening)) in members.into_iter().enumerate() {
+            let mark = format!("{group}-{place}");
+            node.set_attr(PART_MARK, &mark);
+            parts.push(StoryPart {
+                group,
+                selector: format!("[{PART_MARK}=\"{mark}\"]"),
+                html: node.html().to_string(),
+                opening,
+            });
+        }
+    }
+    parts
+}
+
+/// Puts back the parts of a split story that extraction left out, each in
+/// its place beside the parts it kept.
+///
+/// Only a group the extractor kept a part of is looked at, since that is the
+/// story; a group it kept none of is some other run of boxes on the page. A
+/// part whose words came through anyway, without its mark, is not added a
+/// second time.
+fn join_story_parts(content: &str, parts: &[StoryPart]) -> String {
+    if parts.is_empty() || !content.contains(PART_MARK) {
+        return content.to_owned();
+    }
+    let document = Document::from(content);
+    let kept = |part: &StoryPart| document.select(&part.selector).nodes().first().copied();
+    let groups: std::collections::BTreeSet<usize> = parts
+        .iter()
+        .filter(|part| kept(part).is_some())
+        .map(|part| part.group)
+        .collect();
+    let text = comparable(&document.select("body").text());
+    let mut joined = false;
+    for group in groups {
+        // A missing part goes after the last part before it that is there,
+        // or, when none is, before the first part that is.
+        let mut last: Option<NodeRef<'_>> = None;
+        let mut waiting: Vec<&str> = Vec::new();
+        for part in parts.iter().filter(|part| part.group == group) {
+            if let Some(found) = kept(part) {
+                for html in waiting.drain(..) {
+                    found.before_html(html);
+                }
+                last = Some(found);
+                continue;
+            }
+            if text.contains(&part.opening) {
+                continue;
+            }
+            joined = true;
+            match last {
+                Some(before) => {
+                    before.after_html(part.html.as_str());
+                    last = before.next_element_sibling().or(Some(before));
+                }
+                None => waiting.push(&part.html),
+            }
+        }
+    }
+    if joined {
+        document.html().to_string()
+    } else {
+        content.to_owned()
+    }
+}
+
 /// Elements that stand as blocks of their own among a run of text, and so
 /// end the paragraph before them without being part of one.
 const STANDS_ALONE: &str = "p, div, table, ul, ol, dl, blockquote, pre, hr, figure, \
@@ -253,6 +485,33 @@ fn part_children_at_double_breaks(document: &Document, parent: &NodeRef<'_>) {
 /// before extraction: a line or two.
 const NAMED_NOTE_LETTERS: usize = 300;
 
+/// Takes out the boxes a page names as a cookie or consent notice, whatever
+/// their size.
+///
+/// A consent manager draws its box over the story while it waits for an
+/// answer, and a page loaded in a browser is taken with the box still open.
+/// Extraction rewrites the box as plain paragraphs and its name goes with
+/// it, so a news site's story came out as its own lead picture followed by
+/// three paragraphs about vendors and cookies. Its size says nothing: with
+/// every vendor and purpose listed in hidden tabs, one notice held twenty
+/// thousand letters. A box that holds the story's headline, its article or
+/// its main element is left alone, for the site that names its whole page
+/// after the banner it shows.
+fn drop_cookie_notices(document: &Document) {
+    for node in document.select("div, section, aside, dialog, form").nodes() {
+        if !crate::body::names_a_cookie_notice(node) {
+            continue;
+        }
+        if node
+            .descendants_it()
+            .any(|inner| inner.is("article, main, h1"))
+        {
+            continue;
+        }
+        node.remove_from_parent();
+    }
+}
+
 /// Takes out the small boxes of words a page names as furniture.
 ///
 /// The rebuild leaves these out by their names, and it never saw them. A
@@ -277,6 +536,290 @@ fn drop_named_notes(document: &Document) {
             continue;
         }
         node.remove_from_parent();
+    }
+}
+
+/// The longest a box named as a caption may be and still be rewritten as
+/// one: a few sentences and a credit.
+const CAPTION_BOX_LETTERS: usize = 600;
+
+/// Rewrites a box that is named as a picture's caption or credit, and holds
+/// only a line, as the caption element.
+///
+/// The extractor rewrites a box holding only a line as a plain paragraph,
+/// and the class that said it was a caption goes with the box. A feature's
+/// caption and credit came out as two paragraphs of the story under their
+/// picture that way, the caption said twice where the page had set it over
+/// the picture as well. As a caption element the box is what its name
+/// said, which the extractor leaves alone and the rebuild sets under its
+/// picture.
+fn name_captions(document: &Document) {
+    for node in document.select("div, p").nodes() {
+        if !crate::body::names_a_caption(node) || node.is("figure *, figcaption *") {
+            continue;
+        }
+        let holds_blocks = node
+            .descendants_it()
+            .any(|inner| inner.is_element() && inner.is(STANDS_ALONE));
+        let holds_picture = node
+            .descendants_it()
+            .any(|inner| inner.is("img, picture, video, iframe"));
+        let size = letters(node);
+        if holds_blocks || holds_picture || size == 0 || size > CAPTION_BOX_LETTERS {
+            continue;
+        }
+        node.rename("figcaption");
+        set_as_figure(node);
+    }
+}
+
+/// Makes the box a caption sits in a figure, when the box holds only the
+/// caption and the picture it captions.
+///
+/// The extractor clears a box whose words are mostly a link, and counts a
+/// caption element as neither prose nor picture. A magazine set a map and a
+/// child's drawing in such boxes, each captioned with a link to a related
+/// story, and once the captions were named the boxes went, pictures and
+/// all. A figure is the one box the extractor never clears that way, and a
+/// box holding a picture and its caption is one.
+fn set_as_figure(caption: &NodeRef<'_>) {
+    let Some(parent) = caption.parent() else {
+        return;
+    };
+    if !parent.is("div") || parent.is("figure *") {
+        return;
+    }
+    let others: Vec<_> = parent
+        .element_children()
+        .into_iter()
+        .filter(|child| child.id != caption.id)
+        .collect();
+    let picture_only = !others.is_empty()
+        && others.iter().all(|child| {
+            child.is("img, picture")
+                || (child.descendants_it().any(|inner| inner.is("img, picture"))
+                    && letters(child) == 0
+                    && !child
+                        .descendants_it()
+                        .any(|inner| inner.is_element() && inner.is(STANDS_ALONE)))
+        });
+    if picture_only {
+        parent.rename("figure");
+    }
+}
+
+/// Class names a page gives a heading set inside its story, written
+/// without their hyphens: a chapter's number and name, a section's head, a
+/// kicker over it.
+const HEADING_NAMES: [&str; 13] = [
+    "chapterhead",
+    "chaptertitle",
+    "sectionhead",
+    "sectionheading",
+    "sectiontitle",
+    "subhead",
+    "subheading",
+    "subhed",
+    "crosshead",
+    "title",
+    "subtitle",
+    "kicker",
+    "hed",
+];
+
+/// Words in a class that say a short line is about the story rather than
+/// a part of it, which a heading's name beside them does not change.
+const NOT_HEADING_WORDS: [&str; 7] = [
+    "byline", "author", "date", "time", "credit", "caption", "meta",
+];
+
+/// The longest line, in letters, taken for a heading by its class: a dozen
+/// short words.
+const NAMED_HEADING_LETTERS: usize = 100;
+
+/// How many boxes after a heading are looked through for the prose it
+/// heads.
+const HEADING_REACH: usize = 12;
+
+/// Whether a line ends a sentence, or a clause, looking past the quotation
+/// marks and brackets that close after the stop: “blockchain!” ends one. A
+/// line broken off with a dash, a shout cut short, ends one too.
+pub(crate) fn ends_a_sentence(line: &str) -> bool {
+    line.trim_end()
+        .trim_end_matches(['"', '\'', '\u{201d}', '\u{2019}', ')', ']', '\u{bb}'])
+        .ends_with(['.', '!', '?', ',', ';', '\u{2026}', '\u{2014}', '\u{2013}'])
+}
+
+/// Whether a class names its element as a heading inside the story.
+fn names_a_heading(node: &NodeRef<'_>) -> bool {
+    node.attr("class").is_some_and(|class| {
+        let words: Vec<String> = class
+            .split_whitespace()
+            .map(|name| {
+                name.chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect::<String>()
+                    .to_ascii_lowercase()
+            })
+            .collect();
+        let about = class
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| {
+                NOT_HEADING_WORDS
+                    .iter()
+                    .any(|known| word.eq_ignore_ascii_case(known))
+            });
+        !about
+            && words
+                .iter()
+                .any(|word| HEADING_NAMES.contains(&word.as_str()))
+    })
+}
+
+/// Whether a paragraph is running prose, by its length.
+fn is_prose(node: &NodeRef<'_>) -> bool {
+    node.has_name("p") && letters(node) >= PART_PROSE_LETTERS
+}
+
+/// Rewrites a short box that is named as a heading, and stands between
+/// paragraphs of the story, as a heading.
+///
+/// A long feature set the number and the name of each chapter in boxes
+/// its style sheet made large, "1. Don't tell your mother" over "The Teen",
+/// and the extractor rewrote each box as a plain paragraph, so the book ran
+/// its chapters together with nothing to show where one began. A box is
+/// taken for a heading only when its class says so, it holds a line of a
+/// dozen words or fewer that does not end a sentence, prose comes before
+/// it and soon after it, and it sits nowhere a page keeps its own parts or
+/// a picture's. The first of two such boxes side by side is the heading and
+/// the second the line under it, and a box holding nothing but them is
+/// taken away so that it is not judged as an empty block.
+fn name_headings(document: &Document) {
+    let order: Vec<NodeRef<'_>> = document.select("p, div").nodes().to_vec();
+    let mut seen_prose = false;
+    let mut renamed: Vec<NodeRef<'_>> = Vec::new();
+    for (at, node) in order.iter().enumerate() {
+        if is_prose(node) {
+            seen_prose = true;
+            continue;
+        }
+        if !seen_prose || !names_a_heading(node) || crate::body::names_a_caption(node) {
+            continue;
+        }
+        if node.is(
+            "header *, nav *, aside *, footer *, figure *, figcaption *, form *, a *, li *, \
+             h1 *, h2 *, h3 *, h4 *, h5 *, h6 *",
+        ) {
+            continue;
+        }
+        let holds_blocks = node
+            .descendants_it()
+            .any(|inner| inner.is_element() && inner.is(STANDS_ALONE));
+        let holds_picture = node
+            .descendants_it()
+            .any(|inner| inner.is("img, picture, video, iframe, svg"));
+        let text = node.text();
+        let line = text.trim();
+        let size = letters(node);
+        let ends_a_sentence = ends_a_sentence(line);
+        let linked: usize = node
+            .descendants_it()
+            .filter(|inner| inner.has_name("a"))
+            .map(|link| letters(&link))
+            .sum();
+        if holds_blocks
+            || holds_picture
+            || size == 0
+            || size > NAMED_HEADING_LETTERS
+            || line.split_whitespace().count() > 12
+            || ends_a_sentence
+            || linked * 2 > size
+        {
+            continue;
+        }
+        let heads_prose = order
+            .iter()
+            .skip(at + 1)
+            .take(HEADING_REACH)
+            .any(|later| is_prose(later));
+        if !heads_prose {
+            continue;
+        }
+        let under = node
+            .prev_element_sibling()
+            .is_some_and(|before| renamed.iter().any(|done| done.id == before.id));
+        node.rename(if under { "h3" } else { "h2" });
+        renamed.push(*node);
+    }
+    for heading in &renamed {
+        let Some(wrapper) = heading.parent() else {
+            continue;
+        };
+        let only_headings = wrapper.has_name("div")
+            && wrapper.children().iter().all(|child| {
+                (child.is_text() && child.text().trim().is_empty())
+                    || renamed.iter().any(|done| done.id == child.id)
+            });
+        if only_headings {
+            heading.unwrap_node();
+        }
+    }
+}
+
+/// The address a style gives as an element's background picture.
+fn background_address(style: &str) -> Option<&str> {
+    let at = style.find("background-image")?;
+    let rest = &style[at..];
+    let open = rest.find("url(")? + 4;
+    let close = rest[open..].find(')')? + open;
+    let address = rest[open..close].trim().trim_matches(['"', '\'']).trim();
+    (!address.is_empty() && !address.starts_with("data:")).then_some(address)
+}
+
+/// The fewest words a background picture's description has for the
+/// picture to be one of the story's: a phrase, not a label.
+const BACKGROUND_DESCRIPTION_WORDS: usize = 3;
+
+/// Rewrites an element that shows a described picture as its background as
+/// a figure holding that picture.
+///
+/// A long feature drew each chapter's photograph as the background of a
+/// box, through its style, and described it in the box's title for screen
+/// readers. The book saw no picture at all, only the words lettered over
+/// it. A box whose style names a background picture and that describes it,
+/// in a title, a label or as an image by its role, is the picture: the
+/// description is the picture's own, and the words lettered over it stay
+/// in the figure, where the caption set after it is matched against them.
+/// A box with no description, or one of a word or two, is decoration.
+fn picture_backgrounds(document: &Document) {
+    for node in document.select("[style*=background-image]").nodes() {
+        let Some(style) = node.attr("style") else {
+            continue;
+        };
+        let Some(address) = background_address(&style) else {
+            continue;
+        };
+        if node.is("img, picture, svg, figure, a, button, header *, nav *, footer *, aside *") {
+            continue;
+        }
+        let described = node.attr("title").or_else(|| node.attr("aria-label"));
+        let description = described.as_deref().map(str::trim).unwrap_or_default();
+        let shown_as_image = node.attr("role").is_some_and(|role| role.trim() == "img");
+        let words = description.split_whitespace().count();
+        if words < BACKGROUND_DESCRIPTION_WORDS && !(shown_as_image && words > 0) {
+            continue;
+        }
+        let holds_picture = node.descendants_it().any(|inner| inner.is("img, picture"));
+        if holds_picture {
+            continue;
+        }
+        node.prepend_html(format!(
+            r#"<img src="{}" alt="{}">"#,
+            crate::body::escape(address),
+            crate::body::escape(description)
+        ));
+        node.rename("figure");
+        node.remove_attr("style");
     }
 }
 
@@ -353,12 +896,39 @@ fn names_a_dek(node: &NodeRef<'_>) -> bool {
             && attribute
                 .value
                 .split(|c: char| !c.is_ascii_alphanumeric())
+                .flat_map(humps)
                 .any(|word| {
                     DEK_WORDS
                         .iter()
                         .any(|known| word.eq_ignore_ascii_case(known))
                 })
     })
+}
+
+/// A word and the words it is made of when written with capitals for
+/// spaces: `ContentHeaderDek` is itself and `Content`, `Header` and `Dek`.
+///
+/// Pages whose style sheets are written alongside their components name
+/// each element after its component, run together that way and followed by
+/// a code, so the standfirst of a magazine's essays was called
+/// `SplitScreenContentHeaderDek-juwmcJ`. Read only as a whole word that
+/// never says "dek", and the standfirst came out as the story's first
+/// paragraph, with the date under it.
+fn humps(word: &str) -> impl Iterator<Item = &str> {
+    let mut starts: Vec<usize> = word
+        .char_indices()
+        .zip(word.chars().skip(1))
+        .filter(|((_, before), after)| before.is_ascii_lowercase() && after.is_ascii_uppercase())
+        .map(|((at, _), _)| at + 1)
+        .collect();
+    let whole = starts.is_empty();
+    starts.insert(0, 0);
+    starts.push(word.len());
+    let parts: Vec<&str> = starts
+        .windows(2)
+        .map(|pair| &word[pair[0]..pair[1]])
+        .collect();
+    std::iter::once(word).chain(parts.into_iter().skip(usize::from(whole)))
 }
 
 /// The standfirst set under one first-level heading, if the page marks one.
@@ -396,9 +966,13 @@ fn dek_under(body: &NodeRef<'_>, headline: &NodeRef<'_>) -> Option<String> {
         let plain = !node.descendants_it().any(|inner| {
             inner.is("a, button, input, form, img, picture, svg, time, ul, ol, table")
         });
-        let outside = !node
-            .ancestors_it(None)
-            .any(|ancestor| ancestor.is("nav, aside, footer, form, a, button"));
+        // A cookie notice describes each kind of cookie in a box its
+        // template calls a description, and a notice is often set at the
+        // foot of the page under a heading of its own.
+        let outside = !node.ancestors_it(None).any(|ancestor| {
+            ancestor.is("nav, aside, footer, form, a, button")
+                || crate::body::names_a_cookie_notice(&ancestor)
+        }) && !crate::body::names_a_cookie_notice(&node);
         if within && plain && outside {
             return cleaned(Some(node.text().to_string()));
         }
@@ -477,20 +1051,71 @@ fn find_headlines(document: &Document) -> Vec<String> {
 /// among them to be recognised and cut. The headline printed on the page is
 /// what its writer called it, so when the title only repeats it and goes
 /// on, the headline is the title.
+///
+/// The two are matched letter for letter, ignoring case, spaces and
+/// punctuation, since a page punctuates its headline as it likes: a
+/// magazine printed "Nora Ephron: On Maintenance" and titled the window
+/// "Nora Ephron on Maintenance - Remembering Nora Ephron".
 fn headline_of(headlines: &[String], title: &str) -> Option<String> {
-    let said = comparable(title);
     headlines
         .iter()
         .find(|headline| {
-            let printed = comparable(headline);
             headline.split_whitespace().count() >= HEADLINE_WORDS
-                && said.strip_prefix(printed.as_str()).is_some_and(|rest| {
+                && rest_after(title, headline).is_some_and(|rest| {
+                    // The headline's own closing mark, a question mark or a
+                    // full stop, comes before the separator.
+                    let rest = rest
+                        .trim_start_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace());
                     SEPARATORS
                         .iter()
                         .any(|separator| rest.starts_with(separator))
                 })
         })
         .cloned()
+}
+
+/// What `title` goes on with after the letters and digits of `printed`, in
+/// order and ignoring case, when it starts with them.
+fn rest_after<'a>(title: &'a str, printed: &str) -> Option<&'a str> {
+    let mut wanted = printed
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .peekable();
+    wanted.peek()?;
+    for (at, c) in title.char_indices() {
+        if !c.is_alphanumeric() {
+            continue;
+        }
+        for lower in c.to_lowercase() {
+            if wanted.next() != Some(lower) {
+                return None;
+            }
+        }
+        if wanted.peek().is_none() {
+            return Some(&title[at + c.len_utf8()..]);
+        }
+    }
+    None
+}
+
+/// Marks a page sets before its title in the window's title bar, where they
+/// point at the headline: a guillemet, an arrow, a bullet, a bar.
+const TITLE_MARKS: [char; 10] = [
+    '\u{bb}', '\u{ab}', '\u{203a}', '\u{2039}', '\u{2022}', '\u{b7}', '|', '>', '\u{2192}',
+    '\u{25b8}',
+];
+
+/// The title without the marks a page sets before it. A sports site titled
+/// every story "» Sea of Crises", and the book's headline opened with the
+/// mark.
+fn without_marks(title: &str) -> String {
+    let trimmed = title.trim_start_matches(|c: char| TITLE_MARKS.contains(&c) || c.is_whitespace());
+    if trimmed.is_empty() {
+        title.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// Lowercased words with whitespace collapsed, for comparing two lines.
@@ -551,6 +1176,8 @@ struct Labels {
     canonical: Option<String>,
     /// Who the page's metadata says wrote it, by name.
     authors: Vec<String>,
+    /// The page's structured data says the story is not free to read.
+    paywalled: bool,
 }
 
 /// The metadata pages name their writers in, each a plain name where it is
@@ -623,12 +1250,14 @@ fn labels(document: &Document) -> Labels {
         .first()
         .map(|node| node.text().to_string());
     let mut organisations = Vec::new();
+    let mut paywalled = false;
     for script in document
         .select(r#"script[type="application/ld+json"]"#)
         .nodes()
     {
         if let Ok(value) = kobo_json::parse(&script.text()) {
             organisations_in(&value, &mut organisations, 0);
+            paywalled |= says_not_free(&value, 0);
         }
     }
     let canonical = document
@@ -641,7 +1270,38 @@ fn labels(document: &Document) -> Labels {
         organisations,
         authors: authors_in(document),
         canonical,
+        paywalled,
     }
+}
+
+/// Whether a block of structured data says the story is not free to read:
+/// `isAccessibleForFree` set false on the article, or on the part of the
+/// page it names with `hasPart`, in a block, a list of them, or a graph.
+///
+/// This is how a publication tells search engines which pages sit behind
+/// its paywall, so it is the page's own word on the matter. It is only
+/// ever weighed together with how much of the story arrived, since some
+/// sites set it on every page and still serve every word.
+fn says_not_free(value: &kobo_json::Value, depth: u8) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    if let Some(items) = value.as_array() {
+        return items
+            .iter()
+            .take(32)
+            .any(|item| says_not_free(item, depth + 1));
+    }
+    let flag = value.get("isAccessibleForFree").is_some_and(|flag| {
+        flag.as_bool() == Some(false)
+            || flag
+                .as_str()
+                .is_some_and(|said| said.trim().eq_ignore_ascii_case("false"))
+    });
+    flag || ["@graph", "hasPart"]
+        .iter()
+        .filter_map(|key| value.get(key))
+        .any(|inner| says_not_free(inner, depth + 1))
 }
 
 /// The address a page says it lives at.
@@ -883,6 +1543,11 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     let deks = find_deks(&document);
     let headlines = find_headlines(&document);
     drop_named_notes(&document);
+    drop_cookie_notices(&document);
+    picture_backgrounds(&document);
+    name_captions(&document);
+    name_headings(&document);
+    let story_parts = mark_story_parts(&document);
     let lead_figure = find_lead_figure(&document);
     let mut readability = Readability::with_document(document, Some(page), Some(config))
         .map_err(|error| refusal(&error))?;
@@ -890,16 +1555,12 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
     if article.text_content.trim().is_empty() {
         return Err(Refusal::NotAnArticle);
     }
+    let content = join_story_parts(&article.content, &story_parts);
     let lead_image = article
         .image
         .as_deref()
         .and_then(|image| address::resolve(page, image));
     let site = site_of(&labels, page, article.site_name);
-    let title = without_site(
-        &cleaned(Some(article.title)).unwrap_or_default(),
-        site.as_deref(),
-    );
-    let title = headline_of(&headlines, &title).unwrap_or(title);
     // An organisation credited as the author is the publisher again, or a
     // wiki's "Contributors to" line: neither is a byline.
     let byline = with_names_apart(byline_of(article.byline), &labels.authors).filter(|byline| {
@@ -908,6 +1569,12 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
             .iter()
             .any(|name| name.eq_ignore_ascii_case(byline))
     });
+    let title = without_marks(&cleaned(Some(article.title)).unwrap_or_default());
+    let title = without_site(&title, site.as_deref());
+    // A title that names its writer after the headline names them where
+    // the byline does.
+    let title = without_site(&title, byline.as_deref());
+    let title = headline_of(&headlines, &title).unwrap_or(title);
     Ok(Article {
         dek: dek_for(&deks, &title),
         title,
@@ -919,10 +1586,13 @@ pub fn extract(html: &str, page: &str) -> Result<Article, Refusal> {
         ),
         language: language_of(article.lang),
         lead_image,
-        lead_figure: lead_figure.filter(|_| !article.content.contains(LEAD_MARK)),
-        content: article.content.to_string(),
+        lead_figure: lead_figure.filter(|figure| {
+            !content.contains(LEAD_MARK) && !opens_with_picture_of(&content, figure)
+        }),
+        content,
         canonical: canonical_of(labels.canonical.as_deref(), page),
         page_text,
+        paywalled: labels.paywalled,
     })
 }
 
@@ -1300,6 +1970,32 @@ mod tests {
     }
 
     #[test]
+    fn a_cookie_notice_under_a_heading_of_its_own_is_not_a_standfirst() {
+        let html = format!(
+            r#"<html><head><title>Tides</title></head><body><h1>Tides</h1>
+            <article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article>
+            <div class="popup"><h1>Letters from the harbour</h1></div>
+            <div id="consent-cookiebanner-container"><div class="consent-description" id="desc-functional">
+            The storage of or access to data is strictly needed to give the service the reader asked for.</div></div></body></html>"#
+        );
+        let article = extract(&html, "https://example.org/tides").expect("an article");
+        assert_eq!(article.dek, None);
+    }
+
+    #[test]
+    fn a_consent_box_left_open_over_the_story_is_taken_out_before_extraction() {
+        let html = format!(
+            r#"<html><head><title>Tides</title></head><body><h1>Tides</h1>
+            <article><p>{SENTENCES}</p><p>{SENTENCES}</p></article>
+            <div class="modal-overlay"><div id="site-consent-content"><div role="heading">Manage privacy preferences</div>
+            <p class="modal-description">We and our vendors use cookies and similar methods to store and access information on a device and process personal data for advertising, measurement, audience research and services development.</p></div></div></body></html>"#
+        );
+        let article = extract(&html, "https://example.org/tides").expect("an article");
+        assert!(!article.content.contains("vendors"), "{}", article.content);
+        assert!(!article.content.contains("privacy preferences"));
+    }
+
+    #[test]
     fn a_standfirst_with_a_link_or_a_label_for_a_standfirst_is_passed_over() {
         let html = format!(
             r#"<html><head><title>Tides</title></head><body><h1>Tides</h1>
@@ -1403,6 +2099,277 @@ mod tests {
         assert_eq!(
             extract(html, "https://example.org/login"),
             Err(Refusal::NotAnArticle)
+        );
+    }
+
+    /// A political magazine's story as a browser renders it, trimmed: its
+    /// first stretch in one column, a picture in a row of its own, and the
+    /// rest in a second column of the same class, which scores higher.
+    #[test]
+    fn the_columns_a_story_is_split_into_around_a_picture_are_joined_in_order() {
+        let column = |paragraphs: &str| {
+            format!(r#"<div class="mx-auto w-full max-w-[630px] text-left">{paragraphs}</div>"#)
+        };
+        let first = format!(
+            r#"<p class="is-first-paragraph">Opening paragraph. {SENTENCES}</p><p>Second paragraph. {SENTENCES}</p>"#
+        );
+        let rest = (1..=6).fold(String::new(), |mut rest, number| {
+            rest.push_str(&format!(
+                "<p>Later paragraph {number}. {SENTENCES} {SENTENCES}</p>"
+            ));
+            rest
+        });
+        let html = format!(
+            r#"<html><head><title>The Endgame</title></head><body><main>
+            <div class="grid"><div class="rail"><a href="/latest">Latest news</a></div>{}<div class="rail"><a href="/most-read">Most read</a></div></div>
+            <div class="grid"><figure><img src="/photo.jpg" width="1200" height="800"><figcaption>A rally.</figcaption></figure></div>
+            <div class="grid"><div class="rail"><a href="/latest">Latest news</a></div>{}<div class="rail"><a href="/most-read">Most read</a></div></div>
+            <aside><div class="card">{}</div><div class="card">{}</div></aside>
+            </main></body></html>"#,
+            column(&first),
+            column(&rest),
+            format_args!("<p>Elsewhere one. {SENTENCES}</p>"),
+            format_args!("<p>Elsewhere two. {SENTENCES}</p>"),
+        );
+        let content = extract(&html, "https://example.org/news/endgame")
+            .expect("an article")
+            .content;
+        let opening = content
+            .find("Opening paragraph.")
+            .expect("the opening is kept");
+        let second = content
+            .find("Second paragraph.")
+            .expect("the second paragraph is kept");
+        let later = content
+            .find("Later paragraph 1.")
+            .expect("the later column is kept");
+        assert!(opening < second && second < later, "{content}");
+        assert_eq!(content.matches("Opening paragraph.").count(), 1);
+        // Boxes of one class in a side note are never parts of the story.
+        assert!(!content.contains("data-cobalt-part=\"1-"), "{content}");
+        assert!(content.matches("Elsewhere one.").count() <= 1, "{content}");
+    }
+
+    /// The not-free flag is read from an article's structured data, set on
+    /// the article or on the part of the page it names, and never from a
+    /// flag that says the page is free.
+    #[test]
+    fn a_page_says_it_is_behind_a_paywall_in_its_structured_data() {
+        let flagged = |data: &str| {
+            let html = format!(
+                r#"<html><head><title>Glitter</title><script type="application/ld+json">{data}</script></head>
+                <body><article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+            );
+            extract(&html, "https://example.org/glitter")
+                .expect("an article")
+                .paywalled
+        };
+        assert!(flagged(
+            r#"{"@type":"NewsArticle","isAccessibleForFree":false}"#
+        ));
+        assert!(flagged(
+            r#"{"@type":"NewsArticle","hasPart":{"@type":"WebPageElement","isAccessibleForFree":false,"cssSelector":".meteredContent"}}"#
+        ));
+        assert!(flagged(
+            r#"{"@graph":[{"@type":"WebSite"},{"@type":"Article","isAccessibleForFree":"False"}]}"#
+        ));
+        assert!(!flagged(
+            r#"{"@type":"NewsArticle","isAccessibleForFree":true}"#
+        ));
+        assert!(!flagged(r#"{"@type":"NewsArticle"}"#));
+    }
+
+    /// A caption box the extractor would rewrite as a plain paragraph, its
+    /// class and all, comes through as a caption.
+    #[test]
+    fn a_box_named_as_a_caption_comes_through_extraction_as_a_caption() {
+        let html = format!(
+            r#"<html><head><title>The Egg</title></head><body><article>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p>
+            <div class="captionWrapper"><div class="caption">The teen and her mother.</div><div class="credit">Photographer: Jane Doe</div></div>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+        );
+        let content = extract(&html, "https://example.org/egg")
+            .expect("an article")
+            .content;
+        assert!(
+            content.contains("<figcaption class=\"caption\">The teen and her mother.</figcaption>"),
+            "{content}"
+        );
+        assert!(
+            content.contains(">Photographer: Jane Doe</figcaption>"),
+            "{content}"
+        );
+    }
+
+    /// A magazine boxed a map with a caption that only pointed at a related
+    /// story, and the extractor cleared the box once the caption was named.
+    #[test]
+    fn a_picture_boxed_with_a_caption_linking_elsewhere_stays_in_the_story() {
+        let html = format!(
+            r#"<html><head><title>The Prison</title></head><body><article>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p>
+            <div class="inline"><p><img src="https://example.org/map.png" alt="Facilities"></p><div class="caption"><a href="https://example.org/numbers"><strong>Related: The company, by the numbers</strong></a></div></div>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+        );
+        let content = extract(&html, "https://example.org/prison")
+            .expect("an article")
+            .content;
+        assert!(content.contains("map.png"), "{content}");
+    }
+
+    /// A magazine sets its main photograph in the header and again, served
+    /// from another address, at the top of the story.
+    #[test]
+    fn the_lead_figure_is_not_put_back_over_a_story_that_opens_with_the_same_picture() {
+        let html = format!(
+            r#"<html><head><title>War on Science</title></head><body><article>
+            <header><h1>War on Science</h1><figure><img alt="ffwaronscience2f" src="https://media.example.org/photos/593/3:2/w_2560/ff_waronscience2_f.jpg"><div class="caption">Andrew Zuckerman</div></figure></header>
+            <div class="body"><figure><img alt="ffwaronscience2f" src="https://media.example.org/photos/5ae/master/w_1600/ff_waronscience2_f.jpg"><div class="caption">Andrew Zuckerman</div></figure>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></div></article></body></html>"#
+        );
+        let article = extract(&html, "https://example.org/war-on-science").expect("an article");
+        assert!(
+            article.content.contains("photos/5ae/"),
+            "{}",
+            article.content
+        );
+        assert_eq!(article.lead_figure, None);
+        // A story that opens with a different picture still gets the lead.
+        let other = html.replace("ffwaronscience2f\" src=\"https://media.example.org/photos/5ae/master/w_1600/ff_waronscience2_f.jpg", "a harbour\" src=\"https://media.example.org/photos/5ae/master/w_1600/harbour_view.jpg");
+        assert!(extract(&other, "https://example.org/war-on-science")
+            .expect("an article")
+            .lead_figure
+            .is_some());
+    }
+
+    #[test]
+    fn a_standfirst_named_in_a_run_together_component_class_is_found() {
+        let html = format!(
+            r#"<html><head><title>Is Abortion Sacred?</title></head><body><header>
+            <h1 class="BaseText-fEwdHD SplitScreenContentHeaderHed-fzFWyi">Is Abortion Sacred?</h1>
+            <div class="BaseText-fEwdHD SplitScreenContentHeaderDek-juwmcJ">Abortion is often talked about as a grave act.</div>
+            </header><article><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+        );
+        assert_eq!(
+            extract(&html, "https://example.org/sacred")
+                .expect("an article")
+                .dek
+                .as_deref(),
+            Some("Abortion is often talked about as a grave act.")
+        );
+        assert_eq!(
+            humps("ContentHeaderDek").collect::<Vec<_>>(),
+            ["ContentHeaderDek", "Content", "Header", "Dek"]
+        );
+        assert_eq!(humps("dek").collect::<Vec<_>>(), ["dek"]);
+    }
+
+    #[test]
+    fn marks_before_the_title_and_the_writer_named_after_it_are_left_out() {
+        let page = |title: &str, author: &str| {
+            format!(
+                r#"<html><head><title>{title}</title><meta name="author" content="{author}"></head><body>
+                <article><p class="byline">By {author}</p><p>{SENTENCES}</p><p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+            )
+        };
+        let title = |title: &str, author: &str| {
+            extract(&page(title, author), "https://example.org/features/story")
+                .expect("an article")
+                .title
+        };
+        assert_eq!(
+            title(" &raquo; Sea of Crises", "Brian Phillips"),
+            "Sea of Crises"
+        );
+        assert_eq!(
+            title("In the Maze | Dayna Tortorici", "Dayna Tortorici"),
+            "In the Maze"
+        );
+        assert_eq!(title("A | B", "Someone Else"), "A | B");
+    }
+
+    #[test]
+    fn a_printed_headline_stands_for_the_title_whatever_its_punctuation() {
+        let headlines = vec!["Nora Ephron: On Maintenance".to_owned()];
+        assert_eq!(
+            headline_of(
+                &headlines,
+                "Nora Ephron on Maintenance - Remembering Nora Ephron"
+            )
+            .as_deref(),
+            Some("Nora Ephron: On Maintenance")
+        );
+        assert_eq!(
+            headline_of(&headlines, "Nora Ephron on Maintenance Tips"),
+            None,
+            "the title has to go on after a separator"
+        );
+    }
+
+    /// A long feature's chapter head, trimmed: the number and the name in
+    /// two boxes its style sheet sets large, between paragraphs.
+    #[test]
+    fn a_short_box_named_as_a_heading_between_paragraphs_becomes_a_heading() {
+        let html = format!(
+            r#"<html><head><title>The Egg Trade</title></head><body><article>
+            <p>{SENTENCES} {SENTENCES}</p><p>{SENTENCES} {SENTENCES}</p>
+            <div class="chapterhead"><div class="subtitle">1. <br> Don't tell your mother</div> <div class="title">The Teen</div></div>
+            <p>{SENTENCES} {SENTENCES}</p><p>{SENTENCES} {SENTENCES}</p>
+            <div class="kicker">This line ends a sentence.</div>
+            <div class="author-title">Jane Doe</div>
+            <p>{SENTENCES} {SENTENCES}</p><p>{SENTENCES} {SENTENCES}</p></article></body></html>"#
+        );
+        let content = extract(&html, "https://example.org/egg-trade")
+            .expect("an article")
+            .content;
+        assert!(
+            content.contains("<h2 class=\"subtitle\">1. <br> Don't tell your mother</h2>"),
+            "{content}"
+        );
+        assert!(
+            content.contains("<h3 class=\"title\">The Teen</h3>"),
+            "{content}"
+        );
+        assert!(
+            !content.contains("chapterhead"),
+            "the box around them is gone: {content}"
+        );
+        assert!(!content.contains("<h2 class=\"kicker\""), "{content}");
+        assert!(!content.contains("<h2 class=\"author-title\""), "{content}");
+    }
+
+    #[test]
+    fn a_box_showing_a_described_picture_as_its_background_becomes_a_figure() {
+        let html = format!(
+            r#"<html><head><title>The Egg Trade</title></head><body><article>
+            <p>{SENTENCES}</p>
+            <div class="backgroundFixedPic" style="background-image:url(https://example.org/photos/teen.jpg)" title="A seated young woman looks through a window."><div class="fullwidthBlurb">A teenage girl in Varanasi, India.</div></div>
+            <div class="cir" style="background-image: url('img/eggs/egg1.png');"></div>
+            <p>{SENTENCES}</p><p>{SENTENCES}</p></article></body></html>"#
+        );
+        let content = extract(&html, "https://example.org/egg-trade")
+            .expect("an article")
+            .content;
+        assert!(
+            content.contains(r#"<img src="https://example.org/photos/teen.jpg" alt="A seated young woman looks through a window.">"#),
+            "{content}"
+        );
+        assert!(
+            content.contains("<figure class=\"backgroundFixedPic\""),
+            "{content}"
+        );
+        assert!(
+            !content.contains("egg1.png\""),
+            "an undescribed background is decoration: {content}"
+        );
+        assert_eq!(
+            background_address("color: red; background-image: url(\"/a b.jpg\")"),
+            Some("/a b.jpg")
+        );
+        assert_eq!(
+            background_address("background-image:url(data:image/png;base64,AAAA)"),
+            None
         );
     }
 }

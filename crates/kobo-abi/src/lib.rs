@@ -2688,6 +2688,16 @@ pub mod pty {
     /// faster than the panel can consume it.
     const CHUNK: usize = 4096;
 
+    /// How many chunks may wait to be consumed, a megabyte of output.
+    ///
+    /// Past that the reading thread waits, the terminal fills, and the
+    /// program waits in its own write, as it does on any terminal nobody is
+    /// reading. The channel had no limit, and a reader that rests with a
+    /// terminal open consumes nothing for as long as it rests: a program
+    /// left printing overnight would have had all of it kept in memory on a
+    /// reader with half a gigabyte.
+    const WAITING_CHUNKS: usize = 256;
+
     /// A running program with a terminal attached.
     ///
     /// Output arrives on a channel rather than being polled, so a caller
@@ -2790,7 +2800,7 @@ pub mod pty {
             // reporting that the program has finished.
             drop(slave);
 
-            let (sender, output) = mpsc::channel();
+            let (sender, output) = mpsc::sync_channel(WAITING_CHUNKS);
             let mut reader = master.try_clone()?;
             thread::spawn(move || {
                 let mut buffer = [0u8; CHUNK];
