@@ -339,8 +339,9 @@ const ICON_WINDOW_SHARE: u32 = 15;
 
 /// How a line pointing at another story starts. Such a line is left out only
 /// when it is mostly link, so a sentence that starts "Related: the tide" and
-/// goes on in prose is kept.
-const ELSEWHERE_PREFIXES: [&str; 9] = [
+/// goes on in prose is kept. A link to the story read aloud points away
+/// from the book the same way.
+const ELSEWHERE_PREFIXES: [&str; 10] = [
     "read more",
     "read also",
     "also read",
@@ -350,6 +351,7 @@ const ELSEWHERE_PREFIXES: [&str; 9] = [
     "more:",
     "don't miss",
     "most read",
+    "listen to this",
 ];
 
 /// Attributes a lazy page writes its real picture into.
@@ -1374,6 +1376,26 @@ fn stands_alone(control: &NodeRef<'_>) -> bool {
     true
 }
 
+/// Whether an element has its line to itself: nothing but marks set loose
+/// beside it in the block around it.
+fn has_its_line(node: &NodeRef<'_>) -> bool {
+    let own = letters(node);
+    let mut parent = node.parent();
+    while let Some(outer) = parent {
+        if outer.node_name().is_some_and(|name| is_block(&name)) {
+            let loose: usize = outer
+                .children_it(false)
+                .filter(|child| !child.node_name().is_some_and(|name| is_block(&name)))
+                .map(|child| child.text().chars().filter(|c| c.is_alphanumeric()).count())
+                .sum();
+            let words: usize = node.text().chars().filter(|c| c.is_alphanumeric()).count();
+            return loose <= words && own > 0;
+        }
+        parent = outer.parent();
+    }
+    true
+}
+
 /// Whether a box is built around a control: a button with the line or two
 /// that says what it is for, as a page sets under a story to ask the reader
 /// to follow its writer. Nothing in such a box is the story's, and nothing
@@ -2135,13 +2157,18 @@ impl Walk<'_> {
             "a" => {
                 // A permalink marker beside a heading (#, ¶ or §) points at
                 // the heading itself and says nothing.
-                let marker = node
+                let in_page = node
                     .attr("href")
-                    .is_some_and(|href| href.trim().starts_with('#'))
+                    .is_some_and(|href| href.trim().starts_with('#'));
+                let marker = in_page
                     && node.text().chars().all(|c| {
                         c.is_whitespace() || matches!(c, '#' | '\u{b6}' | '\u{a7}' | '\u{1f517}')
                     });
-                if marker {
+                // A link that says what a furniture line says, within the
+                // page or on a line of its own, is that furniture: "Skip to
+                // main content" was the only text on a page that filled
+                // itself in with scripts, and went out as its book.
+                if marker || ((in_page || has_its_line(node)) && is_furniture_line(node)) {
                     return Vec::new();
                 }
                 let inner = self.phrasing(&children, depth);
@@ -3392,6 +3419,23 @@ mod tests {
             out,
             "<pre>let x;\nx = 42;</pre>\n<pre>let y = 1;</pre>\n<pre>first line\nsecond line</pre>\n\
              <p><code>cargo build</code></p>\n<p>Run <code>cargo build</code> first.</p>\n"
+        );
+    }
+
+    #[test]
+    fn a_link_on_a_line_of_its_own_that_points_at_the_story_read_aloud_or_past_the_page_is_left_out(
+    ) {
+        let out = written(
+            r##"<body><a href="#main-content">Skip to main content</a><div><p>The human egg is a precious resource.</p><a href="https://audio.example.org/show">Listen to this story here</a><div class="authors">by Jane Doe</div></div>
+            <p>Read on, or <a href="/share">share</a> it.</p></body>"##,
+        );
+        assert!(
+            !out.contains("Skip to main content") && !out.contains("Listen to this"),
+            "{out}"
+        );
+        assert!(
+            out.contains(">share</a> it."),
+            "a word linked in a sentence stays: {out}"
         );
     }
 }

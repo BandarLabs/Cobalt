@@ -1507,6 +1507,25 @@ mod tests {
         assert_eq!(written(&html).as_deref(), Ok("<p>Shown.</p>\n"));
     }
 
+    /// A book publisher's excerpt page as it is served before its script
+    /// runs, trimmed: custom elements that draw everything, and one link.
+    #[test]
+    fn a_page_whose_only_words_are_a_skip_link_is_refused_as_no_article() {
+        let shell = r##"<!DOCTYPE html><html lang="en"><head><title>Excerpt from Hit Makers | Penguin Random House Canada</title>
+            <meta property="og:site_name" content="Penguin Random House Canada"></head><body>
+            <a id="skip-link" href="#main-content">Skip to main content</a>
+            <div class="dialog-off-canvas-main-canvas"><div id="main-page" class="layout-container">
+            <header role="banner"><div id="block-mainnavigation"><main-nav></main-nav></div></header>
+            <main role="main"><a id="main-content" tabindex="-1"></a><div class="layout-content">
+            <div id="block-penguin-content"><div class="layout layout--onecol"><book-excerpt-page></book-excerpt-page></div></div>
+            </div></main><footer role="contentinfo"><nl-signup></nl-signup><footer-nav></footer-nav></footer>
+            </div></div></body></html>"##;
+        assert_eq!(
+            clip(shell, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::NotAnArticle)
+        );
+    }
+
     /// A metered news page as a browser shows it before the reader is let
     /// in: the lead picture and its credit, under structured data that says
     /// the story is not free.
