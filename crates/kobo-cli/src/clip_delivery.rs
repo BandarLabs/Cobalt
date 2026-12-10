@@ -658,6 +658,9 @@ pub struct Waiting {
     pub(crate) digest: Option<String>,
     /// The page an article was made from.
     pub url: Option<String>,
+    /// The version of the kobo that put it in the queue. None for one kept
+    /// before queued things said so.
+    pub(crate) written_by: Option<String>,
 }
 
 impl Waiting {
@@ -697,6 +700,9 @@ impl Waiting {
         if let Some(url) = &self.url {
             record = record.set("url", url.as_str());
         }
+        if let Some(version) = &self.written_by {
+            record = record.set("written_by", version.as_str());
+        }
         record.build().to_json()
     }
 }
@@ -730,6 +736,7 @@ pub fn enqueue(queue: &Path, article: &Article, reader: Option<&str>) -> Result<
             .url
             .as_deref()
             .map(crate::sent_history::kept_address),
+        written_by: Some(VERSION.to_owned()),
     };
     write_whole(&waiting.file(queue), &article.epub)?;
     write_whole(
@@ -806,6 +813,7 @@ pub fn enqueue_book(queue: &Path, book: KeptBook<'_>) -> Result<Kept, String> {
         reader: book.reader.map(str::to_owned),
         digest: Some(book.digest.to_owned()),
         url: None,
+        written_by: Some(VERSION.to_owned()),
     };
     let file = waiting.file(queue);
     let partial = file.with_extension("writing");
@@ -867,6 +875,7 @@ pub fn waiting(queue: &Path) -> Vec<Waiting> {
                 reader: text("reader"),
                 digest: text("sha256"),
                 url: text("url"),
+                written_by: text("written_by"),
             };
             // A record without its file is a write that never finished, or
             // one whose file somebody took away; either way there is
@@ -951,7 +960,8 @@ pub struct Report {
     /// How many are still waiting.
     pub waiting: usize,
     /// How many of those are waiting for a different reader than this one,
-    /// which is not a problem and is not reported as one.
+    /// or for a newer kobo than this one, neither of which is a problem or
+    /// reported as one.
     pub elsewhere: usize,
     /// How many of those were sent to a reader by name and waited because
     /// this reader was not asked who it is. It may be the very reader they
@@ -995,6 +1005,28 @@ impl Report {
     pub fn landed_words(&self) -> String {
         things_word(self.delivered.len().saturating_sub(self.books), self.books)
     }
+}
+
+/// This kobo's version, as each thing it puts in the queue records it.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Whether this kobo may send `entry` at all, whichever reader it reaches.
+///
+/// A window that stays open through an update keeps running the kobo it
+/// came with, and both it and the newer kobo the update put in place work the
+/// same queue. The older one sends a thing as its own version knows how, and
+/// that is not always what the newer one promised when it kept it. An older
+/// window once took a batch of articles kept to replace the copies on the
+/// reader, found those copies there, and let every one of them go as already
+/// delivered, so none arrived. A thing kept by a newer kobo is left for one
+/// that knows what it meant. A version that does not read is newer than any
+/// this kobo knows of. Things kept before records said who kept them are
+/// sent as they always were.
+fn sendable_here(entry: &Waiting) -> bool {
+    entry
+        .written_by
+        .as_deref()
+        .is_none_or(|writer| kobo_app_store::cobalt_version_at_least(VERSION, writer))
 }
 
 /// Which of the things waiting a sync may take.
@@ -1127,6 +1159,10 @@ pub(crate) fn sync_only(
     let queued = in_sending_order(waiting(queue));
     let mut left = queued.len();
     for entry in &queued {
+        if !sendable_here(entry) {
+            report.elsewhere += 1;
+            continue;
+        }
         if !addressed.takes(entry) {
             if entry.reader.is_some() && addressed.serial.is_none() {
                 report.unconfirmed += 1;
@@ -2436,6 +2472,67 @@ mod tests {
             queue.join("5-1-0.json").is_file(),
             "left for a companion that knows it"
         );
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    /// Rewrites the record of the thing queued as `id` as if the kobo of
+    /// `version` had kept it, or one from before records said.
+    fn kept_by(queue: &Path, id: &str, version: Option<&str>) {
+        let mut kept = waiting(queue)
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .expect("it waits");
+        kept.written_by = version.map(str::to_owned);
+        fs::write(queue.join(format!("{id}.json")), kept.record()).expect("its record");
+    }
+
+    #[test]
+    fn everything_kept_says_which_kobo_kept_it() {
+        let queue = scratch("written-by");
+        enqueue(&queue, &article("Tides"), None).expect("queued");
+        keep_book(&queue, "Novel.epub", 10, None);
+        let found = waiting(&queue);
+        assert_eq!(found.len(), 2);
+        for entry in found {
+            assert_eq!(entry.written_by.as_deref(), Some(VERSION));
+        }
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_thing_kept_by_a_newer_kobo_is_left_in_the_queue_for_it() {
+        let queue = scratch("kept-by-newer");
+        let newer = enqueue(&queue, &article("Newer"), None).expect("queued");
+        kept_by(&queue, &newer.id, Some("999.0.0"));
+        let unread = enqueue(&queue, &article("Unread"), None).expect("queued");
+        kept_by(&queue, &unread.id, Some("1.0.0-next"));
+        enqueue(&queue, &article("Ours"), None).expect("queued");
+        let mut tried = Vec::new();
+        let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
+            tried.push(article.title.clone());
+            Ok(Saved::Already(article.file_name.clone()))
+        });
+        assert_eq!(tried, ["Ours"], "neither was sent nor let go");
+        assert_eq!((report.waiting, report.elsewhere), (2, 2));
+        assert_eq!(report.problem, None, "a newer kobo will send them");
+        let left: Vec<_> = waiting(&queue).into_iter().map(|w| w.title).collect();
+        assert_eq!(left, ["Newer", "Unread"]);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_thing_kept_by_this_kobo_an_older_one_or_one_from_before_is_sent() {
+        let queue = scratch("kept-by-older");
+        let older = enqueue(&queue, &article("Older"), None).expect("queued");
+        kept_by(&queue, &older.id, Some("0.3.1"));
+        let before = enqueue(&queue, &article("Before"), None).expect("queued");
+        kept_by(&queue, &before.id, None);
+        enqueue(&queue, &article("Ours"), None).expect("queued");
+        let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
+            Ok(Saved::New(article.file_name.clone()))
+        });
+        assert_eq!(report.delivered, ["Older", "Before", "Ours"]);
+        assert!(waiting(&queue).is_empty());
         let _ = fs::remove_dir_all(&queue);
     }
 
