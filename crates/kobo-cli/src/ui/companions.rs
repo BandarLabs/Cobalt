@@ -132,7 +132,7 @@ fn question_line(question: &Question, reader: Option<&str>) -> Vec<String> {
 /// Runs the command and waits for it, answering the JSON it printed: the
 /// `data` of the usual envelope, or the whole object for a command that
 /// prints its own shape.
-fn run_json(program: &Path, line: &[String]) -> Result<Value, Response> {
+pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Response> {
     let output = std::process::Command::new(program)
         .args(line)
         .stdin(std::process::Stdio::null())
@@ -177,7 +177,12 @@ fn command_failed(output: &std::process::Output) -> Response {
         return Response::refusal(502, "Bad Gateway", "unreachable", super::reasons::SILENT);
     }
     let said = String::from_utf8_lossy(&output.stderr);
-    let said = said.trim();
+    // The command says what went wrong after its name, below whatever it
+    // said on the way there. The window shows the reason, not the name.
+    let said = said
+        .find("kobo: ")
+        .map_or(said.as_ref(), |start| &said[start + "kobo: ".len()..])
+        .trim();
     failed(if said.is_empty() {
         "The kobo command stopped without saying why."
     } else {

@@ -9750,7 +9750,8 @@ Getting started:
                          The readers saved on this computer
   apps [search WORD | setup APP]  Find apps and read their setup steps
   apps installed | available | install APP... | remove APP
-                         See and change the apps on a reader connected by USB
+                         See and change the apps on a reader, plugged in or
+                         on Wi-Fi
   ui                     Open Cobalt in a window: set up a reader, manage its
                          apps, set up your browsers and send things to it
   update [--channel stable|beta]  Update this kobo command

@@ -50,8 +50,8 @@ struct StoreTests {
         #expect(front.entry("rss")?.offered == false)
         #expect(front.total == 3)
         let page = front.entry("rss")
-        #expect(StoreWords.obstacle(to: page!, reader: nil, hasCatalog: false) == "Installing needs a reader plugged in.")
-        #expect(StoreWords.obstacle(to: page!, reader: reader(), hasCatalog: false) == "Installing needs Cobalt on the reader.")
+        #expect(StoreWords.obstacle(to: page!, target: nil, hasCatalog: false) == "Installing needs your Kobo on Wi-Fi with Cobalt open, or plugged in.")
+        #expect(StoreWords.obstacle(to: page!, target: .cable(reader()), hasCatalog: false) == "Installing needs Cobalt on the reader.")
     }
 
     @Test("What the reader holds comes first, each app shown once, with the store's pictures and the catalog's facts")
@@ -79,13 +79,13 @@ struct StoreTests {
         #expect(front.entry("vault")?.offered == true)
         // Known to the store, not offered to this reader: readable, not installable.
         #expect(front.entry("tide-table")?.offered == false)
-        #expect(StoreWords.obstacle(to: front.entry("tide-table")!, reader: readerWithCobalt("0.3.37", "current"), hasCatalog: true) == "The catalog for this reader does not offer it.")
+        #expect(StoreWords.obstacle(to: front.entry("tide-table")!, target: .cable(readerWithCobalt("0.3.37", "current")), hasCatalog: true) == "The catalog for this reader does not offer it.")
         // Offered by the catalog and unknown to the store: listed apart, with no pictures.
         let atlas = front.sections[2].entries[0]
         #expect(atlas.id == "atlas")
         #expect(atlas.shots.isEmpty)
         #expect(atlas.summary == "Offline maps.")
-        #expect(StoreWords.obstacle(to: atlas, reader: readerWithCobalt("0.3.37", "current", #""free_bytes": 310000000"#), hasCatalog: true) == "Needs 412 MB; the reader has 310 MB free.")
+        #expect(StoreWords.obstacle(to: atlas, target: .cable(readerWithCobalt("0.3.37", "current", #""free_bytes": 310000000"#)), hasCatalog: true) == "Needs 412 MB; the reader has 310 MB free.")
         #expect(front.total == 4)
     }
 
@@ -98,9 +98,9 @@ struct StoreTests {
             app("tide-table", "Tide Table"),
         ]
         let front = Storefront.arrange(store: store, installed: [app("rss", "Feeds", #""installed_version": "1.3.0""#)], catalog: catalog, query: "")
-        #expect(StoreWords.obstacle(to: front.entry("rss")!, reader: onReader, hasCatalog: true) == "Version 2.0.0 needs Cobalt 0.4.0 or newer.")
-        #expect(StoreWords.obstacle(to: front.entry("vault")!, reader: onReader, hasCatalog: true) == "Needs Cobalt 0.4.0 or newer.")
-        #expect(StoreWords.obstacle(to: front.entry("tide-table")!, reader: onReader, hasCatalog: true) == "")
+        #expect(StoreWords.obstacle(to: front.entry("rss")!, target: .cable(onReader), hasCatalog: true) == "Version 2.0.0 needs Cobalt 0.4.0 or newer.")
+        #expect(StoreWords.obstacle(to: front.entry("vault")!, target: .cable(onReader), hasCatalog: true) == "Needs Cobalt 0.4.0 or newer.")
+        #expect(StoreWords.obstacle(to: front.entry("tide-table")!, target: .cable(onReader), hasCatalog: true) == "")
         // An update that cannot run is not counted among the updates.
         #expect(front.updates.isEmpty)
     }
@@ -165,12 +165,12 @@ struct StoreLayoutTests {
     @Test("A cell offers the one thing its page would, and nothing with no reader to do it to")
     func offers() {
         let front = front
-        #expect(StoreWords.offer(for: front.entry("rss")!, reader: onReader, hasCatalog: true) == .update)
-        #expect(StoreWords.offer(for: front.entry("vault")!, reader: onReader, hasCatalog: true) == .installed)
-        #expect(StoreWords.offer(for: front.entry("tide-table")!, reader: onReader, hasCatalog: true) == .get)
-        #expect(StoreWords.offer(for: front.entry("tide-table")!, reader: nil, hasCatalog: false) == .none)
+        #expect(StoreWords.offer(for: front.entry("rss")!, target: .cable(onReader), hasCatalog: true) == .update)
+        #expect(StoreWords.offer(for: front.entry("vault")!, target: .cable(onReader), hasCatalog: true) == .installed)
+        #expect(StoreWords.offer(for: front.entry("tide-table")!, target: .cable(onReader), hasCatalog: true) == .get)
+        #expect(StoreWords.offer(for: front.entry("tide-table")!, target: nil, hasCatalog: false) == .none)
         // A reader with no Cobalt has nothing to install an app into.
-        #expect(StoreWords.offer(for: front.entry("tide-table")!, reader: reader(), hasCatalog: false) == .none)
+        #expect(StoreWords.offer(for: front.entry("tide-table")!, target: .cable(reader()), hasCatalog: false) == .none)
 
         let ahead = Storefront.arrange(
             store: store,
@@ -183,22 +183,31 @@ struct StoreLayoutTests {
             query: ""
         )
         // An update this reader cannot run leaves the app as it is: installed.
-        #expect(StoreWords.offer(for: ahead.entry("rss")!, reader: onReader, hasCatalog: true) == .installed)
-        #expect(StoreWords.offer(for: ahead.entry("vault")!, reader: onReader, hasCatalog: true) == .none)
-        #expect(StoreWords.offer(for: ahead.entry("atlas")!, reader: onReader, hasCatalog: true) == .none)
+        #expect(StoreWords.offer(for: ahead.entry("rss")!, target: .cable(onReader), hasCatalog: true) == .installed)
+        #expect(StoreWords.offer(for: ahead.entry("vault")!, target: .cable(onReader), hasCatalog: true) == .none)
+        #expect(StoreWords.offer(for: ahead.entry("atlas")!, target: .cable(onReader), hasCatalog: true) == .none)
         // Known to the store and not in this reader's catalog.
-        #expect(StoreWords.offer(for: ahead.entry("tide-table")!, reader: onReader, hasCatalog: true) == .none)
+        #expect(StoreWords.offer(for: ahead.entry("tide-table")!, target: .cable(onReader), hasCatalog: true) == .none)
 
         // Each of those says why in the words a cell has room for, and an
         // app with a button, or with a reason every app shares, says nothing.
-        #expect(StoreWords.cellNote(for: ahead.entry("vault")!, reader: onReader, hasCatalog: true) == "Needs Cobalt 0.4.0")
-        #expect(StoreWords.cellNote(for: ahead.entry("atlas")!, reader: onReader, hasCatalog: true) == "Not enough space")
-        #expect(StoreWords.cellNote(for: ahead.entry("tide-table")!, reader: onReader, hasCatalog: true) == "Not offered")
-        #expect(StoreWords.cellNote(for: ahead.entry("tide-table")!, reader: onReader, hasCatalog: false) == "")
-        #expect(StoreWords.cellNote(for: ahead.entry("rss")!, reader: onReader, hasCatalog: true) == "")
-        #expect(StoreWords.cellNote(for: front.entry("tide-table")!, reader: onReader, hasCatalog: true) == "")
-        #expect(StoreWords.cellNote(for: ahead.entry("atlas")!, reader: nil, hasCatalog: true) == "")
-        #expect(StoreWords.cellNote(for: ahead.entry("atlas")!, reader: reader(), hasCatalog: true) == "")
+        #expect(StoreWords.cellNote(for: ahead.entry("vault")!, target: .cable(onReader), hasCatalog: true) == "Needs Cobalt 0.4.0")
+        #expect(StoreWords.cellNote(for: ahead.entry("atlas")!, target: .cable(onReader), hasCatalog: true) == "Not enough space")
+        #expect(StoreWords.cellNote(for: ahead.entry("tide-table")!, target: .cable(onReader), hasCatalog: true) == "Not offered")
+        #expect(StoreWords.cellNote(for: ahead.entry("tide-table")!, target: .cable(onReader), hasCatalog: false) == "")
+        #expect(StoreWords.cellNote(for: ahead.entry("rss")!, target: .cable(onReader), hasCatalog: true) == "")
+        #expect(StoreWords.cellNote(for: front.entry("tide-table")!, target: .cable(onReader), hasCatalog: true) == "")
+        #expect(StoreWords.cellNote(for: ahead.entry("atlas")!, target: nil, hasCatalog: true) == "")
+
+        // A saved reader on Wi-Fi is offered the same as one on the cable,
+        // and only the room on its card goes unsaid, since nothing here has
+        // read it.
+        let wifi = AppsTarget.wifi("Clara")
+        #expect(StoreWords.offer(for: front.entry("rss")!, target: wifi, hasCatalog: true) == .update)
+        #expect(StoreWords.offer(for: front.entry("tide-table")!, target: wifi, hasCatalog: true) == .get)
+        #expect(StoreWords.cellNote(for: ahead.entry("atlas")!, target: wifi, hasCatalog: true) == "Not enough space")
+        #expect(StoreWords.obstacle(to: ahead.entry("atlas")!, target: wifi, hasCatalog: true) == "Needs 412 MB.")
+        #expect(StoreWords.cellNote(for: ahead.entry("atlas")!, target: .cable(reader()), hasCatalog: true) == "")
     }
 
     @Test("An app's line of facts gives its version, what the reader has, its size and the Cobalt it needs")
@@ -230,6 +239,9 @@ struct StoreLayoutTests {
         #expect(StoreWords.nothing(in: .all, query: " spreadsheet ", chosen: one, hasCatalog: true) == "No app matches “spreadsheet”.")
         #expect(StoreWords.nothing(in: .updates, query: "tide", chosen: .none, hasCatalog: false) == "No app matches “tide”.")
         #expect(StoreWords.nothing(in: .onReader, query: "", chosen: .none, hasCatalog: false) == "No reader is connected.")
+        // Nothing plugged in and a saved reader on Wi-Fi is a reader whose
+        // apps are known.
+        #expect(StoreWords.nothing(in: .onReader, query: "", chosen: .none, hasCatalog: true, onWifi: true) == "No apps are on this reader.")
         #expect(StoreWords.nothing(in: .updates, query: "", chosen: .several([onReader, reader()]), hasCatalog: false) == "No reader is chosen.")
         #expect(StoreWords.nothing(in: .onReader, query: "", chosen: .one(reader(), among: []), hasCatalog: false) == "Cobalt is not on this reader.")
         #expect(StoreWords.nothing(in: .onReader, query: "", chosen: one, hasCatalog: true) == "No apps are on this reader.")
