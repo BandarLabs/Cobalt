@@ -227,7 +227,7 @@ fn forget_oldest_lease(addresses: &mut Vec<String>) {
 /// Whether `address` is the kind a home router hands out and takes back: a
 /// private or link-local IPv4 address. A tailnet address, any name and any
 /// IPv6 address are not.
-fn is_home_lease(address: &str) -> bool {
+pub(crate) fn is_home_lease(address: &str) -> bool {
     address
         .parse::<std::net::Ipv4Addr>()
         .is_ok_and(|address| address.is_private() || address.is_link_local())

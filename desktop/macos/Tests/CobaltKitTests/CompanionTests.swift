@@ -907,6 +907,36 @@ struct SendPlaceTests {
         #expect(store.browser.list?.first?.setUp == true)
     }
 
+    @Test("What was done to keep Sync on the reader answered is said once, and said again only when something new is done")
+    func helperSaidOnce() async {
+        let board = Board(base)
+        board["GET /api/send"] = .json(200, #"{"readers": [{"name": "kobo", "paired": true}], "waiting": [], "helper": {"id": 1, "said": "Updated the reader's pairing: this Mac is now at 192.168.1.40.", "trouble": false}}"#)
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.loadSend()
+        #expect(store.send.helperSaid?.said == "Updated the reader's pairing: this Mac is now at 192.168.1.40.")
+        #expect(store.send.helperSaid?.trouble == false)
+
+        // The place that said it is left, and opened again: the same thing
+        // is not said twice.
+        store.helperSaidShown()
+        await store.loadSend()
+        #expect(store.send.helperSaid == nil)
+
+        board["GET /api/send"] = .json(200, #"{"readers": [{"name": "kobo", "paired": true}], "waiting": [], "helper": {"id": 2, "said": "The Sync helper did not start: no helper.", "trouble": true}}"#)
+        await store.loadSend()
+        #expect(store.send.helperSaid?.trouble == true)
+
+        // A server from before the keeper says nothing about it.
+        board["GET /api/send"] = .json(200, #"{"readers": [{"name": "kobo", "paired": true}], "waiting": []}"#)
+        store.helperSaidShown()
+        await store.loadSend()
+        #expect(store.send.helperSaid == nil)
+        #expect(store.send.info?.helper == nil)
+    }
+
     @Test("Browsers are listed with what each still needs, and removing one says what is left to do by hand")
     func browsers() async {
         let board = Board([

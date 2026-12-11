@@ -54,6 +54,7 @@ struct SendPlace: View {
             await store.loadSend()
             await store.loadBrowsers()
         }
+        .onDisappear { store.helperSaidShown() }
         .onChange(of: desk.addressFocus) { _ in addressFocused = true }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -264,6 +265,11 @@ private struct WaitingSection: View {
             }
             if !store.send.queueProblem.isEmpty {
                 Notice(store.send.queueProblem, kind: .caution)
+            }
+            // What was done to keep Sync on the reader answered: the one
+            // line the owner is told, under what Sync sends.
+            if let said = store.send.helperSaid {
+                Notice(said.said, kind: said.trouble ? .caution : .done)
             }
             if store.send.jobFor == .queue, let job = store.send.job {
                 VStack(alignment: .leading, spacing: 8) {

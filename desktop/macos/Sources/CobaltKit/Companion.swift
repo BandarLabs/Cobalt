@@ -142,6 +142,11 @@ public struct SendDesk: Equatable, Sendable {
     /// Why background sending could not be turned on or off.
     public var backgroundProblem = ""
     public var settingBackground = false
+    /// What the server last did to keep Sync on the reader answered, until
+    /// the Send place that showed it is left.
+    public var helperSaid: HelperSaid?
+    /// The number of the last such thing taken in, so each is shown once.
+    public var helperSeen = 0
 }
 
 /// The window's record of what it knows and what the owner is in the
@@ -1034,6 +1039,10 @@ public final class Companion: ObservableObject {
             let info = try await client.sendInfo()
             if send.info != info { send.info = info }
             send.infoProblem = nil
+            if let said = info.helper, said.id > send.helperSeen {
+                send.helperSaid = said
+                send.helperSeen = said.id
+            }
             send.reader = Self.destination(chosen: send.reader, among: info.readers.map(\.name))
         } catch {
             let failure = heard(error)
@@ -1043,6 +1052,12 @@ public final class Companion: ObservableObject {
 
     public func sendTo(reader name: String) {
         send.reader = name
+    }
+
+    /// Lets go of what the server did for Sync, once the place that said
+    /// it has been left: it is said once, not every time the place opens.
+    public func helperSaidShown() {
+        send.helperSaid = nil
     }
 
     /// The reader a send is addressed to, given the ones saved.

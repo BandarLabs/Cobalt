@@ -1735,6 +1735,9 @@ fn send_answer(machine: &Machine) -> Value {
         .iter()
         .map(crate::sent_history::Entry::json)
         .collect();
+    // The last thing the keeper of the Sync helper did while this window
+    // was open, said once by the window.
+    answer["helper"] = crate::sidekick::keep::heard_json();
     answer
 }
 

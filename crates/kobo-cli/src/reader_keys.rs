@@ -52,10 +52,7 @@ pub fn path_in(config: &Path) -> PathBuf {
 /// option or a second field in the file.
 #[must_use]
 pub fn alias(serial: &str) -> String {
-    let safe: String = serial
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
+    let safe: String = serial.chars().filter(char::is_ascii_alphanumeric).collect();
     format!("{ALIAS}{safe}")
 }
 
@@ -78,7 +75,8 @@ impl Keys {
                 continue;
             }
             let mut fields = line.split_whitespace();
-            let (Some(alias), Some(kind), Some(body)) = (fields.next(), fields.next(), fields.next())
+            let (Some(alias), Some(kind), Some(body)) =
+                (fields.next(), fields.next(), fields.next())
             else {
                 continue;
             };
@@ -490,7 +488,10 @@ pub fn refusal_at(host: &str) -> Option<String> {
         .readers
         .iter()
         .find(|reader| reader.serial == serial)
-        .map_or_else(|| "your saved reader".to_owned(), |reader| reader.nickname.clone());
+        .map_or_else(
+            || "your saved reader".to_owned(),
+            |reader| reader.nickname.clone(),
+        );
     Some(refusal(host, &name))
 }
 
@@ -526,7 +527,10 @@ pub fn refusal_from(config: &Path, host: &str, stderr: &str) -> Option<String> {
         .readers
         .iter()
         .find(|reader| alias(&reader.serial) == alias(&serial))
-        .map_or_else(|| "your saved reader".to_owned(), |reader| reader.nickname.clone());
+        .map_or_else(
+            || "your saved reader".to_owned(),
+            |reader| reader.nickname.clone(),
+        );
     Some(refusal(host, &name))
 }
 
@@ -538,10 +542,8 @@ mod tests {
     const OTHER: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyOfAStranger";
 
     fn scratch(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!(
-            "kobo-reader-keys-{name}-{}",
-            std::process::id()
-        ));
+        let folder =
+            std::env::temp_dir().join(format!("kobo-reader-keys-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("scratch folder");
         folder
@@ -613,7 +615,12 @@ mod tests {
         let config = scratch("first-sight");
         save_reader(&config, "clara", "N365410043013", &["192.0.2.9"]);
         assert!(admit_in(&config, "192.0.2.9", "N365410043013", Some(ED)));
-        assert!(admit_in(&config, "192.0.2.30", "N418999999999", Some(OTHER)));
+        assert!(admit_in(
+            &config,
+            "192.0.2.30",
+            "N418999999999",
+            Some(OTHER)
+        ));
         let keys = Keys::load(&path_in(&config));
         assert_eq!(keys.of("N365410043013"), Some(ED));
         assert_eq!(keys.of("N418999999999"), None);
@@ -625,7 +632,12 @@ mod tests {
         let config = scratch("impostor");
         save_reader(&config, "clara", "N365410043014", &["192.0.2.9"]);
         pin_in(&config, "N365410043014", Some(ED)).expect("pinned");
-        assert!(!admit_in(&config, "192.0.2.77", "N365410043014", Some(OTHER)));
+        assert!(!admit_in(
+            &config,
+            "192.0.2.77",
+            "N365410043014",
+            Some(OTHER)
+        ));
         assert_eq!(refused("N365410043014").as_deref(), Some("192.0.2.77"));
         assert!(admit_in(&config, "192.0.2.9", "N365410043014", Some(ED)));
         let _ = std::fs::remove_dir_all(config);
@@ -634,7 +646,12 @@ mod tests {
     #[test]
     fn a_connection_to_an_address_a_saved_reader_answered_at_is_held_to_that_readers_key() {
         let config = scratch("options");
-        save_reader(&config, "clara", "N365410043015", &["192.0.2.41", "clara.example.ts.net"]);
+        save_reader(
+            &config,
+            "clara",
+            "N365410043015",
+            &["192.0.2.41", "clara.example.ts.net"],
+        );
         assert_eq!(
             options_in(&config, "192.0.2.41"),
             None,
@@ -658,7 +675,12 @@ mod tests {
     fn an_address_proven_in_this_process_is_held_to_the_reader_proven_there() {
         let config = scratch("proven");
         save_reader(&config, "study", "N418000000016", &["192.0.2.61"]);
-        save_reader(&config, "den", "N418000000017", &["192.0.2.62", "192.0.2.61"]);
+        save_reader(
+            &config,
+            "den",
+            "N418000000017",
+            &["192.0.2.62", "192.0.2.61"],
+        );
         pin_in(&config, "N418000000016", Some(ED)).expect("pinned");
         pin_in(&config, "N418000000017", Some(OTHER)).expect("pinned");
         let before = options_in(&config, "192.0.2.61").expect("held");
@@ -706,8 +728,13 @@ mod tests {
              had when it was saved, so nothing was sent to it. If \"Clara BW\" was reset, save \
              it again with: kobo pair \"Clara BW\""
         );
-        assert_eq!(refusal_from(&config, "192.0.2.9", "Connection refused"), None);
-        assert!(!is_refusal("ssh: connect to host 192.0.2.9 port 22: Connection refused"));
+        assert_eq!(
+            refusal_from(&config, "192.0.2.9", "Connection refused"),
+            None
+        );
+        assert!(!is_refusal(
+            "ssh: connect to host 192.0.2.9 port 22: Connection refused"
+        ));
         let _ = std::fs::remove_dir_all(config);
     }
 

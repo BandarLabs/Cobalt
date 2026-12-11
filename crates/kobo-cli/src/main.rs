@@ -2720,6 +2720,17 @@ pub(crate) fn installed_host() -> Option<InstalledHost> {
     })
 }
 
+/// The folder of the release the installer has selected, which its
+/// launcher starts, when this computer has an installed one.
+pub(crate) fn selected_release() -> Option<PathBuf> {
+    let home = kobo_abi::home_directory()?;
+    let data = env::var_os("XDG_DATA_HOME").map_or_else(
+        || Path::new(&home).join(".local").join("share"),
+        PathBuf::from,
+    );
+    managed_host_directory(&data.join("kobo")).ok()
+}
+
 fn managed_host_directory(root: &Path) -> Result<PathBuf, String> {
     let selector = root.join("current");
     let selected = fs::read_to_string(&selector)
@@ -9872,7 +9883,7 @@ Send things to your apps. These go to the reader kobo setup saved; add
   readlater login --server URL ...  Sign Read Later in to Wallabag
   sync setup DIR --folder NAME | run | status | stop  Keep a folder in sync
   export --app APP --out DIR  Receive a copy an app prepared for you
-  sidekick init | setup | run | status | stop | sample | test  The Sidekick helper
+  sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
   stream init | stream -- COMMAND  Pair Paperterm, then serve it a terminal
 
 Send a web article to the reader:
