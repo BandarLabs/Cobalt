@@ -4,7 +4,7 @@ Read your [WebBites](https://webbites.io) RSS feeds, your Read later shelf and
 your recent bookmarks on a Kobo. You sign in by scanning a QR code with your
 phone, so nothing is typed on the reader and no password ever touches it.
 
-This is an unofficial companion app for the WebBites service.
+This is the official WebBites app for Kobo.
 
 ## Requirements
 
@@ -28,18 +28,31 @@ The app never keeps it in its own storage, logs or screens.
 
 - **Feeds**: the unread total, then one row per feed with its unread count.
   Open a feed for its recent articles.
-- **Unread**, **Later** (your Read later shelf) and **Saved** (bookmarks):
-  paged lists, with *Load more* at the end when there is more.
+- **Unread** and **Later** (your Read later shelf): paged lists, with
+  *Load more* at the end when there is more.
+- **Library**: your boards and your recent bookmarks. Open a bookmark for its
+  saved text, AI summary and notes.
 - **Reading**: the AI summary first when WebBites has one, then the full
-  extracted text, falling back to the extracted text and then to the feed's
-  own text. Pictures are left out. Opening an article marks it read.
+  extracted text with its pictures, falling back to the extracted text and
+  then to the feed's own text. Opening an article marks it read, and the end
+  of an article offers the next one.
 - **Row menu** (the three dots on an article): mark read or unread, add or
   remove Read later. **Mark all read** (top bar) asks first.
-- **Account**: counts, **Sync now**, **Sign out**.
+- **New note**: write a short note and save it to WebBites.
+- **Account**: counts, **Sync now**, reading options, **Sign out**.
+
+## Reading options
+
+- Pictures in articles, and a small picture beside each article in a list.
+  Both are on until you turn them off.
+- Lists drawn as cards instead of rows.
+- **Offline reading**: keep the latest 5, 10, 20 or 40 articles, from the
+  last day, three days, week, month or any time, with their pictures. Any
+  feed or board can also be kept offline on its own, on top of those.
 
 Your last sync is kept on the reader, and read marks and Read later changes
-made without Wi-Fi are queued and sent at the next sync. Article text needs a
-connection to open the first time.
+made without Wi-Fi are queued and sent at the next sync. An article that was
+not kept needs a connection to open the first time.
 
 ## Limits
 
@@ -47,14 +60,12 @@ connection to open the first time.
   a stored account. The key is replaced by a value no server accepts, and the
   cached feeds and queued changes are cleared. To revoke the real key, remove
   "WebBites for Kobo" under Settings, API keys on the website.
-- Bookmarks come from the developer API (`/v1/api/bookmarks`), which gives a
-  bookmark's title, link, description, AI summary and notes but not the saved
-  page text, so those are what you can read. Each bookmark sync counts as one
-  developer-API request against the plan's monthly allowance.
-- No pictures, no feed search or adding feeds, no audio.
+- Bookmarks come from the developer API (`/v1/api/bookmarks`), so each
+  bookmark sync, and each bookmark opened, is a developer-API request against
+  the plan's monthly allowance.
+- No feed search or adding feeds, and no audio.
 - Dates are shown as written days (`29 Nov 2026`), not "yesterday".
-- Not tested on a real Kobo. The host-side tests drive the whole app against
-  recorded replies; the device build and the live service were not run.
+- Pictures come from the publisher's own address, fetched without the key.
 
 ## Develop
 
@@ -67,7 +78,9 @@ cargo run -p kobo-cli -- dev          # from apps/webbites
 ```
 
 Layout: `src/api.rs` (requests and parsing), `src/model.rs` (what is held and
-saved), `src/pending.rs` (changes waiting to be sent), `src/main.rs` (screens
-and flow), `src/tests.rs` (the whole app under `AppRunner`).
+saved), `src/pending.rs` (changes waiting to be sent), `src/kept.rs` (articles
+kept offline), `src/thumbs.rs` (list pictures), `src/settings.rs` (reading
+options), `src/main.rs` (screens and flow), `src/tests.rs` (the whole app
+under `AppRunner`).
 
 Licensed AGPL-3.0, as the SDK it links requires.

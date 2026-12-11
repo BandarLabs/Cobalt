@@ -1964,11 +1964,13 @@ dependencies = [
 
 [[package]]
 name = "kobo-webbites"
-version = "0.3.50"
+version = "0.3.69"
 dependencies = [
  "kobo-bookview",
  "kobo-doc",
+ "kobo-image",
  "kobo-json",
+ "kobo-net",
  "kobo-policy",
  "kobo-protocol",
  "kobo-read",

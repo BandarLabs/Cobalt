@@ -83,6 +83,7 @@ const screenshots = {
   todo: ["todo.png", "A to-do list with four open items and one done on a Kobo."],
   vault: ["vault.png", "Vault home on a Kobo with eight notes and Browse, Tags, Recent and Search rows."],
   verses: ["verses.png", "William Blake's The Tiger in Verses, set in a spacious Kobo reading layout."],
+  webbites: ["webbites/unread.png", "Unread WebBites articles on a Kobo, each with its picture, feed and date."],
   "zotero-reader": ["zotero-reader.png", "The opening of Darwin's On the Origin of Species, read from a Zotero library's indexed text on a Kobo"]
 };
 // Categories are a property of the listing, not of the app, so they live here
