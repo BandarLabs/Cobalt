@@ -251,6 +251,22 @@ jobs:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
       - name: Test simulator runner failure and cleanup behavior
         run: python3 -B -m unittest discover -s scripts -p 'test_check_apps_sim.py'
+      # `kobo dev` builds an app before it shows a first screen, and the
+      # sweep allows five minutes for that screen. The first app in a slice
+      # also builds the workspace crates every app shares, which on a busy
+      # runner took longer than that and failed an app that was fine. The
+      # same build, run from the app's directory as `kobo dev` runs it,
+      # happens here first, so the sweep times the app and not the compiler.
+      - name: Build the apps before the sweep times them
+        env:
+          APPS: ${{ matrix.apps }}
+        run: |
+          set -eu
+          for app in $APPS; do
+            directory="apps/$app"
+            [ -d "$directory" ] || directory="examples/$app"
+            (cd "$directory" && cargo build --locked)
+          done
       - name: Launch the apps and run every committed route
         env:
           APPS: ${{ matrix.apps }}
