@@ -747,3 +747,5 @@ enum Menus {
         return item
     }
 }
+
+// A scratch line that measures a pull request touching only the Mac app.
