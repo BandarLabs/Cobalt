@@ -125,7 +125,8 @@ class PlanTests(unittest.TestCase):
 
     def test_lockfiles_toolchain_and_ci_itself_plan_in_full(self):
         for path in ('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml',
-                     '.github/workflows/ci.yml', 'scripts/ci-plan.py', '.config/nextest.toml'):
+                     '.github/workflows/ci.yml', 'scripts/ci-plan.py', '.config/nextest.toml',
+                     '.github/actions/device-cc/action.yml'):
             plan, reason = scoped('apps/birds/src/main.rs', path)
             self.assertIsNone(plan, path)
             self.assertIn(path, reason)

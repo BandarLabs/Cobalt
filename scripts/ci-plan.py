@@ -39,7 +39,7 @@ FULL_RUN_FILES = {
     '.github/workflows/ci.yml',
     'scripts/ci-plan.py',
 }
-FULL_RUN_PREFIXES = ('.cargo/', '.config/')
+FULL_RUN_PREFIXES = ('.cargo/', '.config/', '.github/actions/')
 
 # Files the host job's own first steps check on every run (formatting, the
 # installer, the Node tests and the generated pages), and which no other job
