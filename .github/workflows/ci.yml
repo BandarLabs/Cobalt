@@ -40,21 +40,24 @@ permissions:
 env:
   # The screen and golden tests render whole app screens, and unoptimised
   # code spent most of the hour this workflow took doing it: one app's
-  # tests ran in 91 s at opt-level 0 and in 6 s at opt-level 1. Debug
-  # assertions and overflow checks are separate settings from the
-  # optimisation level and are kept on by name, so every assertion a
-  # test relies on still runs. The release profile is untouched.
+  # tests ran in 91 s at opt-level 0 and in 6 s at opt-level 1, and the
+  # whole workspace's in under three minutes instead of thirty-seven. The
+  # dependencies are optimised too: leaving them at opt-level 0 made the
+  # tests slower than the compile time it saved. Debug assertions and
+  # overflow checks are separate settings from the optimisation level and
+  # are kept on by name, so every assertion a test relies on still runs.
+  # The release profile is untouched.
   CARGO_PROFILE_DEV_OPT_LEVEL: "1"
   CARGO_PROFILE_TEST_OPT_LEVEL: "1"
   CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "true"
   CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
   CARGO_PROFILE_DEV_OVERFLOW_CHECKS: "true"
   CARGO_PROFILE_TEST_OVERFLOW_CHECKS: "true"
-  # Line tables keep file and line numbers in a failing test's backtrace,
-  # which is what a CI log is read for, without the full debug information
-  # that made linking and the build cache several times larger.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  # No debug information: it made the test build two minutes slower and the
+  # build cache larger, and a failing assertion still names its file and
+  # line, which the panic message carries without it.
+  CARGO_PROFILE_DEV_DEBUG: "false"
+  CARGO_PROFILE_TEST_DEBUG: "false"
   # Every CI build starts from a fresh checkout, so incremental state is
   # only extra bytes to write and to cache.
   CARGO_INCREMENTAL: "0"
@@ -67,7 +70,6 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       rust: ${{ steps.plan.outputs.rust }}
       test_args: ${{ steps.plan.outputs.test_args }}
-      test_partitions: ${{ steps.plan.outputs.test_partitions }}
       device_check: ${{ steps.plan.outputs.device_check }}
       runtime_link: ${{ steps.plan.outputs.runtime_link }}
       device_emulated: ${{ steps.plan.outputs.device_emulated }}
@@ -168,13 +170,6 @@ jobs:
     if: needs.plan.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # A full run splits the tests across runners; each builds them all and
-    # runs its own share, chosen by nextest so the shares do not overlap.
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: ${{ fromJSON(needs.plan.outputs.test_partitions) }}
-    name: host-tests (${{ matrix.partition }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -193,53 +188,20 @@ jobs:
           node-version-file: .node-version
       - name: Install the ARM cross-compiler the packaging tests look for
         run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
-      # cargo test runs one test binary at a time, and there are over a
-      # hundred: the run spent most of its time with three of four cores
-      # idle behind whichever binary was slowest. nextest runs every test as
-      # its own process across all the cores. It runs the same tests as
-      # `cargo test --all-targets` (neither runs doctests), and with no
-      # retries a flaky test still fails. The release archive is held to the
-      # digest published beside it.
-      - name: Install nextest
-        run: |
-          set -eu
-          archive="$RUNNER_TEMP/nextest.tar.gz"
-          for attempt in 1 2 3; do
-            if curl -fsSL --connect-timeout 15 --max-time 120 -o "$archive" \
-              https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz; then
-              break
-            fi
-            echo "::warning::nextest download attempt $attempt failed"
-            sleep 5
-          done
-          echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  $archive" | sha256sum -c -
-          tar -xzf "$archive" -C "$HOME/.cargo/bin"
-          cargo nextest --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+      # Still cargo test, one binary after another. Running each test in a
+      # process of its own made two tests fail that pass when the tests
+      # around them have run first in the same process, and at opt-level 1
+      # the whole run takes under three minutes either way.
       - name: Test
         env:
           TEST_ARGS: ${{ needs.plan.outputs.test_args }}
-          PARTITION: ${{ matrix.partition }}
-          PARTITIONS: ${{ needs.plan.outputs.test_partitions }}
         run: |
-          count="$(printf '%s' "$PARTITIONS" | jq length)"
-          partition=()
-          if [ "$count" -gt 1 ]; then
-            partition=(--partition "hash:${PARTITION}/${count}")
-          fi
+          # The list is one word per package, split on purpose.
           # shellcheck disable=SC2086
-          cargo nextest run --locked --profile ci $TEST_ARGS --all-targets --all-features \
-            "${partition[@]}"
-      - name: Upload test timings
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: host-tests-${{ github.sha }}-${{ matrix.partition }}
-          path: target/nextest/ci/junit.xml
-          retention-days: 7
-          if-no-files-found: ignore
+          cargo test --locked $TEST_ARGS --all-targets --all-features
 
   host:
     needs: [plan, host-checks, host-tests]
@@ -420,6 +382,11 @@ jobs:
   device-check:
     needs: plan
     if: needs.plan.outputs.device_check == 'true' || needs.plan.outputs.app_check != '[]'
+    # This job runs no tests: it checks, links and builds for the device in
+    # release, and runs the companion only to drive those builds. Its debug
+    # builds gain nothing from optimisation and would only compile slower.
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -560,6 +527,11 @@ jobs:
   app-check:
     needs: plan
     if: needs.plan.outputs.app_check != '[]'
+    # This job runs no tests: it checks, links and builds for the device in
+    # release, and runs the companion only to drive those builds. Its debug
+    # builds gain nothing from optimisation and would only compile slower.
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Each Store app is built for the device on its own, as it is published,

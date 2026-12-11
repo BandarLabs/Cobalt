@@ -125,9 +125,8 @@ RELEASE_PLATFORMS = [
 PULL_REQUEST_RELEASE_PLATFORMS = ('macos-arm64', 'linux-x86_64')
 
 # How many parallel jobs a full run splits each long sweep into.
-FULL_SIMULATOR_SHARDS = 4
+FULL_SIMULATOR_SHARDS = 5
 FULL_APP_CHECK_SHARDS = 3
-FULL_TEST_PARTITIONS = 2
 
 # A string literal holding a parent step names a file outside the source
 # file's own directory, by include_str!/include_bytes! or at run time.
@@ -267,7 +266,6 @@ def plan_full(reason, workspace, registry, sim_seconds):
         reason=reason,
         rust=True,
         packages=[],
-        test_partitions=FULL_TEST_PARTITIONS,
         device_check=True,
         runtime_link=True,
         device_emulated=True,
@@ -366,7 +364,6 @@ def plan_scoped(changed, workspace, inputs, registry, importer_deps):
         reason='a pull request checks what its changes can affect',
         rust=bool(affected),
         packages=sorted(affected),
-        test_partitions=1,
         device_check=bool(affected),
         runtime_link=RUNTIME_PACKAGE in affected,
         device_emulated=bool(affected & set(DEVICE_PACKAGES)),
@@ -471,7 +468,6 @@ def main(argv=None):
             mode=plan['mode'],
             rust=json.dumps(plan['rust']),
             test_args=test_args,
-            test_partitions=json.dumps(list(range(1, plan['test_partitions'] + 1))),
             device_check=json.dumps(plan['device_check']),
             runtime_link=json.dumps(plan['runtime_link']),
             device_emulated=json.dumps(plan['device_emulated']),
