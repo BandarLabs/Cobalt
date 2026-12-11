@@ -15,7 +15,7 @@ name: CI
 # it chose and why into the plan job's summary.
 on:
   push:
-    branches: [main, beta]
+    branches: [main, beta, ci/exp-base]
     tags: ["**"]
   pull_request:
   merge_group:
@@ -155,7 +155,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: needs.plan.outputs.rust == 'true'
         with:
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/exp-base') }}
       - name: Lint
         if: needs.plan.outputs.rust == 'true'
         env:
@@ -190,7 +190,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/exp-base') }}
       # Still cargo test, one binary after another. Running each test in a
       # process of its own made two tests fail that pass when the tests
       # around them have run first in the same process, and at opt-level 1
@@ -242,7 +242,7 @@ jobs:
           toolchain: 1.85.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/exp-base') }}
       - name: Test simulator runner failure and cleanup behavior
         run: python3 -B -m unittest discover -s scripts -p 'test_check_apps_sim.py'
       - name: Launch the apps and run every committed route
@@ -329,7 +329,7 @@ jobs:
       - uses: ./.github/actions/device-cc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/exp-base') }}
       - name: Test the device-side suites under qemu-arm
         run: >-
           cargo test --locked --target armv7-unknown-linux-musleabihf
@@ -405,7 +405,7 @@ jobs:
       - uses: ./.github/actions/device-cc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/exp-base') }}
       - name: Check the workspace for the device
         if: needs.plan.outputs.device_check == 'true'
         env:
@@ -557,7 +557,7 @@ jobs:
       - uses: ./.github/actions/device-cc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/exp-base') }}
       - run: node tools/collect-app-registry.mjs --out generated-app-registry.json
       - name: Build each app as it is published
         env:
