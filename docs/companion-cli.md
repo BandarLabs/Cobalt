@@ -478,7 +478,7 @@ unless you name another target.
 | [Deck](../apps/deck/README.md) | `kobo deck init`, `set`, `ls`, `show`, `push` | Builds and sends the pad layout |
 | [Feeds](../examples/rss/README.md) | `kobo feeds check`, `push` | Checks and sends an OPML subscription list |
 | [Fieldbook](../apps/fieldbook/README.md) | `kobo fieldbook new`, `inspect`, `photos`, `push`, `ls`, `export` | Prepares field packs and fetches checklists |
-| [Flashcards](../apps/flashcards/README.md) | `kobo flashcards import`, `verify`, `preview`, `push`, `stage`, `status`, `export-review-log` | Converts Anki packages and sends them over Wi-Fi or USB |
+| [Flashcards](../apps/flashcards/README.md) | `kobo flashcards add`, `import`, `verify`, `preview`, `push`, `stage`, `status`, `export-review-log` | Adds an Anki deck to the reader's collection over Wi-Fi, or converts Anki packages and sends them over Wi-Fi or USB |
 | [Frame](../apps/frame/README.md) | `kobo frame preview`, `init`, `plan`, `push`, `restore`, `ls`, `rm` | Prepares and sends photo albums |
 | [Music Stand](../apps/musicstand/README.md) | `kobo musicstand init`, `plan`, `push`, `ls`, `rm`, `score`, `models` | Sends scores from PDF or images, and writes scores from recordings |
 | [Needles](../apps/needles/README.md) | `kobo needles setup`, `converter`, `preview`, `prepare`, `push` | Converts and sends knitting patterns |
