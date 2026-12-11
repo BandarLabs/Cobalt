@@ -2,8 +2,8 @@
 
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, DenyReason, DeviceRequest, DeviceResult, Glyph,
-    Heartbeat, KoboApp, PictureHandle, Screen, ScreenBuilder, ShelfDownload, ShelfProgress,
-    StoreResult, TaskId, TaskOutcome, TilePicture,
+    Heartbeat, KoboApp, LogLevel, PictureHandle, Screen, ScreenBuilder, ShelfDownload,
+    ShelfProgress, StoreResult, TaskId, TaskOutcome, TilePicture,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
@@ -90,6 +90,25 @@ struct Photo {
     fit: FitChoice,
 }
 
+/// A photo read, checked and fitted to the panel, waiting to be shown.
+///
+/// Frame reads the photo after the one on the panel while that one is up,
+/// so the change, on time or by a tap, is one update from photo to photo
+/// with nothing in between. Only this one is kept ahead: the photo on the
+/// panel lives in the runtime, and two whole-panel pictures are the most
+/// Frame holds on a reader with half a gigabyte and one core.
+struct Prepared {
+    id: String,
+    /// The fit and the digest it was prepared under. A push that changes
+    /// either makes this a different picture, and it is read again.
+    fit: FitChoice,
+    digest: Option<String>,
+    width: u32,
+    height: u32,
+    grey: Vec<u8>,
+    colour: Option<Vec<u8>>,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct Settings {
     slow: bool,
@@ -174,9 +193,13 @@ struct Frame {
     /// manifest read again after a push can be given the fits it already had.
     fits: BTreeMap<String, FitChoice>,
     overlay: bool,
-    /// Which photo [`Frame::picture`] is. After a change on time it is still
-    /// the last one until the next has been read.
+    /// Which photo [`Frame::picture`] is. After a change it is still the
+    /// last one until the next is ready.
     shown_id: Option<String>,
+    /// The read of the photo after the one on the panel, and its result.
+    ahead_load: Option<ShelfDownload>,
+    ahead_id: Option<String>,
+    ready: Option<Prepared>,
     clock: Option<Heartbeat>,
     load_watch: Option<Heartbeat>,
     notice: Option<String>,
@@ -193,13 +216,26 @@ impl Frame {
 
     fn screen(&self, context: &Context) -> Screen {
         match self.view {
-            View::Opening => ScreenBuilder::new("frame-opening")
-                .top_bar("Frame")
-                .activity("Opening your photo shelf", None)
-                .build(),
+            View::Opening => Self::opening_screen(false),
             View::Home => self.home(context),
             View::Settings => self.settings_screen(),
         }
+    }
+
+    /// What Frame shows until its first photo is on the panel.
+    ///
+    /// The same page while the shelf is read and while the first photo is,
+    /// so opening Frame is one page and then the photo, not a second page
+    /// naming the photo in between. Once the settings are read the bar gains
+    /// its gear, which is the only part of the panel that changes.
+    fn opening_screen(settings: bool) -> Screen {
+        let screen = ScreenBuilder::new("frame-opening").top_bar("Frame");
+        let screen = if settings {
+            screen.top_bar_glyph(SETTINGS, "Settings", Glyph::Settings)
+        } else {
+            screen
+        };
+        screen.activity("Opening your photo shelf", None).build()
     }
 
     fn home(&self, context: &Context) -> Screen {
@@ -236,16 +272,19 @@ impl Frame {
                 .bottom_action(CHECK, "Check for photos")
                 .build();
         }
-        let index = self.settings.position % self.photos.len().max(1) + 1;
-        screen =
-            screen.section_with_value("Photographs", format!("{index} of {}", self.photos.len()));
-        if self.loading_selected() {
-            screen = screen.activity("Opening this photograph", None);
-        } else {
-            screen = screen
-                .secondary("This photograph could not be opened.")
-                .buttons([(SHOW, "Try again"), (NEXT, "Next photo")]);
+        // No photo has been up yet and one is on its way, or waits for the
+        // shelf to be free.
+        if self
+            .selected()
+            .is_some_and(|photo| !self.unreadable.contains(&photo.id))
+        {
+            return Self::opening_screen(true);
         }
+        let index = self.settings.position % self.photos.len().max(1) + 1;
+        screen = screen
+            .section_with_value("Photographs", format!("{index} of {}", self.photos.len()))
+            .secondary("This photograph could not be opened.")
+            .buttons([(SHOW, "Try again"), (NEXT, "Next photo")]);
         if !self.unreadable.is_empty() {
             screen = screen.banner(
                 BannerLevel::Attention,
@@ -470,10 +509,39 @@ impl Frame {
         let Some(id) = self.selected().map(|photo| photo.id.clone()) else {
             return;
         };
+        // A photo already known not to open is stepped over to the next
+        // one that might, as a change in the slideshow does, rather than
+        // stopping on a page that says so.
         if self.unreadable.contains(&id) {
+            if !self.photos_all_unreadable() {
+                self.advance(context, true);
+            }
             return;
         }
         if self.loading_selected() {
+            return;
+        }
+        if let Some(ready) = self.take_ready(&id) {
+            self.abandon_photo_load(context);
+            if !self.show_prepared(context, ready) {
+                self.skip_unreadable(
+                    context,
+                    &id,
+                    "The photo exceeds Frame's picture budget.".to_owned(),
+                );
+            }
+            self.pump_verify(context);
+            return;
+        }
+        // The read ahead is for this photo: it becomes the photo load. Any
+        // other read ahead is left to finish, as a check is below.
+        if self.ahead_load.is_some() {
+            if self.ahead_id.as_deref() == Some(id.as_str()) {
+                self.abandon_photo_load(context);
+                self.photo_load = self.ahead_load.take();
+                self.photo_load_id = self.ahead_id.take();
+                self.arm_load_watch(context);
+            }
             return;
         }
         // A shelf read is answered by name, and a refusal carries no name at
@@ -502,8 +570,8 @@ impl Frame {
     ///
     /// Only when the screen is still waiting for one: a photo already on the
     /// panel must not be read again every time a check finishes. The photo
-    /// left up while the next is read on time counts as waiting, because it
-    /// is not the one the frame has moved on to.
+    /// left up while the next is read counts as waiting, because it is not
+    /// the one the frame has moved on to.
     fn start_deferred(&mut self, context: &mut Context) {
         let current = self.selected().map(|photo| photo.id.as_str());
         if self.picture.is_none() || self.shown_id.as_deref() != current {
@@ -511,49 +579,50 @@ impl Frame {
         }
     }
 
+    /// Moves to the next or the previous photo that can be shown, leaving the
+    /// one on the panel up until it is ready.
+    ///
+    /// The change used to go through a page saying "Opening this
+    /// photograph", which on a picture frame was a loading page between
+    /// every two photos, and two whole-panel refreshes for each change where
+    /// one will do. Photos already known to be unreadable are stepped over.
     fn advance(&mut self, context: &mut Context, forward: bool) {
         if self.photos.is_empty() {
             return;
         }
         let count = self.photos.len();
-        self.settings.position = if forward {
-            self.settings.position.saturating_add(1) % count
-        } else {
-            self.settings.position.checked_sub(1).unwrap_or(count - 1)
-        };
+        for _ in 0..count {
+            self.settings.position = if forward {
+                self.settings.position.saturating_add(1) % count
+            } else {
+                self.settings.position.checked_sub(1).unwrap_or(count - 1)
+            };
+            if self
+                .selected()
+                .is_some_and(|photo| !self.unreadable.contains(&photo.id))
+            {
+                break;
+            }
+        }
         self.overlay = false;
-        self.picture = None;
         self.save(context);
         self.start_current(context);
     }
 
-    /// The next photo when its time comes, with the one showing left on the
-    /// panel until the next is ready.
+    /// Steps over a photo that cannot be shown, without a word on the panel.
     ///
-    /// A turn by hand puts "Opening this photograph" up while the photo is
-    /// read, which tells the person who tapped that the tap was taken. Nobody
-    /// tapped for this one, and going through that screen made every change
-    /// two whole-panel refreshes instead of one: at half a minute a picture
-    /// frame showing a loading page every thirty seconds, and the panel
-    /// needing its cleaning flash twice as often.
-    fn advance_on_time(&mut self, context: &mut Context) {
-        let shown = self.picture.take();
-        self.advance(context, true);
-        let waiting = self
-            .selected()
-            .is_some_and(|photo| !self.unreadable.contains(&photo.id));
-        if self.picture.is_none() && waiting {
-            self.picture = shown;
-        }
-    }
-
+    /// In the middle of a slideshow nobody is there to read an error, and a
+    /// page saying so would replace the photo that was fine. The log says
+    /// which photo and why, and the centre tap's details say it too. Only a
+    /// shelf where nothing at all can be shown says so on the panel.
     fn skip_unreadable(&mut self, context: &mut Context, id: &str, error: String) {
         self.abandon_photo_load(context);
         self.unreadable.insert(id.to_owned());
-        self.picture = None;
+        context.log(LogLevel::Warn, format!("{id} skipped: {error}"));
         self.notice = Some(error);
         if self.photos_all_unreadable() {
             self.notice = None;
+            self.picture = None;
             self.view = View::Home;
             return;
         }
@@ -620,7 +689,12 @@ impl Frame {
 
     /// Checks photos that already have a digest without waiting for each one to be opened.
     fn pump_verify(&mut self, context: &mut Context) {
-        if self.verify_load.is_some() || self.digests.is_empty() || self.photos.is_empty() {
+        self.pump_ahead(context);
+        if self.verify_load.is_some()
+            || self.ahead_load.is_some()
+            || self.digests.is_empty()
+            || self.photos.is_empty()
+        {
             return;
         }
         // The photo somebody is waiting for owns the shelf until it arrives.
@@ -687,6 +761,24 @@ impl Frame {
 
     fn accept_picture(&mut self, context: &mut Context, id: &str, bytes: &[u8]) {
         self.stop_load_watch(context);
+        match self.prepare(context, id, bytes) {
+            Ok(prepared) => {
+                if !self.show_prepared(context, prepared) {
+                    self.skip_unreadable(
+                        context,
+                        id,
+                        "The photo exceeds Frame's picture budget.".to_owned(),
+                    );
+                }
+            }
+            Err(error) => self.skip_unreadable(context, id, error),
+        }
+        self.pump_verify(context);
+    }
+
+    /// Checks a photo's bytes against its transfer record and fits it to the
+    /// panel, or says why it cannot be shown.
+    fn prepare(&mut self, context: &Context, id: &str, bytes: &[u8]) -> Result<Prepared, String> {
         let fit = self
             .photos
             .iter()
@@ -694,16 +786,12 @@ impl Frame {
             .map_or(FitChoice::Crop, |photo| photo.fit);
         // The manifest digest identifies the source photo; the transfer
         // check runs against the pushed bytes recorded in the sidecar.
-        if let Some(expected_digest) = self.digests.get(id) {
-            let digest = blake3::hash(bytes).to_hex().to_string();
-            if &digest != expected_digest {
+        let digest = self.digests.get(id).cloned();
+        if let Some(expected_digest) = &digest {
+            let actual = blake3::hash(bytes).to_hex().to_string();
+            if &actual != expected_digest {
                 self.mismatched.insert(id.to_owned());
-                self.skip_unreadable(
-                    context,
-                    id,
-                    "A photo does not match the transfer record and was skipped. Re-push it from your computer.".to_owned(),
-                );
-                return;
+                return Err("A photo does not match the transfer record and was skipped. Re-push it from your computer.".to_owned());
             }
             self.verified.insert(id.to_owned());
         }
@@ -714,39 +802,144 @@ impl Frame {
         } else {
             kobo_image::decode(bytes)
         };
-        let picture = decoded.and_then(|picture| {
-            matted(
-                &picture,
-                fit,
-                (self.panel_width, self.panel_height),
-                self.mat,
-            )
-        });
-        match picture {
-            Ok(picture) => {
-                let (width, height) = (picture.width(), picture.height());
-                let colour = picture.colour().map(<[u8]>::to_vec);
-                self.picture =
-                    context.put_picture_shown(PHOTO, width, height, picture.into_grey(), colour);
-                if self.picture.is_none() {
-                    self.skip_unreadable(
-                        context,
-                        id,
-                        "The photo exceeds Frame's picture budget.".to_owned(),
-                    );
-                } else {
-                    self.shown_id = Some(id.to_owned());
-                    self.unreadable.remove(id);
-                    self.notice = None;
-                }
-            }
-            Err(_) => self.skip_unreadable(
-                context,
-                id,
-                "A photo could not be read and was skipped.".to_owned(),
-            ),
+        let picture = decoded
+            .and_then(|picture| {
+                matted(
+                    &picture,
+                    fit,
+                    (self.panel_width, self.panel_height),
+                    self.mat,
+                )
+            })
+            .map_err(|_| "A photo could not be read and was skipped.".to_owned())?;
+        let (width, height) = (picture.width(), picture.height());
+        let colour = picture.colour().map(<[u8]>::to_vec);
+        Ok(Prepared {
+            id: id.to_owned(),
+            fit,
+            digest,
+            width,
+            height,
+            grey: picture.into_grey(),
+            colour,
+        })
+    }
+
+    /// Puts a prepared photo on the panel. False when the runtime would not
+    /// take it.
+    fn show_prepared(&mut self, context: &mut Context, prepared: Prepared) -> bool {
+        let Prepared {
+            id,
+            width,
+            height,
+            grey,
+            colour,
+            ..
+        } = prepared;
+        let Some(picture) = context.put_picture_shown(PHOTO, width, height, grey, colour) else {
+            return false;
+        };
+        self.picture = Some(picture);
+        self.unreadable.remove(&id);
+        self.shown_id = Some(id);
+        self.notice = None;
+        true
+    }
+
+    /// The photo read ahead, when it is `id` and nothing pushed since has
+    /// changed it.
+    fn take_ready(&mut self, id: &str) -> Option<Prepared> {
+        let ready = self.ready.take()?;
+        let current = self.photos.iter().find(|photo| photo.id == id);
+        let fresh = ready.id == id
+            && current.is_some_and(|photo| photo.fit == ready.fit)
+            && self.digests.get(id) == ready.digest.as_ref();
+        if fresh {
+            Some(ready)
+        } else {
+            self.ready = (ready.id != id).then_some(ready);
+            None
         }
-        self.pump_verify(context);
+    }
+
+    /// The photo after the selected one that is worth reading ahead.
+    fn next_id(&self) -> Option<String> {
+        let order = self.ordered_indices();
+        let count = order.len();
+        let position = self.settings.position % count.max(1);
+        (1..count)
+            .map(|step| &self.photos[order[(position + step) % count]].id)
+            .find(|id| !self.unreadable.contains(*id))
+            .cloned()
+    }
+
+    /// Reads the next photo while this one is up, when the shelf is free.
+    ///
+    /// Behind the photo somebody is waiting for and ahead of the background
+    /// checks, which are work nobody has asked for yet.
+    fn pump_ahead(&mut self, context: &mut Context) {
+        if self.ahead_load.is_some()
+            || self.photo_load.is_some()
+            || self.verify_load.is_some()
+            || self.picture.is_none()
+            || !self.startup.started
+        {
+            return;
+        }
+        let Some(id) = self.next_id() else {
+            return;
+        };
+        if self.shown_id.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        match &self.ready {
+            Some(ready) if ready.id == id => return,
+            // Ready for a photo that is no longer next: let it go before
+            // decoding another, so two are never held at once.
+            Some(_) => self.ready = None,
+            None => {}
+        }
+        let mut load = ShelfDownload::new(format!("{id}.png")).at_most(MAX_FRAME_BYTES);
+        load.start(context);
+        self.ahead_load = Some(load);
+        self.ahead_id = Some(id);
+    }
+
+    fn advance_ahead(&mut self, context: &mut Context, result: &StoreResult) -> bool {
+        let Some(load) = &mut self.ahead_load else {
+            return false;
+        };
+        match load.advance(context, result) {
+            ShelfProgress::Done => {
+                let bytes = self.ahead_load.take().expect("active read ahead").take();
+                let id = self.ahead_id.take().expect("read ahead identity");
+                match self.prepare(context, &id, &bytes) {
+                    Ok(prepared) => self.ready = Some(prepared),
+                    Err(error) => {
+                        context.log(LogLevel::Warn, format!("{id} skipped: {error}"));
+                        self.unreadable.insert(id);
+                    }
+                }
+                self.start_deferred(context);
+                self.pump_verify(context);
+                true
+            }
+            ShelfProgress::Failed(_) => {
+                if let Some(id) = self.ahead_id.take() {
+                    context.log(
+                        LogLevel::Warn,
+                        format!("{id} skipped: it could not be read"),
+                    );
+                    self.unreadable.insert(id);
+                }
+                self.ahead_load = None;
+                self.start_deferred(context);
+                self.pump_verify(context);
+                true
+            }
+            ShelfProgress::Moving { .. } => true,
+            ShelfProgress::Elsewhere => false,
+        }
     }
 
     /// Reads the shelf again: the manifest and both sidecars.
@@ -814,8 +1007,9 @@ impl Frame {
         if let Some(position) = kept {
             self.settings.position = position;
         } else {
+            // The photo that left stays up until the one taking its place is
+            // ready, as on any other change.
             self.settings.position %= self.photos.len().max(1);
-            self.picture = None;
             self.overlay = false;
             if self
                 .photo_load_id
@@ -1029,6 +1223,8 @@ impl KoboApp for Frame {
             self.advance_photo(context, &result)
         } else if named(&self.verify_load) {
             self.advance_verify(context, &result)
+        } else if named(&self.ahead_load) {
+            self.advance_ahead(context, &result)
         } else {
             false
         };
@@ -1095,7 +1291,6 @@ impl KoboApp for Frame {
             // the old order means nothing in the new one.
             self.settings.shuffled = !self.settings.shuffled;
             self.settings.position = 0;
-            self.picture = None;
             self.save(context);
             self.abandon_photo_load(context);
             self.start_current(context);
@@ -1127,7 +1322,7 @@ impl KoboApp for Frame {
             .is_some_and(|clock| clock.on_task(context, task, &outcome))
         {
             if !self.settings.slow {
-                self.advance_on_time(context);
+                self.advance(context, true);
                 self.apply_power_policy(context);
                 self.reload_shelf(context);
             }
@@ -1513,19 +1708,78 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_photo_changed_on_time_stays_on_the_panel_until_the_next_one_is_read() {
-        let mut runner = opened_on(&["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"]);
-        let png = kobo_image::encode_png_grey(16, 16, &vec![200_u8; 16 * 16]).expect("png");
+    /// A shelf of `ids` with the first photo read and on the panel.
+    fn showing_first_of(ids: &[&str]) -> kobo_sdk::AppRunner<Frame> {
+        let mut runner = opened_on(ids);
         runner.app_mut().panel_width = CLARA_BW_METRICS.width as u32;
         runner.app_mut().panel_height = CLARA_BW_METRICS.height as u32;
-        runner.store_result(shelf_read("photo-aaaaaaaaaaaaaaaa.png", &png));
-        let first = runner.app().picture.expect("the first photo is up");
+        runner.store_result(shelf_read(&format!("{}.png", ids[0]), &small_png()));
+        assert_eq!(runner.app().shown_id.as_deref(), Some(ids[0]));
+        runner
+    }
+
+    fn small_png() -> Vec<u8> {
+        kobo_image::encode_png_grey(16, 16, &vec![200_u8; 16 * 16]).expect("png")
+    }
+
+    fn says_opening(runner: &kobo_sdk::AppRunner<Frame>) -> bool {
+        let home = format!("{:?}", runner.app().home(&runner.context()));
+        home.contains("Opening") || home.contains("could not")
+    }
+
+    #[test]
+    fn the_next_photo_is_read_while_this_one_is_up_so_a_turn_goes_straight_to_it() {
+        let mut runner = showing_first_of(&["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"]);
+        assert_eq!(
+            runner.app().ahead_id.as_deref(),
+            Some("photo-bbbbbbbbbbbbbbbb")
+        );
+        runner.store_result(shelf_read("photo-bbbbbbbbbbbbbbbb.png", &small_png()));
+        assert!(runner
+            .app()
+            .ready
+            .as_ref()
+            .is_some_and(|ready| ready.id == "photo-bbbbbbbbbbbbbbbb"));
         assert_eq!(
             runner.app().shown_id.as_deref(),
             Some("photo-aaaaaaaaaaaaaaaa")
         );
 
+        runner.action(action_id(NEXT));
+        assert_eq!(
+            runner.app().shown_id.as_deref(),
+            Some("photo-bbbbbbbbbbbbbbbb")
+        );
+        assert!(runner.app().photo_load.is_none(), "it was read already");
+        assert!(!says_opening(&runner));
+        // Back round to the first, which is read ahead in its turn.
+        assert_eq!(
+            runner.app().ahead_id.as_deref(),
+            Some("photo-aaaaaaaaaaaaaaaa")
+        );
+    }
+
+    #[test]
+    fn a_turn_before_the_next_photo_is_read_keeps_this_one_up_until_it_is() {
+        let mut runner = showing_first_of(&["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"]);
+        let first = runner.app().picture;
+        runner.action(action_id(NEXT));
+        // The read ahead becomes the read the turn waits for.
+        assert!(runner.app().loading_selected());
+        assert!(runner.app().ahead_load.is_none());
+        assert_eq!(runner.app().picture, first);
+        assert!(!says_opening(&runner));
+        runner.store_result(shelf_read("photo-bbbbbbbbbbbbbbbb.png", &small_png()));
+        assert_eq!(
+            runner.app().shown_id.as_deref(),
+            Some("photo-bbbbbbbbbbbbbbbb")
+        );
+    }
+
+    #[test]
+    fn a_photo_changed_on_time_goes_straight_to_the_one_read_ahead() {
+        let mut runner = showing_first_of(&["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"]);
+        runner.store_result(shelf_read("photo-bbbbbbbbbbbbbbbb.png", &small_png()));
         // The clock is the sleep task the settings change arms.
         runner.action(action_id(SETTINGS));
         let commands = runner.action(action_id(INTERVALS[0]));
@@ -1541,37 +1795,51 @@ mod tests {
             .expect("a thirty second clock");
         runner.action(ActionId::BACK);
         runner.task_outcome(tick, TaskOutcome::Completed(Vec::new()));
-        assert_eq!(runner.app().picture, Some(first));
-        assert!(runner.app().loading_selected());
-        let home = format!("{:?}", runner.app().home(&runner.context()));
-        assert!(!home.contains("Opening this photograph"));
-
-        // Answers come in the order they were asked for: the two saves, then
-        // the next photo.
-        for _ in 0..2 {
-            runner.store_result(StoreResult::Saved { key: STATE.into() });
-        }
-        runner.store_result(shelf_read("photo-bbbbbbbbbbbbbbbb.png", &png));
         assert_eq!(
             runner.app().shown_id.as_deref(),
             Some("photo-bbbbbbbbbbbbbbbb")
         );
-        assert_ne!(runner.app().picture, None);
-        assert!(!runner.app().loading_selected());
+        assert!(!says_opening(&runner));
     }
 
     #[test]
-    fn a_turn_by_hand_still_says_the_photo_is_opening() {
-        let mut runner = opened_on(&["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"]);
-        let png = kobo_image::encode_png_grey(16, 16, &vec![200_u8; 16 * 16]).expect("png");
+    fn a_photo_that_cannot_be_read_is_stepped_over_without_a_word_on_the_panel() {
+        let mut runner = showing_first_of(&[
+            "photo-aaaaaaaaaaaaaaaa",
+            "photo-bbbbbbbbbbbbbbbb",
+            "photo-cccccccccccccccc",
+        ]);
+        let logged = runner.store_result(StoreResult::Denied(kobo_sdk::StoreError::Missing));
+        assert!(logged.iter().any(|command| matches!(
+            command,
+            Command::Log { level: LogLevel::Warn, message } if message.contains("photo-bbbbbbbbbbbbbbbb")
+        )));
+        assert!(runner.app().unreadable.contains("photo-bbbbbbbbbbbbbbbb"));
+        assert_eq!(
+            runner.app().ahead_id.as_deref(),
+            Some("photo-cccccccccccccccc")
+        );
+        runner.store_result(shelf_read("photo-cccccccccccccccc.png", &small_png()));
+        runner.action(action_id(NEXT));
+        assert_eq!(
+            runner.app().shown_id.as_deref(),
+            Some("photo-cccccccccccccccc")
+        );
+        assert!(!says_opening(&runner));
+        assert!(!format!("{:?}", runner.app().home(&runner.context())).contains("Banner"));
+    }
+
+    #[test]
+    fn opening_frame_is_one_page_and_then_the_first_photo() {
+        let mut runner = opened_on(&["photo-aaaaaaaaaaaaaaaa"]);
+        assert!(runner.app().loading_selected());
+        let home = format!("{:?}", runner.app().home(&runner.context()));
+        assert!(home.contains("Opening your photo shelf"));
+        assert!(!home.contains("Opening this photograph"));
         runner.app_mut().panel_width = CLARA_BW_METRICS.width as u32;
         runner.app_mut().panel_height = CLARA_BW_METRICS.height as u32;
-        runner.store_result(shelf_read("photo-aaaaaaaaaaaaaaaa.png", &png));
+        runner.store_result(shelf_read("photo-aaaaaaaaaaaaaaaa.png", &small_png()));
         assert!(runner.app().picture.is_some());
-        runner.action(action_id(NEXT));
-        assert!(runner.app().picture.is_none());
-        let home = format!("{:?}", runner.app().home(&runner.context()));
-        assert!(home.contains("Opening this photograph"));
     }
 
     #[test]
@@ -1984,8 +2252,7 @@ mod tests {
 
     #[test]
     fn a_push_that_keeps_the_photo_on_screen_does_not_move_the_frame() {
-        let mut runner = opened_on(&["photo-bbbbbbbbbbbbbbbb"]);
-        runner.store_result(StoreResult::Denied(kobo_sdk::StoreError::Missing));
+        let mut runner = showing_first_of(&["photo-bbbbbbbbbbbbbbbb"]);
         let shown = runner.app().selected().map(|photo| photo.id.clone());
         runner.resume();
         // An earlier photo sorts in front of the one being shown.

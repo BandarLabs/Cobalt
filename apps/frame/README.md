@@ -25,10 +25,12 @@ Turn a Kobo into a low-power black-and-white photo frame.
 - New photos appear on their own: Frame looks at its shelf again whenever it
   changes photo, wakes, or you come back to it.
 - Every photo is checked against the digest recorded when it was sent.
-  Changed or damaged photos are skipped, and the centre tap says so.
-- A photo change is one grey refresh without a flash, and the photo stays up
-  until the next one is ready. About every eighth change the panel is cleaned
-  with a full refresh.
+  Changed or damaged photos are skipped without stopping the slideshow, and
+  the centre tap says so.
+- Changes are seamless: the next photo is read while this one is up, and the
+  change is one grey refresh from photo to photo, with no loading page in
+  between. About every eighth change the panel is cleaned with a full
+  refresh.
 
 Frame does not replace the Kobo's own sleep screen.
 
