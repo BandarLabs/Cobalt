@@ -188,8 +188,12 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+      # Every package install here retries a mirror that drops the
+      # connection and gives up after ten minutes, a few times what one
+      # takes, rather than holding the job until GitHub's six-hour limit.
       - name: Install the ARM cross-compiler the packaging tests look for
-        run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes gcc-arm-linux-gnueabihf
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
@@ -300,7 +304,8 @@ jobs:
         with:
           toolchain: 1.88.0
       - name: Install importer build prerequisites
-        run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler libclang-dev pkg-config
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes protobuf-compiler libclang-dev pkg-config
       - name: Test the standalone importer with its own lockfile
         run: cargo test --locked --manifest-path crates/kobo-flashcards-import/Cargo.toml
 
@@ -324,7 +329,8 @@ jobs:
           toolchain: 1.85.1
           targets: armv7-unknown-linux-musleabihf
       - name: Install qemu-arm user-mode emulation
-        run: sudo apt-get update && sudo apt-get install --yes qemu-user
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes qemu-user
       # The same pinned Zig musl cross-compiler device-check uses; see the
       # action for why the device C cannot come from the armhf glibc
       # toolchain.
@@ -403,7 +409,8 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Install the ring C cross-compiler
-        run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes gcc-arm-linux-gnueabihf
       - uses: ./.github/actions/device-cc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -555,7 +562,8 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Install the ring C cross-compiler
-        run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes gcc-arm-linux-gnueabihf
       - uses: ./.github/actions/device-cc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -597,6 +605,9 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.release) }}
     name: host-release-build (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
+    # The slowest leg, the Intel Mac, has taken up to sixteen minutes. Without
+    # a limit a stuck runner holds the run for six hours.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
@@ -606,7 +617,8 @@ jobs:
           targets: ${{ matrix.target }},armv7-unknown-linux-musleabihf
       - name: Install Linux host tools
         if: matrix.cargo && runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes musl-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: matrix.cargo
         with:
