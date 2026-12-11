@@ -8,9 +8,6 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.68
-Store: refreshing apps on a slow network no longer stalls or restarts the reader.
-Sleep: a sleep that fails keeps your session instead of restarting the reader.
-Mac app: it updates itself in the background while it is idle.
-Articles: headings, captions and whole stories come through, and paywalled ones are refused.
-Pictures: an article with many photos draws every one as you reach it.
+0.3.69
+Apps: install, update and remove apps from the Mac app while your Kobo is on Wi-Fi.
+Command line: kobo apps does the same over Wi-Fi, with the saved reader or --reader.
