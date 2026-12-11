@@ -12,6 +12,8 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
+#[path = "grimmory_credentials.rs"]
+mod grimmory;
 #[path = "linkwarden_credentials.rs"]
 mod linkwarden;
 #[path = "miniflux_credentials.rs"]
@@ -310,6 +312,8 @@ pub fn allowed_request_with_server(
                 miniflux::allowed(credential, server, url, usage, body, content_type)
             } else if app == "post" {
                 post::allowed(credential, server, url, usage, body, content_type)
+            } else if app == "grimmory" {
+                grimmory::allowed(credential, server, url, usage, body, content_type)
             } else {
                 servers::allowed(app, credential, server, url, usage)
             }

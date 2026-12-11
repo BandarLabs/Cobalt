@@ -29,14 +29,14 @@ pub use kobo_protocol::{
     is_valid_key, AppInfo, AppLinkState, AudioChapter, AudioDetail, AudioEntry, AudioPlaybackState,
     AudioSource, BatteryDetail, BluetoothDevice, BluetoothDeviceKind, Credential, DenyReason,
     DeviceError, DeviceIdentity, DeviceRequest, DeviceResult, DictionaryEntry, Frame, Header,
-    LibraryEntry, Lifecycle, LogLevel, Message, RemoteInstallOutcome, SecretHeader, ShellError,
-    ShellEvent, ShellRequest, StoreError, StoreRequest, StoreResult, StreamError, Task, TaskError,
-    TaskId, TaskOutcome, UpdateChannel, UpdateMethod, WifiNetwork, CACHE_PREFIX, MAX_CACHE_KEYS,
-    MAX_FONT_BYTES, MAX_HEADERS, MAX_HEADER_NAME, MAX_HEADER_VALUE, MAX_INLINE_PICTURE_BYTES,
-    MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_OPENABLE_BYTES, MAX_LIBRARY_RANGE_BYTES,
-    MAX_LOOKUP_WORD_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_CHUNK_BYTES, MAX_RADIO_DEVICES,
-    MAX_RADIO_NAME, MAX_SHELF_CHUNK, MAX_SHELL_CHUNK, MAX_STORE_KEYS, MAX_STORE_VALUE,
-    MAX_TASK_BYTES, MAX_URL_LEN,
+    InstalledDictionary, LibraryEntry, Lifecycle, LogLevel, Message, RemoteInstallOutcome,
+    SecretHeader, ShellError, ShellEvent, ShellRequest, StoreError, StoreRequest, StoreResult,
+    StreamError, Task, TaskError, TaskId, TaskOutcome, UpdateChannel, UpdateMethod, WifiNetwork,
+    CACHE_PREFIX, MAX_CACHE_KEYS, MAX_FONT_BYTES, MAX_HEADERS, MAX_HEADER_NAME, MAX_HEADER_VALUE,
+    MAX_INLINE_PICTURE_BYTES, MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_OPENABLE_BYTES,
+    MAX_LIBRARY_RANGE_BYTES, MAX_LOOKUP_WORD_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_CHUNK_BYTES,
+    MAX_RADIO_DEVICES, MAX_RADIO_NAME, MAX_SHELF_CHUNK, MAX_SHELL_CHUNK, MAX_STORE_KEYS,
+    MAX_STORE_VALUE, MAX_TASK_BYTES, MAX_URL_LEN,
 };
 /// A key pressed on a connected keyboard, as [`KoboApp::on_key`] hears it.
 pub use kobo_protocol::{Key, KeyModifiers, KeyPress, HOLD_VERSION, KEYBOARD_VERSION};
@@ -498,7 +498,7 @@ pub struct ScreenBuilder {
     page_turns: Option<kobo_ui::PageTurns>,
     /// A page position or reading menu asked for before the turns, kept
     /// until they arrive, so the order of the calls does not matter.
-    turn_extras: (Option<(u16, u16)>, Option<ActionId>),
+    turn_extras: (Option<(u16, u16)>, Option<ActionId>, Option<ActionId>),
     hold: Option<ActionId>,
     owns_back: bool,
     text_scale: Option<kobo_ui::TextScale>,
@@ -1593,6 +1593,48 @@ impl Context {
                 .saturating_sub(used.saturating_add(area.gap))
                 .max(1);
             kobo_ui::paginate_tiles(count, &self.metrics, shape, area)
+        })
+    }
+
+    /// How many tiles of `shape` fit in a column `width` pixels wide, below
+    /// whatever `placed` already takes, when `bands` rows of such columns share
+    /// the panel's height. Returns the columns across and the rows down.
+    ///
+    /// For a screen of several shelves side by side, each of which must fit
+    /// without turning a page. A tile's name is counted as two lines and its
+    /// second line as one, so a cover set a little short of the room is never
+    /// squeezed.
+    #[must_use]
+    pub fn tiles_in_column(
+        &self,
+        shape: TileShape,
+        width: i32,
+        bands: usize,
+        placed: &Screen,
+    ) -> (usize, usize) {
+        use kobo_ui::{FontSize, Space};
+        kobo_ui::with_text_scale(self.metrics.text_scale, || {
+            let used = placed
+                .layout_with(&self.metrics, &Chrome::measuring(true))
+                .content_used();
+            let area = self.screen_area(true);
+            let bands = i32::try_from(bands.max(1)).unwrap_or(1);
+            let gap = self.metrics.space(Space::Medium);
+            let room = (area.height - used - gap * bands) / bands;
+            let columns = self.metrics.grid_columns_for_width(shape, width).max(1);
+            let across = i32::try_from(columns).unwrap_or(1);
+            let airy = shape == TileShape::Cover;
+            let gutter = self
+                .metrics
+                .space(if airy { Space::Medium } else { Space::Small });
+            let row_gap = self
+                .metrics
+                .space(if airy { Space::Medium } else { Space::Tight });
+            let cell = (width - gutter * (across - 1)) / across;
+            let label_band = FontSize::Caption.line_height() * 3 + self.metrics.space(Space::Tight);
+            let cell_height = (cell * shape.eighths() / 8 + label_band).max(1);
+            let rows = ((room + row_gap) / (cell_height + row_gap)).max(1);
+            (columns, usize::try_from(rows).unwrap_or(1))
         })
     }
 
@@ -3108,6 +3150,37 @@ impl Device<'_> {
             return false;
         }
         self.request(DeviceRequest::LookupWord { word, language });
+        true
+    }
+
+    /// Asks which dictionaries are installed. Answered with
+    /// `DeviceResult::Dictionaries`.
+    pub fn read_dictionaries(&mut self) {
+        self.request(DeviceRequest::ReadDictionaries);
+    }
+
+    /// Downloads and installs reader.dict's dictionary of `language`, such
+    /// as `en`. The runtime is busy until it is ready, which can take
+    /// minutes, so say so on the panel first. Answered with
+    /// `DeviceResult::Done` or `DeviceResult::Failed`. `false` when the code
+    /// is not one a dictionary can be asked for by, and nothing was asked.
+    pub fn install_dictionary(&mut self, language: impl Into<String>) -> bool {
+        let language = language.into();
+        if !kobo_protocol::valid_dictionary_language(&language) {
+            return false;
+        }
+        self.request(DeviceRequest::InstallDictionary { language });
+        true
+    }
+
+    /// Removes an installed dictionary, by the file it is listed with.
+    /// `false` when that is not a dictionary's file name.
+    pub fn remove_dictionary(&mut self, file: impl Into<String>) -> bool {
+        let file = file.into();
+        if !kobo_protocol::valid_dictionary_file(&file) {
+            return false;
+        }
+        self.request(DeviceRequest::RemoveDictionary { file });
         true
     }
 

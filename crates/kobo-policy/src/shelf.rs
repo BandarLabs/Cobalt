@@ -460,7 +460,7 @@ fn read_at(path: &Path, offset: u64, into: &mut [u8]) -> std::io::Result<()> {
 /// A size as it goes on the wire.
 ///
 /// Saturating rather than wrapping: a blob larger than four gigabytes cannot
-/// exist here ([`MAX_SHELF_BYTES`] is a quarter of that) but a size that
+/// exist here ([`MAX_SHELF_BYTES`] is half of that) but a size that
 /// wrapped would report a huge file as a tiny one, and a caller would stop
 /// reading it at the wrong place and believe it had the whole thing.
 fn clamp_size(size: u64) -> u32 {

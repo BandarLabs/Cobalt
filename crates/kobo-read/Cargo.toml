@@ -9,13 +9,13 @@ publish = false
 [dependencies]
 kobo-doc = { path = "../kobo-doc" }
 kobo-sdk = { path = "../kobo-sdk" }
+kobo-text = { path = "../kobo-text" }
 kobo-ui = { path = "../kobo-ui" }
 unicode-segmentation = "1.13.3"
 
 [dev-dependencies]
 kobo-image = { path = "../kobo-image" }
 kobo-profile = { path = "../kobo-profile" }
-kobo-text = { path = "../kobo-text" }
 
 [lints]
 workspace = true

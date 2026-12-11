@@ -53,10 +53,15 @@ use kobo_ui::{quote_offsets, wrap_text_in, DisplayMetrics, Face, FontSize, Glyph
 use unicode_segmentation::UnicodeSegmentation;
 
 mod copy;
+pub mod display;
 mod find;
 mod goto;
+pub mod look;
 mod place;
+pub mod turns;
 mod word;
+
+pub use place::{caption_line, clock_now, time_to_read, Measure, Pace, Progress};
 
 /// Where something is in a book, independent of how the book is set.
 ///
@@ -173,8 +178,17 @@ pub enum Chrome {
     /// essentially all of their time.
     #[default]
     Hidden,
-    /// Type size and the mark controls.
+    /// The stock reader's menu: the page panel standing on a bar of the
+    /// contents, the notes and search, under the top bar's row of controls.
     Controls,
+    /// The type size, hung off "Aa" in the top bar.
+    Type,
+    /// How far into the chapter and the book, and how long is left.
+    Stats,
+    /// What the settings control in the top bar offers.
+    Settings,
+    /// The rest: the bookmark, marking, the links on this page.
+    More,
     /// The front light, on its own.
     ///
     /// Apart from the type controls rather than inside them: the panel that
@@ -211,6 +225,12 @@ pub enum Chrome {
     /// The stepper through the book and the digits of a page, for going
     /// somewhere far from here.
     GoTo,
+    /// What the line at the foot of the page says, to choose.
+    Foot,
+    /// Where a tap turns the page, and what else does.
+    Turns,
+    /// The display options.
+    Display,
 }
 
 /// One piece of one block, as it lands on a page.
@@ -579,13 +599,27 @@ pub mod action {
     pub const BOOK: &str = "reader-book";
     /// Shows the front light on its own, or puts it away again.
     pub const LIGHT: &str = "reader-light";
+    /// Shows the type size, or puts it away again.
+    pub const TYPE: &str = "reader-type";
+    /// Shows the settings, or puts them away again.
+    pub const SETTINGS: &str = "reader-settings";
+    /// Shows the reading statistics, or puts them away again.
+    pub const STATS: &str = "reader-stats";
+    /// Shows the rest of the reader's controls, or puts them away again.
+    pub const MORE: &str = "reader-more";
+    /// To the start of this chapter, or of the one before from its start.
+    pub const CHAPTER_BACK: &str = "reader-chapter-back";
+    /// To the start of the next chapter.
+    pub const CHAPTER_NEXT: &str = "reader-chapter-next";
     /// One per type size, suffixed with its step: 0 standard, 2 largest.
-    pub const SIZE: &str = "reader-size-";
+    pub const SIZE: &str = kobo_ui::TEXT_SIZE_ACTION;
     pub const CLOSE: &str = "reader-close";
     pub const LARGER: &str = "reader-larger";
     pub const SMALLER: &str = "reader-smaller";
     pub const BRIGHTER: &str = "reader-brighter";
     pub const DIMMER: &str = "reader-dimmer";
+    pub const WARMER: &str = "reader-warmer";
+    pub const COOLER: &str = "reader-cooler";
     pub const BOOKMARK: &str = "reader-bookmark";
     pub const HIGHLIGHTS: &str = "reader-highlights";
     /// Opens the list of paragraphs on this page, to mark one.
@@ -630,6 +664,16 @@ pub mod action {
     pub const FOUND: &str = "reader-found-";
     /// Goes back to the page a link, a search or a jump was made from.
     pub const RETURN: &str = "reader-return";
+    /// Opens the screen that chooses what the line under the page says.
+    pub const FOOT: &str = "reader-foot";
+    /// Steps the line under the page to its next style.
+    pub const FOOT_NEXT: &str = "reader-foot-next";
+    /// Turns the bar along the foot of the page on or off.
+    pub const PROGRESS_BAR: &str = "reader-foot-bar";
+    /// Turns the header over the page on or off.
+    pub const HEAD_SHOWN: &str = "reader-head-shown";
+    /// Turns the time of day at the end of the header on or off.
+    pub const HEAD_CLOCK: &str = "reader-head-clock";
     /// Opens the screen for going to another part of the book.
     pub const GO_TO: &str = "reader-go-to";
     /// Moves the place to go to a tenth of the book back.
@@ -736,6 +780,8 @@ pub struct Reader {
     foot: i32,
     /// How wide that line may be.
     foot_width: i32,
+    /// The room kept at the top of every page for the header.
+    head: i32,
     /// The pages a chapter starts on, in order, for counting to the next.
     chapter_starts: Vec<usize>,
     /// Where the reader is thinking of going, while that screen is up.
@@ -751,6 +797,30 @@ pub struct Reader {
     word: Option<word::Held>,
     /// The field a note on that word is typed into.
     note: kobo_sdk::keyboard::TextEntry,
+    /// What the header, the footer and the bar say.
+    progress: Progress,
+    /// Where a tap turns the page, and what else does.
+    turn_style: kobo_ui::TurnStyle,
+    /// The display options, the application's to keep.
+    display: display::Display,
+    /// The face, line spacing, margins and alignment, the application's to keep.
+    look: look::Look,
+    /// Whether the panel shows colour, for the rainbow option.
+    colour: bool,
+    /// Pages turned since the panel was last cleaned.
+    turned: u8,
+    /// Whether the next page drawn cleans the panel. Taken as it is drawn.
+    clean: std::cell::Cell<bool>,
+    /// How fast this reader reads, and when the page on screen was shown on
+    /// its own, for timing it.
+    pace: Pace,
+    shown_at: Option<std::time::Instant>,
+    /// How many characters each page holds.
+    page_chars: Vec<u32>,
+    /// The light's warmth, when the light has a warm bank and the holder
+    /// has said where it is, and whether a step has yet to reach the light.
+    warmth: Option<u8>,
+    warmth_changed: bool,
 }
 
 impl Reader {
@@ -769,11 +839,24 @@ impl Reader {
             found: None,
             foot: 0,
             foot_width: 0,
+            head: 0,
             chapter_starts: Vec::new(),
             go_to: goto::GoTo::default(),
             offers_copy: false,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
+            progress: Progress::default(),
+            turn_style: kobo_ui::TurnStyle::default(),
+            display: display::Display::default(),
+            look: look::Look::default(),
+            colour: false,
+            turned: 0,
+            clean: std::cell::Cell::new(false),
+            pace: Pace::default(),
+            shown_at: Some(std::time::Instant::now()),
+            page_chars: Vec::new(),
+            warmth: None,
+            warmth_changed: false,
             document,
             memory,
             pages: Vec::new(),
@@ -814,9 +897,19 @@ impl Reader {
         // line at its foot for the place as well, and the room for that line
         // comes off the page here, before a word of the book is set.
         let mut area = metrics.prose_area_in(!self.memory.full_page, false, Face::Reading);
+        // The reader's margins draw the page's sides in, and the layout sets
+        // the text in the same width.
+        if self.look.margins > 0 {
+            area.width = metrics.page_text_width(self.look.margins);
+        }
         self.foot = self.foot_room(panel, area);
+        self.head = self.head_room(panel, area);
         self.foot_width = area.width;
-        area.height = area.height.saturating_sub(self.foot).max(1);
+        area.height = area
+            .height
+            .saturating_sub(self.foot)
+            .saturating_sub(self.head)
+            .max(1);
         if let Some(problem) = &self.problem {
             let notice = kobo_ui::with_text_scale(panel.text_scale, || {
                 kobo_ui::banner_height(problem, area.width, panel)
@@ -838,11 +931,13 @@ impl Reader {
                 &self.pictures,
                 &metrics,
                 area,
+                self.look,
             )
         });
         decorate_annotation_ranges(&self.document, &self.memory.annotations, &mut pages);
         self.pages = pages;
         self.chapter_starts = self.chapter_pages();
+        self.page_chars = self.characters_by_page();
         self.cut = capped || self.document.truncated;
         self.page = self.page_holding_place(self.memory.at, self.memory.within);
     }
@@ -1088,6 +1183,7 @@ impl Reader {
         self.page += 1;
         self.found = None;
         self.remember_position();
+        self.turned_a_page();
         true
     }
 
@@ -1099,6 +1195,7 @@ impl Reader {
         self.page -= 1;
         self.found = None;
         self.remember_position();
+        self.turned_a_page();
         true
     }
 
@@ -1317,17 +1414,45 @@ impl Reader {
         self.memory.light
     }
 
-    /// Records the level the device is already at, if this book has no view.
+    /// Offers warmth beside brightness, at the level the light is at. A
+    /// light with no warm bank is given `None` and offers none.
+    pub fn offer_warmth(&mut self, warmth: Option<u8>) {
+        self.warmth = warmth.map(|w| w.min(100));
+    }
+
+    /// The warmth a step on the light panel asked for, once, for the holder
+    /// to set on the light after [`Self::act`].
+    pub fn take_warmth_change(&mut self) -> Option<u8> {
+        std::mem::take(&mut self.warmth_changed)
+            .then_some(self.warmth)
+            .flatten()
+    }
+
+    fn step_warmth(&mut self, warmer: bool) {
+        if let Some(now) = self.warmth {
+            self.warmth = Some(if warmer {
+                now.saturating_add(LIGHT_STEP).min(100)
+            } else {
+                now.saturating_sub(LIGHT_STEP)
+            });
+            self.warmth_changed = true;
+        }
+    }
+
+    /// Records the level the device is at, and whether that changed what
+    /// the brightness panel says.
     ///
-    /// A brightness panel that reads zero while the light is plainly on is
-    /// worse than one that says nothing: the first step from it jumps to a
-    /// level nobody asked for. A book that has been read before keeps its own
-    /// setting, which is why this only fills a blank.
+    /// The device wins over what the book was last read at. Nothing sets the
+    /// light from a book's own level, so a panel that started from it said a
+    /// brightness the lamp was not at, and the first step from it jumped to
+    /// a level nobody asked for. The same is true of a panel saying zero
+    /// under a lit panel, which is where a book never read before started.
     pub const fn seed_light(&mut self, percent: u8) -> bool {
-        if self.memory.light.is_some() {
+        let percent = if percent > 100 { 100 } else { percent };
+        if matches!(self.memory.light, Some(level) if level == percent) {
             return false;
         }
-        self.memory.light = Some(if percent > 100 { 100 } else { percent });
+        self.memory.light = Some(percent);
         true
     }
 
@@ -1484,6 +1609,8 @@ impl Reader {
         // and opening the controls reflowed the book under the reader's
         // finger.
         self.chrome = chrome;
+        // Time spent in a panel or a list is not time spent reading.
+        self.shown_at = (chrome == Chrome::Hidden).then(std::time::Instant::now);
         if chrome == Chrome::Hidden {
             // Going back to the page lets go of the held word and of any
             // field half typed into, whichever way the reader left: a field
@@ -1497,6 +1624,105 @@ impl Reader {
             self.go_to.put_away();
         }
         self.open_list(panel);
+    }
+
+    /// What the header, the footer and the bar say.
+    #[must_use]
+    pub const fn progress(&self) -> Progress {
+        self.progress
+    }
+
+    /// Sets what the header, the footer and the bar say, as an application
+    /// keeps it for every book. The page is measured again when a line or
+    /// the bar comes or goes, because each takes its room from the page.
+    pub fn set_progress(&mut self, progress: Progress, panel: &DisplayMetrics) {
+        if progress == self.progress {
+            return;
+        }
+        let off = |measure: Measure| measure == Measure::Off;
+        let room_changed = off(progress.head) != off(self.progress.head)
+            || off(progress.foot) != off(self.progress.foot)
+            || progress.bar != self.progress.bar;
+        self.progress = progress;
+        if room_changed {
+            self.repaginate(panel);
+        }
+    }
+
+    /// Where a tap turns the page, and what else does.
+    #[must_use]
+    pub const fn turn_style(&self) -> kobo_ui::TurnStyle {
+        self.turn_style
+    }
+
+    /// Sets the page-turn settings, as an application keeps them for every
+    /// book.
+    /// The type settings in force.
+    #[must_use]
+    pub const fn look(&self) -> look::Look {
+        self.look
+    }
+
+    /// Sets the face, line spacing, margins and alignment, and lays the book
+    /// out again for them, keeping the place.
+    pub fn set_look(&mut self, look: look::Look, panel: &DisplayMetrics) {
+        if look != self.look {
+            self.look = look;
+            self.repaginate(panel);
+        }
+    }
+
+    /// The face the reader chose, as the bytes to install it from, when it
+    /// is not the reader's own: the sans, or the book's when it carries one.
+    /// An application installs it and hands the handle back with
+    /// [`Self::set_publisher_font`].
+    #[must_use]
+    pub fn wanted_font(&self) -> Option<(&str, &[u8])> {
+        match self.look.font {
+            look::Font::Serif => None,
+            look::Font::Sans => Some(("AtkinsonHyperlegible-Regular.ttf", kobo_text::TEXT_FONT)),
+            look::Font::Book => self.preferred_publisher_font(),
+        }
+    }
+
+    /// The display options in force.
+    #[must_use]
+    pub const fn display(&self) -> display::Display {
+        self.display
+    }
+
+    /// Sets the display options, and whether the panel shows colour.
+    pub const fn set_display(&mut self, display: display::Display, colour: bool) {
+        self.display = display;
+        self.colour = colour;
+    }
+
+    /// Counts a page turned, and asks the next page to clean the panel when
+    /// the reader asked for it every so many pages or at a new chapter.
+    fn turned_a_page(&mut self) {
+        self.turned = self.turned.saturating_add(1);
+        let every = self.display.every;
+        let chapter = self.display.chapter && self.chapter_starts.contains(&self.page);
+        if chapter || (every > 0 && self.turned >= every) {
+            self.turned = 0;
+            self.clean.set(true);
+        }
+    }
+
+    pub const fn set_turn_style(&mut self, style: kobo_ui::TurnStyle) {
+        self.turn_style = style;
+    }
+
+    /// How fast this reader reads, as learned so far.
+    #[must_use]
+    pub const fn pace(&self) -> Pace {
+        self.pace
+    }
+
+    /// Starts from a pace learned in other books, so a new one says its time
+    /// left from the first page.
+    pub fn set_pace(&mut self, pace: Pace) {
+        self.pace = pace;
     }
 
     /// Opens the list for the chrome in force at the page of it the reader
@@ -1594,7 +1820,7 @@ impl Reader {
         }
         match name {
             action::FORWARD => {
-                if self.forward() {
+                if self.forward_timed() {
                     Outcome::Save
                 } else {
                     // Not "of the book": the same reader shows articles,
@@ -1613,6 +1839,7 @@ impl Reader {
             }
             action::BACK => {
                 if self.backward() {
+                    self.shown_at = Some(std::time::Instant::now());
                     Outcome::Save
                 } else {
                     self.tell(BannerLevel::Info, "This is the first page.");
@@ -1622,11 +1849,19 @@ impl Reader {
             // Both panels behave identically and are written once, so a third
             // one cannot arrive with a subtly different idea of what a second
             // tap means.
-            action::CONTROLS | action::LIGHT => {
-                let wanted = if name == action::LIGHT {
-                    Chrome::Light
-                } else {
-                    Chrome::Controls
+            action::CONTROLS
+            | action::LIGHT
+            | action::TYPE
+            | action::STATS
+            | action::SETTINGS
+            | action::MORE => {
+                let wanted = match name {
+                    action::STATS => Chrome::Stats,
+                    action::LIGHT => Chrome::Light,
+                    action::TYPE => Chrome::Type,
+                    action::SETTINGS => Chrome::Settings,
+                    action::MORE => Chrome::More,
+                    _ => Chrome::Controls,
                 };
                 // A second tap on the control that opened it puts it away,
                 // which is the only thing a reader tries when a panel is in
@@ -1674,7 +1909,17 @@ impl Reader {
                 self.resized(changed, "That is the smallest size.")
             }
             action::BRIGHTER => Outcome::Light(self.brighter()),
+            // The runtime set the light from the edge of the page.
+            _ if kobo_ui::light_level_of(name).is_some() => {
+                let level = kobo_ui::light_level_of(name).unwrap_or(0);
+                self.memory.light = Some(level);
+                Outcome::Light(level)
+            }
             action::DIMMER => Outcome::Light(self.dimmer()),
+            action::WARMER | action::COOLER => {
+                self.step_warmth(name == action::WARMER);
+                Outcome::Repaint
+            }
             action::BOOKMARK => {
                 self.toggle_bookmark();
                 Outcome::Save
@@ -1726,7 +1971,88 @@ impl Reader {
                 }
             }
             _ if name.starts_with(action::FOUND) => self.go_to_found(name, panel),
-            _ => return None,
+            action::FOOT => {
+                self.set_chrome(Chrome::Foot, panel);
+                Outcome::Repaint
+            }
+            action::CHAPTER_BACK | action::CHAPTER_NEXT => {
+                match self.chapter_turn(name == action::CHAPTER_NEXT) {
+                    Some(page) => {
+                        self.leave_a_way_back();
+                        self.found = None;
+                        self.page = page;
+                        self.remember_position();
+                        Outcome::Save
+                    }
+                    None => Outcome::Repaint,
+                }
+            }
+            turns::OPEN => {
+                self.set_chrome(Chrome::Turns, panel);
+                Outcome::Repaint
+            }
+            _ if look::apply(self.look, name).is_some() => {
+                self.look = look::apply(self.look, name).unwrap_or_default();
+                self.repaginate(panel);
+                Outcome::Save
+            }
+            display::OPEN => {
+                self.set_chrome(Chrome::Display, panel);
+                Outcome::Repaint
+            }
+            display::AUTO_ROTATE => {
+                self.display = display::auto_rotate(self.display, self.showing());
+                Outcome::Save
+            }
+            _ if display::apply(self.display, name).is_some() => {
+                self.display = display::apply(self.display, name).unwrap_or_default();
+                Outcome::Save
+            }
+            _ if turns::apply(self.turn_style, name).is_some() => {
+                self.turn_style = turns::apply(self.turn_style, name).unwrap_or_default();
+                Outcome::Save
+            }
+            action::FOOT_NEXT => {
+                let mut progress = self.progress;
+                progress.foot = progress.foot.next();
+                self.set_progress(progress, panel);
+                Outcome::Save
+            }
+            action::PROGRESS_BAR => {
+                let mut progress = self.progress;
+                progress.bar = !progress.bar;
+                self.set_progress(progress, panel);
+                Outcome::Save
+            }
+            action::HEAD_SHOWN => {
+                let mut progress = self.progress;
+                progress.head = if progress.head == Measure::Off {
+                    Measure::Pages
+                } else {
+                    Measure::Off
+                };
+                self.set_progress(progress, panel);
+                Outcome::Save
+            }
+            action::HEAD_CLOCK => {
+                let mut progress = self.progress;
+                progress.clock = !progress.clock;
+                self.set_progress(progress, panel);
+                Outcome::Save
+            }
+            _ => {
+                let mut progress = self.progress;
+                let &(measure, head, _, _) = Measure::CHOICES
+                    .iter()
+                    .find(|(_, head, foot, _)| *head == name || *foot == name)?;
+                if head == name {
+                    progress.head = measure;
+                } else {
+                    progress.foot = measure;
+                }
+                self.set_progress(progress, panel);
+                Outcome::Save
+            }
         })
     }
 
@@ -1802,12 +2128,20 @@ impl Reader {
             action::CONTROLS.into(),
             action::BOOK.into(),
             action::LIGHT.into(),
+            action::TYPE.into(),
+            action::SETTINGS.into(),
+            action::STATS.into(),
+            action::MORE.into(),
+            action::CHAPTER_BACK.into(),
+            action::CHAPTER_NEXT.into(),
             action::FULL_PAGE.into(),
             action::CLOSE.into(),
             action::LARGER.into(),
             action::SMALLER.into(),
             action::BRIGHTER.into(),
             action::DIMMER.into(),
+            action::WARMER.into(),
+            action::COOLER.into(),
             action::BOOKMARK.into(),
             action::HIGHLIGHTS.into(),
             action::MARKING.into(),
@@ -1828,7 +2162,20 @@ impl Reader {
             action::GO_TO_MORE.into(),
             action::GO_TO_GO.into(),
             action::GO_TO_DELETE.into(),
+            action::FOOT.into(),
+            action::FOOT_NEXT.into(),
         ];
+        names.push(action::PROGRESS_BAR.into());
+        names.push(action::HEAD_SHOWN.into());
+        names.push(action::HEAD_CLOCK.into());
+        names.extend(turns::names());
+        names.extend(display::names());
+        names.extend(look::names());
+        names.extend(kobo_ui::light_level_names());
+        for (_, head, foot, _) in Measure::CHOICES {
+            names.push(head.into());
+            names.push(foot.into());
+        }
         if self.chrome == Chrome::GoTo {
             names.extend(Self::go_to_keys());
         }
@@ -1893,6 +2240,11 @@ impl Reader {
             Chrome::Note => return self.note_screen(title),
             Chrome::Find => return self.find_screen(title),
             Chrome::GoTo => return self.go_to_screen(title),
+            Chrome::Foot => return self.progress_screen(title),
+            Chrome::Turns => return turns::screen("reader-turns", title, self.turn_style),
+            Chrome::Display => {
+                return display::screen("reader-display", title, self.display, self.colour)
+            }
             Chrome::Found if self.is_searching() => return self.searching_screen(title),
             _ => {}
         }
@@ -1911,13 +2263,20 @@ impl Reader {
             Chrome::Marking => Some(self.marking_list()),
             Chrome::Found if !self.is_searching() => Some(self.found_list()),
             Chrome::Controls
+            | Chrome::Type
+            | Chrome::Stats
+            | Chrome::Settings
+            | Chrome::More
             | Chrome::Light
             | Chrome::Hidden
             | Chrome::Word
             | Chrome::Note
             | Chrome::Find
             | Chrome::Found
-            | Chrome::GoTo => None,
+            | Chrome::GoTo
+            | Chrome::Foot
+            | Chrome::Turns
+            | Chrome::Display => None,
         }
     }
 
@@ -1956,11 +2315,19 @@ impl Reader {
             // The light is its own control rather than a row inside the type
             // panel. Brightness is judged against the page, and the type panel
             // is large enough to hide it.
-            .top_bar_glyph(action::LIGHT, "Front light", kobo_ui::Glyph::Light)
-            .top_bar_action(action::CONTROLS, "Aa");
+            //
+            // The stock reader's row, right to left: the rest, the settings,
+            // the statistics, the type and the light.
+            .top_bar_glyph(action::MORE, "More", kobo_ui::Glyph::More)
+            .top_bar_glyph(action::SETTINGS, "Settings", kobo_ui::Glyph::Settings)
+            .top_bar_glyph(action::STATS, "Reading stats", kobo_ui::Glyph::Chart)
+            .top_bar_action(action::TYPE, "Aa")
+            .top_bar_glyph(action::LIGHT, "Front light", kobo_ui::Glyph::Light);
         if let Some(font) = self.publisher_font {
             screen = screen.reading_font(font);
         }
+        // The chapter over the page, in the room kept for it at the top.
+        screen = self.with_head(screen, title);
         let pieces = self.page();
         let mut at = 0;
         while let Some(piece) = pieces.get(at) {
@@ -2051,7 +2418,7 @@ impl Reader {
         if let Some(problem) = &self.problem {
             // Room was taken off the page for this notice when it was raised,
             // so the place keeps its own under it.
-            screen = self.with_place(screen.banner(self.problem_level, problem.clone()));
+            screen = self.with_place(screen.banner(self.problem_level, problem.clone()), title);
         } else if self.pending && self.near_downloaded_end() {
             // The next chunk was asked for and has not landed yet. Said here,
             // at the foot, so a page turn that runs out of downloaded book
@@ -2075,7 +2442,7 @@ impl Reader {
             // back for those, so on a page that keeps a line for the place
             // they are drawn in that line's room, and the place gives way to
             // the one thing on the page that matters more than it does.
-            screen = self.with_place(screen);
+            screen = self.with_place(screen, title);
         }
         // The gesture is what gets used; the bar is how anyone learns the
         // gesture is there. Tapping the side of the panel turns the page on
@@ -2084,7 +2451,19 @@ impl Reader {
         // thing on this screen a reader cannot otherwise get at.
         screen = screen
             .page_turns(action::BACK, action::FORWARD)
-            .reading_menu(action::CONTROLS);
+            .reading_menu(action::CONTROLS)
+            .turn_style(self.turn_style)
+            .dark_page(self.display.dark)
+            .page_inset(self.look.margins)
+            .clean_page(self.clean.take())
+            // The left edge sets the light, as in the stock reader.
+            .edge_light()
+            // Two fingers set the type size, as they do in the stock reader.
+            .pinch_text_size();
+        // The line under the page is tapped to say it another way.
+        if self.foot != 0 {
+            screen = screen.reading_foot(action::FOOT_NEXT);
+        }
         // Holding a finger on the page asks to mark something on it, which is
         // what a hold does in every reader anyone has used. Held on a word of
         // the prose, it is that word that is looked up and can be kept; held
@@ -2121,8 +2500,39 @@ impl Reader {
             Chrome::Light => screen
                 .popover(action::LIGHT, |panel| Self::light_panel(self, panel))
                 .build(),
+            Chrome::Type => screen
+                .popover(action::TYPE, |panel| self.type_panel(panel))
+                .build(),
+            Chrome::Settings => screen
+                .popover(action::SETTINGS, |panel| self.settings_panel(panel))
+                .build(),
+            Chrome::Stats => screen
+                .popover(action::STATS, |panel| self.stats_panel(panel))
+                .build(),
+            Chrome::More => screen
+                .popover(action::MORE, |panel| self.more_panel(panel))
+                .build(),
+            // The stock reader's menu: a bar of the contents, the notes and
+            // search along the foot, and the place in the book standing on it.
             _ => screen
-                .popover(action::CONTROLS, |panel| self.controls_panel(panel))
+                .action_bar_marked([
+                    (
+                        action::CONTENTS.to_owned(),
+                        self.contents_label(),
+                        Some(Glyph::Book),
+                    ),
+                    (
+                        action::HIGHLIGHTS.to_owned(),
+                        "Notes".to_owned(),
+                        Some(Glyph::Note),
+                    ),
+                    (
+                        action::FIND.to_owned(),
+                        "Search".to_owned(),
+                        Some(Glyph::Search),
+                    ),
+                ])
+                .popover(action::HIGHLIGHTS, |panel| self.page_panel(panel))
                 .build(),
         }
         .with_auto_hidden_top_bar(self.memory.full_page)
@@ -2136,7 +2546,7 @@ impl Reader {
         // all: brightness is the one setting every device on earth draws the
         // same way, and the reading between them is the label.
         let light = self.memory.light.unwrap_or(0);
-        panel
+        let panel = panel
             .stepper(
                 format!("{light}%"),
                 action::DIMMER,
@@ -2145,26 +2555,58 @@ impl Reader {
                 Glyph::Plus,
             )
             .stepper_ends(light > 0, light < 100)
-            .stepper_track(light)
+            .stepper_track(light);
+        match self.warmth {
+            Some(warmth) => panel
+                .stepper(
+                    format!("Warmth {warmth}%"),
+                    action::COOLER,
+                    Glyph::Minus,
+                    action::WARMER,
+                    Glyph::Plus,
+                )
+                .stepper_ends(warmth > 0, warmth < 100)
+                .stepper_track(warmth),
+            None => panel,
+        }
     }
 
-    /// What the "Aa" control opens: everything that is not the book itself.
-    fn controls_panel(&self, panel: ScreenBuilder) -> ScreenBuilder {
-        // A stepper rather than the three named sizes this used to offer.
-        // Naming them said where the reader was in one glance, which is worth
-        // something, but it cost three full-width boxes stacked down the panel
-        // and it fixed the range at three: somebody who found "Standard" a
-        // shade too small had nowhere to go but a size half again as large.
-        // Nine steps of ten percent, walked a notch at a time, is the shape
-        // every other device gives this setting, and it fits on one line.
-        let scale = self.memory.scale;
-        let smaller = scale.smaller().unwrap_or(scale);
-        let larger = scale.larger().unwrap_or(scale);
+    /// The contents control is named for the chapter the reader is in, as
+    /// the stock reader's is, cut short to fit a third of the bar.
+    fn contents_label(&self) -> String {
+        const ROOM: usize = 20;
+        match self.chapter_title().map(str::trim) {
+            Some(name) if name.chars().count() > ROOM => {
+                let cut: String = name.chars().take(ROOM - 1).collect();
+                format!("{}\u{2026}", cut.trim_end())
+            }
+            Some(name) => name.to_owned(),
+            None => "Contents".to_owned(),
+        }
+    }
+
+    /// The page a chapter control goes to: the start of the next chapter, or
+    /// back to the start of this one and, from there, of the one before.
+    fn chapter_turn(&self, forward: bool) -> Option<usize> {
+        if forward {
+            self.chapter_starts
+                .iter()
+                .copied()
+                .find(|start| *start > self.page)
+        } else {
+            self.chapter_starts
+                .iter()
+                .copied()
+                .rfind(|start| *start < self.page)
+        }
+    }
+
+    /// Where in the book this page is, standing on the menu's bar: the page
+    /// and the way to another, then how far in with a chapter either side.
+    fn page_panel(&self, panel: ScreenBuilder) -> ScreenBuilder {
         // The place is said on a line that is also the way to change it: a
         // reader who opens this panel to see how far in they are is the one
         // who then wants to be somewhere else, and the two belong together.
-        // In words, because there is no picture for going to a page that
-        // anybody would know without being told.
         let panel = match self.place_in_book() {
             Some((page, total)) => {
                 type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
@@ -2181,16 +2623,41 @@ impl Reader {
             }
             None => panel,
         };
+        // How far in, drawn as well as said, with the chapter before and the
+        // chapter after at its ends, where the stock reader keeps them.
+        let read = u8::try_from(self.page_number().saturating_mul(100) / self.page_count().max(1))
+            .unwrap_or(100)
+            .min(100);
+        let panel = panel
+            .stepper(
+                format!("{read}% read"),
+                action::CHAPTER_BACK,
+                Glyph::Previous,
+                action::CHAPTER_NEXT,
+                Glyph::Next,
+            )
+            .stepper_ends(
+                self.chapter_turn(false).is_some(),
+                self.chapter_turn(true).is_some(),
+            )
+            .stepper_track(read);
         // After a jump, the way back is said here in words as well as being
-        // what Back does. A reader who followed a search across the book and
-        // read on for a page has no bar in front of them to say Back still
-        // leads to where they were, and this panel is where they look to find
-        // out where they are.
-        let panel = match self.way_back() {
+        // what Back does.
+        match self.way_back() {
             Some(page) => panel.button(action::RETURN, format!("Back to page {page}")),
             None => panel,
-        };
-        let mut panel = panel
+        }
+    }
+
+    /// What "Aa" opens: the type size.
+    fn type_panel(&self, panel: ScreenBuilder) -> ScreenBuilder {
+        // A stepper rather than named sizes: nine steps of ten percent,
+        // walked a notch at a time, fits on one line. Two fingers on the page
+        // do the same.
+        let scale = self.memory.scale;
+        let smaller = scale.smaller().unwrap_or(scale);
+        let larger = scale.larger().unwrap_or(scale);
+        let panel = panel
             .stepper(
                 format!("{}%", scale.percent()),
                 format!("{}{}", action::SIZE, smaller.wire_value()),
@@ -2203,69 +2670,105 @@ impl Reader {
                 u8::try_from(scale.step().saturating_mul(100) / (TextScale::STEPS.len() - 1))
                     .unwrap_or(100),
             );
+        look::rows(panel, self.look, self.preferred_publisher_font().is_some())
+    }
 
-        // Everything else the panel holds is one tap that does one thing, and
-        // each of them has a picture the reader has already met somewhere: a
-        // ribbon for a bookmark, a pen for a mark, a book for its own contents.
-        // Set as a row of pictures rather than a column of sentences, the whole
-        // panel now ends about where the type size used to.
-        panel = panel.divider();
-        let mut row = vec![(
-            action::BOOKMARK.to_owned(),
-            if self.is_bookmarked() {
-                "Bookmarked"
+    /// What the statistics control opens, as the stock reader's does: this
+    /// chapter read and left, the next chapter, and every chapter of the book
+    /// as a column, the ones read dark.
+    fn stats_panel(&self, panel: ScreenBuilder) -> ScreenBuilder {
+        let stats = self.stats();
+        let mut panel = panel
+            .text(
+                stats
+                    .chapter
+                    .clone()
+                    .unwrap_or_else(|| "This chapter".to_owned()),
+            )
+            .secondary(match stats.chapter_left {
+                Some(left) => format!(
+                    "{}% read \u{b7} {} left",
+                    stats.chapter_read,
+                    place::time_to_read(left)
+                ),
+                // The times wait for a few pages of the reader's own pace
+                // rather than guess at somebody else's.
+                None => format!(
+                    "{}% read \u{b7} Timing your reading\u{2026}",
+                    stats.chapter_read
+                ),
+            })
+            .progress(stats.chapter_read);
+        if let Some(next) = stats.next_chapter {
+            panel = panel.secondary(format!("Next chapter: {}", place::time_to_read(next)));
+        }
+        if stats.chapters > 1 {
+            panel = panel.divider().chart(stats.bars, stats.read);
+        }
+        let count = format!(
+            "{} {}",
+            stats.chapters,
+            if stats.chapters == 1 {
+                "chapter"
             } else {
-                "Bookmark"
-            },
-            Glyph::Bookmark,
-        )];
-        if !self.markable().is_empty() {
-            row.push((action::MARKING.to_owned(), "Mark", Glyph::Tag));
-        }
-        // Offered only for a book that published its own contents. A button
-        // that opens an empty list is a dead end somebody has to back out of,
-        // and the parts worked out from headings are not a contents list.
-        if !self.document.contents.is_empty() {
-            row.push((action::CONTENTS.to_owned(), "Contents", Glyph::Book));
-        }
-        // Offered only where there is somewhere to go from, so the control
-        // appears on the pages that have footnotes and stays out of the way
-        // on the ones that do not.
-        if !self.links_here().is_empty() {
-            row.push((action::LINKS.to_owned(), "Links", Glyph::Globe));
-        }
-        row.push((action::HIGHLIGHTS.to_owned(), "Notes", Glyph::Note));
-        // A lens, which is what every search anywhere is drawn as. The words
-        // to look for are typed, so this is the one control here that leads
-        // to a keyboard, and it says nothing until it has been asked.
-        row.push((action::FIND.to_owned(), "Find", Glyph::Search));
-        // Named rather than gestured. The bar is what teaches the tap that
-        // opens this panel, so the reader who gives it up should be one who
-        // has already found their way here and can read what they are turning
-        // off. It says what the next tap does, not what is true now, which is
-        // the one wording that never leaves somebody guessing which state they
-        // are looking at.
-        row.push((
-            action::FULL_PAGE.to_owned(),
-            if self.memory.full_page {
-                "Show bar"
-            } else {
-                "Full page"
-            },
-            Glyph::Reader,
-        ));
-        // Four across at most: a fifth control on this panel would be narrower
-        // than a fingertip, and the row wraps rather than shrinking. When it
-        // wraps, the rows are made as even as they can be: five controls set
-        // four and one leave the last of them alone under the others, where
-        // it reads as an afterthought.
-        let lines = row.len().div_ceil(4).max(1);
-        let columns = u8::try_from(row.len().div_ceil(lines)).unwrap_or(4);
-        // The ribbon is drawn filled on a bookmarked page. Its label changes
-        // too, but the cell shows the picture alone.
+                "chapters"
+            }
+        );
+        panel.secondary(match stats.book_left {
+            Some(left) => format!(
+                "{count} \u{b7} {} left in the book",
+                place::time_to_read(left)
+            ),
+            None => count,
+        })
+    }
+
+    /// What the settings control opens: how the page turns and what is said
+    /// around it.
+    fn settings_panel(&self, panel: ScreenBuilder) -> ScreenBuilder {
         panel
-            .controls(columns, row)
-            .control_on(action::BOOKMARK, self.is_bookmarked())
+            .button(turns::OPEN, "Page turns")
+            .button(display::OPEN, "Display")
+            .button(action::FOOT, "Header and footer")
+            // Says what the next tap does, not what is true now.
+            .button(
+                action::FULL_PAGE,
+                if self.memory.full_page {
+                    "Show the bar"
+                } else {
+                    "Full page"
+                },
+            )
+    }
+
+    /// What the three dots open: the bookmark and the ways to mark or follow
+    /// something on this page.
+    fn more_panel(&self, panel: ScreenBuilder) -> ScreenBuilder {
+        let mut panel = panel.button(
+            action::BOOKMARK,
+            if self.is_bookmarked() {
+                "Remove bookmark"
+            } else {
+                "Bookmark this page"
+            },
+        );
+        if !self.markable().is_empty() {
+            panel = panel.button(action::MARKING, "Mark a passage");
+        }
+        // Offered only where there is somewhere to go from.
+        if !self.links_here().is_empty() {
+            panel = panel.button(action::LINKS, "Links on this page");
+        }
+        display::rotation(panel, self.display, self.showing())
+    }
+
+    /// Which way up the page was last laid out.
+    fn showing(&self) -> kobo_ui::Orientation {
+        if self.panel.width > self.panel.height {
+            kobo_ui::Orientation::Landscape
+        } else {
+            kobo_ui::Orientation::Portrait
+        }
     }
 
     /// Where this page points, each line a way there.
@@ -4294,6 +4797,7 @@ fn paginate(
     pictures: &BTreeMap<String, kobo_ui::TilePicture>,
     metrics: &kobo_ui::DisplayMetrics,
     area: ProseArea,
+    look: look::Look,
 ) -> (Vec<Vec<Piece>>, bool) {
     let mut pages: Vec<Vec<Piece>> = Vec::new();
     let mut page: Vec<Piece> = Vec::new();
@@ -4425,11 +4929,11 @@ fn paginate(
         // book's line spacing, so only prose may be charged for it.
         // Small type likewise: it is set solid, with air of its own.
         let line_percent = rich.filter(|_| !heading && !kind.is_small()).map(|rich| {
-            reading_line_percent(
+            look.line_percent(reading_line_percent(
                 rich.style.line_height_percent,
                 wrap_size.em_in(wrap_face),
                 natural_height,
-            )
+            ))
         });
         let height = if kind.is_small() {
             small_line(wrap_face)
@@ -4977,11 +5481,13 @@ fn paginate(
                     .unwrap_or(1)
                     .max(1);
                     let end = (placed + forced).min(lines.len());
-                    let text = rejoined(text, &lines, offsets.as_deref(), placed, end);
+                    let mut text = rejoined(text, &lines, offsets.as_deref(), placed, end);
                     let (spans, formulae, presentation) =
                         piece_presentation(rich, text.as_str(), &mut source_at);
                     let presentation =
                         fragment_presentation(presentation, placed == 0, end == lines.len());
+                    let presentation =
+                        set_as(look, kind, presentation, &mut text, end == lines.len());
                     let presentation = drawn_line_spacing(presentation, line_percent);
                     let presentation = hung_presentation(presentation, hung, placed == 0);
                     page.push(Piece {
@@ -5018,11 +5524,18 @@ fn paginate(
             if !page.is_empty() {
                 used += gap + seam;
             }
-            let text = rejoined(text, &lines, offsets.as_deref(), placed, placed + take);
+            let mut text = rejoined(text, &lines, offsets.as_deref(), placed, placed + take);
             let (spans, formulae, presentation) =
                 piece_presentation(rich, text.as_str(), &mut source_at);
             let presentation =
                 fragment_presentation(presentation, placed == 0, placed + take == lines.len());
+            let presentation = set_as(
+                look,
+                kind,
+                presentation,
+                &mut text,
+                placed + take == lines.len(),
+            );
             let presentation = drawn_line_spacing(presentation, line_percent);
             let presentation = collapsed_after(page.last(), presentation);
             let presentation = hung_presentation(presentation, hung, placed == 0);
@@ -5389,6 +5902,26 @@ fn paragraph_presentation(style: &kobo_doc::BlockStyle) -> kobo_ui::ParagraphPre
         first_line_indent_em: style.first_line_indent_em,
         ..kobo_ui::ParagraphPresentation::default()
     }
+}
+
+/// A piece of prose aligned the way the reader asked. A justified piece
+/// that the page cuts short ends in a space, which is how the toolkit knows
+/// its last line here is not the paragraph's and spreads it like the rest.
+fn set_as(
+    look: look::Look,
+    kind: Kind,
+    presentation: kobo_ui::ParagraphPresentation,
+    text: &mut String,
+    last: bool,
+) -> kobo_ui::ParagraphPresentation {
+    if kind != Kind::Body {
+        return presentation;
+    }
+    let presentation = look.aligned(presentation);
+    if !last && presentation.alignment == kobo_ui::ParagraphAlignment::Justify {
+        text.push(' ');
+    }
+    presentation
 }
 
 fn fragment_presentation(
@@ -6517,7 +7050,7 @@ mod tests {
         let reader = reader(40);
         let screen = reader.screen("Pride and Prejudice");
         let layout = screen.layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
-        let controls = kobo_sdk::action_id(action::CONTROLS);
+        let controls = kobo_sdk::action_id(action::TYPE);
         let found = layout
             .nodes
             .iter()
@@ -6530,6 +7063,30 @@ mod tests {
             ),
             Some(controls)
         );
+    }
+
+    /// The stock reader cleans the panel every so many pages, and pages in
+    /// dark mode are drawn dark. The clean goes with one page only.
+    #[test]
+    fn every_other_page_cleans_the_panel_and_dark_mode_rides_on_each_page() {
+        let mut reader = reader(40);
+        let shown = |reader: &Reader| reader.screen("A Book").page_turns.expect("a page");
+        reader.set_display(
+            display::Display {
+                every: 2,
+                dark: true,
+                ..display::Display::default()
+            },
+            false,
+        );
+        assert!(reader.forward());
+        assert!(!shown(&reader).clean, "one page turned is not yet two");
+        assert!(reader.forward());
+        let page = shown(&reader);
+        assert!(page.clean && page.dark);
+        assert!(!shown(&reader).clean, "the clean is for one page only");
+        assert!(reader.backward());
+        assert!(!shown(&reader).clean);
     }
 
     /// A reader wants to know how far through they are, and the stock reader
@@ -6578,10 +7135,10 @@ mod tests {
         let layout = short
             .screen("Short")
             .layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
-        assert!(!layout
-            .nodes
+        assert!(!layout.nodes.iter().any(|node| node
+            .text_lines
             .iter()
-            .any(|node| node.text_lines.iter().any(|line| line.starts_with("Page "))));
+            .any(|line| line.starts_with("Page ") && line.contains(" of "))));
     }
 
     /// The page is the words, down to the margin. A strip with the page number
@@ -6656,18 +7213,21 @@ mod tests {
         );
     }
 
-    /// A book that has never been read takes the level the room is already at.
-    /// Without this the panel opened saying nought per cent under a lit panel,
-    /// and the first step from it took the light somewhere nobody asked for.
+    /// A book takes the level the light is already at, whatever it was read
+    /// at before. Without this the panel opened saying nought per cent, or
+    /// the book's old level, under a panel lit to something else, and the
+    /// first step from it took the light somewhere nobody asked for.
     #[test]
-    fn a_book_with_no_setting_takes_the_light_the_device_is_at() {
+    fn a_book_takes_the_light_the_device_is_at() {
         let mut reader = reader(40);
         assert!(reader.light().is_none());
         assert!(reader.seed_light(35));
         assert_eq!(reader.light(), Some(35));
-        // A book that has been read before keeps what it was read at.
-        assert!(!reader.seed_light(90));
-        assert_eq!(reader.light(), Some(35));
+        assert!(!reader.seed_light(35), "the same reading changes nothing");
+        // A book that was read at another level still says the lamp's.
+        assert!(reader.seed_light(90));
+        assert_eq!(reader.light(), Some(90));
+        assert_eq!(reader.act(action::BRIGHTER, &panel()), Outcome::Light(100));
     }
 
     /// Opening the controls used to take their height out of the page, so the
@@ -6700,6 +7260,11 @@ mod tests {
         let whole = reader.page_count();
 
         reader.act(action::CONTROLS, &panel());
+        // The menu opens with the bar at the top as well, which holds the
+        // light and the type.
+        assert!(kobo_ui::bar_holds_open_panel(
+            &reader.screen("Pride and Prejudice")
+        ));
         let outcome = reader.act(action::FULL_PAGE, &panel());
         assert_eq!(
             outcome,
@@ -6733,35 +7298,50 @@ mod tests {
 
     #[test]
     fn the_controls_panel_carries_every_reading_control() {
+        // The stock reader's menu: the top bar's row, the bar along the foot
+        // and the page panel standing on it; then what the three dots open.
         let mut reader = reader(40);
-        reader.act(action::CONTROLS, &panel());
-        let screen = reader.screen("Pride and Prejudice");
-        let overlay = screen.overlay.as_ref().expect("a panel over the page");
-        let layout = screen.layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
-        for name in [action::BOOKMARK, action::HIGHLIGHTS, action::MARKING] {
-            let action = kobo_sdk::action_id(name);
+        for (open, names) in [
+            (
+                action::CONTROLS,
+                &[
+                    action::LIGHT,
+                    action::TYPE,
+                    action::SETTINGS,
+                    action::STATS,
+                    action::MORE,
+                    action::CONTENTS,
+                    action::HIGHLIGHTS,
+                    action::FIND,
+                    action::GO_TO,
+                ][..],
+            ),
+            (action::MORE, &[action::BOOKMARK, action::MARKING][..]),
+            (
+                action::SETTINGS,
+                &[turns::OPEN, action::FOOT, action::FULL_PAGE][..],
+            ),
+        ] {
+            reader.set_chrome(Chrome::Hidden, &panel());
+            reader.act(open, &panel());
+            let screen = reader.screen("Pride and Prejudice");
+            let layout = screen.layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+            for name in names {
+                let action = kobo_sdk::action_id(name);
+                assert!(
+                    layout
+                        .nodes
+                        .iter()
+                        .any(|node| node.kind.acts_on() == Some(action)),
+                    "{name} is not on the {open} menu"
+                );
+            }
             assert!(
-                layout.nodes.iter().any(|node| matches!(
-                    node.kind,
-                    kobo_ui::LayoutKind::Button(found, ..)
-                        | kobo_ui::LayoutKind::Cell(found, ..)
-                        | kobo_ui::LayoutKind::StepperControl(found, ..)
-                        | kobo_ui::LayoutKind::ChoiceOption(found, _)
-                    if found == action
-                )),
-                "{name} is not on the panel"
+                screen.validate(&panel()).is_empty(),
+                "{:?}",
+                screen.validate(&panel())
             );
         }
-        assert!(
-            matches!(overlay.kind, kobo_ui::OverlayKind::Popover { anchor }
-                if anchor == kobo_sdk::action_id(action::CONTROLS)),
-            "the panel is not attached to the control that opens it"
-        );
-        assert!(
-            screen.validate(&panel()).is_empty(),
-            "{:?}",
-            screen.validate(&panel())
-        );
     }
 
     /// Every control the two panels draw is one the reader answers.
@@ -6803,6 +7383,116 @@ mod tests {
         }
     }
 
+    /// The stock reader's type panel: the face, the line spacing, the
+    /// margins and the alignment, under the size. Set as wide apart, as far
+    /// in and as justified as they go, every page is still drawn to its last
+    /// word, the place is kept, and the panel fits at every text size.
+    #[test]
+    fn the_type_panel_sets_the_book_and_every_page_is_still_drawn_whole() {
+        let html = format!(
+            "<h2>A chapter</h2>{}",
+            "<p>The old man was dead and the night was still, and the lamp burned \
+              low over the floor where the boards had been lifted and laid back \
+              again with care, so that no eye could have told.</p>"
+                .repeat(30)
+        );
+        let panel = panel();
+        let mut reader = Reader::open(kobo_doc::html::parse(&html), Memory::default(), &panel);
+        while reader.page < 3 && reader.forward() {}
+        let before = reader.page_count();
+        let place = reader.memory().at;
+        reader.act(action::TYPE, &panel);
+        for name in [
+            look::APART,
+            look::APART,
+            look::APART,
+            look::APART,
+            look::WIDER,
+            look::WIDER,
+            look::WIDER,
+            &format!("{}2", look::ALIGN),
+        ] {
+            assert_eq!(reader.act(name, &panel), Outcome::Save, "{name}");
+        }
+        assert_eq!(
+            reader.look(),
+            look::Look {
+                spacing: 4,
+                margins: 3,
+                align: look::Align::Justify,
+                ..look::Look::default()
+            }
+        );
+        assert!(reader.page_count() > before, "the book was not set again");
+        assert!(
+            reader.memory().at.abs_diff(place) <= 1,
+            "the place was lost"
+        );
+        // Every row of the panel is laid out, and on the panel.
+        for scale in kobo_ui::TextScale::STEPS {
+            let sized = DisplayMetrics {
+                text_scale: scale,
+                ..panel
+            };
+            let screen = reader.screen("A Book");
+            let rows: Vec<kobo_ui::NodeId> = screen
+                .overlay
+                .as_ref()
+                .expect("the type panel")
+                .nodes
+                .iter()
+                .map(kobo_ui::Node::id)
+                .collect();
+            let layout = kobo_ui::with_text_scale(scale, || screen.layout_for(&sized));
+            for row in rows {
+                let laid: Vec<_> = layout.nodes.iter().filter(|node| node.id == row).collect();
+                assert!(
+                    !laid.is_empty(),
+                    "{row:?} was left off at {}%",
+                    scale.percent()
+                );
+                assert!(
+                    laid.iter()
+                        .all(|node| node.rect.y + node.rect.height <= sized.height),
+                    "{row:?} ran off the panel at {}%",
+                    scale.percent()
+                );
+            }
+        }
+        reader.set_chrome(Chrome::Hidden, &panel);
+        no_words_fall_off_a_page(&reader);
+        reader.go_to(0, &panel);
+        loop {
+            let screen = reader.screen("A Book");
+            assert_eq!(screen.page_turns.map(|turns| turns.inset), Some(3));
+            let last = screen
+                .nodes
+                .iter()
+                .filter_map(|node| match node {
+                    kobo_ui::Node::RichText { id, text, .. } => Some((*id, text.trim_end())),
+                    _ => None,
+                })
+                .last()
+                .expect("words on the page");
+            let ending: String = last.1.split(' ').last().unwrap_or_default().to_owned();
+            let drawn = screen
+                .layout_for(&panel)
+                .nodes
+                .iter()
+                .filter(|node| node.id == last.0)
+                .flat_map(|node| node.text_lines.clone())
+                .collect::<String>();
+            assert!(
+                drawn.trim_end().ends_with(&ending),
+                "page {} stops before \"{ending}\"",
+                reader.page
+            );
+            if !reader.forward() {
+                break;
+            }
+        }
+    }
+
     /// The panel steps the size a notch at a time and says where the reader
     /// has got to. Naming three sizes was one tap to any of them, which is
     /// worth something, but it fixed the range at three and stacked three
@@ -6810,7 +7500,7 @@ mod tests {
     #[test]
     fn the_size_is_stepped_a_notch_at_a_time_and_the_panel_says_where_it_is() {
         let mut reader = reader(40);
-        reader.act(action::CONTROLS, &panel());
+        reader.act(action::TYPE, &panel());
         assert_eq!(reader.scale(), TextScale::Default);
 
         let step_up = format!("{}{}", action::SIZE, TextScale::Medium.wire_value());
@@ -7180,13 +7870,44 @@ mod tests {
         let bare = reader.screen("Pride and Prejudice");
         assert!(bare.nav_bar.is_none(), "the plain reading page had a bar");
         assert!(bare.overlay.is_none(), "the plain reading page had a panel");
+        // The menu has the stock reader's bar along the foot, over the page
+        // only while it is open, and the page is not measured again for it.
+        let pages = reader.page_count();
         reader.set_chrome(Chrome::Controls, &panel());
         let asked = reader.screen("Pride and Prejudice");
+        assert!(asked.nav_bar.is_some(), "the menu had no bar at the foot");
+        assert!(asked.overlay.is_some(), "the menu did not open");
+        assert_eq!(reader.page_count(), pages, "opening the menu repaginated");
+        // The page panel stands on the bar, across the page, with no caret.
+        let layout = asked.layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let rect = |wanted: fn(&kobo_ui::LayoutKind) -> bool| {
+            layout
+                .nodes
+                .iter()
+                .find(|node| wanted(&node.kind))
+                .map(|node| node.rect)
+        };
+        let sheet = rect(|kind| *kind == kobo_ui::LayoutKind::Overlay).expect("a page panel");
+        let bar = rect(|kind| matches!(kind, kobo_ui::LayoutKind::ActionBarEntry(..)))
+            .expect("a bar at the foot");
+        assert!(sheet.y + sheet.height <= bar.y, "the panel covers the bar");
         assert!(
-            asked.nav_bar.is_none(),
-            "the controls took room off the page"
+            bar.y - (sheet.y + sheet.height) < bar.height,
+            "the panel floats off the bar"
         );
-        assert!(asked.overlay.is_some(), "the controls did not open");
+        assert!(rect(|kind| matches!(kind, kobo_ui::LayoutKind::OverlayCaret(_))).is_none());
+        // Every entry of the bar still answers under the panel, the one it
+        // hangs from too.
+        for name in [action::CONTENTS, action::HIGHLIGHTS, action::FIND] {
+            let entry = layout
+                .rect_of_action(kobo_sdk::action_id(name))
+                .expect("an entry");
+            assert_eq!(
+                layout.hit_test(entry.x + entry.width / 2, entry.y + entry.height / 2),
+                Some(kobo_sdk::action_id(name)),
+                "{name} does not answer under the panel"
+            );
+        }
     }
 
     #[test]
@@ -7627,14 +8348,12 @@ mod tests {
         let mut reader = reader(60);
         reader.set_chrome(Chrome::Controls, &panel());
         let screen = reader.screen("Pride and Prejudice");
-        let overlay = screen.overlay.as_ref().expect("a panel");
+        let layout = screen.layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
         assert!(
-            overlay.nodes.iter().any(|node| match node {
-                kobo_ui::Node::Grid { cells, .. } => cells
-                    .iter()
-                    .any(|cell| cell.action == kobo_sdk::action_id(action::HIGHLIGHTS)),
-                _ => false,
-            }),
+            layout
+                .nodes
+                .iter()
+                .any(|node| node.kind.acts_on() == Some(kobo_sdk::action_id(action::HIGHLIGHTS))),
             "there is no way from the book to the marks"
         );
     }
@@ -8349,6 +9068,7 @@ mod tests {
                     node.kind,
                     kobo_ui::LayoutKind::Text
                         | kobo_ui::LayoutKind::RichText(_)
+                        | kobo_ui::LayoutKind::Justified(..)
                         | kobo_ui::LayoutKind::Heading(_)
                 )
             })
@@ -8447,7 +9167,9 @@ mod tests {
             ..Document::default()
         };
         let panel = panel();
-        let reader = Reader::open(document, Memory::default(), &panel);
+        let mut reader = Reader::open(document, Memory::default(), &panel);
+        // The bare page, with no line under it, so the page runs to the foot.
+        reader.set_progress(Progress::NOTHING, &panel);
         assert!(
             reader.page_count() > 1,
             "the paragraph has to go on overleaf"
@@ -8527,15 +9249,19 @@ mod tests {
                  The quick brown fox jumps over the lazy dog and runs on again."
             )));
         }
-        let reader = Reader::open(
+        let panel = panel();
+        let mut reader = Reader::open(
             Document {
                 blocks,
                 rich,
                 ..Document::default()
             },
             Memory::default(),
-            &panel(),
+            &panel,
         );
+        // The bare page, as the headings were measured on it: the line under
+        // the page takes its own room.
+        reader.set_progress(Progress::NOTHING, &panel);
 
         no_words_fall_off_a_page(&reader);
         assert_eq!(
@@ -9407,31 +10133,42 @@ mod tests {
     }
 
     #[test]
+    fn the_more_menu_switches_auto_rotate_and_holds_the_page_either_way() {
+        let mut reader = reader(40);
+        reader.act(action::MORE, &panel());
+        let menu = |reader: &Reader| {
+            let screen = reader.screen("A book");
+            format!("{:?}", screen.overlay.expect("the menu is open").nodes)
+        };
+        assert!(menu(&reader).contains("Auto-rotate"));
+        assert!(menu(&reader).contains("Landscape"));
+        assert_eq!(reader.display().hold, display::Hold::Auto);
+        // Off holds the page the way it is drawn: portrait here.
+        reader.act(display::AUTO_ROTATE, &panel());
+        assert_eq!(reader.display().hold, display::Hold::Portrait);
+        reader.act(&format!("{}2", display::HOLD), &panel());
+        assert_eq!(reader.display().hold, display::Hold::Landscape);
+        reader.act(display::AUTO_ROTATE, &panel());
+        assert_eq!(reader.display().hold, display::Hold::Auto);
+        assert!(menu(&reader).contains("Auto-rotate"), "the menu stays open");
+    }
+
+    #[test]
     fn the_bookmark_control_shows_whether_this_page_is_bookmarked() {
         // The cell draws only its picture, so the state has to be in the
         // cell rather than in a label nobody sees.
-        let bookmark_cell = |reader: &Reader| {
+        let bookmarked = |reader: &Reader| {
             let screen = reader.screen("A book");
             let overlay = screen.overlay.expect("the controls are open");
-            overlay
-                .nodes
-                .iter()
-                .find_map(|node| match node {
-                    kobo_ui::Node::Grid { cells, .. } => cells
-                        .iter()
-                        .find(|cell| cell.action == kobo_sdk::action_id(action::BOOKMARK))
-                        .cloned(),
-                    _ => None,
-                })
-                .expect("a bookmark control")
+            format!("{:?}", overlay.nodes).contains("Remove bookmark")
         };
         let mut reader = reader(40);
-        reader.act(action::CONTROLS, &panel());
-        assert!(!bookmark_cell(&reader).selected);
+        reader.act(action::MORE, &panel());
+        assert!(!bookmarked(&reader));
         reader.act(action::BOOKMARK, &panel());
-        assert!(bookmark_cell(&reader).selected);
+        assert!(bookmarked(&reader));
         reader.act(action::BOOKMARK, &panel());
-        assert!(!bookmark_cell(&reader).selected);
+        assert!(!bookmarked(&reader));
     }
 }
 
@@ -9506,6 +10243,15 @@ mod article_tests {
             .screen("An article")
             .nodes
             .iter()
+            // The page's header and footer are the reader's, not the article's.
+            .filter(|node| {
+                !matches!(
+                    node,
+                    kobo_sdk::Node::Caption { .. }
+                        | kobo_sdk::Node::Flex { .. }
+                        | kobo_sdk::Node::Progress { .. }
+                )
+            })
             .map(|node| match node {
                 kobo_sdk::Node::Spacer { .. } => "space",
                 kobo_sdk::Node::Picture { .. } => "picture",
@@ -9636,9 +10382,9 @@ mod article_tests {
 
     #[test]
     fn a_picture_that_misses_the_foot_of_a_page_by_a_little_is_set_smaller_and_stays() {
-        // Twelve short paragraphs leave more than two thirds of the room a
-        // full plate wants and less than all of it.
-        let mut blocks = paragraphs(12);
+        // Ten short paragraphs leave more than two thirds of the room a
+        // full plate wants and less than all of it, under the page's header.
+        let mut blocks = paragraphs(10);
         blocks.push(plate("tall.jpg"));
         blocks.push(Block::Caption("A cathedral tower at dawn.".into()));
         blocks.push(Block::Paragraph("After.".into()));

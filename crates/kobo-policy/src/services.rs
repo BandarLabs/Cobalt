@@ -519,6 +519,10 @@ impl DeviceServices {
             | DeviceRequest::SetServerSecret { .. }
             | DeviceRequest::CheckSecrets { .. }
             | DeviceRequest::TypeText { .. }
+            // The device runtime keeps the dictionary folder; a host has none.
+            | DeviceRequest::ReadDictionaries
+            | DeviceRequest::InstallDictionary { .. }
+            | DeviceRequest::RemoveDictionary { .. }
             | DeviceRequest::ReadAppLink
             | DeviceRequest::BeginAppLink
             | DeviceRequest::PollAppLink
@@ -1115,12 +1119,17 @@ pub fn request_capability(request: &DeviceRequest) -> Option<Capability> {
         // installation the requester is already running from, so the network
         // permission is the one that governs it.
         DeviceRequest::Update { .. } => Capability::Network,
+        // A dictionary is downloaded from reader.dict, so installing one is
+        // network use like any other.
+        DeviceRequest::InstallDictionary { .. } => Capability::Network,
         DeviceRequest::ListInstalledApps
         | DeviceRequest::ReadAppCatalog
         | DeviceRequest::RefreshAppCatalog
         | DeviceRequest::InstallApp { .. }
         | DeviceRequest::UninstallApp { .. }
         | DeviceRequest::LookupWord { .. }
+        | DeviceRequest::ReadDictionaries
+        | DeviceRequest::RemoveDictionary { .. }
         | DeviceRequest::ReadAppLink
         | DeviceRequest::BeginAppLink
         | DeviceRequest::PollAppLink

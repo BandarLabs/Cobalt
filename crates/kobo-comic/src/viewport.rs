@@ -104,9 +104,13 @@ impl Viewport {
     /// Returns bounded crop or resampling errors. No full enlarged page is allocated.
     pub fn render(self, source: &Picture, target: (u32, u32)) -> Result<Picture, ImageError> {
         let (x, y, width, height) = self.crop((source.width(), source.height()), target)?;
+        if (x, y, width, height) == (0, 0, source.width(), source.height()) {
+            // The whole page is in view, which is nearly always: no copy of it.
+            return source.fit_page(target.0, target.1);
+        }
         source
             .crop(x, y, width, height)?
-            .fit_enlarging(target.0, target.1)
+            .fit_page(target.0, target.1)
     }
 }
 
@@ -136,8 +140,8 @@ pub fn spread(
     } else {
         (first, second)
     };
-    let left = left.fit_enlarging(width / 2, height)?;
-    let right = right.fit_enlarging(width - width / 2, height)?;
+    let left = left.fit_page(width / 2, height)?;
+    let right = right.fit_page(width - width / 2, height)?;
     let colour = left.colour().is_some() || right.colour().is_some();
     let channels = if colour { 3 } else { 1 };
     let mut pixels = vec![255; width as usize * height as usize * channels];

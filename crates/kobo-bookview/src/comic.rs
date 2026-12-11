@@ -1,11 +1,13 @@
 //! Shared comic reading controls. Apps own their shelves, imports and durable
 //! save acknowledgements; this view owns page navigation and presentation.
 
-use kobo_comic::{reader::Reader, viewport::Fit, ComicError};
+use kobo_comic::{profile, profile::Profiles, reader::Reader, viewport::Fit, ComicError};
+use kobo_read::{Measure, Pace, Progress};
 use kobo_sdk::{
     action_id, ActionId, Context, DisplayMetrics, Glyph, PictureHandle, Screen, ScreenBuilder,
     TilePicture, TileShape,
 };
+use std::time::Instant;
 
 const PAGE: PictureHandle = PictureHandle(2000);
 const THUMB_BASE: u32 = 2001;
@@ -13,6 +15,20 @@ const THUMB_BASE: u32 = 2001;
 /// end has nowhere further to go.
 const MIN_ZOOM: u16 = 100;
 const MAX_ZOOM: u16 = 400;
+/// A page of a comic, counted as this many characters, so the book reader's
+/// pace (characters a minute) times comics too: pages up for between a
+/// second and a half and forty seconds are learned from.
+// ponytail: one weight for every page; a text-heavy page reads slower than a
+// splash page, weigh by picture detail if times run wide.
+const PAGE_WEIGHT: u32 = 100;
+/// The header and footer choices of the Reading options: each count, its
+/// action at the head and at the foot.
+const PROGRESS_CHOICES: [(Measure, &str, &str); 4] = [
+    (Measure::Pages, "comic-head-pages", "comic-foot-pages"),
+    (Measure::Percent, "comic-head-percent", "comic-foot-percent"),
+    (Measure::Time, "comic-head-time", "comic-foot-time"),
+    (Measure::Off, "comic-head-off", "comic-foot-off"),
+];
 
 #[cfg(test)]
 #[path = "comic_tests.rs"]
@@ -22,8 +38,18 @@ mod tests;
 enum Mode {
     #[default]
     Page,
+    /// The stock reader's menu over the page: a bar of the pages along the
+    /// foot and the place in the comic standing on it.
+    Menu,
+    /// What the three dots in the bar open: the details and the way out.
+    More,
+    /// The settings, in tabs.
     Controls,
     Options,
+    /// What the header and footer say, and the bar.
+    Progress,
+    /// Where a tap turns the page, and what else does.
+    Turns,
     Details,
     Pan,
     Pages,
@@ -33,6 +59,10 @@ enum Mode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome {
     Changed,
+    /// A page of the whole comic that is not in this archive, counted from 0:
+    /// the owning app opens the part that holds it. Only for a view told its
+    /// place with [`ComicView::number_pages`].
+    Jump(usize),
     RetrySave,
     Exit,
     Elsewhere,
@@ -62,6 +92,34 @@ pub struct ComicView {
     /// typed on until the next key.
     jump_refused: Option<String>,
     save_state: SaveState,
+    /// The way the owner last turned, which is the way the next page is
+    /// drawn ahead: a manga is read the one way for pages together.
+    heading: bool,
+    /// How long recent turns took, stage by stage, newest last. Kept so the
+    /// owning app can save it where it can be read off the reader.
+    timings: std::collections::VecDeque<String>,
+    /// How comics are read, by profile; the one in use takes every change
+    /// made to the look of the page.
+    profiles: Profiles,
+    /// Whether the profiles changed since the owning app last kept them.
+    profiles_changed: bool,
+    /// Which part of the reading menu is open: page, layout or profile.
+    tab: usize,
+    /// Where this archive's first page falls in the whole comic, and how
+    /// many pages that has, when the archive is one part of a larger one.
+    numbering: Option<(usize, usize)>,
+    /// The front light, when the owning app offers it: brightness and, on a
+    /// light with a warm bank, warmth, each 0 to 100. [`None`] draws no light
+    /// button at all.
+    light: Option<(u8, Option<u8>)>,
+    /// Whether the light's popover is open.
+    light_open: bool,
+    /// How fast the owner reads comics, learned while this one is open, and
+    /// when the page on screen was turned to.
+    pace: Pace,
+    shown_at: Option<Instant>,
+    /// Where a tap turns the page, the same for every comic and book.
+    turn_style: kobo_ui::TurnStyle,
 }
 
 impl ComicView {
@@ -70,6 +128,22 @@ impl ComicView {
     /// # Errors
     /// Returns the bounded archive admission error.
     pub fn open(context: &mut Context, bytes: Vec<u8>, title: &str) -> Result<Self, ComicError> {
+        let mut view = Self::open_unpainted(context, bytes, title)?;
+        view.paint(context);
+        Ok(view)
+    }
+
+    /// Opens without drawing a page. A caller that is about to set colour or
+    /// restore a position, each of which draws, avoids drawing the page three
+    /// times (decode, resize and upload each time) before the reader sees one.
+    ///
+    /// # Errors
+    /// Returns the bounded archive admission error.
+    pub fn open_unpainted(
+        context: &mut Context,
+        bytes: Vec<u8>,
+        title: &str,
+    ) -> Result<Self, ComicError> {
         let reader = Reader::open(bytes)?;
         let title = reader
             .comic()
@@ -78,7 +152,7 @@ impl ComicView {
             .clone()
             .unwrap_or_else(|| title.to_owned());
         let notice = reader.comic().metadata.warning.clone();
-        let mut view = Self {
+        let view = Self {
             reader,
             title,
             metrics: context.metrics(),
@@ -91,9 +165,165 @@ impl ComicView {
             notice,
             jump_refused: None,
             save_state: SaveState::Saved,
+            heading: true,
+            timings: std::collections::VecDeque::new(),
+            profiles: Profiles::default(),
+            profiles_changed: false,
+            tab: 0,
+            numbering: None,
+            light: None,
+            light_open: false,
+            pace: Pace::default(),
+            shown_at: None,
+            turn_style: kobo_ui::TurnStyle::default(),
         };
-        view.paint(context);
         Ok(view)
+    }
+
+    /// Where a tap turns the page, as the owning app keeps it for every
+    /// comic and book.
+    pub const fn set_turn_style(&mut self, style: kobo_ui::TurnStyle) {
+        self.turn_style = style;
+    }
+
+    /// The page-turn settings, which the reader can change here.
+    #[must_use]
+    pub const fn turn_style(&self) -> kobo_ui::TurnStyle {
+        self.turn_style
+    }
+
+    /// The profiles the owning app kept. Their look is not put on the page:
+    /// the app does that to the memory it restores, before the one drawing.
+    pub fn use_profiles(&mut self, profiles: Profiles) {
+        self.profiles = profiles;
+    }
+
+    /// The profiles, when they changed since this was last asked, for the
+    /// owning app to keep.
+    pub fn take_profiles(&mut self) -> Option<Profiles> {
+        std::mem::take(&mut self.profiles_changed).then_some(self.profiles)
+    }
+
+    /// Puts a light button in the page's bar, opening brightness and warmth,
+    /// set to these. Only for an app that holds the front light capability:
+    /// the view sets the light itself.
+    pub fn offer_light(&mut self, brightness: u8, warmth: Option<u8>) {
+        self.light = Some((brightness.min(100), warmth.map(|w| w.min(100))));
+    }
+
+    /// The light's popover, on a page screen while it is open.
+    fn light_popover(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        let (Some((light, warmth)), true) = (self.light, self.light_open) else {
+            return screen;
+        };
+        screen.popover("comic-light", move |popover| {
+            let popover = popover
+                .stepper(
+                    format!("Brightness {light}%"),
+                    "comic-light-dim",
+                    Glyph::Minus,
+                    "comic-light-brighten",
+                    Glyph::Plus,
+                )
+                .stepper_ends(light > 0, light < 100);
+            match warmth {
+                Some(warmth) => popover
+                    .stepper(
+                        format!("Warmth {warmth}%"),
+                        "comic-light-cooler",
+                        Glyph::Minus,
+                        "comic-light-warmer",
+                        Glyph::Plus,
+                    )
+                    .stepper_ends(warmth > 0, warmth < 100),
+                None => popover,
+            }
+        })
+    }
+
+    /// A tap meant for the light, if it was one: the button, the steppers,
+    /// and the tap outside the open popover that closes it.
+    fn light_action(&mut self, context: &mut Context, action: ActionId) -> Option<Outcome> {
+        let (light, warmth) = self.light?;
+        if action == action_id("comic-light") {
+            self.light_open = !self.light_open;
+            return Some(Outcome::Changed);
+        }
+        // The runtime set the light from the edge of the page: kept, and said
+        // back to the device so the owning app hears the level as it always
+        // does.
+        if let Some(level) = (0..=100).find(|level| action == kobo_ui::light_level_action(*level)) {
+            context.device().set_frontlight(level);
+            self.light = Some((level, warmth));
+            return Some(Outcome::Changed);
+        }
+        if !self.light_open {
+            return None;
+        }
+        let step = |value: u8, up: bool| {
+            if up {
+                (value / 10 * 10 + 10).min(100)
+            } else {
+                value.saturating_sub(1) / 10 * 10
+            }
+        };
+        if action == action_id("comic-light-dim") || action == action_id("comic-light-brighten") {
+            let level = step(light, action == action_id("comic-light-brighten"));
+            context.device().set_frontlight(level);
+            self.light = Some((level, warmth));
+        } else if let (Some(warm), true) = (
+            warmth,
+            action == action_id("comic-light-cooler") || action == action_id("comic-light-warmer"),
+        ) {
+            let level = step(warm, action == action_id("comic-light-warmer"));
+            context.device().set_warmth(level);
+            self.light = Some((light, Some(level)));
+        } else {
+            // Anything else closes it; a tap outside, which is back, does
+            // only that.
+            self.light_open = false;
+            if action != ActionId::BACK {
+                return None;
+            }
+        }
+        Some(Outcome::Changed)
+    }
+
+    /// Numbers the pages as part of a larger comic: this archive's first
+    /// page is page `first` (from 0) of `of`. A comic fetched in parts said
+    /// "Page 3 of 30" of the part, not where the reader was in the book.
+    pub fn number_pages(&mut self, first: usize, of: usize) {
+        self.numbering = Some((first, of.max(first + self.reader.comic().pages.len())));
+    }
+
+    /// The page a page of this archive is in the whole comic, and how many
+    /// pages there are.
+    fn numbered(&self, page: usize) -> (usize, usize) {
+        let (first, of) = self
+            .numbering
+            .unwrap_or((0, self.reader.comic().pages.len()));
+        (first + page + 1, of)
+    }
+
+    /// Where this archive starts in the whole comic, and how many pages it has.
+    fn span(&self) -> (usize, usize) {
+        (
+            self.numbering.map_or(0, |(first, _)| first),
+            self.numbered(0).1,
+        )
+    }
+
+    /// Keeps the look of the page in the profile in use.
+    fn remember_look(&mut self) {
+        let look = profile::Look::of(self.reader.memory());
+        if self.profiles.remember(look) {
+            self.profiles_changed = true;
+        }
+    }
+
+    /// Chooses colour for the pages to come, drawing nothing yet.
+    pub fn use_colour(&mut self, supported: bool) {
+        self.reader.set_colour(supported);
     }
     #[must_use]
     pub const fn reader(&self) -> &Reader {
@@ -162,18 +392,11 @@ impl ComicView {
     fn position(&self) -> String {
         let visible = self.reader.visible_pages(self.target_without_header());
         let position = if visible.len() == 2 {
-            format!(
-                "Pages {}–{} of {}",
-                visible[0] + 1,
-                visible[1] + 1,
-                self.reader.comic().pages.len()
-            )
+            let ((left, of), (right, _)) = (self.numbered(visible[0]), self.numbered(visible[1]));
+            format!("Pages {left}–{right} of {of}")
         } else {
-            format!(
-                "Page {} of {}",
-                self.reader.memory().page + 1,
-                self.reader.comic().pages.len()
-            )
+            let (page, of) = self.numbered(self.reader.memory().page);
+            format!("Page {page} of {of}")
         };
         match self.save_state {
             SaveState::Saved => position,
@@ -183,20 +406,129 @@ impl ComicView {
     }
 
     fn page_header(&self) -> ScreenBuilder {
-        let screen = ScreenBuilder::new("comic-page")
+        let mut screen = ScreenBuilder::new("comic-page")
             .top_bar(&self.title)
-            .top_bar_action("comic-controls", "Reading")
+            // The stock reader's row, right to left: the rest, the settings,
+            // the light and the turn of the panel.
+            .top_bar_glyph("comic-more", "More", Glyph::More)
+            .top_bar_glyph("comic-settings", "Settings", Glyph::Settings)
             .reading(true)
             .owns_back(true);
+        if self.light.is_some() {
+            screen = screen.top_bar_glyph("comic-light", "Light", Glyph::Light);
+        }
+        screen = screen.top_bar_glyph("comic-rotate", "Rotate", Glyph::Refresh);
         // On a page that has the panel the position moves to the controls,
         // a tap in the middle away: a caption above the art pushed it down
         // the panel. A position that could not be saved is still said here,
         // because that is something the reader needs to know unasked.
-        if self.full_page() && self.save_state != SaveState::Failed {
+        // A header or footer says the position instead.
+        let progress = self.progress();
+        if let Some(line) = self.progress_line(progress.head, progress.clock) {
+            screen = screen.caption(line);
+        }
+        let said = progress.head != Measure::Off || progress.foot != Measure::Off;
+        if (self.full_page() || said) && self.save_state != SaveState::Failed {
             screen
         } else {
             screen.secondary(self.position())
         }
+    }
+
+    /// What the header and footer say and whether the bar is drawn. A comic
+    /// kept before there was a header said its place in one line under the
+    /// page, in the style a tap on it had stepped to.
+    fn progress(&self) -> Progress {
+        let kept = self.reader.memory().foot;
+        let foot = |foot| Progress {
+            foot,
+            ..Progress::NOTHING
+        };
+        match kept {
+            0 => Progress::NOTHING,
+            1 => foot(Measure::Pages),
+            2 => foot(Measure::Percent),
+            3 => Progress {
+                bar: true,
+                ..foot(Measure::Pages)
+            },
+            _ => Progress::from_bits(kept),
+        }
+    }
+
+    fn set_progress(&mut self, progress: Progress) {
+        self.reader.memory_mut().foot = progress.bits();
+    }
+
+    /// The comic's name and where the reader is in it, counted as `measure`
+    /// asks: the header or the footer. A comic has no chapters, so both
+    /// count the whole comic, as the stock reader does for a book without
+    /// them. The time of day follows when `clock` asks.
+    fn progress_line(&self, measure: Measure, clock: bool) -> Option<String> {
+        let (page, of) = self.numbered(self.reader.memory().page);
+        if of <= 1 {
+            return None;
+        }
+        let count = match measure {
+            Measure::Off => return None,
+            Measure::Pages => match self
+                .reader
+                .visible_pages(self.target_without_header())
+                .as_slice()
+            {
+                [left, right] => format!(
+                    "{}\u{2013}{} of {of}",
+                    self.numbered(*left).0,
+                    self.numbered(*right).0
+                ),
+                _ => format!("{page} of {of}"),
+            },
+            Measure::Percent => format!("{}%", page * 100 / of),
+            Measure::Time => match self.pace.characters_a_minute() {
+                Some(rate) => {
+                    let left = u32::try_from(of + 1 - page)
+                        .unwrap_or(u32::MAX)
+                        .saturating_mul(PAGE_WEIGHT);
+                    format!(
+                        "{} left",
+                        kobo_read::time_to_read(left.div_ceil(rate.max(1)))
+                    )
+                }
+                None => "Timing your reading\u{2026}".to_owned(),
+            },
+        };
+        let count = match clock.then(kobo_read::clock_now).flatten() {
+            Some(time) => format!("{count} \u{b7} {time}"),
+            None => count,
+        };
+        let width = self.metrics.width - 2 * self.metrics.screen_margin();
+        kobo_read::caption_line(&self.title, &count, |line| {
+            kobo_ui::with_text_scale(self.metrics.text_scale, || {
+                kobo_ui::wrap_text_in(line, width, kobo_ui::FontSize::Note, kobo_ui::Face::Text)
+                    .len()
+                    == 1
+            })
+        })
+    }
+
+    /// The line under the page, in the style a tap on it stepped to, pushed
+    /// to the foot when `fill`. Measured without the fill, which would
+    /// count the whole page as taken.
+    fn with_foot(&self, screen: ScreenBuilder, fill: bool) -> ScreenBuilder {
+        let progress = self.progress();
+        let line = self.progress_line(progress.foot, false);
+        if line.is_none() && !progress.bar {
+            return screen;
+        }
+        let mut screen = if fill { screen.fill() } else { screen };
+        if let Some(line) = line {
+            screen = screen.caption(line);
+        }
+        if progress.bar {
+            let (page, of) = self.numbered(self.reader.memory().page);
+            screen = screen.progress(u8::try_from(page * 100 / of.max(1)).unwrap_or(100));
+        }
+        screen
     }
     fn target_without_header(&self) -> (u32, u32) {
         (
@@ -221,7 +553,8 @@ impl ComicView {
         // Moving the page puts its controls under it whatever the page was
         // asked for, so they are measured in; a full page sized for the
         // whole panel pushed them off it.
-        if self.full_page() && self.mode != Mode::Pan {
+        let alone = self.full_page() && self.mode != Mode::Pan;
+        if alone && self.progress() == Progress::NOTHING {
             return self.target_without_header();
         }
         let mut header = self.page_header();
@@ -230,8 +563,10 @@ impl ComicView {
                 .buttons([("comic-left", "Left"), ("comic-right", "Right")])
                 .buttons([("comic-up", "Up"), ("comic-down", "Down")])
                 .bottom_action("comic-read", "Read");
+        } else {
+            header = self.with_foot(header, false);
         }
-        let screen = header.build();
+        let screen = header.build().with_auto_hidden_top_bar(alone);
         let layout = screen.layout_with(&self.metrics, &measured_chrome(&screen));
         (
             u32::try_from(layout.content.width.max(1)).unwrap_or(1),
@@ -247,74 +582,168 @@ impl ComicView {
 
     /// The reading controls, with the name of each group when `named`, and
     /// the three groups side by side when `columns`.
-    fn controls(&self, named: bool, columns: bool) -> Screen {
+    /// The reading menu: the page, then tabs for where in the comic, how the
+    /// page is laid out, and which profile it is read with. `preview` is the
+    /// most the page may take, in millimetres, and 0 leaves it out. `paired`
+    /// sets the layout choices two to a row, for a panel held sideways.
+    #[allow(clippy::too_many_lines, reason = "one tabbed menu, built in one place")]
+    /// The stock reader's menu over the page: the pages and a way to one
+    /// along the foot, and where the comic is standing on them.
+    fn menu(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        let (at, of) = self.numbered(self.reader.memory().page);
+        let read = u8::try_from(at.saturating_mul(100) / of.max(1))
+            .unwrap_or(100)
+            .min(100);
+        screen
+            .action_bar_marked([
+                ("comic-pages", "All pages", Some(Glyph::Grid)),
+                ("comic-jump", "Go to page", Some(Glyph::Book)),
+            ])
+            .popover("comic-pages", move |panel| {
+                panel
+                    .stepper(
+                        self.position(),
+                        "comic-previous",
+                        Glyph::Previous,
+                        "comic-next",
+                        Glyph::Next,
+                    )
+                    .stepper_ends(at > 1, at < of)
+                    .stepper_track(read)
+            })
+    }
+
+    fn controls(&self, preview: u16, paired: bool) -> Screen {
         let memory = self.reader.memory();
-        let zoom = memory.viewport.zoom();
-        let fit = usize::from(memory.viewport.fit != Fit::Page);
-        let section = move |screen: ScreenBuilder, name: &str| {
-            if named {
-                screen.section(name)
-            } else {
-                screen
-            }
-        };
-        let page_size = move |screen: ScreenBuilder| {
-            section(screen, "Page size")
-                .segmented(
-                    fit,
-                    [
-                        ("comic-fit-page", "Fit page"),
-                        ("comic-fit-width", "Fit width"),
-                    ],
-                )
-                .stepper(
-                    format!("Zoom {zoom}%"),
-                    "comic-zoom-out",
-                    Glyph::Minus,
-                    "comic-zoom-in",
-                    Glyph::Plus,
-                )
-                .stepper_ends(zoom > MIN_ZOOM, zoom < MAX_ZOOM)
-        };
         let mut screen = ScreenBuilder::new("comic-controls")
             .top_bar("Reading")
-            .owns_back(true)
-            .secondary(self.position());
+            .top_bar_action("comic-close", "Close comic")
+            .owns_back(true);
         if self.notice.is_some() {
             screen = screen.top_bar_action("comic-details", "Details");
         }
-        let screen = if columns {
-            // Held sideways the panel is too short for the groups one under
-            // another, and Move page and Reading options, the way to turn
-            // the page back, fell off its foot. Side by side they all fit.
-            type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
-            let slots: [(kobo_sdk::SlotWidth, Slot); 3] = [
-                (kobo_sdk::SlotWidth::Fill, Box::new(page_size)),
-                (
-                    kobo_sdk::SlotWidth::Fill,
-                    Box::new(move |slot| {
-                        section(slot, "Pages")
-                            .button("comic-pages", "All pages")
-                            .button("comic-jump", "Go to page")
+        if let (Some(picture), true) = (self.picture, preview > 0) {
+            screen = screen.unframed_picture(picture, preview);
+        }
+        screen = screen.tabs(
+            self.tab,
+            [
+                ("comic-tab-0", "Reading"),
+                ("comic-tab-1", "Layout"),
+                ("comic-tab-2", "Profile"),
+            ],
+        );
+        screen = match self.tab {
+            1 => {
+                type Part = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
+                let zoom = memory.viewport.zoom();
+                let (rtl, spreads, width, alone) = (
+                    usize::from(memory.right_to_left),
+                    usize::from(memory.spreads),
+                    usize::from(memory.viewport.fit != Fit::Page),
+                    usize::from(memory.full_page),
+                );
+                let smooth = usize::from(memory.smooth);
+                let mut parts: Vec<Part> = vec![
+                    Box::new(move |s: ScreenBuilder| {
+                        s.segmented(
+                            rtl,
+                            [
+                                ("comic-ltr", "Left to right"),
+                                ("comic-rtl", "Right to left"),
+                            ],
+                        )
                     }),
-                ),
-                (
-                    kobo_sdk::SlotWidth::Fill,
-                    Box::new(move |slot| {
-                        section(slot, "View")
-                            .button("comic-pan", "Move page")
-                            .button("comic-options", "Reading options")
+                    Box::new(move |s: ScreenBuilder| {
+                        s.segmented(
+                            spreads,
+                            [("comic-single", "One page"), ("comic-two", "Two pages")],
+                        )
                     }),
-                ),
-            ];
-            screen.band(kobo_sdk::BandAlign::Top, slots)
-        } else {
-            let screen = section(page_size(screen), "Pages")
-                .buttons([("comic-pages", "All pages"), ("comic-jump", "Go to page")]);
-            section(screen, "View").buttons([
-                ("comic-pan", "Move page"),
-                ("comic-options", "Reading options"),
-            ])
+                    Box::new(move |s: ScreenBuilder| {
+                        s.segmented(
+                            width,
+                            [
+                                ("comic-fit-page", "Fit page"),
+                                ("comic-fit-width", "Fit width"),
+                            ],
+                        )
+                    }),
+                    Box::new(move |s: ScreenBuilder| {
+                        s.segmented(
+                            alone,
+                            [("comic-bar", "With bar"), ("comic-alone", "Page alone")],
+                        )
+                    }),
+                    Box::new(move |s: ScreenBuilder| {
+                        s.stepper(
+                            format!("Zoom {zoom}%"),
+                            "comic-zoom-out",
+                            Glyph::Minus,
+                            "comic-zoom-in",
+                            Glyph::Plus,
+                        )
+                        .stepper_ends(zoom > MIN_ZOOM, zoom < MAX_ZOOM)
+                    }),
+                    Box::new(|s: ScreenBuilder| {
+                        s.buttons([("comic-pan", "Move page"), ("comic-rotate", "Rotate")])
+                    }),
+                ];
+                // Only a colour panel has a filter to make rainbows of fine
+                // screentones, so only there is there a choice to offer.
+                if self.reader.colour() {
+                    parts.insert(
+                        4,
+                        Box::new(move |s: ScreenBuilder| {
+                            s.segmented(
+                                smooth,
+                                [
+                                    ("comic-sharp", "Sharp tones"),
+                                    ("comic-smooth", "Smooth tones"),
+                                ],
+                            )
+                        }),
+                    );
+                }
+                if paired {
+                    let mut parts = parts.into_iter();
+                    let mut screen = screen;
+                    while let Some(left) = parts.next() {
+                        screen = match parts.next() {
+                            Some(right) => screen.band(
+                                kobo_sdk::BandAlign::Top,
+                                [
+                                    (kobo_sdk::SlotWidth::Fill, left),
+                                    (kobo_sdk::SlotWidth::Fill, right),
+                                ],
+                            ),
+                            None => left(screen),
+                        };
+                    }
+                    screen
+                } else {
+                    parts.into_iter().fold(screen, |screen, part| part(screen))
+                }
+            }
+            2 => screen
+                .segmented(
+                    self.profiles.active,
+                    profile::NAMES
+                        .iter()
+                        .enumerate()
+                        .map(|(n, name)| (format!("comic-profile-{n}"), *name)),
+                )
+                .secondary(
+                    "What you change while reading is kept in this profile, \
+                     and the next comic opens with it.",
+                )
+                .button("comic-profile-reset", "Reset this profile"),
+            // Where the comic is and how to go elsewhere is the menu over the
+            // page now, as in the stock reader.
+            _ => screen.buttons([
+                ("comic-progress", "Header and footer"),
+                (kobo_read::turns::OPEN, "Page turns"),
+            ]),
         };
         screen
             .bottom_action(
@@ -339,7 +768,7 @@ impl ComicView {
     )]
     pub fn screen(&self) -> Screen {
         match self.mode {
-            Mode::Page | Mode::Pan => {
+            Mode::Page | Mode::Pan | Mode::Menu | Mode::More => {
                 let mut screen = self.page_header();
                 if let Some(picture) = self.picture {
                     let max_mm = u16::try_from(
@@ -350,7 +779,10 @@ impl ComicView {
                                 * 10),
                     )
                     .unwrap_or(u16::MAX);
-                    screen = if self.full_page() && self.mode != Mode::Pan {
+                    screen = if self.full_page()
+                        && self.mode != Mode::Pan
+                        && self.progress() == Progress::NOTHING
+                    {
                         screen.full_bleed_picture(picture, max_mm)
                     } else {
                         screen.unframed_picture(picture, max_mm)
@@ -372,11 +804,31 @@ impl ComicView {
                 } else {
                     ("comic-previous", "comic-next")
                 };
-                screen
+                let screen = match self.mode {
+                    Mode::Menu => self.menu(screen),
+                    Mode::More => screen.popover("comic-more", |more| {
+                        let more = if self.notice.is_some() {
+                            more.button("comic-details", "Details")
+                        } else {
+                            more
+                        };
+                        more.button("comic-close", "Close comic")
+                    }),
+                    _ => screen,
+                };
+                self.light_popover(self.with_foot(screen, true))
                     .page_turns(previous, next)
                     .reading_menu("comic-controls")
+                    .turn_style(self.turn_style)
+                    .edge_light()
+                    // The strip at the foot steps the line under the page.
+                    .reading_foot("comic-foot")
                     .build()
-                    .with_auto_hidden_top_bar(self.full_page())
+                    // Kept up while the light is open, so the popover has the
+                    // button it hangs from.
+                    .with_auto_hidden_top_bar(
+                        self.full_page() && !self.light_open && self.mode == Mode::Page,
+                    )
             }
             // Grouped by what each control is for: how large the page is
             // drawn, which page it is, and how the comic is read. Eight equal
@@ -386,18 +838,19 @@ impl ComicView {
             // set apart, at the foot. Where the panel is too short for the
             // group names, held sideways at the larger text sizes, the groups
             // keep their order and lose their names.
+            // The page above, smaller, and the menu under it: as large a page
+            // as leaves the menu room, and none at all when nothing else fits.
             Mode::Controls => {
-                let shapes = [(true, false), (false, false), (true, true), (false, true)];
                 let fits = |screen: &Screen| {
                     !screen
                         .diagnostics(&self.metrics, &measured_chrome(screen))
                         .has_errors()
                 };
-                shapes
-                    .iter()
-                    .map(|&(named, columns)| self.controls(named, columns))
+                [(70, false), (55, false), (40, false), (0, false), (0, true)]
+                    .into_iter()
+                    .map(|(preview, paired)| self.controls(preview, paired))
                     .find(fits)
-                    .unwrap_or_else(|| self.controls(false, true))
+                    .unwrap_or_else(|| self.controls(0, true))
             }
             Mode::Details => ScreenBuilder::new("comic-details")
                 .top_bar("Comic details")
@@ -408,6 +861,62 @@ impl ComicView {
             // Each setting is a switch that says what it is and shows
             // whether it is on. Buttons named after the current state read as
             // the thing a tap would do, which was the opposite.
+            // The stock reader's Reading progress: what the header and the
+            // footer count, and the bar.
+            Mode::Turns => {
+                let mut screen =
+                    kobo_read::turns::screen("comic-turns", &self.title, self.turn_style);
+                screen.owns_back = true;
+                screen
+            }
+            Mode::Progress => {
+                let progress = self.progress();
+                let selected = |measure: Measure| {
+                    PROGRESS_CHOICES
+                        .iter()
+                        .position(|choice| choice.0 == measure)
+                        .unwrap_or(0)
+                };
+                let labels = Measure::CHOICES.map(|(_, _, _, label)| label);
+                let mut screen = ScreenBuilder::new("comic-progress")
+                    .top_bar("Reading progress")
+                    .owns_back(true)
+                    .section("Header")
+                    .toggle(
+                        "comic-head-shown",
+                        "Show header",
+                        "Where you are in the comic, over the page.",
+                        progress.head != Measure::Off,
+                    );
+                if progress.head != Measure::Off {
+                    screen = screen
+                        .segmented(
+                            selected(progress.head),
+                            PROGRESS_CHOICES[..3]
+                                .iter()
+                                .zip(labels)
+                                .map(|(&(_, head, _), label)| (head, label)),
+                        )
+                        .toggle("comic-head-clock", "Clock", "", progress.clock);
+                }
+                screen
+                    .section("Footer")
+                    .segmented(
+                        selected(progress.foot),
+                        PROGRESS_CHOICES
+                            .iter()
+                            .zip(labels)
+                            .map(|(&(_, _, foot), label)| (foot, label)),
+                    )
+                    .toggle(
+                        "comic-progress-bar",
+                        "Progress bar",
+                        "A bar along the foot of the page that fills as you read",
+                        progress.bar,
+                    )
+                    .bottom_action("comic-read", "Read")
+                    .build()
+            }
             Mode::Options => {
                 let memory = self.reader.memory();
                 ScreenBuilder::new("comic-options")
@@ -443,7 +952,7 @@ impl ComicView {
                     (0..self.previews.len()).map(|index| {
                         (
                             format!("comic-page-{index}"),
-                            format!("Page {}", self.preview_start + index + 1),
+                            format!("Page {}", self.numbered(self.preview_start + index).0),
                             Glyph::Book,
                             self.previews[index],
                         )
@@ -452,11 +961,16 @@ impl ComicView {
                 .band(
                     kobo_sdk::BandAlign::Middle,
                     [
-                        ("comic-thumbs-previous", "Previous", self.preview_start > 0),
+                        // Past either end of this part is the part beside it.
+                        (
+                            "comic-thumbs-previous",
+                            "Previous",
+                            self.preview_start > 0 || self.span().0 > 0,
+                        ),
                         (
                             "comic-thumbs-next",
                             "Next",
-                            self.preview_start + self.thumbs() < self.reader.comic().pages.len(),
+                            self.numbered(self.preview_start + self.thumbs() - 1).0 < self.span().1,
                         ),
                     ]
                     .map(|(name, label, enabled)| {
@@ -484,10 +998,7 @@ impl ComicView {
                     }
                     None => screen,
                 })
-                .secondary(format!(
-                    "Enter a page from 1 to {}",
-                    self.reader.comic().pages.len()
-                ))
+                .secondary(format!("Enter a page from 1 to {}", self.span().1))
                 .heading(if self.number.is_empty() {
                     "Page number".into()
                 } else {
@@ -514,9 +1025,27 @@ impl ComicView {
 
     fn paint(&mut self, context: &mut Context) {
         let target = self.target();
+        let started = std::time::Instant::now();
+        let _ = self.reader.take_decode_time();
         match self.reader.render(target) {
             Ok(picture) => {
+                let rendered = started.elapsed();
+                let decoded = self.reader.take_decode_time();
+                let (width, height, colour) = (
+                    picture.width(),
+                    picture.height(),
+                    picture.colour().is_some(),
+                );
                 self.picture = put_page(context, PAGE, picture);
+                self.note(format!(
+                    "paint p{} ahead={} decode={}ms draw={}ms put={}ms {width}x{height}{}",
+                    self.reader.memory().page + 1,
+                    self.reader.last_was_ahead(),
+                    decoded.as_millis(),
+                    rendered.saturating_sub(decoded).as_millis(),
+                    started.elapsed().saturating_sub(rendered).as_millis(),
+                    if colour { " colour" } else { " grey" },
+                ));
                 if self.picture.is_none() {
                     self.notice = Some(
                         "There is not enough picture memory. Close and reopen this comic.".into(),
@@ -560,9 +1089,71 @@ impl ComicView {
         }
     }
 
+    /// Draws the page the next turn will show while the owner is still on this
+    /// one, so the turn does not wait for it. True when a page was drawn.
+    pub fn prefetch(&mut self) -> bool {
+        if self.mode != Mode::Page {
+            return false;
+        }
+        let started = std::time::Instant::now();
+        let _ = self.reader.take_decode_time();
+        let drawn = self
+            .reader
+            .prefetch(self.heading, self.target())
+            .unwrap_or(false);
+        if drawn {
+            let decoded = self.reader.take_decode_time();
+            self.note(format!(
+                "ahead decode={}ms draw={}ms",
+                decoded.as_millis(),
+                started.elapsed().saturating_sub(decoded).as_millis()
+            ));
+        }
+        drawn
+    }
+
+    fn note(&mut self, line: String) {
+        if self.timings.len() >= 60 {
+            self.timings.pop_front();
+        }
+        self.timings.push_back(line);
+    }
+
+    /// Recent timings, one line each, for the owning app to keep.
+    #[must_use]
+    pub fn timings(&self) -> String {
+        self.timings
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
+    /// Adds a line of the owning app's own to the timings.
+    pub fn note_timing(&mut self, line: String) {
+        self.note(line);
+    }
+
     pub fn turn(&mut self, context: &mut Context, forward: bool) -> bool {
+        self.heading = forward;
+        let pages = self
+            .reader
+            .visible_pages(self.target_without_header())
+            .len()
+            .max(1);
         let changed = self.reader.turn(forward, self.target());
         if changed {
+            // How long the pages turned from were up says how fast the owner
+            // reads, as a book's pages do.
+            let now = Instant::now();
+            if let (true, Some(shown)) = (forward, self.shown_at) {
+                let millis =
+                    u64::try_from(now.duration_since(shown).as_millis()).unwrap_or(u64::MAX);
+                let weight = u32::try_from(pages)
+                    .unwrap_or(1)
+                    .saturating_mul(PAGE_WEIGHT);
+                self.pace.took(weight, millis);
+            }
+            self.shown_at = Some(now);
             self.notice = None;
             self.paint(context);
         }
@@ -577,23 +1168,32 @@ impl ComicView {
         } else if action == action_id("comic-delete") {
             self.number.pop();
         } else if action == action_id("comic-go") {
-            if let Some(page) = self
+            // Numbered in the whole comic: a page in another part is the
+            // owning app's to open.
+            let (first, total) = self.span();
+            let here = first..first + self.reader.comic().pages.len();
+            match self
                 .number
                 .parse::<usize>()
                 .ok()
                 .and_then(|n| n.checked_sub(1))
-                .filter(|&n| n < self.reader.comic().pages.len())
+                .filter(|&n| n < total)
             {
-                self.reader.jump(page);
-                self.mode = Mode::Page;
-                self.notice = None;
-                self.paint(context);
-            } else {
-                self.jump_refused = Some(format!(
-                    "Choose a page from 1 to {}.",
-                    self.reader.comic().pages.len()
-                ));
-                self.number.clear();
+                Some(page) if here.contains(&page) => {
+                    self.reader.jump(page - first);
+                    self.mode = Mode::Page;
+                    self.notice = None;
+                    self.paint(context);
+                }
+                Some(page) => {
+                    self.mode = Mode::Page;
+                    self.number.clear();
+                    return Outcome::Jump(page);
+                }
+                None => {
+                    self.jump_refused = Some(format!("Choose a page from 1 to {total}."));
+                    self.number.clear();
+                }
             }
             return Outcome::Changed;
         } else {
@@ -611,6 +1211,14 @@ impl ComicView {
         if action == action_id("comic-save-retry") && self.save_state == SaveState::Failed {
             return Outcome::RetrySave;
         }
+        if matches!(self.mode, Mode::Menu | Mode::More) && action == action_id("comic-light") {
+            self.mode = Mode::Page;
+        }
+        if self.mode == Mode::Page {
+            if let Some(outcome) = self.light_action(context, action) {
+                return outcome;
+            }
+        }
         if action == ActionId::BACK {
             if self.mode == Mode::Page {
                 return Outcome::Exit;
@@ -618,6 +1226,10 @@ impl ComicView {
             self.mode = Mode::Page;
             self.paint(context);
             return Outcome::Changed;
+        }
+        // The way out from the controls: the page has no back button of its own.
+        if action == action_id("comic-close") {
+            return Outcome::Exit;
         }
         if self.mode == Mode::Jump {
             return self.jump_action(context, action);
@@ -633,6 +1245,8 @@ impl ComicView {
         }
         let name = [
             "comic-controls",
+            "comic-more",
+            "comic-settings",
             "comic-options",
             "comic-details",
             "comic-pan",
@@ -655,15 +1269,89 @@ impl ComicView {
             "comic-previous",
             "comic-thumbs-next",
             "comic-thumbs-previous",
+            "comic-ltr",
+            "comic-rtl",
+            "comic-single",
+            "comic-two",
+            "comic-bar",
+            "comic-alone",
+            "comic-profile-reset",
+            "comic-sharp",
+            "comic-smooth",
+            "comic-foot",
+            "comic-progress",
+            "comic-progress-bar",
+            "comic-head-shown",
+            "comic-head-clock",
         ]
         .into_iter()
         .find(|name| action_id(name) == action);
+        // The header and footer choices of the Reading options.
+        if let Some(&(measure, head, _)) = PROGRESS_CHOICES
+            .iter()
+            .find(|(_, head, foot)| action == action_id(head) || action == action_id(foot))
+        {
+            let mut progress = self.progress();
+            if action == action_id(head) {
+                progress.head = measure;
+            } else {
+                progress.foot = measure;
+            }
+            self.set_progress(progress);
+            self.remember_look();
+            return Outcome::Changed;
+        }
+        // Where a tap turns the page, shared with the book reader.
+        if action == action_id(kobo_read::turns::OPEN) {
+            self.mode = Mode::Turns;
+            return Outcome::Changed;
+        }
+        if let Some(style) = kobo_read::turns::names()
+            .iter()
+            .find(|name| action_id(name) == action)
+            .and_then(|name| kobo_read::turns::apply(self.turn_style, name))
+        {
+            self.turn_style = style;
+            return Outcome::Changed;
+        }
+        // The parts of the reading menu, and the profiles: numbered.
+        if let Some(tab) = (0..3).find(|n| action == action_id(&format!("comic-tab-{n}"))) {
+            self.tab = tab;
+            return Outcome::Changed;
+        }
+        if let Some(chosen) =
+            (0..profile::NAMES.len()).find(|n| action == action_id(&format!("comic-profile-{n}")))
+        {
+            if chosen != self.profiles.active {
+                self.profiles.active = chosen;
+                self.profiles_changed = true;
+                self.profiles.look().apply(self.reader.memory_mut());
+                self.paint(context);
+            }
+            return Outcome::Changed;
+        }
         let Some(name) = name else {
             return Outcome::Elsewhere;
         };
         match name {
-            "comic-controls" => self.mode = Mode::Controls,
+            // The middle of the page opens the menu, and puts it away again.
+            "comic-controls" => {
+                self.mode = if self.mode == Mode::Menu {
+                    Mode::Page
+                } else {
+                    Mode::Menu
+                };
+            }
+            "comic-more" => {
+                self.mode = if self.mode == Mode::More {
+                    Mode::Page
+                } else {
+                    Mode::More
+                };
+            }
+            "comic-settings" => self.mode = Mode::Controls,
             "comic-options" => self.mode = Mode::Options,
+            "comic-progress" => self.mode = Mode::Progress,
             "comic-details" => self.mode = Mode::Details,
             "comic-read" => self.mode = Mode::Page,
             "comic-pan" => self.mode = Mode::Pan,
@@ -703,6 +1391,41 @@ impl ComicView {
             "comic-down" => {
                 self.reader.memory_mut().viewport.pan(0, 2500);
             }
+            "comic-ltr" => self.reader.memory_mut().right_to_left = false,
+            "comic-rtl" => self.reader.memory_mut().right_to_left = true,
+            "comic-single" => self.reader.memory_mut().spreads = false,
+            "comic-two" => self.reader.memory_mut().spreads = true,
+            "comic-sharp" => self.reader.memory_mut().smooth = false,
+            "comic-smooth" => self.reader.memory_mut().smooth = true,
+            "comic-foot" => {
+                let mut progress = self.progress();
+                progress.foot = progress.foot.next();
+                self.set_progress(progress);
+            }
+            "comic-progress-bar" => {
+                let mut progress = self.progress();
+                progress.bar = !progress.bar;
+                self.set_progress(progress);
+            }
+            "comic-head-shown" => {
+                let mut progress = self.progress();
+                progress.head = if progress.head == Measure::Off {
+                    Measure::Pages
+                } else {
+                    Measure::Off
+                };
+                self.set_progress(progress);
+            }
+            "comic-head-clock" => {
+                let mut progress = self.progress();
+                progress.clock = !progress.clock;
+                self.set_progress(progress);
+            }
+            "comic-bar" => self.reader.memory_mut().full_page = false,
+            "comic-alone" => self.reader.memory_mut().full_page = true,
+            "comic-profile-reset" => {
+                profile::DEFAULTS[self.profiles.active].apply(self.reader.memory_mut());
+            }
             "comic-direction" => {
                 self.reader.memory_mut().right_to_left = !self.reader.memory().right_to_left;
             }
@@ -718,19 +1441,34 @@ impl ComicView {
                 self.turn(context, false);
                 return Outcome::Changed;
             }
-            "comic-thumbs-next"
-                if self.preview_start + self.thumbs() < self.reader.comic().pages.len() =>
-            {
-                self.preview_start += self.thumbs();
-                self.preview(context);
+            "comic-thumbs-next" => {
+                let (first, total) = self.span();
+                let len = self.reader.comic().pages.len();
+                if self.preview_start + self.thumbs() < len {
+                    self.preview_start += self.thumbs();
+                    self.preview(context);
+                } else if first + len < total {
+                    self.mode = Mode::Page;
+                    return Outcome::Jump(first + len);
+                }
             }
-            "comic-thumbs-previous" if self.preview_start > 0 => {
-                self.preview_start = self.preview_start.saturating_sub(self.thumbs());
-                self.preview(context);
+            "comic-thumbs-previous" => {
+                let first = self.span().0;
+                if self.preview_start > 0 {
+                    self.preview_start = self.preview_start.saturating_sub(self.thumbs());
+                    self.preview(context);
+                } else if first > 0 {
+                    self.mode = Mode::Page;
+                    return Outcome::Jump(first - 1);
+                }
             }
             _ => {}
         }
-        if matches!(self.mode, Mode::Page | Mode::Controls | Mode::Pan) {
+        self.remember_look();
+        if matches!(
+            self.mode,
+            Mode::Page | Mode::Menu | Mode::More | Mode::Controls | Mode::Pan
+        ) {
             self.paint(context);
         }
         Outcome::Changed
@@ -759,8 +1497,10 @@ fn put_page(
     if picture.colour().is_some() {
         let max_pixels = kobo_sdk::MAX_PICTURE_BYTES / 3;
         while picture.grey().len() > max_pixels {
+            // The quick resampler: this runs on every page that is a little
+            // too big for the wire, which a full panel of colour is.
             picture = picture
-                .fit(
+                .fit_page(
                     (picture.width() * 9 / 10).max(1),
                     (picture.height() * 9 / 10).max(1),
                 )

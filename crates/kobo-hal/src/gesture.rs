@@ -24,7 +24,8 @@ impl HoldTracker {
                     self.landed = None;
                 }
             }
-            TouchEvent::Cancel => self.landed = None,
+            // Two fingers are never a hold.
+            TouchEvent::Cancel | TouchEvent::Pinch { .. } => self.landed = None,
             TouchEvent::Up { .. } => {
                 return self.landed.take().is_some_and(|(at, _, _)| {
                     monotonic_millis
@@ -36,9 +37,72 @@ impl HoldTracker {
         false
     }
 }
+/// Which way a finger travelled before it lifted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Swipe {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Where the finger now on the panel landed, so its release can tell a tap
+/// from a stroke.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StrokeTracker {
+    landed: Option<(u32, u32)>,
+}
+impl StrokeTracker {
+    /// Where the stroke began, given on its release and at no other time.
+    pub fn observe(&mut self, event: TouchEvent) -> Option<(u32, u32)> {
+        match event {
+            TouchEvent::Down { x, y } => {
+                self.landed = Some((x, y));
+                None
+            }
+            TouchEvent::Up { .. } => self.landed.take(),
+            // Nor are they a stroke, so a pinch never lifts as a page turn.
+            TouchEvent::Cancel | TouchEvent::Pinch { .. } => {
+                self.landed = None;
+                None
+            }
+            TouchEvent::Move { .. } => None,
+        }
+    }
+}
+
+/// A finger that travelled `min` pixels or more from where it landed is a
+/// swipe along the axis it travelled furthest, never a tap where it lifted.
+#[must_use]
+pub fn swipe(from: (i32, i32), to: (i32, i32), min: i32) -> Option<Swipe> {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    if dx.abs().max(dy.abs()) < min {
+        return None;
+    }
+    Some(match (dx.abs() >= dy.abs(), dx < 0, dy < 0) {
+        (true, true, _) => Swipe::Left,
+        (true, false, _) => Swipe::Right,
+        (false, _, true) => Swipe::Up,
+        (false, _, false) => Swipe::Down,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_short_slip_is_a_tap_and_a_long_stroke_is_a_swipe_along_its_axis() {
+        assert_eq!(swipe((500, 500), (530, 490), 90), None);
+        assert_eq!(swipe((500, 500), (300, 540), 90), Some(Swipe::Left));
+        assert_eq!(swipe((300, 500), (500, 460), 90), Some(Swipe::Right));
+        assert_eq!(swipe((500, 200), (520, 600), 90), Some(Swipe::Down));
+        assert_eq!(swipe((500, 600), (480, 200), 90), Some(Swipe::Up));
+        let mut strokes = StrokeTracker::default();
+        assert_eq!(strokes.observe(TouchEvent::Down { x: 1, y: 2 }), None);
+        assert_eq!(strokes.observe(TouchEvent::Move { x: 9, y: 2 }), None);
+        assert_eq!(strokes.observe(TouchEvent::Up { x: 9, y: 2 }), Some((1, 2)));
+        assert_eq!(strokes.observe(TouchEvent::Up { x: 9, y: 2 }), None);
+    }
     #[test]
     fn holds_require_time_and_stationary_uninterrupted_contact() {
         let mut tracker = HoldTracker::default();

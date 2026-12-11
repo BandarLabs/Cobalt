@@ -258,7 +258,15 @@ pub struct BookView {
     /// is drawn with. It is kept so a copy of the notes can be called after
     /// the book rather than after nothing.
     titled: std::cell::RefCell<String>,
+    /// Which way up the page is drawn, as [`BookView::turn`] last asked.
+    orientation: kobo_ui::Orientation,
+    /// The face installed for the reader's choice, by the name it went in
+    /// under, when it is not the reader's own.
+    font: Option<String>,
 }
+
+/// The handle the reader's chosen face is installed under.
+const BOOK_FONT: kobo_ui::FontHandle = kobo_ui::FontHandle(1);
 
 impl BookView {
     /// An empty view, numbering its plates from [`PICTURE_HANDLE_BASE`].
@@ -352,7 +360,7 @@ impl BookView {
         self.release(context);
         let mut images = std::mem::take(&mut document.images);
         let formulae = std::mem::take(&mut document.formulae);
-        let metrics = context.metrics();
+        let metrics = self.panel(context);
         let mut reader = Reader::open(document, memory, &metrics);
         // Before the page count is read, because the sizes are what an
         // illustrated document is measured at.
@@ -586,6 +594,28 @@ impl BookView {
     pub fn close(&mut self, context: &mut Context) {
         self.release(context);
         self.reader = None;
+        // Everything outside a book is laid out upright.
+        self.turn(context, kobo_ui::Orientation::Portrait);
+    }
+
+    /// The panel the page is measured for: the reader's, turned the way the
+    /// page is drawn.
+    fn panel(&self, context: &Context) -> DisplayMetrics {
+        context.metrics().oriented(self.orientation)
+    }
+
+    /// Draws the page the other way up, and lays the open book out again
+    /// for it, keeping the place. Asking for the way it is already drawn
+    /// does nothing. Returns whether it turned.
+    pub fn turn(&mut self, context: &mut Context, orientation: kobo_ui::Orientation) -> bool {
+        if orientation == self.orientation {
+            return false;
+        }
+        self.orientation = orientation;
+        context.set_orientation(orientation);
+        let panel = self.panel(context);
+        self.reflow(&panel);
+        true
     }
 
     /// Whether there is a document open.
@@ -616,7 +646,7 @@ impl BookView {
     ///
     /// Answers whether there was a document to put back.
     pub fn restore(&mut self, context: &Context, memory: Memory) -> bool {
-        let metrics = context.metrics();
+        let metrics = self.panel(context);
         match self.reader.as_mut() {
             Some(reader) => {
                 reader.restore(memory, &metrics);
@@ -677,7 +707,7 @@ impl BookView {
     /// only ever decoded on a timer would stop decoding the moment the runtime
     /// had no room for one.
     pub fn act(&mut self, context: &mut Context, action: kobo_ui::ActionId) -> Option<Outcome> {
-        let metrics = context.metrics();
+        let metrics = self.panel(context);
         if let Some(outcome) = self.copy_action(context, action) {
             return Some(outcome);
         }
@@ -697,7 +727,46 @@ impl BookView {
         // asked for.
         self.fetch_next(context);
         self.carry_search(context);
+        self.settle_font(context);
         Some(outcome)
+    }
+
+    /// Sets the reader's face, line spacing, margins and alignment, and
+    /// installs the face. Does nothing with no document open.
+    pub fn set_look(&mut self, context: &mut Context, look: kobo_read::look::Look) {
+        let panel = self.panel(context);
+        if let Some(reader) = &mut self.reader {
+            reader.set_look(look, &panel);
+        }
+        self.settle_font(context);
+    }
+
+    /// Installs the face the reader chose when it is not the one installed,
+    /// and sets the book in it: the sans, the book's own, or the reader's
+    /// serif, which needs nothing installed.
+    fn settle_font(&mut self, context: &mut Context) {
+        let Some(reader) = &self.reader else {
+            return;
+        };
+        let wanted = reader.wanted_font().map(|(name, _)| name);
+        if wanted == self.font.as_deref() {
+            return;
+        }
+        let wanted = reader
+            .wanted_font()
+            .map(|(name, bytes)| (name.to_owned(), bytes.to_vec()));
+        if self.font.take().is_some() {
+            context.drop_font(BOOK_FONT);
+        }
+        let handle = wanted.and_then(|(name, bytes)| {
+            let handle = context.put_font(BOOK_FONT, name.clone(), bytes)?;
+            self.font = Some(name);
+            Some(handle)
+        });
+        let panel = self.panel(context);
+        if let Some(reader) = &mut self.reader {
+            reader.set_publisher_font(handle, &panel);
+        }
     }
 
     /// Answers the taps that belong to a copy of the notes: the one that asks
@@ -801,7 +870,7 @@ impl BookView {
         action: kobo_ui::ActionId,
         hit: kobo_sdk::TextHit,
     ) -> Option<Outcome> {
-        let metrics = context.metrics();
+        let metrics = self.panel(context);
         let reader = self.reader.as_mut()?;
         if action == kobo_sdk::action_id(kobo_read::action::MARKING) {
             if let Some(word) = reader.hold(hit, &metrics) {
@@ -870,7 +939,7 @@ impl BookView {
         }
         if self.searching == Some(task) {
             self.searching = None;
-            let metrics = context.metrics();
+            let metrics = self.panel(context);
             let changed = self
                 .reader
                 .as_mut()
@@ -959,7 +1028,7 @@ impl BookView {
         if self.offered.is_empty() {
             return false;
         }
-        let metrics = context.metrics();
+        let metrics = self.panel(context);
         let mut offered = std::mem::take(&mut self.offered);
         // In the order the text refers to them rather than the order they
         // happened to arrive, so that a document with more pictures than the
@@ -1186,7 +1255,7 @@ impl BookView {
     /// of it, nearest first, until this document's share of the runtime is
     /// full. Everything further away waits for the reader to come nearer.
     fn decode_more(&mut self, context: &mut Context) -> Step {
-        let metrics = context.metrics();
+        let metrics = self.panel(context);
         let Some((width, height)) = plate_box(&metrics) else {
             self.sources.clear();
             self.dithering = None;
@@ -1208,6 +1277,15 @@ impl BookView {
         if let Some((name, mut picture)) = self.dithering.take() {
             // The second half: the greys. The colour plane, when the panel
             // asked for one, is left as it was read and sent beside them.
+            // The rainbow a colour panel makes of fine grey detail comes out
+            // first, when the reader asked; a formula has none.
+            let soften = self
+                .reader
+                .as_ref()
+                .is_some_and(|reader| reader.display().soften);
+            if soften && context.panel_shows_colour() && !name.starts_with(FORMULA_PICTURE_PREFIX) {
+                picture.soften();
+            }
             picture.dither(kobo_image::PANEL_GREYS);
             let (drawn_width, drawn_height) = (picture.width(), picture.height());
             let planes = if colour {
@@ -1354,6 +1432,9 @@ impl BookView {
     /// reading any more. A sleep already in flight is left to land and be
     /// ignored: cancelling it would cost a message to save nothing.
     fn release(&mut self, context: &mut Context) {
+        if self.font.take().is_some() {
+            context.drop_font(BOOK_FONT);
+        }
         for handle in self.handles.drain(..) {
             context.drop_picture(handle);
         }
@@ -2377,6 +2458,59 @@ mod tests {
             "a figure with no bytes was not asked for"
         );
         assert_eq!(view.queued(), 0, "a figure with no bytes was queued anyway");
+    }
+
+    /// The sans is installed when the reader picks it and the book is set in
+    /// it; picking the reader's serif again takes it out.
+    #[test]
+    fn the_face_chosen_in_the_type_panel_is_installed_and_set() {
+        use super::BOOK_FONT;
+        use kobo_read::look::{Font, Look};
+        use kobo_sdk::Command;
+        let mut context = Context::default();
+        let mut view = BookView::new();
+        let html = format!(
+            "<p>{}</p>",
+            "Once upon a time there were four little rabbits, and their names were \
+             Flopsy, Mopsy, Cotton-tail and Peter, and they lived under a fir tree. "
+                .repeat(40)
+        );
+        view.open(
+            &mut context,
+            kobo_doc::html::parse(&html),
+            Memory::default(),
+        );
+        drop(context.take_commands());
+        let first_page =
+            |view: &BookView| format!("{:?}", view.screen("A Book").map(|screen| screen.nodes));
+        let serif = first_page(&view);
+        view.set_look(
+            &mut context,
+            Look {
+                font: Font::Sans,
+                ..Look::default()
+            },
+        );
+        assert!(
+            context.take_commands().iter().any(
+                |command| matches!(command, Command::PutFont { handle, .. } if *handle == BOOK_FONT)
+            ),
+            "the sans was not installed"
+        );
+        let screen = view.screen("A Book").expect("a page");
+        assert_eq!(screen.reading_font, Some(BOOK_FONT));
+        assert_ne!(
+            first_page(&view),
+            serif,
+            "the page was not set again in the sans"
+        );
+        view.set_look(&mut context, Look::default());
+        assert!(context
+            .take_commands()
+            .iter()
+            .any(|command| matches!(command, Command::DropFont(handle) if *handle == BOOK_FONT)));
+        assert_eq!(view.screen("A Book").expect("a page").reading_font, None);
+        assert_eq!(first_page(&view), serif);
     }
 
     /// And when they arrive, the page is measured around them.

@@ -103,6 +103,8 @@ mod blackbox;
 mod consent;
 #[cfg(feature = "device-write")]
 mod device;
+#[cfg_attr(not(feature = "device-write"), allow(dead_code))]
+mod dictionaries;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod syncthing;
 mod wifi_apps;

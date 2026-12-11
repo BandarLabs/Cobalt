@@ -8,7 +8,7 @@
 //! choose and at the smallest and largest sizes the interface can be set to.
 
 use kobo_doc::{Block, Contents, Document};
-use kobo_read::{action, Memory, Reader};
+use kobo_read::{action, Memory, Progress, Reader};
 use kobo_ui::{Chrome, DisplayMetrics, LayoutIssueKind, LayoutKind, Screen, TextScale};
 
 /// Two chapters of paragraphs of every length from a line to most of a page,
@@ -79,7 +79,10 @@ fn words_end(layout: &kobo_ui::Layout) -> i32 {
         .filter(|node| {
             matches!(
                 node.kind,
-                LayoutKind::Text | LayoutKind::RichText(_) | LayoutKind::Heading(_)
+                LayoutKind::Text
+                    | LayoutKind::RichText(_)
+                    | LayoutKind::Justified(..)
+                    | LayoutKind::Heading(_)
             )
         })
         .map(|node| node.rect.y + node.rect.height)
@@ -87,7 +90,7 @@ fn words_end(layout: &kobo_ui::Layout) -> i32 {
         .unwrap_or(0)
 }
 
-/// The place line as it was drawn: where it is, and what it says.
+/// The footer as it was drawn: where it is, and what it says.
 fn place(layout: &kobo_ui::Layout) -> Option<(kobo_ui::Rect, Vec<String>)> {
     layout
         .nodes
@@ -95,6 +98,44 @@ fn place(layout: &kobo_ui::Layout) -> Option<(kobo_ui::Rect, Vec<String>)> {
         .rev()
         .find(|node| node.kind == LayoutKind::Secondary)
         .map(|node| (node.rect, node.text_lines.clone()))
+}
+
+/// The header as it was drawn, when it is the first thing on the page.
+fn head(layout: &kobo_ui::Layout) -> Option<(kobo_ui::Rect, Vec<String>)> {
+    layout
+        .nodes
+        .iter()
+        .find(|node| {
+            matches!(
+                node.kind,
+                LayoutKind::Secondary
+                    | LayoutKind::Text
+                    | LayoutKind::RichText(_)
+                    | LayoutKind::Justified(..)
+                    | LayoutKind::Heading(_)
+            )
+        })
+        .filter(|node| node.kind == LayoutKind::Secondary)
+        .map(|node| (node.rect, node.text_lines.clone()))
+}
+
+/// The highest point any of the book's own words reach on a drawn page.
+fn words_start(layout: &kobo_ui::Layout) -> i32 {
+    layout
+        .nodes
+        .iter()
+        .filter(|node| {
+            matches!(
+                node.kind,
+                LayoutKind::Text
+                    | LayoutKind::RichText(_)
+                    | LayoutKind::Justified(..)
+                    | LayoutKind::Heading(_)
+            )
+        })
+        .map(|node| node.rect.y)
+        .min()
+        .unwrap_or(i32::MAX)
 }
 
 fn lost_nothing(screen: &Screen, metrics: &DisplayMetrics) -> Result<(), String> {
@@ -122,11 +163,17 @@ fn lost_nothing(screen: &Screen, metrics: &DisplayMetrics) -> Result<(), String>
 #[test]
 fn a_page_that_keeps_its_bar_ends_above_the_place_and_the_place_never_moves() {
     let _ = kobo_text::install(kobo_ui::CLARA_BW_METRICS);
-    for interface in [TextScale::Smallest, TextScale::Default, TextScale::Largest] {
+    for (interface, full_page) in [
+        (TextScale::Smallest, false),
+        (TextScale::Default, false),
+        (TextScale::Largest, false),
+        (TextScale::Default, true),
+        (TextScale::Largest, true),
+    ] {
         for reading in TextScale::STEPS {
-            let (mut reader, metrics) = opened(reading, interface, false);
+            let (mut reader, metrics) = opened(reading, interface, full_page);
             let at = format!(
-                "type at {}%, interface at {}%",
+                "type at {}%, interface at {}%, whole page {full_page}",
                 reading.percent(),
                 interface.percent()
             );
@@ -146,9 +193,16 @@ fn a_page_that_keeps_its_bar_ends_above_the_place_and_the_place_never_moves() {
                     place(&layout).unwrap_or_else(|| panic!("{at}: page {page} says no place"));
                 assert_eq!(said.len(), 1, "{at}: the place wrapped on page {page}");
                 assert!(
-                    said[0].starts_with(&format!("Page {page} of ")),
+                    said[0].ends_with(&format!(" {page} of {}", reader.page_count())),
                     "{at}: page {page} is called {:?}",
                     said[0]
+                );
+                let (top, named) =
+                    head(&layout).unwrap_or_else(|| panic!("{at}: page {page} has no header"));
+                assert_eq!(named.len(), 1, "{at}: the header wrapped on page {page}");
+                assert!(
+                    top.y + top.height <= words_start(&layout),
+                    "{at}: the header of page {page} runs into the words under it"
                 );
                 assert!(
                     words_end(&layout) <= line.y,
@@ -170,10 +224,11 @@ fn a_page_that_keeps_its_bar_ends_above_the_place_and_the_place_never_moves() {
 }
 
 #[test]
-fn a_page_given_the_whole_panel_carries_no_place_and_holds_at_least_as_much() {
+fn a_page_that_asks_for_no_line_carries_no_place_and_holds_at_least_as_much() {
     let _ = kobo_text::install(kobo_ui::CLARA_BW_METRICS);
     for reading in TextScale::STEPS {
         let (mut whole, metrics) = opened(reading, TextScale::Default, true);
+        in_a_callback(&metrics, || whole.set_progress(Progress::NOTHING, &metrics));
         let (kept, _) = opened(reading, TextScale::Default, false);
         assert!(
             whole.page_count() <= kept.page_count(),
@@ -185,14 +240,17 @@ fn a_page_given_the_whole_panel_carries_no_place_and_holds_at_least_as_much() {
                 panic!("page {page} of the whole page lost {lost}");
             }
             let layout = screen.layout_with(&metrics, &Chrome::with_back(true));
-            assert!(place(&layout).is_none(), "a whole page said its place");
+            assert!(
+                place(&layout).is_none(),
+                "a page that asked for no line said its place"
+            );
             in_a_callback(&metrics, || whole.act(action::FORWARD, &metrics));
         }
     }
 }
 
 #[test]
-fn pinning_the_bar_from_the_controls_brings_the_place_and_giving_it_up_takes_it_away() {
+fn the_line_is_on_a_bare_page_too_and_unticking_everything_takes_it_away() {
     let _ = kobo_text::install(kobo_ui::CLARA_BW_METRICS);
     let (mut reader, metrics) = opened(TextScale::Default, TextScale::Default, true);
     let said = |reader: &Reader| {
@@ -203,15 +261,16 @@ fn pinning_the_bar_from_the_controls_brings_the_place_and_giving_it_up_takes_it_
         )
         .map(|(_, said)| said.join(" "))
     };
-    assert_eq!(said(&reader), None);
+    let line = said(&reader).expect("the bare page says its place");
+    assert!(line.starts_with("A Novel \u{b7} 1 of "), "{line}");
     reader.act(action::CONTROLS, &metrics);
-    reader.act(action::FULL_PAGE, &metrics);
-    let line = said(&reader).expect("the page that keeps its bar says its place");
-    assert!(
-        line.starts_with("Page 1 of ") && line.ends_with("left in the chapter"),
-        "{line}"
-    );
-    reader.act(action::CONTROLS, &metrics);
-    reader.act(action::FULL_PAGE, &metrics);
+    reader.act(action::FOOT, &metrics);
+    in_a_callback(&metrics, || {
+        reader.act("reader-head-off", &metrics);
+        reader.act("reader-foot-off", &metrics);
+        reader.act(action::PROGRESS_BAR, &metrics);
+    });
+    assert_eq!(reader.progress(), Progress::NOTHING);
+    reader.act(action::BOOK, &metrics);
     assert_eq!(said(&reader), None);
 }

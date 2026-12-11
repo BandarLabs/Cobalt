@@ -49,11 +49,17 @@ fn controls_pages_numeric_jump_and_pan_fit_supported_profiles_and_scales() {
                 .unwrap()
                 .set_save_state(SaveState::Failed);
             for action in [
-                "comic-controls",
+                "comic-more",
                 "comic-details",
                 "comic-read",
-                "comic-controls",
+                "comic-settings",
                 "comic-save-retry",
+                "comic-tab-1",
+                "comic-pan",
+                "comic-up",
+                "comic-down",
+                "comic-read",
+                "comic-controls",
                 "comic-pages",
                 "comic-thumbs-next",
                 "comic-page-0",
@@ -61,18 +67,11 @@ fn controls_pages_numeric_jump_and_pan_fit_supported_profiles_and_scales() {
                 "comic-jump",
                 "comic-digit-4",
                 "comic-go",
-                "comic-controls",
-                "comic-pan",
-                "comic-up",
-                "comic-down",
-                "comic-read",
-                "comic-controls",
-                "comic-options",
                 "comic-rotate",
+                "comic-settings",
+                "comic-tab-0",
                 "comic-controls",
-                "comic-pages",
-                "comic-read",
-                "comic-controls",
+                "comic-previous",
                 "comic-jump",
             ] {
                 let view = runner.app_mut().view.as_ref().unwrap();
@@ -86,15 +85,19 @@ fn controls_pages_numeric_jump_and_pan_fit_supported_profiles_and_scales() {
                 {
                     continue;
                 }
-                let rect = layout
-                    .rect_of_action(action_id(action))
-                    .unwrap_or_else(|| panic!("{} {scale:?}: {action} is missing", profile.id));
-                assert_eq!(
-                    layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
-                    Some(action_id(action)),
-                    "{} {scale:?}: {action} is unreachable",
-                    profile.id
-                );
+                // The menu is the middle of the page, a gesture rather than a
+                // control, as in the stock reader.
+                if action != "comic-controls" {
+                    let rect = layout
+                        .rect_of_action(action_id(action))
+                        .unwrap_or_else(|| panic!("{} {scale:?}: {action} is missing", profile.id));
+                    assert_eq!(
+                        layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                        Some(action_id(action)),
+                        "{} {scale:?}: {action} is unreachable",
+                        profile.id
+                    );
+                }
                 runner.action(action_id(action));
                 let view = runner.app_mut().view.as_ref().unwrap();
                 let screen = view.screen();
@@ -183,7 +186,7 @@ fn every_control_the_comic_draws_is_one_it_answers() {
             .collect::<Vec<_>>()
     };
 
-    for opener in ["comic-controls", "comic-options"] {
+    for opener in ["comic-controls", "comic-options", "comic-progress"] {
         runner.action(action_id(opener));
         for control in drawn_on(&runner) {
             // A fresh reader for each one. A control that navigates leaves a
@@ -201,7 +204,8 @@ fn every_control_the_comic_draws_is_one_it_answers() {
 fn the_reading_controls_set_the_fit_as_a_choice_and_the_zoom_as_a_number() {
     let mut runner = AppRunner::new(App::default());
     runner.start();
-    runner.action(action_id("comic-controls"));
+    runner.action(action_id("comic-settings"));
+    runner.action(action_id("comic-tab-1"));
     let view = runner.app_mut().view.as_ref().unwrap();
     let screen = view.screen();
     let layout = screen.layout_with(&view.metrics, &kobo_ui::Chrome::default());
@@ -227,7 +231,9 @@ fn the_reading_controls_set_the_fit_as_a_choice_and_the_zoom_as_a_number() {
                 if action != action_id("comic-read"))
         })
         .count();
-    assert_eq!(buttons, 4, "four commands besides the way back, not eight");
+    // Every other setting on the layout tab is a choice like the fit: the
+    // commands left are moving the page and turning it.
+    assert_eq!(buttons, 2, "move and rotate besides the way back");
     runner.action(action_id("comic-zoom-in"));
     let screen = runner.app_mut().view.as_ref().unwrap().screen();
     assert!(format!("{screen:?}").contains("Zoom 125%"));
@@ -313,10 +319,11 @@ fn the_controls_of_a_rotated_page_fit_and_still_offer_the_way_to_turn_it_back() 
         };
         let mut runner = garden(metrics);
         for action in [
-            "comic-controls",
-            "comic-options",
+            "comic-settings",
+            "comic-tab-1",
             "comic-rotate",
-            "comic-controls",
+            "comic-settings",
+            "comic-tab-1",
         ] {
             runner.action(action_id(action));
         }
@@ -325,7 +332,7 @@ fn the_controls_of_a_rotated_page_fit_and_still_offer_the_way_to_turn_it_back() 
         assert!(serious(view).is_empty(), "{scale:?}: {:?}", serious(view));
         let screen = view.screen();
         let layout = screen.layout_with(&view.metrics, &measured_chrome(&screen));
-        for name in ["comic-pan", "comic-options", "comic-read"] {
+        for name in ["comic-pan", "comic-rotate", "comic-read"] {
             assert!(
                 layout.rect_of_action(action_id(name)).is_some(),
                 "{scale:?}: {name} is not drawn"
@@ -366,4 +373,165 @@ fn the_page_list_offers_previous_only_where_there_is_a_page_before() {
         )),
         "Previous answers on the first set"
     );
+}
+
+#[test]
+fn a_change_to_the_look_is_kept_in_the_profile_and_a_profile_brings_its_own() {
+    let mut runner = garden(kobo_ui::CLARA_BW_METRICS);
+    for action in ["comic-controls", "comic-tab-1", "comic-rtl"] {
+        runner.action(action_id(action));
+    }
+    let view = runner.app_mut().view.as_mut().unwrap();
+    let kept = view.take_profiles().expect("the change was kept");
+    assert!(kept.looks[kept.active].right_to_left);
+    assert!(view.take_profiles().is_none(), "kept once");
+    // Webtoon reads left to right, fitted to the width.
+    runner.action(action_id("comic-tab-2"));
+    runner.action(action_id("comic-profile-2"));
+    let view = runner.app().view.as_ref().unwrap();
+    assert!(!view.reader.memory().right_to_left);
+    assert_eq!(view.reader.memory().viewport.fit, Fit::Width);
+    assert!(serious(view).is_empty());
+}
+
+#[test]
+fn on_a_colour_panel_grey_pages_are_smoothed_unless_asked_for_sharp() {
+    for scale in kobo_ui::TextScale::STEPS {
+        let metrics = DisplayMetrics {
+            width: 1264,
+            height: 1680,
+            pixels_per_inch: 300,
+            text_scale: scale,
+        };
+        let mut runner = garden(metrics);
+        runner
+            .app_mut()
+            .view
+            .as_mut()
+            .unwrap()
+            .reader
+            .set_colour(true);
+        for action in ["comic-settings", "comic-tab-1"] {
+            runner.action(action_id(action));
+        }
+        let view = runner.app().view.as_ref().unwrap();
+        assert!(format!("{:?}", view.screen()).contains("Smooth tones"));
+        assert!(serious(view).is_empty(), "{scale:?}: {:?}", serious(view));
+        assert!(view.reader.memory().smooth);
+        runner.action(action_id("comic-sharp"));
+        let view = runner.app_mut().view.as_mut().unwrap();
+        assert!(!view.reader.memory().smooth);
+        let kept = view.take_profiles().expect("kept");
+        assert!(!kept.look().smooth);
+    }
+}
+
+#[test]
+fn the_header_and_footer_say_where_the_comic_is_and_fit_at_every_size() {
+    let captions = |view: &ComicView| {
+        view.screen()
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                kobo_ui::Node::Caption { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for scale in kobo_ui::TextScale::STEPS {
+        let metrics = DisplayMetrics {
+            text_scale: scale,
+            ..kobo_ui::CLARA_BW_METRICS
+        };
+        let mut runner = garden(metrics);
+        let view = runner.app_mut().view.as_mut().unwrap();
+        // A comic kept before there was a header, with the bar and the page.
+        view.reader.memory_mut().foot = 3;
+        assert_eq!(
+            view.progress(),
+            Progress {
+                foot: Measure::Pages,
+                bar: true,
+                ..Progress::NOTHING
+            }
+        );
+        for action in [
+            "comic-controls",
+            "comic-tab-0",
+            "comic-progress",
+            "comic-head-percent",
+            "comic-foot-time",
+            "comic-read",
+        ] {
+            runner.action(action_id(action));
+        }
+        let view = runner.app().view.as_ref().unwrap();
+        let said = captions(view);
+        assert_eq!(said.len(), 2, "{scale:?}: {said:?}");
+        assert!(said[0].ends_with('%'), "{scale:?}: {said:?}");
+        assert!(
+            said[1].ends_with("Timing your reading\u{2026}"),
+            "{scale:?}: {said:?}"
+        );
+        assert!(serious(view).is_empty(), "{scale:?}: {:?}", serious(view));
+        // A tap on the foot steps the footer on.
+        runner.action(action_id("comic-foot"));
+        let view = runner.app().view.as_ref().unwrap();
+        assert_eq!(view.progress().foot, Measure::Pages);
+        assert!(serious(view).is_empty(), "{scale:?}: {:?}", serious(view));
+    }
+}
+
+#[test]
+fn the_reading_progress_fits_and_reaches_the_header_and_footer_on_every_reader() {
+    for profile in kobo_profile::SUPPORTED_PROFILES {
+        for scale in [kobo_ui::TextScale::Default, kobo_ui::TextScale::ExtraLarge] {
+            let metrics = DisplayMetrics::for_panel(
+                i32::try_from(profile.width).unwrap(),
+                i32::try_from(profile.height).unwrap(),
+                i32::from(profile.pixels_per_inch),
+                scale,
+            );
+            kobo_text::install(metrics).unwrap();
+            let mut runner = AppRunner::with_metrics(App::default(), metrics);
+            runner.start();
+            for action in [
+                "comic-controls",
+                "comic-tab-0",
+                "comic-progress",
+                "comic-head-shown",
+            ] {
+                runner.action(action_id(action));
+            }
+            let view = runner.app().view.as_ref().unwrap();
+            assert_eq!(view.progress().head, Measure::Pages);
+            let screen = view.screen();
+            let chrome = kobo_ui::Chrome::for_screen(&screen, false, None);
+            let serious: Vec<_> = screen
+                .diagnostics(&view.metrics, &chrome)
+                .issues
+                .into_iter()
+                .filter(|issue| issue.severity == kobo_ui::DiagnosticSeverity::Error)
+                .collect();
+            assert!(serious.is_empty(), "{} {scale:?}: {serious:?}", profile.id);
+            let layout = screen.layout_with(&view.metrics, &chrome);
+            for action in [
+                "comic-head-shown",
+                "comic-head-time",
+                "comic-head-clock",
+                "comic-foot-off",
+                "comic-progress-bar",
+            ] {
+                let rect = layout
+                    .rect_of_action(action_id(action))
+                    .unwrap_or_else(|| panic!("{} {scale:?}: {action} is missing", profile.id));
+                assert_eq!(
+                    layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                    Some(action_id(action)),
+                    "{} {scale:?}: {action} is unreachable",
+                    profile.id
+                );
+            }
+        }
+    }
 }

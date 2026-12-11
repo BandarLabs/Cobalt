@@ -22,7 +22,7 @@ impl ScreenBuilder {
             nav_bar: None,
             bottom_action: None,
             page_turns: None,
-            turn_extras: (None, None),
+            turn_extras: (None, None, None),
             hold: None,
             owns_back: false,
             text_scale: None,
@@ -266,6 +266,18 @@ impl ScreenBuilder {
     pub fn secondary(mut self, text: impl Into<String>) -> Self {
         let id = self.next_id();
         self.nodes.push(Node::Secondary {
+            id,
+            text: text.into(),
+        });
+        self
+    }
+
+    /// Adds a line saying where the reader is, small and centred: the header
+    /// or footer of a reading page.
+    #[must_use]
+    pub fn caption(mut self, text: impl Into<String>) -> Self {
+        let id = self.next_id();
+        self.nodes.push(Node::Caption {
             id,
             text: text.into(),
         });
@@ -742,6 +754,22 @@ impl ScreenBuilder {
         self
     }
 
+    /// A button drawn as words alone at the left margin, a size up, with no
+    /// outline: a heading that opens what it names. See [`Emphasis::Quiet`].
+    #[must_use]
+    pub fn quiet_button(mut self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
+        let action = self.register(name.as_ref());
+        let id = self.next_id();
+        self.nodes.push(Node::Button {
+            id,
+            action,
+            label: label.into(),
+            state: ControlState::Enabled,
+            emphasis: Emphasis::Quiet,
+        });
+        self
+    }
+
     #[must_use]
     pub fn button(self, name: impl AsRef<str>, label: impl Into<String>) -> Self {
         self.button_with_state(name, label, ControlState::Enabled)
@@ -893,6 +921,15 @@ impl ScreenBuilder {
             id,
             value: Percent::new(value),
         });
+        self
+    }
+
+    /// Adds a row of columns as tall as `bars` say, out of a hundred, the
+    /// first `read` of them drawn dark: the chapters of a book, say.
+    #[must_use]
+    pub fn chart(mut self, bars: Vec<u8>, read: u16) -> Self {
+        let id = self.next_id();
+        self.nodes.push(Node::Chart { id, bars, read });
         self
     }
 
@@ -1081,7 +1118,7 @@ impl ScreenBuilder {
 
     /// Adds an action to the top bar, right to left.
     ///
-    /// At most two; see `kobo_ui::MAX_BAR_ACTIONS`. A no-op if there is no top
+    /// At most six; see `kobo_ui::MAX_BAR_ACTIONS`. A no-op if there is no top
     /// bar, because an action with nowhere to live is an author mistake that
     /// should not silently become a floating button.
     #[must_use]
@@ -1230,6 +1267,9 @@ impl ScreenBuilder {
         if let Some(menu) = self.turn_extras.1 {
             turns = turns.with_menu(menu);
         }
+        if let Some(foot) = self.turn_extras.2 {
+            turns = turns.with_foot(foot);
+        }
         self.page_turns = Some(turns);
         self
     }
@@ -1280,6 +1320,82 @@ impl ScreenBuilder {
         let menu = self.register(menu.as_ref());
         self.turn_extras.1 = Some(menu);
         self.page_turns = self.page_turns.map(|turns| turns.with_menu(menu));
+        self
+    }
+
+    /// Makes the strip at the foot of a reading screen ask for `foot`, for a
+    /// line there that is tapped to change what it says. Has no effect
+    /// without [`Self::reading_menu`] and [`Self::page_turns`].
+    #[must_use]
+    pub fn reading_foot(mut self, foot: impl AsRef<str>) -> Self {
+        let foot = self.register(foot.as_ref());
+        self.turn_extras.2 = Some(foot);
+        self.page_turns = self.page_turns.map(|turns| turns.with_foot(foot));
+        self
+    }
+
+    /// Turns the page the way the reader chose: which parts of it turn it,
+    /// whether taps and swipes do, and which way the page keys go. Has no
+    /// effect without [`Self::page_turns`].
+    #[must_use]
+    pub fn turn_style(mut self, style: kobo_ui::TurnStyle) -> Self {
+        self.page_turns = self.page_turns.map(|turns| turns.with_style(style));
+        self
+    }
+
+    /// Lets a finger slid up or down the left edge of the page set the front
+    /// light, for an application that holds the front light capability. The
+    /// runtime moves the light as the finger does and sends
+    /// [`kobo_ui::light_level_action`] of the level it ended at. Has no
+    /// effect without [`Self::page_turns`].
+    #[must_use]
+    pub fn edge_light(mut self) -> Self {
+        self.page_turns = self.page_turns.map(kobo_ui::PageTurns::with_edge_light);
+        self
+    }
+
+    /// Draws the reading page light on dark when `dark`. Has no effect
+    /// without [`Self::page_turns`].
+    #[must_use]
+    pub fn dark_page(mut self, dark: bool) -> Self {
+        if dark {
+            self.page_turns = self.page_turns.map(kobo_ui::PageTurns::with_dark);
+        }
+        self
+    }
+
+    /// Asks for a full refresh of the panel as this page arrives when
+    /// `clean`, to clear what earlier pages left behind. Has no effect
+    /// without [`Self::page_turns`].
+    #[must_use]
+    pub fn clean_page(mut self, clean: bool) -> Self {
+        if clean {
+            self.page_turns = self.page_turns.map(kobo_ui::PageTurns::with_clean);
+        }
+        self
+    }
+
+    /// Draws the page's sides in by `step`, as the stock reader's margins
+    /// setting does: see [`kobo_ui::DisplayMetrics::page_text_width`], which
+    /// pagination has to measure with. Has no effect without
+    /// [`Self::page_turns`].
+    #[must_use]
+    pub fn page_inset(mut self, step: u8) -> Self {
+        self.page_turns = self.page_turns.map(|turns| turns.with_inset(step));
+        self
+    }
+
+    /// Lets two fingers on the page set its text size. The runtime shows
+    /// the size while they move and sends [`kobo_ui::TextScale::action`] of
+    /// the one chosen when they lift; the screen's own
+    /// [`Self::text_scale`] is where the pinch starts from. Has no effect
+    /// without [`Self::page_turns`].
+    /// Turns the page the way the reader chose: which parts of it turn it,
+    /// whether taps and swipes do, and which way the page keys go. Has no
+    /// effect without [`Self::page_turns`].
+    #[must_use]
+    pub fn pinch_text_size(mut self) -> Self {
+        self.page_turns = self.page_turns.map(kobo_ui::PageTurns::with_pinch);
         self
     }
 
