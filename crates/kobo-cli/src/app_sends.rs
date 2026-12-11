@@ -682,24 +682,20 @@ fn reason(said: &str) -> String {
 /// What it prints is read as it goes, so a command that says a great deal
 /// never stops for want of somebody reading.
 fn run(program: &Path, line: &[String], patience: Duration) -> Ran {
-    let child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(line)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
+        .stderr(Stdio::piped());
+    // A group of its own, so that stopping it stops the connections it
+    // opened to the reader as well, rather than leaving them running with
+    // nobody to read what they say.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Ran::Unstarted(format!("could not run the kobo command: {error}")),
-    };
-    let drain = |stream: Option<Box<dyn std::io::Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            if let Some(mut stream) = stream {
-                let _ = stream.read_to_string(&mut text);
-            }
-            text
-        })
     };
     let out = drain(
         child
@@ -718,16 +714,26 @@ fn run(program: &Path, line: &[String], patience: Duration) -> Ran {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_group(&mut child);
                 break None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(_) => break None,
         }
     };
-    let _ = out.join();
-    let said = err.join().unwrap_or_default();
+    // Something the command started may still hold its output open after
+    // it has gone. What it said by then is what is kept, after a moment's
+    // grace, rather than waiting on whatever is left behind.
+    let grace = Instant::now() + Duration::from_secs(2);
+    let said = |(buffer, reader): (Heard, std::thread::JoinHandle<()>)| {
+        while !reader.is_finished() && Instant::now() < grace {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let bytes = buffer.lock().map(|bytes| bytes.clone()).unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let _ = said(out);
+    let said = said(err);
     match status {
         Some(status) => Ran::Ended {
             code: status.code(),
@@ -735,6 +741,45 @@ fn run(program: &Path, line: &[String], patience: Duration) -> Ran {
         },
         None => Ran::TimedOut,
     }
+}
+
+/// What a stream has said so far, shared with the thread reading it.
+type Heard = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+
+/// Reads a stream on a thread of its own, keeping what it says as it says
+/// it, so a command that says a great deal never stops for want of somebody
+/// reading, and what was said can be taken without waiting for the end.
+fn drain(stream: Option<Box<dyn std::io::Read + Send>>) -> (Heard, std::thread::JoinHandle<()>) {
+    let heard = Heard::default();
+    let keeping = std::sync::Arc::clone(&heard);
+    let reader = std::thread::spawn(move || {
+        let Some(mut stream) = stream else { return };
+        let mut chunk = [0_u8; 8192];
+        while let Ok(read) = stream.read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            if let Ok(mut kept) = keeping.lock() {
+                kept.extend_from_slice(&chunk[..read]);
+            }
+        }
+    });
+    (heard, reader)
+}
+
+/// Stops a command that ran past its time, and everything it started.
+fn stop_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(test)]
@@ -1129,6 +1174,21 @@ mod tests {
                 Duration::from_millis(300)
             ),
             Ran::TimedOut
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // Something it started that outlives it, holding its output open,
+        // is not waited for.
+        let started = Instant::now();
+        assert_eq!(
+            run(
+                Path::new("/bin/sh"),
+                &words(&["-c", "sleep 30 & echo 'kobo: gone' >&2; exit 1"]),
+                Duration::from_secs(20),
+            ),
+            Ran::Ended {
+                code: Some(1),
+                said: "kobo: gone\n".to_owned()
+            }
         );
         assert!(started.elapsed() < Duration::from_secs(10));
     }
