@@ -184,8 +184,8 @@ private struct AppsJob: View {
                 ProgressView()
                     .progressViewStyle(.linear)
                     .accessibilityLabel(job.title)
-                if store.state != nil, !(store.state?.readers.contains { $0.volume == job.volume } ?? true) {
-                    Text("The reader was disconnected while this was running. Wait for it to stop; it says how far it got.")
+                if job.readerPulled(in: store.state) {
+                    Text("The reader was unplugged. This stops on its own and says how far it got.")
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }

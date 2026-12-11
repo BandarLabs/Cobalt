@@ -495,7 +495,7 @@ struct ReaderPlaceTests {
         await store.refresh()
         let pulled = JobScene.scene(for: store.reader.job!, state: store.state, now: clock.now)
         #expect(pulled.phase == .running)
-        #expect(pulled.pulled.hasPrefix("The reader was disconnected while this was running."))
+        #expect(pulled.pulled.hasPrefix("The reader was unplugged."))
 
         await store.tick()
         let ejected = JobScene.scene(for: store.reader.job!, state: store.state, now: clock.now)
@@ -1574,4 +1574,18 @@ struct FirstRunTests {
         #expect(FirstRun.onTheReader(menuCorner: "top left")[2] == "Open the menu at the top left of its screen and choose Cobalt.")
         #expect(FirstRun.onTheReader(menuCorner: nil)[2].contains("bottom right"))
     }
+}
+
+@Test("An app install sent over Wi-Fi never says the reader was unplugged, and one over a cable does once its reader is gone")
+func wifiInstallIsNeverUnplugged() throws {
+    let decode = { (json: String) in try JSONDecoder().decode(ServerState.self, from: Data(json.utf8)) }
+    let nothingPlugged = try decode(stateJSON())
+    let plugged = try decode(stateJSON(readers: readerJSON()))
+    let overWifi = FollowedJob(id: 1, kind: .reader, title: "Installing an app", volume: nil, began: Date())
+    let overCable = FollowedJob(id: 2, kind: .reader, title: "Installing an app", volume: "/Volumes/KOBOeReader", began: Date())
+    #expect(!overWifi.readerPulled(in: nothingPlugged))
+    #expect(!overWifi.readerPulled(in: plugged))
+    #expect(!overCable.readerPulled(in: plugged))
+    #expect(overCable.readerPulled(in: nothingPlugged))
+    #expect(!overCable.readerPulled(in: nil))
 }
