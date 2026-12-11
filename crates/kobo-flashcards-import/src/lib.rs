@@ -2268,7 +2268,9 @@ fn merge_existing(
         incoming.deck_configurations,
         &mut said,
     );
-    let (deck_ids, decks_added) = merge_decks(&mut merged.decks, incoming.decks, &mut said)?;
+    let wanted = decks_in_use(&incoming.decks, &incoming.cards);
+    let (deck_ids, decks_added) =
+        merge_decks(&mut merged.decks, incoming.decks, &wanted, &mut said)?;
     let (notetype_ids, notetypes_added) =
         merge_notetypes(&mut merged.notetypes, incoming.notetypes, &mut said)?;
     let (note_fates, notes_added) =
@@ -2564,10 +2566,12 @@ fn merge_deck_configurations(
 /// with a new name keeps its id unless the reader uses that id for another
 /// deck, as with a package whose Default deck was renamed, and then gets a
 /// new one. Child decks need nothing more, because a deck's parent is named
-/// in its own name rather than pointed to by id.
+/// in its own name rather than pointed to by id. Decks outside `wanted` hold
+/// none of the package's cards and are left out without a word.
 fn merge_decks(
     existing: &mut Vec<Deck>,
     incoming: Vec<Deck>,
+    wanted: &BTreeSet<i64>,
     said: &mut MergeNotes,
 ) -> Result<(BTreeMap<i64, i64>, bool), ImportError> {
     let by_name = existing
@@ -2583,7 +2587,10 @@ fn merge_decks(
     );
     let mut ids = BTreeMap::new();
     let mut added = false;
-    for mut deck in incoming {
+    for mut deck in incoming
+        .into_iter()
+        .filter(|deck| wanted.contains(&deck.id))
+    {
         if let Some(&id) = by_name.get(&UniCase::new(deck.name.clone())) {
             if id != deck.id {
                 said.decks_joined += 1;
@@ -2603,6 +2610,33 @@ fn merge_decks(
     }
     existing.sort_by_key(|deck| deck.id);
     Ok((ids, added))
+}
+
+/// The package's decks that hold its cards, with every deck above them. A
+/// package carries every deck of the collection it came from, and nearly
+/// always an empty Default deck; added to the reader, such a deck shows
+/// nothing and, when its id was taken, only earns a line about a new id.
+/// Parents stay because a deck is grouped under its top-level deck by name.
+fn decks_in_use(decks: &[Deck], cards: &[Card]) -> BTreeSet<i64> {
+    let used = cards
+        .iter()
+        .flat_map(|card| [card.deck_id, card.original_deck_id])
+        .filter(|id| *id != 0)
+        .collect::<BTreeSet<_>>();
+    let mut names = BTreeSet::new();
+    for deck in decks.iter().filter(|deck| used.contains(&deck.id)) {
+        let mut name = deck.name.as_str();
+        names.insert(UniCase::new(name.to_owned()));
+        while let Some((parent, _)) = name.rsplit_once("::") {
+            names.insert(UniCase::new(parent.to_owned()));
+            name = parent;
+        }
+    }
+    decks
+        .iter()
+        .filter(|deck| used.contains(&deck.id) || names.contains(&UniCase::new(deck.name.clone())))
+        .map(|deck| deck.id)
+        .collect()
 }
 
 /// A note type with the reader's id is the same note type when its fields
@@ -4196,6 +4230,64 @@ mod tests {
             .decks
             .iter()
             .any(|queue| queue.root_deck_id == spanish.id && queue.card_ids.len() == 3));
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_renamed_default_deck_and_its_child_keep_their_cards_and_decks_without_cards_stay_behind() {
+        let root = unique("child-deck-merge");
+        fs::create_dir_all(&root).expect("merge root");
+        let (first_package, second_package) = independent_packages(&root, |second| {
+            edit_collection_json(second, "decks", |decks| {
+                decks["1"]["name"] = Value::String("Spanish".to_owned());
+                for (id, name) in [
+                    (1_700_000_000_001_i64, "Spanish::Verbs"),
+                    (1_700_000_000_002, "Unused"),
+                ] {
+                    let mut deck = decks["1"].clone();
+                    deck["id"] = Value::from(id);
+                    deck["name"] = Value::String(name.to_owned());
+                    decks[id.to_string()] = deck;
+                }
+            });
+            Connection::open(second)
+                .expect("second collection")
+                .execute("UPDATE cards SET did = 1700000000001", [])
+                .expect("cards into the child deck");
+        });
+        let first_bundle = root.join("first.cobfc");
+        import(&first_package, &first_bundle, &ImportOptions::apkg()).expect("first import");
+        let merged_bundle = root.join("merged.cobfc");
+        let report =
+            merge_into(&second_package, &first_bundle, &merged_bundle).expect("decks added");
+        assert_eq!(
+            said(&report),
+            [
+                "merge-new-ids: 1 deck shared ids with the reader's and got new ones",
+                "merge-reviews-left-out: 1 review record clashed with the reader's and was left out",
+            ]
+        );
+        let merged = manifest_of(&merged_bundle);
+        let names = merged
+            .decks
+            .iter()
+            .map(|deck| deck.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Default", "Spanish::Verbs", "Spanish"]);
+        let spanish = merged.decks[2].id;
+        assert!(spanish > 1_700_000_000_002);
+        let first_cards = manifest_of(&first_bundle)
+            .cards
+            .iter()
+            .map(|card| card.id)
+            .collect::<BTreeSet<_>>();
+        assert!(merged
+            .cards
+            .iter()
+            .filter(|card| !first_cards.contains(&card.id))
+            .all(|card| card.deck_id == 1_700_000_000_001));
+        let queue = merged.review_queue.decks.last().expect("incoming queue");
+        assert_eq!((queue.root_deck_id, queue.card_ids.len()), (spanish, 3));
         let _ignored = fs::remove_dir_all(root);
     }
 
