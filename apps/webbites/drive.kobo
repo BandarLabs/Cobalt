@@ -1,12 +1,9 @@
-# sweep: --bare
-# First run, no key and no network: the app says why it has no QR code and
-# offers to try again, rather than showing a blank screen. (With a network the
-# same screen carries the QR code and the short code instead; that flow is
-# covered by the host-side tests, because it needs the live service.)
-scenario offline
-restart
-wait-for Could not get a sign-in code
-expect Sign in to WebBites
-expect Show QR code
+# sweep: needs https://api.webbites.io/
+# First run, no key: the app asks the service for a sign-in code and shows it
+# as a QR code with the short code beside it. drive-no-network.kobo covers the
+# same screen with no network.
+wait-for Check that this code matches
+expect Scan this code with your phone
+expect Get a new code
 clean
-shot webbites-no-network
+shot webbites-sign-in

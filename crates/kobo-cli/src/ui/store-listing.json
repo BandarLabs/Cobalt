@@ -1132,7 +1132,44 @@
         "height": 1448
       }
     ],
-    "webbites": [],
+    "webbites": [
+      {
+        "name": "webbites/unread.png",
+        "caption": "Unread WebBites articles on a Kobo, each with its picture, feed and date.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "webbites/article.png",
+        "caption": "A chapter of Thoreau's Walden, a public-domain text, opening with its WebBites summary.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "webbites/feeds.png",
+        "caption": "WebBites feeds on a Kobo, each with its unread count.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "webbites/library.png",
+        "caption": "The WebBites library: boards, then saved bookmarks with their pictures.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "webbites/sign-in.png",
+        "caption": "Signing in to WebBites by scanning a QR code with a phone.",
+        "width": 1072,
+        "height": 1448
+      },
+      {
+        "name": "webbites/options.png",
+        "caption": "Reading options: pictures, cards instead of rows, and articles kept to read offline.",
+        "width": 1072,
+        "height": 1448
+      }
+    ],
     "zotero-reader": [
       {
         "name": "zotero-reader.png",

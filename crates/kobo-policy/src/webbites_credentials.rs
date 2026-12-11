@@ -110,9 +110,34 @@ fn bookmarks_parameter(key: &str, value: &str) -> bool {
     }
 }
 
+/// A whole count written the way the app writes it: digits, no leading zero.
+fn skip(text: &str) -> bool {
+    text.len() <= 5
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'))
+}
+
+fn board_parameter(key: &str, value: &str) -> bool {
+    match key {
+        "limit" => limit(value),
+        "skip" => skip(value),
+        _ => false,
+    }
+}
+
 fn read_route(route: &str) -> bool {
-    if route == "/v1/rss/subscriptions" {
+    if route == "/v1/rss/subscriptions" || route == "/v1/boards" {
         return true;
+    }
+    // One board's bookmarks: `/v1/boards/<id>?limit=25&skip=0`.
+    if let Some((board, query)) = route
+        .strip_prefix("/v1/boards/")
+        .and_then(|rest| rest.split_once('?'))
+    {
+        return id(board) && parameters(query, board_parameter).is_some();
+    }
+    if let Some(bookmark) = route.strip_prefix("/v1/api/bookmarks/") {
+        return id(bookmark);
     }
     if let Some(query) = route.strip_prefix("/v1/rss/items?") {
         // The Read later shelf takes no feed and no unread filter.
@@ -129,7 +154,49 @@ fn read_route(route: &str) -> bool {
     route.strip_prefix("/v1/rss/items/").is_some_and(id)
 }
 
+/// `{"textNote":"..."}` with the text a well-formed JSON string of at most
+/// [`NOTE_BYTES`] bytes: no raw quote, no control character, and every escape
+/// one JSON allows. The server checks the same again; this is what keeps the
+/// key from carrying anything else.
+fn note_body(body: &str) -> bool {
+    let Some(text) = body
+        .strip_prefix(r#"{"textNote":""#)
+        .and_then(|rest| rest.strip_suffix(r#""}"#))
+    else {
+        return false;
+    };
+    if text.is_empty() || text.len() > NOTE_BYTES {
+        return false;
+    }
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return false,
+            c if c.is_control() => return false,
+            '\\' => match chars.next() {
+                Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't') => {}
+                Some('u') => {
+                    for _ in 0..4 {
+                        if !chars.next().is_some_and(|hex| hex.is_ascii_hexdigit()) {
+                            return false;
+                        }
+                    }
+                }
+                _ => return false,
+            },
+            _ => {}
+        }
+    }
+    true
+}
+
+/// The most a note body may weigh, escapes included.
+const NOTE_BYTES: usize = 32 * 1024;
+
 fn write_route(route: &str, body: &str) -> bool {
+    if route == "/v1/content/saveNote" {
+        return note_body(body);
+    }
     if route == "/v1/rss/markAllRead" {
         return body == "{}"
             || body
@@ -147,6 +214,8 @@ fn write_route(route: &str, body: &str) -> bool {
         && match action {
             "read" | "unread" => body.is_empty() || body == "{}",
             "readLater" => matches!(body, r#"{"saved":true}"# | r#"{"saved":false}"#),
+            // Fetch this article's full text now, for a feed with extraction on.
+            "extract" => body == "{}",
             _ => false,
         }
 }
@@ -201,6 +270,10 @@ mod tests {
             "/v1/api/bookmarks?limit=25".to_owned(),
             "/v1/api/bookmarks?limit=25&before=2026-11-29T08:13:20.123Z".to_owned(),
             "/v1/api/bookmarks?limit=25&before=2026-11-29T08%3A13%3A20.123Z".to_owned(),
+            "/v1/boards".to_owned(),
+            format!("/v1/boards/{ITEM}?limit=25&skip=0"),
+            format!("/v1/boards/{ITEM}?skip=50&limit=50"),
+            format!("/v1/api/bookmarks/{ITEM}"),
         ] {
             assert!(get(&route), "{route}");
         }
@@ -225,6 +298,7 @@ mod tests {
                 "/v1/rss/markAllRead".to_owned(),
                 r#"{"subscriptionId":"AbCdEfGh12"}"#,
             ),
+            (format!("/v1/rss/items/{ITEM}/extract"), "{}"),
         ] {
             assert!(post(&route, body), "{route} {body}");
             for usage in [
@@ -274,7 +348,6 @@ mod tests {
             "/v1/rss/items/",
             "/v1/rss/items/short",
             "/v1/rss/items/AbCdEfGh12/",
-            "/v1/rss/items/AbCdEfGh12/extract",
             "/v1/rss/items/AbCdEfGh12/audio",
             "/v1/rss/items/../subscriptions",
             "/v1/rss/items/%2e%2e/subscriptions",
@@ -299,8 +372,21 @@ mod tests {
             "/v1/api/bookmarks?before=yesterday",
             "/v1/api/bookmarks?before=2026-11-29",
             "/v1/api/bookmarks?before=2026-11-29T08:13:20.1234Z",
-            "/v1/api/bookmarks/AbCdEfGh12",
+            "/v1/api/bookmarks/short",
+            "/v1/api/bookmarks/AbCdEfGh12/",
             "/v1/api/bookmarks/AbCdEfGh12/transcribe",
+            "/v1/boards/",
+            "/v1/boards?limit=5",
+            "/v1/boards/AbCdEfGh12",
+            "/v1/boards/AbCdEfGh12/bookmarks",
+            "/v1/boards/AbCdEfGh12?limit=25&skip=007",
+            "/v1/boards/AbCdEfGh12?limit=25&skip=-1",
+            "/v1/boards/AbCdEfGh12?limit=25&q=x",
+            "/v1/boards/AbCdEfGh12/sharing",
+            "/v1/boards/a%2Fb?limit=25",
+            "/v1/api/notes",
+            "/v1/content/saveNote",
+            "/v1/boards/AbCdEfGh12/members",
             "/v1/api/usage",
             "/v1/api/webhooks",
             "/v1/keys/list",
@@ -318,9 +404,53 @@ mod tests {
         }
         // A write route is not a read route, and the other way round.
         assert!(!get(&format!("/v1/rss/items/{ITEM}/read")));
+        // Fetching the full text is a write that takes an empty body only.
+        let extract = format!("/v1/rss/items/{ITEM}/extract");
+        assert!(!get(&extract));
+        for body in ["", "x", r#"{"force":true}"#] {
+            assert!(!post(&extract, body), "{body}");
+        }
         assert!(!post("/v1/rss/subscriptions", "{}"));
         assert!(!post(&format!("/v1/rss/items/{ITEM}"), "{}"));
         assert!(!post("/v1/rss/items?limit=1", "{}"));
+    }
+
+    #[test]
+    fn a_note_is_posted_only_as_one_well_formed_string() {
+        for body in [
+            r#"{"textNote":"Buy milk"}"#,
+            r#"{"textNote":"line one\nline \"two\" \u00e9 \\ \/"}"#,
+            "{\"textNote\":\"na\u{ef}ve caf\u{e9}\"}",
+        ] {
+            assert!(post("/v1/content/saveNote", body), "{body}");
+            assert!(!get("/v1/content/saveNote"));
+        }
+        for body in [
+            "",
+            "{}",
+            r#"{"textNote":""}"#,
+            r#"{"textNote":"a"} "#,
+            r#"{"textNote":"a","tags":["x"]}"#,
+            r#"{"tags":[],"text":"a"}"#,
+            r#"{"textNote":"a"b"}"#,
+            r#"{"textNote":"bad \x escape"}"#,
+            r#"{"textNote":"short \u12 hex"}"#,
+            r#"{"textNote":"ends in slash\"}"#,
+            "{\"textNote\":\"raw\nnewline\"}",
+            "{\"textNote\":\"raw\ttab\"}",
+        ] {
+            assert!(!post("/v1/content/saveNote", body), "{body:?}");
+        }
+        let big = format!(r#"{{"textNote":"{}"}}"#, "a".repeat(NOTE_BYTES + 1));
+        assert!(!post("/v1/content/saveNote", &big));
+        let edge = format!(r#"{{"textNote":"{}"}}"#, "a".repeat(NOTE_BYTES));
+        assert!(post("/v1/content/saveNote", &edge));
+        assert!(!request(
+            "/v1/content/saveNote",
+            CredentialUse::Put,
+            Some(r#"{"textNote":"a"}"#),
+            JSON
+        ));
     }
 
     #[test]

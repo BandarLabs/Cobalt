@@ -107,6 +107,18 @@ const BOOKMARKS: &str = r#"{"bookmarks":[
      "description":"What the page is about.","summary":{"tldr":"The gist."},"note":"Remember this",
      "createdAt":"2026-11-20T10:00:00.000Z"}],"nextBefore":null}"#;
 
+const BOARDS: &str = r#"{"success":true,"total":2,"boards":[
+    {"id":"FolderFold1","name":"A folder","kind":"folder","bookmarkCount":0},
+    {"id":"BoardBoard1","name":"Reading list","kind":"board","bookmarkCount":2,"shared":false}]}"#;
+
+const BOARD_PAGE: &str = r#"{"success":true,"board":{"id":"BoardBoard1"},"role":"owner","totalBookmarks":2,"items":[
+    {"membershipId":"x","website":{"id":"MarkMark01","siteTitle":"A saved page","url":"https://www.example.com/post","siteDescription":"What the page is about.","OGImage":"https://cdn.example/m.jpg"}},
+    {"membershipId":"y","website":{"id":"MarkMark02","siteTitle":"A second page","url":"https://www.example.org/two"}}]}"#;
+
+const BOOKMARK_DETAIL: &str = r#"{"id":"MarkMark01","title":"A saved page",
+    "url":"https://www.example.com/post","description":"What the page is about.",
+    "summary":{"tldr":"The gist."},"note":"Remember this","extractedText":"The words the page held."}"#;
+
 /// Starts the app and answers what it asks at start, the way the runtime does.
 /// The queue of questions is answered in the order they were asked.
 fn boot(key: bool, signed_out: bool) -> (AppRunner<App>, Vec<Command>) {
@@ -126,6 +138,8 @@ fn boot(key: bool, signed_out: bool) -> (AppRunner<App>, Vec<Command>) {
         (SESSION.to_owned(), flag),
         (pending::KEY.to_owned(), None),
         (READING.to_owned(), None),
+        (settings::KEY.to_owned(), None),
+        (kept::KEY.to_owned(), None),
         (runner.app().snapshot.as_ref().unwrap().key.clone(), None),
     ] {
         commands.extend(runner.store_result(StoreResult::Loaded { key, value }));
@@ -135,11 +149,20 @@ fn boot(key: bool, signed_out: bool) -> (AppRunner<App>, Vec<Command>) {
 
 /// Completes a whole sync with the standard pages and returns the last screen.
 fn synced() -> AppRunner<App> {
+    synced_with(SUBSCRIPTIONS)
+}
+
+fn synced_with(subscriptions: &str) -> AppRunner<App> {
+    synced_drawing(subscriptions, BOOKMARKS).0
+}
+
+/// A whole sync, and what the last answer of it drew.
+fn synced_drawing(subscriptions: &str, bookmarks: &str) -> (AppRunner<App>, Vec<Command>) {
     let (mut runner, commands) = boot(true, false);
     let (task, work) = only_spawn(&commands);
     assert_eq!(url_of(work), "https://api.webbites.io/v1/rss/subscriptions");
     assert_eq!(credential_of(work), Some(&Credential::bearer("webbites")));
-    let commands = runner.task_outcome(task, json(SUBSCRIPTIONS));
+    let commands = runner.task_outcome(task, json(subscriptions));
     let (task, work) = only_spawn(&commands);
     assert!(url_of(work).contains("unreadOnly=true"));
     let commands = runner.task_outcome(task, json(&unread_page()));
@@ -148,8 +171,11 @@ fn synced() -> AppRunner<App> {
     let commands = runner.task_outcome(task, json(LATER_PAGE));
     let (task, work) = only_spawn(&commands);
     assert!(url_of(work).contains("/v1/api/bookmarks?limit=25"));
-    runner.task_outcome(task, json(BOOKMARKS));
-    runner
+    let commands = runner.task_outcome(task, json(bookmarks));
+    let (task, work) = only_spawn(&commands);
+    assert!(url_of(work).ends_with("/v1/boards"));
+    let drawn = runner.task_outcome(task, json(BOARDS));
+    (runner, drawn)
 }
 
 /// Walks a fresh reader through the QR sign-in up to the approved poll.
@@ -562,6 +588,211 @@ fn without_an_extracted_file_the_extracted_text_then_the_feed_body_are_read() {
 }
 
 #[test]
+fn the_top_bar_stays_and_the_end_of_an_article_offers_the_next_one() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-unread");
+    let commands = tap(&mut runner, &format!("article-{ART_1}"));
+    let (task, _) = only_spawn(&commands);
+    let commands = runner.task_outcome(
+        task,
+        json(&format!(
+            r#"{{"item":{{"id":"{ART_1}","title":"First story","extractedFileUrl":null,
+            "extractedText":"Short words.","aiSummary":null}}}}"#
+        )),
+    );
+    assert!(
+        !runner.app().book.memory().expect("open").full_page,
+        "the bar is kept"
+    );
+    assert!(drawn(&commands).contains("Short words"));
+    // The reader's own switch for hiding the bar does nothing.
+    runner.action(action_id(kobo_read::action::FULL_PAGE));
+    assert!(!runner.app().book.memory().expect("open").full_page);
+    // Turning on from the last page ends the article.
+    let commands = tap(&mut runner, kobo_read::action::FORWARD);
+    let screen = drawn(&commands);
+    assert!(screen.contains("End of article"), "{screen}");
+    assert!(screen.contains("Second story"), "{screen}");
+    // Back goes to the page, forward again to the end.
+    let commands = runner.action(ActionId::BACK);
+    assert!(drawn(&commands).contains("Short words"));
+    tap(&mut runner, kobo_read::action::FORWARD);
+    // Next opens the following article, still in the same list.
+    let commands = tap(&mut runner, "next-article");
+    let (_, work) = only_spawn(&commands);
+    assert_eq!(
+        url_of(work),
+        format!("https://api.webbites.io/v1/rss/items/{ART_2}")
+    );
+    // The last article of the list has no next, and says so.
+    let commands = runner.task_outcome(
+        only_spawn(&commands).0,
+        json(&format!(
+            r#"{{"item":{{"id":"{ART_2}","title":"Second story","extractedFileUrl":null,
+            "extractedText":"More words.","aiSummary":null}}}}"#
+        )),
+    );
+    assert!(drawn(&commands).contains("More words"));
+    let commands = tap(&mut runner, kobo_read::action::FORWARD);
+    let screen = drawn(&commands);
+    assert!(screen.contains("last one"), "{screen}");
+    assert!(!screen.contains("Next article"), "{screen}");
+    let commands = tap(&mut runner, "article-list");
+    assert!(!drawn(&commands).contains("End of article"));
+    assert_eq!(runner.app().current(), View::Home);
+}
+
+/// Opens `ART_1` with an extracted file that names one picture, and returns
+/// what the app asked for once the file arrived.
+fn open_with_a_picture(runner: &mut AppRunner<App>) -> Vec<Command> {
+    tap(runner, "tab-unread");
+    let commands = tap(runner, &format!("article-{ART_1}"));
+    let (task, _) = only_spawn(&commands);
+    let detail = format!(
+        r#"{{"item":{{"id":"{ART_1}","title":"First story","extractedFileUrl":"https://files.webbites.io/a1.html",
+        "link":"https://news.example/story","aiSummary":null}}}}"#
+    );
+    let commands = runner.task_outcome(task, json(&detail));
+    let file = spawns(&commands)
+        .into_iter()
+        .find(|(_, w)| url_of(w).starts_with("https://files.webbites.io/"))
+        .map(|(id, _)| id)
+        .expect("the file is fetched");
+    runner.task_outcome(
+        file,
+        json("<p>Words.</p><img src=\"//cdn.example/cat.jpg?w=1&amp;h=2\" alt=\"A cat\"><p>More [Product: A lamp | https://shop.example/lamp] words.</p>"),
+    )
+}
+
+#[test]
+fn an_articles_pictures_are_fetched_from_their_own_host_without_the_key() {
+    let mut runner = synced();
+    let commands = open_with_a_picture(&mut runner);
+    let (_, work) = only_spawn(&commands);
+    assert_eq!(url_of(work), "https://cdn.example/cat.jpg?w=1&h=2");
+    assert_eq!(
+        credential_of(work),
+        None,
+        "a publisher's host never sees the key"
+    );
+    let screen = drawn(&commands);
+    assert!(screen.contains("More A lamp words."), "{screen}");
+    assert!(!screen.contains("Product:"), "{screen}");
+}
+
+#[test]
+fn with_pictures_off_an_article_asks_for_none() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-account");
+    tap(&mut runner, "options");
+    let commands = tap(&mut runner, "opt-images");
+    assert!(commands.iter().any(|c| matches!(c,
+        Command::Store(StoreRequest::Save { key, value }) if key == settings::KEY && value == b"0100;10;0")));
+    assert!(!runner.app().settings.images);
+    runner.action(ActionId::BACK);
+    let commands = open_with_a_picture(&mut runner);
+    assert!(spawns(&commands).is_empty(), "{:?}", spawns(&commands));
+}
+
+/// A one-pixel picture, the smallest thing the decoder takes.
+fn png() -> Vec<u8> {
+    vec![
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 0,
+        0, 0, 0, 58, 126, 155, 85, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 104, 0, 0, 0, 130, 0,
+        129, 119, 205, 114, 182, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]
+}
+
+const ICON_SUBSCRIPTIONS: &str = r#"{"success":true,"totalUnread":2,"subscriptions":[
+    {"id":"FeedFeed01","title":"Daily Planet","unreadCount":2,
+     "feed":{"iconUrl":"https://planet.example/icon.png"}}]}"#;
+
+#[test]
+fn a_feed_leads_its_row_with_its_own_icon_fetched_once_without_the_key() {
+    let (mut runner, commands) = boot(true, false);
+    let (task, _) = only_spawn(&commands);
+    let commands = runner.task_outcome(task, json(ICON_SUBSCRIPTIONS));
+    assert_eq!(
+        runner.app().cache.subs[0].icon,
+        "https://planet.example/icon.png"
+    );
+    // The sync goes on, and the cache is looked in before the network.
+    assert!(spawns(&commands)
+        .iter()
+        .any(|(_, work)| url_of(work).contains("unreadOnly=true")));
+    assert!(spawns(&commands)
+        .iter()
+        .all(|(_, work)| url_of(work) != "https://planet.example/icon.png"));
+    let key = kobo_sdk::cache_key("icon-FeedFeed01");
+    assert!(commands
+        .iter()
+        .any(|c| matches!(c, Command::Store(StoreRequest::Load { key: k }) if *k == key)));
+    // Not there: it is fetched, with no credential, and then kept.
+    let commands = runner.store_result(StoreResult::Loaded {
+        key: key.clone(),
+        value: None,
+    });
+    let (task, icon) = only_spawn(&commands);
+    assert_eq!(url_of(icon), "https://planet.example/icon.png");
+    assert_eq!(
+        credential_of(icon),
+        None,
+        "a publisher's host never sees the key"
+    );
+    let commands = runner.task_outcome(task, TaskOutcome::Completed(png()));
+    assert!(commands.iter().any(|c| matches!(c,
+        Command::Store(StoreRequest::Save { key: k, value }) if *k == key && *value == png())));
+    assert!(runner.app().thumbs.picture("icon-FeedFeed01").is_some());
+}
+
+#[test]
+fn a_kept_icon_is_drawn_from_the_cache_with_no_network() {
+    let (mut runner, commands) = boot(true, false);
+    let (task, _) = only_spawn(&commands);
+    runner.task_outcome(task, json(ICON_SUBSCRIPTIONS));
+    let commands = runner.store_result(StoreResult::Loaded {
+        key: kobo_sdk::cache_key("icon-FeedFeed01"),
+        value: Some(png()),
+    });
+    assert!(
+        spawns(&commands)
+            .iter()
+            .all(|(_, work)| url_of(work) != "https://planet.example/icon.png"),
+        "{:?}",
+        spawns(&commands)
+    );
+    assert!(runner.app().thumbs.picture("icon-FeedFeed01").is_some());
+}
+
+#[test]
+fn the_options_page_has_its_switches_and_a_way_back() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-account");
+    let commands = tap(&mut runner, "options");
+    let screen = drawn(&commands);
+    for words in [
+        "Pictures in articles",
+        "Pictures in lists",
+        "Cards instead of rows",
+        "Keep articles offline",
+    ] {
+        assert!(screen.contains(words), "{words}: {screen}");
+    }
+    assert!(
+        runner.app().settings.thumbnails,
+        "pictures in lists start on"
+    );
+    tap(&mut runner, "opt-thumbnails");
+    tap(&mut runner, "opt-offline");
+    assert!(!runner.app().settings.thumbnails && runner.app().settings.offline);
+    let commands = runner.action(ActionId::BACK);
+    assert!(
+        drawn(&commands).contains("Reading options"),
+        "Account lists the page it leads to"
+    );
+}
+
+#[test]
 fn an_unopenable_article_goes_back_to_the_list_with_the_reason() {
     let mut runner = synced();
     tap(&mut runner, "tab-unread");
@@ -767,24 +998,402 @@ fn signing_out_replaces_the_key_clears_the_cache_and_asks_first() {
 // --- Bookmarks -------------------------------------------------------------------
 
 #[test]
-fn bookmarks_list_and_open_with_their_description_summary_and_notes() {
+fn the_library_lists_saved_bookmarks_and_boards() {
     let mut runner = synced();
+    let screen = drawn(&tap(&mut runner, "tab-bookmarks"));
+    // The boards and the bookmarks themselves, with no submenu between.
+    for text in ["Reading list", "2 bookmarks", "A saved page", "example.com"] {
+        assert!(screen.contains(text), "{text}: {screen}");
+    }
+    assert!(!screen.contains("Saved bookmarks"), "{screen}");
+}
+
+#[test]
+fn a_bookmarks_preview_picture_is_fetched_beside_it_without_the_key() {
+    let with_image = BOOKMARKS.replace(
+        r#""title":"A saved page""#,
+        r#""title":"A saved page","image":"https://cdn.example/preview.jpg""#,
+    );
+    let (mut runner, _) = synced_drawing(SUBSCRIPTIONS, &with_image);
     let commands = tap(&mut runner, "tab-bookmarks");
-    let screen = drawn(&commands);
-    assert!(screen.contains("A saved page"), "{screen}");
-    assert!(screen.contains("example.com"), "{screen}");
+    let (_, work) = only_spawn(&commands);
+    assert_eq!(url_of(work), "https://cdn.example/preview.jpg");
+    assert_eq!(
+        credential_of(work),
+        None,
+        "a publisher's host never sees the key"
+    );
+}
+
+#[test]
+fn lists_can_be_drawn_as_cards_and_cards_open_like_rows() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-account");
+    let commands = tap(&mut runner, "options");
+    assert!(drawn(&commands).contains("Cards instead of rows"));
+    let commands = tap(&mut runner, "opt-grid");
+    assert!(commands.iter().any(|c| matches!(c,
+        Command::Store(StoreRequest::Save { key, value })
+            if key == settings::KEY && value == b"1101;10;0")));
+    runner.action(ActionId::BACK);
+    for tab in ["tab-feeds", "tab-unread", "tab-bookmarks"] {
+        let screen = drawn(&tap(&mut runner, tab));
+        assert!(screen.contains("TileGrid"), "{tab}: {screen}");
+    }
+    tap(&mut runner, "tab-unread");
+    let commands = tap(&mut runner, &format!("article-{ART_1}"));
+    let (_, work) = only_spawn(&commands);
+    assert!(url_of(work).ends_with(&format!("/v1/rss/items/{ART_1}")));
+}
+
+#[test]
+fn a_bookmark_opens_whole_with_its_notes_and_saved_text() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-bookmarks");
     let commands = tap(&mut runner, "bookmark-MarkMark01");
+    let (task, work) = only_spawn(&commands);
+    assert_eq!(
+        url_of(work),
+        "https://api.webbites.io/v1/api/bookmarks/MarkMark01"
+    );
+    assert_eq!(credential_of(work), Some(&Credential::bearer("webbites")));
+    let commands = runner.task_outcome(task, json(BOOKMARK_DETAIL));
     let screen = drawn(&commands);
     for text in [
         "What the page is about",
         "The gist",
         "Remember this",
+        "The words the page held",
         "https://www.example.com/post",
     ] {
         assert!(screen.contains(text), "{text}: {screen}");
     }
     let commands = runner.action(ActionId::BACK);
     assert!(drawn(&commands).contains("A saved page"));
+}
+
+#[test]
+fn a_bookmark_that_cannot_be_fetched_opens_with_what_the_list_held() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-bookmarks");
+    let commands = tap(&mut runner, "bookmark-MarkMark01");
+    let (task, _) = only_spawn(&commands);
+    let commands = runner.task_outcome(task, TaskOutcome::Failed(TaskError::Denied));
+    let screen = drawn(&commands);
+    for text in ["What the page is about", "The gist", "Remember this"] {
+        assert!(screen.contains(text), "{text}: {screen}");
+    }
+}
+
+#[test]
+fn a_board_opens_its_bookmarks_and_can_be_kept_offline() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-bookmarks");
+    let commands = tap(&mut runner, "board-BoardBoard1");
+    let (task, work) = only_spawn(&commands);
+    assert!(url_of(work).contains("/v1/boards/BoardBoard1?limit="));
+    let screen = drawn(&runner.task_outcome(task, json(BOARD_PAGE)));
+    for text in [
+        "Reading list",
+        "A saved page",
+        "A second page",
+        "Keep offline",
+    ] {
+        assert!(screen.contains(text), "{text}: {screen}");
+    }
+    // Keeping it fetches the list again and holds it.
+    let commands = tap(&mut runner, "board-offline");
+    let (task, work) = only_spawn(&commands);
+    assert!(url_of(work).contains("/v1/boards/BoardBoard1?limit="));
+    runner.task_outcome(task, json(BOARD_PAGE));
+    assert_eq!(runner.app().cache.offline, ["BoardBoard1"]);
+    assert_eq!(runner.app().cache.board_lists.len(), 1);
+    // Letting it go drops what was held.
+    tap(&mut runner, "board-offline");
+    assert!(runner.app().cache.offline.is_empty());
+    assert!(runner.app().cache.board_lists.is_empty());
+}
+
+#[test]
+fn offline_settings_choose_how_many_and_how_recent() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-account");
+    tap(&mut runner, "options");
+    let screen = drawn(&tap(&mut runner, "offline-settings"));
+    for text in ["Latest articles to keep", "Offline reading", "Month"] {
+        assert!(screen.contains(text), "{text}: {screen}");
+    }
+    let commands = tap(&mut runner, "keep-20");
+    assert!(commands.iter().any(|c| matches!(c,
+        Command::Store(StoreRequest::Save { key, value }) if key == settings::KEY && value == b"1100;20;0")));
+    let commands = tap(&mut runner, "age-7");
+    assert!(commands.iter().any(|c| matches!(c,
+        Command::Store(StoreRequest::Save { key, value }) if key == settings::KEY && value == b"1100;20;7")));
+    assert_eq!(runner.app().settings.keep_latest, 20);
+    assert_eq!(runner.app().settings.max_age_days, 7);
+    // Back goes to the options, and back again to the account.
+    runner.action(ActionId::BACK);
+    assert_eq!(runner.app().current(), View::Options);
+}
+
+#[test]
+fn an_article_is_kept_only_when_recent_enough() {
+    let day = 86_400_000;
+    let now = kobo_sdk::when::stamp_millis("2026-11-30T12:00:00Z").expect("a stamp");
+    assert!(within_days("2026-11-30T08:00:00.000Z", 1, Some(now)));
+    assert!(!within_days("2026-11-28T08:00:00.000Z", 1, Some(now)));
+    assert!(within_days("2026-11-28T08:00:00.000Z", 3, Some(now)));
+    assert!(!within_days(
+        "2026-10-01T08:00:00.000Z",
+        30,
+        Some(now + day)
+    ));
+    // Any age, an unreadable date and no clock all keep it.
+    assert!(within_days("2020-01-01T00:00:00Z", 0, Some(now)));
+    assert!(within_days("soon", 1, Some(now)));
+    assert!(within_days("2020-01-01T00:00:00Z", 1, None));
+}
+
+#[test]
+fn the_newest_articles_are_kept_up_to_the_limit_and_the_oldest_go() {
+    let mut runner = synced();
+    {
+        let app = runner.app_mut();
+        app.settings.offline = true;
+        app.settings.keep_latest = 5;
+        app.cache.unread = (0..8)
+            .map(|n| Item {
+                id: format!("Article{n:03}"),
+                feed_id: "FeedFeed01".into(),
+                published: format!("2026-11-{:02}T09:00:00.000Z", 10 + n),
+                ..Item::default()
+            })
+            .collect();
+    }
+    let ids = runner.app().offline_wanted();
+    // The five newest, newest first: published on the 17th down to the 13th.
+    assert_eq!(
+        ids,
+        [
+            "Article007",
+            "Article006",
+            "Article005",
+            "Article004",
+            "Article003"
+        ]
+    );
+    // Taking one off the front of a longer limit lets the oldest drop out.
+    runner.app_mut().settings.keep_latest = 10;
+    assert_eq!(runner.app().offline_wanted().len(), 8);
+}
+
+#[test]
+fn a_feed_kept_offline_does_not_count_towards_the_limit() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-feeds");
+    let commands = tap(&mut runner, "feed-FeedFeed01");
+    let (task, _) = only_spawn(&commands);
+    runner.task_outcome(task, json(&unread_page()));
+    // Turning it on asks for the feed's latest and holds them.
+    let commands = tap(&mut runner, "feed-offline");
+    let (task, work) = only_spawn(&commands);
+    assert!(
+        url_of(work).contains("subscriptionId=FeedFeed01"),
+        "{}",
+        url_of(work)
+    );
+    runner.task_outcome(task, json(&unread_page()));
+    assert_eq!(runner.app().cache.offline_feeds, ["FeedFeed01"]);
+    assert_eq!(runner.app().cache.feed_lists.len(), 1);
+    {
+        let app = runner.app_mut();
+        app.settings.offline = true;
+        app.settings.keep_latest = 5;
+        app.cache.unread = (0..8)
+            .map(|n| Item {
+                id: format!("Article{n:03}"),
+                feed_id: "FeedFeed02".into(),
+                published: format!("2026-11-{:02}T09:00:00.000Z", 10 + n),
+                ..Item::default()
+            })
+            .collect();
+    }
+    let ids = runner.app().offline_wanted();
+    assert_eq!(
+        ids.len(),
+        5 + 2,
+        "five latest, and the feed's own two: {ids:?}"
+    );
+    assert!(ids.contains(&ART_1.to_owned()) && ids.contains(&ART_2.to_owned()));
+    // The feed stays kept when the reader turns the latest off entirely.
+    runner.app_mut().settings.offline = false;
+    assert_eq!(runner.app().offline_wanted().len(), 2);
+    // Letting it go drops it.
+    tap(&mut runner, "feed-offline");
+    assert!(runner.app().cache.offline_feeds.is_empty());
+    assert!(runner.app().cache.feed_lists.is_empty());
+}
+
+fn page_of(from: usize, count: usize, next: Option<&str>) -> String {
+    let items: Vec<String> = (from..from + count)
+        .map(|n| item_json(&format!("Story{n:05}"), "A story", false))
+        .collect();
+    let next = next.map_or("null".to_owned(), |cursor| format!("\"{cursor}\""));
+    format!(
+        r#"{{"success":true,"items":[{}],"nextCursor":{next}}}"#,
+        items.join(",")
+    )
+}
+
+#[test]
+fn a_feed_kept_offline_is_followed_page_by_page_up_to_two_hundred() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-feeds");
+    let commands = tap(&mut runner, "feed-FeedFeed01");
+    let (task, _) = only_spawn(&commands);
+    runner.task_outcome(task, json(&unread_page()));
+    let mut commands = tap(&mut runner, "feed-offline");
+    // Four pages of fifty, then nothing more is asked for.
+    for page in 0..4 {
+        let (task, work) = only_spawn(&commands);
+        if page > 0 {
+            assert!(url_of(work).contains("cursor=Cursor"), "{}", url_of(work));
+        }
+        let next = (page < 3).then(|| format!("Cursor{page}"));
+        commands = runner.task_outcome(task, json(&page_of(page * 50, 50, next.as_deref())));
+    }
+    let held = runner
+        .app()
+        .cache
+        .feed_lists
+        .first()
+        .map(|(_, items)| items.len());
+    assert_eq!(held, Some(200));
+    assert_eq!(runner.app().offline_wanted().len(), 200);
+}
+
+const EXTRACTING: &str = r#"{"success":true,"totalUnread":2,"subscriptions":[
+    {"id":"FeedFeed01","title":"Daily Planet","unreadCount":2,"extractionEnabled":true},
+    {"id":"FeedFeed02","title":"Quiet Blog","unreadCount":0}]}"#;
+
+#[test]
+fn a_feed_with_extraction_on_has_its_full_text_asked_for_before_the_article_opens() {
+    let mut runner = synced_with(EXTRACTING);
+    tap(&mut runner, "tab-unread");
+    let commands = tap(&mut runner, &format!("article-{ART_1}"));
+    let (task, _) = only_spawn(&commands);
+    let bare = format!(
+        r#"{{"item":{{"id":"{ART_1}","title":"First story","extractedFileUrl":null,
+        "extractedText":null,"rssContentHtml":"<p>Feed teaser.</p>","aiSummary":null}}}}"#
+    );
+    let commands = runner.task_outcome(task, json(&bare));
+    let (task, work) = only_spawn(&commands);
+    assert_eq!(
+        url_of(work),
+        format!("https://api.webbites.io/v1/rss/items/{ART_1}/extract")
+    );
+    assert_eq!(body_of(work), "{}");
+    assert_eq!(credential_of(work), Some(&Credential::bearer("webbites")));
+    // The article is read again, and now has its text.
+    let commands = runner.task_outcome(task, json(r#"{"success":true,"status":"done"}"#));
+    let (task, work) = only_spawn(&commands);
+    assert_eq!(
+        url_of(work),
+        format!("https://api.webbites.io/v1/rss/items/{ART_1}")
+    );
+    let full = format!(
+        r#"{{"item":{{"id":"{ART_1}","title":"First story","extractedFileUrl":null,
+        "extractedText":"The whole article.","rssContentHtml":"<p>Feed teaser.</p>","aiSummary":null}}}}"#
+    );
+    let commands = runner.task_outcome(task, json(&full));
+    let screen = drawn(&commands);
+    assert!(screen.contains("The whole article"), "{screen}");
+    assert!(!screen.contains("Feed teaser"), "{screen}");
+}
+
+#[test]
+fn a_failed_extraction_falls_back_to_what_the_feed_sent() {
+    let mut runner = synced_with(EXTRACTING);
+    tap(&mut runner, "tab-unread");
+    let commands = tap(&mut runner, &format!("article-{ART_1}"));
+    let (task, _) = only_spawn(&commands);
+    let bare = format!(
+        r#"{{"item":{{"id":"{ART_1}","title":"First story","extractedFileUrl":null,
+        "rssContentHtml":"<p>Feed teaser.</p>","aiSummary":null}}}}"#
+    );
+    let commands = runner.task_outcome(task, json(&bare));
+    let (task, _) = only_spawn(&commands);
+    // An upgrade-needed refusal, or any failure, still opens the article.
+    let commands = runner.task_outcome(task, TaskOutcome::Failed(TaskError::NotFound));
+    assert!(drawn(&commands).contains("Feed teaser"));
+    assert_eq!(runner.app().current(), View::Reading);
+}
+
+#[test]
+fn a_server_that_refuses_the_key_on_boards_does_not_sign_the_reader_out() {
+    let (mut runner, commands) = boot(true, false);
+    let (task, _) = only_spawn(&commands);
+    let commands = runner.task_outcome(task, json(SUBSCRIPTIONS));
+    let (task, _) = only_spawn(&commands);
+    let commands = runner.task_outcome(task, json(&unread_page()));
+    let (task, _) = only_spawn(&commands);
+    let commands = runner.task_outcome(task, json(LATER_PAGE));
+    let (task, _) = only_spawn(&commands);
+    let commands = runner.task_outcome(task, json(BOOKMARKS));
+    let (task, work) = only_spawn(&commands);
+    assert!(url_of(work).ends_with("/v1/boards"));
+    let commands = runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unauthorized));
+    assert!(runner.app().signed_in(), "{}", drawn(&commands));
+    assert!(runner.app().sync.is_none());
+    assert_eq!(runner.app().cache.subs.len(), 2);
+}
+
+#[test]
+fn a_board_that_cannot_be_fetched_is_not_kept() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-bookmarks");
+    let commands = tap(&mut runner, "board-BoardBoard1");
+    let (task, _) = only_spawn(&commands);
+    runner.task_outcome(task, json(BOARD_PAGE));
+    let commands = tap(&mut runner, "board-offline");
+    let (task, _) = only_spawn(&commands);
+    runner.task_outcome(task, TaskOutcome::Failed(TaskError::Denied));
+    assert!(runner.app().cache.offline.is_empty());
+}
+
+#[test]
+fn a_new_note_is_typed_sent_and_followed_by_a_sync() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-bookmarks");
+    tap(&mut runner, "new-note");
+    let commands = runner.type_text("  Buy milk  ");
+    let (task, work) = only_spawn(&commands);
+    assert_eq!(url_of(work), "https://api.webbites.io/v1/content/saveNote");
+    assert_eq!(body_of(work), r#"{"textNote":"<p>Buy milk</p>"}"#);
+    assert_eq!(credential_of(work), Some(&Credential::bearer("webbites")));
+    let commands = runner.task_outcome(task, json(r#"{"id":"NoteNote01"}"#));
+    assert!(
+        spawns(&commands)
+            .iter()
+            .any(|(_, work)| url_of(work).contains("/v1/rss/subscriptions")),
+        "the account is read again to show the note"
+    );
+}
+
+#[test]
+fn a_note_that_fails_to_save_is_put_back_in_the_field() {
+    let mut runner = synced();
+    tap(&mut runner, "tab-bookmarks");
+    tap(&mut runner, "new-note");
+    let commands = runner.type_text("Buy milk");
+    let (task, _) = only_spawn(&commands);
+    let commands = runner.task_outcome(task, TaskOutcome::Failed(TaskError::Denied));
+    assert!(
+        drawn(&commands).contains("Could not save the note"),
+        "{}",
+        drawn(&commands)
+    );
+    assert!(runner.app().note.is_open());
 }
 
 // --- The screens fit -------------------------------------------------------------
@@ -799,6 +1408,7 @@ fn fits(screen: &Screen, metrics: &kobo_sdk::DisplayMetrics, what: &str) {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn every_screen_fits_at_every_text_size() {
     for text_scale in kobo_ui::TextScale::STEPS {
         let metrics = kobo_sdk::DisplayMetrics {
@@ -837,6 +1447,8 @@ fn every_screen_fits_at_every_text_size() {
                         id: format!("FeedFeed{n:02}"),
                         title: format!("A feed with a rather long name number {n}"),
                         unread: n,
+                        icon: "https://cdn.example/icon.png".into(),
+                        extraction: false,
                     })
                     .collect(),
                 total_unread: 36,
@@ -880,6 +1492,110 @@ fn every_screen_fits_at_every_text_size() {
                 );
             }
         }
+        // Rows with a picture beside them, which is narrower text.
+        app.settings.thumbnails = true;
+        for item in app.cache.unread.iter_mut().step_by(2) {
+            item.image = "https://cdn.example/a.jpg".into();
+        }
+        for tab in [Tab::Feeds, Tab::Unread] {
+            app.tab = tab;
+            for page in 0..4 {
+                app.page = page;
+                let (screen, _) = app.home(&context);
+                fits(
+                    &screen,
+                    &metrics,
+                    &format!("{tab:?} pictures page {page} {text_scale:?}"),
+                );
+            }
+        }
+        for offline in [false, true] {
+            app.settings.offline = offline;
+            fits(
+                &app.options_screen(),
+                &metrics,
+                &format!("options {offline} {text_scale:?}"),
+            );
+        }
+        // The library with boards, a board, and the note field.
+        app.cache.boards = (0..9)
+            .map(|n| model::Board {
+                id: format!("BoardBoard{n}"),
+                name: format!("A board with a rather long name number {n}"),
+                count: n * 7,
+            })
+            .collect();
+        app.cache.offline = vec!["BoardBoard1".into()];
+        app.tab = Tab::Bookmarks;
+        for page in 0..4 {
+            app.page = page;
+            let (screen, _) = app.home(&context);
+            fits(
+                &screen,
+                &metrics,
+                &format!("library page {page} {text_scale:?}"),
+            );
+        }
+        app.board = BoardList {
+            id: "BoardBoard1".into(),
+            name: "A board with a rather long name number 1".into(),
+            items: (0..12)
+                .map(|n| model::Bookmark {
+                    id: format!("Mark{n:06}"),
+                    title: format!("A saved page with a long enough title to wrap {n}"),
+                    url: "https://example.com/a/long/path".into(),
+                    ..model::Bookmark::default()
+                })
+                .collect(),
+            total: 30,
+        };
+        app.view = Some(View::Board);
+        for page in 0..4 {
+            app.page = page;
+            let (screen, _) = app.board_screen(&context);
+            fits(
+                &screen,
+                &metrics,
+                &format!("board page {page} {text_scale:?}"),
+            );
+        }
+        // The same lists as cards.
+        app.settings.grid = true;
+        app.cache.bookmarks = (0..12)
+            .map(|n| model::Bookmark {
+                id: format!("Mark{n:06}"),
+                title: format!("A saved page with a long enough title to wrap {n}"),
+                url: "https://example.com/a/long/path".into(),
+                image: "https://cdn.example/a.jpg".into(),
+                ..model::Bookmark::default()
+            })
+            .collect();
+        for tab in [Tab::Feeds, Tab::Unread, Tab::Later, Tab::Bookmarks] {
+            app.view = None;
+            app.tab = tab;
+            for page in 0..4 {
+                app.page = page;
+                let (screen, _) = app.home(&context);
+                fits(
+                    &screen,
+                    &metrics,
+                    &format!("cards {tab:?} {page} {text_scale:?}"),
+                );
+            }
+        }
+        app.view = Some(View::Board);
+        for page in 0..4 {
+            app.page = page;
+            let (screen, _) = app.board_screen(&context);
+            fits(
+                &screen,
+                &metrics,
+                &format!("cards board {page} {text_scale:?}"),
+            );
+        }
+        app.settings.grid = false;
+        app.view = None;
+        app.page = 0;
         app.tab = Tab::Account;
         for confirm in [
             Confirm::SignOut,
@@ -897,6 +1613,29 @@ fn every_screen_fits_at_every_text_size() {
         app.view = Some(View::Feed);
         let (screen, _) = app.feed_screen(&context);
         fits(&screen, &metrics, &format!("feed {text_scale:?}"));
+        app.cache.offline_feeds = vec!["FeedFeed01".into()];
+        let (screen, _) = app.feed_screen(&context);
+        fits(&screen, &metrics, &format!("feed offline {text_scale:?}"));
+        for offline in [false, true] {
+            app.settings.offline = offline;
+            fits(
+                &app.offline_screen(),
+                &metrics,
+                &format!("offline settings {offline} {text_scale:?}"),
+            );
+        }
+        app.reading_title = "A headline long enough to need two lines on the panel".into();
+        for next in [
+            None,
+            Some(NextUp {
+                id: "Article001".into(),
+                title: "A headline long enough to need two lines on the panel".into(),
+                bookmark: false,
+            }),
+        ] {
+            app.next_up = next;
+            fits(&app.end_screen(), &metrics, &format!("end {text_scale:?}"));
+        }
         app.auth = Auth::SignedOut;
         fits(&app.sign_in_screen(&context), &metrics, "signed out");
     }

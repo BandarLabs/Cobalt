@@ -7,8 +7,8 @@
 //! and it is wrapped so it cannot be printed.
 
 use crate::model::{
-    count_of, cursor, instant_of, Bookmark, Detail, Item, Page, Subscription, MAX_BOOKMARKS,
-    MAX_ITEMS, MAX_SUBSCRIPTIONS,
+    count_of, cursor, instant_of, Board, Bookmark, Detail, Item, Page, Subscription, MAX_BOARDS,
+    MAX_BOOKMARKS, MAX_ITEMS, MAX_SUBSCRIPTIONS,
 };
 use kobo_json::Value;
 use kobo_sdk::{Credential, Task};
@@ -274,6 +274,17 @@ pub fn mark(id: &str, mark: Mark) -> Task {
     )
 }
 
+/// Asks the service to fetch an article's full text now, for a feed that has
+/// extraction on and has not got to this article yet. The answer says whether
+/// it worked; the text itself is read back with [`item`].
+pub fn extract(id: &str) -> Task {
+    json_post(
+        format!("{API}/v1/rss/items/{}/extract", encoded(id)),
+        "{}".to_owned(),
+        Some(account()),
+    )
+}
+
 pub fn mark_all_read(feed: Option<&str>) -> Task {
     let mut body = String::from("{");
     if let Some(feed) = feed {
@@ -292,6 +303,57 @@ pub fn bookmarks(before: Option<&str>) -> Task {
         query.push_str(&format!("&before={}", encoded(before)));
     }
     get(&format!("/v1/api/bookmarks?{query}"), LIST_BYTES)
+}
+
+/// The boards, and how many bookmarks each holds.
+pub fn boards() -> Task {
+    get("/v1/boards", LIST_BYTES)
+}
+
+/// One page of a board's bookmarks, `skip` of them in.
+pub fn board_bookmarks(board: &str, limit: u32, skip: u32) -> Task {
+    get(
+        &format!("/v1/boards/{}?limit={limit}&skip={skip}", encoded(board)),
+        LIST_BYTES,
+    )
+}
+
+/// One bookmark whole: its screenshot, notes and where its saved text is.
+pub fn bookmark(id: &str) -> Task {
+    get(&format!("/v1/api/bookmarks/{}", encoded(id)), DETAIL_BYTES)
+}
+
+/// The most of a note's words that are sent; the rest is left off.
+const NOTE_CHARS: usize = 6000;
+
+/// A note's words as the paragraphs the service keeps notes in.
+fn note_html(text: &str) -> String {
+    let mut html = String::new();
+    for line in text.chars().take(NOTE_CHARS).collect::<String>().lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        html.push_str("<p>");
+        for c in line.chars() {
+            match c {
+                '&' => html.push_str("&amp;"),
+                '<' => html.push_str("&lt;"),
+                '>' => html.push_str("&gt;"),
+                c => html.push(c),
+            }
+        }
+        html.push_str("</p>");
+    }
+    html
+}
+
+/// A new text note, saved the way the website saves one.
+pub fn note(text: &str) -> Task {
+    let mut body = String::from("{\"textNote\":");
+    kobo_json::escape_into(&note_html(text), &mut body);
+    body.push('}');
+    json_post(format!("{API}/v1/content/saveNote"), body, Some(account()))
 }
 
 // --- Parsing ----------------------------------------------------------------
@@ -351,6 +413,31 @@ pub fn parse_detail(bytes: &[u8]) -> Result<Detail, ParseError> {
     Detail::from_json(&parse(bytes)?).ok_or(ParseError::Malformed)
 }
 
+pub fn parse_boards(bytes: &[u8]) -> Result<Vec<Board>, ParseError> {
+    let value = parse(bytes)?;
+    Ok(rows(&value, "boards", MAX_BOARDS)?
+        .iter()
+        .filter_map(Board::from_json)
+        .take(MAX_BOARDS)
+        .collect())
+}
+
+/// One page of a board's bookmarks, and how many it holds in all.
+pub fn parse_board_page(bytes: &[u8]) -> Result<(Vec<Bookmark>, u32), ParseError> {
+    let value = parse(bytes)?;
+    // Each entry holds the bookmark itself under `website`.
+    let items = rows(&value, "items", MAX_BOOKMARKS)?
+        .iter()
+        .filter_map(|entry| entry.get("website").and_then(Bookmark::from_json))
+        .take(MAX_BOOKMARKS)
+        .collect();
+    Ok((items, count_of(&value, "totalBookmarks")))
+}
+
+pub fn parse_bookmark_detail(bytes: &[u8]) -> Result<Detail, ParseError> {
+    Detail::from_bookmark_json(&parse(bytes)?).ok_or(ParseError::Malformed)
+}
+
 pub fn parse_bookmarks(bytes: &[u8]) -> Result<Page<Bookmark>, ParseError> {
     let value = parse(bytes)?;
     Ok(Page {
@@ -383,6 +470,10 @@ mod tests {
             mark("AbCdEfGh12", Mark::Read),
             mark_all_read(None),
             bookmarks(None),
+            boards(),
+            board_bookmarks("AbCdEfGh12", 25, 0),
+            bookmark("AbCdEfGh12"),
+            note("a \"quoted\"\nnote"),
         ] {
             let (Task::Fetch { credential, .. } | Task::Post { credential, .. }) = &task else {
                 unreachable!()
@@ -450,6 +541,11 @@ mod tests {
             bookmarks(Some("2026-11-29T08:13:20.123Z")),
             mark_all_read(None),
             mark_all_read(Some(id)),
+            boards(),
+            board_bookmarks(id, 25, 0),
+            board_bookmarks(id, 50, 50),
+            bookmark(id),
+            note("hello\nworld \"q\" \u{e9} \u{1f600} \\"),
         ];
         for source in [Source::Unread, Source::Later, Source::Feed(id.to_owned())] {
             tasks.push(items(&source, None));
