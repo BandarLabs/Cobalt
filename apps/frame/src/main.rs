@@ -327,6 +327,12 @@ impl Frame {
                 Some(DenyReason::WithheldForBattery) => {
                     "The battery is low, so the reader may go to sleep. Charge it to keep the frame on.".to_owned()
                 }
+                // The owner's Cancel on the runtime's question. Saying the
+                // reader cannot stay awake blamed the reader for a choice the
+                // owner had just made.
+                Some(DenyReason::PolicyRejected) => {
+                    "Auto-sleep stays on, as chosen when Frame asked. Open Frame again to choose again.".to_owned()
+                }
                 Some(_) => "This reader cannot stay awake for Frame yet. After an hour without a touch it goes back to the Kobo home screen, unless it is charging.".to_owned(),
                 None => "The screen stays on while Frame is open.".to_owned(),
             }
@@ -2152,6 +2158,20 @@ mod tests {
         assert!(!text.contains("kobo pair"));
         runner.action(action_id(CHECK));
         assert!(runner.app().manifest_load.is_some());
+    }
+
+    #[test]
+    fn an_owner_who_left_auto_sleep_on_is_told_it_was_their_choice_not_the_readers() {
+        let mut frame = Frame::default();
+        let mut context = Context::default();
+        frame.on_device_result(
+            &mut context,
+            DeviceRequest::KeepAwake { seconds: 960 },
+            DeviceResult::Denied(DenyReason::PolicyRejected),
+        );
+        let text = format!("{:?}", frame.settings_screen());
+        assert!(text.contains("Auto-sleep stays on"));
+        assert!(!text.contains("cannot stay awake"));
     }
 
     #[test]

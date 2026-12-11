@@ -12,8 +12,8 @@ Turn a Kobo into a low-power black-and-white photo frame.
 ## Features
 
 - Two modes:
-  - **Frame mode** changes photo every 5, 15 or 60 minutes while Frame is
-    open.
+  - **Frame mode** changes photo every 30 seconds, every 1, 2, 3, 5 or 15
+    minutes, or every hour while Frame is open, and keeps the reader awake.
   - **Slow slideshow** wakes the reader every 1, 6 or 24 hours to change the
     photo, and lets it sleep in between.
 - The photo fills the screen inside a narrow white mat, with nothing over it.
@@ -26,7 +26,9 @@ Turn a Kobo into a low-power black-and-white photo frame.
   changes photo, wakes, or you come back to it.
 - Every photo is checked against the digest recorded when it was sent.
   Changed or damaged photos are skipped, and the centre tap says so.
-- Each photo change uses a full-quality screen refresh.
+- A photo change is one grey refresh without a flash, and the photo stays up
+  until the next one is ready. About every eighth change the panel is cleaned
+  with a full refresh.
 
 Frame does not replace the Kobo's own sleep screen.
 
@@ -87,10 +89,16 @@ from the reader and checking every photo.
 - Up to 500 photos and 150 MB of prepared images.
 - Source files up to 32 MB and 50 million pixels.
 - HEIC and HEIF are not supported. Convert them to JPEG first.
-- Cobalt cannot yet keep a reader awake for Frame mode or wake it for the
-  slow slideshow, and Frame says so in **Settings**. Until it can, keep the
-  reader on its charger in Frame mode: a charging reader does not go back to
-  the Kobo home screen when left alone.
+- In Frame mode the reader stays awake while Frame is on screen. The first
+  time after Frame opens, Cobalt asks whether to turn off auto-sleep. The
+  power button still puts the reader to sleep, and leaving Frame or opening
+  another app lets it sleep on its own again. Below 15% battery the reader is
+  allowed to sleep unless it is charging.
+- Staying awake costs battery even though the panel holds the photo without
+  power: the processor and Wi-Fi stay on. Keep the reader on its charger for a
+  frame that runs for days.
+- Cobalt cannot yet wake the reader for the slow slideshow, and Frame says so
+  in **Settings**.
 
 ## Permissions
 
