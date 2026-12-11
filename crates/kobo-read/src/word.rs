@@ -271,7 +271,7 @@ impl Reader {
                 None => screen
                     .heading(kobo_ui::drawable_in(&held.word, Face::Text))
                     .text("No dictionary on this reader has this word.")
-                    .secondary("To add one, look in the app's menu, or run this on a computer with a dictionary file.")
+                    .secondary("To add one, run this on your computer with a dictionary file.")
                     .command("kobo dict install FILE"),
                 Some(entry) => {
                     let screen = screen
@@ -424,7 +424,7 @@ mod tests {
             [
                 "heron",
                 "No dictionary on this reader has this word.",
-                "To add one, look in the app's menu, or run this on a computer with a dictionary file.",
+                "To add one, run this on your computer with a dictionary file.",
                 "kobo dict install FILE",
             ]
         );

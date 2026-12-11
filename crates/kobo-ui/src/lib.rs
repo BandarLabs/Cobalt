@@ -2856,29 +2856,38 @@ impl Screen {
         // lets a tab switch repaint the content area and two bars instead of
         // the whole screen, which is the difference between one refresh and
         // one refresh plus visible chrome flicker.
-        let content_bottom = if self.nav_bar.is_some() || self.bottom_action.is_some() {
-            metrics.height - metrics.nav_bar_height()
-        } else {
-            // A screen margin, the same one the sides get. Without a bar to
-            // provide it the last control sat on the bezel: a button whose
-            // border was the final row of pixels on the panel, and a keyboard
-            // whose bottom row ran off the edge. `prose_area` has always
-            // measured against this margin, so the engine not honouring it
-            // also meant everything that paginates was handed a page taller
-            // than the one that would be drawn.
-            //
-            // A reading page with a footer keeps a quarter of it, as the
-            // stock reader does: its line and bar sit nearer the bezel. Only
-            // what a fill pushes to the foot moves; the page itself is still
-            // set in the room `prose_area` measured, so no line is gained or
-            // lost.
-            let margin = metrics.screen_margin();
-            if self.page_turns.is_some_and(|turns| turns.foot.is_some()) {
-                metrics.height - margin / 4
+        //
+        // Except under a reading menu: a page set for the whole panel, with
+        // its top bar already over it, and a panel open on it. The stock
+        // reader draws the bar along its foot over the page as it does the
+        // one along its head. Reserved, the page it was set for no longer fit
+        // and its last lines and footer were pushed off the panel.
+        let bar_over_page =
+            self.reading && bar_over_content && self.page_turns.is_some() && self.overlay.is_some();
+        let content_bottom =
+            if (self.nav_bar.is_some() || self.bottom_action.is_some()) && !bar_over_page {
+                metrics.height - metrics.nav_bar_height()
             } else {
-                metrics.height - margin
-            }
-        };
+                // A screen margin, the same one the sides get. Without a bar to
+                // provide it the last control sat on the bezel: a button whose
+                // border was the final row of pixels on the panel, and a keyboard
+                // whose bottom row ran off the edge. `prose_area` has always
+                // measured against this margin, so the engine not honouring it
+                // also meant everything that paginates was handed a page taller
+                // than the one that would be drawn.
+                //
+                // A reading page with a footer keeps a quarter of it, as the
+                // stock reader does: its line and bar sit nearer the bezel. Only
+                // what a fill pushes to the foot moves; the page itself is still
+                // set in the room `prose_area` measured, so no line is gained or
+                // lost.
+                let margin = metrics.screen_margin();
+                if self.page_turns.is_some_and(|turns| turns.foot.is_some()) {
+                    metrics.height - margin / 4
+                } else {
+                    metrics.height - margin
+                }
+            };
         // Reserved before any content is placed, for the same reason the bottom
         // bar is: a strip taken out from under a page that has already been set
         // is a strip that eats the last line of it.

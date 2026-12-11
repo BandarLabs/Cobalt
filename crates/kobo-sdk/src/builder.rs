@@ -1390,9 +1390,6 @@ impl ScreenBuilder {
     /// the one chosen when they lift; the screen's own
     /// [`Self::text_scale`] is where the pinch starts from. Has no effect
     /// without [`Self::page_turns`].
-    /// Turns the page the way the reader chose: which parts of it turn it,
-    /// whether taps and swipes do, and which way the page keys go. Has no
-    /// effect without [`Self::page_turns`].
     #[must_use]
     pub fn pinch_text_size(mut self) -> Self {
         self.page_turns = self.page_turns.map(kobo_ui::PageTurns::with_pinch);

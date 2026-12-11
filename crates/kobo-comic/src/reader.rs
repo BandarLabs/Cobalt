@@ -8,13 +8,11 @@ use crate::{
 use kobo_image::Picture;
 use kobo_json::{ObjectBuilder, Value};
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
 
 pub const MAX_MEMORY_BYTES: usize = 8 * 1024;
 pub const MAX_CACHED_PAGES: usize = 2;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct Memory {
     pub page: usize,
     pub right_to_left: bool,
@@ -22,18 +20,8 @@ pub struct Memory {
     /// Whether the page has the panel to itself, with the bar waiting at the
     /// top edge rather than sitting above the art.
     pub full_page: bool,
-    /// Whether grey pages are softened on a colour panel, so its colour
-    /// filter does not turn screentones into rainbows.
-    pub smooth: bool,
-    /// What the header and footer say and whether the bar is drawn, kept
-    /// as the book reader keeps its `Progress` in a byte (with the top bit
-    /// set). Without it, 0 is nothing and 1 to 3 are the styles a tap on
-    /// the foot stepped through before there was a header: the page, how
-    /// far in, and a bar with both.
-    pub foot: u8,
     pub viewport: Viewport,
 }
-
 impl Memory {
     #[must_use]
     pub fn new(comic: &Comic) -> Self {
@@ -44,8 +32,6 @@ impl Memory {
             // The art has the panel unless the reader asks for the bar, as a
             // book's pages do.
             full_page: true,
-            smooth: true,
-            foot: 0,
             viewport: Viewport::default(),
         }
     }
@@ -70,8 +56,6 @@ impl Memory {
             .set("rtl", self.right_to_left)
             .set("spreads", self.spreads)
             .set("full", self.full_page)
-            .set("smooth", self.smooth)
-            .set("foot", u32::from(self.foot))
             .set(
                 "fit",
                 match self.viewport.fit {
@@ -123,8 +107,6 @@ impl Memory {
             right_to_left: false,
             spreads: false,
             full_page: true,
-            smooth: true,
-            foot: 0,
             viewport: Viewport::default(),
         };
         Ok(Self::decode_saved(bytes, &default)?.map(|(memory, _)| memory.page.min(pages - 1)))
@@ -197,12 +179,6 @@ impl Memory {
                 // it here would lose the reader's place in every comic they
                 // had open.
                 full_page: value.get("full").and_then(Value::as_bool).unwrap_or(true),
-                smooth: value.get("smooth").and_then(Value::as_bool).unwrap_or(true),
-                foot: value
-                    .get("foot")
-                    .and_then(Value::as_i64)
-                    .and_then(|foot| u8::try_from(foot).ok())
-                    .unwrap_or(0),
                 viewport: Viewport::new(
                     fit,
                     u16::try_from(zoom).map_err(|_| "Invalid zoom.")?,
@@ -222,25 +198,6 @@ pub struct Reader {
     memory: Memory,
     cache: VecDeque<(usize, Picture)>,
     colour: bool,
-    /// The page a turn will show, drawn while the reader was still on this one.
-    ahead: Option<Ahead>,
-    /// Time spent decoding pages since [`Reader::take_decode_time`] last asked.
-    decoding: Duration,
-    /// Whether the last [`Reader::render`] was answered by the page drawn ahead.
-    last_was_ahead: bool,
-}
-
-/// What a rendered page was made from; a turn takes it only when all of it
-/// still holds.
-#[derive(Debug)]
-struct Ahead {
-    pages: Vec<usize>,
-    viewport: Viewport,
-    target: (u32, u32),
-    rtl: bool,
-    colour: bool,
-    smooth: bool,
-    picture: Picture,
 }
 impl Reader {
     /// Opens one bounded archive without decoding any page.
@@ -256,9 +213,6 @@ impl Reader {
             memory,
             cache: VecDeque::new(),
             colour: false,
-            ahead: None,
-            decoding: Duration::ZERO,
-            last_was_ahead: false,
         })
     }
     #[must_use]
@@ -332,7 +286,6 @@ impl Reader {
         if self.colour != enabled {
             self.colour = enabled;
             self.cache.clear();
-            self.ahead = None;
         }
     }
 
@@ -344,9 +297,7 @@ impl Reader {
             while self.cache.len() >= MAX_CACHED_PAGES {
                 self.cache.pop_back();
             }
-            let started = Instant::now();
             let picture = crate::page_with_colour(&self.bytes, &self.comic, index, self.colour)?;
-            self.decoding += started.elapsed();
             let bytes = |p: &Picture| p.grey().len() + p.colour().map_or(0, <[u8]>::len);
             // At most two pages and one maximum-sized RGB+grey decode's bytes.
             let limit = usize::try_from(kobo_image::MAX_PIXELS).unwrap_or(usize::MAX / 4) * 4;
@@ -366,29 +317,6 @@ impl Reader {
     pub fn render(&mut self, target: (u32, u32)) -> Result<Picture, ComicError> {
         let pages = self.visible_pages(target);
         let viewport = self.memory.viewport;
-        // Kept when it is for some other page: a redraw of this one is not a turn.
-        let (rtl, colour) = (self.memory.right_to_left, self.colour);
-        if let Some(ahead) = self.ahead.take_if(|ahead| {
-            ahead.pages == pages
-                && ahead.viewport == viewport
-                && ahead.target == target
-                && ahead.rtl == rtl
-                && ahead.colour == colour
-                && ahead.smooth == self.memory.smooth
-        }) {
-            self.last_was_ahead = true;
-            return Ok(ahead.picture);
-        }
-        self.last_was_ahead = false;
-        self.render_pages(&pages, viewport, target)
-    }
-
-    fn render_pages(
-        &mut self,
-        pages: &[usize],
-        viewport: Viewport,
-        target: (u32, u32),
-    ) -> Result<Picture, ComicError> {
         let rtl = self.memory.right_to_left;
         let first = self.decoded(pages[0])?;
         let result = if let Some(&second) = pages.get(1) {
@@ -397,63 +325,7 @@ impl Reader {
         } else {
             viewport.render(first, target)
         };
-        let mut picture = result.map_err(|error| ComicError::Image(error.to_string()))?;
-        // Only where it matters: a colour panel showing a grey page.
-        if self.colour && self.memory.smooth && picture.colour().is_none() {
-            picture.soften();
-        }
-        Ok(picture)
-    }
-
-    /// Whether pages are drawn in colour, for a panel that shows it.
-    #[must_use]
-    pub const fn colour(&self) -> bool {
-        self.colour
-    }
-
-    /// Time spent decoding pages since this was last asked, for timing a turn.
-    pub fn take_decode_time(&mut self) -> Duration {
-        std::mem::take(&mut self.decoding)
-    }
-
-    /// Whether the last render was the page already drawn ahead.
-    #[must_use]
-    pub const fn last_was_ahead(&self) -> bool {
-        self.last_was_ahead
-    }
-
-    /// Draws the page a turn in this direction would show, and keeps it, so
-    /// the turn itself only has to put it on the panel. False at either end
-    /// of the comic, or when the page is already waiting.
-    ///
-    /// # Errors
-    /// Returns the page's archive, decode or resize error.
-    pub fn prefetch(&mut self, forward: bool, target: (u32, u32)) -> Result<bool, ComicError> {
-        let before = self.memory.clone();
-        let moved = self.turn(forward, target);
-        let (pages, viewport) = (self.visible_pages(target), self.memory.viewport);
-        self.memory = before;
-        if !moved {
-            return Ok(false);
-        }
-        let waiting = self
-            .ahead
-            .as_ref()
-            .is_some_and(|a| a.pages == pages && a.viewport == viewport && a.target == target);
-        if waiting {
-            return Ok(false);
-        }
-        let picture = self.render_pages(&pages, viewport, target)?;
-        self.ahead = Some(Ahead {
-            pages,
-            viewport,
-            target,
-            rtl: self.memory.right_to_left,
-            colour: self.colour,
-            smooth: self.memory.smooth,
-            picture,
-        });
-        Ok(true)
+        result.map_err(|error| ComicError::Image(error.to_string()))
     }
     /// Makes one bounded preview while retaining the reading position.
     ///

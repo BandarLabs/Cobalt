@@ -1544,6 +1544,10 @@ impl Gallery {
         };
         screen
             .button("folio-button", "Content-width action")
+            // A heading that opens what it names, and a book's chapters as
+            // columns with the ones read drawn dark.
+            .quiet_button("folio-quiet", "All shelves")
+            .chart(vec![40, 75, 55, 90, 30, 65], 2)
             .page_rail(0, 3)
     }
 
@@ -3654,7 +3658,29 @@ mod tests {
         const BUILDER: &str = include_str!("../../../crates/kobo-sdk/src/builder.rs");
         // Not controls: they build, inspect or arrange, and there is nothing
         // for an eye to check.
-        const NOT_DRAWN: [(&str, &str); 13] = [
+        const NOT_DRAWN: [(&str, &str); 20] = [
+            (
+                "reading_foot",
+                "makes a reading page's footer tappable, and draws nothing itself",
+            ),
+            ("turn_style", "chooses how a reading page is turned"),
+            (
+                "edge_light",
+                "lets the left edge of a reading page set the light",
+            ),
+            (
+                "dark_page",
+                "inverts a reading page, which is the reader's choice",
+            ),
+            (
+                "clean_page",
+                "asks for a full refresh as a reading page arrives",
+            ),
+            ("page_inset", "draws a reading page's sides in"),
+            (
+                "pinch_text_size",
+                "lets two fingers set a reading page's size",
+            ),
             ("new", "starts a screen"),
             ("build", "ends one"),
             (

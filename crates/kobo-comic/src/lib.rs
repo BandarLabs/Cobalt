@@ -7,7 +7,6 @@ use zip::{CompressionMethod, ZipArchive};
 
 pub mod inbox;
 mod metadata;
-pub mod profile;
 pub use metadata::Metadata;
 pub mod reader;
 pub mod viewport;

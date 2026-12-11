@@ -7,7 +7,7 @@
 //! the comic reader, which offers the same screen.
 
 use kobo_sdk::{Screen, ScreenBuilder};
-use kobo_ui::{Face, Glyph, Orientation};
+use kobo_ui::{Glyph, Orientation};
 
 /// Opens the display screen.
 pub const OPEN: &str = "reader-display";
@@ -167,7 +167,10 @@ pub fn rotation(panel: ScreenBuilder, display: Display, showing: Orientation) ->
 /// The display screen, under a bar titled `title`. Back is the way out. The
 /// rainbow is offered only on a `colour` panel, the only one that makes it.
 #[must_use]
-pub fn screen(id: &str, title: &str, display: Display, colour: bool) -> Screen {
+/// `short` is a panel with little height to spare, on its side or at a large
+/// interface size: each setting there is said without the line under it.
+pub fn screen(id: &str, display: Display, colour: bool, short: bool) -> Screen {
+    let about = |line: &'static str| if short { "" } else { line };
     let hold = Hold::ALL.iter().position(|one| *one == display.hold);
     let every = match display.every {
         0 => "Off".to_owned(),
@@ -175,15 +178,16 @@ pub fn screen(id: &str, title: &str, display: Display, colour: bool) -> Screen {
         pages => format!("Every {pages} pages"),
     };
     let mut screen = ScreenBuilder::new(id)
-        .top_bar(kobo_ui::drawable_in(title, Face::Text))
-        .heading("Display")
+        // Named in the bar rather than under it: a heading under the bar
+        // cost the last row of the panel on a reader on its side.
+        .top_bar("Display")
         .section("Full refresh")
         .stepper(every, FEWER, Glyph::Minus, MORE, Glyph::Plus)
         .stepper_ends(display.every > 0, display.every < MOST_PAGES)
         .toggle(
             CHAPTER,
             "At each new chapter",
-            "Clears what earlier pages left behind as a chapter starts.",
+            about("Clears what earlier pages left behind as a chapter starts."),
             display.chapter,
         )
         .section("Orientation")
@@ -193,19 +197,25 @@ pub fn screen(id: &str, title: &str, display: Display, colour: bool) -> Screen {
                 .iter()
                 .enumerate()
                 .map(|(index, label)| (format!("{HOLD}{index}"), *label)),
-        )
-        .section("Appearance")
-        .toggle(
-            DARK,
-            "Dark mode",
-            "Light words on a dark page.",
-            display.dark,
         );
+    // The two settings under it say what they are, and on a short panel the
+    // heading's line is the room the last of them needs.
+    if !short {
+        screen = screen.section("Appearance");
+    }
+    screen = screen.toggle(
+        DARK,
+        "Dark mode",
+        about("Light words on a dark page."),
+        display.dark,
+    );
     if colour {
         screen = screen.toggle(
             SOFTEN,
             "Reduce rainbow effect",
-            "Softens the fine grey detail in pictures that the colour screen shows as rainbows.",
+            about(
+                "Softens the fine grey detail in pictures that the colour screen shows as rainbows.",
+            ),
             display.soften,
         );
     }
@@ -271,7 +281,12 @@ mod tests {
                 };
                 assert!(
                     crate::shows_whole(
-                        &screen("reader-display", "A Book", Display::default(), true),
+                        &screen(
+                            "reader-display",
+                            Display::default(),
+                            true,
+                            crate::short_panel(&panel),
+                        ),
                         &panel
                     ),
                     "the display screen ran off the panel at {}%",

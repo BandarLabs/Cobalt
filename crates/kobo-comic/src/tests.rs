@@ -327,39 +327,3 @@ fn colour_is_opt_in_and_survives_viewport_spreads_and_cache_mode_changes() {
     assert_eq!(reader.memory(), &position);
     assert!(reader.render((4, 2)).unwrap().colour().is_none());
 }
-
-#[test]
-fn the_next_page_is_drawn_ahead_and_a_turn_takes_it_unchanged() {
-    let one = kobo_image::encode_png_grey(4, 4, &[10; 16]).unwrap();
-    let two = kobo_image::encode_png_grey(4, 4, &[200; 16]).unwrap();
-    let bytes = fixture(
-        &[("1.png", &one), ("2.png", &two)],
-        CompressionMethod::Stored,
-    );
-    let mut reader = reader::Reader::open(bytes).unwrap();
-    let target = (4, 4);
-    reader.render(target).unwrap();
-    assert!(
-        reader.prefetch(true, target).unwrap(),
-        "the second page is drawn"
-    );
-    assert_eq!(
-        reader.memory().page,
-        0,
-        "drawing ahead does not turn the page"
-    );
-    assert!(
-        !reader.prefetch(true, target).unwrap(),
-        "and is not drawn twice"
-    );
-    assert!(reader.turn(true, target));
-    assert_eq!(reader.render(target).unwrap().grey(), &[200; 16]);
-    assert!(
-        !reader.prefetch(true, target).unwrap(),
-        "nothing follows the last page"
-    );
-    // Drawn for one size, it is not shown at another.
-    assert!(reader.prefetch(false, target).unwrap());
-    reader.jump(0);
-    assert_eq!(reader.render((2, 2)).unwrap().width(), 2);
-}

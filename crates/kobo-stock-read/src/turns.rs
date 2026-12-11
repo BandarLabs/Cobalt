@@ -6,7 +6,7 @@
 //! Shared with the comic reader, which offers the same screen.
 
 use kobo_sdk::{Screen, ScreenBuilder};
-use kobo_ui::{Face, TapZones, TurnBy, TurnStyle};
+use kobo_ui::{TapZones, TurnBy, TurnStyle};
 
 /// Opens the page-turn screen.
 pub const OPEN: &str = "reader-turns";
@@ -62,12 +62,14 @@ const fn described(zones: TapZones) -> &'static str {
 
 /// The page-turn screen, under a bar titled `title`. Back is the way out.
 #[must_use]
-pub fn screen(id: &str, title: &str, style: TurnStyle) -> Screen {
+/// `short` is a panel with little height to spare, on its side or at a large
+/// interface size: the explanations are left off there.
+pub fn screen(id: &str, style: TurnStyle, short: bool) -> Screen {
     let zone = TurnStyle::ZONES.iter().position(|one| *one == style.zones);
     let by = TurnStyle::BY.iter().position(|one| *one == style.by);
     let mut screen = ScreenBuilder::new(id)
-        .top_bar(kobo_ui::drawable_in(title, Face::Text))
-        .heading("Page turns")
+        // Named in the bar rather than under it, for the room.
+        .top_bar("Page turns")
         .section("Tap zones")
         .segmented(
             zone.unwrap_or(0),
@@ -75,26 +77,31 @@ pub fn screen(id: &str, title: &str, style: TurnStyle) -> Screen {
                 .iter()
                 .enumerate()
                 .map(|(index, label)| (format!("{ZONES}{index}"), *label)),
-        )
-        .secondary(format!(
+        );
+    if !short {
+        screen = screen.secondary(format!(
             "{} The middle opens the menu.",
             described(style.zones)
-        ))
-        .section("Turn pages by")
-        .segmented(
-            by.unwrap_or(0),
-            BY_LABELS
-                .iter()
-                .enumerate()
-                .map(|(index, label)| (format!("{BY}{index}"), *label)),
-        );
-    if style.by == TurnBy::Swipes {
+        ));
+    }
+    screen = screen.section("Turn pages by").segmented(
+        by.unwrap_or(0),
+        BY_LABELS
+            .iter()
+            .enumerate()
+            .map(|(index, label)| (format!("{BY}{index}"), *label)),
+    );
+    if style.by == TurnBy::Swipes && !short {
         screen = screen.secondary("Taps on the sides do nothing. Swipe left or right to turn.");
     }
     screen = screen.section("Page buttons").toggle(
         KEYS,
         "Swap page buttons",
-        "The button that went forward goes back.",
+        if short {
+            ""
+        } else {
+            "The button that went forward goes back."
+        },
         style.keys_swapped,
     );
     screen.build()
@@ -136,7 +143,10 @@ mod tests {
                     ..panel
                 };
                 assert!(
-                    crate::shows_whole(&screen("reader-turns", "A Book", style), &panel),
+                    crate::shows_whole(
+                        &screen("reader-turns", style, crate::short_panel(&panel)),
+                        &panel
+                    ),
                     "the page-turn screen ran off the panel at {}%",
                     scale.percent()
                 );

@@ -1305,16 +1305,16 @@ dependencies = [
 name = "kobo-grimmory"
 version = "0.3.69"
 dependencies = [
- "kobo-bookview",
- "kobo-comic",
  "kobo-image",
  "kobo-json",
  "kobo-net",
  "kobo-policy",
  "kobo-protocol",
- "kobo-read",
  "kobo-sdk",
  "kobo-state",
+ "kobo-stock-bookview",
+ "kobo-stock-comic",
+ "kobo-stock-read",
  "kobo-ui",
 ]
 
@@ -1840,6 +1840,46 @@ dependencies = [
  "kobo-json",
  "kobo-policy",
  "kobo-protocol",
+]
+
+[[package]]
+name = "kobo-stock-bookview"
+version = "0.3.69"
+dependencies = [
+ "kobo-doc",
+ "kobo-image",
+ "kobo-json",
+ "kobo-net",
+ "kobo-profile",
+ "kobo-sdk",
+ "kobo-stock-comic",
+ "kobo-stock-read",
+ "kobo-text",
+ "kobo-ui",
+]
+
+[[package]]
+name = "kobo-stock-comic"
+version = "0.3.69"
+dependencies = [
+ "flate2",
+ "kobo-image",
+ "kobo-json",
+ "kobo-xml",
+ "zip",
+]
+
+[[package]]
+name = "kobo-stock-read"
+version = "0.3.69"
+dependencies = [
+ "kobo-doc",
+ "kobo-image",
+ "kobo-profile",
+ "kobo-sdk",
+ "kobo-text",
+ "kobo-ui",
+ "unicode-segmentation",
 ]
 
 [[package]]

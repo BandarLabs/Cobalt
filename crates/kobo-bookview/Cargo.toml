@@ -13,7 +13,7 @@ kobo-doc = { path = "../kobo-doc" }
 kobo-image = { path = "../kobo-image" }
 kobo-json = { path = "../kobo-json" }
 kobo-read = { path = "../kobo-read" }
-kobo-sdk = { path = "../kobo-sdk", features = ["runtime-settings"] }
+kobo-sdk = { path = "../kobo-sdk" }
 kobo-ui = { path = "../kobo-ui" }
 
 [features]
