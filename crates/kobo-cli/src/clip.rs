@@ -702,9 +702,17 @@ fn sync(arguments: &[String]) -> Result<(), String> {
 /// over SSH held to the saved reader's key, so what is sent goes to a reader
 /// this computer saved and to no other Kobo on the network.
 fn saved_reader_proven(host: &str, serial: Option<&str>) -> Result<(), String> {
-    let store = super::readers::Store::load(&super::readers::store_path()).unwrap_or_default();
+    let path = super::readers::store_path();
+    let mut store = super::readers::Store::load(&path).unwrap_or_default();
     match serial {
-        Some(serial) if store.readers.iter().any(|reader| reader.serial == serial) => Ok(()),
+        Some(serial) if store.readers.iter().any(|reader| reader.serial == serial) => {
+            // Where it asked from is where it is now. Over a tailnet that is
+            // its tailnet address, which is how sending reaches it away from
+            // home, so it is kept beside the others.
+            store.remember(serial, host, None);
+            let _ = store.save(&path);
+            Ok(())
+        }
         Some(_) => Err(format!(
             "The Kobo at {host} is not a reader saved on this computer, so nothing was sent to \
              it. Save it with kobo pair to send to it."
