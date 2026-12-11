@@ -27,14 +27,40 @@ const SETTINGS: &str = "settings";
 const CHECK: &str = "check";
 const MODE_FRAME: &str = "mode-frame";
 const MODE_SLOW: &str = "mode-slow";
-const INTERVALS: [&str; 3] = ["interval-0", "interval-1", "interval-2"];
+const INTERVALS: [&str; 7] = [
+    "interval-0",
+    "interval-1",
+    "interval-2",
+    "interval-3",
+    "interval-4",
+    "interval-5",
+    "interval-6",
+];
 /// Shuffle on or off. It used to be two segments, "By date" and "Shuffle",
 /// for what is one switch.
 const ORDER_SHUFFLE: &str = "order-shuffle";
-/// The choices each mode offers, in minutes for Frame mode and hours for the
-/// slow slideshow, in the order the settings screen shows them.
-const FRAME_MINUTES: [u8; 3] = [5, 15, 60];
-const SLOW_HOURS: [u8; 3] = [1, 6, 24];
+/// The choices each mode offers, in seconds, in the order the settings screen
+/// shows them.
+///
+/// Frame mode started at five minutes, which is slow for somebody standing
+/// at the frame flicking through an album with their eyes, so it now starts
+/// at half a minute and goes up in small steps to five, keeping the longer
+/// choices it always had after them. A change is one grey partial refresh
+/// with the old photo left up until the new one is ready, and the runtime
+/// cleans the panel with a full refresh about every eighth change, so even
+/// the fastest choice flashes once every few minutes rather than every time.
+const FRAME_SECONDS: [u32; 7] = [30, 60, 120, 180, 300, 900, 3600];
+const FRAME_LABELS: [&str; 7] = [
+    "30 sec", "1 min", "2 min", "3 min", "5 min", "15 min", "1 hour",
+];
+const SLOW_SECONDS: [u32; 3] = [3600, 6 * 3600, 24 * 3600];
+const SLOW_LABELS: [&str; 3] = ["1 hour", "6 hours", "24 hours"];
+/// What each mode starts at, before anything is chosen.
+const FRAME_DEFAULT: u32 = 900;
+const SLOW_DEFAULT: u32 = 6 * 3600;
+/// How much longer than one photo each request to stay awake asks for, so a
+/// renewal that arrives a little late still finds the hold in place.
+const AWAKE_SLACK_SECS: u32 = 60;
 const LOAD_WATCH_SECS: u32 = 20;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -67,29 +93,41 @@ struct Photo {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct Settings {
     slow: bool,
-    interval: u8,
+    /// Seconds between photos, as saved. Read through [`Settings::interval`],
+    /// which turns anything the mode does not offer into a choice it does.
+    interval: u32,
     shuffled: bool,
     position: usize,
 }
 
 impl Settings {
-    fn interval(&self) -> u8 {
-        if self.slow {
-            match self.interval {
-                1 | 6 | 24 => self.interval,
-                _ => 6,
-            }
+    /// The seconds between photos, always one of the mode's choices.
+    ///
+    /// Nothing chosen is the mode's default. A saved interval the mode no
+    /// longer offers becomes the nearest one it does, so an owner whose frame
+    /// changed every ten minutes finds it changing every five rather than
+    /// back at the default.
+    fn interval(&self) -> u32 {
+        let (choices, default) = if self.slow {
+            (&SLOW_SECONDS[..], SLOW_DEFAULT)
         } else {
-            match self.interval {
-                5 | 15 | 60 => self.interval,
-                _ => 15,
-            }
+            (&FRAME_SECONDS[..], FRAME_DEFAULT)
+        };
+        if self.interval == 0 {
+            return default;
         }
+        choices
+            .iter()
+            .copied()
+            .min_by_key(|choice| choice.abs_diff(self.interval))
+            .unwrap_or(default)
     }
 
+    /// Saved in seconds as version 2. Version 1 saved minutes in Frame mode
+    /// and hours in the slow slideshow, which half a minute does not fit.
     fn encode(&self) -> String {
         format!(
-            "1\n{}\n{}\n{}\n{}",
+            "2\n{}\n{}\n{}\n{}",
             u8::from(self.slow),
             self.interval(),
             u8::from(self.shuffled),
@@ -136,6 +174,9 @@ struct Frame {
     /// manifest read again after a push can be given the fits it already had.
     fits: BTreeMap<String, FitChoice>,
     overlay: bool,
+    /// Which photo [`Frame::picture`] is. After a change on time it is still
+    /// the last one until the next has been read.
+    shown_id: Option<String>,
     clock: Option<Heartbeat>,
     load_watch: Option<Heartbeat>,
     notice: Option<String>,
@@ -265,9 +306,9 @@ impl Frame {
         let slow = self.settings.slow;
         let current = self.settings.interval();
         let (choices, labels) = if slow {
-            (SLOW_HOURS, ["1 hour", "6 hours", "24 hours"])
+            (&SLOW_SECONDS[..], &SLOW_LABELS[..])
         } else {
-            (FRAME_MINUTES, ["5 minutes", "15 minutes", "1 hour"])
+            (&FRAME_SECONDS[..], &FRAME_LABELS[..])
         };
         let interval = choices
             .iter()
@@ -299,7 +340,7 @@ impl Frame {
             )
             .secondary(mode_note)
             .section("Change the photo every")
-            .segmented(interval, INTERVALS.into_iter().zip(labels))
+            .segmented(interval, INTERVALS.into_iter().zip(labels.iter().copied()))
             .spacer(kobo_sdk::Space::Medium)
             .toggle(
                 ORDER_SHUFFLE,
@@ -454,9 +495,12 @@ impl Frame {
     /// Starts the photo that stood back while a background check held the shelf.
     ///
     /// Only when the screen is still waiting for one: a photo already on the
-    /// panel must not be read again every time a check finishes.
+    /// panel must not be read again every time a check finishes. The photo
+    /// left up while the next is read on time counts as waiting, because it
+    /// is not the one the frame has moved on to.
     fn start_deferred(&mut self, context: &mut Context) {
-        if self.picture.is_none() {
+        let current = self.selected().map(|photo| photo.id.as_str());
+        if self.picture.is_none() || self.shown_id.as_deref() != current {
             self.start_current(context);
         }
     }
@@ -475,6 +519,26 @@ impl Frame {
         self.picture = None;
         self.save(context);
         self.start_current(context);
+    }
+
+    /// The next photo when its time comes, with the one showing left on the
+    /// panel until the next is ready.
+    ///
+    /// A turn by hand puts "Opening this photograph" up while the photo is
+    /// read, which tells the person who tapped that the tap was taken. Nobody
+    /// tapped for this one, and going through that screen made every change
+    /// two whole-panel refreshes instead of one: at half a minute a picture
+    /// frame showing a loading page every thirty seconds, and the panel
+    /// needing its cleaning flash twice as often.
+    fn advance_on_time(&mut self, context: &mut Context) {
+        let shown = self.picture.take();
+        self.advance(context, true);
+        let waiting = self
+            .selected()
+            .is_some_and(|photo| !self.unreadable.contains(&photo.id));
+        if self.picture.is_none() && waiting {
+            self.picture = shown;
+        }
     }
 
     fn skip_unreadable(&mut self, context: &mut Context, id: &str, error: String) {
@@ -498,21 +562,37 @@ impl Frame {
             }
             self.clock = None;
             context.device().allow_sleep();
-            context.device().schedule_wake(Duration::from_secs(
-                u64::from(self.settings.interval()) * 3600,
-            ));
+            context
+                .device()
+                .schedule_wake(Duration::from_secs(u64::from(self.settings.interval())));
         } else {
             context.device().cancel_wake();
-            context.device().keep_awake(Duration::from_secs(
-                u64::from(self.settings.interval()) * 60 + 60,
-            ));
+            self.stay_awake(context);
             if let Some(clock) = &mut self.clock {
                 clock.stop(context);
             }
-            let mut clock = Heartbeat::every(u32::from(self.settings.interval()) * 60);
+            let mut clock = Heartbeat::every(self.settings.interval());
             clock.start(context);
             self.clock = Some(clock);
         }
+    }
+
+    /// Asks the reader to stay awake until a little after the next photo, in
+    /// Frame mode, where the reader is the frame and nobody touches it.
+    ///
+    /// Asked again with every photo, and whenever the reader comes back to
+    /// Frame: from another app, where the hold did not count and may have run
+    /// out, or from sleep the owner chose with the power button. The first
+    /// ask after Frame opens is the owner's question; the rest are answered
+    /// without one, and an owner who said no is not asked again until Frame
+    /// is opened again.
+    fn stay_awake(&self, context: &mut Context) {
+        if self.settings.slow {
+            return;
+        }
+        context.device().keep_awake(Duration::from_secs(u64::from(
+            self.settings.interval() + AWAKE_SLACK_SECS,
+        )));
     }
 
     fn save(&self, context: &mut Context) {
@@ -649,6 +729,7 @@ impl Frame {
                         "The photo exceeds Frame's picture budget.".to_owned(),
                     );
                 } else {
+                    self.shown_id = Some(id.to_owned());
                     self.unreadable.remove(id);
                     self.notice = None;
                 }
@@ -986,16 +1067,21 @@ impl KoboApp for Frame {
             let slow = action == action_id(MODE_SLOW);
             if slow != self.settings.slow {
                 self.settings.slow = slow;
-                self.settings.interval = if slow { 6 } else { 15 };
+                self.settings.interval = if slow { SLOW_DEFAULT } else { FRAME_DEFAULT };
                 self.save(context);
                 self.apply_power_policy(context);
             }
         } else if let Some(choice) = INTERVALS.iter().position(|name| action == action_id(name)) {
-            self.settings.interval = if self.settings.slow {
-                SLOW_HOURS[choice]
+            let choices = if self.settings.slow {
+                &SLOW_SECONDS[..]
             } else {
-                FRAME_MINUTES[choice]
+                &FRAME_SECONDS[..]
             };
+            let Some(seconds) = choices.get(choice) else {
+                self.show(context);
+                return;
+            };
+            self.settings.interval = *seconds;
             self.save(context);
             self.apply_power_policy(context);
         } else if action == action_id(ORDER_SHUFFLE) {
@@ -1035,7 +1121,7 @@ impl KoboApp for Frame {
             .is_some_and(|clock| clock.on_task(context, task, &outcome))
         {
             if !self.settings.slow {
-                self.advance(context, true);
+                self.advance_on_time(context);
                 self.apply_power_policy(context);
                 self.reload_shelf(context);
             }
@@ -1044,11 +1130,17 @@ impl KoboApp for Frame {
     }
 
     fn on_resume(&mut self, context: &mut Context) {
+        if self.startup.started {
+            self.stay_awake(context);
+        }
         self.reload_shelf(context);
         self.show(context);
     }
 
     fn on_foreground(&mut self, context: &mut Context) {
+        if self.startup.started {
+            self.stay_awake(context);
+        }
         self.reload_shelf(context);
         self.show(context);
     }
@@ -1226,11 +1318,17 @@ fn format_taken(epoch: u64) -> String {
 fn decode_settings(bytes: &[u8]) -> Option<Settings> {
     let text = std::str::from_utf8(bytes).ok()?;
     let mut lines = text.lines();
-    if lines.next()? != "1" {
+    let version = lines.next()?;
+    if version != "1" && version != "2" {
         return None;
     }
     let slow = lines.next()? == "1";
-    let interval = lines.next()?.parse().ok()?;
+    let saved: u32 = lines.next()?.parse().ok()?;
+    let interval = match (version, slow) {
+        ("1", true) => saved.saturating_mul(3600),
+        ("1", false) => saved.saturating_mul(60),
+        _ => saved,
+    };
     let shuffled = lines.next()? == "1";
     let position = lines.next()?.parse().ok()?;
     if lines.next().is_some() {
@@ -1298,7 +1396,7 @@ mod tests {
         assert!(decode_manifest(b"cobalt-frame-v1\n../bad\ta\t0\tx\ty\n").is_err());
         let settings = Settings {
             slow: true,
-            interval: 24,
+            interval: 24 * 3600,
             shuffled: true,
             position: 9,
         };
@@ -1332,11 +1430,150 @@ mod tests {
     }
 
     #[test]
+    fn frame_mode_offers_half_a_minute_to_five_minutes_in_small_steps_then_the_longer_choices() {
+        assert_eq!(FRAME_SECONDS, [30, 60, 120, 180, 300, 900, 3600]);
+        assert_eq!(FRAME_LABELS.len(), FRAME_SECONDS.len());
+        assert_eq!(INTERVALS.len(), FRAME_SECONDS.len());
+        let mut runner = opened_on(&["photo-aaaaaaaaaaaaaaaa"]);
+        runner.action(action_id(SETTINGS));
+        let text = format!("{:?}", runner.app().settings_screen());
+        for label in FRAME_LABELS {
+            assert!(text.contains(label), "{label}");
+        }
+        runner.action(action_id(INTERVALS[1]));
+        assert_eq!(runner.app().settings.interval(), 60);
+        // The slow slideshow keeps its three choices in hours, and a tap
+        // past them, which its screen cannot draw, changes nothing.
+        runner.action(action_id(MODE_SLOW));
+        runner.action(action_id(INTERVALS[6]));
+        assert_eq!(runner.app().settings.interval(), SLOW_DEFAULT);
+    }
+
+    #[test]
+    fn a_frame_saved_in_minutes_or_hours_reads_back_as_the_same_wait_in_seconds() {
+        let minutes = decode_settings(b"1\n0\n5\n0\n3").expect("version 1, Frame mode");
+        assert_eq!(minutes.interval(), 300);
+        assert_eq!(minutes.position, 3);
+        let hours = decode_settings(b"1\n1\n24\n1\n0").expect("version 1, slow");
+        assert_eq!(hours.interval(), 24 * 3600);
+        assert!(hours.shuffled);
+        assert!(decode_settings(b"3\n0\n30\n0\n0").is_none());
+    }
+
+    #[test]
+    fn a_saved_wait_frame_no_longer_offers_becomes_the_nearest_one_it_does() {
+        let frame = |interval| Settings {
+            interval,
+            ..Settings::default()
+        };
+        assert_eq!(frame(0).interval(), FRAME_DEFAULT);
+        assert_eq!(frame(10 * 60).interval(), 300);
+        assert_eq!(frame(40 * 60).interval(), 3600);
+        assert_eq!(frame(5).interval(), 30);
+        assert_eq!(frame(u32::MAX).interval(), 3600);
+        let slow = Settings {
+            slow: true,
+            interval: 2 * 3600,
+            ..Settings::default()
+        };
+        assert_eq!(slow.interval(), 3600);
+    }
+
+    #[test]
+    fn frame_mode_asks_to_stay_awake_a_minute_past_each_photo_and_again_on_coming_back() {
+        let keep_awake = |commands: &[Command]| {
+            commands.iter().find_map(|command| match command {
+                Command::Device(DeviceRequest::KeepAwake { seconds }) => Some(*seconds),
+                _ => None,
+            })
+        };
+        let mut runner = opened_on(&["photo-aaaaaaaaaaaaaaaa"]);
+        runner.action(action_id(SETTINGS));
+        let commands = runner.action(action_id(INTERVALS[0]));
+        assert_eq!(keep_awake(&commands), Some(30 + AWAKE_SLACK_SECS));
+        // Back from another app, where the hold did not count, and back from
+        // a sleep the owner chose: both ask again.
+        assert_eq!(
+            keep_awake(&runner.lifecycle(kobo_sdk::Lifecycle::Foreground)),
+            Some(90)
+        );
+        assert_eq!(keep_awake(&runner.resume()), Some(90));
+        // The slow slideshow sleeps between photos, so it never asks.
+        runner.action(action_id(MODE_SLOW));
+        assert_eq!(keep_awake(&runner.resume()), None);
+        assert_eq!(
+            keep_awake(&runner.lifecycle(kobo_sdk::Lifecycle::Foreground)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_photo_changed_on_time_stays_on_the_panel_until_the_next_one_is_read() {
+        let mut runner = opened_on(&["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"]);
+        let png = kobo_image::encode_png_grey(16, 16, &vec![200_u8; 16 * 16]).expect("png");
+        runner.app_mut().panel_width = CLARA_BW_METRICS.width as u32;
+        runner.app_mut().panel_height = CLARA_BW_METRICS.height as u32;
+        runner.store_result(shelf_read("photo-aaaaaaaaaaaaaaaa.png", &png));
+        let first = runner.app().picture.expect("the first photo is up");
+        assert_eq!(
+            runner.app().shown_id.as_deref(),
+            Some("photo-aaaaaaaaaaaaaaaa")
+        );
+
+        // The clock is the sleep task the settings change arms.
+        runner.action(action_id(SETTINGS));
+        let commands = runner.action(action_id(INTERVALS[0]));
+        let tick = commands
+            .iter()
+            .find_map(|command| match command {
+                Command::Spawn {
+                    task,
+                    work: kobo_sdk::Task::Sleep { seconds: 30 },
+                } => Some(*task),
+                _ => None,
+            })
+            .expect("a thirty second clock");
+        runner.action(ActionId::BACK);
+        runner.task_outcome(tick, TaskOutcome::Completed(Vec::new()));
+        assert_eq!(runner.app().picture, Some(first));
+        assert!(runner.app().loading_selected());
+        let home = format!("{:?}", runner.app().home(&runner.context()));
+        assert!(!home.contains("Opening this photograph"));
+
+        // Answers come in the order they were asked for: the two saves, then
+        // the next photo.
+        for _ in 0..2 {
+            runner.store_result(StoreResult::Saved { key: STATE.into() });
+        }
+        runner.store_result(shelf_read("photo-bbbbbbbbbbbbbbbb.png", &png));
+        assert_eq!(
+            runner.app().shown_id.as_deref(),
+            Some("photo-bbbbbbbbbbbbbbbb")
+        );
+        assert_ne!(runner.app().picture, None);
+        assert!(!runner.app().loading_selected());
+    }
+
+    #[test]
+    fn a_turn_by_hand_still_says_the_photo_is_opening() {
+        let mut runner = opened_on(&["photo-aaaaaaaaaaaaaaaa", "photo-bbbbbbbbbbbbbbbb"]);
+        let png = kobo_image::encode_png_grey(16, 16, &vec![200_u8; 16 * 16]).expect("png");
+        runner.app_mut().panel_width = CLARA_BW_METRICS.width as u32;
+        runner.app_mut().panel_height = CLARA_BW_METRICS.height as u32;
+        runner.store_result(shelf_read("photo-aaaaaaaaaaaaaaaa.png", &png));
+        assert!(runner.app().picture.is_some());
+        runner.action(action_id(NEXT));
+        assert!(runner.app().picture.is_none());
+        let home = format!("{:?}", runner.app().home(&runner.context()));
+        assert!(home.contains("Opening this photograph"));
+    }
+
+    #[test]
     fn requested_capabilities_use_real_wake_apis() {
         let mut frame = Frame {
             settings: Settings {
                 slow: true,
-                interval: 6,
+                interval: 6 * 3600,
                 ..Settings::default()
             },
             ..Frame::default()
@@ -1582,7 +1819,7 @@ mod tests {
         runner.action(action_id(MODE_SLOW));
         assert!(runner.app().settings.slow);
         runner.action(action_id(INTERVALS[2]));
-        assert_eq!(runner.app().settings.interval(), 24);
+        assert_eq!(runner.app().settings.interval(), 24 * 3600);
         runner.action(action_id(ORDER_SHUFFLE));
         runner.action(ActionId::BACK);
         assert_eq!(runner.app().view, View::Home);
@@ -1813,7 +2050,7 @@ mod tests {
             .issues
             .is_empty());
         runner.action(action_id(INTERVALS[0]));
-        assert_eq!(runner.app().settings.interval(), 5);
+        assert_eq!(runner.app().settings.interval(), 30);
         runner.action(ActionId::BACK);
         assert_eq!(runner.app().view, View::Home);
     }
