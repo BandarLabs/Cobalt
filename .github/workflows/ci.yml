@@ -152,6 +152,8 @@ jobs:
       # Only a push to a channel branch writes the build cache, so the cache
       # holds one copy per job instead of one per pull request, and stays
       # inside the repository's limit. Pull requests and merge groups read it.
+      # It holds compiled dependencies only, never this workspace's own
+      # crates, so what a run tests is always built from its own checkout.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: needs.plan.outputs.rust == 'true'
         with:
@@ -605,6 +607,11 @@ jobs:
       - name: Install Linux host tools
         if: matrix.cargo && runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.cargo
+        with:
+          key: ${{ matrix.platform }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
       - name: Build release host binary
         if: matrix.cargo
         env:
