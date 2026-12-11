@@ -16,7 +16,7 @@ A public-domain poem each day, set as a reading page.
 ## Features
 
 - A new public-domain poem every day. With no network, the day's poem comes
-  from 519 bundled poems by 96 poets, from Wyatt and Shakespeare to Hardy,
+  from 556 bundled poems by 113 poets, from Wyatt and Shakespeare to Hardy,
   Dickinson, Yeats and Millay.
 - Sonnets and short poems sit whole on one page. Longer poems turn the page
   between stanzas. Tap the sides of the page to turn it, and touch the top to
