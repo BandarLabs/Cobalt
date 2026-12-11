@@ -404,9 +404,28 @@ public struct SyncState: Decodable, Equatable, Sendable {
 }
 
 /// What a change said, and what the reader holds afterwards.
+///
+/// A change kept in the queue for a reader that did not answer has no
+/// afterwards yet: `now` is empty and `kept` says why.
 public struct Changed<Now: Decodable & Equatable & Sendable>: Decodable, Equatable, Sendable {
     public var said: String
-    public var now: Now
+    public var now: Now?
+    public var kept: Bool
+
+    enum CodingKeys: String, CodingKey { case said, now, kept }
+
+    public init(said: String, now: Now?, kept: Bool = false) {
+        self.said = said
+        self.now = now
+        self.kept = kept
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        said = try container.decode(String.self, forKey: .said)
+        now = try container.decodeIfPresent(Now.self, forKey: .now)
+        kept = try container.decodeIfPresent(Bool.self, forKey: .kept) ?? false
+    }
 }
 
 /// A folder the server made for the window to copy files into.

@@ -75,6 +75,7 @@ const USAGE: &str = concat!(
      \n\
      \x20 ls and kobo sleep status take --json for one JSON object instead.\n",
     crate::targets::saved_reader_note!(),
+    crate::app_sends::waits_note!(),
 );
 
 /// Where a command acts.
