@@ -1183,6 +1183,10 @@ dependencies = [
 name = "kobo-dict"
 version = "0.3.70"
 dependencies = [
+ "kobo-doc",
+ "kobo-html",
+ "kobo-net",
+ "kobo-protocol",
  "unicode-normalization",
 ]
 
@@ -1294,6 +1298,23 @@ dependencies = [
  "kobo-profile",
  "kobo-sdk",
  "kobo-text",
+ "kobo-ui",
+]
+
+[[package]]
+name = "kobo-grimmory"
+version = "0.3.69"
+dependencies = [
+ "kobo-bookview",
+ "kobo-comic",
+ "kobo-image",
+ "kobo-json",
+ "kobo-net",
+ "kobo-policy",
+ "kobo-protocol",
+ "kobo-read",
+ "kobo-sdk",
+ "kobo-state",
  "kobo-ui",
 ]
 
@@ -1997,6 +2018,7 @@ dependencies = [
  "base64",
  "kobo-abi",
  "kobo-app-store",
+ "kobo-dict",
  "kobo-frame-plan",
  "kobo-hal",
  "kobo-image",

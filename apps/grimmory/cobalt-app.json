@@ -1,0 +1,32 @@
+{
+  "id": "grimmory",
+  "display_name": "Grimmory",
+  "short_label": "Grimmory",
+  "summary": "Browse, download and read your Grimmory library: EPUB books and CBZ comics. Sign in by QR code or password.",
+  "page_description": "Browse your Grimmory library and shelves, read EPUB books and CBZ comics or manga straight from the server (large ones too, squeezed to a quality you choose) or download them to read without Wi-Fi, and keep your reading status and place in step. Sign in by scanning a QR code with your phone, or with your username and password. Grimmory is an unofficial client and is not affiliated with or endorsed by the Grimmory project.",
+  "version": "0.5.32",
+  "minimum_cobalt_version": "0.3.70",
+  "release_notes": "First Store release: browse your Grimmory library and shelves, read EPUB books and CBZ comics from the server or offline, keep your place and status in step, look up words in downloadable dictionaries, and keep a shelf downloaded automatically.",
+  "glyph": "reader",
+  "capabilities": [
+    "network",
+    "frontlight-control"
+  ],
+  "setup": {
+    "steps": [
+      {
+        "text": "Open Grimmory on your Kobo and enter the address you open Grimmory at, starting with https://. Use the server's hostname: https certificates for bare IP addresses are not accepted."
+      },
+      {
+        "text": "Sign in with a QR code: scan it with your phone, check that the short code matches, and approve the sign-in. The Kobo notices within a few seconds and loads your library."
+      },
+      {
+        "text": "Or choose Sign in with password and type your username and password on the reader. The password is kept by Cobalt, not by the app."
+      },
+      {
+        "text": "For a private certificate authority, install its trust root on the reader first.",
+        "command": "kobo trust set grimmory --from root-ca.pem"
+      }
+    ]
+  }
+}
