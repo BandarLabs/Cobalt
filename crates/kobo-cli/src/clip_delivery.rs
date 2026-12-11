@@ -688,6 +688,8 @@ pub struct AppSend {
     pub verb: String,
     /// The options the send was made with, such as `--album Summer`.
     pub options: Vec<String>,
+    /// What a removal takes off the reader, by the app's own ids.
+    pub names: Vec<String>,
     /// A folder of the owner's that is read where it is when the reader is
     /// back, rather than a copy kept in the queue.
     pub path: Option<String>,
@@ -725,7 +727,9 @@ impl Waiting {
         if let Some(site) = &self.site {
             record = record.set("site", site.as_str());
         }
-        if self.held == Held::Book {
+        // An article says nothing, as articles kept before there were
+        // other kinds said nothing.
+        if self.held != Held::Article {
             record = record.set("kind", self.held.word());
         }
         if let Some(reader) = &self.reader {
@@ -745,6 +749,9 @@ impl Waiting {
                 .set("app", send.app.as_str())
                 .set("verb", send.verb.as_str())
                 .set("options", send.options.clone());
+            if !send.names.is_empty() {
+                record = record.set("names", send.names.clone());
+            }
             if let Some(path) = &send.path {
                 record = record.set("path", path.as_str());
             }
@@ -944,6 +951,14 @@ pub fn waiting(queue: &Path) -> Vec<Waiting> {
                         .iter()
                         .map(|option| option.as_str().map(str::to_owned))
                         .collect::<Option<Vec<_>>>()?,
+                    names: match record.get("names") {
+                        None => Vec::new(),
+                        Some(names) => names
+                            .as_array()?
+                            .iter()
+                            .map(|name| name.as_str().map(str::to_owned))
+                            .collect::<Option<Vec<_>>>()?,
+                    },
                     path: text("path"),
                     whole: record.get("whole").and_then(kobo_json::Value::as_bool) == Some(true),
                     refused: text("refused"),
@@ -1087,7 +1102,6 @@ pub fn enqueue_app(queue: &Path, kept: &KeptForApp<'_>) -> Result<Waiting, Strin
     let partial = folder.with_extension("writing");
     let _ = fs::remove_dir_all(&partial);
     make_private_folder(&partial)
-        .and_then(|()| close_to_others(&partial))
         .map_err(|error| format!("could not keep the files for the reader: {error}"))?;
     if let Err(error) = (kept.fill)(&partial).and_then(|()| {
         fs::rename(&partial, &folder)

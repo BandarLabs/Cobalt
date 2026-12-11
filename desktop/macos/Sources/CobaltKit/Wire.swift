@@ -569,7 +569,7 @@ public struct SavedReader: Decodable, Equatable, Sendable, Identifiable {
 
 /// What a thing waiting for the reader is.
 public enum WaitingKind: String, Sendable {
-    case article, book
+    case article, book, app
 }
 
 /// One thing kept on this computer for a reader that was not there to
@@ -591,8 +591,13 @@ public struct WaitingItem: Decodable, Equatable, Sendable, Identifiable {
     public var since: Int?
     /// Whether the server said how to remove it.
     public var removable: Bool
+    /// For files kept for an app, which app, such as `frame`.
+    public var app: String?
+    /// Why the reader would not take it the last time it was tried. It is
+    /// tried again only when the owner sends the queue.
+    public var refused: String?
 
-    enum CodingKeys: String, CodingKey { case id, title, file, kind, bytes, site, reader, since }
+    enum CodingKeys: String, CodingKey { case id, title, file, kind, bytes, site, reader, since, app, refused }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -609,6 +614,8 @@ public struct WaitingItem: Decodable, Equatable, Sendable, Identifiable {
         site = try container.decodeIfPresent(String.self, forKey: .site)
         reader = try container.decodeIfPresent(String.self, forKey: .reader)
         since = try container.decodeIfPresent(Int.self, forKey: .since)
+        app = try container.decodeIfPresent(String.self, forKey: .app)
+        refused = try container.decodeIfPresent(String.self, forKey: .refused)
     }
 }
 

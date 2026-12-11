@@ -992,6 +992,7 @@ fn app_destination(
         kind: kind.app,
         verb: kind.verb,
         inputs: vec![PathBuf::from(file)],
+        names: Vec::new(),
         options: Vec::new(),
         reader: None,
     };

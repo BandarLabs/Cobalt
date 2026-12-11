@@ -72,7 +72,10 @@ struct PanelJobRow: View {
                     Elapsed(Said.elapsed(store.clock.timeIntervalSince(job.began)))
                 }
             } else if job.ok == true {
-                Notice(lastLine(job.text) ?? "Done.", kind: .done) {
+                // A send kept for a reader that did not answer says so in
+                // the words Send to Kobo uses, not the command's own advice
+                // on sending the queue from a terminal.
+                Notice(Advice.keptWaiting(job.text) ?? lastLine(job.text) ?? "Done.", kind: .done) {
                     Button("OK") { store.dismissPanelJob() }
                 }
             } else {
@@ -224,6 +227,7 @@ private struct FramePanel: View {
     /// Set while the owner is asked to agree to a send that replaces what
     /// the reader holds, the one send that takes photos off it.
     @State private var confirmingReplace = false
+    @State private var askingReader = false
 
     private var chosen: Int { photos.count + files.count }
     private var busy: Bool { store.panels.job?.running == true }
@@ -254,12 +258,27 @@ private struct FramePanel: View {
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
                         Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") {
-                            if replace { confirmingReplace = true } else { send() }
+                            if store.sendableReaders.count > 1 {
+                                askingReader = true
+                            } else if replace {
+                                confirmingReplace = true
+                            } else {
+                                send()
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                     }
                     .disabled(busy)
+                    // With several readers saved, which one is asked with
+                    // the replacing in the same question, so the owner
+                    // answers once.
+                    .whichKobo(
+                        asking: $askingReader,
+                        title: replace ? "Replace the photos on which Kobo?" : WhichKobo.sendTitle,
+                        message: replace ? Self.replacing(nil) : nil,
+                        destructive: replace
+                    ) { reader in send(to: reader) }
                     .confirmationDialog("Replace the photos on your Kobo?", isPresented: $confirmingReplace) {
                         Button("Replace", role: .destructive) { send() }
                         Button("Cancel", role: .cancel) {}
@@ -298,14 +317,14 @@ private struct FramePanel: View {
         store.clock.formatted(.dateTime.day().month(.wide).year())
     }
 
-    private func send() {
+    private func send(to reader: String? = nil) {
         let items = photos
         let urls = files
         let typed = album.trimmingCharacters(in: .whitespaces)
         let options = PushOptions(fit: fit, album: typed.isEmpty ? today : typed, replace: replace)
         reset()
         Task {
-            await store.push(.frame, server: "frame", options: options) { folder in
+            await store.push(.frame, server: "frame", options: options, to: reader) { folder in
                 try copy(urls, into: folder)
                 try await PhotoExport.write(items, into: folder)
             }
@@ -362,6 +381,11 @@ private struct FrameShelfSection: View {
                     }
                     .disabled(changing)
                 }
+            }
+            if let waiting = store.panels.frameWaiting {
+                Text("Your Kobo did not answer, so \(waiting) waits in Send to Kobo until it is next on Wi-Fi.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ProblemRow(text: store.panels.frame.problem)
             ReadAtRow(reading: store.panels.frame) { await store.loadFrame() }
@@ -442,6 +466,7 @@ private struct MusicStandPanel: View {
     @State private var files: [URL] = []
     @State private var title = ""
     @State private var replace = false
+    @State private var askingReader = false
 
     private var busy: Bool { store.panels.job?.running == true }
     private var pages: [URL] { files.filter { $0.pathExtension.lowercased() != "pdf" } }
@@ -465,12 +490,15 @@ private struct MusicStandPanel: View {
                     HStack {
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
-                        Button("Send") { send() }
+                        Button("Send") {
+                            if store.sendableReaders.count > 1 { askingReader = true } else { send() }
+                        }
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
                             .disabled(!pages.isEmpty && cleanTitle.isEmpty)
                     }
                     .disabled(busy)
+                    .whichKobo(asking: $askingReader) { reader in send(to: reader) }
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
@@ -523,14 +551,14 @@ private struct MusicStandPanel: View {
         replace = false
     }
 
-    private func send() {
+    private func send(to reader: String? = nil) {
         let pdfs = files.filter { $0.pathExtension.lowercased() == "pdf" }
         let pictures = pages
         let name = cleanTitle
         let options = PushOptions(replace: replace)
         reset()
         Task {
-            await store.push(.musicstand, server: "musicstand", options: options) { folder in
+            await store.push(.musicstand, server: "musicstand", options: options, to: reader) { folder in
                 try copy(pdfs, into: folder)
                 if !pictures.isEmpty {
                     // Page pictures in one folder are one score, named
@@ -551,6 +579,7 @@ private struct VaultPanel: View {
     @State private var folder: String?
     @State private var leaveOut = ""
     @State private var replace = false
+    @State private var askingReader = false
 
     private var busy: Bool { store.panels.job?.running == true }
 
@@ -585,10 +614,13 @@ private struct VaultPanel: View {
                 HStack {
                     Spacer(minLength: 0)
                     Button("Preview Changes") { send(plan: true) }
-                    Button("Send") { send(plan: false) }
+                    Button("Send") {
+                        if store.sendableReaders.count > 1 { askingReader = true } else { send(plan: false) }
+                    }
                         .buttonStyle(.borderedProminent)
                 }
                 .disabled(folder == nil || busy)
+                .whichKobo(asking: $askingReader) { reader in send(plan: false, to: reader) }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
             }
@@ -621,11 +653,45 @@ private struct VaultPanel: View {
         PanelMemory.setNotesFolder(path, of: store.panels.reader)
     }
 
-    private func send(plan: Bool) {
+    private func send(plan: Bool, to reader: String? = nil) {
         guard let folder else { return }
         let exclude = leaveOut.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let options = PushOptions(replace: replace, exclude: exclude, plan: plan)
-        Task { await store.pushNotes(folder: folder, options: options) }
+        Task { await store.pushNotes(folder: folder, options: options, to: reader) }
+    }
+}
+
+// MARK: - Which Kobo
+
+/// Asks which saved reader a send from a panel goes to.
+///
+/// Asked only when more than one reader is saved, before each send, with
+/// the panel's own reader first. One saved reader is the answer already.
+struct WhichKobo: ViewModifier {
+    static let sendTitle = "Send to which Kobo?"
+
+    @EnvironmentObject private var store: Companion
+    @Binding var asking: Bool
+    var title: String
+    var message: String?
+    var destructive: Bool
+    var send: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(title, isPresented: $asking) {
+            ForEach(store.sendableReaders, id: \.self) { name in
+                Button(name, role: destructive ? .destructive : nil) { send(name) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let message { Text(message) }
+        }
+    }
+}
+
+extension View {
+    func whichKobo(asking: Binding<Bool>, title: String = WhichKobo.sendTitle, message: String? = nil, destructive: Bool = false, send: @escaping (String) -> Void) -> some View {
+        modifier(WhichKobo(asking: asking, title: title, message: message, destructive: destructive, send: send))
     }
 }
 

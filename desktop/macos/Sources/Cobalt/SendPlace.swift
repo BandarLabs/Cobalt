@@ -334,6 +334,7 @@ private struct WaitingSection: View {
         switch item.kind {
         case .article: return "doc.text"
         case .book: return (item.file ?? "").lowercased().hasSuffix(".epub") ? "book.closed" : "doc"
+        case .app: return PanelApp(rawValue: item.app ?? "")?.symbol ?? "square.and.arrow.up"
         }
     }
 }

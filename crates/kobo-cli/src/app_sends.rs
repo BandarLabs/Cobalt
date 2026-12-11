@@ -58,14 +58,31 @@ pub(crate) struct Kind {
     /// Vault reads a notes folder where it is, so that the notes that go
     /// are the notes as they are when the reader is back.
     notes: bool,
+    /// What it acts on is named, by the ids the app gave, rather than
+    /// being files on this computer.
+    named: bool,
 }
 
 /// Every send that can wait.
 ///
-/// Only sends that put something on the reader are here. A plan, a list or
-/// a removal asks the reader a question, and a question kept until tomorrow
-/// is answered about tomorrow's reader, which is not what was asked.
+/// The sends that put something on the reader are here, and the removal of
+/// Frame's photos, which the owner chooses from what the window last saw
+/// and which means the same thing tomorrow: a photo already gone is passed
+/// over. A plan or a list asks the reader a question, and a question kept
+/// until tomorrow is answered about tomorrow's reader, which is not what
+/// was asked, so those are not.
 const KINDS: &[Kind] = &[
+    Kind {
+        app: "frame",
+        verb: "rm",
+        title: "Frame",
+        one: "photo",
+        many: "photos",
+        valued: &[],
+        flags: &[],
+        notes: false,
+        named: true,
+    },
     Kind {
         app: "frame",
         verb: "push",
@@ -75,6 +92,7 @@ const KINDS: &[Kind] = &[
         valued: &["--fit", "--album"],
         flags: &["--replace", "--delete"],
         notes: false,
+        named: false,
     },
     Kind {
         app: "musicstand",
@@ -85,6 +103,7 @@ const KINDS: &[Kind] = &[
         valued: &[],
         flags: &["--replace"],
         notes: false,
+        named: false,
     },
     Kind {
         app: "vault",
@@ -95,6 +114,7 @@ const KINDS: &[Kind] = &[
         valued: &["--exclude"],
         flags: &["--replace"],
         notes: true,
+        named: false,
     },
     Kind {
         app: "wallpaper",
@@ -105,6 +125,7 @@ const KINDS: &[Kind] = &[
         valued: &[],
         flags: &[],
         notes: false,
+        named: false,
     },
     Kind {
         app: "panels",
@@ -115,6 +136,7 @@ const KINDS: &[Kind] = &[
         valued: &[],
         flags: &["--replace"],
         notes: false,
+        named: false,
     },
     Kind {
         app: "feeds",
@@ -125,6 +147,7 @@ const KINDS: &[Kind] = &[
         valued: &[],
         flags: &[],
         notes: false,
+        named: false,
     },
     Kind {
         app: "needles",
@@ -135,6 +158,7 @@ const KINDS: &[Kind] = &[
         valued: &["--title", "--section"],
         flags: &["--replace"],
         notes: false,
+        named: false,
     },
     Kind {
         app: "parser",
@@ -145,6 +169,7 @@ const KINDS: &[Kind] = &[
         valued: &[],
         flags: &["--replace"],
         notes: false,
+        named: false,
     },
 ];
 
@@ -172,6 +197,8 @@ pub(crate) struct Parsed {
     pub kind: &'static str,
     pub verb: &'static str,
     pub inputs: Vec<PathBuf>,
+    /// What a removal names, by the app's ids.
+    pub names: Vec<String>,
     pub options: Vec<String>,
     /// The saved reader the line names, when it names one.
     pub reader: Option<String>,
@@ -186,6 +213,7 @@ pub(crate) fn parse(line: &[String]) -> Option<Parsed> {
     let (verb, rest) = rest.split_first()?;
     let kind = kind(app, verb)?;
     let mut inputs = Vec::new();
+    let mut names = Vec::new();
     let mut options = Vec::new();
     let mut reader = None;
     let mut words = rest.iter();
@@ -209,19 +237,37 @@ pub(crate) fn parse(line: &[String]) -> Option<Parsed> {
             }
             flag if kind.flags.contains(&flag) => options.push(flag.to_owned()),
             other if other.starts_with('-') => return None,
+            name if kind.named => names.push(plain(name)?.to_owned()),
             input => inputs.push(PathBuf::from(input)),
         }
     }
-    if inputs.is_empty() || inputs.iter().any(|input| !input.exists()) {
+    let nothing = if kind.named {
+        names.is_empty()
+    } else {
+        inputs.is_empty() || inputs.iter().any(|input| !input.exists())
+    };
+    if nothing {
         return None;
     }
     Some(Parsed {
         kind: kind.app,
         verb: kind.verb,
         inputs,
+        names,
         options,
         reader,
     })
+}
+
+/// An id as an app gives one: letters, digits, dashes and underscores,
+/// never a path or an option.
+fn plain(name: &str) -> Option<&str> {
+    (!name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|letter| letter.is_ascii_alphanumeric() || letter == '-' || letter == '_'))
+    .then_some(name)
 }
 
 /// What became of a command line that could wait.
@@ -326,7 +372,7 @@ pub(crate) fn keep(
         ),
         _ => None,
     };
-    let bytes = if folder.is_some() {
+    let bytes = if folder.is_some() || kind.named {
         0
     } else {
         parsed
@@ -341,7 +387,18 @@ pub(crate) fn keep(
             })
             .sum()
     };
-    let title = title_of(kind, &parsed.inputs);
+    let title = if kind.named {
+        format!(
+            "{} to take off {}",
+            match parsed.names.len() {
+                1 => format!("1 {}", kind.one),
+                several => format!("{several} {}", kind.many),
+            },
+            kind.title
+        )
+    } else {
+        title_of(kind, &parsed.inputs)
+    };
     let inputs = parsed.inputs.clone();
     let copies = folder.is_none();
     let fill = move |into: &Path| -> Result<(), String> {
@@ -361,6 +418,7 @@ pub(crate) fn keep(
                 app: kind.app.to_owned(),
                 verb: kind.verb.to_owned(),
                 options: parsed.options.clone(),
+                names: parsed.names.clone(),
                 path: folder.map(|folder| folder.display().to_string()),
                 // A note sent on its own goes to Vault in a folder of its
                 // own, which is the folder in the queue.
@@ -484,6 +542,24 @@ pub(crate) fn parcel(queue: &Path, entry: &delivery::Waiting) -> Result<Parcel, 
         }
     }
     let mut line = vec![kind.app.to_owned(), kind.verb.to_owned()];
+    if kind.named {
+        if send.names.is_empty() || send.names.iter().any(|name| plain(name).is_none()) {
+            return Err(format!(
+                "What was kept for {} names nothing it knows.",
+                kind.title
+            ));
+        }
+        line.extend(send.names.iter().cloned());
+        return Ok(Parcel {
+            title: entry.title.clone(),
+            site: None,
+            url: None,
+            file_name: entry.file_name.clone(),
+            held: delivery::Held::App,
+            bytes: Vec::new(),
+            line,
+        });
+    }
     let folder = entry.file(queue);
     match (&send.path, send.whole) {
         (Some(path), _) => {
@@ -662,5 +738,402 @@ fn run(program: &Path, line: &[String], patience: Duration) -> Ran {
             said,
         },
         None => Ran::TimedOut,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clip_delivery::{sync_only, waiting, Addressed};
+
+    fn scratch(name: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let folder = std::env::temp_dir().join(format!(
+            "kobo-app-sends-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).expect("scratch");
+        folder
+    }
+
+    fn words(line: &[&str]) -> Vec<String> {
+        line.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    fn photos(into: &Path) -> (PathBuf, PathBuf) {
+        let harbour = into.join("harbour.png");
+        let lighthouse = into.join("lighthouse.png");
+        fs::write(&harbour, b"harbour").expect("photo");
+        fs::write(&lighthouse, b"lighthouse").expect("photo");
+        (harbour, lighthouse)
+    }
+
+    fn to(serial: &str, again: bool) -> Addressed<'_> {
+        Addressed {
+            serial: Some(serial),
+            unnamed: false,
+            again,
+        }
+    }
+
+    #[test]
+    fn a_push_to_a_saved_reader_is_read_with_the_options_the_owner_chose() {
+        let here = scratch("parse");
+        let (harbour, lighthouse) = photos(&here);
+        let line = vec![
+            "frame".to_owned(),
+            "push".to_owned(),
+            harbour.display().to_string(),
+            lighthouse.display().to_string(),
+            "--fit".to_owned(),
+            "crop".to_owned(),
+            "--album".to_owned(),
+            "Summer".to_owned(),
+            "--reader".to_owned(),
+            "Clara".to_owned(),
+        ];
+        assert_eq!(
+            parse(&line),
+            Some(Parsed {
+                kind: "frame",
+                verb: "push",
+                inputs: vec![harbour.clone(), lighthouse],
+                names: Vec::new(),
+                options: words(&["--fit", "crop", "--album", "Summer"]),
+                reader: Some("Clara".to_owned()),
+            })
+        );
+        assert_eq!(
+            with_address(&line, "192.0.2.7")[6..],
+            words(&["--album", "Summer", "--device", "192.0.2.7"])[..]
+        );
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn a_line_that_already_says_where_it_goes_or_asks_for_help_runs_as_it_was_typed() {
+        let here = scratch("unchanged");
+        let (harbour, _) = photos(&here);
+        let photo = harbour.display().to_string();
+        for line in [
+            vec!["frame", "push", &photo, "--sim"],
+            vec!["frame", "push", &photo, "--device", "192.0.2.7"],
+            vec!["frame", "push", &photo, "--help"],
+            vec!["frame", "push", &photo, "--album"],
+            vec!["frame", "push", &photo, "--colour"],
+            vec!["frame", "plan", &photo, "--reader", "Clara"],
+            vec!["frame", "push", "/nowhere/at/all.png", "--reader", "Clara"],
+            vec!["frame", "push", "--reader", "Clara"],
+            vec![
+                "frame", "push", &photo, "--reader", "Clara", "--reader", "Libra",
+            ],
+            vec!["flashcards", "push", &photo, "--reader", "Clara"],
+        ] {
+            assert_eq!(parse(&words(&line)), None, "{line:?}");
+        }
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn photos_kept_for_a_reader_go_to_that_reader_by_frame_s_own_command_and_to_no_other() {
+        let here = scratch("frame");
+        let queue = here.join("queue");
+        let (harbour, lighthouse) = photos(&here);
+        let parsed = Parsed {
+            kind: "frame",
+            verb: "push",
+            inputs: vec![harbour, lighthouse],
+            names: Vec::new(),
+            options: words(&["--album", "Summer"]),
+            reader: None,
+        };
+        let kept = keep(&queue, &parsed, "N111").expect("kept");
+        assert_eq!(kept.title, "2 photos for Frame");
+        assert_eq!(kept.reader.as_deref(), Some("N111"));
+
+        let mut asked = 0;
+        let report = sync_only(
+            &queue,
+            Duration::from_secs(600),
+            to("N222", true),
+            |_, _| {
+                asked += 1;
+                Ok(Saved::New(String::new()))
+            },
+        );
+        assert_eq!(asked, 0, "another reader was sent the photos");
+        assert_eq!(report.elsewhere, 1);
+        assert_eq!(waiting(&queue).len(), 1);
+
+        let mut lines = Vec::new();
+        let report = sync_only(
+            &queue,
+            Duration::from_secs(600),
+            to("N111", false),
+            |parcel, _| {
+                lines.push(parcel.line.clone());
+                Ok(Saved::New(parcel.title.clone()))
+            },
+        );
+        let [line] = lines.as_slice() else {
+            panic!("sent {} times", lines.len());
+        };
+        assert_eq!(line[..2], words(&["frame", "push"])[..]);
+        assert!(line[2].ends_with("harbour.png") && line[3].ends_with("lighthouse.png"));
+        assert_eq!(line[4..], words(&["--album", "Summer"])[..]);
+        assert_eq!(report.delivered, vec!["2 photos for Frame".to_owned()]);
+        assert!(waiting(&queue).is_empty());
+        assert!(!kept.file(&queue).exists(), "the kept copies stayed behind");
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn a_send_the_reader_refused_waits_for_the_owner_and_says_why() {
+        let here = scratch("refused");
+        let queue = here.join("queue");
+        let (harbour, _) = photos(&here);
+        let parsed = Parsed {
+            kind: "musicstand",
+            verb: "push",
+            inputs: vec![harbour],
+            names: Vec::new(),
+            options: Vec::new(),
+            reader: None,
+        };
+        keep(&queue, &parsed, "N111").expect("kept");
+        let refuse = |_: &Parcel, _: Duration| -> Result<Saved, Missed> {
+            Err(Missed::Refused("Music Stand is not installed.".to_owned()))
+        };
+        sync_only(&queue, Duration::from_secs(600), to("N111", false), refuse);
+        let [kept] = waiting(&queue).try_into().expect("still waiting");
+        assert_eq!(
+            kept.app.as_ref().and_then(|send| send.refused.as_deref()),
+            Some("Music Stand is not installed.")
+        );
+
+        let mut asked = 0;
+        sync_only(
+            &queue,
+            Duration::from_secs(600),
+            to("N111", false),
+            |_, _| {
+                asked += 1;
+                Ok(Saved::New(String::new()))
+            },
+        );
+        assert_eq!(asked, 0, "the watcher tried a refusal again");
+        sync_only(
+            &queue,
+            Duration::from_secs(600),
+            to("N111", true),
+            |_, _| {
+                asked += 1;
+                Ok(Saved::New(String::new()))
+            },
+        );
+        assert_eq!(asked, 1, "kobo queue send did not try it again");
+        assert!(waiting(&queue).is_empty());
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn a_notes_folder_is_read_where_it_is_and_one_note_travels_in_a_folder_of_its_own() {
+        let here = scratch("vault");
+        let queue = here.join("queue");
+        let notes = here.join("Notes");
+        fs::create_dir_all(&notes).expect("notes");
+        fs::write(notes.join("Tides.md"), "# Tides").expect("note");
+        let folder = Parsed {
+            kind: "vault",
+            verb: "push",
+            inputs: vec![notes.clone()],
+            names: Vec::new(),
+            options: words(&["--exclude", "Private"]),
+            reader: None,
+        };
+        let kept = keep(&queue, &folder, "N111").expect("kept");
+        assert_eq!(kept.title, "Notes in Notes for Vault");
+        let line = parcel(&queue, &kept).expect("parcel").line;
+        assert_eq!(
+            line,
+            vec![
+                "vault".to_owned(),
+                "push".to_owned(),
+                fs::canonicalize(&notes)
+                    .expect("real")
+                    .display()
+                    .to_string(),
+                "--exclude".to_owned(),
+                "Private".to_owned(),
+            ]
+        );
+
+        let one = Parsed {
+            kind: "vault",
+            verb: "push",
+            inputs: vec![notes.join("Tides.md")],
+            names: Vec::new(),
+            options: Vec::new(),
+            reader: None,
+        };
+        let kept = keep(&queue, &one, "N111").expect("kept");
+        assert_eq!(kept.title, "Tides.md for Vault");
+        let line = parcel(&queue, &kept).expect("parcel").line;
+        assert_eq!(
+            line,
+            vec![
+                "vault".to_owned(),
+                "push".to_owned(),
+                kept.file(&queue).display().to_string()
+            ]
+        );
+        assert!(kept.file(&queue).join("Tides.md").is_file());
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn a_record_changed_to_ask_for_another_command_or_option_is_never_run() {
+        let here = scratch("tampered");
+        let queue = here.join("queue");
+        let (harbour, _) = photos(&here);
+        let parsed = Parsed {
+            kind: "frame",
+            verb: "push",
+            inputs: vec![harbour],
+            names: Vec::new(),
+            options: Vec::new(),
+            reader: None,
+        };
+        let kept = keep(&queue, &parsed, "N111").expect("kept");
+        let mut changed = kept.clone();
+        changed.app.as_mut().expect("app").options = words(&["--device", "192.0.2.9"]);
+        assert!(parcel(&queue, &changed).is_err());
+        let mut changed = kept.clone();
+        changed.app.as_mut().expect("app").verb = "restore".to_owned();
+        assert!(parcel(&queue, &changed).is_err());
+        let mut changed = kept;
+        changed.app.as_mut().expect("app").options = words(&["--album", "--replace"]);
+        assert!(parcel(&queue, &changed).is_err());
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn photos_chosen_for_removal_wait_by_id_and_go_to_frame_s_remove_command() {
+        let here = scratch("rm");
+        let queue = here.join("queue");
+        let line = words(&["frame", "rm", "photo-a1", "photo-b2", "--reader", "Clara"]);
+        let parsed = parse(&line).expect("a removal that can wait");
+        assert_eq!(parsed.names, words(&["photo-a1", "photo-b2"]));
+        assert!(parse(&words(&["frame", "rm", "../photo", "--reader", "Clara"])).is_none());
+        assert!(parse(&words(&["frame", "rm", "--reader", "Clara"])).is_none());
+        let kept = keep(&queue, &parsed, "N111").expect("kept");
+        assert_eq!(kept.title, "2 photos to take off Frame");
+        let [listed] = waiting(&queue).try_into().expect("waiting");
+        assert_eq!(
+            parcel(&queue, &listed).expect("parcel").line,
+            words(&["frame", "rm", "photo-a1", "photo-b2"])
+        );
+        let mut changed = listed;
+        changed.app.as_mut().expect("app").names = words(&["--sim"]);
+        assert!(parcel(&queue, &changed).is_err());
+        let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn a_reader_that_went_back_to_sleep_is_tried_again_and_one_that_said_no_is_not() {
+        let parcel = Parcel {
+            title: "2 photos for Frame".to_owned(),
+            site: None,
+            url: None,
+            file_name: String::new(),
+            held: delivery::Held::App,
+            bytes: Vec::new(),
+            line: Vec::new(),
+        };
+        let ended = |code: i32, said: &str| Ran::Ended {
+            code: Some(code),
+            said: said.to_owned(),
+        };
+        assert_eq!(
+            judged(ended(0, ""), &parcel, || true),
+            Ok(Saved::New("2 photos for Frame".to_owned()))
+        );
+        assert!(matches!(
+            judged(
+                ended(i32::from(console::EXIT_TARGET), "kobo: no answer\n"),
+                &parcel,
+                || true
+            ),
+            Err(Missed::Away(_))
+        ));
+        assert!(matches!(
+            judged(ended(1, "kobo: lost the connection\n"), &parcel, || false),
+            Err(Missed::Away(_))
+        ));
+        assert_eq!(
+            judged(
+                ended(
+                    1,
+                    "Reading photos…\nkobo: Frame is not installed on this reader\n"
+                ),
+                &parcel,
+                || true
+            ),
+            Err(Missed::Refused(
+                "Frame is not installed on this reader".to_owned()
+            ))
+        );
+        assert!(matches!(
+            judged(Ran::TimedOut, &parcel, || true),
+            Err(Missed::Away(_))
+        ));
+    }
+
+    #[test]
+    fn a_kept_send_says_what_is_waiting_in_the_words_a_kept_book_uses() {
+        assert_eq!(
+            kept_words("2 photos for Frame", 2048, delivery::AWAY),
+            format!(
+                "Waiting for your Kobo: 2 photos for Frame (2 KB). {} {}",
+                delivery::AWAY,
+                crate::books::GOES_LATER
+            )
+        );
+        assert_eq!(
+            kept_words("Notes in Notes for Vault", 0, ""),
+            format!(
+                "Waiting for your Kobo: Notes in Notes for Vault. {}",
+                crate::books::GOES_LATER
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_command_that_runs_too_long_is_stopped_and_what_it_said_is_kept() {
+        let said = run(
+            Path::new("/bin/sh"),
+            &words(&["-c", "echo 'kobo: no room' >&2; exit 4"]),
+            Duration::from_secs(10),
+        );
+        assert_eq!(
+            said,
+            Ran::Ended {
+                code: Some(4),
+                said: "kobo: no room\n".to_owned()
+            }
+        );
+        let started = Instant::now();
+        assert_eq!(
+            run(
+                Path::new("/bin/sh"),
+                &words(&["-c", "sleep 30"]),
+                Duration::from_millis(300)
+            ),
+            Ran::TimedOut
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

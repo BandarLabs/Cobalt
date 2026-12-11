@@ -46,6 +46,9 @@ public struct PanelsDesk: Equatable, Sendable {
     public var draft: ScoreDraft?
     /// Sleep pictures fetched to show, by name.
     public var pictures: [String: Data] = [:]
+    /// What a removal of Frame's photos left waiting in the queue, by the
+    /// name the queue gives it, while the reader did not answer.
+    public var frameWaiting: String?
     /// Small copies of Frame's photos, by photo id.
     public var thumbnails: [String: Data] = [:]
     /// Frame's photos waiting for a small copy, fetched one at a time for
@@ -132,6 +135,15 @@ extension Companion {
         return saved.first?.name ?? send.info?.readers.first?.name
     }
 
+    /// The saved readers a send from a panel can go to, the panel's own
+    /// first. More than one is a question for the owner before each send,
+    /// because photos meant for one reader have no business on another.
+    public var sendableReaders: [String] {
+        let names = send.info?.readers.map(\.name) ?? saved.map(\.name)
+        let own = panels.reader
+        return names.contains(own) ? [own] + names.filter { $0 != own } : names
+    }
+
     /// The apps the panel reader has, as last known: asked over Wi-Fi, or
     /// read off the cable when it is the reader plugged in.
     public var panelApps: [PanelApp] {
@@ -197,12 +209,12 @@ extension Companion {
     }
 
     /// Sends the score that was made to Music Stand, as one score.
-    public func sendScore() async {
+    public func sendScore(to reader: String? = nil) async {
         guard let client, panels.job?.running != true, let draft = panels.draft, draft.made != nil,
               !panels.reader.isEmpty else { return }
         panels.listenProblem = ""
         do {
-            let id = try await client.push(app: "musicstand", drop: draft.into, reader: panels.reader)
+            let id = try await client.push(app: "musicstand", drop: draft.into, reader: reader ?? panels.reader)
             panels.draft = nil
             startPanelJob(id, for: .musicstand, title: Self.pushTitle("musicstand"), listening: true)
         } catch {
@@ -230,9 +242,11 @@ extension Companion {
         }
     }
 
-    /// Takes the chosen photos off Frame in one change.
+    /// Takes the chosen photos off Frame in one change, or keeps the
+    /// change in the queue for a reader that did not answer.
     public func removeFramePhotos(_ ids: [String]) async {
         guard !ids.isEmpty else { return }
+        panels.frameWaiting = nil
         await changeReader("frame.rm", to: ids.joined(separator: ","))
         if let shelf = panels.frame.value, let at = panels.frame.at {
             PanelMemory.remember(frame: shelf, of: panels.reader, at: at)
@@ -415,22 +429,23 @@ extension Companion {
             switch what.split(separator: ".").first.map(String.init) ?? "" {
             case "sleep", "wallpaper":
                 let changed: Changed<SleepSettings> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.sleep = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.sleep = Reading(value: now, at: clock) }
             case "updates":
                 let changed: Changed<UpdateChoices> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.updates = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.updates = Reading(value: now, at: clock) }
             case "timezone":
                 let changed: Changed<ReaderTimeZone> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.zone = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.zone = Reading(value: now, at: clock) }
             case "frame":
                 let changed: Changed<FrameShelf> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.frame = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.frame = Reading(value: now, at: clock) }
+                if panels.reader == name, changed.kept { panels.frameWaiting = Advice.keptName(changed.said) }
             case "musicstand":
                 let changed: Changed<ScoreShelf> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.scores = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.scores = Reading(value: now, at: clock) }
             case "vault":
                 let changed: Changed<NoteShelf> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.notes = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.notes = Reading(value: now, at: clock) }
             default:
                 return
             }
@@ -464,13 +479,16 @@ extension Companion {
     /// Copies files into a fresh folder the server made, then starts the
     /// push that sends them. `prepare` writes the files into the folder; it
     /// is where photos from the Photos library are written out.
-    public func push(_ app: PanelApp?, server name: String, options: PushOptions = PushOptions(), prepare: @Sendable (URL) async throws -> Void) async {
+    ///
+    /// `reader` is the saved reader the owner chose to send to, when more
+    /// than one is saved; without it the send goes to the panel's reader.
+    public func push(_ app: PanelApp?, server name: String, options: PushOptions = PushOptions(), to reader: String? = nil, prepare: @Sendable (URL) async throws -> Void) async {
         guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
         panels.problem = ""
         do {
             let drop = try await client.newDrop()
             try await prepare(URL(fileURLWithPath: drop.folder, isDirectory: true))
-            let id = try await client.push(app: name, drop: drop.drop, options: options, reader: panels.reader)
+            let id = try await client.push(app: name, drop: drop.drop, options: options, reader: reader ?? panels.reader)
             startPanelJob(id, for: app, title: Self.pushTitle(name))
         } catch {
             panels.problem = heard(error).sentence
@@ -478,11 +496,11 @@ extension Companion {
     }
 
     /// Sends a notes folder of the owner's to Vault, or only compares it.
-    public func pushNotes(folder: String, options: PushOptions) async {
+    public func pushNotes(folder: String, options: PushOptions, to reader: String? = nil) async {
         guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
         panels.problem = ""
         do {
-            let id = try await client.push(app: "vault", folder: folder, options: options, reader: panels.reader)
+            let id = try await client.push(app: "vault", folder: folder, options: options, reader: reader ?? panels.reader)
             startPanelJob(id, for: .vault, title: options.plan ? "Comparing the notes with the reader" : "Sending notes to Vault")
         } catch {
             panels.problem = heard(error).sentence
@@ -549,6 +567,8 @@ extension Companion {
 
     /// Reads again what a finished panel job changed.
     func panelJobFinished() async {
+        // What a send kept for the reader shows in Send to Kobo at once.
+        if let job = panels.job, Advice.keptWaiting(job.text) != nil { await loadSend() }
         switch panels.jobFor {
         case .frame: await loadFrame()
         case .musicstand:

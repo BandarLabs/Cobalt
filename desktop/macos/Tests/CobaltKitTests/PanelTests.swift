@@ -137,7 +137,7 @@ import Testing
         #expect(failing.cause == "the station did not answer")
     }
 
-    @Test("Which apps a reader had is remembered per reader, with when it was asked")
+    @Test("Which apps a reader had, and what Frame held, are remembered per reader with when they were read")
     func memory() {
         let defaults = UserDefaults(suiteName: "PanelTests.\(UUID().uuidString)")!
         let kept = PanelMemory.defaults
@@ -149,6 +149,16 @@ import Testing
         #expect(PanelMemory.apps(of: "Clara")?.apps == ["frame", "vault"])
         #expect(PanelMemory.apps(of: "Clara")?.at == at)
         #expect(PanelMemory.apps(of: "Libra") == nil)
+
+        // What Frame held is kept the same way, so a reader asleep still
+        // shows its photos and when they were read. Here, in the one test
+        // that changes where memory is kept, since tests run side by side.
+        #expect(PanelMemory.frame(of: "Clara") == nil)
+        let shelf = FrameShelf(photos: [FramePhoto(id: "photo-a", taken: 1, album: "Sea", name: "a.jpg", bytes: 12)])
+        PanelMemory.remember(frame: shelf, of: "Clara", at: at)
+        #expect(PanelMemory.frame(of: "Clara")?.shelf == shelf)
+        #expect(PanelMemory.frame(of: "Clara")?.at == at)
+        #expect(PanelMemory.frame(of: "Libra") == nil)
     }
 
     @Test("Frame's photos are read with the size of each file, which names the small copy kept of it")
@@ -160,21 +170,6 @@ import Testing
         #expect(shelf.photos.last?.bytes == nil)
         #expect(shelf.photos.first?.pictureName == "frame.photo-0123456789abcdef.png")
         #expect(shelf.albums.map(\.name) == ["11 December 2026", "Photos"])
-    }
-
-    @Test("What Frame held is remembered per reader with when it was read, so a sleeping reader still shows it")
-    func frameMemory() {
-        let defaults = UserDefaults(suiteName: "PanelTests.\(UUID().uuidString)")!
-        let kept = PanelMemory.defaults
-        PanelMemory.defaults = defaults
-        defer { PanelMemory.defaults = kept }
-        #expect(PanelMemory.frame(of: "Clara") == nil)
-        let at = Date(timeIntervalSince1970: 1_765_000_000)
-        let shelf = FrameShelf(photos: [FramePhoto(id: "photo-a", taken: 1, album: "Sea", name: "a.jpg", bytes: 12)])
-        PanelMemory.remember(frame: shelf, of: "Clara", at: at)
-        #expect(PanelMemory.frame(of: "Clara")?.shelf == shelf)
-        #expect(PanelMemory.frame(of: "Clara")?.at == at)
-        #expect(PanelMemory.frame(of: "Libra") == nil)
     }
 
     @Test("A photo the reader sends at screen size is kept as a copy no wider than a tile needs")

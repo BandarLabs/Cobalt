@@ -368,6 +368,31 @@ struct SendingTests {
         #expect(newer.kind == .article)
     }
 
+    @Test("Files kept for an app are listed by what they are and the app, and say why the reader would not take them")
+    func waitingForApps() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let photos: WaitingItem = decoded(#"{"id": "e", "title": "12 photos for Frame", "file": "12 photos for Frame", "kind": "app", "app": "frame", "bytes": 4200000, "reader": "study", "since": 996400}"#)
+        #expect(photos.kind == .app)
+        #expect(photos.app == "frame")
+        #expect(Advice.waitingFacts(photos, readers: 2, now: now) == "4.2 MB · for “study” · 1 hour ago")
+        let scores: WaitingItem = decoded(#"{"id": "f", "title": "Etude.pdf for Music Stand", "kind": "app", "app": "musicstand", "bytes": 900, "refused": "Music Stand is not installed on this reader."}"#)
+        #expect(Advice.waitingFacts(scores, readers: 1, now: now) == "900 bytes · Not taken: Music Stand is not installed on this reader")
+        let away = "Your Kobo did not answer. It may be asleep or away from Wi-Fi."
+        #expect(Advice.keptWaiting("Waiting for your Kobo: 12 photos for Frame (4.2 MB). \(away) It goes over later.\n")
+            == "The reader did not answer, so 12 photos for Frame (4.2 MB) is waiting for it.")
+        #expect(Advice.keptName("Waiting for your Kobo: 2 photos to take off Frame. \(away) It goes over later.\n") == "2 photos to take off Frame")
+    }
+
+    @Test("A change kept for a reader that did not answer has nothing new to show of the reader")
+    func keptChange() throws {
+        let kept = try Wire.decode(Changed<FrameShelf>.self, from: Data(#"{"said": "Waiting for your Kobo: 1 photo to take off Frame.", "now": null, "kept": true}"#.utf8))
+        #expect(kept.kept)
+        #expect(kept.now == nil)
+        let done = try Wire.decode(Changed<FrameShelf>.self, from: Data(#"{"said": "Removed photo photo-a from Frame.", "now": {"photos": []}}"#.utf8))
+        #expect(!done.kept)
+        #expect(done.now?.photos.isEmpty == true)
+    }
+
     @Test("When the reader was last reached names the reader only when there is more than one")
     func lastReached() {
         let now = Date(timeIntervalSince1970: 1_000_000)
