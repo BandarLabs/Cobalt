@@ -2303,18 +2303,9 @@ mod tests {
     fn a_long_poem_pages_by_stanza_and_keeps_every_line() {
         // A stanza is never split across a page turn, and paging never loses
         // or repeats one.
-        let metrics = kobo_ui::DisplayMetrics {
-            text_scale: kobo_ui::TextScale::Largest,
-            ..CLARA_BW_METRICS
-        };
         for (index, poem) in CORPUS.iter().enumerate() {
-            for metrics in [CLARA_BW_METRICS, metrics] {
-                let context = AppRunner::with_metrics(Verses::default(), metrics).context();
-                let app = Verses {
-                    poem: index,
-                    ..Verses::default()
-                };
-                let (_, pages) = app.poem_pages(&context);
+            for scale in [kobo_ui::TextScale::Default, kobo_ui::TextScale::Largest] {
+                let pages = pages_at(index, scale);
                 let seen: Vec<(usize, usize)> = pages
                     .iter()
                     .flatten()
@@ -2344,13 +2335,9 @@ mod tests {
                 text_scale: scale,
                 ..CLARA_BW_METRICS
             };
+            let context = AppRunner::with_metrics(Verses::default(), metrics).context();
             for (index, poem) in CORPUS.iter().enumerate() {
-                let context = AppRunner::with_metrics(Verses::default(), metrics).context();
-                let mut app = Verses {
-                    poem: index,
-                    view: View::Reading,
-                    ..Verses::default()
-                };
+                let mut app = reading_at(index, scale);
                 for page in 0..app.poem_pages(&context).1.len() {
                     app.poem_page = page;
                     let screen = app.local_poem(&context);
@@ -2367,18 +2354,95 @@ mod tests {
         }
     }
 
-    fn pages_at(index: usize, scale: kobo_ui::TextScale) -> Vec<Vec<VerseRun>> {
-        let metrics = kobo_ui::DisplayMetrics {
+    /// A poem's pages and the size they are set at, for each text size.
+    type Measured = (kobo_ui::TextScale, Vec<Vec<VerseRun>>);
+
+    /// The panel at a text size.
+    fn metrics_at(scale: kobo_ui::TextScale) -> kobo_ui::DisplayMetrics {
+        kobo_ui::DisplayMetrics {
             text_scale: scale,
             ..CLARA_BW_METRICS
-        };
-        let context = AppRunner::with_metrics(Verses::default(), metrics).context();
-        let app = Verses {
+        }
+    }
+
+    /// Every bundled poem's pages at every text size, measured once for the
+    /// whole run and shared by every test that checks them.
+    ///
+    /// Paging lays a page out again and again to see what fits. Each test
+    /// that checks every poem at every size used to measure the pages for
+    /// itself, and with five hundred poems that repeated measuring was nearly
+    /// all of the time the suite took. The work is spread over every core,
+    /// because the first test to ask waits for all of it.
+    fn shelf() -> &'static [Vec<Measured>] {
+        static SHELF: std::sync::OnceLock<Vec<Vec<Measured>>> = std::sync::OnceLock::new();
+        SHELF.get_or_init(|| {
+            let steps = kobo_ui::TextScale::STEPS;
+            let jobs: Vec<(usize, usize)> = (0..steps.len())
+                .flat_map(|step| (0..CORPUS.len()).map(move |poem| (step, poem)))
+                .collect();
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+            let mut measured: Vec<((usize, usize), Measured)> = std::thread::scope(|scope| {
+                let workers: Vec<_> = (0..threads)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let mut done = Vec::new();
+                            while let Some(&(step, poem)) =
+                                jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                            {
+                                let context = AppRunner::with_metrics(
+                                    Verses::default(),
+                                    metrics_at(steps[step]),
+                                )
+                                .context();
+                                let app = Verses {
+                                    poem,
+                                    view: View::Reading,
+                                    ..Verses::default()
+                                };
+                                done.push(((step, poem), app.poem_pages(&context)));
+                            }
+                            done
+                        })
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .flat_map(|worker| worker.join().expect("a poem measured"))
+                    .collect()
+            });
+            measured.sort_by_key(|(job, _)| *job);
+            let mut shelf = vec![Vec::with_capacity(CORPUS.len()); steps.len()];
+            for ((step, _), layout) in measured {
+                shelf[step].push(layout);
+            }
+            shelf
+        })
+    }
+
+    /// A poem's measured pages, and the size they are set at, at a text size.
+    fn measured(index: usize, scale: kobo_ui::TextScale) -> &'static Measured {
+        let step = kobo_ui::TextScale::STEPS
+            .iter()
+            .position(|step| *step == scale)
+            .expect("a text size the reader offers");
+        &shelf()[step][index]
+    }
+
+    fn pages_at(index: usize, scale: kobo_ui::TextScale) -> Vec<Vec<VerseRun>> {
+        measured(index, scale).1.clone()
+    }
+
+    /// A poem open for reading at a text size, its pages already measured,
+    /// so a test spends its time on what it checks rather than on paging.
+    pub(super) fn reading_at(index: usize, scale: kobo_ui::TextScale) -> Verses {
+        let (set, pages) = measured(index, scale).clone();
+        Verses {
             poem: index,
             view: View::Reading,
+            poem_layout: std::cell::RefCell::new(Some((index, metrics_at(scale), set, pages))),
             ..Verses::default()
-        };
-        app.poem_pages(&context).1
+        }
     }
 
     #[test]
@@ -2421,11 +2485,7 @@ mod tests {
         // need; any stanza that fits a page on its own stays whole.
         let context = AppRunner::new(Verses::default()).context();
         for (index, poem) in CORPUS.iter().enumerate() {
-            let app = Verses {
-                poem: index,
-                view: View::Reading,
-                ..Verses::default()
-            };
+            let app = reading_at(index, kobo_ui::TextScale::Default);
             let (scale, pages) = app.poem_pages(&context);
             if poem.line_count() <= 14 {
                 assert_eq!(pages.len(), 1, "{} is split", poem.title);
@@ -2646,13 +2706,9 @@ mod tests {
                 text_scale: scale,
                 ..CLARA_BW_METRICS
             };
+            let context = AppRunner::with_metrics(Verses::default(), metrics).context();
             for (index, poem) in CORPUS.iter().enumerate() {
-                let context = AppRunner::with_metrics(Verses::default(), metrics).context();
-                let mut app = Verses {
-                    poem: index,
-                    view: View::Reading,
-                    ..Verses::default()
-                };
+                let mut app = reading_at(index, scale);
                 for page in 0..app.poem_pages(&context).1.len() {
                     app.poem_page = page;
                     let card = app.quote_card(&context);

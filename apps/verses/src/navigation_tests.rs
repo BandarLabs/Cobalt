@@ -347,14 +347,7 @@ fn every_bundled_poem_is_protocol_valid_at_every_text_size() {
             ..CLARA_BW_METRICS
         };
         for poem in 0..CORPUS.len() {
-            let runner = AppRunner::with_metrics(
-                Verses {
-                    view: View::Reading,
-                    poem,
-                    ..Verses::default()
-                },
-                metrics,
-            );
+            let runner = AppRunner::with_metrics(tests::reading_at(poem, text_scale), metrics);
             // show() invokes Context's actual frame validation, which catches
             // a one-entry action_bar even when a renderer-only layout fits.
             let mut runner = runner;
