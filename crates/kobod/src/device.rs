@@ -1347,12 +1347,28 @@ struct Applied {
 /// nothing, and then acted on every press and tap at once when the install
 /// finished. They run on a thread of their own now, so what kept them apart
 /// from an install asked for in the Store has to be said out loud.
+///
+/// A computer can install an app over Wi-Fi too, with `kobod --apps` in a
+/// process of its own, so the store's lock across processes is taken as
+/// well. The mutex comes first, so a thread of this session waits on its
+/// neighbours before it waits on the computer.
 static STORE_WRITES: Mutex<()> = Mutex::new(());
 
-fn store_writes() -> std::sync::MutexGuard<'static, ()> {
-    STORE_WRITES
+fn store_writes() -> StoreWrites {
+    let mutex = STORE_WRITES
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    StoreWrites {
+        _across: crate::app_store::writing(Path::new(COBALT_ROOT)),
+        _mutex: mutex,
+    }
+}
+
+/// [`store_writes`] while it is held. The lock across processes is let go
+/// before the mutex, which is the order the fields are dropped in.
+struct StoreWrites {
+    _across: crate::app_store::Held,
+    _mutex: std::sync::MutexGuard<'static, ()>,
 }
 
 /// How long a background update being written holds the idle limit off. A
@@ -4173,6 +4189,22 @@ fn host_applications(
             if held {
                 ceiling = now + limits.ceiling;
             }
+            // The application in front holding sleep off, with the owner's
+            // yes. The power button and the cover still put the reader to
+            // sleep, as the question says.
+            let app_holds = index_of(&apps, front)
+                .is_some_and(|index| awake_holds.holds(&apps[index].name, now));
+            // It moves the ceiling on as well as the idle limit. Waiting for
+            // the idle limit alone, a frame on a shelf that the owner had
+            // agreed to keep awake still went back to the Kobo home screen
+            // two hours after the last touch, which is the one thing a
+            // picture frame must not do. The ceiling is for a session keeping
+            // itself awake with nobody's consent; this one has it, renewed at
+            // least hourly, and the hold lapses within the hour once the
+            // application stops asking, after which both limits count again.
+            if app_holds {
+                ceiling = now + limits.ceiling;
+            }
             if now >= ceiling {
                 return Ok(finish(
                     &apps,
@@ -4181,11 +4213,6 @@ fn host_applications(
                 ));
             }
             let idle_at = last_activity + idle_limit;
-            // The application in front holding sleep off, with the owner's
-            // yes. Only the idle limit waits for it: the power button and the
-            // cover still put the reader to sleep, as the question says.
-            let app_holds = index_of(&apps, front)
-                .is_some_and(|index| awake_holds.holds(&apps[index].name, now));
             // A package being written in the background holds the idle limit
             // off too, for a while: sleeping takes Wi-Fi from under its
             // download, and the package would then wait for the next check.

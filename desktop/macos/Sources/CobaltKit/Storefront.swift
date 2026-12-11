@@ -1,7 +1,43 @@
 import Foundation
 
+/// The reader the Apps place is about: one plugged in, whose card this Mac
+/// writes to, or one saved here that answered on Wi-Fi, which installs from
+/// its own signed catalog when the Mac asks it to.
+public enum AppsTarget: Equatable, Sendable {
+    case cable(Reader)
+    case wifi(String)
+
+    /// Whether Cobalt is there to install into. A reader is only found on
+    /// Wi-Fi through the login Cobalt set up, so one found there has it.
+    public var hasCobalt: Bool {
+        if case .cable(let reader) = self { return reader.cobalt != nil }
+        return true
+    }
+
+    /// The room on its card, when the server read it.
+    public var freeBytes: Int64? {
+        if case .cable(let reader) = self { return reader.freeBytes }
+        return nil
+    }
+
+    /// The reader on the cable, which is the one that wants ejecting after
+    /// a change.
+    public var plugged: Reader? {
+        if case .cable(let reader) = self { return reader }
+        return nil
+    }
+
+    /// What the lists of apps belong to. When it changes they are dropped.
+    public var key: String {
+        switch self {
+        case .cable(let reader): return "\(reader.volume) \(reader.cobalt?.cobaltVersion ?? "")"
+        case .wifi(let name): return "wifi \(name)"
+        }
+    }
+}
+
 /// An app as the store shows it: what the store says it is, laid over with
-/// what is true of it on the reader that is plugged in.
+/// what is true of it on the reader the Apps place is about.
 public struct StoreEntry: Equatable, Sendable, Identifiable {
     public var id: String
     public var title: String
@@ -190,9 +226,9 @@ public enum StoreWords {
 
     /// The cell and the page ask the same question and must get the same
     /// answer, or a cell would offer what its own page then refuses.
-    public static func offer(for entry: StoreEntry, reader: Reader?, hasCatalog: Bool) -> Offer {
-        guard let reader, reader.cobalt != nil else { return .none }
-        let clear = obstacle(to: entry, reader: reader, hasCatalog: hasCatalog).isEmpty
+    public static func offer(for entry: StoreEntry, target: AppsTarget?, hasCatalog: Bool) -> Offer {
+        guard let target, target.hasCobalt else { return .none }
+        let clear = obstacle(to: entry, target: target, hasCatalog: hasCatalog).isEmpty
         if entry.isInstalled { return entry.updateAvailable && clear ? .update : .installed }
         return entry.offered && clear ? .get : .none
     }
@@ -237,11 +273,14 @@ public enum StoreWords {
     /// What to say when a scope has nothing in it, which is a different
     /// sentence for each reason it can be empty: nothing matched, there is
     /// no reader to ask, or the reader really has nothing of the kind.
-    public static func nothing(in scope: StoreScope, query: String, chosen: Chosen, hasCatalog: Bool) -> String {
+    /// `onWifi` is a saved reader answering on Wi-Fi with nothing plugged
+    /// in, which is a reader whose apps are known like one on the cable.
+    public static func nothing(in scope: StoreScope, query: String, chosen: Chosen, hasCatalog: Bool, onWifi: Bool = false) -> String {
         let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !wanted.isEmpty { return "No app matches “\(wanted)”." }
         if scope == .all { return "The store has no apps in it." }
         switch chosen {
+        case .none where onWifi: break
         case .none: return "No reader is connected."
         case .several: return "No reader is chosen."
         case .one(let reader, _) where reader.cobalt == nil: return "Cobalt is not on this reader."
@@ -260,10 +299,10 @@ public enum StoreWords {
 
     /// Why one app has no button where its neighbours have one, in the two
     /// or three words that fit where the button would be. Nothing is said
-    /// when the reason is the same for every app, a reader not plugged in
-    /// or with no Cobalt on it, because that is said once above them all.
-    public static func cellNote(for entry: StoreEntry, reader: Reader?, hasCatalog: Bool) -> String {
-        guard let reader, reader.cobalt != nil, !entry.isInstalled else { return "" }
+    /// when the reason is the same for every app, no reader within reach or
+    /// one with no Cobalt on it, because that is said once above them all.
+    public static func cellNote(for entry: StoreEntry, target: AppsTarget?, hasCatalog: Bool) -> String {
+        guard let target, target.hasCobalt, !entry.isInstalled else { return "" }
         if !entry.runsOnThisReader {
             guard let wanted = entry.minimumCobaltVersion, !wanted.isEmpty else { return "Needs a newer Cobalt" }
             return "Needs Cobalt \(wanted)"
@@ -273,18 +312,23 @@ public enum StoreWords {
         return ""
     }
 
+    /// What stands in the way when no reader is within reach. A reader on
+    /// Wi-Fi with Cobalt open will do as well as one on the cable, so the
+    /// sentence never asks for the cable alone.
+    public static let noReader = "Installing needs your Kobo on Wi-Fi with Cobalt open, or plugged in."
+
     /// Why an app cannot be installed from here as things stand, or nothing
     /// when it can. One sentence, and always a reason.
-    public static func obstacle(to entry: StoreEntry, reader: Reader?, hasCatalog: Bool) -> String {
-        guard let reader else { return "Installing needs a reader plugged in." }
-        guard reader.cobalt != nil else { return "Installing needs Cobalt on the reader." }
+    public static func obstacle(to entry: StoreEntry, target: AppsTarget?, hasCatalog: Bool) -> String {
+        guard let target else { return noReader }
+        guard target.hasCobalt else { return "Installing needs Cobalt on the reader." }
         if entry.isInstalled && !entry.updateAvailable { return "" }
         if !entry.runsOnThisReader {
             let wanted = entry.minimumCobaltVersion ?? ""
             return entry.isInstalled ? "Version \(entry.version) needs Cobalt \(wanted) or newer." : "Needs Cobalt \(wanted) or newer."
         }
         if entry.fits == false {
-            let free = reader.freeBytes.map { "; the reader has \(Advice.fileSize($0)) free" } ?? ""
+            let free = target.freeBytes.map { "; the reader has \(Advice.fileSize($0)) free" } ?? ""
             return "Needs \(Advice.fileSize(entry.bytes))\(free)."
         }
         if !entry.offered, !entry.isInstalled {

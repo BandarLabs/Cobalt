@@ -20,9 +20,13 @@ wait-for Change the photo every
 expect Frame mode
 expect Slow slideshow
 expect Photos come in date order.
+# Frame mode starts at half a minute and steps up through the minutes.
+expect 30 sec
+expect 3 min
+expect 1 hour
 clean
 shot settings
-tap 5 minutes
+tap 5 min
 tap Back
 wait-for-id next
 expect-missing Change the photo every
@@ -86,14 +90,14 @@ tap-at 536,724
 wait-for Photo 1 of 1
 expect sample-photo.jpg
 expect-missing lighthouse.jpg
-# The slow slideshow offers hours, not minutes, and shuffle changes the order note.
+# The slow slideshow offers hours, not seconds or minutes, and shuffle changes the order note.
 tap Settings
 wait-for Change the photo every
 tap Slow slideshow
 wait-for 24 hours
 expect 6 hours
-expect-missing 5 minutes
-expect-missing 15 minutes
+expect-missing 30 sec
+expect-missing 15 min
 tap 24 hours
 tap Shuffle
 wait-for Photos come in a random order.
@@ -107,12 +111,12 @@ tap Settings
 wait-for Change the photo every
 expect 24 hours
 expect Photos come in a random order.
-expect-missing 5 minutes
+expect-missing 5 min
 shot settings-after-restart
-# Back in Frame mode the minutes return and the order goes back to dates.
+# Back in Frame mode the seconds and minutes return and the order goes back to dates.
 tap Frame mode
-wait-for 5 minutes
-expect 15 minutes
+wait-for 30 sec
+expect 15 min
 expect-missing 24 hours
 tap Shuffle
 wait-for Photos come in date order.

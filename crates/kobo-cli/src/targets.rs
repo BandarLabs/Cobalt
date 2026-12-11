@@ -528,10 +528,12 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
     ReaderCommand::sends("secret", &["set", "list", "remove"]),
     ReaderCommand::sends("trust", &["set", "list", "remove"]),
     ReaderCommand::sends("sync", &["setup"]),
-    // Over the cable by default; over Wi-Fi only when a reader is named.
+    // Over the cable by default; over Wi-Fi when a reader is named. With
+    // nothing named and nothing plugged in, `kobo apps` turns to the saved
+    // reader itself, because only it looks for one on the cable first.
     ReaderCommand {
         defaults: false,
-        ..ReaderCommand::receives("apps", &["installed"])
+        ..ReaderCommand::receives("apps", &["installed", "available", "install", "remove"])
     },
     ReaderCommand::receives("export", &[]).help_when_bare(),
     ReaderCommand {

@@ -142,6 +142,11 @@ public struct SendDesk: Equatable, Sendable {
     /// Why background sending could not be turned on or off.
     public var backgroundProblem = ""
     public var settingBackground = false
+    /// What the server last did to keep Sync on the reader answered, until
+    /// the Send place that showed it is left.
+    public var helperSaid: HelperSaid?
+    /// The number of the last such thing taken in, so each is shown once.
+    public var helperSeen = 0
 }
 
 /// The window's record of what it knows and what the owner is in the
@@ -231,10 +236,37 @@ public final class Companion: ObservableObject {
         Advice.chosen(among: state?.readers ?? [], volume: chosenVolume)
     }
 
-    /// The reader the Apps place is about, when it is one with Cobalt on it.
+    /// The reader on the cable the Apps place and the dictionaries are
+    /// about, when it is one with Cobalt on it.
     public var appsReader: Reader? {
         guard let reader = chosen.reader, reader.cobalt != nil else { return nil }
         return reader
+    }
+
+    /// The saved reader the Apps place reaches over Wi-Fi when nothing is
+    /// plugged in: the one the panels are about if it answered there, or
+    /// else the first saved reader that did.
+    public var wifiAppsReader: String? {
+        guard chosen == .none else { return nil }
+        let answered = { (name: String) -> Bool in
+            if case .at = self.reader.onWifi[name] { return true }
+            return false
+        }
+        if let name = panelReader, answered(name) { return name }
+        return saved.first { answered($0.name) }?.name
+    }
+
+    /// What the store's words are about: the reader chosen on the cable,
+    /// with Cobalt on it or not, or else a saved one on Wi-Fi.
+    public var storeTarget: AppsTarget? {
+        if let reader = chosen.reader { return .cable(reader) }
+        return wifiAppsReader.map(AppsTarget.wifi)
+    }
+
+    /// Where apps can be installed, updated and removed from here now.
+    public var appsTarget: AppsTarget? {
+        guard let target = storeTarget, target.hasCobalt else { return nil }
+        return target
     }
 
     public var shelf: Shelf {
@@ -312,7 +344,9 @@ public final class Companion: ObservableObject {
         }
         guard let job = running.first else { return nil }
         var detail = "It finishes by itself if you quit."
-        if job.kind == .reader {
+        if job.kind == .reader, job.volume == nil, job.title.contains("app") {
+            detail += " Keep the reader awake, on Wi-Fi with Cobalt open, until it has."
+        } else if job.kind == .reader {
             detail += " Leave the reader plugged in until it has."
             if job.title.contains("Cobalt"), !job.title.hasPrefix("Removing") {
                 detail += jobsEchoInTerminal
@@ -590,6 +624,10 @@ public final class Companion: ObservableObject {
             reader.onWifi = [:]
             reader.error = heard(error).sentence
         }
+        // A reader found on Wi-Fi is one the Apps place can install on, so
+        // what it shows is brought into line now rather than at the next
+        // reading of the state.
+        settle()
     }
 
     /// Asks a saved reader whether it keeps Wi-Fi on in the Kobo reader.
@@ -646,16 +684,16 @@ public final class Companion: ObservableObject {
     /// shown as soon as it is known: it needs no network and the second can
     /// take the best part of a minute.
     public func loadApps() async {
-        guard let client, let reader = appsReader, !apps.loading, apps.job?.running != true else { return }
+        guard let client, let target = appsTarget, !apps.loading, apps.job?.running != true else { return }
         let key = apps.key
         apps.loading = true
         apps.problem = nil
         defer { if apps.key == key { apps.loading = false } }
         do {
-            let here = try await client.apps(volume: reader.volume)
+            let here = try await client.apps(on: AppsReader(target))
             guard apps.key == key else { return }
             apps.installed = here
-            let published = try await client.catalog(volume: reader.volume)
+            let published = try await client.catalog(on: AppsReader(target))
             guard apps.key == key else { return }
             apps.catalog = published
         } catch {
@@ -665,18 +703,19 @@ public final class Companion: ObservableObject {
     }
 
     public func installApps(_ ids: [String]) async {
-        guard let client, let reader = appsReader, !ids.isEmpty else { return }
+        guard let client, let target = appsTarget, !ids.isEmpty else { return }
         apps.said = ""
         apps.refusal = nil
         do {
-            let id = try await client.installApps(volume: reader.volume, ids: ids)
+            let id = try await client.installApps(on: AppsReader(target), ids: ids)
+            let volume = target.plugged?.volume
             apps.job = FollowedJob(
                 id: id,
                 kind: .reader,
                 title: ids.count == 1 ? "Installing an app" : "Installing apps",
-                volume: reader.volume,
+                volume: volume,
                 began: now(),
-                again: .apps(volume: reader.volume, ids: ids)
+                again: .apps(volume: volume ?? "", ids: ids)
             )
             await poll(.apps)
         } catch {
@@ -685,16 +724,18 @@ public final class Companion: ObservableObject {
     }
 
     public func removeApp(id: String, title: String) async {
-        guard let client, let reader = appsReader, apps.removing == nil else { return }
+        guard let client, let target = appsTarget, apps.removing == nil else { return }
         apps.refusal = nil
         apps.said = ""
         apps.removing = id
         do {
-            let left = try await client.removeApp(volume: reader.volume, id: id)
+            let left = try await client.removeApp(on: AppsReader(target), id: id)
             apps.removing = nil
             apps.installed = left.apps
             apps.said = "\(title) is removed. Its data is kept."
-            apps.changed = true
+            // Only a card this Mac wrote to wants ejecting. A reader on
+            // Wi-Fi wrote to its own.
+            apps.changed = target.plugged != nil
             await loadApps()
         } catch {
             apps.removing = nil
@@ -998,6 +1039,10 @@ public final class Companion: ObservableObject {
             let info = try await client.sendInfo()
             if send.info != info { send.info = info }
             send.infoProblem = nil
+            if let said = info.helper, said.id > send.helperSeen {
+                send.helperSaid = said
+                send.helperSeen = said.id
+            }
             send.reader = Self.destination(chosen: send.reader, among: info.readers.map(\.name))
         } catch {
             let failure = heard(error)
@@ -1007,6 +1052,12 @@ public final class Companion: ObservableObject {
 
     public func sendTo(reader name: String) {
         send.reader = name
+    }
+
+    /// Lets go of what the server did for Sync, once the place that said
+    /// it has been left: it is said once, not every time the place opens.
+    public func helperSaidShown() {
+        send.helperSaid = nil
     }
 
     /// The reader a send is addressed to, given the ones saved.
@@ -1231,7 +1282,7 @@ public final class Companion: ObservableObject {
         case .reader:
             await refresh()
         case .apps:
-            apps.changed = true
+            apps.changed = appsTarget?.plugged != nil
             await loadApps()
         case .send:
             await loadSend()
@@ -1350,7 +1401,7 @@ public final class Companion: ObservableObject {
         if let volume = chosenVolume, !readers.contains(where: { $0.volume == volume }) { chosenVolume = nil }
         if let plan = reader.plan, chosen.reader?.volume != plan.volume { reader.plan = nil }
         if let repair = reader.repair, chosen.reader?.volume != repair.volume { reader.repair = nil }
-        let key = appsReader.map { "\($0.volume) \($0.cobalt?.cobaltVersion ?? "")" } ?? ""
+        let key = appsTarget?.key ?? ""
         if key != apps.key {
             apps = AppsDesk(key: key, query: apps.query, job: apps.job, changed: apps.changed && !key.isEmpty)
         }

@@ -15,6 +15,7 @@ struct ListenSection: View {
     @State private var title = ""
     @State private var band = false
     @State private var part = "all"
+    @State private var askingReader = false
 
     private var busy: Bool { store.panels.job?.running == true }
     private var models: ScoreModels? { store.panels.scoreModels.value }
@@ -180,12 +181,15 @@ struct ListenSection: View {
             }
             Spacer(minLength: 0)
             Button("Discard") { store.discardScore() }
-            Button("Send to Music Stand") { Task { await store.sendScore() } }
+            Button("Send to Music Stand") {
+                if store.sendableReaders.count > 1 { askingReader = true } else { Task { await store.sendScore() } }
+            }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(store.panels.reader.isEmpty)
         }
         .disabled(busy)
+        .whichKobo(asking: $askingReader) { reader in Task { await store.sendScore(to: reader) } }
     }
 
     /// The title the pages are kept under: a folder name, so nothing a

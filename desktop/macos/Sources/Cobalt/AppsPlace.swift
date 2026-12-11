@@ -5,8 +5,8 @@ import SwiftUI
 /// The Apps place: a small store. Every app there is, in the groups the
 /// project's website lists them in, each a cell to read across and a page
 /// behind it. What can be updated comes first and what is on the reader
-/// next. It can be read with no reader plugged in; installing is what needs
-/// one.
+/// next. It can be read with no reader at all; installing needs one, on the
+/// cable or on Wi-Fi with Cobalt open.
 struct AppsPlace: View {
     @EnvironmentObject private var store: Companion
     @EnvironmentObject private var desk: Desk
@@ -38,12 +38,16 @@ struct AppsPlace: View {
         }
         .task {
             if store.store.store == nil { await store.loadStore() } else { store.forgetFailedShots() }
+            // With nothing plugged in, a saved reader on Wi-Fi is the one
+            // apps are installed on, so it is looked for. The look is the
+            // Reader place's own and is made at most once a minute.
+            if store.chosen == .none { await store.lookForSavedReaders() }
         }
         // What the reader holds and what its catalog offers are read when
         // there is a reader with Cobalt on it, and again when either
         // changes under the place.
         .task(id: store.apps.key) {
-            if store.appsReader != nil, store.apps.installed == nil, store.apps.problem == nil { await store.loadApps() }
+            if store.appsTarget != nil, store.apps.installed == nil, store.apps.problem == nil { await store.loadApps() }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -246,11 +250,11 @@ private struct Browse: View {
     @ViewBuilder
     private var status: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if store.state != nil, store.appsReader == nil {
+            if store.state != nil, store.appsTarget == nil {
                 Label(without, systemImage: "info.circle")
                     .foregroundStyle(.secondary)
             }
-            if store.appsReader != nil, store.apps.loading {
+            if store.appsTarget != nil, store.apps.loading {
                 busy(store.apps.installed == nil ? "Reading the apps on the reader." : "Fetching the signed app catalog.")
             }
             if storeLoading {
@@ -269,14 +273,14 @@ private struct Browse: View {
 
     private var without: String {
         switch store.chosen {
-        case .none: return "Installing needs a reader plugged in."
+        case .none: return StoreWords.noReader
         case .several: return "Installing needs one reader chosen, in Reader."
         case .one: return "Installing needs Cobalt on the reader."
         }
     }
 
     private func nothing(query: String) -> some View {
-        Masthead(StoreWords.nothing(in: desk.scope, query: query, chosen: store.chosen, hasCatalog: store.apps.catalog != nil)) {
+        Masthead(StoreWords.nothing(in: desk.scope, query: query, chosen: store.chosen, hasCatalog: store.apps.catalog != nil, onWifi: store.wifiAppsReader != nil)) {
             EmptySymbol(query.isEmpty ? "square.grid.2x2" : "magnifyingglass")
         }
     }
@@ -319,7 +323,7 @@ private struct AppCell: View {
     private static let thumb: CGFloat = 44
 
     var body: some View {
-        let offer = StoreWords.offer(for: entry, reader: store.chosen.reader, hasCatalog: store.apps.catalog != nil)
+        let offer = StoreWords.offer(for: entry, target: store.storeTarget, hasCatalog: store.apps.catalog != nil)
         HStack(alignment: .center, spacing: 10) {
             Button {
                 store.open(app: entry.id)
@@ -365,7 +369,7 @@ private struct AppCell: View {
             case .installed, .none:
                 EmptyView()
             }
-            if entry.isInstalled, store.appsReader != nil {
+            if entry.isInstalled, store.appsTarget != nil {
                 Divider()
                 Button("Remove…", role: .destructive) { Questions.askToRemove(id: entry.id, title: entry.title, store: store) }
                     .disabled(store.appsBusy || locked)
@@ -409,7 +413,7 @@ private struct AppCell: View {
             case .none:
                 // An app with no button beside neighbours that have one
                 // says why, where the button would be.
-                let note = StoreWords.cellNote(for: entry, reader: store.chosen.reader, hasCatalog: store.apps.catalog != nil)
+                let note = StoreWords.cellNote(for: entry, target: store.storeTarget, hasCatalog: store.apps.catalog != nil)
                 if !note.isEmpty {
                     Text(note)
                         .font(.callout)
@@ -428,7 +432,7 @@ private struct AppCell: View {
         case .installed: return "Installed"
         case .update: return "Update available"
         case .get: return ""
-        case .none: return StoreWords.cellNote(for: entry, reader: store.chosen.reader, hasCatalog: store.apps.catalog != nil)
+        case .none: return StoreWords.cellNote(for: entry, target: store.storeTarget, hasCatalog: store.apps.catalog != nil)
         }
     }
 }

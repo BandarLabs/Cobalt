@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// One answer the window keeps, with when it arrived and whether it is
 /// being asked again. The last answer stays on screen while a new one is
@@ -45,6 +46,15 @@ public struct PanelsDesk: Equatable, Sendable {
     public var draft: ScoreDraft?
     /// Sleep pictures fetched to show, by name.
     public var pictures: [String: Data] = [:]
+    /// What a removal of Frame's photos left waiting in the queue, by the
+    /// name the queue gives it, while the reader did not answer.
+    public var frameWaiting: String?
+    /// Small copies of Frame's photos, by photo id.
+    public var thumbnails: [String: Data] = [:]
+    /// Frame's photos waiting for a small copy, fetched one at a time for
+    /// the same reason as the sleep pictures.
+    var thumbnailsWaiting: [FramePhoto] = []
+    var fetchingThumbnail = false
     /// Pictures waiting to be fetched, and whether one is being fetched:
     /// they are fetched one at a time, because each is a connection to a
     /// reader with one processor, and a dozen at once starve all of them.
@@ -101,6 +111,20 @@ public enum PanelMemory {
     public static func setNotesFolder(_ path: String?, of reader: String) {
         defaults.set(path, forKey: "notesFolder.\(reader)")
     }
+
+    /// What Frame held on a reader when it was last read, and when.
+    public static func frame(of reader: String) -> (shelf: FrameShelf, at: Date)? {
+        guard let held = defaults.dictionary(forKey: "frame.\(reader)"),
+              let data = held["shelf"] as? Data,
+              let at = held["at"] as? Double,
+              let shelf = try? JSONDecoder().decode(FrameShelf.self, from: data) else { return nil }
+        return (shelf, Date(timeIntervalSince1970: at))
+    }
+
+    public static func remember(frame shelf: FrameShelf, of reader: String, at date: Date) {
+        guard let data = try? JSONEncoder().encode(shelf) else { return }
+        defaults.set(["shelf": data, "at": date.timeIntervalSince1970], forKey: "frame.\(reader)")
+    }
 }
 
 extension Companion {
@@ -109,6 +133,15 @@ extension Companion {
     public var panelReader: String? {
         if !send.reader.isEmpty { return send.reader }
         return saved.first?.name ?? send.info?.readers.first?.name
+    }
+
+    /// The saved readers a send from a panel can go to, the panel's own
+    /// first. More than one is a question for the owner before each send,
+    /// because photos meant for one reader have no business on another.
+    public var sendableReaders: [String] {
+        let names = send.info?.readers.map(\.name) ?? saved.map(\.name)
+        let own = panels.reader
+        return names.contains(own) ? [own] + names.filter { $0 != own } : names
     }
 
     /// The apps the panel reader has, as last known: asked over Wi-Fi, or
@@ -133,6 +166,9 @@ extension Companion {
         fresh.zones = panels.zones
         if let known = PanelMemory.apps(of: name) {
             fresh.installed = Reading(value: known.apps, at: known.at)
+        }
+        if let known = PanelMemory.frame(of: name) {
+            fresh.frame = Reading(value: known.shelf, at: known.at)
         }
         panels = fresh
     }
@@ -173,12 +209,12 @@ extension Companion {
     }
 
     /// Sends the score that was made to Music Stand, as one score.
-    public func sendScore() async {
+    public func sendScore(to reader: String? = nil) async {
         guard let client, panels.job?.running != true, let draft = panels.draft, draft.made != nil,
               !panels.reader.isEmpty else { return }
         panels.listenProblem = ""
         do {
-            let id = try await client.push(app: "musicstand", drop: draft.into, reader: panels.reader)
+            let id = try await client.push(app: "musicstand", drop: draft.into, reader: reader ?? panels.reader)
             panels.draft = nil
             startPanelJob(id, for: .musicstand, title: Self.pushTitle("musicstand"), listening: true)
         } catch {
@@ -197,7 +233,57 @@ extension Companion {
     public func loadReleases() async { await ask(\.releases, "notes") { (answer: ReleaseNotes) in answer } }
     public func loadLastBackup() async { await ask(\.lastBackup, "lastbackup") { (answer: LastBackup) in answer } }
     public func loadZone() async { await ask(\.zone, "timezone") { (answer: ReaderTimeZone) in answer } }
-    public func loadFrame() async { await ask(\.frame, "frame") { (answer: FrameShelf) in answer } }
+    /// Asks the reader what Frame holds, and keeps the answer so that a
+    /// reader asleep later is shown as it was when last read, with when.
+    public func loadFrame() async {
+        let name = panels.reader
+        if let shelf = await ask(\.frame, "frame", keep: { (answer: FrameShelf) in answer }), panels.reader == name {
+            PanelMemory.remember(frame: shelf, of: name, at: clock)
+        }
+    }
+
+    /// Takes the chosen photos off Frame in one change, or keeps the
+    /// change in the queue for a reader that did not answer.
+    public func removeFramePhotos(_ ids: [String]) async {
+        guard !ids.isEmpty else { return }
+        panels.frameWaiting = nil
+        await changeReader("frame.rm", to: ids.joined(separator: ","))
+        if let shelf = panels.frame.value, let at = panels.frame.at {
+            PanelMemory.remember(frame: shelf, of: panels.reader, at: at)
+        }
+    }
+
+    /// Fetches a small copy of one Frame photo to show, once.
+    ///
+    /// The reader sends the photo as Frame shows it, a full screen's worth;
+    /// only a copy a few hundred points across is kept, here and on disk,
+    /// filed under the photo and its size. The panel opening again finds it
+    /// there and asks the reader for nothing.
+    public func loadThumbnail(_ photo: FramePhoto) async {
+        guard client != nil, panels.thumbnails[photo.id] == nil, !panels.reader.isEmpty else { return }
+        let reader = panels.reader
+        if let kept = ThumbnailShelf.read(photo, of: reader) {
+            panels.thumbnails[photo.id] = kept
+            return
+        }
+        guard !panels.thumbnailsWaiting.contains(where: { $0.id == photo.id }) else { return }
+        panels.thumbnailsWaiting.append(photo)
+        guard !panels.fetchingThumbnail else { return }
+        panels.fetchingThumbnail = true
+        defer { if panels.reader == reader { panels.fetchingThumbnail = false } }
+        while let client, panels.reader == reader, !panels.thumbnailsWaiting.isEmpty {
+            let next = panels.thumbnailsWaiting.removeFirst()
+            guard let data = try? await client.sleepPicture(named: next.pictureName, reader: reader) else {
+                // A reader that stopped answering is asked again when the
+                // panel next opens, not once for every photo meanwhile.
+                panels.thumbnailsWaiting.removeAll()
+                break
+            }
+            guard panels.reader == reader, let small = ThumbnailShelf.shrink(data) else { continue }
+            panels.thumbnails[next.id] = small
+            ThumbnailShelf.keep(small, for: next, of: reader)
+        }
+    }
     public func loadScores() async { await ask(\.scores, "musicstand") { (answer: ScoreShelf) in answer } }
     public func loadNotes() async { await ask(\.notes, "vault") { (answer: NoteShelf) in answer } }
     public func loadBirds() async { await ask(\.birds, "birds", ofReader: false) { (answer: BirdsListener) in answer } }
@@ -343,22 +429,23 @@ extension Companion {
             switch what.split(separator: ".").first.map(String.init) ?? "" {
             case "sleep", "wallpaper":
                 let changed: Changed<SleepSettings> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.sleep = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.sleep = Reading(value: now, at: clock) }
             case "updates":
                 let changed: Changed<UpdateChoices> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.updates = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.updates = Reading(value: now, at: clock) }
             case "timezone":
                 let changed: Changed<ReaderTimeZone> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.zone = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.zone = Reading(value: now, at: clock) }
             case "frame":
                 let changed: Changed<FrameShelf> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.frame = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.frame = Reading(value: now, at: clock) }
+                if panels.reader == name, changed.kept { panels.frameWaiting = Advice.keptName(changed.said) }
             case "musicstand":
                 let changed: Changed<ScoreShelf> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.scores = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.scores = Reading(value: now, at: clock) }
             case "vault":
                 let changed: Changed<NoteShelf> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name { panels.notes = Reading(value: changed.now, at: clock) }
+                if panels.reader == name, let now = changed.now { panels.notes = Reading(value: now, at: clock) }
             default:
                 return
             }
@@ -392,13 +479,16 @@ extension Companion {
     /// Copies files into a fresh folder the server made, then starts the
     /// push that sends them. `prepare` writes the files into the folder; it
     /// is where photos from the Photos library are written out.
-    public func push(_ app: PanelApp?, server name: String, options: PushOptions = PushOptions(), prepare: @Sendable (URL) async throws -> Void) async {
+    ///
+    /// `reader` is the saved reader the owner chose to send to, when more
+    /// than one is saved; without it the send goes to the panel's reader.
+    public func push(_ app: PanelApp?, server name: String, options: PushOptions = PushOptions(), to reader: String? = nil, prepare: @Sendable (URL) async throws -> Void) async {
         guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
         panels.problem = ""
         do {
             let drop = try await client.newDrop()
             try await prepare(URL(fileURLWithPath: drop.folder, isDirectory: true))
-            let id = try await client.push(app: name, drop: drop.drop, options: options, reader: panels.reader)
+            let id = try await client.push(app: name, drop: drop.drop, options: options, reader: reader ?? panels.reader)
             startPanelJob(id, for: app, title: Self.pushTitle(name))
         } catch {
             panels.problem = heard(error).sentence
@@ -406,11 +496,11 @@ extension Companion {
     }
 
     /// Sends a notes folder of the owner's to Vault, or only compares it.
-    public func pushNotes(folder: String, options: PushOptions) async {
+    public func pushNotes(folder: String, options: PushOptions, to reader: String? = nil) async {
         guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
         panels.problem = ""
         do {
-            let id = try await client.push(app: "vault", folder: folder, options: options, reader: panels.reader)
+            let id = try await client.push(app: "vault", folder: folder, options: options, reader: reader ?? panels.reader)
             startPanelJob(id, for: .vault, title: options.plan ? "Comparing the notes with the reader" : "Sending notes to Vault")
         } catch {
             panels.problem = heard(error).sentence
@@ -477,6 +567,8 @@ extension Companion {
 
     /// Reads again what a finished panel job changed.
     func panelJobFinished() async {
+        // What a send kept for the reader shows in Send to Kobo at once.
+        if let job = panels.job, Advice.keptWaiting(job.text) != nil { await loadSend() }
         switch panels.jobFor {
         case .frame: await loadFrame()
         case .musicstand:
@@ -529,6 +621,49 @@ extension Companion {
         case (_, "resume"): return "Resuming Sync"
         default: return "Stopping Sync"
         }
+    }
+}
+
+/// Small copies of Frame's photos kept on this Mac, a folder per reader,
+/// each filed under the photo's id and the size of its file on the reader.
+enum ThumbnailShelf {
+    /// The longest side of a kept copy, in pixels: sharp in a tile on a
+    /// Retina screen, and a few kilobytes rather than the megabyte the
+    /// reader's screen-sized picture is.
+    static let longest = 240
+
+    static func file(_ photo: FramePhoto, of reader: String) -> URL? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let safe = reader.map { $0.isLetter || $0.isNumber ? $0 : "-" }
+        let id = photo.id.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "-" }
+        return caches.appendingPathComponent("Cobalt/frame-thumbnails/\(String(safe))/\(String(id))-\(photo.bytes ?? 0).png")
+    }
+
+    static func read(_ photo: FramePhoto, of reader: String) -> Data? {
+        guard photo.bytes != nil, let file = file(photo, of: reader) else { return nil }
+        return try? Data(contentsOf: file)
+    }
+
+    static func keep(_ data: Data, for photo: FramePhoto, of reader: String) {
+        guard photo.bytes != nil, let file = file(photo, of: reader) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+    }
+
+    /// The picture made small, as a PNG.
+    static func shrink(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: longest,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let out = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return out as Data
     }
 }
 

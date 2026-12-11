@@ -52,6 +52,7 @@ const USAGE: &str = concat!(
                      app knows of, including its iCloud folder, newest opened first.\n\
                      ls and find take --json for one JSON object instead.\n",
     crate::targets::saved_reader_note!(),
+    crate::app_sends::waits_note!(),
 );
 
 #[derive(Clone, Debug, Eq, PartialEq)]

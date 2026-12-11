@@ -38,7 +38,20 @@ computer and send them to the reader over Wi-Fi.
 
 Set up the reader once over USB with `kobo setup`, if you have not already.
 Import runs on your computer with a separate helper, `flashcards-import`.
-Export a deck from Anki (File, Export, Anki Deck Package), then:
+Export a deck from Anki (File, Export, Anki Deck Package), then send it:
+
+```sh
+kobo send deck.apkg
+```
+
+This reads the collection on the reader over Wi-Fi, adds the deck to it on
+your computer, and sends the result back. **Import Deck** in the Cobalt
+window does the same, and so does `kobo flashcards add deck.apkg`. The
+reader's review log is kept. A deck whose cards are already on the reader is
+not added twice. A `.colpkg` is a whole Anki collection and replaces every
+deck on the reader, so it asks first, or takes `--replace`.
+
+To build and check a collection on your computer step by step instead:
 
 ```sh
 kobo flashcards status                                   # check the helper

@@ -129,7 +129,7 @@ running that command:
 | List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
 | Find saved readers on this Wi-Fi after an address change, with each one's battery level | `kobo readers find` |
 | Eject the reader | `kobo readers eject` |
-| See, install, update and remove apps over the cable | `kobo apps installed`, `available`, `install APP...`, `remove APP` |
+| See, install, update and remove apps, over the cable or on Wi-Fi | `kobo apps installed`, `available`, `install APP...`, `remove APP`, each with `--reader NAME` on Wi-Fi |
 | Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |
 | Set up Send to Kobo in a browser, or take it out | `kobo clip install --browser NAME`, `kobo clip uninstall` |
 | Send a file | `kobo send FILE` |
@@ -138,6 +138,7 @@ running that command:
 | Send Now | `kobo queue send` |
 | Remove a waiting book or article | `kobo queue remove NUMBER` |
 | Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
+| Keep Sync on the reader answered while Cobalt is open: the helper running, and the reader paired again when this computer's address changes | `kobo sidekick keep` |
 | List, add and remove a plugged-in reader's dictionaries (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` |
 | Connect an app's account, such as Home Panel's (Mac app) | `kobo connect APP` |
 | Update Cobalt on this computer (Mac app) | `kobo update` |
@@ -170,9 +171,10 @@ reader: they have no stored setting for a computer to change.
 
 `kobo COMMAND --help` describes each one, and `kobo help` lists them all.
 
-## Apps on a reader over USB
+## Apps on a reader, plugged in or on Wi-Fi
 
-With the reader plugged in and **Connect** chosen on its screen:
+With the reader plugged in and **Connect** chosen on its screen, or on Wi-Fi
+with Cobalt open:
 
 - `kobo apps installed` lists the apps on the reader. It needs no network.
 - `kobo apps available` fetches the signed catalog for the channel the
@@ -191,6 +193,14 @@ the command has finished, and `--json` prints one JSON object in the
 versioned envelope `kobo devices --json` uses. Cobalt must already be on the
 reader; `kobo setup` installs it. Eject the reader before unplugging it, so
 the change is fully written.
+
+`--reader NAME` or `--device IP` asks a reader on Wi-Fi instead, and with
+nothing plugged in the reader `kobo setup` or `kobo pair` saved is asked. The
+computer sends only the verb and the app's id, over the same SSH login sending
+a book uses. The reader fetches the signed catalog for its own channel and
+checks it, and each package, with the Store it already has, so what it refuses
+over Wi-Fi is what its Store would refuse. A reader whose Cobalt is too old to
+be asked this way says so, and `kobo apps installed` still lists its apps.
 
 ## Which reader a command goes to
 
@@ -346,9 +356,23 @@ each one's menu marks it, archives it or deletes it.
 
 Sync on that shelf asks this computer for anything waiting. It reaches the
 Sidekick helper over the pairing `kobo sidekick init` writes onto the
-reader, so run that once and keep `kobo sidekick run` going; the helper then
-sends what is waiting back to the address the reader asked from. Books
-also asks, without a word unless something arrives, each time it opens.
+reader, so run that once. The Cobalt window keeps the helper running while
+it is open, and `kobo sidekick keep` does the same from a terminal: a helper
+that stopped is started again, one from before an update is started from
+the new release, and when this computer's network address changes the
+reader is paired again at the new one, keeping the Tailscale name. The
+window says what it did once, under what is waiting in Send. The helper
+sends what is waiting back to the address the reader asked from, and only
+to a reader saved on this computer that proves it with the key it was
+saved with. Books also asks, without a word unless something arrives, each
+time it opens.
+
+Every connection to a saved reader is held to the SSH key it showed when it
+was saved by `kobo setup`, `kobo pair` or `kobo stream init`, whatever
+address it answers at, so a book, an app or a pairing never goes to another
+Kobo that has taken its address. A reader saved before keys were kept is
+held to the key it shows the next time it is found. A reader that was reset
+makes a new key; save it again with `kobo pair NAME`.
 
 ### From the browser
 
@@ -454,7 +478,7 @@ unless you name another target.
 | [Deck](../apps/deck/README.md) | `kobo deck init`, `set`, `ls`, `show`, `push` | Builds and sends the pad layout |
 | [Feeds](../examples/rss/README.md) | `kobo feeds check`, `push` | Checks and sends an OPML subscription list |
 | [Fieldbook](../apps/fieldbook/README.md) | `kobo fieldbook new`, `inspect`, `photos`, `push`, `ls`, `export` | Prepares field packs and fetches checklists |
-| [Flashcards](../apps/flashcards/README.md) | `kobo flashcards import`, `verify`, `preview`, `push`, `stage`, `status`, `export-review-log` | Converts Anki packages and sends them over Wi-Fi or USB |
+| [Flashcards](../apps/flashcards/README.md) | `kobo flashcards add`, `import`, `verify`, `preview`, `push`, `stage`, `status`, `export-review-log` | Adds an Anki deck to the reader's collection over Wi-Fi, or converts Anki packages and sends them over Wi-Fi or USB |
 | [Frame](../apps/frame/README.md) | `kobo frame preview`, `init`, `plan`, `push`, `restore`, `ls`, `rm` | Prepares and sends photo albums |
 | [Music Stand](../apps/musicstand/README.md) | `kobo musicstand init`, `plan`, `push`, `ls`, `rm`, `score`, `models` | Sends scores from PDF or images, and writes scores from recordings |
 | [Needles](../apps/needles/README.md) | `kobo needles setup`, `converter`, `preview`, `prepare`, `push` | Converts and sends knitting patterns |
@@ -464,7 +488,7 @@ unless you name another target.
 | [Parser](../apps/parser/README.md) | `kobo parser inspect`, `push` | Checks and sends story files |
 | [Post](../apps/post/README.md) | `kobo post login` | Connects Post to a Hermes gateway |
 | [Read Later](../apps/readlater/README.md) | `kobo readlater login` | Signs in to Wallabag |
-| [Sidekick](../examples/sidekick/README.md) | `kobo sidekick init`, `setup`, `run`, `status`, `stop`, `sample`, `test` | Runs the helper that forwards agent prompts |
+| [Sidekick](../examples/sidekick/README.md) | `kobo sidekick init`, `setup`, `run`, `status`, `stop`, `keep`, `sample`, `test` | Runs the helper that forwards agent prompts |
 | [Sync](../apps/syncthing/README.md) | `kobo sync setup`, `run`, `plan`, `status`, `publish`, `pause`, `resume`, `stop` | Runs a private Syncthing peer |
 | [Vault](../apps/vault/README.md) | `kobo vault init`, `plan`, `push`, `ingest`, `preview`, `ls`, `rm` | Sends notes from a folder |
 
@@ -576,8 +600,10 @@ recovery on a physical reader.
 
 `kobo sidekick init` pairs the reader, `kobo sidekick setup [AGENT]` connects
 an agent, and `kobo sidekick run`, `status` and `stop` manage the helper in the
-background. With the helper running, `kobo sidekick test` sends the reader a
-harmless question and prints the answer.
+background. `kobo sidekick keep` keeps it running and the reader's pairing
+current, as the Cobalt window does while it is open. With the helper running,
+`kobo sidekick test` sends the reader a harmless question and prints the
+answer.
 
 For the full list of integrations, run `kobo-sidekickd setup` in a terminal
 and choose one by number. Enter or **0** cancels. Redirected input displays status

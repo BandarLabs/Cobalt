@@ -2181,3 +2181,133 @@ fn the_paperterm_panel_reads_the_stream_status_and_pairs_or_stops_with_the_strea
     let open = json!({"what": "paperterm", "action": "terminal"}).to_string();
     assert_eq!(page.post("/api/helper", &open).status, 400);
 }
+
+/// What `kobo apps installed --json` prints for a reader on Wi-Fi whose
+/// Cobalt can be asked, with one app on it. Only the test that runs the
+/// kobo command through a shell reads it, so it is built where that test is.
+#[cfg(unix)]
+fn wifi_listing() -> String {
+    let entry = json!({
+        "id": "vault", "title": "Vault", "summary": "Keep notes.", "version": "1.2.0",
+        "installed_version": "1.1.0", "update_available": true, "bytes": 700_000, "fits": true,
+    });
+    json!({
+        "version": 1,
+        "command": "apps installed",
+        "data": {
+            "cobalt_version": "0.3.69",
+            "apps": ["vault"],
+            "reader": { "device": "192.168.1.23", "cobalt_version": "0.3.69", "channel": "beta" },
+            "entries": [entry],
+        },
+    })
+    .to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_apps_on_a_saved_reader_are_read_over_wifi_with_the_kobo_command() {
+    let (running, desk) = running("apps-wifi-installed");
+    let page = running.open();
+    // A name nothing is saved under never reaches a command line.
+    let reply = page.get("/api/apps?reader=kobo");
+    assert_eq!((reply.status, reply.kind().as_str()), (404, "not_found"));
+    assert!(desk.commands().is_empty());
+
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    std::fs::write(desk.root.join("kobo.stdout"), wifi_listing()).expect("said");
+    let reply = page.get("/api/apps?reader=kobo");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let answer = reply.json();
+    assert_eq!(answer["apps"][0]["id"], "vault");
+    assert_eq!(answer["apps"][0]["installed_version"], "1.1.0");
+    assert_eq!(answer["reader"]["channel"], "beta");
+    assert_eq!(desk.commands(), ["apps installed --json --reader kobo"]);
+
+    // A reader whose Cobalt only names its apps cannot be offered updates
+    // against, and says why.
+    let older = json!({
+        "version": 1, "command": "apps installed",
+        "data": { "cobalt_version": "0.3.60", "apps": ["vault"] },
+    });
+    std::fs::write(desk.root.join("kobo.stdout"), older.to_string()).expect("said");
+    let reply = page.get("/api/apps?reader=kobo");
+    assert_eq!((reply.status, reply.kind().as_str()), (409, "too_old"));
+    assert!(reply.error().contains("over Wi-Fi"), "{}", reply.error());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_catalog_and_a_removal_over_wifi_are_the_kobo_commands_answers() {
+    let (running, desk) = running("apps-wifi-change");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let catalog = json!({
+        "version": 1, "command": "apps available",
+        "data": { "reader": { "cobalt_version": "0.3.69" }, "apps": [{ "id": "atlas", "fits": false }] },
+    });
+    std::fs::write(desk.root.join("kobo.stdout"), catalog.to_string()).expect("said");
+    let reply = page.post(
+        "/api/apps/catalog",
+        &json!({ "reader": "kobo" }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["apps"][0]["fits"], json!(false));
+
+    let removed = json!({
+        "version": 1, "command": "apps remove",
+        "data": { "reader": {}, "removed": { "id": "vault", "title": "Vault" }, "apps": [] },
+    });
+    std::fs::write(desk.root.join("kobo.stdout"), removed.to_string()).expect("said");
+    let reply = page.post(
+        "/api/apps/remove",
+        &json!({ "reader": "kobo", "id": "vault" }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["removed"]["title"], "Vault");
+    assert_eq!(
+        desk.commands(),
+        [
+            "apps available --json --reader kobo",
+            "apps remove vault --json --reader kobo",
+        ]
+    );
+
+    // What the command said went wrong is the reason the window shows, not
+    // the command's name in front of it.
+    std::fs::write(desk.root.join("kobo.status"), "1").expect("status");
+    let reply = page.post(
+        "/api/apps/remove",
+        &json!({ "reader": "kobo", "id": "vault" }).to_string(),
+    );
+    assert_eq!((reply.status, reply.kind().as_str()), (500, "failed"));
+    assert_eq!(reply.error(), "said on the error stream");
+}
+
+#[cfg(unix)]
+#[test]
+fn installing_over_wifi_is_a_job_that_runs_the_install_command_for_the_saved_reader() {
+    let (running, desk) = running("apps-wifi-install");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for refused in [
+        json!({ "reader": "attic", "ids": ["vault"] }),
+        json!({ "reader": "kobo", "ids": ["../vault"] }),
+        json!({ "reader": "kobo" }),
+    ] {
+        let reply = page.post("/api/apps/install", &refused.to_string());
+        assert_eq!(reply.status, 400, "{refused}");
+    }
+    assert!(desk.commands().is_empty());
+    let reply = page.post(
+        "/api/apps/install",
+        &json!({ "reader": "kobo", "ids": ["vault", "musicstand"] }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["ok"], json!(true), "{report}");
+    assert_eq!(
+        desk.commands(),
+        ["apps install vault musicstand --reader kobo"]
+    );
+}

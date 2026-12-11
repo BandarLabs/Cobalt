@@ -148,23 +148,30 @@ public struct TimeZoneList: Decodable, Equatable, Sendable {
 }
 
 /// One photo in Frame.
-public struct FramePhoto: Decodable, Equatable, Sendable, Identifiable {
+public struct FramePhoto: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     /// When it was taken, in seconds since 1970, as Frame keeps it: from
     /// the camera's record, or the file's date when there is none.
     public var taken: Int?
     public var album: String
     public var name: String
+    /// The size of its file on the reader. With the id it names one
+    /// picture, which is what a small copy kept on this Mac is filed under.
+    public var bytes: Int?
 
-    public init(id: String, taken: Int?, album: String, name: String) {
+    public init(id: String, taken: Int?, album: String, name: String, bytes: Int? = nil) {
         self.id = id
         self.taken = taken
         self.album = album
         self.name = name
+        self.bytes = bytes
     }
+
+    /// The name the reader serves the photo's picture under.
+    public var pictureName: String { "frame.\(id).png" }
 }
 
-public struct FrameShelf: Decodable, Equatable, Sendable {
+public struct FrameShelf: Codable, Equatable, Sendable {
     public var photos: [FramePhoto]
 
     public init(photos: [FramePhoto]) { self.photos = photos }
@@ -397,9 +404,28 @@ public struct SyncState: Decodable, Equatable, Sendable {
 }
 
 /// What a change said, and what the reader holds afterwards.
+///
+/// A change kept in the queue for a reader that did not answer has no
+/// afterwards yet: `now` is empty and `kept` says why.
 public struct Changed<Now: Decodable & Equatable & Sendable>: Decodable, Equatable, Sendable {
     public var said: String
-    public var now: Now
+    public var now: Now?
+    public var kept: Bool
+
+    enum CodingKeys: String, CodingKey { case said, now, kept }
+
+    public init(said: String, now: Now?, kept: Bool = false) {
+        self.said = said
+        self.now = now
+        self.kept = kept
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        said = try container.decode(String.self, forKey: .said)
+        now = try container.decodeIfPresent(Now.self, forKey: .now)
+        kept = try container.decodeIfPresent(Bool.self, forKey: .kept) ?? false
+    }
 }
 
 /// A folder the server made for the window to copy files into.

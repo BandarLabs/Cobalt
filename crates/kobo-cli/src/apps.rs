@@ -22,16 +22,14 @@ Examples:
   kobo apps setup music stand
 
 Guides describe this CLI's bundled catalog, not what is installed on a reader.
-For that, plug the reader in:
+For that, plug the reader in, or name a reader on Wi-Fi with --reader NAME:
 
   kobo apps installed          List the apps on the reader
   kobo apps available          List the published apps it can install
   kobo apps install APP...     Install apps, or update ones already there
   kobo apps remove APP         Remove an app and keep its data
 
-Over Wi-Fi, a saved reader says which apps it has:
-
-  kobo apps installed --reader NAME [--json]
+With nothing plugged in, the reader kobo pair or kobo setup saved is used.
 
 kobo apps install --help says more about those four.";
 
@@ -39,10 +37,10 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     let help = arguments
         .iter()
         .any(|argument| matches!(argument.as_str(), "--help" | "-h"));
-    // The verbs that act on a plugged-in reader are answered before the
-    // bundled catalog is read, because they have nothing to do with it: they
-    // list and install what is published, on a reader, not what this build
-    // was compiled with.
+    // The verbs that act on a reader, plugged in or on Wi-Fi, are answered
+    // before the bundled catalog is read, because they have nothing to do
+    // with it: they list and install what is published, on a reader, not
+    // what this build was compiled with.
     if let Some((verb, rest)) = arguments
         .split_first()
         .filter(|(verb, _)| usb::handles(verb))
@@ -52,7 +50,10 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             return Ok(());
         }
         if wifi::wanted(verb, rest) {
-            return wifi::command(rest);
+            return wifi::command(verb, rest);
+        }
+        if let Some(line) = wifi::default_target(rest) {
+            return wifi::command(verb, &line);
         }
         return usb::command(verb, rest);
     }

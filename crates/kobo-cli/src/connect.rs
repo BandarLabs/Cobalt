@@ -377,6 +377,10 @@ pub struct Identity {
     /// The battery as the same login read it; none when the device does
     /// not report one.
     pub battery: Option<Battery>,
+    /// The SSH host key the device proved itself with in the login that
+    /// read the rest, as `type base64`. None when the login could not say.
+    /// It is what [`crate::reader_keys`] holds a saved reader to.
+    pub host_key: Option<String>,
 }
 
 impl Identity {

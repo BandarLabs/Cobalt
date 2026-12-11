@@ -569,7 +569,7 @@ public struct SavedReader: Decodable, Equatable, Sendable, Identifiable {
 
 /// What a thing waiting for the reader is.
 public enum WaitingKind: String, Sendable {
-    case article, book
+    case article, book, app
 }
 
 /// One thing kept on this computer for a reader that was not there to
@@ -591,8 +591,13 @@ public struct WaitingItem: Decodable, Equatable, Sendable, Identifiable {
     public var since: Int?
     /// Whether the server said how to remove it.
     public var removable: Bool
+    /// For files kept for an app, which app, such as `frame`.
+    public var app: String?
+    /// Why the reader would not take it the last time it was tried. It is
+    /// tried again only when the owner sends the queue.
+    public var refused: String?
 
-    enum CodingKeys: String, CodingKey { case id, title, file, kind, bytes, site, reader, since }
+    enum CodingKeys: String, CodingKey { case id, title, file, kind, bytes, site, reader, since, app, refused }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -609,6 +614,8 @@ public struct WaitingItem: Decodable, Equatable, Sendable, Identifiable {
         site = try container.decodeIfPresent(String.self, forKey: .site)
         reader = try container.decodeIfPresent(String.self, forKey: .reader)
         since = try container.decodeIfPresent(Int.self, forKey: .since)
+        app = try container.decodeIfPresent(String.self, forKey: .app)
+        refused = try container.decodeIfPresent(String.self, forKey: .refused)
     }
 }
 
@@ -635,8 +642,12 @@ public struct SendInfo: Decodable, Equatable, Sendable {
     public var reached: Reached?
     /// What was sent, and what could not be, newest first.
     public var history: [SentItem]
+    /// The last thing the server did to keep Sync on the reader answered.
+    /// Absent from a server that does not keep it, and null until it has
+    /// done something.
+    public var helper: HelperSaid?
 
-    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached, history }
+    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached, history, helper }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -645,6 +656,32 @@ public struct SendInfo: Decodable, Equatable, Sendable {
         background = try container.decodeIfPresent(BackgroundSending.self, forKey: .background)
         reached = try container.decodeIfPresent(Reached.self, forKey: .reached)
         history = try container.decodeIfPresent([SentItem].self, forKey: .history) ?? []
+        helper = try container.decodeIfPresent(HelperSaid.self, forKey: .helper)
+    }
+}
+
+/// One thing the server did to keep Sync on the reader answered, such as
+/// starting its helper again or pairing the reader at a new address.
+public struct HelperSaid: Decodable, Equatable, Sendable {
+    /// Goes up with every new thing said, so one is shown once.
+    public var id: Int
+    public var said: String
+    /// Something went wrong, rather than something was done.
+    public var trouble: Bool
+
+    public init(id: Int, said: String, trouble: Bool = false) {
+        self.id = id
+        self.said = said
+        self.trouble = trouble
+    }
+
+    enum CodingKeys: String, CodingKey { case id, said, trouble }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int.self, forKey: .id)
+        said = try container.decode(String.self, forKey: .said)
+        trouble = try container.decodeIfPresent(Bool.self, forKey: .trouble) ?? false
     }
 }
 
