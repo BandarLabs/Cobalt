@@ -224,10 +224,9 @@ enum Relaunch {
         guard let target else { return }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: target, configuration: configuration) { _, error in
-            guard error == nil else { return }
-            Task { @MainActor in NSApp.terminate(nil) }
-        }
+        NSWorkspace.shared.openApplication(at: target, configuration: configuration, completionHandler: whenOpened { worked in
+            if worked { NSApp.terminate(nil) }
+        })
     }
 
     /// Opens `app` in place of a window the owner cannot see, without
@@ -238,12 +237,27 @@ enum Relaunch {
         configuration.createsNewApplicationInstance = true
         configuration.activates = false
         configuration.arguments = hidden ? [outOfSight, Self.hidden] : [outOfSight]
-        NSWorkspace.shared.openApplication(at: app, configuration: configuration) { _, error in
+        NSWorkspace.shared.openApplication(at: app, configuration: configuration, completionHandler: whenOpened { worked in
+            opened(worked)
+            if worked { NSApp.terminate(nil) }
+        })
+    }
+
+    /// The handler Launch Services calls once a copy has started, which
+    /// hands the answer to the main actor.
+    ///
+    /// Made here, outside the main actor, because Launch Services calls it
+    /// on a queue of its own. Written inline in this main-actor enum the
+    /// closure was taken to belong to the main actor, and the runtime's
+    /// check of that on Launch Services' queue stopped the app: every quiet
+    /// swap to an update that had just been installed ended in a crash
+    /// report instead of this copy quitting.
+    nonisolated static func whenOpened(
+        _ then: @escaping @MainActor @Sendable (Bool) -> Void
+    ) -> @Sendable (NSRunningApplication?, (any Error)?) -> Void {
+        { _, error in
             let worked = error == nil
-            Task { @MainActor in
-                opened(worked)
-                if worked { NSApp.terminate(nil) }
-            }
+            Task { @MainActor in then(worked) }
         }
     }
 }
