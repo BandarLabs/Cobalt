@@ -182,6 +182,13 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     // belongs to the app that started this, and it stands aside for the
     // background service when that is already looking.
     std::thread::spawn(|| crate::queue::watch_until(|| false, |_| {}, false));
+    // And what `kobo sidekick keep` does: the helper Sync on the reader asks
+    // is kept running, and the reader's pairing kept naming where this
+    // computer is. What it does is kept for the window to say, never
+    // printed, for the same reason.
+    std::thread::spawn(|| {
+        crate::sidekick::keep::keep_until(|| false, crate::sidekick::keep::heard, false);
+    });
 
     if options.showing == Showing::ForApp {
         // The one line the app is waiting for, and nothing else on this

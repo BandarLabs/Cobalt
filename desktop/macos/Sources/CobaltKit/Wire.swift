@@ -642,8 +642,12 @@ public struct SendInfo: Decodable, Equatable, Sendable {
     public var reached: Reached?
     /// What was sent, and what could not be, newest first.
     public var history: [SentItem]
+    /// The last thing the server did to keep Sync on the reader answered.
+    /// Absent from a server that does not keep it, and null until it has
+    /// done something.
+    public var helper: HelperSaid?
 
-    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached, history }
+    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached, history, helper }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -652,6 +656,32 @@ public struct SendInfo: Decodable, Equatable, Sendable {
         background = try container.decodeIfPresent(BackgroundSending.self, forKey: .background)
         reached = try container.decodeIfPresent(Reached.self, forKey: .reached)
         history = try container.decodeIfPresent([SentItem].self, forKey: .history) ?? []
+        helper = try container.decodeIfPresent(HelperSaid.self, forKey: .helper)
+    }
+}
+
+/// One thing the server did to keep Sync on the reader answered, such as
+/// starting its helper again or pairing the reader at a new address.
+public struct HelperSaid: Decodable, Equatable, Sendable {
+    /// Goes up with every new thing said, so one is shown once.
+    public var id: Int
+    public var said: String
+    /// Something went wrong, rather than something was done.
+    public var trouble: Bool
+
+    public init(id: Int, said: String, trouble: Bool = false) {
+        self.id = id
+        self.said = said
+        self.trouble = trouble
+    }
+
+    enum CodingKeys: String, CodingKey { case id, said, trouble }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int.self, forKey: .id)
+        said = try container.decode(String.self, forKey: .said)
+        trouble = try container.decodeIfPresent(Bool.self, forKey: .trouble) ?? false
     }
 }
 

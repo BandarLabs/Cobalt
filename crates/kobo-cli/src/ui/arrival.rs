@@ -299,12 +299,23 @@ pub fn rename(config: &Path, name: &str, to: &str) -> Result<(), Option<String>>
 pub fn forget(config: &Path, name: &str) -> Result<(), Option<String>> {
     let path = config.join("readers");
     let mut store = readers::Store::load(&path).map_err(Some)?;
-    let before = store.readers.len();
-    store.readers.retain(|reader| reader.nickname != name);
-    if store.readers.len() == before {
+    let forgotten: Vec<String> = store
+        .readers
+        .iter()
+        .filter(|reader| reader.nickname == name)
+        .map(|reader| reader.serial.clone())
+        .collect();
+    if forgotten.is_empty() {
         return Err(None);
     }
-    store.save(&path).map_err(Some)
+    store.readers.retain(|reader| reader.nickname != name);
+    store.save(&path).map_err(Some)?;
+    // Its key goes with it: a reader saved again is held to the key it shows
+    // then, not to one kept from before.
+    for serial in &forgotten {
+        crate::reader_keys::unpin_in(config, serial);
+    }
+    Ok(())
 }
 
 /// `kobo ui --find-reader`: the second half of setup, for the reader whose
