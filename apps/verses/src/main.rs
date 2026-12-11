@@ -207,6 +207,46 @@ type OnlineLayout = (kobo_sdk::DisplayMetrics, u64, OnlinePages);
 /// measured for.
 type BrowseLayout = (kobo_sdk::DisplayMetrics, u64, Vec<PoemRow>, Vec<Vec<usize>>);
 
+/// The two ways into the shelf: every poem, or every poet.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Shelf {
+    #[default]
+    Poems,
+    Poets,
+}
+
+/// A list on the shelf whose rows and pages are kept once measured.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Listing {
+    Poems,
+    Poets,
+    /// One poet's poems, by the poet's place in [`poets`].
+    Poet(usize),
+}
+
+/// Every poet on the shelf once, by surname, with their poems by year.
+///
+/// Worked out once: the shelf is constant, and Browse asks for it on every
+/// page turn.
+fn poets() -> &'static [(&'static str, Vec<usize>)] {
+    static POETS: std::sync::OnceLock<Vec<(&'static str, Vec<usize>)>> = std::sync::OnceLock::new();
+    POETS.get_or_init(|| {
+        let mut names: Vec<&'static str> = CORPUS.iter().map(|poem| poem.author).collect();
+        names.sort_by_key(|name| (surname(name), *name));
+        names.dedup();
+        names
+            .into_iter()
+            .map(|name| {
+                let mut poems: Vec<usize> = (0..CORPUS.len())
+                    .filter(|&index| CORPUS[index].author == name)
+                    .collect();
+                poems.sort_by_key(|&index| CORPUS[index].year);
+                (name, poems)
+            })
+            .collect()
+    })
+}
+
 #[derive(Clone)]
 struct PoemRow {
     section: Option<String>,
@@ -214,6 +254,9 @@ struct PoemRow {
     title: String,
     detail: String,
     glyph: Glyph,
+    /// A short value against the row's right edge, such as how many poems a
+    /// poet has here. Empty for a poem.
+    trailing: String,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -322,6 +365,8 @@ enum View {
     /// The card being written out to a paired computer.
     Card,
     Browse,
+    /// One poet's poems, opened from the Poets list.
+    Poet,
     Reading,
     Search,
     Results,
@@ -352,8 +397,17 @@ struct Verses {
     /// favourites they were measured for. The shelf is several hundred
     /// poems, and measuring every row to find one page's worth took longer
     /// on a single core reader than the page turn it was for.
-    browse_layout: std::cell::RefCell<Option<BrowseLayout>>,
+    browse_layout: std::cell::RefCell<std::collections::BTreeMap<Listing, BrowseLayout>>,
     browse_page: usize,
+    /// Which way into the shelf Browse shows.
+    shelf: Shelf,
+    poets_page: usize,
+    /// The poet open, by place in [`poets`], and the page of their poems.
+    poet: usize,
+    poet_page: usize,
+    /// Where Back from a bundled poem goes: Browse, or the poet it was
+    /// opened from.
+    reading_from: View,
     results_page: usize,
     online_from: View,
     card_from: View,
@@ -408,8 +462,13 @@ impl Default for Verses {
             online_page: 0,
             online_layout: std::cell::RefCell::new(None),
             poem_layout: std::cell::RefCell::new(None),
-            browse_layout: std::cell::RefCell::new(None),
+            browse_layout: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             browse_page: 0,
+            shelf: Shelf::Poems,
+            poets_page: 0,
+            poet: 0,
+            poet_page: 0,
+            reading_from: View::Browse,
             results_page: 0,
             online_from: View::Results,
             card_from: View::Today,
@@ -988,10 +1047,11 @@ impl Verses {
                     row.section.as_deref(),
                     row.title.as_str(),
                     row.detail.as_str(),
+                    row.trailing.as_str(),
                 )
             })
             .collect::<Vec<_>>();
-        context.paginate_rows_in_sections_under(
+        context.paginate_rows_in_sections_with_trailing_under(
             &labels,
             false,
             kobo_sdk::Position::AtTheFoot,
@@ -1020,13 +1080,14 @@ impl Verses {
             let end = ((start + 1)..visible.len())
                 .find(|&i| rows[visible[i]].section.is_some())
                 .unwrap_or(visible.len());
-            screen = screen.rows(visible[start..end].iter().map(|&index| {
+            screen = screen.rows_with_trailing(visible[start..end].iter().map(|&index| {
                 let row = &rows[index];
                 (
                     row.action.clone(),
                     row.title.clone(),
                     row.detail.clone(),
                     row.glyph,
+                    row.trailing.clone(),
                 )
             }));
             start = end;
@@ -1045,10 +1106,95 @@ impl Verses {
     fn browse(&self, context: &Context) -> (Screen, usize) {
         let mut screen = ScreenBuilder::new("verses-browse")
             .top_bar("Browse")
-            .top_bar_glyph("search", "Search", Glyph::Search);
+            .top_bar_glyph("search", "Search", Glyph::Search)
+            .tabs(
+                match self.shelf {
+                    Shelf::Poems => 0,
+                    Shelf::Poets => 1,
+                },
+                [("shelf-poems", "Poems"), ("shelf-poets", "Poets")],
+            );
         if let Some(notice) = &self.notice {
             screen = screen.banner(BannerLevel::Attention, notice);
         }
+        match self.shelf {
+            Shelf::Poems => self.listed(context, screen, Listing::Poems, self.browse_page, || {
+                self.browse_rows(context)
+            }),
+            Shelf::Poets => self.listed(context, screen, Listing::Poets, self.poets_page, || {
+                Self::poet_rows(context)
+            }),
+        }
+    }
+
+    /// One poet's poems, by year, under the poet's name.
+    fn poet_poems(&self, context: &Context) -> (Screen, usize) {
+        let place = self.poet.min(poets().len().saturating_sub(1));
+        let name = poets().get(place).map_or("", |(name, _)| name);
+        let mut screen =
+            ScreenBuilder::new("verses-poet").top_bar(context.clamped_row(name, 1, false));
+        if let Some(notice) = &self.notice {
+            screen = screen.banner(BannerLevel::Attention, notice);
+        }
+        self.listed(
+            context,
+            screen,
+            Listing::Poet(place),
+            self.poet_page,
+            || {
+                poets()
+                    .get(place)
+                    .map(|(_, poems)| poems.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|&index| {
+                        let poem = CORPUS[index];
+                        PoemRow {
+                            section: None,
+                            action: format!("poem-{index}"),
+                            title: context.clamped_row(poem.title, 2, false),
+                            detail: format!("{} · {}", poem.year, poem.tags),
+                            glyph: Glyph::Note,
+                            trailing: String::new(),
+                        }
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    /// Every poet once, with how many of their poems are here.
+    fn poet_rows(context: &Context) -> Vec<PoemRow> {
+        poets()
+            .iter()
+            .enumerate()
+            .map(|(place, (name, poems))| {
+                let count = match poems.len() {
+                    1 => "1 poem".to_owned(),
+                    count => format!("{count} poems"),
+                };
+                PoemRow {
+                    section: None,
+                    action: format!("poet-{place}"),
+                    title: context.clamped_row_beside(name, &count, 2, false),
+                    detail: String::new(),
+                    glyph: Glyph::Person,
+                    trailing: count,
+                }
+            })
+            .collect()
+    }
+
+    /// A page of one of the shelf's lists, measured once for the panel, the
+    /// favourites and the notice rather than on every page turn.
+    fn listed(
+        &self,
+        context: &Context,
+        screen: ScreenBuilder,
+        listing: Listing,
+        page: usize,
+        rows: impl FnOnce() -> Vec<PoemRow>,
+    ) -> (Screen, usize) {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         self.saved.favorites.hash(&mut hash);
         self.saved.online_favorites.hash(&mut hash);
@@ -1056,21 +1202,25 @@ impl Verses {
         let key = hash.finish();
         let metrics = context.metrics();
         let measured = matches!(
-            self.browse_layout.borrow().as_ref(),
+            self.browse_layout.borrow().get(&listing),
             Some((was, saved_key, _, _)) if *was == metrics && *saved_key == key
         );
         if !measured {
-            let rows = self.browse_rows(context);
+            let rows = rows();
             let pages = Self::row_pages(context, &screen, &rows);
-            *self.browse_layout.borrow_mut() = Some((metrics, key, rows, pages));
+            let mut layouts = self.browse_layout.borrow_mut();
+            // One poet's list at a time: the one before is not coming back
+            // often enough to be worth keeping.
+            layouts.retain(|kept, _| !matches!(kept, Listing::Poet(_)));
+            layouts.insert(listing, (metrics, key, rows, pages));
         }
-        let layout = self.browse_layout.borrow();
-        let (rows, pages) = layout
-            .as_ref()
+        let layouts = self.browse_layout.borrow();
+        let (rows, pages) = layouts
+            .get(&listing)
             .map_or((&[][..], &[][..]), |(_, _, rows, pages)| {
                 (rows.as_slice(), pages.as_slice())
             });
-        Self::page_of_poems(screen, rows, pages, self.browse_page)
+        Self::page_of_poems(screen, rows, pages, page)
     }
 
     /// Favourites first, then every poem on the shelf.
@@ -1091,6 +1241,7 @@ impl Verses {
                             title: context.clamped_row(poem.title, 2, false),
                             detail: poem.author.into(),
                             glyph: Glyph::Heart,
+                            trailing: String::new(),
                         }
                     })
             })
@@ -1106,6 +1257,7 @@ impl Verses {
                     title: context.clamped_row(&poem.title, 2, false),
                     detail: poem.author.clone(),
                     glyph: Glyph::Heart,
+                    trailing: String::new(),
                 }),
         );
         if let Some(first) = rows.first_mut() {
@@ -1124,6 +1276,7 @@ impl Verses {
                 title: context.clamped_row(poem.title, 2, false),
                 detail: format!("{} · {}", poem.author, poem.tags),
                 glyph: Glyph::Note,
+                trailing: String::new(),
             }
         }));
         rows
@@ -1259,6 +1412,7 @@ impl Verses {
                         )
                     },
                     glyph: Glyph::Note,
+                    trailing: String::new(),
                 }
             })
             .collect::<Vec<_>>();
@@ -1276,13 +1430,15 @@ impl Verses {
     fn turn_list(&mut self, context: &Context, forward: bool) {
         let count = match self.view {
             View::Browse => self.browse(context).1,
+            View::Poet => self.poet_poems(context).1,
             View::Results => self.results(context).1,
             _ => return,
         };
-        let page = if self.view == View::Browse {
-            &mut self.browse_page
-        } else {
-            &mut self.results_page
+        let page = match (self.view, self.shelf) {
+            (View::Browse, Shelf::Poems) => &mut self.browse_page,
+            (View::Browse, Shelf::Poets) => &mut self.poets_page,
+            (View::Poet, _) => &mut self.poet_page,
+            _ => &mut self.results_page,
         };
         let last = count.saturating_sub(1);
         *page = if forward {
@@ -1322,6 +1478,7 @@ impl Verses {
                 |export| self.card_screen(export),
             ),
             View::Browse => self.browse(context).0,
+            View::Poet => self.poet_poems(context).0,
             View::Search => self.search(),
             View::Results => self.results(context).0,
             View::Online => self.online_poem(context),
@@ -1820,7 +1977,8 @@ impl KoboApp for Verses {
             self.notice = None;
             let back = match self.view {
                 View::Online => self.online_from,
-                View::Reading | View::Results | View::Search => View::Browse,
+                View::Reading => self.reading_from,
+                View::Poet | View::Results | View::Search => View::Browse,
                 View::Card => {
                     self.export = None;
                     if self
@@ -1883,11 +2041,26 @@ impl KoboApp for Verses {
             self.poem_page = (self.poem_page + 1).min(last);
         } else if action == action_id("poem-previous") {
             self.poem_page = self.poem_page.saturating_sub(1);
+        } else if action == action_id("shelf-poems") {
+            self.shelf = Shelf::Poems;
+        } else if action == action_id("shelf-poets") {
+            self.shelf = Shelf::Poets;
+        } else if let Some(place) =
+            (0..poets().len()).find(|place| action == action_id(&format!("poet-{place}")))
+        {
+            self.poet = place;
+            self.poet_page = 0;
+            self.view = View::Poet;
         } else if let Some(index) =
             (0..CORPUS.len()).find(|index| action == action_id(&format!("poem-{index}")))
         {
             self.poem = index;
             self.poem_page = 0;
+            self.reading_from = if self.view == View::Poet {
+                View::Poet
+            } else {
+                View::Browse
+            };
             self.view = View::Reading;
         } else if let Some(index) =
             (0..self.results.len()).find(|index| action == action_id(&format!("result-{index}")))
@@ -1923,7 +2096,7 @@ impl KoboApp for Verses {
 
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
         match self.view {
-            View::Browse | View::Results => self.turn_list(context, forward),
+            View::Browse | View::Poet | View::Results => self.turn_list(context, forward),
             View::Online => self.turn_online(context, forward),
             View::Today if self.daily_poem().is_some() => self.turn_online(context, forward),
             View::Today | View::Reading => {

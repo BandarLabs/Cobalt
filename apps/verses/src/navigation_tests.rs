@@ -311,11 +311,11 @@ fn the_shelf_is_measured_once_until_a_favourite_or_the_panel_changes() {
         ..Verses::default()
     });
     let (_, before) = runner.app().browse(&runner.context());
-    let key = runner.app().browse_layout.borrow().as_ref().unwrap().1;
+    let key = runner.app().browse_layout.borrow()[&Listing::Poems].1;
     runner.app_mut().browse_page = 1;
     let (_, again) = runner.app().browse(&runner.context());
     assert_eq!(before, again);
-    assert_eq!(runner.app().browse_layout.borrow().as_ref().unwrap().1, key);
+    assert_eq!(runner.app().browse_layout.borrow()[&Listing::Poems].1, key);
     // A new favourite adds a row, so the shelf is measured again and the
     // favourite is on its first page.
     runner
@@ -325,7 +325,7 @@ fn the_shelf_is_measured_once_until_a_favourite_or_the_panel_changes() {
         .insert(CORPUS[0].id.to_owned());
     runner.app_mut().browse_page = 0;
     let (screen, _) = runner.app().browse(&runner.context());
-    assert_ne!(runner.app().browse_layout.borrow().as_ref().unwrap().1, key);
+    assert_ne!(runner.app().browse_layout.borrow()[&Listing::Poems].1, key);
     assert!(format!("{screen:?}").contains("Favorites"));
 }
 
@@ -399,4 +399,131 @@ fn the_search_screen_fits_every_text_size_and_its_box_asks_for_what_the_scope_lo
         runner.type_text("Keats");
         assert_eq!(runner.app().view, View::Results);
     }
+}
+
+#[test]
+fn the_poets_list_names_every_poet_once_by_surname_with_every_one_of_their_poems() {
+    let names: Vec<&str> = poets().iter().map(|(name, _)| *name).collect();
+    let unique: BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(unique.len(), names.len(), "a poet is listed twice");
+    assert!(names
+        .windows(2)
+        .all(|pair| surname(pair[0]) <= surname(pair[1])));
+    let mut every: Vec<usize> = poets()
+        .iter()
+        .flat_map(|(name, poems)| {
+            assert!(poems.iter().all(|&index| CORPUS[index].author == *name));
+            assert!(poems
+                .windows(2)
+                .all(|pair| CORPUS[pair[0]].year <= CORPUS[pair[1]].year));
+            poems.iter().copied()
+        })
+        .collect();
+    every.sort_unstable();
+    assert_eq!(every, (0..CORPUS.len()).collect::<Vec<_>>());
+}
+
+#[test]
+fn every_poet_and_each_of_their_poems_is_reachable_at_all_text_sizes() {
+    for text_scale in TextScale::STEPS {
+        let metrics = DisplayMetrics {
+            text_scale,
+            ..CLARA_BW_METRICS
+        };
+        let mut runner = AppRunner::with_metrics(
+            Verses {
+                view: View::Browse,
+                shelf: Shelf::Poets,
+                ..Verses::default()
+            },
+            metrics,
+        );
+        verify_collection(&mut runner, "poet-", poets().len());
+        for place in 0..poets().len() {
+            runner.app_mut().view = View::Poet;
+            runner.app_mut().poet = place;
+            runner.app_mut().poet_page = 0;
+            let drawn = screen(&runner);
+            assert!(
+                format!("{drawn:?}").contains(poets()[place].0),
+                "{text_scale:?}: the poet's name is not the title"
+            );
+            let poems = &poets()[place].1;
+            let mut found = BTreeSet::new();
+            loop {
+                let drawn = screen(&runner);
+                let chrome = Chrome::for_screen(&drawn, false, Chrome::measuring(true).status);
+                let diagnostics = drawn.diagnostics(&metrics, &chrome);
+                assert!(
+                    diagnostics.issues.is_empty(),
+                    "{text_scale:?} {}: {:?}",
+                    poets()[place].0,
+                    diagnostics.issues
+                );
+                let layout = drawn.layout_with(&metrics, &chrome);
+                for &index in poems {
+                    if layout
+                        .rect_of_action(action_id(&format!("poem-{index}")))
+                        .is_some()
+                    {
+                        found.insert(index);
+                    }
+                }
+                let before = runner.app().poet_page;
+                runner.page_turn(true);
+                if runner.app().poet_page == before {
+                    break;
+                }
+            }
+            assert_eq!(
+                found.len(),
+                poems.len(),
+                "{text_scale:?}: a poem is missing"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_poet_opens_their_poems_and_back_returns_to_the_poets_page_it_came_from() {
+    let mut runner = AppRunner::new(Verses {
+        view: View::Browse,
+        ..Verses::default()
+    });
+    tap(&mut runner, "shelf-poets");
+    assert_eq!(runner.app().shelf, Shelf::Poets);
+    runner.page_turn(true);
+    runner.page_turn(true);
+    let page = runner.app().poets_page;
+    assert_eq!(page, 2);
+    let drawn = screen(&runner);
+    let metrics = runner.context().metrics();
+    let layout = drawn.layout_with(
+        &metrics,
+        &Chrome::for_screen(&drawn, false, Chrome::measuring(true).status),
+    );
+    let place = (0..poets().len())
+        .find(|place| {
+            layout
+                .rect_of_action(action_id(&format!("poet-{place}")))
+                .is_some()
+        })
+        .expect("a poet on the page");
+    tap(&mut runner, &format!("poet-{place}"));
+    assert_eq!(runner.app().view, View::Poet);
+    let first = poets()[place].1[0];
+    tap(&mut runner, &format!("poem-{first}"));
+    assert_eq!(runner.app().view, View::Reading);
+    assert_eq!(runner.app().poem, first);
+    runner.action(ActionId::BACK);
+    assert_eq!(runner.app().view, View::Poet);
+    assert_eq!(runner.app().poet, place);
+    runner.action(ActionId::BACK);
+    assert_eq!(runner.app().view, View::Browse);
+    assert_eq!(runner.app().shelf, Shelf::Poets);
+    assert_eq!(runner.app().poets_page, page);
+    // The Poems list is where it was left.
+    tap(&mut runner, "shelf-poems");
+    assert_eq!(runner.app().browse_page, 0);
+    assert!(format!("{:?}", screen(&runner)).contains("The Fairies"));
 }
