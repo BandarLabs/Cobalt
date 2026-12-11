@@ -221,6 +221,9 @@ private struct FramePanel: View {
     @State private var album = ""
     @State private var fit = "crop"
     @State private var replace = false
+    /// Set while the owner is asked to agree to a send that replaces what
+    /// the reader holds, the one send that takes photos off it.
+    @State private var confirmingReplace = false
 
     private var chosen: Int { photos.count + files.count }
     private var busy: Bool { store.panels.job?.running == true }
@@ -250,11 +253,19 @@ private struct FramePanel: View {
                     HStack {
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
-                        Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") { send() }
-                            .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.defaultAction)
+                        Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") {
+                            if replace { confirmingReplace = true } else { send() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
                     }
                     .disabled(busy)
+                    .confirmationDialog("Replace the photos on your Kobo?", isPresented: $confirmingReplace) {
+                        Button("Replace", role: .destructive) { send() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(Self.replacing(store.panels.frame.value?.photos.count))
+                    }
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
@@ -293,6 +304,16 @@ private struct FramePanel: View {
         files = []
         album = ""
         replace = false
+    }
+
+    /// What a replacing send takes off the reader, counted when the
+    /// panel knows what is there.
+    static func replacing(_ onReader: Int?) -> String {
+        switch onReader {
+        case .some(1): return "The photo on it now is removed unless it is in this send."
+        case .some(let count) where count > 1: return "The \(count) photos on it now are removed unless they are in this send."
+        default: return "The photos on it now are removed unless they are in this send."
+        }
     }
 
     /// The album photos go into when none is named: the day they were

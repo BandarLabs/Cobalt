@@ -32,7 +32,11 @@ const USAGE: &str = concat!(
     "\n\
                      \x20      kobo frame rm ID ",
     crate::targets::target_choice!(),
-    "\n",
+    "\n\n\
+     push adds the photos to Frame. Only --replace takes photos the reader\n\
+     has off it, keeping only the photos sent, and a push that takes any\n\
+     off says how many and why. plan says what a push would do.\n\
+     restore puts back the shelf as it was before the last push or rm.\n",
     crate::targets::saved_reader_note!(),
 );
 
@@ -115,10 +119,14 @@ fn push(arguments: &[String], plan_only: bool) -> Result<(), String> {
             }
         }
     }
+    keeps_the_shelf(&shelf, &push, delete)?;
     let fits = merged_fits(&target, &push, fit)?;
     let digests = merged_digests(&target, &push)?;
     print_lost(&lost);
     print_plan(&push);
+    if let Some(said) = removal_words(push.removed.len(), lost.len()) {
+        println!("{said}");
+    }
     // An empty file left behind for a lost photo is cleared with the rest.
     push.removed.extend(lost);
     if plan_only {
@@ -197,6 +205,69 @@ fn on_shelf(existing: &Manifest, sizes: &BTreeMap<String, usize>) -> (Manifest, 
         .cloned()
         .partition(|photo| sizes.get(&photo.id).is_some_and(|size| *size > 0));
     (Manifest { photos: present }, lost)
+}
+
+/// Refuses a push that would take a photo off the reader nobody asked to
+/// take off.
+///
+/// Only `--replace` removes photos the reader still has. A push without it
+/// once left Frame holding the eighteen photos just sent and none of the
+/// seven it had before, and whatever the cause, the owner lost photos they
+/// had not chosen to lose. This is the last word before anything is
+/// written: every photo on the shelf is still listed afterwards, or nothing
+/// is sent.
+fn keeps_the_shelf(shelf: &Manifest, push: &Push, delete: bool) -> Result<(), String> {
+    if delete {
+        return Ok(());
+    }
+    let dropped = shelf
+        .photos
+        .iter()
+        .filter(|photo| !push.manifest.photos.iter().any(|kept| kept.id == photo.id))
+        .count();
+    if dropped == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "This push would have taken {dropped} {} off Frame without --replace, so nothing was \
+         sent. The photos on the reader are unchanged.",
+        if dropped == 1 { "photo" } else { "photos" }
+    ))
+}
+
+/// How many photos a push takes off the reader, and why, when it takes any.
+///
+/// Said whenever it happens, because a photo gone from Frame is the one
+/// result of a push the owner cannot see by looking at what was sent.
+fn removal_words(replaced: usize, lost: usize) -> Option<String> {
+    let photos = |count: usize| {
+        if count == 1 {
+            "1 photo".to_owned()
+        } else {
+            format!("{count} photos")
+        }
+    };
+    let mut reasons = Vec::new();
+    if replaced > 0 {
+        reasons.push(format!(
+            "{} not in this push, because --replace keeps only the photos sent",
+            photos(replaced)
+        ));
+    }
+    if lost > 0 {
+        reasons.push(format!(
+            "{} whose files are missing or empty on the reader",
+            photos(lost)
+        ));
+    }
+    if reasons.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Removing {} from Frame: {}.",
+        photos(replaced + lost),
+        reasons.join(", and ")
+    ))
 }
 
 fn print_lost(lost: &[Photo]) {
@@ -330,6 +401,9 @@ fn remove(arguments: &[String]) -> Result<(), String> {
             .collect(),
     };
     print_lost(&lost);
+    if let Some(said) = removal_words(0, lost.len()) {
+        println!("{said}");
+    }
     let mut fits = match &target {
         Target::Device(host) => read_fit_map(host)?,
         Target::Sim => read_local_fit_map()?,
@@ -729,18 +803,42 @@ fn local_present_sizes(ids: &[&str]) -> Result<BTreeMap<String, usize>, String> 
     Ok(sizes)
 }
 
+/// What the reader says when it has no Frame list at all, which is not the
+/// same as saying nothing.
+const NO_SHELF: &str = "no-shelf";
+
 fn read_manifest(host: &str) -> Result<Manifest, String> {
     let output = remote(
         host,
-        &format!("set -eu\nif [ -f '{ROOT}/{MANIFEST}' ]; then base64 '{ROOT}/{MANIFEST}'; fi\n"),
+        &format!(
+            "set -eu\nif [ -f '{ROOT}/{MANIFEST}' ]; then base64 '{ROOT}/{MANIFEST}'; else echo {NO_SHELF}; fi\n"
+        ),
     )?;
-    if output.stdout.iter().all(u8::is_ascii_whitespace) {
+    manifest_from(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// The reader's answer about its list, read.
+///
+/// An answer of nothing used to be taken for an empty shelf, and a push
+/// planned against an empty shelf writes a list of only what it sends. So a
+/// reader with no list says so in a word, and an answer that is neither
+/// that nor a list is a failure to read, which changes nothing.
+fn manifest_from(said: &str) -> Result<Manifest, String> {
+    let said = said.trim();
+    if said == NO_SHELF {
         return Ok(Manifest::default());
     }
-    let bytes = base64_decode(&String::from_utf8_lossy(&output.stdout))?;
+    if said.is_empty() {
+        return Err(UNREAD.to_owned());
+    }
+    let bytes = base64_decode(said)?;
     Manifest::decode(&bytes)
         .map_err(|error| format!("the reader's Frame manifest is invalid: {error}"))
 }
+
+/// Said when the reader's Frame shelf could not be read in full.
+const UNREAD: &str = "Frame could not read which photos are on the reader, so nothing was \
+                      changed. Run this again.";
 
 fn enforce_capacity(host: &str, push: &Push) -> Result<(), String> {
     let incoming = push
@@ -808,19 +906,60 @@ fn frame_sizes(host: &str, ids: &[&str]) -> Result<BTreeMap<String, usize>, Stri
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let probes = ids
-        .iter()
-        .map(|id| format!("if [ -f \"$root/{id}.png\" ]; then printf '{id}\\t'; wc -c < \"$root/{id}.png\"; fi"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let output = remote(host, &format!("set -eu\nroot='{ROOT}'\n{probes}\n"))?;
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let (id, bytes) = line.split_once('\t')?;
-            Some((id.to_owned(), bytes.parse().ok()?))
-        })
-        .collect())
+    let output = remote(
+        host,
+        &format!("set -eu\nroot='{ROOT}'\n{}", sizes_script(ids)),
+    )?;
+    sizes_from(&String::from_utf8_lossy(&output.stdout), ids)
+}
+
+/// The script that says the size of each photo's file under `$root`, or
+/// that it has none, one line each.
+fn sizes_script(ids: &[&str]) -> String {
+    let mut script = String::new();
+    for id in ids {
+        let _ = writeln!(
+            script,
+            "if [ -f \"$root/{id}.png\" ]; then printf '{id}\\t%s\\n' \"$(wc -c < \"$root/{id}.png\")\"; else printf '{id}\\tmissing\\n'; fi"
+        );
+    }
+    script
+}
+
+/// The sizes [`sizes_script`] said, for the photos that have a file.
+///
+/// Every photo asked about has to be answered for. A photo that went
+/// unanswered, or whose size did not read as a number, used to be left out,
+/// and a photo left out of the sizes is planned as lost and taken off the
+/// list. So a reply that does not account for all of them is a failure to
+/// read the shelf, and only a photo the reader says it has no file for is
+/// lost.
+fn sizes_from(said: &str, ids: &[&str]) -> Result<BTreeMap<String, usize>, String> {
+    let mut sizes = BTreeMap::new();
+    let mut answered = std::collections::BTreeSet::new();
+    for line in said.lines() {
+        let Some((id, size)) = line.split_once('\t') else {
+            continue;
+        };
+        let id = id.trim();
+        if !ids.contains(&id) {
+            continue;
+        }
+        match size.trim() {
+            "missing" => {}
+            size => {
+                let Ok(size) = size.parse() else {
+                    return Err(UNREAD.to_owned());
+                };
+                sizes.insert(id.to_owned(), size);
+            }
+        }
+        answered.insert(id.to_owned());
+    }
+    if ids.iter().any(|id| !answered.contains(*id)) {
+        return Err(UNREAD.to_owned());
+    }
+    Ok(sizes)
 }
 
 fn transfer(
@@ -938,8 +1077,9 @@ fn base64_value(byte: u8) -> Result<u8, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        base64_decode, capacity_bytes, merge_fit_map, on_shelf, on_the_reader, parse_push,
-        parse_remove, parse_target, transfer_script, Target, MANIFEST,
+        base64_decode, capacity_bytes, keeps_the_shelf, manifest_from, merge_fit_map, on_shelf,
+        on_the_reader, parse_push, parse_remove, parse_target, removal_words, sizes_from,
+        transfer_script, Target, MANIFEST, UNREAD,
     };
     use kobo_frame_host::{Fit, Manifest, Photo, PreparedPhoto, Push, FIT_MANIFEST};
     use std::collections::BTreeMap;
@@ -1160,6 +1300,153 @@ mod tests {
         let (shelf, lost) = on_shelf(&existing, &sizes);
         assert_eq!(shelf.photos, vec![photo("photo-kept")]);
         assert_eq!(lost, vec![photo("photo-gone"), photo("photo-empty")]);
+    }
+
+    #[test]
+    fn a_size_the_reader_did_not_answer_for_is_a_failure_to_read_and_never_a_lost_photo() {
+        let ids = ["photo-a", "photo-b"];
+        assert_eq!(
+            sizes_from("photo-a\t970549\nphoto-b\tmissing\n", &ids),
+            Ok(BTreeMap::from([("photo-a".to_owned(), 970_549)]))
+        );
+        // Padded the way some wc builds pad a lone count.
+        assert_eq!(
+            sizes_from("photo-a\t  970549\nphoto-b\t 12\n", &ids),
+            Ok(BTreeMap::from([
+                ("photo-a".to_owned(), 970_549),
+                ("photo-b".to_owned(), 12)
+            ]))
+        );
+        for unanswered in ["", "photo-a\t970549\n", "photo-a\t970549\nphoto-b\tsoon\n"] {
+            assert_eq!(
+                sizes_from(unanswered, &ids),
+                Err(UNREAD.to_owned()),
+                "{unanswered:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_size_script_accounts_for_every_photo_whether_or_not_its_file_is_there() {
+        let root = std::env::temp_dir().join(format!("frame-sizes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("photo-a.png"), [7_u8; 970]).unwrap();
+        let ids = ["photo-a", "photo-b"];
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("set -eu\nroot=$1\n{}", super::sizes_script(&ids)))
+            .arg("frame-test")
+            .arg(&root)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            sizes_from(&String::from_utf8_lossy(&output.stdout), &ids),
+            Ok(BTreeMap::from([("photo-a".to_owned(), 970)]))
+        );
+    }
+
+    #[test]
+    fn a_reader_with_no_list_says_so_and_an_empty_answer_is_not_taken_for_an_empty_shelf() {
+        assert_eq!(manifest_from("no-shelf\n"), Ok(Manifest::default()));
+        assert_eq!(manifest_from(""), Err(UNREAD.to_owned()));
+        assert_eq!(manifest_from(" \n"), Err(UNREAD.to_owned()));
+    }
+
+    #[test]
+    fn a_push_without_replace_that_would_drop_a_photo_on_the_reader_sends_nothing() {
+        let shelf = Manifest {
+            photos: (1..=7).map(|n| photo(&format!("photo-old-{n}"))).collect(),
+        };
+        let sent: Vec<Photo> = (1..=18).map(|n| photo(&format!("photo-new-{n}"))).collect();
+        let only_the_new = Push {
+            manifest: Manifest {
+                photos: sent.clone(),
+            },
+            photos: Vec::new(),
+            removed: Vec::new(),
+        };
+        let error = keeps_the_shelf(&shelf, &only_the_new, false).expect_err("refused");
+        assert!(error.contains("7 photos"), "{error}");
+        assert!(error.contains("nothing was sent"), "{error}");
+        // Replacing is the one way photos on the reader go.
+        assert!(keeps_the_shelf(&shelf, &only_the_new, true).is_ok());
+        let both = Push {
+            manifest: Manifest {
+                photos: shelf.photos.iter().cloned().chain(sent).collect(),
+            },
+            photos: Vec::new(),
+            removed: Vec::new(),
+        };
+        assert!(keeps_the_shelf(&shelf, &both, false).is_ok());
+    }
+
+    #[test]
+    fn a_push_that_adds_photos_from_the_window_keeps_every_photo_already_on_the_reader() {
+        // The panel's own push: a folder of photos, an album, crop, and no
+        // --replace. Planned against a shelf of seven, it must list all
+        // seven afterwards beside what it sends.
+        let folder = std::env::temp_dir().join(format!("frame-adds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        for n in 0..3_u8 {
+            let mut image = image::RgbImage::new(40, 30);
+            image
+                .pixels_mut()
+                .for_each(|pixel| *pixel = image::Rgb([n * 60, 90, 200]));
+            image.save(folder.join(format!("new-{n}.png"))).unwrap();
+        }
+        let arguments: Vec<String> = [
+            folder.display().to_string().as_str(),
+            "--fit",
+            "crop",
+            "--album",
+            "11 December 2026",
+            "--sim",
+        ]
+        .iter()
+        .map(|word| (*word).to_owned())
+        .collect();
+        let options = parse_push(&arguments).expect("parse");
+        assert!(!options.delete);
+        let shelf = Manifest {
+            photos: (1..=7).map(|n| photo(&format!("photo-old-{n}"))).collect(),
+        };
+        let push = kobo_frame_host::prepare_for_panel(
+            &folder,
+            options.fit,
+            &shelf,
+            options.delete,
+            kobo_frame_host::DEFAULT_PANEL,
+        )
+        .expect("prepared");
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(push.removed.is_empty());
+        assert_eq!(push.manifest.photos.len(), 10);
+        assert!(keeps_the_shelf(&shelf, &push, options.delete).is_ok());
+    }
+
+    #[test]
+    fn a_push_that_removes_photos_says_how_many_and_why() {
+        assert_eq!(removal_words(0, 0), None);
+        assert_eq!(
+            removal_words(7, 0).as_deref(),
+            Some(
+                "Removing 7 photos from Frame: 7 photos not in this push, because --replace \
+                 keeps only the photos sent."
+            )
+        );
+        assert_eq!(
+            removal_words(2, 1).as_deref(),
+            Some(
+                "Removing 3 photos from Frame: 2 photos not in this push, because --replace \
+                 keeps only the photos sent, and 1 photo whose files are missing or empty on \
+                 the reader."
+            )
+        );
     }
 
     #[test]
