@@ -16,7 +16,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Hope",
         author: "Emily Dickinson",
         year: 1891,
-        source: "Poems, Second Series, via Project Gutenberg",
+        source: "Poems, Second Series",
         tags: "hope · a minute",
         stanzas: &[
             &[
@@ -44,7 +44,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "The Tiger",
         author: "William Blake",
         year: 1794,
-        source: "Songs of Innocence and of Experience, via Project Gutenberg",
+        source: "Songs of Innocence and of Experience",
         tags: "nature · two minutes",
         stanzas: &[
             &[
@@ -90,7 +90,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Ozymandias",
         author: "Percy Bysshe Shelley",
         year: 1818,
-        source: "The Examiner, via Project Gutenberg",
+        source: "The Examiner",
         tags: "history · a minute",
         stanzas: &[&[
             "I met a traveller from an antique land",
@@ -114,7 +114,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "The Chariot",
         author: "Emily Dickinson",
         year: 1890,
-        source: "Poems, First Series, via Project Gutenberg",
+        source: "Poems, First Series",
         tags: "time · two minutes",
         stanzas: &[
             &[
@@ -154,7 +154,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Sonnet 18",
         author: "William Shakespeare",
         year: 1609,
-        source: "Shake-speares Sonnets, via Project Gutenberg",
+        source: "Shake-speares Sonnets",
         tags: "love · a minute",
         stanzas: &[
             &[
@@ -180,7 +180,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Sonnet 29",
         author: "William Shakespeare",
         year: 1609,
-        source: "Shake-speares Sonnets, via Project Gutenberg",
+        source: "Shake-speares Sonnets",
         tags: "love · a minute",
         stanzas: &[
             &[
@@ -206,7 +206,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Sonnet 73",
         author: "William Shakespeare",
         year: 1609,
-        source: "Shake-speares Sonnets, via Project Gutenberg",
+        source: "Shake-speares Sonnets",
         tags: "age · a minute",
         stanzas: &[
             &[
@@ -232,7 +232,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Sonnet 116",
         author: "William Shakespeare",
         year: 1609,
-        source: "Shake-speares Sonnets, via Project Gutenberg",
+        source: "Shake-speares Sonnets",
         tags: "love · a minute",
         stanzas: &[
             &[
@@ -258,7 +258,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Sonnet 130",
         author: "William Shakespeare",
         year: 1609,
-        source: "Shake-speares Sonnets, via Project Gutenberg",
+        source: "Shake-speares Sonnets",
         tags: "love · a minute",
         stanzas: &[
             &[
@@ -284,7 +284,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Composed upon Westminster Bridge",
         author: "William Wordsworth",
         year: 1807,
-        source: "Poems, in Two Volumes, via Project Gutenberg",
+        source: "Poems, in Two Volumes",
         tags: "cities · a minute",
         stanzas: &[
             &[
@@ -310,7 +310,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "The World Is Too Much with Us",
         author: "William Wordsworth",
         year: 1807,
-        source: "Poems, in Two Volumes, via Project Gutenberg",
+        source: "Poems, in Two Volumes",
         tags: "nature · a minute",
         stanzas: &[
             &[
@@ -336,7 +336,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "My Heart Leaps Up",
         author: "William Wordsworth",
         year: 1807,
-        source: "Poems, in Two Volumes, via Project Gutenberg",
+        source: "Poems, in Two Volumes",
         tags: "nature · a minute",
         stanzas: &[
             &[
@@ -357,7 +357,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "She Dwelt among the Untrodden Ways",
         author: "William Wordsworth",
         year: 1800,
-        source: "Lyrical Ballads, via Project Gutenberg",
+        source: "Lyrical Ballads",
         tags: "loss · a minute",
         stanzas: &[
             &[
@@ -385,7 +385,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "On First Looking into Chapman's Homer",
         author: "John Keats",
         year: 1816,
-        source: "Poems, via Project Gutenberg",
+        source: "Poems",
         tags: "discovery · a minute",
         stanzas: &[
             &[
@@ -411,7 +411,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "When I Have Fears",
         author: "John Keats",
         year: 1848,
-        source: "Life, Letters, and Literary Remains, via Project Gutenberg",
+        source: "Life, Letters, and Literary Remains",
         tags: "time · a minute",
         stanzas: &[
             &[
@@ -437,7 +437,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Remember",
         author: "Christina Rossetti",
         year: 1862,
-        source: "Goblin Market and Other Poems, via Project Gutenberg",
+        source: "Goblin Market and Other Poems",
         tags: "loss · a minute",
         stanzas: &[
             &[
@@ -463,7 +463,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "A Birthday",
         author: "Christina Rossetti",
         year: 1862,
-        source: "Goblin Market and Other Poems, via Project Gutenberg",
+        source: "Goblin Market and Other Poems",
         tags: "joy · a minute",
         stanzas: &[
             &[
@@ -493,7 +493,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Who Has Seen the Wind?",
         author: "Christina Rossetti",
         year: 1872,
-        source: "Sing-Song, via Project Gutenberg",
+        source: "Sing-Song",
         tags: "nature · a minute",
         stanzas: &[
             &[
@@ -515,7 +515,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "The Lamb",
         author: "William Blake",
         year: 1789,
-        source: "Songs of Innocence and of Experience, via Project Gutenberg",
+        source: "Songs of Innocence and of Experience",
         tags: "faith · a minute",
         stanzas: &[
             &[
@@ -549,7 +549,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "The Sick Rose",
         author: "William Blake",
         year: 1794,
-        source: "Songs of Innocence and of Experience, via Project Gutenberg",
+        source: "Songs of Innocence and of Experience",
         tags: "nature · a minute",
         stanzas: &[
             &[
@@ -571,7 +571,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Ah! Sun-flower",
         author: "William Blake",
         year: 1794,
-        source: "Songs of Innocence and of Experience, via Project Gutenberg",
+        source: "Songs of Innocence and of Experience",
         tags: "longing · a minute",
         stanzas: &[
             &[
@@ -593,7 +593,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "A Red, Red Rose",
         author: "Robert Burns",
         year: 1794,
-        source: "The Poetical Works of Robert Burns, via Project Gutenberg",
+        source: "The Poetical Works of Robert Burns",
         tags: "love · a minute",
         stanzas: &[
             &[
@@ -627,7 +627,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "She Walks in Beauty",
         author: "Lord Byron",
         year: 1815,
-        source: "Hebrew Melodies, via Project Gutenberg",
+        source: "Hebrew Melodies",
         tags: "love · a minute",
         stanzas: &[
             &[
@@ -661,7 +661,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Crossing the Bar",
         author: "Alfred Tennyson",
         year: 1889,
-        source: "Demeter and Other Poems, via Project Gutenberg",
+        source: "Demeter and Other Poems",
         tags: "time · a minute",
         stanzas: &[
             &[
@@ -695,7 +695,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "The Eagle",
         author: "Alfred Tennyson",
         year: 1851,
-        source: "Poems, via Project Gutenberg",
+        source: "Poems",
         tags: "nature · a minute",
         stanzas: &[
             &[
@@ -715,7 +715,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Break, Break, Break",
         author: "Alfred Tennyson",
         year: 1842,
-        source: "Poems, via Project Gutenberg",
+        source: "Poems",
         tags: "loss · a minute",
         stanzas: &[
             &[
@@ -749,7 +749,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Music, When Soft Voices Die",
         author: "Percy Bysshe Shelley",
         year: 1824,
-        source: "Posthumous Poems, via Project Gutenberg",
+        source: "Posthumous Poems",
         tags: "memory · a minute",
         stanzas: &[
             &[
@@ -771,7 +771,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Requiem",
         author: "Robert Louis Stevenson",
         year: 1887,
-        source: "Underwoods, via Project Gutenberg",
+        source: "Underwoods",
         tags: "rest · a minute",
         stanzas: &[
             &[
@@ -793,7 +793,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "O Captain! My Captain!",
         author: "Walt Whitman",
         year: 1865,
-        source: "Leaves of Grass, via Project Gutenberg",
+        source: "Leaves of Grass",
         tags: "loss · two minutes",
         stanzas: &[
             &[
@@ -833,7 +833,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "When I Heard the Learn'd Astronomer",
         author: "Walt Whitman",
         year: 1865,
-        source: "Leaves of Grass, via Project Gutenberg",
+        source: "Leaves of Grass",
         tags: "stars · a minute",
         stanzas: &[
             &[
@@ -853,7 +853,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "The Arrow and the Song",
         author: "Henry Wadsworth Longfellow",
         year: 1845,
-        source: "The Belfry of Bruges and Other Poems, via Project Gutenberg",
+        source: "The Belfry of Bruges and Other Poems",
         tags: "friendship · a minute",
         stanzas: &[
             &[
@@ -881,7 +881,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Eldorado",
         author: "Edgar Allan Poe",
         year: 1849,
-        source: "The Works of Edgar Allan Poe, via Project Gutenberg",
+        source: "The Works of Edgar Allan Poe",
         tags: "quests · two minutes",
         stanzas: &[
             &[
@@ -923,7 +923,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Death, Be Not Proud",
         author: "John Donne",
         year: 1633,
-        source: "Poems, via Project Gutenberg",
+        source: "Poems",
         tags: "faith · a minute",
         stanzas: &[
             &[
@@ -949,7 +949,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "To the Virgins, to Make Much of Time",
         author: "Robert Herrick",
         year: 1648,
-        source: "Hesperides, via Project Gutenberg",
+        source: "Hesperides",
         tags: "time · a minute",
         stanzas: &[
             &[
@@ -983,7 +983,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Song: To Celia",
         author: "Ben Jonson",
         year: 1616,
-        source: "The Forest, via Project Gutenberg",
+        source: "The Forest",
         tags: "love · a minute",
         stanzas: &[
             &[
@@ -1013,7 +1013,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "The Passionate Shepherd to His Love",
         author: "Christopher Marlowe",
         year: 1600,
-        source: "England's Helicon, via Project Gutenberg",
+        source: "England's Helicon",
         tags: "love · two minutes",
         stanzas: &[
             &[
@@ -1059,7 +1059,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Jenny Kiss'd Me",
         author: "Leigh Hunt",
         year: 1838,
-        source: "The Monthly Chronicle, via Project Gutenberg",
+        source: "The Monthly Chronicle",
         tags: "joy · a minute",
         stanzas: &[
             &[
@@ -1079,7 +1079,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "How Do I Love Thee?",
         author: "Elizabeth Barrett Browning",
         year: 1850,
-        source: "Sonnets from the Portuguese, via Project Gutenberg",
+        source: "Sonnets from the Portuguese",
         tags: "love · a minute",
         stanzas: &[
             &[
@@ -1105,7 +1105,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "Success Is Counted Sweetest",
         author: "Emily Dickinson",
         year: 1878,
-        source: "Poems, First Series, via Project Gutenberg",
+        source: "Poems, First Series",
         tags: "longing · a minute",
         stanzas: &[
             &[
@@ -1133,7 +1133,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "I Never Saw a Moor",
         author: "Emily Dickinson",
         year: 1890,
-        source: "Poems, First Series, via Project Gutenberg",
+        source: "Poems, First Series",
         tags: "faith · a minute",
         stanzas: &[
             &[
@@ -1155,7 +1155,7 @@ pub(super) const CORPUS: &[Poem] = &[
         title: "The Owl and the Pussy-cat",
         author: "Edward Lear",
         year: 1871,
-        source: "Nonsense Songs, Stories, Botany, and Alphabets, via Project Gutenberg",
+        source: "Nonsense Songs, Stories, Botany, and Alphabets",
         tags: "nonsense · two minutes",
         stanzas: &[
             &[

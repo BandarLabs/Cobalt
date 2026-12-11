@@ -2754,7 +2754,7 @@ mod tests {
         assert!(drawn.contains("Ozymandias"), "no title: {drawn}");
         assert!(drawn.contains("Percy Bysshe Shelley"), "no poet");
         assert!(drawn.contains("1818"), "no year");
-        assert!(drawn.contains("Project Gutenberg"), "no source");
+        assert!(drawn.contains("The Examiner"), "no source");
         assert!(
             drawn.contains("I met a traveller from an antique land"),
             "no poem"
