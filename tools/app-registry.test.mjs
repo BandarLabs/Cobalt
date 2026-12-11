@@ -118,9 +118,12 @@ test("the effective repository registry includes standalone contributions", () =
     const app = registry.apps.find(candidate => candidate.id === id);
     assert.ok(app, `missing ${id}`);
     assert.equal(app.package, `kobo-${id}`);
+  }
+  for (const id of ["morse", "zotero-reader"]) {
+    const app = registry.apps.find(candidate => candidate.id === id);
     assert.equal(app.minimum_cobalt_version, CURRENT_MINIMUM);
   }
-  for (const id of ["chat", "sudoku"]) {
+  for (const id of ["arxiv", "chat", "sudoku"]) {
     assert.ok(
       registry.apps.find(candidate => candidate.id === id)?.minimum_cobalt_version >=
         CURRENT_MINIMUM,

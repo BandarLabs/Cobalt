@@ -83,7 +83,7 @@ test("the one keyboard shortcut presses the toolbar button, in keys every browse
 function loaded({ page = null, readable = true } = {}) {
   const listeners = {};
   const listen = name => ({ addListener: listener => { listeners[name] = listener; } });
-  const did = { menus: [], scripts: [], sent: [], notices: [] };
+  const did = { menus: [], scripts: [], sent: [], notices: [], badges: [], titles: [], closed: 0, timers: [] };
   const api = {
     runtime: {
       onInstalled: listen("installed"),
@@ -93,7 +93,7 @@ function loaded({ page = null, readable = true } = {}) {
         onMessage: listen("reply"),
         onDisconnect: listen("gone"),
         postMessage: message => did.sent.push({ host, message }),
-        disconnect() {}
+        disconnect() { did.closed += 1; }
       })
     },
     contextMenus: {
@@ -101,7 +101,12 @@ function loaded({ page = null, readable = true } = {}) {
       create: menu => did.menus.push(menu),
       onClicked: listen("menu")
     },
-    action: { onClicked: listen("action") },
+    action: {
+      onClicked: listen("action"),
+      setBadgeText: ({ text }) => did.badges.push(text),
+      setBadgeBackgroundColor() {},
+      setTitle: ({ title }) => did.titles.push(title)
+    },
     notifications: {
       clear: (id, done) => done(),
       create: (id, notice) => did.notices.push(notice)
@@ -113,7 +118,12 @@ function loaded({ page = null, readable = true } = {}) {
       }
     }
   };
-  vm.runInNewContext(background, { chrome: api }, { filename: "background.js" });
+  // Timers are held rather than run, so a test can say when time passes.
+  const timers = {
+    setTimeout: (run, ms) => did.timers.push({ run, ms }),
+    clearTimeout() {}
+  };
+  vm.runInNewContext(background, { chrome: api, ...timers }, { filename: "background.js" });
   return { listeners, did };
 }
 
@@ -132,7 +142,7 @@ test("a click on the toolbar button reads the page in its tab and hands it to ko
   await settled();
   assert.equal(did.scripts.length, 1);
   assert.deepEqual(plain(did.scripts[0].target), { tabId: 7 });
-  assert.deepEqual(plain(did.scripts[0].args), [false]);
+  assert.equal(did.scripts[0].args, undefined);
   assert.equal(did.scripts[0].func.name, "capturePage");
   assert.deepEqual(plain(did.sent), [{ host: rustConstant("HOST_NAME"), message: PAGE }]);
   assert.equal(did.notices[0].title, "Sending to your Kobo");
@@ -162,11 +172,88 @@ test("the menu still sends the page, a selection or a link, the link without rea
   const { listeners, did } = loaded({ page: PAGE });
   listeners.installed();
   assert.deepEqual(did.menus.map(menu => menu.id), ["send-page", "send-link", "send-selection"]);
-  listeners.menu({ menuItemId: "send-selection", pageUrl: TAB.url }, TAB);
+  did.sent.length = 0;
+  listeners.menu({ menuItemId: "send-selection", pageUrl: TAB.url, selectionText: "Spring tides" }, TAB);
   await settled();
-  assert.deepEqual(plain(did.scripts[0].args), [true]);
+  assert.equal(did.scripts[0].func.name, "captureSelection");
   listeners.menu({ menuItemId: "send-link", linkUrl: "https://example.org/other", linkText: "Other" }, TAB);
   await settled();
   assert.equal(did.scripts.length, 1);
   assert.deepEqual(plain(did.sent[1].message), { url: "https://example.org/other", title: "Other" });
+});
+
+test("a selection is read from the frame it was made in and sent as a selection of the page", async () => {
+  const { listeners, did } = loaded({ page: "<p>Spring tides</p>" });
+  listeners.menu({ menuItemId: "send-selection", pageUrl: TAB.url, frameId: 3, selectionText: "Spring tides" }, TAB);
+  await settled();
+  assert.deepEqual(plain(did.scripts[0].target), { tabId: 7, frameIds: [3] });
+  assert.deepEqual(plain(did.sent[0].message), {
+    kind: "selection", url: TAB.url, title: TAB.title, selection: "<p>Spring tides</p>"
+  });
+});
+
+test("a selection the frame cannot hand over is sent as the text the browser saw, never as the page", async () => {
+  for (const readable of [true, false]) {
+    const { listeners, did } = loaded({ page: "", readable });
+    listeners.menu({ menuItemId: "send-selection", pageUrl: TAB.url, frameId: 0, selectionText: "Neap <tides>" }, TAB);
+    await settled();
+    const message = plain(did.sent[0].message);
+    assert.equal(message.kind, "selection");
+    assert.equal(message.url, TAB.url);
+    assert.match(message.selection, /Neap &lt;tides&gt;/);
+    assert.equal(message.html, undefined);
+  }
+});
+
+test("with nothing selected the menu says so and sends nothing", async () => {
+  const { listeners, did } = loaded({ page: "" });
+  listeners.menu({ menuItemId: "send-selection", pageUrl: TAB.url, frameId: 0, selectionText: "" }, TAB);
+  await settled();
+  assert.equal(did.sent.length, 0);
+  assert.equal(did.notices.at(-1).message, "Nothing was selected.");
+});
+
+test("loading the extension and starting the browser say hello to kobo, and only hello", () => {
+  for (const event of ["installed", "startup"]) {
+    const { listeners, did } = loaded();
+    listeners[event]();
+    assert.deepEqual(plain(did.sent), [{ host: rustConstant("HOST_NAME"), message: { type: "hello" } }]);
+    assert.equal(did.notices.length, 0, "a hello is not announced");
+    assert.equal(did.badges.length, 0, "a hello leaves the button alone");
+    listeners.reply({ type: "hello" });
+    assert.equal(did.closed, 1, "the connection is closed once kobo answers");
+    assert.doesNotThrow(() => listeners.gone(), "a host that is not set up yet is not an error");
+  }
+});
+
+test("the toolbar button shows the outcome, so a send is seen with notifications turned off", async () => {
+  const { listeners, did } = loaded({ page: PAGE });
+  listeners.action(TAB);
+  await settled();
+  assert.equal(did.badges.at(-1), "\u2026");
+  assert.equal(did.titles.at(-1), "Sending to your Kobo: Tides");
+  assert.equal(did.timers.length, 0, "the sending mark stays until there is an outcome");
+  listeners.reply({ type: "done", outcome: "landed", title: "Tides", message: "Landed on your Kobo: Tides" });
+  assert.equal(did.badges.at(-1), "\u2713");
+  assert.equal(did.titles.at(-1), "Landed on your Kobo: Tides");
+  assert.equal(did.notices.at(-1).title, "Landed on your Kobo");
+  // The outcome goes after a few seconds and the button reads as before.
+  const [clear] = did.timers;
+  assert.ok(clear.ms >= 3000 && clear.ms <= 15000, `${clear.ms} ms`);
+  clear.run();
+  assert.equal(did.badges.at(-1), "");
+  assert.equal(did.titles.at(-1), manifest.action.default_title);
+});
+
+test("a send that fails, or a page that cannot be sent, marks the button and says why in its title", async () => {
+  const { listeners, did } = loaded({ page: PAGE });
+  listeners.action({ id: 3, url: "chrome://extensions", title: "Extensions" });
+  await settled();
+  assert.equal(did.badges.at(-1), "!");
+  assert.equal(did.titles.at(-1), "Could not send to your Kobo: Only web pages can be sent.");
+  listeners.action(TAB);
+  await settled();
+  listeners.gone();
+  assert.equal(did.badges.at(-1), "!");
+  assert.match(did.titles.at(-1), /kobo clip install/);
 });

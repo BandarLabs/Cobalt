@@ -1457,6 +1457,13 @@ impl Books {
         for (id, bytes) in listed {
             let kept = self.articles.kept.entry(id.to_owned()).or_default();
             if kept.bytes != bytes {
+                // Known at another size, so a newer clip of the page has
+                // replaced it under the same name, and the place kept in the
+                // old text no longer names the same passage. A record with no
+                // size is an article Books has not seen before.
+                if kept.bytes != 0 {
+                    self.articles.renewed.insert(id.to_owned());
+                }
                 // Replaced since it was read, or new: read it again.
                 kept.bytes = bytes;
                 kept.described = false;
@@ -1466,6 +1473,26 @@ impl Books {
         if changed {
             self.articles.changed = true;
         }
+    }
+
+    /// Sends every article a newer copy replaced back to its first page,
+    /// once the record of reading places has been read. Until then they wait
+    /// in [`articles::State::renewed`], and this is asked again when it is.
+    fn restart_renewed(&mut self, context: &mut Context) {
+        let renewed = std::mem::take(&mut self.articles.renewed);
+        for id in renewed {
+            if !self.progress.restart(context, &position_id(&id)) {
+                self.articles.renewed.insert(id);
+            }
+        }
+    }
+
+    /// The record of reading places has been read: articles replaced while
+    /// it was on its way can have their places reset now.
+    fn reading_loaded(&mut self, context: &mut Context, result: StoreResult) {
+        self.progress.load(result);
+        self.restart_renewed(context);
+        self.show(context);
     }
 
     /// Queues every article not yet read for its site and date, wherever it
@@ -2428,6 +2455,9 @@ impl Books {
             self.ask_about_ranges(context);
         }
         self.take_articles(truncated);
+        // Before an article asked for by its notice is opened below, so a
+        // newer copy just delivered opens on its first page.
+        self.restart_renewed(context);
         self.want_articles();
         self.articles.menu_open = None;
         if let Some(id) = self.asked_to_open.take() {
@@ -2570,10 +2600,7 @@ impl KoboApp for Books {
 
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         match key {
-            READING => {
-                self.progress.load(result);
-                self.show(context);
-            }
+            READING => self.reading_loaded(context, result),
             key if covers::described_part(key).is_some() => {
                 let index = covers::described_part(key).unwrap_or_default();
                 if index != self.described_parts || self.record != Record::Unread {
@@ -2652,6 +2679,7 @@ impl KoboApp for Books {
                 }
                 self.articles.loaded = true;
                 self.take_articles(self.truncated);
+                self.restart_renewed(context);
                 self.want_articles();
                 if matches!(self.view, View::Home | View::Shelf(_)) {
                     self.show(context);
@@ -5183,6 +5211,91 @@ mod tests {
             .iter()
             .any(|command| matches!(command, Command::Device(DeviceRequest::ReadLibrary { id }) if id.contains("gone"))));
         assert_eq!(runner.app().view, View::Shelf(Shelf::Articles));
+    }
+
+    #[test]
+    fn an_article_a_newer_clip_replaced_opens_on_its_first_page_at_the_size_it_had() {
+        let mut books = Books::empty();
+        let mut context = kobo_sdk::Context::default();
+        let river = "0/Articles/river.epub";
+        let sea = "0/Articles/sea.epub";
+        books.articles.loaded = true;
+        for id in [river, sea] {
+            books
+                .articles
+                .kept
+                .insert(id.to_owned(), kept(1_000, true, false));
+        }
+        books.progress.load(StoreResult::Loaded {
+            key: READING.into(),
+            value: None,
+        });
+        let larger = kobo_ui::TextScale::default()
+            .larger()
+            .expect("there is a larger size");
+        let left = kobo_read::Memory {
+            at: 40,
+            within: 12,
+            scale: larger,
+            ..kobo_read::Memory::default()
+        };
+        for id in [river, sea] {
+            books
+                .progress
+                .keep(&mut context, super::position_id(id), left.clone());
+        }
+        // The river was clipped again and came back larger; the sea did not.
+        books.on_listing(
+            &mut context,
+            vec![
+                entry(river, "river", 1, 140, true),
+                entry(sea, "sea", 1, 100, true),
+            ],
+            false,
+        );
+        let river_now = books.progress.memory(&super::position_id(river));
+        assert_eq!((river_now.at, river_now.within), (0, 0));
+        assert_eq!(river_now.scale, larger, "the size chosen for it stays");
+        assert_eq!(books.progress.memory(&super::position_id(sea)), left);
+        assert!(books.articles.kept[river].read, "still marked read");
+        assert!(books.articles.renewed.is_empty());
+    }
+
+    #[test]
+    fn a_replaced_article_waits_for_the_record_of_places_before_its_place_is_reset() {
+        let mut books = Books::empty();
+        let mut context = kobo_sdk::Context::default();
+        let river = "0/Articles/river.epub";
+        books.articles.loaded = true;
+        books
+            .articles
+            .kept
+            .insert(river.to_owned(), kept(1_000, false, false));
+        books.on_listing(
+            &mut context,
+            vec![entry(river, "river", 1, 140, true)],
+            false,
+        );
+        assert!(books.articles.renewed.contains(river));
+        // An article seen for the first time has no old place to reset.
+        books.on_listing(
+            &mut context,
+            vec![
+                entry(river, "river", 1, 140, true),
+                entry("0/Articles/new.epub", "new", 1, 90, true),
+            ],
+            false,
+        );
+        assert_eq!(books.articles.renewed.len(), 1);
+        books.on_load(
+            &mut context,
+            READING,
+            StoreResult::Loaded {
+                key: READING.into(),
+                value: None,
+            },
+        );
+        assert!(books.articles.renewed.is_empty());
     }
 
     fn article(name: &str, title: &str) -> Document {

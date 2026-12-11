@@ -85,6 +85,7 @@ fn every_device_request_round_trips() {
         DeviceRequest::ReadWarmth,
         DeviceRequest::SetWarmth { percent: 100 },
         DeviceRequest::SetWarmth { percent: 0 },
+        DeviceRequest::ReturnToReader,
         DeviceRequest::ReadBluetooth,
         DeviceRequest::SetBluetooth { enabled: true },
         DeviceRequest::ScanBluetooth,
@@ -640,6 +641,27 @@ fn a_warmth_travels_both_ways_on_its_own_tags_and_nothing_out_of_range_does() {
         };
         assert!(encode(&old).is_err());
     }
+}
+
+/// Settings asks for the session to end with one byte on a tag of its own,
+/// pinned here so a renumbering cannot quietly turn the button under a staged
+/// update into some other request.
+#[test]
+fn returning_to_the_reader_is_one_tag_and_never_travels_at_an_earlier_protocol() {
+    let frame = Frame {
+        version: VERSION,
+        request_id: 9,
+        message: Message::DeviceRequest(DeviceRequest::ReturnToReader),
+    };
+    let bytes = encode(&frame).expect("encode");
+    assert!(bytes.ends_with(&[66]));
+    assert_eq!(decode(&bytes).expect("decode"), frame);
+
+    let old = Frame {
+        version: RETURN_TO_READER_VERSION - 1,
+        ..frame
+    };
+    assert!(encode(&old).is_err());
 }
 
 #[test]

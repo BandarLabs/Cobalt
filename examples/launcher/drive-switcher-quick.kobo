@@ -1,0 +1,39 @@
+# sweep: skip
+# A quick press of the switching keys, down and up before the list would be
+# drawn, goes straight to the application used before this one and never shows
+# the list. The four lines of one `input` step reach the runtime together, as
+# a quick press does: the modifier down, Tab down, Tab up, the modifier up.
+# Run like examples/launcher/drive-switcher.kobo, which says why the sweep
+# skips both:
+#
+#   python3 scripts/quality/check-switcher-sim.py --output target/sim-check-switcher
+wait-for Cobalt
+tap-id open-todo
+wait-for Add a task
+tap Back
+wait-for Cobalt
+tap-id open-tictactoe
+wait-for Rules
+expect-state /simulation#/navigation/app "tictactoe"
+# Left Alt is key 56 and Tab is key 15.
+input key 1 56 1;1 15 1;1 15 0;1 56 0
+expect-state /simulation#/navigation/switcher null
+expect-state /simulation#/navigation/app "todo"
+wait-for Add a task
+expect-missing Home
+shot quick-there
+# The same press again comes back, which is what makes two applications side
+# by side workable from the keyboard.
+input key 1 56 1;1 15 1;1 15 0;1 56 0
+expect-state /simulation#/navigation/switcher null
+expect-state /simulation#/navigation/app "tictactoe"
+expect-missing Home
+shot quick-back
+# Left Command is key 125, and it does what Alt does.
+input key 1 125 1;1 15 1;1 15 0;1 125 0
+expect-state /simulation#/navigation/app "todo"
+# Command with H goes to the launcher from anywhere.
+key cmd+h
+expect-state /simulation#/navigation/app "launcher"
+wait-for Cobalt
+release

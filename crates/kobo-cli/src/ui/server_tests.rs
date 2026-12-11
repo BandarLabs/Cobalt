@@ -684,10 +684,16 @@ fn a_peer_that_goes_quiet_mid_request_is_dropped_when_patience_runs_out() {
 #[test]
 fn connections_past_the_cap_are_turned_away_and_the_page_gets_in_again_after() {
     let (machine, _desk) = make_desk("crowd");
-    let running = Running::start(machine, Limits::default(), quick());
-    let page = running.open();
     // Connections that say nothing each hold a seat until the read patience
-    // ends, which is longer than this test.
+    // ends, so it is made far longer than this test. At the usual five
+    // seconds a slow runner let two of them go while the page was being
+    // turned away, and the count came back short.
+    let patience = Patience {
+        read: Duration::from_secs(120),
+        ..quick()
+    };
+    let running = Running::start(machine, Limits::default(), patience);
+    let page = running.open();
     let mut idle = Vec::new();
     for _ in 0..MOST_CONNECTIONS {
         idle.push(TcpStream::connect(("127.0.0.1", running.port)).expect("connect"));

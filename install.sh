@@ -14,6 +14,14 @@ YES=false
 NONINTERACTIVE=false
 FORCE_CONFLICT=false
 BASE_URL=${KOBO_INSTALLER_BASE_URL:-}
+RELEASES_ROOT=https://github.com/$REPOSITORY/releases
+BETA_BRANCH_MANIFEST=https://raw.githubusercontent.com/$REPOSITORY/beta/Cargo.toml
+# Where releases are looked for can be moved only by the installer's own
+# tests, which point it at a folder of fixture releases.
+if [ "${KOBO_INSTALLER_TESTING:-0}" = 1 ]; then
+    RELEASES_ROOT=${KOBO_INSTALLER_RELEASES_ROOT:-$RELEASES_ROOT}
+    BETA_BRANCH_MANIFEST=${KOBO_INSTALLER_BETA_MANIFEST:-$BETA_BRANCH_MANIFEST}
+fi
 PLATFORM=
 LOCK=
 LOCK_HELD=false
@@ -21,6 +29,7 @@ STAGE=
 HOST_NEW=
 CURRENT_NEW=
 COMMAND_NEW=
+APP_COPY_NEW=
 
 fail() {
     printf 'kobo installer: %s\n' "$*" >&2
@@ -41,6 +50,7 @@ cleanup() {
     [ -z "$HOST_NEW" ] || rm -rf "$HOST_NEW"
     [ -z "$CURRENT_NEW" ] || rm -f "$CURRENT_NEW"
     [ -z "$COMMAND_NEW" ] || rm -f "$COMMAND_NEW"
+    [ -z "$APP_COPY_NEW" ] || rm -rf "$APP_COPY_NEW"
 }
 trap cleanup EXIT HUP INT TERM
 
@@ -222,6 +232,48 @@ download() {
     fi
 }
 
+# The newest beta that is actually published, by version number.
+#
+# The beta branch names its next version the moment a release is merged,
+# and the release itself is published about forty minutes later, so asking
+# for the branch's version in between found no manifest and the update
+# failed. Every beta named in the releases feed is a candidate, with the
+# branch's version among them for a feed that has not caught up, and the
+# newest whose manifest can be fetched wins. Nothing here is trusted beyond
+# picking a version: the manifest it names is verified as always.
+newest_published_beta() {
+    feed=$STAGE/releases.atom
+    branch=$STAGE/beta-Cargo.toml
+    : > "$STAGE/beta-candidates"
+    if download "$RELEASES_ROOT.atom" "$feed" 2>/dev/null; then
+        sed -n 's#.*releases/tag/beta-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*#\1#p' "$feed" \
+            >> "$STAGE/beta-candidates"
+    fi
+    if download "$BETA_BRANCH_MANIFEST" "$branch" 2>/dev/null; then
+        sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"$/\1/p' "$branch" \
+            >> "$STAGE/beta-candidates"
+    fi
+    for candidate in $(sort -u "$STAGE/beta-candidates" | sort -t. -k1,1nr -k2,2nr -k3,3nr); do
+        if download "$RELEASES_ROOT/download/beta-v$candidate/cobalt-host-manifest.txt" \
+            "$STAGE/beta-probe" 2>/dev/null; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Whether the copy of the app this installer put in Applications differs from
+# the app the current release installed. Only a copy it recorded making is
+# compared, and a copy the owner has since removed is not brought back.
+applications_copy_is_behind() {
+    recorded=$(cat "$ROOT/app-copy" 2>/dev/null) || return 1
+    [ -n "$recorded" ] && [ -d "$recorded" ] || return 1
+    installed_app=$ROOT/hosts/$current_host/Cobalt.app/Contents/Info.plist
+    [ -f "$installed_app" ] || return 1
+    ! cmp -s "$recorded/Contents/Info.plist" "$installed_app"
+}
+
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | awk '{print $1}'
@@ -247,17 +299,14 @@ fail_point() {
 
 if [ -z "$BASE_URL" ]; then
     if [ "$HOST_UPDATE" = true ] && [ "$CHANNEL" = beta ] && [ -z "$VERSION" ]; then
-        beta_manifest=$STAGE/Cargo.toml
-        download "https://raw.githubusercontent.com/$REPOSITORY/beta/Cargo.toml" "$beta_manifest" ||
-            fail "cannot discover the current beta version"
-        VERSION=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' "$beta_manifest")
-        [ -n "$VERSION" ] || fail "beta branch does not declare one workspace version"
+        VERSION=$(newest_published_beta) ||
+            fail "no published beta release could be reached; check the connection and try again"
     fi
     if [ -n "$VERSION" ]; then
         if [ "$CHANNEL" = beta ]; then tag=beta-v$VERSION; else tag=v$VERSION; fi
-        BASE_URL=https://github.com/$REPOSITORY/releases/download/$tag
+        BASE_URL=$RELEASES_ROOT/download/$tag
     else
-        BASE_URL=https://github.com/$REPOSITORY/releases/latest/download
+        BASE_URL=$RELEASES_ROOT/latest/download
     fi
 fi
 
@@ -359,6 +408,11 @@ if [ "$HOST_UPDATE" = true ] &&
     if [ -n "$APP_ASSET" ] && [ -n "$current_host" ] &&
         [ ! -d "$ROOT/hosts/$current_host/Cobalt.app" ]; then
         say "kobo $VERSION is current. Adding the Mac app, which this installation does not have yet."
+    elif [ -n "$APP_ASSET" ] && [ -n "$current_host" ] && applications_copy_is_behind; then
+        # An updater from before the copy in Applications existed installs
+        # the release and its app but leaves that copy as it was. This one
+        # puts it right, where it would otherwise say nothing needed doing.
+        say "kobo $VERSION is current. Updating Cobalt.app in Applications, which was left at an earlier version."
     else
         say "kobo $VERSION is already current on the $CHANNEL channel."
         exit 0
@@ -412,7 +466,6 @@ if [ "$HOST_UPDATE" != true ]; then
     BOOTSTRAP_SOURCE=$STAGE/verified-install.sh
     case "$0" in
         sh|-sh|bash|-bash|dash|-dash|*/sh|*/bash|*/dash)
-            say "Bootstrap note: piped shell input is trusted through HTTPS; downloaded artifacts remain signature-verified."
             download "$BASE_URL/install.sh" "$BOOTSTRAP_SOURCE" ||
                 fail "cannot download the stable updater"
             ;;
@@ -563,7 +616,7 @@ fi
 say "  Platform: $PLATFORM"
 say "  Host command: $TARGET"
 if [ -n "$APP_ASSET" ]; then
-    say "  Mac app: Cobalt.app, opened with 'kobo ui'"
+    say "  Mac app: Cobalt.app, in Applications and opened with 'kobo ui'"
 fi
 if [ "$CACHE_SETUP" = true ]; then
     say "  Stable setup package: $DEVICE_ASSET"
@@ -688,6 +741,53 @@ mv -f "$CURRENT_NEW" "$ROOT/current" ||
     fail "cannot atomically select host release $HOST_ID"
 CURRENT_NEW=
 fail_point after-selector
+
+# The app beside the command is where `kobo ui` finds it, in a folder nobody
+# browses, so a copy goes in Applications to be found and opened like any
+# other app. Every install and update puts the current release's app there,
+# so the copy and the command stay the same version. The installer replaces
+# only a copy it records having made: a Cobalt.app someone put there by hand
+# or built from source carries the same identifier and is left alone. Where
+# the launcher is goes in a file the app reads, because an app opened from
+# the Finder has none of the shell's variables to find the installation by.
+# Nothing here can fail an installation that has already been made.
+if [ -n "$APP_ASSET" ]; then
+    recorded_copy=$(cat "$ROOT/app-copy" 2>/dev/null || true)
+    if [ -n "$recorded_copy" ] && [ -d "$recorded_copy" ]; then
+        # The copy made before stays where it is, so updating it never
+        # leaves it behind for a second copy somewhere else.
+        applications=$(dirname "$recorded_copy")
+    elif [ "${KOBO_INSTALLER_TESTING:-0}" = 1 ]; then
+        applications=$HOME/Applications
+    elif [ -d /Applications ] && [ -w /Applications ]; then
+        applications=/Applications
+    else
+        applications=$HOME/Applications
+    fi
+    app_copy=$applications/Cobalt.app
+    app_record=$ROOT/app-copy
+    if { [ -e "$app_copy" ] || [ -L "$app_copy" ]; } &&
+        [ "$(cat "$app_record" 2>/dev/null)" != "$app_copy" ]; then
+        say "Left $app_copy as it was: this installer did not put it there. Open Cobalt with 'kobo ui'."
+    else
+        APP_COPY_NEW=$applications/.Cobalt.app.new.$$
+        rm -rf "$APP_COPY_NEW"
+        if mkdir -p "$applications" &&
+            cp -pR "$HOST_DIR/Cobalt.app" "$APP_COPY_NEW" &&
+            rm -rf "$app_copy" &&
+            mv "$APP_COPY_NEW" "$app_copy"; then
+            printf '%s\n' "$app_copy" > "$app_record"
+            say "Cobalt.app is in $applications."
+        else
+            say "Could not put Cobalt.app in $applications. Open Cobalt with 'kobo ui'."
+        fi
+        rm -rf "$APP_COPY_NEW"
+        APP_COPY_NEW=
+    fi
+    support="$HOME/Library/Application Support/Cobalt"
+    { mkdir -p "$support" &&
+        printf '%s\n' "$ROOT/launcher/kobo" > "$support/kobo-launcher"; } 2>/dev/null || true
+fi
 
 if [ "$HOST_UPDATE" != true ]; then
     COMMAND_NEW=$INSTALL_DIR/.kobo.new.$$

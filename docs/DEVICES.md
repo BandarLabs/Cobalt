@@ -20,6 +20,7 @@ others. A branch that is not listed still runs, behind the notice.
 
 | Device | Exact tested identity | Evidence status | Installation status |
 |---|---|---|---|
+| Kobo Clara 2E | N506, code 386, firmware 4.38.23828, kernel 4.1.15 | Read-only doctor match complete. The measured device tree, framebuffer geometry, and pixel layout match Clara HD; the digitiser is instead a FocalTech fts_ts whose ranges span the full 1448 by 1072 panel. Touch transform measured on the owner's device from four corner taps, each decoded into the corner tapped. Owner-attended display stages `DISPLAY_ONLY_GC16`, `REVERSIBLE_PIXELS_GC16`, and `SCREEN_SNAPSHOT_RESTORE` pass; Cobalt launches, runs, and exits cleanly on the owner's device. Evidence on [PR #312](https://github.com/BandarLabs/Cobalt/pull/312) | Supported |
 | Kobo Clara BW | N365, code 391, firmware 4.45.23697, kernel 4.9.77 | Read-only probe and owner-attended display, touch, exit, and recovery tests complete | Fully tested |
 | Tolino Shine 5 (Kobo Clara BW conversion) | T302, code 391, firmware 4.45.23697, kernel 4.9.77 | Doctor matches Clara BW 391 hardware and software fields; owner-attended display, touch, power-button handback, exit, recovery, and Wi-Fi tests captured for maintainer review. Evidence on [issue #292](https://github.com/BandarLabs/Cobalt/issues/292) and [PR #293](https://github.com/BandarLabs/Cobalt/pull/293) | Read-only profile pending review |
 | Kobo Clara BW (2025 refresh) | P365, code 395, firmware 4.45.23697, kernel 4.9.77 | Read-only doctor matches the N365 panel, touch controller and ranges, firmware, and kernel exactly; write evidence inherited from the same official Clara BW product | Supported |
@@ -75,7 +76,7 @@ check to move a model into the table.
 | Family | Display driver | Examples | Status |
 |---|---|---|---|
 | MediaTek MT8110 / MT8113 | HWTCON | Clara BW, Clara Colour, Libra Colour, Elipsa 2E | Measured profiles above; other models in the family run provisionally |
-| i.MX6SLL | EPDC v2, 32-bit pixels | Clara HD, Libra H2O, Libra 2, Forma, Clara 2E | Clara HD, Libra H2O and Libra 2 are measured; the rest run provisionally |
+| i.MX6SLL | EPDC v2, 32-bit pixels | Clara HD, Libra H2O, Libra 2, Forma, Clara 2E | Clara HD, Clara 2E, Libra H2O and Libra 2 are measured; the rest run provisionally |
 | i.MX6ULL | EPDC v2, 32-bit pixels | Nia | Runs provisionally |
 | Allwinner | sunxi display engine | Elipsa, Sage | Not supported yet |
 | i.MX50 and i.MX6SL | EPDC v1, 16-bit pixels | Most readers released before the Clara HD | Not supported yet |
@@ -206,15 +207,20 @@ asked where an e-reader went should not reply with an inventory of the network
 it was asked on.
 
 The second is that a device stops answering a few minutes after anyone stops
-touching it. Two reversible settings hold it open while you work:
+touching it. Cobalt itself does not mind: it sleeps in place and wakes back into
+itself, and whatever the computer sends waits until the reader answers. For
+working on a reader without touching it, two reversible settings hold it open:
 
 ```sh
 kobo session --device <address> --wifi-always-on on
 kobo session --device <address> --keep-awake on
 ```
 
-`--wifi-always-on` writes the reader's own developer setting, which is read at
-startup, so it applies from the next reader restart. `--keep-awake` takes a
+`--wifi-always-on` writes the reader's own developer setting, which the Kobo
+reader reads at startup, so there it applies from the next reader restart.
+Cobalt reads it at each sleep, so inside Cobalt it applies at once. It costs
+battery, and it stays until the owner turns it off; `kobo setup` no longer turns
+it on. `--keep-awake` takes a
 two-minute kernel wake-lock lease. It expires without renewal and clears on
 reboot; the Wi-Fi setting persists until restored. Neither is sufficient on its
 own on this firmware. *Keeping a device reachable while
@@ -274,8 +280,7 @@ kobo setup            # with the reader connected by USB and showing 'Connected'
 ```
 
 It finds the mounted reader, copies Cobalt into `.adds/cobalt`, reads every
-file back to prove it arrived intact, sets
-`DeveloperSettings/ForceWifiOn` and `PowerOptions/AutoSleepMinutes=90`, adds a
+file back to prove it arrived intact, adds a
 **Cobalt** entry to the reader's own menu, turns on the firmware's SSH server
 with this computer's key as the only way in, and ejects. Then it waits for the
 reader to come back on Wi-Fi and saves it, so every companion command after
@@ -356,12 +361,27 @@ quarantine for inspection rather than silently deleting recoverable data.
 `kobo setup --dry-run` prints what it would do without touching anything,
 including for `--undo`, which is what `--undo --dry-run` means.
 
-Both settings are the reader's own, applied by the reader's own code, so
-nothing here becomes a second owner of the radio or of power. The sleep timer
-is the same key [`kobo session --sleep-after`](#what-actually-stops-the-suspend)
-uses, and for the same reason: the suspend is requested by nickel itself, so
-nickel's timer is the only thing that can prevent it. It costs battery, and the
-reader's Energy saving screen overrides it at any time.
+Setup leaves the reader's own Wi-Fi and sleep settings as the owner has them.
+Until December 2026 it turned on `DeveloperSettings/ForceWifiOn` and set
+`PowerOptions/AutoSleepMinutes=90`, so a reader put down after setup stayed on
+the network. Cobalt now sleeps in place and wakes back into itself, and what the
+computer sends waits in a queue until the reader answers, so that battery was
+being spent for nothing.
+
+Those older setups kept the owner's original values in
+`.adds/cobalt/state/setup-settings-v1.json` before changing anything. Each key
+still at the value setup applied is put back, or removed where it was absent
+before, and the record is then deleted. Three things do this: the next `kobo
+setup`, `kobo setup --undo`, and the runtime at the start of its next session,
+which is what reaches the readers that update over the air and never meet setup
+again. The runtime does it while the Kobo reader is stopped, since the Kobo
+reader reads the file only when it next starts. A record it cannot read, or a
+key written twice, changes nothing and is logged.
+
+An owner who wants the reader always reachable turns it on with
+[`kobo session --wifi-always-on on`](#keeping-a-device-reachable-while-developing)
+or from the Mac app. Either one deletes the record in the same step, so that
+choice is never put back.
 
 The SSH server is the part worth explaining, because it is not ours. Recent
 firmware ships one, switched off, gated on the name of a file on the book
@@ -501,8 +521,15 @@ its radio wakes up.
 writes every tap, every screen and every task result. It is the only view into
 what a session is actually doing. The runtime writes it only when started with
 `KOBO_BLACKBOX=1`, because a synchronous write per event is not something to
-impose on a session nobody is debugging; `kobo logs` says so rather than
-showing an empty file when the trace is not there.
+impose on a session nobody is debugging.
+
+Every session also writes a journal, `/mnt/onboard/.kobo-journal.log`, with no
+switch: a dated line in UTC for each sleep and wake, each sleep that was
+refused and why, each background update, each application that ended, and why
+the session itself ended. It is a few lines an hour, kept across sessions and
+restarts and trimmed to its newer half past 128 kB, so a reader that restarted
+by itself still says what it was doing. `kobo logs` reads the journal when the
+trace is not there.
 
 ### Wi-Fi across a session
 
@@ -872,7 +899,13 @@ therefore refused unless the running firmware is shown to contain the setting.
 Removing it never consults that check, so recovery works on any firmware.
 
 The reader reads its settings file only at startup, so `ForceWifiOn` takes
-effect after the next reader restart or a normal reboot, not immediately.
+effect in the Kobo reader after the next reader restart or a normal reboot, not
+immediately. Cobalt reads it at each sleep, and while it is on rests the reader
+with its radios up rather than putting it to sleep.
+
+Both `--wifi-always-on` and `--sleep-after` also delete the record an older
+`kobo setup` kept of these settings, so the runtime never puts back a value the
+owner chose here.
 
 ### Why a device stops answering
 

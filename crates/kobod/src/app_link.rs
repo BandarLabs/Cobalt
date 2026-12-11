@@ -46,7 +46,13 @@ pub fn begin(root: &Path) -> Result<DeviceResult, DeviceError> {
     begin_with(root, &mut relay, now(), &device_name())
 }
 
-pub fn poll(root: &Path) -> Result<DeviceResult, DeviceError> {
+/// Asks the relay what the linked browsers have queued, and installs it.
+///
+/// `alone` is taken for the install and nothing before it, and whatever it
+/// gives back is held until the install is done: the caller's way of
+/// keeping one write to the installed applications at a time, without
+/// holding that through the wait on the relay.
+pub fn poll<Held>(root: &Path, alone: impl FnOnce() -> Held) -> Result<DeviceResult, DeviceError> {
     let mut relay = HttpsRelay::new()?;
     let channel = crate::autoupdate::preferences(root).channel;
     poll_with(
@@ -54,7 +60,10 @@ pub fn poll(root: &Path) -> Result<DeviceResult, DeviceError> {
         &mut relay,
         now(),
         |root, id| crate::app_store::prepare_remote_install(root, id, channel),
-        |root, id| crate::app_store::install(root, id, channel),
+        |root, id| {
+            let _held = alone();
+            crate::app_store::install(root, id, channel)
+        },
     )
 }
 

@@ -90,6 +90,38 @@ pub struct Row {
     pub y: u16,
     pub cells: String,
     pub cursor: Option<u16>,
+    /// The row's styled runs, sent only to a reader that said it draws them.
+    pub runs: Vec<Run>,
+}
+
+/// Cells of one row in one style, counted in columns.
+///
+/// Colours go on the wire as one number each: -1 for the terminal's own, 0
+/// to 255 for a numbered colour, and 256 plus the 24-bit value for one given
+/// by its channels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Run {
+    pub start: u16,
+    pub length: u16,
+    pub foreground: i64,
+    pub background: i64,
+    pub flags: u8,
+}
+
+/// The run flags, as the reader's renderer numbers them.
+pub mod run_flag {
+    pub const BOLD: u8 = 1;
+    pub const DIM: u8 = 2;
+    pub const ITALIC: u8 = 4;
+    pub const UNDERLINE: u8 = 8;
+    pub const INVERSE: u8 = 16;
+}
+
+/// One row as last sent, to tell what changed.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct RowView {
+    cells: String,
+    runs: Vec<Run>,
 }
 
 /// A bounded screen reply. `rows` is full only for sequence zero.
@@ -136,8 +168,11 @@ struct Terminal {
     next_lease: u64,
     lease: u64,
     generation: u64,
-    previous: Vec<String>,
+    previous: Vec<RowView>,
     previous_cursor: Option<(u16, u16)>,
+    /// Whether the reader draws every character and the styles, rather than
+    /// being sent the plain rows a Paperterm before them could draw.
+    rich: bool,
     seq: u64,
     ended: Option<i32>,
     last_snapshot: Instant,
@@ -154,6 +189,7 @@ impl Terminal {
             generation: 0,
             previous: Vec::new(),
             previous_cursor: None,
+            rich: false,
             seq: 0,
             ended: None,
             last_snapshot: Instant::now()
@@ -187,6 +223,18 @@ impl Terminal {
         self.last_snapshot = Instant::now()
             .checked_sub(SNAPSHOT_INTERVAL)
             .unwrap_or_else(Instant::now);
+        self.dirty = true;
+    }
+
+    /// A reader that draws styles is sent every row again, so the first
+    /// screen it gets after saying so is complete.
+    fn set_rich(&mut self, rich: bool) {
+        if self.rich == rich {
+            return;
+        }
+        self.rich = rich;
+        self.previous.clear();
+        self.previous_cursor = None;
         self.dirty = true;
     }
 
@@ -226,8 +274,17 @@ impl Terminal {
             };
         }
         let screen = self.parser.screen();
-        let visible: Vec<String> = (0..self.grid.rows)
-            .map(|row| visible_row(screen, row, self.grid.columns))
+        let visible: Vec<RowView> = (0..self.grid.rows)
+            .map(|row| {
+                if self.rich {
+                    rich_row(screen, row, self.grid.columns)
+                } else {
+                    RowView {
+                        cells: visible_row(screen, row, self.grid.columns),
+                        runs: Vec::new(),
+                    }
+                }
+            })
             .collect();
         let (cursor_y, cursor_x) = screen.cursor_position();
         let cursor =
@@ -249,12 +306,13 @@ impl Terminal {
                         && (self.previous_cursor.is_some_and(|(y, _)| y == index)
                             || cursor.is_some_and(|(y, _)| y == index)))
             })
-            .map(|(index, cells)| Row {
+            .map(|(index, view)| Row {
                 y: index as u16,
-                cells: cells.clone(),
+                cells: view.cells.clone(),
                 cursor: cursor
                     .filter(|(row, _)| usize::from(*row) == index)
                     .map(|(_, column)| column),
+                runs: view.runs.clone(),
             })
             .collect();
         self.previous = visible;
@@ -356,6 +414,16 @@ impl Session {
             terminal.resize(grid);
             self.changed.notify_all();
         }
+    }
+
+    /// Whether rows go out with every character as written and their styled
+    /// runs. A reader asks for this in its hello; one that does not ask gets
+    /// the plain rows every Paperterm can draw.
+    pub fn set_rich(&self, rich: bool) {
+        if let Ok(mut terminal) = self.terminal.lock() {
+            terminal.set_rich(rich);
+        }
+        self.changed.notify_all();
     }
 
     fn issue_lease(&self) -> Option<u64> {
@@ -465,6 +533,32 @@ pub fn run(options: Options) -> Result<i32, String> {
 /// Runs a known companion flow with a reader-facing title.
 /// The title changes presentation only; the command still runs in the same PTY.
 pub fn run_with_title(options: Options, title: &str) -> Result<i32, String> {
+    let listener =
+        listen(options.port).map_err(|error| format!("bind 0.0.0.0:{}: {error}", options.port))?;
+    run_on(listener, options, title)
+}
+
+/// Takes the port a session serves on, before anything is said about it.
+///
+/// A session used to print the computer's addresses, the pairing code and
+/// what to do with them, and only then find the port held by an older
+/// session still running. The owner read a page of instructions that ended
+/// in a bind error. A caller that binds first can say that one thing instead,
+/// and hand the listener to [`run_on`].
+///
+/// # Errors
+/// Returns the operating system's error unchanged, so the caller can tell a
+/// port in use from anything else.
+pub fn listen(port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::bind(("0.0.0.0", port))
+}
+
+/// Runs a session on a listener the caller has already bound with [`listen`].
+///
+/// # Errors
+/// Fails when the identity is missing, the command cannot start, or the
+/// session breaks.
+pub fn run_on(listener: TcpListener, options: Options, title: &str) -> Result<i32, String> {
     if options.command.is_empty() {
         return Err("kobo stream needs a command after --".to_owned());
     }
@@ -475,8 +569,6 @@ pub fn run_with_title(options: Options, title: &str) -> Result<i32, String> {
     }
     let identity = Identity::load()?;
     let tls = kobo_net::serve::TlsServer::from_pem(&identity.certificate, &identity.key)?;
-    let listener = TcpListener::bind(("0.0.0.0", options.port))
-        .map_err(|error| format!("bind 0.0.0.0:{}: {error}", options.port))?;
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("configure listener: {error}"))?;
@@ -1065,6 +1157,68 @@ pub fn record_paired_hosts(hosts: &[String]) -> Result<(), String> {
 /// without a port.
 const PAIRED_HOST: &str = "paired";
 
+/// Whether this computer has paired a reader's Paperterm, and whether that
+/// pairing still reaches it from where the computer is now.
+#[derive(Debug, Eq, PartialEq)]
+pub struct PairingState {
+    /// The hosts the reader was given, empty when no pairing reached one.
+    pub paired: Vec<String>,
+    /// This computer's address on the network it is on now, when it has one.
+    pub address: Option<String>,
+    /// Whether a session started now would answer at one of `paired`.
+    pub reaches: bool,
+}
+
+/// What [`PairingState`] says, read without changing anything.
+///
+/// A window that opens a session for the owner has to know before it starts
+/// whether the reader will find it, because the session itself only says so
+/// once it is running, in a terminal the window cannot read. It answers the
+/// question the session would: after renewing the certificate for this
+/// computer's current address, does the certificate still name a host the
+/// reader was given? A reader paired by name or by tailnet address still
+/// does after a move; one paired by an address the router handed out does
+/// not. Nothing is renewed here; the session does that when it starts.
+///
+/// # Errors
+/// Fails only when the configuration folder cannot be named.
+pub fn pairing_state() -> Result<PairingState, String> {
+    let directory = identity_dir()?;
+    let minted = directory.join("cert.pem").is_file() && directory.join("pairing").is_file();
+    let paired: Vec<String> = std::fs::read_to_string(directory.join(PAIRED_HOST))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let served = std::fs::read_to_string(directory.join("hosts")).unwrap_or_default();
+    let address = lan_address();
+    let reaches = minted && still_reaches(&paired, &served, address.as_deref());
+    Ok(PairingState {
+        paired,
+        address,
+        reaches,
+    })
+}
+
+/// Whether a host the reader was given is among those a session would serve
+/// once it has renewed for `current`.
+fn still_reaches(paired: &[String], served: &str, current: Option<&str>) -> bool {
+    let after = match current.and_then(|current| hosts_after_move(served, current)) {
+        Some(renewal) => renewal.hosts,
+        None => served
+            .lines()
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    };
+    paired
+        .iter()
+        .any(|paired| after.iter().any(|host| host.eq_ignore_ascii_case(paired)))
+}
+
 /// Renews the certificate if this computer moved, and returns what the owner
 /// needs to hear about the reader's pairing, if anything.
 fn check_pairing_is_still_served() -> Result<Option<String>, String> {
@@ -1172,7 +1326,47 @@ pub fn pairing_details(port: u16) -> Result<String, String> {
     Ok(format_pairing(&hosts, &identity.pairing, port))
 }
 
+/// What a session prints before it starts: where the reader dials, then the
+/// one thing to do next.
+///
+/// A computer that has paired a reader has nothing left to set up, so it is
+/// told only to open Paperterm; the pairing code is already on the reader. A
+/// computer that never has is given the code and sent to `kobo stream init`.
+/// Paired means [`record_paired_hosts`] has run, which only a pairing that
+/// reached the reader does.
+///
+/// # Errors
+/// Fails when the identity cannot be read.
+pub fn session_start(port: u16) -> Result<String, String> {
+    let identity = Identity::load()?;
+    let directory = identity_dir()?;
+    let hosts = std::fs::read_to_string(directory.join("hosts")).unwrap_or_default();
+    let paired = std::fs::read_to_string(directory.join(PAIRED_HOST))
+        .is_ok_and(|hosts| !hosts.trim().is_empty());
+    Ok(format_session_start(
+        &hosts,
+        &identity.pairing,
+        port,
+        paired,
+    ))
+}
+
+fn format_session_start(hosts: &str, code: &str, port: u16, paired: bool) -> String {
+    if paired {
+        format!(
+            "{}\nOpen Paperterm on your reader.",
+            format_addresses(hosts, port)
+        )
+    } else {
+        format!("{}\n{FIRST_TIME_HELP}", format_pairing(hosts, code, port))
+    }
+}
+
 fn format_pairing(hosts: &str, code: &str, port: u16) -> String {
+    format!("{}\nPairing code: {code}", format_addresses(hosts, port))
+}
+
+fn format_addresses(hosts: &str, port: u16) -> String {
     let addresses = hosts
         .lines()
         .filter(|host| !host.trim().is_empty())
@@ -1184,12 +1378,11 @@ fn format_pairing(hosts: &str, code: &str, port: u16) -> String {
             }
         })
         .collect::<Vec<_>>();
-    let address_help = if addresses.is_empty() {
+    if addresses.is_empty() {
         "No network address saved. Run kobo stream init --host COMPUTER_IP first.".to_owned()
     } else {
         format!("Computer address:\n{}", addresses.join("\n"))
-    };
-    format!("{address_help}\nPairing code: {code}")
+    }
 }
 
 fn config_dir() -> Result<PathBuf, String> {
@@ -1255,6 +1448,9 @@ fn route(
             if !accepted {
                 return respond(stream, 409, r#"{"stale":true}"#);
             }
+            // A Paperterm that draws every character and the styles says so;
+            // one from before is sent the plain rows it has always drawn.
+            session.set_rich(query(&request.target, "rich").as_deref() == Some("1"));
             session.reader_seen();
             respond(
                 stream,
@@ -1398,16 +1594,52 @@ fn respond(stream: &mut impl Write, status: u16, body: &str) -> Result<(), Strin
     write!(stream, "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).map_err(|error| error.to_string())?;
     stream.flush().map_err(|error| error.to_string())
 }
+/// A JSON string. Characters past ASCII are sent as they are, since the
+/// reader's parser reads UTF-8; only what JSON itself reserves is escaped.
 fn json(text: &str) -> String {
-    format!("{text:?}")
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            character if u32::from(character) < 0x20 || character == '\u{7f}' => {
+                out.push_str(&format!("\\u{:04x}", u32::from(character)));
+            }
+            character => out.push(character),
+        }
+    }
+    out.push('"');
+    out
 }
-fn screen_json(screen: &Screen) -> String {
+/// A screen as the reader is sent it.
+#[must_use]
+pub fn screen_json(screen: &Screen) -> String {
     let rows = screen
         .rows
         .iter()
         .map(|row| {
+            let runs = if row.runs.is_empty() {
+                String::new()
+            } else {
+                let list = row
+                    .runs
+                    .iter()
+                    .map(|run| {
+                        format!(
+                            "[{},{},{},{},{}]",
+                            run.start, run.length, run.foreground, run.background, run.flags
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(r#","runs":[{list}]"#)
+            };
             format!(
-                r#"{{"y":{},"cells":{},"cursor":{}}}"#,
+                r#"{{"y":{},"cells":{},"cursor":{}{runs}}}"#,
                 row.y,
                 json(&row.cells),
                 row.cursor
@@ -1448,6 +1680,80 @@ fn visible_row(screen: &vt100::Screen, row: u16, columns: u16) -> String {
     }
     text.truncate(text.trim_end().len());
     text
+}
+
+/// A row for a reader that draws every character and the styles: the
+/// characters as the program wrote them, and the runs of cells not in the
+/// terminal's own colours.
+fn rich_row(screen: &vt100::Screen, row: u16, columns: u16) -> RowView {
+    let mut cells = String::with_capacity(usize::from(columns));
+    let mut runs: Vec<Run> = Vec::new();
+    for column in 0..columns {
+        let Some(cell) = screen.cell(row, column) else {
+            break;
+        };
+        // The second half of a wide character takes the style of the first,
+        // and no character of its own: the reader counts the wide one as two.
+        if cell.is_wide_continuation() {
+            if let Some(last) = runs.last_mut() {
+                if last.start + last.length == column {
+                    last.length += 1;
+                }
+            }
+            continue;
+        }
+        if cell.has_contents() {
+            cells.push_str(cell.contents());
+        } else {
+            cells.push(' ');
+        }
+        let mut flags = 0;
+        for (on, flag) in [
+            (cell.bold(), run_flag::BOLD),
+            (cell.dim(), run_flag::DIM),
+            (cell.italic(), run_flag::ITALIC),
+            (cell.underline(), run_flag::UNDERLINE),
+            (cell.inverse(), run_flag::INVERSE),
+        ] {
+            if on {
+                flags |= flag;
+            }
+        }
+        let foreground = wire_colour(cell.fgcolor());
+        let background = wire_colour(cell.bgcolor());
+        if foreground == -1 && background == -1 && flags == 0 {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(last)
+                if last.start + last.length == column
+                    && (last.foreground, last.background, last.flags)
+                        == (foreground, background, flags) =>
+            {
+                last.length += 1;
+            }
+            _ => runs.push(Run {
+                start: column,
+                length: 1,
+                foreground,
+                background,
+                flags,
+            }),
+        }
+    }
+    let trimmed = cells.trim_end().len();
+    cells.truncate(trimmed);
+    RowView { cells, runs }
+}
+
+const fn wire_colour(colour: vt100::Color) -> i64 {
+    match colour {
+        vt100::Color::Default => -1,
+        vt100::Color::Idx(index) => index as i64,
+        vt100::Color::Rgb(red, green, blue) => {
+            256 + (((red as i64) << 16) | ((green as i64) << 8) | blue as i64)
+        }
+    }
 }
 
 fn substitute_cell(text: &str) -> char {
@@ -1722,6 +2028,83 @@ mod tests {
     }
 
     #[test]
+    fn a_paired_computer_starts_a_session_with_its_addresses_and_one_next_step() {
+        let start = super::format_session_start(
+            "192.0.2.10\nstudio.example.ts.net\n",
+            "ABC123",
+            9332,
+            true,
+        );
+        assert_eq!(
+            start,
+            "Computer address:\n  192.0.2.10:9332\n  studio.example.ts.net:9332\nOpen Paperterm on your reader."
+        );
+    }
+
+    #[test]
+    fn a_pairing_by_local_address_stops_reaching_once_the_computer_has_another() {
+        let paired = ["192.168.1.20".to_owned()];
+        assert!(super::still_reaches(
+            &paired,
+            "192.168.1.20\n",
+            Some("192.168.1.20")
+        ));
+        assert!(!super::still_reaches(
+            &paired,
+            "192.168.1.20\n",
+            Some("192.168.1.31")
+        ));
+    }
+
+    #[test]
+    fn a_pairing_by_name_or_tailnet_address_still_reaches_after_a_move() {
+        let served = "192.168.1.20\nstudio.example.ts.net\n100.101.102.103\n";
+        for host in [
+            "studio.example.ts.net",
+            "STUDIO.example.ts.net",
+            "100.101.102.103",
+        ] {
+            assert!(
+                super::still_reaches(&[host.to_owned()], served, Some("192.168.1.31")),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_record_of_a_pairing_never_reaches() {
+        assert!(!super::still_reaches(
+            &[],
+            "192.168.1.20\n",
+            Some("192.168.1.20")
+        ));
+    }
+
+    #[test]
+    fn without_a_current_address_the_saved_hosts_are_what_a_session_serves() {
+        assert!(super::still_reaches(
+            &["192.168.1.20".to_owned()],
+            "192.168.1.20\n",
+            None
+        ));
+    }
+
+    #[test]
+    fn a_computer_that_never_paired_is_given_the_code_and_sent_to_init() {
+        let start = super::format_session_start("192.0.2.10\n", "ABC123", 9332, false);
+        assert!(start.starts_with("Computer address:\n  192.0.2.10:9332\nPairing code: ABC123\n"));
+        assert!(start.contains("First time: run kobo stream init"));
+    }
+
+    #[test]
+    fn a_port_already_held_is_refused_with_the_error_kind_the_caller_can_name() {
+        let held = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("a free port");
+        let port = held.local_addr().expect("its address").port();
+        let error = super::listen(port).expect_err("the port is held");
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+    }
+
+    #[test]
     fn first_time_help_sends_the_owner_to_the_one_pairing_command() {
         assert!(super::FIRST_TIME_HELP.contains("kobo stream init"));
         assert!(!super::FIRST_TIME_HELP.contains("trust set"));
@@ -1820,6 +2203,79 @@ mod tests {
         let screen = session.screen(0);
         assert_eq!(screen.rows[0].cells, "· X");
         assert_eq!(screen.rows[0].cursor, Some(3));
+    }
+
+    #[test]
+    fn a_reader_that_draws_styles_gets_the_real_characters_and_their_runs() {
+        let session = Session::new(Grid {
+            columns: 16,
+            rows: 2,
+        });
+        session.set_rich(true);
+        // A block logo in red, then a plain word, then an inverse selection
+        // in a 256-colour field and bold true-colour text.
+        session.feed(
+            "\x1b[31m▐▛█▜▌\x1b[0m ok\r\n\x1b[7;48;5;24m> open\x1b[0m \x1b[1;38;2;1;2;3mX\x1b[0m"
+                .as_bytes(),
+        );
+        std::thread::sleep(SNAPSHOT_INTERVAL);
+        let screen = session.screen(0);
+        assert_eq!(screen.rows[0].cells, "▐▛█▜▌ ok");
+        assert_eq!(
+            screen.rows[0].runs,
+            [Run {
+                start: 0,
+                length: 5,
+                foreground: 1,
+                background: -1,
+                flags: 0,
+            }]
+        );
+        assert_eq!(screen.rows[1].cells, "> open X");
+        assert_eq!(
+            screen.rows[1].runs,
+            [
+                Run {
+                    start: 0,
+                    length: 6,
+                    foreground: -1,
+                    background: 24,
+                    flags: run_flag::INVERSE,
+                },
+                Run {
+                    start: 7,
+                    length: 1,
+                    foreground: 256 + 0x01_0203,
+                    background: -1,
+                    flags: run_flag::BOLD,
+                },
+            ]
+        );
+        let json = screen_json(&screen);
+        assert!(
+            json.contains(r#""cells":"▐▛█▜▌ ok","cursor":null,"runs":[[0,5,1,-1,0]]"#),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn a_reader_that_has_not_asked_for_styles_still_gets_plain_rows() {
+        let session = Session::new(Grid {
+            columns: 16,
+            rows: 1,
+        });
+        session.feed("\x1b[31m▐▛█▜▌\x1b[0m ❯".as_bytes());
+        std::thread::sleep(SNAPSHOT_INTERVAL);
+        let screen = session.screen(0);
+        assert_eq!(screen.rows[0].cells, "##### ·");
+        assert!(screen.rows[0].runs.is_empty());
+        assert!(!screen_json(&screen).contains("runs"));
+    }
+
+    #[test]
+    fn row_text_is_written_as_json_with_only_what_json_reserves_escaped() {
+        assert_eq!(json("a\"b\\c"), r#""a\"b\\c""#);
+        assert_eq!(json("❯ ●\u{1}"), "\"❯ ●\\u0001\"");
     }
 
     #[test]

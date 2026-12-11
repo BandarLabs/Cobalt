@@ -17,7 +17,7 @@ const USAGE: &str = concat!(
     "usage: kobo birds listen --source http://HOST:PORT ",
     crate::targets::target_choice!(),
     " [--interval SECONDS]\n\
-                     \x20      kobo birds status\n\
+                     \x20      kobo birds status [--json]\n\
                      \x20      kobo birds stop\n\
                      \x20      kobo birds push SNAPSHOT.json IMAGE.png ",
     crate::targets::target_choice!(),
@@ -34,6 +34,10 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     match arguments.first().map(String::as_str) {
         Some("listen") => listen(&arguments[1..]),
         Some("status") if arguments.len() == 1 => status(),
+        Some("status") if arguments.len() == 2 && arguments[1] == "--json" => {
+            crate::console::Console::print_json("birds status", &status_json()?);
+            Ok(())
+        }
         Some("stop") if arguments.len() == 1 => stop(),
         Some("push") => push_command(&arguments[1..]),
         Some("_worker") => worker(&arguments[1..]),
@@ -56,6 +60,11 @@ fn log_path() -> Result<PathBuf, String> {
 }
 fn health_path() -> Result<PathBuf, String> {
     Ok(home()?.join("listener.health"))
+}
+/// The station the listener was last started against, kept so `status`
+/// can say which one it is listening to and a window can offer it again.
+fn source_path() -> Result<PathBuf, String> {
+    Ok(home()?.join("listener.source"))
 }
 
 /// How the last look at the station went, as the worker writes it after
@@ -250,6 +259,7 @@ fn listen(args: &[String]) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("start Birds listener: {e}"))?;
     atomic_write(&pid_path()?, format!("{}\n", child.id()).as_bytes())?;
+    atomic_write(&source_path()?, format!("{}\n", options.source).as_bytes())?;
     println!(
         "Birds listener started (PID {}). The first collage reached the reader. Check on it with kobo birds status.",
         child.id()
@@ -274,6 +284,42 @@ fn status() -> Result<(), String> {
         _ => Err("Birds listener is not running. Start it with kobo birds listen.".into()),
     }
 }
+/// The listener as `kobo birds status --json` reports it: whether it runs,
+/// the station it was last started against, and how its last look went.
+/// A listener that is not running is an answer here, not a failure, so a
+/// window can draw it as off.
+fn status_json() -> Result<Value, String> {
+    let source = fs::read_to_string(source_path()?)
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let pid = read_pid()?.filter(|pid| process_alive(*pid));
+    let health = if pid.is_some() {
+        fs::read_to_string(health_path()?)
+            .ok()
+            .and_then(|text| Health::decode(&text))
+    } else {
+        None
+    };
+    let (state, delivered, since, cause) = match (&pid, &health) {
+        (None, _) => ("stopped", None, None, None),
+        (Some(_), None) => ("starting", None, None, None),
+        (Some(_), Some(Health::Working { delivered })) => ("working", *delivered, None, None),
+        (Some(_), Some(Health::Failing { since, cause })) => {
+            ("failing", None, Some(*since), Some(cause.clone()))
+        }
+    };
+    Ok(json!({
+        "running": pid.is_some(),
+        "state": state,
+        "source": source,
+        "delivered_at": delivered,
+        "failing_since": since,
+        "cause": cause,
+        "log": log_path()?.display().to_string(),
+    }))
+}
+
 fn stop() -> Result<(), String> {
     let Some(pid) = read_pid()? else {
         return Err("Birds listener is not running".into());

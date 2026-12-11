@@ -1345,8 +1345,8 @@ Web article extraction, host command only (MIT)
 The `kobo clip` command on the owner's computer links these crates. None of
 them is part of anything installed on a reader.
 
-dom_smoothie 0.19.0: Copyright (c) 2024 Mykola Humanov
-dom_query 0.29.0: Copyright (c) 2023 Mykola Humanov
+dom_smoothie 0.20.0: Copyright (c) 2024 Mykola Humanov
+dom_query 0.30.0: Copyright (c) 2023 Mykola Humanov
 derive_more 2.1.1: Copyright (c) 2016 Jelte Fennema
 gjson 0.8.1: Copyright (c) 2021 Josh Baker
 html-escape 0.2.15: Copyright (c) 2020 magiclen.org (Ron Li)

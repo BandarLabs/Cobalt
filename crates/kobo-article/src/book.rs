@@ -1,24 +1,38 @@
-//! The title page, the style sheet, and the file name.
+//! The opening, the closing line, the style sheet, and the file name.
 
 use std::fmt::Write as _;
 
 use crate::body::escape;
 
 /// A light style sheet. The reader's own type settings rule the text; this
-/// only gives figures, captions, code and tables the shape a reader expects.
+/// only gives the opening, figures, captions, code and tables the shape a
+/// reader expects.
+///
+/// Every selector is a bare element or a bare class. The reading component
+/// reads those and passes over anything more involved, so a rule written
+/// against a class inside a section would be seen by some readers and not
+/// by the one this book is most often opened in.
+///
+/// Paragraphs are set apart by a little space rather than by an indent. An
+/// article written for a screen has short paragraphs, each its own step in
+/// the argument, and set solid they ran together into a column with nowhere
+/// to pause.
 pub const STYLESHEET: &str = "\
-.title-page { margin-top: 2em; }
-.title-page h1 { margin: 0.4em 0 0.6em 0; }
-.site { font-size: 0.85em; letter-spacing: 0.05em; }
-.byline, .date { margin: 0.2em 0; font-style: italic; }
-.source { font-size: 0.8em; margin-top: 2em; word-wrap: break-word; }
-figure { margin: 1em 0; text-align: center; }
-figure img, .lead img { max-width: 100%; }
+p { margin-top: 0; margin-bottom: 0.45em; }
+.site { font-size: 0.8em; letter-spacing: 0.03em; margin: 0 0 0.5em 0; }
+h1 { font-size: 1.7em; line-height: 1.15; margin: 0 0 0.4em 0; }
+.dek { font-style: italic; margin: 0 0 0.6em 0; }
+.byline { font-size: 0.8em; margin: 0; }
+.source { font-size: 0.8em; word-wrap: break-word; }
+hr { border: 0; border-top: 1px solid #999; margin: 1.2em 0; }
+figure { margin: 1.2em 0; text-align: center; }
+img { max-width: 100%; height: auto; }
 figcaption { font-size: 0.85em; font-style: italic; margin-top: 0.4em; }
 blockquote { margin: 1em 1.5em; }
 pre { white-space: pre-wrap; font-size: 0.85em; }
 table { border-collapse: collapse; margin: 1em 0; }
-th, td { border: 1px solid #888; padding: 0.2em 0.4em; vertical-align: top; }
+th, td { border-bottom: 1px solid #bbb; padding: 0.3em 0.5em; vertical-align: top; text-align: left; }
+sup, sub { font-size: 0.75em; line-height: 0; }
 ";
 
 const MONTHS: [&str; 12] = [
@@ -53,45 +67,94 @@ pub fn spoken_date(date: &str, language: &str) -> String {
     date.to_owned()
 }
 
-/// What the first page says about the article.
-pub struct TitlePage<'a> {
+/// What the article opens with.
+pub struct Opening<'a> {
     pub title: &'a str,
     pub site: Option<&'a str>,
+    /// The standfirst, when the page set one under its headline.
+    pub dek: Option<&'a str>,
     pub byline: Option<&'a str>,
     pub date: Option<&'a str>,
-    pub source: &'a str,
-    /// The lead picture's file name, when it is shown here.
+    /// The lead picture's file name, when the article kept no picture of
+    /// its own and the page's preview picture stands in for one.
     pub lead: Option<&'a str>,
 }
 
-/// Writes the title page.
+/// Writes the opening: the lines above the story, which starts under them on
+/// the same page.
+///
+/// It used to be a title page, a file of its own. The reader starts a page
+/// at every file a book's contents name, so the first page of every article
+/// was a headline, two short lines and a web address at the top of an
+/// otherwise empty panel, and the story began overleaf. A magazine sets the
+/// same things as the head of the article: where it ran, small; the
+/// headline; the standfirst; who wrote it and when, on one quiet line; a
+/// rule; and then the story.
+///
+/// The site, and the writer and date, are set in `<small>`, which is how the
+/// markup says small print without a style sheet. Where the article came
+/// from is not here: it is what a reader wants once, after reading, and is
+/// the closing line.
 #[must_use]
-pub fn title_page(page: &TitlePage<'_>) -> String {
-    let mut out = String::from("<section class=\"title-page\" epub:type=\"titlepage\">\n");
+pub fn opening(page: &Opening<'_>) -> String {
+    let mut out = String::new();
     if let Some(site) = page.site {
-        let _ = writeln!(out, "<p class=\"site\">{}</p>", escape(site));
+        let _ = writeln!(out, "<p class=\"site\"><small>{}</small></p>", escape(site));
     }
     let _ = writeln!(out, "<h1>{}</h1>", escape(page.title));
-    if let Some(byline) = page.byline {
-        let _ = writeln!(out, "<p class=\"byline\">{}</p>", escape(byline));
+    if let Some(dek) = page.dek {
+        let _ = writeln!(out, "<p class=\"dek\">{}</p>", escape(dek));
     }
-    if let Some(date) = page.date {
-        let _ = writeln!(out, "<p class=\"date\">{}</p>", escape(date));
+    let credit: Vec<&str> = [page.byline, page.date].into_iter().flatten().collect();
+    if !credit.is_empty() {
+        let _ = writeln!(
+            out,
+            "<p class=\"byline\"><small>{}</small></p>",
+            escape(&credit.join(" \u{b7} "))
+        );
     }
+    out.push_str("<hr/>\n");
     if let Some(lead) = page.lead {
         let _ = writeln!(
             out,
-            "<figure class=\"lead\"><img src=\"{}\" alt=\"\"/></figure>",
+            "<figure><img src=\"{}\" alt=\"\"/></figure>",
             escape(lead)
         );
     }
-    let _ = writeln!(
-        out,
-        "<p class=\"source\">Saved from <a href=\"{0}\">{0}</a></p>",
-        escape(page.source)
-    );
-    out.push_str("</section>");
     out
+}
+
+/// The longest an address is written out in the closing line. Past this it
+/// is a paragraph of query string, and the link under it still goes to the
+/// whole of it.
+const MAX_SHOWN_ADDRESS: usize = 90;
+
+/// An address as a reader would say it: without the scheme, a leading
+/// `www.`, a fragment or a trailing slash, and cut short when it runs on.
+fn shown_address(address: &str) -> String {
+    let bare = address
+        .strip_prefix("https://")
+        .or_else(|| address.strip_prefix("http://"))
+        .unwrap_or(address);
+    let bare = bare.strip_prefix("www.").unwrap_or(bare);
+    let bare = bare.split('#').next().unwrap_or(bare).trim_end_matches('/');
+    if bare.chars().count() <= MAX_SHOWN_ADDRESS {
+        return bare.to_owned();
+    }
+    let mut cut: String = bare.chars().take(MAX_SHOWN_ADDRESS).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// Writes the closing line: where the article was saved from, under a rule,
+/// as small print.
+#[must_use]
+pub fn closing(source: &str) -> String {
+    format!(
+        "<hr/>\n<p class=\"source\"><small>Saved from <a href=\"{}\">{}</a></small></p>\n",
+        escape(source),
+        escape(&shown_address(source))
+    )
 }
 
 /// The longest file name stem, in characters. Long enough to say what the
@@ -203,20 +266,69 @@ mod tests {
         assert_eq!(timestamp(1_794_139_200), "2026-11-08T12:00:00Z");
     }
 
-    #[test]
-    fn the_title_page_carries_the_site_byline_date_and_source() {
-        let page = title_page(&TitlePage {
+    fn opening_of(dek: Option<&str>, byline: Option<&str>, date: Option<&str>) -> String {
+        opening(&Opening {
             title: "Tides & Moons",
             site: Some("Example News"),
-            byline: Some("Jane Doe"),
-            date: Some("5 November 2026"),
-            source: "https://example.org/a?b=1&c=2",
+            dek,
+            byline,
+            date,
             lead: None,
-        });
-        assert!(page.contains("<h1>Tides &amp; Moons</h1>"));
-        assert!(page.contains("<p class=\"site\">Example News</p>"));
-        assert!(page.contains("<p class=\"byline\">Jane Doe</p>"));
-        assert!(page.contains("<p class=\"date\">5 November 2026</p>"));
-        assert!(page.contains("href=\"https://example.org/a?b=1&amp;c=2\""));
+        })
+    }
+
+    #[test]
+    fn the_opening_sets_the_site_the_headline_the_standfirst_and_one_credit_line() {
+        let page = opening_of(
+            Some("What the harbour does twice a day."),
+            Some("Jane Doe"),
+            Some("5 November 2026"),
+        );
+        let site = page.find("<p class=\"site\"><small>Example News</small></p>");
+        let title = page.find("<h1>Tides &amp; Moons</h1>");
+        let dek = page.find("<p class=\"dek\">What the harbour does twice a day.</p>");
+        let credit =
+            page.find("<p class=\"byline\"><small>Jane Doe \u{b7} 5 November 2026</small></p>");
+        let rule = page.find("<hr/>");
+        assert!(site < title && title < dek && dek < credit && credit < rule);
+        assert!(site.is_some() && rule.is_some());
+    }
+
+    #[test]
+    fn an_opening_with_only_a_writer_or_only_a_date_has_no_stray_separator() {
+        let writer = opening_of(None, Some("Jane Doe"), None);
+        assert!(writer.contains("<p class=\"byline\"><small>Jane Doe</small></p>"));
+        assert!(!writer.contains("class=\"dek\""));
+        let date = opening_of(None, None, Some("5 November 2026"));
+        assert!(date.contains("<p class=\"byline\"><small>5 November 2026</small></p>"));
+    }
+
+    #[test]
+    fn an_opening_with_neither_writer_nor_date_has_no_credit_line_at_all() {
+        let page = opening_of(None, None, None);
+        assert!(!page.contains("class=\"byline\""));
+        assert!(page.ends_with("<hr/>\n"));
+    }
+
+    #[test]
+    fn the_opening_does_not_say_where_the_article_was_saved_from() {
+        assert!(!opening_of(None, None, None).contains("Saved from"));
+    }
+
+    #[test]
+    fn the_closing_line_links_to_the_whole_address_and_shows_it_without_its_scheme() {
+        let line = closing("https://www.example.org/a/?b=1&c=2#top");
+        assert!(line.starts_with("<hr/>"));
+        assert!(line.contains("href=\"https://www.example.org/a/?b=1&amp;c=2#top\""));
+        assert!(line.contains(">example.org/a/?b=1&amp;c=2</a>"));
+    }
+
+    #[test]
+    fn a_long_address_is_cut_short_in_the_closing_line_and_kept_whole_in_its_link() {
+        let long = format!("https://example.org/{}", "tide/".repeat(40));
+        let line = closing(&long);
+        assert!(line.contains(&format!("href=\"{long}\"")));
+        assert!(line.contains("\u{2026}</a>"));
+        assert!(shown_address(&long).chars().count() == MAX_SHOWN_ADDRESS + 1);
     }
 }

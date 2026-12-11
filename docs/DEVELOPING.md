@@ -53,6 +53,10 @@ A script is one step per line: `tap LABEL`, `tap-id ACTION`, `tap-at X,Y`,
 `lifecycle foreground|background`, `wait MS`, `wait-idle [MS]`, and
 `expect-state ENDPOINT#JSON_POINTER JSON_VALUE` to check the app's typed
 state, and `notice TITLE` to raise a runtime notice the way a companion does.
+`keys TEXT` types on a connected keyboard and `key NAME` presses one key of
+it, such as `key escape` or `key alt+tab`. A key pressed with Alt or Command
+leaves that modifier held, which is what keeps the list of open applications
+up, and `release` lets go of it.
 `restart` stops the app and starts it again. A scenario set before it stays
 in force, because the reader the app comes back on is the same reader. A failing step
 reports the line and the reason and screenshots the panel first. Add `--ideal`
@@ -100,7 +104,9 @@ through the same hook command a coding agent runs. Run
 
 The reader's screen changes while this runs. A run takes about half an hour;
 `kobo session --device IP --wifi-always-on on` and `--hold MINUTES` keep the
-reader on Wi-Fi and awake for it.
+reader on Wi-Fi and awake for it. Setup no longer turns Wi-Fi always on, so turn
+it off again afterwards with `--wifi-always-on off` unless the reader should stay
+reachable.
 
 For the real panel:
 

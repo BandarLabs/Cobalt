@@ -6,9 +6,9 @@ use crate::{
     Emphasis, Failure, FieldKind, Fold, FontHandle, Freeform, Glyph, InlineFormula, LayoutIssue,
     LayoutIssueKind, NavBar, Node, NodeId, OptionRow, Overlay, OverlayKind, ParagraphPresentation,
     Percent, QuoteRole, RichTextSpan, Row, RowLead, RowState, Screen, ScreenAccent, ScreenBuilder,
-    SlotWidth, Space, StandardState, Tile, TilePicture, TileShape, TopBar, TransferFailure,
-    JOIN_WIFI, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHOICE_OPTIONS, MAX_COLUMNS, MAX_OPTIONS,
-    MAX_QUOTE_DEPTH, MAX_ROWS, MAX_SELECTION_ACTIONS, MAX_STEPS, MAX_TERMINAL_ROWS,
+    SlotWidth, Space, StandardState, TerminalLook, TerminalRun, Tile, TilePicture, TileShape,
+    TopBar, TransferFailure, JOIN_WIFI, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHOICE_OPTIONS, MAX_COLUMNS,
+    MAX_OPTIONS, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_SELECTION_ACTIONS, MAX_STEPS, MAX_TERMINAL_ROWS,
 };
 
 impl ScreenBuilder {
@@ -1455,6 +1455,75 @@ impl ScreenBuilder {
         self
     }
 
+    /// A picker beside the bottom band's control: the current value on a
+    /// control of its own, and the other values in a menu that opens above it
+    /// while `open`.
+    ///
+    /// For a list with two controls that belong together, such as what it
+    /// covers and the order it is in. A picker above the list took a row of
+    /// its own on every page for one choice made once; beside the band's
+    /// control it costs the list nothing. Call it after
+    /// [`Self::bottom_action`] or [`Self::bottom_action_marked`]: with no
+    /// control in the band to sit beside, it takes the band alone.
+    #[must_use]
+    pub fn bottom_picker<I, N, L>(
+        mut self,
+        name: impl AsRef<str>,
+        label: impl Into<String>,
+        open: bool,
+        selected: usize,
+        options: I,
+    ) -> Self
+    where
+        I: IntoIterator<Item = (N, L)>,
+        N: AsRef<str>,
+        L: Into<String>,
+    {
+        let name = name.as_ref().to_owned();
+        let label = label.into();
+        let options: Vec<(String, String)> = options
+            .into_iter()
+            .map(|(option, text)| (option.as_ref().to_owned(), text.into()))
+            .collect();
+        let current = options
+            .get(selected)
+            .map_or_else(|| label.clone(), |(_, text)| format!("{label}: {text}"));
+        let action = BarAction::new(self.register(&name), current);
+        // Sitting beside one control is the point; a nav bar this replaces,
+        // or a second control already there, is lost and has to be said.
+        let crowded = self.nav_bar.is_some()
+            || self
+                .bottom_action
+                .as_ref()
+                .is_some_and(|bottom| bottom.beside.is_some());
+        let bottom = match self.bottom_action.take() {
+            Some(first) => first.with_beside(action),
+            None => BottomAction::new(self.next_id(), action),
+        };
+        if crowded {
+            let id = bottom.id;
+            self.warnings.push(LayoutIssue {
+                severity: DiagnosticSeverity::Warning,
+                node: Some(id),
+                kind: LayoutIssueKind::CollectionTruncated {
+                    collection: "bottom bar",
+                    provided: 2,
+                    visible: 1,
+                },
+                rect: None,
+            });
+        }
+        self.bottom_action = Some(bottom);
+        self.nav_bar = None;
+        if open {
+            self.popover(&name, move |menu| {
+                menu.choose(label, options).chosen(selected)
+            })
+        } else {
+            self
+        }
+    }
+
     /// Adds a grid of tiles. Columns are chosen from the panel's physical
     /// width, so the author never picks a count that is wrong on some device.
     #[must_use]
@@ -2234,7 +2303,26 @@ impl ScreenBuilder {
     /// what size the rows should be before filling them, so that whatever is
     /// producing the text is told the same width the panel will show.
     #[must_use]
-    pub fn terminal<I, R>(mut self, rows: I, cursor: Option<Caret>) -> Self
+    pub fn terminal<I, R>(self, rows: I, cursor: Option<Caret>) -> Self
+    where
+        I: IntoIterator<Item = R>,
+        R: Into<String>,
+    {
+        self.terminal_in(rows, cursor, TerminalLook::Paper)
+    }
+
+    /// [`Self::terminal`] drawn in a look the owner chose: light characters
+    /// on dark, or on a colour reader sand or bottle green.
+    ///
+    /// For an owner who has asked for it, not as an application's look. The
+    /// rows, the cursor and the grid are exactly those of [`Self::terminal`],
+    /// so [`kobo_ui::terminal_grid_for`] measures every look the same. Offer
+    /// [`TerminalLook::Sand`] and [`TerminalLook::Green`] only where
+    /// [`crate::Context::panel_shows_colour`] says so: a greyscale reader draws
+    /// them as paper and dark. Needs a runtime of protocol
+    /// [`kobo_protocol::TERMINAL_LOOK_VERSION`]; an older one draws paper.
+    #[must_use]
+    pub fn terminal_in<I, R>(mut self, rows: I, cursor: Option<Caret>, look: TerminalLook) -> Self
     where
         I: IntoIterator<Item = R>,
         R: Into<String>,
@@ -2249,7 +2337,46 @@ impl ScreenBuilder {
         if source.next().is_some() {
             self.warn_limit(id, "terminal rows", MAX_TERMINAL_ROWS);
         }
-        self.nodes.push(Node::Terminal { id, rows, cursor });
+        self.nodes.push(Node::Terminal {
+            id,
+            rows,
+            cursor,
+            look,
+            styles: Vec::new(),
+        });
+        self
+    }
+
+    /// [`Self::terminal_in`] with the rows' styled runs: the colours, bold,
+    /// dim, underline and inverse the program in the terminal asked for.
+    ///
+    /// `styles` holds one list of runs per row, counted in columns. The
+    /// renderer draws the program's colours on a colour panel, pushed far
+    /// enough from their field to be read, and on a grey one turns a field
+    /// into the nearest grey and keeps letters ink or paper. Needs a runtime
+    /// of protocol [`kobo_protocol::TERMINAL_STYLE_VERSION`] from the first
+    /// release carrying it; an older one draws the rows plain.
+    #[must_use]
+    pub fn terminal_styled<I, R>(
+        mut self,
+        rows: I,
+        styles: Vec<Vec<TerminalRun>>,
+        cursor: Option<Caret>,
+        look: TerminalLook,
+    ) -> Self
+    where
+        I: IntoIterator<Item = R>,
+        R: Into<String>,
+    {
+        self = self.terminal_in(rows, cursor, look);
+        if let Some(Node::Terminal {
+            styles: slot, rows, ..
+        }) = self.nodes.last_mut()
+        {
+            let mut styles = styles;
+            styles.truncate(rows.len());
+            *slot = styles;
+        }
         self
     }
     /// A grid of buttons.

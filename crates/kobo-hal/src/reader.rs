@@ -35,6 +35,90 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+/// Where the firmware's own scripts tell the stock reader what the hardware
+/// did: a line for every battery, charger, cable, card and network event.
+pub const HARDWARE_STATUS: &str = "/tmp/nickel-hardware-status";
+
+/// How often the hardware reports nobody is reading are thrown away.
+const STATUS_DRAIN_EVERY: Duration = Duration::from_millis(500);
+
+/// Reads and throws away what the firmware's scripts report to the stock
+/// reader, for as long as the stock reader is stopped.
+///
+/// The reports go into a pipe only the stock reader reads. Each one is a
+/// shell the kernel's device manager starts, and a shell opening a pipe
+/// nobody reads waits until somebody does. With the stock reader stopped
+/// that is the whole of the session: a Clara BW five hours into one had four
+/// hundred of them waiting, one more for every battery reading, a little
+/// under one a minute while awake. A session used to end at every sleep, so
+/// the pile never grew far. A reader that sleeps where it is keeps one
+/// session for days, and the pile grows until the kernel will start nothing
+/// more.
+///
+/// Holding the pipe open for reading lets each of them write its line and
+/// exit, the ones already waiting included. Nothing is done with the lines:
+/// the session reads the battery and the cable itself. Dropped before the
+/// stock reader is started again, which then has the pipe to itself.
+#[derive(Debug)]
+pub struct StatusDrain {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StatusDrain {
+    /// Starts reading the firmware's pipe, or returns `None` where there is
+    /// none to read.
+    #[must_use]
+    pub fn start() -> Option<Self> {
+        Self::start_at(Path::new(HARDWARE_STATUS))
+    }
+
+    fn start_at(path: &Path) -> Option<Self> {
+        use std::io::Read as _;
+        use std::os::unix::fs::FileTypeExt as _;
+        // Only ever a pipe. A file of that name would be read to its end and
+        // nothing would be gained, and it is not this module's to empty.
+        if !fs::metadata(path).ok()?.file_type().is_fifo() {
+            return None;
+        }
+        // For writing as well as reading: the open then never waits for a
+        // writer, and the pipe never reads as closed between two of them.
+        let mut pipe = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .ok()?;
+        kobo_abi::set_nonblocking(&pipe).ok()?;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = std::sync::Arc::clone(&stop);
+        let worker = std::thread::Builder::new()
+            .name("status-drain".to_owned())
+            .spawn(move || {
+                let mut reports = [0_u8; 4096];
+                while !stopping.load(Ordering::Acquire) {
+                    match pipe.read(&mut reports) {
+                        Ok(read) if read > 0 => {}
+                        _ => sleep(STATUS_DRAIN_EVERY),
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            stop,
+            worker: Some(worker),
+        })
+    }
+}
+
+impl Drop for StatusDrain {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 /// The exact executable the stock reader runs as. Anything else is not the
 /// reader and is never signalled.
 pub const READER_EXECUTABLE: &str = "/usr/local/Kobo/nickel";
@@ -855,6 +939,59 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
+
+    #[test]
+    fn reports_to_a_stopped_reader_are_taken_and_dropped_until_it_is_started_again() {
+        use super::StatusDrain;
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let folder = std::env::temp_dir().join(format!("kobo-status-drain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).expect("a test folder");
+        let pipe = folder.join("hardware-status");
+        // A file of that name is left alone.
+        fs::write(&pipe, "not a pipe").expect("a file");
+        assert!(StatusDrain::start_at(&pipe).is_none());
+        fs::remove_file(&pipe).expect("the file goes");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo to run")
+            .success());
+        let drain = StatusDrain::start_at(&pipe).expect("a pipe to read");
+        // Far more than a pipe holds, the way a long session's reports are:
+        // each open and each write returns only because something reads.
+        let (done, finished) = std::sync::mpsc::channel();
+        let writing = pipe.clone();
+        std::thread::spawn(move || {
+            let line = [b'b'; 4096];
+            for _ in 0..20 {
+                let mut report = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&writing)
+                    .expect("the pipe to open");
+                report.write_all(&line).expect("the report to be taken");
+            }
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(30))
+            .expect("every report to be taken");
+        // Once it is dropped nothing reads the pipe, so it is the stock
+        // reader's alone again: an open that will not wait finds no reader.
+        drop(drain);
+        let do_not_wait = if cfg!(target_os = "linux") {
+            0o4000
+        } else {
+            0x0004
+        };
+        let alone = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(do_not_wait)
+            .open(&pipe);
+        assert!(alone.is_err(), "something still reads the pipe");
+        let _ = fs::remove_dir_all(&folder);
+    }
 
     /// Builds a fake `/proc` so discovery can be tested without a device.
     fn fake_proc(label: &str, entries: &[(i32, &str, &[&str])]) -> PathBuf {

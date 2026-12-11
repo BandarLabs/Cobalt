@@ -554,12 +554,31 @@ mod tests {
             Self { root }
         }
 
+        /// Writes the script from a child `/bin/sh` rather than from this
+        /// process. Tests run on several threads, and a child forked by one
+        /// while another holds the script open for writing keeps that
+        /// descriptor until it execs; running the script in that gap fails
+        /// with "Text file busy". A descriptor opened in a separate process
+        /// is never copied into this one's children.
         fn write(&self, name: &str, body: &str) -> String {
-            use std::os::unix::fs::PermissionsExt;
+            use std::io::Write as _;
             let path = self.root.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write script");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
-                .expect("make script executable");
+            let mut writer = std::process::Command::new("/bin/sh")
+                .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+                .arg(&path)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("start the script writer");
+            writer
+                .stdin
+                .take()
+                .expect("the writer's input")
+                .write_all(format!("#!/bin/sh\n{body}").as_bytes())
+                .expect("write script");
+            assert!(
+                writer.wait().expect("the script writer ends").success(),
+                "write script"
+            );
             path.display().to_string()
         }
     }

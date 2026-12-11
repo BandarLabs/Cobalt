@@ -48,6 +48,13 @@ const MTK_RADIO_NODE: &str = "/dev/stpbt";
 /// firmware configuration its first start under Nickel writes.
 const MTK_STATE_DIR: &str = "/data/misc/bluedroid";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(18);
+/// How long the `MediaTek` radio is given to report itself powered after it
+/// is asked. Measured on a Clara BW: about a second from a running service,
+/// about four when the service is started fresh.
+const MTK_POWER_SETTLE: Duration = Duration::from_secs(6);
+/// The vendor service and its helper, by the name the kernel gives each
+/// process. The helper does not stop when the service does.
+const MTK_PROCESSES: [&str; 2] = ["mtkbtd", "btservice"];
 
 /// Whether the kernel has registered `hci0`, the controller every backend
 /// below talks to.
@@ -172,6 +179,9 @@ fn select_backend(sys_root: &Path, mtk_markers: &[&Path]) -> Option<Backend> {
 struct MtkPrerequisites {
     radio_node: PathBuf,
     state_dir: PathBuf,
+    /// Where the running processes are listed, `/proc` on a reader.
+    processes: PathBuf,
+    settle: Duration,
 }
 
 impl MtkPrerequisites {
@@ -179,6 +189,8 @@ impl MtkPrerequisites {
         Self {
             radio_node: PathBuf::from(MTK_RADIO_NODE),
             state_dir: PathBuf::from(MTK_STATE_DIR),
+            processes: PathBuf::from("/proc"),
+            settle: MTK_POWER_SETTLE,
         }
     }
 
@@ -277,8 +289,7 @@ impl Bluetooth {
                 }
                 MTK_USED.store(true, Ordering::SeqCst);
                 let result = if enabled {
-                    self.dbus_call(MANAGER, &["com.kobo.bluetooth.BluedroidManager1.On"])
-                        .and_then(|_| self.set_dbus_power(true))
+                    self.mtk_power_on()
                 } else {
                     self.set_dbus_power(false).and_then(|_| {
                         self.dbus_call(MANAGER, &["com.kobo.bluetooth.BluedroidManager1.Off"])
@@ -292,6 +303,48 @@ impl Bluetooth {
             Backend::Bluetoothctl(_) => self
                 .ctl(&["power", if enabled { "on" } else { "off" }])
                 .map_or_else(DeviceResult::Failed, |_| self.state()),
+        }
+    }
+
+    /// Asks the `MediaTek` service for the radio, and starts the service
+    /// afresh once if the radio does not come on.
+    ///
+    /// A service that died while the radio was on leaves its helper running,
+    /// and from then on both requests answer success while the radio stays
+    /// off, however often they are repeated. Stopping the service and the
+    /// helper and asking again clears it: the request starts the service by
+    /// D-Bus activation and the radio is on about four seconds later. This
+    /// was measured on a Clara BW, where the state had been put down to the
+    /// radio starting only once per boot. A radio that is still off after
+    /// that is reported as off by the state read that follows.
+    fn mtk_power_on(&self) -> Result<String, DeviceError> {
+        let ask = || {
+            self.dbus_call(MANAGER, &["com.kobo.bluetooth.BluedroidManager1.On"])
+                .and_then(|_| self.set_dbus_power(true))
+        };
+        let answer = ask()?;
+        if self.powered_within(self.mtk.settle) {
+            return Ok(answer);
+        }
+        stop_processes(&self.mtk.processes, &MTK_PROCESSES);
+        let answer = ask()?;
+        let _ = self.powered_within(self.mtk.settle);
+        Ok(answer)
+    }
+
+    fn powered_within(&self, limit: Duration) -> bool {
+        let started = Instant::now();
+        loop {
+            if self
+                .dbus_property(ADAPTER, "org.bluez.Adapter1", "Powered")
+                .is_ok_and(|value| value.contains("boolean true"))
+            {
+                return true;
+            }
+            if started.elapsed() >= limit {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(250));
         }
     }
 
@@ -577,6 +630,52 @@ impl Bluetooth {
             })
             .collect()
     }
+}
+
+/// The processes listed under `processes` whose kernel name is one of
+/// `names`.
+fn processes_named(processes: &Path, names: &[&str]) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(processes) else {
+        return Vec::new();
+    };
+    let mut found: Vec<u32> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            std::fs::read_to_string(processes.join(pid.to_string()).join("comm"))
+                .is_ok_and(|comm| names.contains(&comm.trim_end()))
+        })
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+/// Asks each process named to stop, and makes any still running after two
+/// seconds stop.
+fn stop_processes(processes: &Path, names: &[&str]) {
+    let send = |signal: &str, pids: &[u32]| {
+        if pids.is_empty() {
+            return;
+        }
+        let mut command = Command::new("kill");
+        command
+            .arg(signal)
+            .args(pids.iter().map(u32::to_string))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _ = command.status();
+    };
+    send("-TERM", &processes_named(processes, names));
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(2) {
+        if processes_named(processes, names).is_empty() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    send("-KILL", &processes_named(processes, names));
+    thread::sleep(Duration::from_millis(200));
 }
 
 /// True when safe hand-back to Nickel requires a clean reboot.
@@ -995,8 +1094,68 @@ mod tests {
             mtk: MtkPrerequisites {
                 radio_node: root.join("stpbt"),
                 state_dir: root.join("bluedroid"),
+                processes: root.join("proc"),
+                settle: std::time::Duration::from_millis(300),
             },
         }
+    }
+
+    /// A stand-in for the D-Bus tool, speaking for a `MediaTek` service whose
+    /// radio comes on only from the second time it is asked: the service
+    /// that died with its helper still running. Every request is logged.
+    #[cfg(unix)]
+    fn stale_service(root: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let tool = root.join("dbus-send");
+        let script = format!(
+            "#!/bin/sh\nr='{}'\necho \"$*\" >> \"$r/calls\"\ncase \"$*\" in\n*BluedroidManager1.On*) echo x >> \"$r/asked\"; [ $(wc -l < \"$r/asked\") -ge 2 ] && : > \"$r/powered\" ;;\n*Properties.Get*Powered*) if [ -e \"$r/powered\" ]; then echo 'variant boolean true'; else echo 'variant boolean false'; fi ;;\n*NameHasOwner*) echo 'boolean true' ;;\n*GetManagedObjects*) echo 'array [ ]' ;;\nesac\nexit 0\n",
+            root.display()
+        );
+        fs::write(&tool, script).expect("the stand-in tool");
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("executable");
+        tool
+    }
+
+    /// The vendor service and its helper are found by the name the kernel
+    /// gives them, and nothing else is.
+    #[test]
+    fn the_vendor_service_and_its_helper_are_found_by_name() {
+        let root = root("mtk-processes");
+        for (pid, name) in [
+            ("2147483001", "mtkbtd\n"),
+            ("2147483002", "btservice\n"),
+            ("2147483003", "nickel\n"),
+            ("self", "mtkbtd\n"),
+        ] {
+            fs::create_dir_all(root.join(pid)).expect("a process");
+            fs::write(root.join(pid).join("comm"), name).expect("its name");
+        }
+        assert_eq!(
+            super::processes_named(&root, &super::MTK_PROCESSES),
+            vec![2_147_483_001, 2_147_483_002]
+        );
+    }
+
+    /// A service that answers success while its radio stays off is started
+    /// afresh once, and the radio that then comes on is reported on.
+    #[cfg(unix)]
+    #[test]
+    fn a_radio_that_does_not_come_on_is_asked_again_after_its_service_is_restarted() {
+        let root = root("mtk-stale");
+        fs::write(root.join("stpbt"), b"").expect("the radio node");
+        fs::create_dir_all(root.join("bluedroid")).expect("the state directory");
+        let mut bluetooth = mtk_backend(&root);
+        bluetooth.backend = Backend::Dbus {
+            tool: stale_service(&root),
+            bus: MTK_BUS,
+            mtk: true,
+        };
+        assert!(matches!(
+            bluetooth.set_enabled(true),
+            DeviceResult::Bluetooth { enabled: true, .. }
+        ));
+        let calls = fs::read_to_string(root.join("calls")).expect("the log");
+        assert_eq!(calls.matches("BluedroidManager1.On").count(), 2, "{calls}");
     }
 
     /// Powering the `MediaTek` chip through its service before Nickel has

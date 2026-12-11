@@ -28,16 +28,20 @@ Write on a quiet page with a Bluetooth keyboard or the keys on the panel.
   type returns to the page being written.
 - The word count at the foot of the page updates when a paragraph ends, not
   while you type.
-- A draft is named by its first words. There is nothing to name or save.
+- A draft is named by its first words, so there is nothing to name or save.
+  **Rename** in a draft's menu on the list gives it a name of your own,
+  which stays when the first line changes.
 - Words are saved at the end of each word, and when the cover closes. If the
   battery dies mid-word, that word is what is lost.
 - Draft opens on the draft you left open.
 - The page, the list and the keys are set for a reader upright or on its
   side. A reader that can tell which way up it is turns them by being
   turned, and lying flat on a table changes nothing. On a reader that cannot
-  tell, **Turn sideways** in the menu does it. The switch is in the menu only, so nothing about it is on the page
-  while you write, and it leaves the menu once the reader has shown it can
-  turn the page itself.
+  tell, **Turn sideways** in the menu does it, and once sideways **Turn the
+  other way** lays the page on its other side, for a stand or case that holds
+  the reader that way. Draft remembers both. The switches are in the menu
+  only, so nothing about them is on the page while you write, and they leave
+  the menu once the reader has shown it can turn the page itself.
 - **Larger text** and **Smaller text** set the size of the page without
   changing the rest of Cobalt.
 - **Hide keys** puts the drawn keys away. The first key from a connected
@@ -57,6 +61,9 @@ A keyboard that has gone to sleep is reconnected from the same screen.
 | Page Up, Page Down | Reads back and forward a page |
 | Escape | Leaves the page for the list of drafts |
 
+Alt or Command with Tab moves between open apps and Command with H goes to
+the home screen, as they do everywhere in Cobalt.
+
 Holding a key does not repeat it, except Backspace: the panel draws a few
 letters a second and a held key sends thirty.
 
@@ -71,15 +78,18 @@ keyboard screen says so when it applies.
 ## Copy a draft to your computer
 
 **Copy to computer**, in the page's menu and in each draft's menu on the
-list, saves a plain text copy and offers it to your paired computer. On the
-computer:
+list, saves a plain text copy. With Cobalt 0.3.56 or later the copy is also
+put in the `Cobalt/Draft` folder on the reader, so it is there when you
+connect the reader to a computer by USB. A paired computer can also receive
+it over Wi-Fi:
 
 ```sh
 kobo export --app draft --device reader.local --out "$HOME/Documents"
 ```
 
 The file is named after the draft and has a blank line between paragraphs.
-The draft stays on the reader.
+A copy never replaces an earlier one with different words; it takes the
+next name, such as `Letter 2.txt`. The draft stays on the reader.
 
 ## Limits
 

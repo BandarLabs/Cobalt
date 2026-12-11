@@ -52,9 +52,22 @@ const COPY_PATIENCE: Duration = Duration::from_secs(120);
 /// anyway.
 const LEAST_COPY: Duration = Duration::from_secs(10);
 
-/// A delivery that started this long ago and never finished was a process
-/// that died, and its claim on the queue is let go.
-const STALE_CLAIM: Duration = Duration::from_secs(15 * 60);
+/// The longest one sync may send for, which is also the longest a claim on
+/// the queue is held. A connection that has gone quiet must not hold the
+/// queue for ever, and a library's worth of books is a cable's job anyway.
+const LONGEST_SYNC: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// How long past its own patience a claim is still honoured. A copy is cut
+/// off at the patience, but closing the connection and writing the history
+/// take a little longer, and a claim let go a moment early is a book sent
+/// twice.
+const CLAIM_MARGIN: Duration = Duration::from_secs(5 * 60);
+
+/// How long a claim from a companion that wrote no expiry into it is
+/// honoured. Such a companion may still be running a batch as long as
+/// [`LONGEST_SYNC`], for instance the old watcher left running through an
+/// update, so its claim is trusted for that long and not for less.
+const UNMARKED_CLAIM: Duration = Duration::from_secs(2 * 60 * 60 + 5 * 60);
 
 /// An article ready to go to a reader.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -65,6 +78,8 @@ pub struct Article {
     /// The file name it is saved under, before any number a clash adds.
     pub file_name: String,
     pub epub: Vec<u8>,
+    /// The page it was made from, kept so the history can link back to it.
+    pub url: Option<String>,
 }
 
 /// What a thing in the queue is, which decides the folder it lands in on
@@ -116,6 +131,7 @@ impl Held {
 pub struct Parcel {
     pub title: String,
     pub site: Option<String>,
+    pub url: Option<String>,
     pub file_name: String,
     pub held: Held,
     pub bytes: Vec<u8>,
@@ -128,6 +144,7 @@ impl Parcel {
             site: self.site,
             file_name: self.file_name,
             epub: self.bytes,
+            url: self.url,
         }
     }
 }
@@ -154,10 +171,28 @@ impl Reader {
 pub enum Saved {
     /// Saved under this name and announced.
     New(String),
-    /// The reader already had this article, under this name, so nothing was
-    /// saved or announced. The same page clipped again, or reached under
-    /// another address, is the same article and not a second copy.
+    /// The reader had an older copy under this name, and it was replaced with
+    /// this one and announced again.
+    ///
+    /// A page changes after it is first clipped, and the clipper gets better
+    /// at reading pages, so sending one again is a request for the copy as it
+    /// is now. Keeping the old one, as the reader once did, left the owner no
+    /// way to get the new one short of deleting the old by hand. The name is
+    /// kept, so the shelf and anything else that knows the file by its path
+    /// still finds it.
+    Updated(String),
+    /// The reader already had exactly this, under this name, so nothing was
+    /// saved or announced.
     Already(String),
+}
+
+impl Saved {
+    /// Whether something was written to the reader, a new file or a newer
+    /// copy over an old one.
+    #[must_use]
+    pub fn wrote(&self) -> bool {
+        !matches!(self, Self::Already(_))
+    }
 }
 
 /// Why an article did not land.
@@ -172,9 +207,11 @@ pub enum Missed {
 
 /// Copies one article to `reader` and announces it there.
 ///
-/// Returns the name it was saved under on the reader, which is the title's
-/// file name or the first numbered one free, so an article never replaces
-/// another with the same title.
+/// Returns the name it was saved under on the reader. An article the reader
+/// already has, found by the identifier every clip of one page carries, is
+/// replaced in place under the name it had. Anything else takes the title's
+/// file name or the first numbered one free, so an article never replaces a
+/// different one that happens to share its title.
 ///
 /// The copy is given at most `patience`, so a sync with a deadline ends by
 /// it rather than one copy past it.
@@ -201,7 +238,9 @@ pub(crate) fn deliver_to_folders(
         .and_then(|()| fs::create_dir_all(inbox))
         .map_err(|error| format!("could not make the articles folder: {error}"))?;
     if let Some(mark) = identity_of(&article.epub) {
-        let held = fs::read_dir(&folder)
+        // In name order, the order the reader's shell lists them in, so the
+        // simulator replaces the same copy the reader would.
+        let mut held: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(&folder)
             .into_iter()
             .flatten()
             .flatten()
@@ -210,12 +249,25 @@ pub(crate) fn deliver_to_folders(
                 path.extension()
                     .is_some_and(|extension| extension == "epub")
             })
-            .find(|path| fs::read(path).is_ok_and(|bytes| contains(&bytes, mark.as_bytes())));
-        if let Some(held) = held {
-            let name = held
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned());
-            return Ok(Saved::Already(name.unwrap_or_default()));
+            .filter_map(|path| {
+                let bytes = fs::read(&path).ok()?;
+                contains(&bytes, mark.as_bytes()).then_some((path, bytes))
+            })
+            .collect();
+        held.sort_by(|one, other| one.0.cmp(&other.0));
+        let name_of = |path: &Path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        if let Some((same, _)) = held.iter().find(|(_, bytes)| *bytes == article.epub) {
+            return Ok(Saved::Already(name_of(same)));
+        }
+        if let Some((older, _)) = held.first() {
+            replace(older, &article.epub, "article")?;
+            let name = name_of(older);
+            announce(inbox, "clip", &notice(article, &name), "article")?;
+            return Ok(Saved::Updated(name));
         }
     }
     let name = place(
@@ -264,6 +316,23 @@ pub(crate) fn place(
     };
     let _ = fs::remove_file(&partial);
     Ok(name)
+}
+
+/// Puts `bytes` in place of the file at `path`, which keeps its name.
+///
+/// Written under a hidden name beside it and renamed over it, so anything
+/// reading the folder sees the old file or the new one and never half of
+/// either. `what` is the thing being saved, for the sentence a failure is
+/// reported in.
+pub(crate) fn replace(path: &Path, bytes: &[u8], what: &str) -> Result<(), String> {
+    let folder = path.parent().unwrap_or_else(|| Path::new("."));
+    let partial = folder.join(format!(".{}.writing", unique()));
+    fs::write(&partial, bytes)
+        .and_then(|()| fs::rename(&partial, path))
+        .map_err(|error| {
+            let _ = fs::remove_file(&partial);
+            format!("could not replace the {what}: {error}")
+        })
 }
 
 /// Drops a notice record into `inbox`, so the reader says `what` arrived.
@@ -326,9 +395,10 @@ fn deliver_to_device(host: &str, article: &Article, patience: Duration) -> Resul
 /// What the reader at `host` did with `what`, from what its script said.
 ///
 /// The script's last word is the only thing believed: `saved=` once the file
-/// and its notice are both in place, `already=` when it found the copy it
-/// had. Anything else is a miss, and which kind decides whether trying again
-/// later can help.
+/// and its notice are both in place, `updated=` once a newer copy and its
+/// notice have replaced an older one, `already=` when it found exactly this
+/// copy there. Anything else is a miss, and which kind decides whether trying
+/// again later can help.
 pub(crate) fn taken(
     host: &str,
     output: &super::RemoteShellOutput,
@@ -338,6 +408,9 @@ pub(crate) fn taken(
     if output.status.success() {
         if let Some(name) = said.lines().find_map(|line| line.strip_prefix("saved=")) {
             return Ok(Saved::New(name.to_owned()));
+        }
+        if let Some(name) = said.lines().find_map(|line| line.strip_prefix("updated=")) {
+            return Ok(Saved::Updated(name.to_owned()));
         }
         if let Some(name) = said.lines().find_map(|line| line.strip_prefix("already=")) {
             return Ok(Saved::Already(name.to_owned()));
@@ -361,31 +434,58 @@ pub(crate) fn taken(
 /// Every value travels base64 encoded in a quoted here-document or argument,
 /// so no byte of a title is ever read by the reader's shell. The book is
 /// written under a hidden name and moved into place, so Books never lists
-/// half of one, and the notice follows only once the book is there. A book
-/// already on the shelf, archived or not, is found by its identifier first
-/// and nothing is written.
+/// half of one, and the notice follows only once the book is there.
+///
+/// A copy already on the shelf, archived or not, is found by its identifier
+/// first. One with exactly these bytes, found by its hash, means there is
+/// nothing to write. Otherwise the first copy in name order is replaced in
+/// place and keeps its name, and any older duplicates beside it are left
+/// alone, because they are the owner's files and not this script's to take.
 pub(crate) fn device_script(article: &Article) -> String {
     let mark = super::base64_encode(identity_of(&article.epub).unwrap_or_default().as_bytes());
     let (before, after) = notice_halves(article);
     format!(
         "{opening}\
          mark=$(printf '%s' '{mark}' | base64 -d)\n\
+         digest='{digest}'\n\
+         older=''\n\
          if [ -n \"$mark\" ]; then\n\
          for held in \"$dir\"/*.epub; do\n\
-         if [ -f \"$held\" ] && grep -qF -- \"$mark\" \"$held\"; then printf 'already=%s\\n' \"${{held##*/}}\"; exit 0; fi\n\
+         [ -f \"$held\" ] && grep -qF -- \"$mark\" \"$held\" || continue\n\
+         set -- $(sha256sum < \"$held\")\n\
+         if [ \"$1\" = \"$digest\" ]; then printf 'already=%s\\n' \"${{held##*/}}\"; exit 0; fi\n\
+         [ -n \"$older\" ] || older=\"$held\"\n\
          done\n\
          fi\n\
          partial=\"$dir/.clip-$$.writing\"\n\
          base64 -d > \"$partial\" <<'KOBO_ARTICLE'\n\
          {epub}\n\
          KOBO_ARTICLE\n\
-         {settling}{announcing}",
+         if [ -n \"$older\" ]; then\n\
+         {replacing}\
+         else\n\
+         {settling}\
+         fi\n\
+         {announcing}",
         opening = opening_script(DEVICE_ARTICLES, stem_of(&article.file_name)),
+        digest = crate::sha256::hex_digest(&article.epub),
         epub = super::base64_encode(&article.epub),
+        replacing = REPLACING_SCRIPT,
         settling = settling_script(".epub"),
         announcing = announcing_script("clip", &before, &after),
     )
 }
+
+/// The lines that move a finished `$partial` over the file at `$older`,
+/// leaving its name in `$name` and `updated` in `$said`.
+///
+/// A rename over a file replaces it in one step, so Books lists the old copy
+/// or the new one, whole, at every moment. The partial is taken away again if the
+/// move fails, so a failed update leaves the card as it was.
+pub(crate) const REPLACING_SCRIPT: &str = "name=\"${older##*/}\"\n\
+     if ! mv -f \"$partial\" \"$older\"; then rm -f \"$partial\"; exit 1; fi\n\
+     sync\n\
+     said=updated\n";
 
 /// How a script that saves into `dir` on the reader begins: the folder and
 /// the inbox made, and `$stem` holding the name to save under.
@@ -406,7 +506,7 @@ pub(crate) fn opening_script(dir: &str, stem: &str) -> String {
 
 /// The lines that move a finished `$partial` into `$dir` as `$stem` and
 /// `suffix`, or under the first numbered name that is free, leaving the name
-/// it took in `$name`.
+/// it took in `$name` and `saved` in `$said`.
 ///
 /// Looking for a free name and then moving onto it leaves a moment between
 /// the two, and two sends that finish in it both find the same name free:
@@ -433,11 +533,14 @@ pub(crate) fn settling_script(suffix: &str) -> String {
          name=\"$stem ($n){suffix}\"; n=$((n + 1))\n\
          done\n\
          if ! mv -f \"$partial\" \"$dir/$name\"; then rm -f \"$dir/$name\"; exit 1; fi\n\
-         sync\n"
+         sync\n\
+         said=saved\n"
     )
 }
 
-/// The lines that announce `$name` and report it saved, which end a script.
+/// The lines that announce `$name` and report it as `$said`, which end a
+/// script. `$said` is `saved` for a new file and `updated` for one that
+/// replaced an older copy, set by whichever of the two moves put it there.
 ///
 /// `before` and `after` are the notice record either side of the name, which
 /// only the reader knows once it has found a free one. The record is moved
@@ -448,7 +551,7 @@ pub(crate) fn announcing_script(tag: &str, before: &str, after: &str) -> String 
          {{ printf '%s' '{before}' | base64 -d; printf '%s' \"$name\"; printf '%s' '{after}' | base64 -d; }} > \"$record\"\n\
          mv \"$record\" \"$inbox/{tag}-$(date +%s)-$$.json\"\n\
          sync\n\
-         printf 'saved=%s\\n' \"$name\"\n",
+         printf '%s=%s\\n' \"$said\" \"$name\"\n",
         before = super::base64_encode(before.as_bytes()),
         after = super::base64_encode(after.as_bytes()),
     )
@@ -553,6 +656,11 @@ pub struct Waiting {
     pub reader: Option<String>,
     /// The SHA-256 of a book, so the same file sent twice waits once.
     pub(crate) digest: Option<String>,
+    /// The page an article was made from.
+    pub url: Option<String>,
+    /// The version of the kobo that put it in the queue. None for one kept
+    /// before queued things said so.
+    pub(crate) written_by: Option<String>,
 }
 
 impl Waiting {
@@ -589,17 +697,29 @@ impl Waiting {
         if let Some(digest) = &self.digest {
             record = record.set("sha256", digest.as_str());
         }
+        if let Some(url) = &self.url {
+            record = record.set("url", url.as_str());
+        }
+        if let Some(version) = &self.written_by {
+            record = record.set("written_by", version.as_str());
+        }
         record.build().to_json()
     }
 }
 
-/// Puts an article in the queue.
+/// Puts an article in the queue, for the saved reader whose serial is
+/// `reader`, or for whichever reader syncs next when it is `None`.
 ///
 /// The book is written first and its record second, and the queue reads
 /// only records, so an article half written when the computer went to sleep
 /// is never sent.
-pub fn enqueue(queue: &Path, article: &Article) -> Result<Waiting, String> {
-    fs::create_dir_all(queue)
+///
+/// The reader is kept because `--later` with a named reader is a promise
+/// about where the article lands. Queued without it, the article was handed
+/// to the first reader that synced, which in a house with two readers is
+/// often the other one, and nothing said so.
+pub fn enqueue(queue: &Path, article: &Article, reader: Option<&str>) -> Result<Waiting, String> {
+    make_private_folder(queue)
         .map_err(|error| format!("could not make the queue at {}: {error}", queue.display()))?;
     let waiting = Waiting {
         id: unique(),
@@ -608,8 +728,15 @@ pub fn enqueue(queue: &Path, article: &Article) -> Result<Waiting, String> {
         file_name: article.file_name.clone(),
         held: Held::Article,
         bytes: u64::try_from(article.epub.len()).unwrap_or(u64::MAX),
-        reader: None,
+        reader: reader.map(str::to_owned),
         digest: None,
+        // The queue keeps the address as the history does: the query the
+        // page may need, never a login or a fragment.
+        url: article
+            .url
+            .as_deref()
+            .map(crate::sent_history::kept_address),
+        written_by: Some(VERSION.to_owned()),
     };
     write_whole(&waiting.file(queue), &article.epub)?;
     write_whole(
@@ -656,7 +783,7 @@ pub enum Kept {
 /// window twice is a doubt about whether the first one took, not a wish for
 /// two.
 pub fn enqueue_book(queue: &Path, book: KeptBook<'_>) -> Result<Kept, String> {
-    fs::create_dir_all(queue)
+    make_private_folder(queue)
         .map_err(|error| format!("could not make the queue at {}: {error}", queue.display()))?;
     let held = waiting(queue);
     if let Some(same) = held.iter().find(|waiting| {
@@ -685,11 +812,14 @@ pub fn enqueue_book(queue: &Path, book: KeptBook<'_>) -> Result<Kept, String> {
         bytes: book.bytes,
         reader: book.reader.map(str::to_owned),
         digest: Some(book.digest.to_owned()),
+        url: None,
+        written_by: Some(VERSION.to_owned()),
     };
     let file = waiting.file(queue);
     let partial = file.with_extension("writing");
     fs::copy(book.source, &partial)
-        .and_then(|_| fs::rename(&partial, &file))
+        .and_then(|_| close_to_others(&partial))
+        .and_then(|()| fs::rename(&partial, &file))
         .map_err(|error| {
             let _ = fs::remove_file(&partial);
             format!(
@@ -706,7 +836,7 @@ pub fn enqueue_book(queue: &Path, book: KeptBook<'_>) -> Result<Kept, String> {
 
 fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let partial = path.with_extension("writing");
-    let written = fs::File::create(&partial)
+    let written = create_private(&partial)
         .and_then(|mut file| {
             file.write_all(bytes)?;
             file.sync_all()
@@ -744,6 +874,8 @@ pub fn waiting(queue: &Path) -> Vec<Waiting> {
                 bytes: 0,
                 reader: text("reader"),
                 digest: text("sha256"),
+                url: text("url"),
+                written_by: text("written_by"),
             };
             // A record without its file is a write that never finished, or
             // one whose file somebody took away; either way there is
@@ -755,25 +887,33 @@ pub fn waiting(queue: &Path) -> Vec<Waiting> {
             Some(waiting)
         })
         .collect();
-    found.sort_by_key(|waiting| {
-        let millis: u128 = waiting
-            .id
-            .split('-')
-            .next()
-            .and_then(|stamp| stamp.parse().ok())
-            .unwrap_or(0);
-        (millis, waiting.id.clone())
-    });
+    found.sort_by_key(|waiting| queue_order(&waiting.id));
     found
 }
 
-fn load(queue: &Path, waiting: &Waiting) -> Option<Parcel> {
-    Some(Parcel {
+/// Where an item stands in the queue: when it was queued, then by which
+/// process, then which of that process's items it was, all as numbers.
+///
+/// Compared as text, the count put the tenth item of a millisecond before the
+/// ninth, so two articles sent together could arrive the other way round.
+fn queue_order(id: &str) -> (u128, u128, u128, String) {
+    let mut parts = id.split('-').map(|part| part.parse().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        id.to_owned(),
+    )
+}
+
+fn load(queue: &Path, waiting: &Waiting) -> std::io::Result<Parcel> {
+    Ok(Parcel {
         title: waiting.title.clone(),
         site: waiting.site.clone(),
+        url: waiting.url.clone(),
         file_name: waiting.file_name.clone(),
         held: waiting.held,
-        bytes: fs::read(waiting.file(queue)).ok()?,
+        bytes: fs::read(waiting.file(queue))?,
     })
 }
 
@@ -790,7 +930,8 @@ fn forget(queue: &Path, waiting: &Waiting) {
 /// one half way to the reader, and taking its file from under the copy would
 /// leave the reader with a book this computer says it never sent.
 pub fn remove(queue: &Path, id: &str) -> Result<bool, String> {
-    let Some(_claim) = Claim::take(queue) else {
+    // Taking two files away is a moment's work; a minute is plenty.
+    let Some(_claim) = Claim::take(queue, Duration::from_secs(60)) else {
         return Err(
             "A delivery to your Kobo is under way. Remove it when that has finished.".to_owned(),
         );
@@ -805,17 +946,27 @@ pub fn remove(queue: &Path, id: &str) -> Result<bool, String> {
 /// What a sync did.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Report {
-    /// The titles that landed, in the order they went.
+    /// The titles that landed, in the order they went, counting a newer copy
+    /// that replaced an older one: the reader has something it did not have,
+    /// and Books lists the card again for it.
     pub delivered: Vec<String>,
     /// How many of those were books and not articles.
     pub books: usize,
+    /// The queue entries that replaced an older copy on the reader. Each is
+    /// in `delivered` as well.
+    pub updated: Vec<String>,
     /// The queue entries the reader already had, which were let go.
     pub already: Vec<String>,
     /// How many are still waiting.
     pub waiting: usize,
     /// How many of those are waiting for a different reader than this one,
-    /// which is not a problem and is not reported as one.
+    /// or for a newer kobo than this one, neither of which is a problem or
+    /// reported as one.
     pub elsewhere: usize,
+    /// How many of those were sent to a reader by name and waited because
+    /// this reader was not asked who it is. It may be the very reader they
+    /// are for, so they are owed here and not counted as elsewhere.
+    pub unconfirmed: usize,
     /// Why some were not delivered, in words for the owner.
     pub problem: Option<String>,
     /// What the connection itself said, for `kobo clip sync` to print under
@@ -856,6 +1007,28 @@ impl Report {
     }
 }
 
+/// This kobo's version, as each thing it puts in the queue records it.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Whether this kobo may send `entry` at all, whichever reader it reaches.
+///
+/// A window that stays open through an update keeps running the kobo it
+/// came with, and both it and the newer kobo the update put in place work the
+/// same queue. The older one sends a thing as its own version knows how, and
+/// that is not always what the newer one promised when it kept it. An older
+/// window once took a batch of articles kept to replace the copies on the
+/// reader, found those copies there, and let every one of them go as already
+/// delivered, so none arrived. A thing kept by a newer kobo is left for one
+/// that knows what it meant. A version that does not read is newer than any
+/// this kobo knows of. Things kept before records said who kept them are
+/// sent as they always were.
+fn sendable_here(entry: &Waiting) -> bool {
+    entry
+        .written_by
+        .as_deref()
+        .is_none_or(|writer| kobo_app_store::cobalt_version_at_least(VERSION, writer))
+}
+
 /// Which of the things waiting a sync may take.
 ///
 /// A thing sent to a named reader goes only to that one. With two readers in
@@ -867,16 +1040,19 @@ impl Report {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Addressed<'a> {
     /// The serial of the reader being sent to, when it is known. Without it
-    /// nothing can be told apart and everything goes, which is what naming
-    /// an address by hand has always meant.
+    /// this reader could be any of them, so it takes only what was sent to
+    /// no reader by name.
     pub serial: Option<&'a str>,
     /// Whether this reader also takes what was sent to no reader by name.
     pub unnamed: bool,
 }
 
 impl Addressed<'_> {
-    /// Everything, whoever it was for.
-    pub const ANYONE: Self = Self {
+    /// A reader nobody asked who it is: it takes everything that was sent to
+    /// no reader by name. Only the tests send this way now, since a clip
+    /// names the reader it was sent to whenever the owner named one.
+    #[cfg(test)]
+    pub const UNASKED: Self = Self {
         serial: None,
         unnamed: true,
     };
@@ -884,11 +1060,19 @@ impl Addressed<'_> {
     fn takes(self, entry: &Waiting) -> bool {
         match (entry.reader.as_deref(), self.serial) {
             (None, _) => self.unnamed,
-            (Some(_), None) => true,
+            // A book for the reader in the study, sent to whichever reader
+            // an article was going to, would land on the wrong one and then
+            // be forgotten here, so nobody would ever find the mistake. It
+            // waits for a send that knows which reader it has reached.
+            (Some(_), None) => false,
             (Some(wanted), Some(this)) => wanted == this,
         }
     }
 }
+
+/// Why a book sent to one reader by name was not sent to the one reached.
+pub const UNCONFIRMED: &str =
+    "Books sent to a particular reader wait for it, and this one could not be asked which reader it is.";
 
 /// Sends what is waiting and addressed to `reader`, articles first and each
 /// kind oldest first, until `patience` runs out or the reader stops
@@ -925,7 +1109,7 @@ pub fn patience_for_all(waiting: &[Waiting]) -> Duration {
             Held::Book => crate::books::patience_for(entry.bytes),
         })
         .sum();
-    whole.clamp(COPY_PATIENCE, Duration::from_secs(2 * 60 * 60))
+    whole.clamp(COPY_PATIENCE, LONGEST_SYNC)
 }
 
 /// Copies one thing from the queue to `reader`, by the copy its kind uses.
@@ -936,12 +1120,13 @@ fn deliver_parcel(reader: &Reader, parcel: &Parcel, patience: Duration) -> Resul
     }
 }
 
+#[cfg(test)]
 pub(crate) fn sync_with(
     queue: &Path,
     patience: Duration,
     send: impl FnMut(&Parcel, Duration) -> Result<Saved, Missed>,
 ) -> Report {
-    sync_only(queue, patience, Addressed::ANYONE, send)
+    sync_only(queue, patience, Addressed::UNASKED, send)
 }
 
 /// The order a sync sends in: articles before books, and each oldest first.
@@ -962,7 +1147,7 @@ pub(crate) fn sync_only(
     addressed: Addressed<'_>,
     mut send: impl FnMut(&Parcel, Duration) -> Result<Saved, Missed>,
 ) -> Report {
-    let Some(_claim) = Claim::take(queue) else {
+    let Some(_claim) = Claim::take(queue, patience.saturating_add(CLAIM_MARGIN)) else {
         return Report {
             waiting: waiting(queue).len(),
             problem: Some("Another delivery from this computer is under way.".to_owned()),
@@ -974,8 +1159,16 @@ pub(crate) fn sync_only(
     let queued = in_sending_order(waiting(queue));
     let mut left = queued.len();
     for entry in &queued {
-        if !addressed.takes(entry) {
+        if !sendable_here(entry) {
             report.elsewhere += 1;
+            continue;
+        }
+        if !addressed.takes(entry) {
+            if entry.reader.is_some() && addressed.serial.is_none() {
+                report.unconfirmed += 1;
+            } else {
+                report.elsewhere += 1;
+            }
             continue;
         }
         let time_left = patience.saturating_sub(started.elapsed());
@@ -989,23 +1182,51 @@ pub(crate) fn sync_only(
         if entry.held == Held::Book && crate::books::copy_time(entry.bytes) > time_left {
             continue;
         }
-        let Some(parcel) = load(queue, entry) else {
+        let parcel = match load(queue, entry) {
+            Ok(parcel) => parcel,
             // A record without its file cannot ever be sent.
-            forget(queue, entry);
-            left -= 1;
-            continue;
-        };
-        match send(&parcel, time_left) {
-            Ok(Saved::New(_)) => {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 forget(queue, entry);
                 left -= 1;
+                continue;
+            }
+            // Anything else may pass, such as a disk that is busy or a file
+            // another program has open, and the kept copy is the only one
+            // there may be. Forgotten here, it would be gone while the
+            // owner was told the queue was sent.
+            Err(error) => {
+                report.problem = Some(format!(
+                    "{} waiting for your Kobo could not be read on this computer, and is kept.",
+                    match entry.held {
+                        Held::Article => "An article",
+                        Held::Book => "A book",
+                    }
+                ));
+                report.detail = Some(format!("{}: {error}", entry.file(queue).display()));
+                continue;
+            }
+        };
+        match send(&parcel, time_left) {
+            Ok(saved @ (Saved::New(_) | Saved::Updated(_))) => {
+                forget(queue, entry);
+                left -= 1;
+                let updated = matches!(saved, Saved::Updated(_));
+                note_sent(
+                    queue,
+                    entry,
+                    updated.then_some("It was updated on your Kobo."),
+                );
                 report.delivered.push(entry.title.clone());
                 report.books += usize::from(entry.held == Held::Book);
+                if updated {
+                    report.updated.push(entry.id.clone());
+                }
             }
             // Not an arrival, so not counted as one.
             Ok(Saved::Already(_)) => {
                 forget(queue, entry);
                 left -= 1;
+                note_sent(queue, entry, Some("It was already on your Kobo."));
                 report.already.push(entry.id.clone());
             }
             Err(Missed::Away(reason)) => {
@@ -1038,15 +1259,28 @@ pub const AWAY: &str = "Your Kobo did not answer. It may be asleep or away from 
 /// owner, or a browser notification, is waiting on it.
 const SEND_PATIENCE: Duration = Duration::from_secs(60);
 
+/// Writes a landing into the history the Send page shows.
+fn note_sent(queue: &Path, entry: &Waiting, note: Option<&str>) {
+    use crate::sent_history::{record, Entry, Outcome};
+    let mut sent = Entry::now(&entry.title, entry.held.word(), Outcome::Sent);
+    sent.url.clone_from(&entry.url);
+    sent.site.clone_from(&entry.site);
+    sent.note = note.map(str::to_owned);
+    record(queue, &sent);
+}
+
 /// Where one clip ended up.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Landing {
     /// On the reader. `also` counts articles that had been waiting and went
-    /// with it. `already` is an article the reader had before this clip.
+    /// with it. `already` is an article the reader had exactly as it is, so
+    /// nothing was written. `updated` is one the reader had an older copy of,
+    /// which this clip replaced.
     Landed {
         reader: String,
         also: usize,
         already: bool,
+        updated: bool,
     },
     /// Kept on this computer for the next sync, and why.
     Waiting { why: String },
@@ -1058,26 +1292,36 @@ pub enum Landing {
 /// The article joins the queue first and the queue is then sent, oldest
 /// first, so anything clipped while the reader was asleep goes with it.
 /// `reader` is the reader to send to, or why there is none to try.
+///
+/// `serial` is the saved reader the owner named, when they named one. The
+/// article waits for that reader alone if it is asleep, and the send now
+/// also takes whatever else was kept for it.
 pub fn send_now(
     queue: &Path,
     article: &Article,
     reader: Result<Reader, String>,
+    serial: Option<&str>,
 ) -> Result<Landing, String> {
-    send_with(queue, article, reader, deliver_parcel)
+    send_with(queue, article, reader, serial, deliver_parcel)
 }
 
 pub(crate) fn send_with(
     queue: &Path,
     article: &Article,
     reader: Result<Reader, String>,
+    serial: Option<&str>,
     mut send: impl FnMut(&Reader, &Parcel, Duration) -> Result<Saved, Missed>,
 ) -> Result<Landing, String> {
-    let kept = enqueue(queue, article)?;
+    let kept = enqueue(queue, article, serial)?;
     let reader = match reader {
         Ok(reader) => reader,
         Err(why) => return Ok(Landing::Waiting { why }),
     };
-    let report = sync_with(queue, SEND_PATIENCE, |parcel, left| {
+    let addressed = Addressed {
+        serial,
+        unnamed: true,
+    };
+    let report = sync_only(queue, SEND_PATIENCE, addressed, |parcel, left| {
         send(&reader, parcel, left)
     });
     if waiting(queue).iter().any(|entry| entry.id == kept.id) {
@@ -1090,35 +1334,275 @@ pub(crate) fn send_with(
         reader: reader.label(),
         also: report.delivered.len().saturating_sub(usize::from(!already)),
         already,
+        updated: report.updated.contains(&kept.id),
     })
 }
 
 /// The queue's claim, held by one sync at a time and let go when dropped.
-struct Claim(PathBuf);
+///
+/// The claim is a folder, because making a folder either succeeds or finds
+/// one already there in a single step on every file system this runs on.
+/// Inside it is a token naming the process, a name no other claim has, and
+/// the moment the claim may be taken over. That moment comes from the
+/// holder's own patience: a batch of books may rightly take two hours, and a
+/// fixed limit shorter than that let a second sync take the queue half way
+/// through and send the same books again, or let a removal take a book's
+/// file from under its copy.
+struct Claim {
+    marker: PathBuf,
+    id: String,
+}
+
+/// The claim folder's name in the queue.
+const MARKER: &str = ".delivering";
+
+/// The token's name inside the claim folder.
+const TOKEN: &str = "owner";
+
+/// Held for the moment a stale claim is taken away. Two processes can find
+/// the same stale claim at once, and without this the second could take
+/// away the fresh claim the first had just made in its place.
+const BREAKING: &str = ".delivering-breaking";
 
 impl Claim {
-    fn take(queue: &Path) -> Option<Self> {
-        let _ = fs::create_dir_all(queue);
-        let marker = queue.join(".delivering");
-        if fs::create_dir(&marker).is_ok() {
-            return Some(Self(marker));
+    /// Claims the queue for `hold`, or says it is held.
+    fn take(queue: &Path, hold: Duration) -> Option<Self> {
+        let _ = make_private_folder(queue);
+        let marker = queue.join(MARKER);
+        if let Some(claim) = Self::make(&marker, hold) {
+            return Some(claim);
         }
-        let stale = fs::metadata(&marker)
-            .and_then(|metadata| metadata.modified())
-            .ok()
-            .and_then(|made| made.elapsed().ok())
-            .is_some_and(|age| age > STALE_CLAIM);
-        if stale && fs::remove_dir(&marker).is_ok() && fs::create_dir(&marker).is_ok() {
-            return Some(Self(marker));
+        if !claim_is_stale(&marker) {
+            return None;
         }
-        None
+        // Looked at again under the guard, which a holder letting its claim
+        // go also takes, so neither a claim made in the meantime nor one
+        // being let go is ever the one removed.
+        guarded(queue, || {
+            if claim_is_stale(&marker) {
+                let _ = fs::remove_file(marker.join(TOKEN));
+                let _ = fs::remove_dir(&marker);
+                Self::make(&marker, hold)
+            } else {
+                None
+            }
+        })
+        .flatten()
+    }
+
+    /// Makes the claim folder and writes the token into it, or finds the
+    /// folder already made.
+    fn make(marker: &Path, hold: Duration) -> Option<Self> {
+        fs::create_dir(marker).ok()?;
+        let id = format!(
+            "{}-{:016x}",
+            unique(),
+            std::hash::BuildHasher::hash_one(
+                &std::collections::hash_map::RandomState::new(),
+                unique()
+            )
+        );
+        let token = format!(
+            "pid={}\nid={id}\nexpires={}\n",
+            std::process::id(),
+            seconds_now().saturating_add(hold.as_secs())
+        );
+        // A claim nobody can tell is ours is let go at once: holding it,
+        // this process could never let it go again.
+        if fs::write(marker.join(TOKEN), token).is_err() {
+            let _ = fs::remove_file(marker.join(TOKEN));
+            let _ = fs::remove_dir(marker);
+            return None;
+        }
+        Some(Self {
+            marker: marker.to_owned(),
+            id,
+        })
     }
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.0);
+        // A claim kept past its expiry may have been taken over, and the
+        // folder is then the new holder's to let go, not this one's. The look
+        // and the removal happen under the guard a takeover holds, so a
+        // takeover cannot land between them.
+        let Some(queue) = self.marker.parent() else {
+            return;
+        };
+        let marker = &self.marker;
+        let id = &self.id;
+        guarded(queue, || {
+            if claim_token(marker).is_some_and(|held| &held.id == id) {
+                let _ = fs::remove_file(marker.join(TOKEN));
+                let _ = fs::remove_dir(marker);
+            }
+        });
     }
+}
+
+/// Runs `work` while holding the queue's takeover guard, waiting a few
+/// seconds for it at most, and answers `None` when it could not be had.
+///
+/// The guard is held for a moment only, so one older than a minute was left
+/// by a process that stopped while holding it, and is cleared.
+fn guarded<T>(queue: &Path, work: impl FnOnce() -> T) -> Option<T> {
+    let breaking = queue.join(BREAKING);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while fs::create_dir(&breaking).is_err() {
+        if age_of(&breaking).is_some_and(|age| age > Duration::from_secs(60)) {
+            let _ = fs::remove_dir(&breaking);
+            continue;
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let done = work();
+    let _ = fs::remove_dir(&breaking);
+    Some(done)
+}
+
+/// What a claim's token says: whose it is, by its name and the process
+/// that made it, and the moment it may be taken over.
+struct Token {
+    id: String,
+    expires: u64,
+    pid: Option<u32>,
+}
+
+/// The token in a claim, when it has one that reads.
+fn claim_token(marker: &Path) -> Option<Token> {
+    let text = fs::read_to_string(marker.join(TOKEN)).ok()?;
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .map(str::trim)
+    };
+    Some(Token {
+        id: value("id")?.to_owned(),
+        expires: value("expires")?.parse().ok()?,
+        pid: value("pid").and_then(|pid| pid.parse().ok()),
+    })
+}
+
+/// Whether the claim at `marker` may be taken over.
+///
+/// A claim is held for as long as its holder's sync could rightly take, which
+/// can be hours. A holder that has stopped, because the window it ran in was
+/// quit half way through a send, can never let its claim go, and waiting out
+/// those hours blocked every send from every other companion. So a claim
+/// whose process is gone from this computer is taken at once, and the expiry
+/// is left for the holders that cannot be asked about.
+///
+/// A claim with no token that reads was made by a companion from before
+/// claims carried one, or is being made this moment, and is honoured for as
+/// long as the longest sync could still be running.
+fn claim_is_stale(marker: &Path) -> bool {
+    match claim_token(marker) {
+        Some(token) => seconds_now() > token.expires || token.pid.is_some_and(process_is_gone),
+        None => age_of(marker).is_some_and(|age| age > UNMARKED_CLAIM),
+    }
+}
+
+/// Whether no process with this number is running on this computer.
+///
+/// The kernel is asked through `kill -0`, which sends nothing. Only its plain
+/// "no such process" counts as gone: a process another account runs refuses
+/// the signal and is still running, and a `kill` that could not be started
+/// says nothing either way. In every case but the first the claim waits for
+/// its expiry, because taking a running holder's claim sends what it is
+/// sending a second time, and waiting only costs time.
+#[cfg(unix)]
+fn process_is_gone(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|asked| {
+            !asked.status.success()
+                && String::from_utf8_lossy(&asked.stderr).contains("No such process")
+        })
+}
+
+/// Where there is no `kill` to ask, every holder is taken to be running and
+/// its claim is honoured until its expiry, as it was before processes were
+/// asked about at all.
+#[cfg(not(unix))]
+fn process_is_gone(_pid: u32) -> bool {
+    false
+}
+
+fn age_of(path: &Path) -> Option<Duration> {
+    fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()
+}
+
+fn seconds_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Makes `folder` and the folders above it, readable by this computer's
+/// owner alone where the file system can say so.
+///
+/// The queue holds the pages somebody read and the books they keep, and on
+/// a computer with more than one account that is nobody else's business.
+/// A folder an older companion made open to everyone is closed too.
+pub(crate) fn make_private_folder(folder: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)?;
+        let permissions = fs::metadata(folder)?.permissions();
+        if permissions.mode() & 0o077 != 0 {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(folder)
+    }
+}
+
+/// Makes a file that was copied, and so took the permissions of its source,
+/// readable by this computer's owner alone where the file system can say so.
+///
+/// Elsewhere there is nothing to do, and the result stays so callers read
+/// the same on every system.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
+fn close_to_others(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Opens `path` to be written from the start, made readable by this
+/// computer's owner alone where the file system can say so, for the same
+/// reason as [`make_private_folder`].
+pub(crate) fn create_private(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path)
 }
 
 /// "1 article", "2 articles".
@@ -1178,6 +1662,7 @@ mod tests {
             site: Some("example.org".to_owned()),
             file_name: kobo_article::book::file_name(title),
             epub: format!("book of {title}").into_bytes(),
+            url: Some(format!("https://example.org/{title}")),
         }
     }
 
@@ -1248,8 +1733,22 @@ mod tests {
         }
     }
 
+    /// A later clip of the same page, as a page edited since or a better
+    /// clipper makes it: the same identifier with more in the book.
+    fn reclipped(title: &str, address: &str) -> Article {
+        let mut article = clipped(title, address);
+        article
+            .epub
+            .extend_from_slice(b"..a paragraph the first clip missed");
+        article
+    }
+
+    fn inbox_count(inbox: &Path) -> usize {
+        fs::read_dir(inbox).expect("the inbox").count()
+    }
+
     #[test]
-    fn the_same_article_clipped_again_is_not_a_second_copy() {
+    fn the_same_article_clipped_again_unchanged_is_not_a_second_copy() {
         let card = scratch("same-card");
         let inbox = card.join("inbox");
         let first = new(deliver_to_folders(
@@ -1281,9 +1780,82 @@ mod tests {
         let _ = fs::remove_dir_all(&card);
     }
 
+    #[test]
+    fn an_article_clipped_again_with_new_contents_replaces_the_old_copy_under_its_name() {
+        let card = scratch("updated-card");
+        let inbox = card.join("inbox");
+        let page = "www-lesswrong-com-posts-near-the-end";
+        let first = new(deliver_to_folders(
+            &card,
+            &inbox,
+            &clipped("Near the end", page),
+        ));
+        // Renamed on the card since, as an owner tidying over USB might.
+        let shelf = card.join("Articles");
+        fs::rename(shelf.join(&first), shelf.join("Knuth.epub")).expect("renamed");
+        let newer = reclipped("Near the end", page);
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &newer),
+            Ok(Saved::Updated("Knuth.epub".to_owned()))
+        );
+        assert_eq!(
+            fs::read(shelf.join("Knuth.epub")).expect("replaced"),
+            newer.epub
+        );
+        let names: Vec<String> = fs::read_dir(&shelf)
+            .expect("listed")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["Knuth.epub"],
+            "no second copy and nothing half written"
+        );
+        assert_eq!(inbox_count(&inbox), 2, "the newer copy is announced");
+        // The same newer copy sent once more is already there.
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &newer),
+            Ok(Saved::Already("Knuth.epub".to_owned()))
+        );
+        assert_eq!(inbox_count(&inbox), 2);
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    #[test]
+    fn of_two_older_copies_the_first_by_name_is_replaced_and_the_other_is_left_alone() {
+        let card = scratch("duplicates-card");
+        let inbox = card.join("inbox");
+        let page = "example-org-tides";
+        let shelf = card.join("Articles");
+        fs::create_dir_all(&shelf).expect("the shelf");
+        let older = clipped("Tides", page);
+        // Two copies an older companion left, the second copied by hand.
+        fs::write(shelf.join("Tides.epub"), &older.epub).expect("one copy");
+        fs::write(shelf.join("Tides (2).epub"), &older.epub).expect("another");
+        let newer = reclipped("Tides", page);
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &newer),
+            Ok(Saved::Updated("Tides (2).epub".to_owned())),
+            "the first in name order, as the reader's shell lists them"
+        );
+        assert_eq!(
+            fs::read(shelf.join("Tides.epub")).expect("kept"),
+            older.epub
+        );
+        // A copy with exactly these bytes anywhere among them means there is
+        // nothing to write, even when it is not the first.
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &older),
+            Ok(Saved::Already("Tides.epub".to_owned()))
+        );
+        assert_eq!(inbox_count(&inbox), 1);
+        let _ = fs::remove_dir_all(&card);
+    }
+
     #[cfg(unix)]
     #[test]
-    fn the_reader_script_saves_an_article_once_and_reports_the_copy_it_had() {
+    fn the_reader_script_saves_an_article_once_replaces_a_newer_clip_and_reports_the_copy_it_had() {
         let card = scratch("script-card");
         let run = |article: &Article| {
             let script = device_script(article)
@@ -1306,12 +1878,45 @@ mod tests {
             run(&clipped("Electronic paper", page)),
             "already=Electronic paper.epub"
         );
+        let newer = reclipped("Electronic paper", page);
+        assert_eq!(run(&newer), "updated=Electronic paper.epub");
+        assert_eq!(
+            fs::read(card.join("Articles").join("Electronic paper.epub")).expect("replaced"),
+            newer.epub
+        );
+        assert_eq!(run(&newer), "already=Electronic paper.epub");
         assert_eq!(
             run(&article("Electronic paper")),
             "saved=Electronic paper (2).epub"
         );
-        let announced = fs::read_dir(card.join("inbox")).expect("the inbox").count();
-        assert_eq!(announced, 2);
+        let mut announced: Vec<String> = fs::read_dir(card.join("inbox"))
+            .expect("the inbox")
+            .flatten()
+            .map(|entry| {
+                let record = kobo_json::parse(&fs::read_to_string(entry.path()).expect("read"))
+                    .expect("a whole record");
+                record
+                    .get("path")
+                    .and_then(kobo_json::Value::as_str)
+                    .expect("a path")
+                    .to_owned()
+            })
+            .collect();
+        announced.sort();
+        assert_eq!(
+            announced,
+            [
+                "Articles/Electronic paper (2).epub",
+                "Articles/Electronic paper.epub",
+                "Articles/Electronic paper.epub"
+            ],
+            "the first copy, the newer clip over it, and the different article"
+        );
+        let hidden = fs::read_dir(card.join("Articles"))
+            .expect("listed")
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with('.'));
+        assert!(!hidden, "no partial file is left behind");
         let _ = fs::remove_dir_all(&card);
     }
 
@@ -1405,8 +2010,8 @@ mod tests {
     #[test]
     fn a_sync_lets_go_of_what_the_reader_had_without_counting_it_as_arrived() {
         let queue = scratch("already-queue");
-        enqueue(&queue, &article("One")).expect("queued");
-        enqueue(&queue, &article("Two")).expect("queued");
+        enqueue(&queue, &article("One"), None).expect("queued");
+        enqueue(&queue, &article("Two"), None).expect("queued");
         let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
             Ok(if article.title == "One" {
                 Saved::Already(article.file_name.clone())
@@ -1418,6 +2023,62 @@ mod tests {
         assert_eq!(report.already.len(), 1);
         assert_eq!(report.waiting, 0);
         assert!(waiting(&queue).is_empty());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_sync_counts_a_newer_copy_as_arrived_and_the_history_says_it_was_updated() {
+        let queue = scratch("updated-queue");
+        enqueue(&queue, &article("One"), None).expect("queued");
+        enqueue(&queue, &article("Two"), None).expect("queued");
+        let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
+            Ok(if article.title == "One" {
+                Saved::Updated(article.file_name.clone())
+            } else {
+                Saved::Already(article.file_name.clone())
+            })
+        });
+        assert_eq!(
+            report.delivered,
+            ["One"],
+            "Books lists the card again for it"
+        );
+        assert_eq!(report.updated.len(), 1);
+        assert_eq!(report.already.len(), 1);
+        let notes: Vec<Option<String>> = crate::sent_history::recent(&queue, 10)
+            .into_iter()
+            .map(|entry| entry.note)
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                Some("It was already on your Kobo.".to_owned()),
+                Some("It was updated on your Kobo.".to_owned())
+            ]
+        );
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_clip_that_replaced_an_older_copy_lands_as_updated() {
+        let queue = scratch("updated-send-queue");
+        let landing = send_with(
+            &queue,
+            &article("Tides"),
+            Ok(Reader::Simulator),
+            None,
+            |_, parcel, _| Ok(Saved::Updated(parcel.file_name.clone())),
+        )
+        .expect("sent");
+        assert_eq!(
+            landing,
+            Landing::Landed {
+                reader: "the simulator".to_owned(),
+                also: 0,
+                already: false,
+                updated: true,
+            }
+        );
         let _ = fs::remove_dir_all(&queue);
     }
 
@@ -1448,11 +2109,17 @@ mod tests {
             .find("( set -C; : > \"$dir/$name\" )")
             .expect("the name is taken only if nothing has it");
         let saved = script
-            .find("mv -f \"$partial\"")
+            .find("mv -f \"$partial\" \"$dir/$name\"")
             .expect("the book is moved into place");
+        let replaced = script
+            .find("mv -f \"$partial\" \"$older\"")
+            .expect("a newer copy is moved over the older one");
         let announced = script.find("mv \"$record\"").expect("the notice is moved");
         assert!(claimed < saved, "the name is taken before the book moves");
-        assert!(saved < announced, "the notice must follow the book");
+        assert!(
+            saved < announced && replaced < announced,
+            "the notice must follow the book"
+        );
     }
 
     #[test]
@@ -1470,7 +2137,7 @@ mod tests {
     fn the_queue_keeps_articles_in_the_order_they_were_clipped() {
         let queue = scratch("order");
         for title in ["First", "Second", "Third"] {
-            enqueue(&queue, &article(title)).expect("queued");
+            enqueue(&queue, &article(title), None).expect("queued");
         }
         let titles: Vec<_> = waiting(&queue).into_iter().map(|w| w.title).collect();
         assert_eq!(titles, ["First", "Second", "Third"]);
@@ -1486,10 +2153,17 @@ mod tests {
     }
 
     #[test]
+    fn items_queued_in_one_millisecond_keep_the_order_they_were_queued_in() {
+        let mut ids = vec!["1700-42-10", "1700-42-9", "1699-42-11", "1700-41-12"];
+        ids.sort_by_key(|id| queue_order(id));
+        assert_eq!(ids, ["1699-42-11", "1700-41-12", "1700-42-9", "1700-42-10"]);
+    }
+
+    #[test]
     fn a_sync_sends_what_waits_and_forgets_only_what_landed() {
         let queue = scratch("sync");
         for title in ["One", "Two", "Three"] {
-            enqueue(&queue, &article(title)).expect("queued");
+            enqueue(&queue, &article(title), None).expect("queued");
         }
         let mut tried = Vec::new();
         let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
@@ -1518,7 +2192,7 @@ mod tests {
     fn a_refused_article_waits_while_the_rest_go_on() {
         let queue = scratch("refused");
         for title in ["Huge", "Small"] {
-            enqueue(&queue, &article(title)).expect("queued");
+            enqueue(&queue, &article(title), None).expect("queued");
         }
         let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
             if article.title == "Huge" {
@@ -1535,8 +2209,8 @@ mod tests {
     #[test]
     fn two_syncs_at_once_never_send_the_same_article_twice() {
         let queue = scratch("claim");
-        enqueue(&queue, &article("Only")).expect("queued");
-        let held = Claim::take(&queue).expect("the first claim");
+        enqueue(&queue, &article("Only"), None).expect("queued");
+        let held = Claim::take(&queue, Duration::from_secs(60)).expect("the first claim");
         let report = sync_with(&queue, Duration::from_secs(60), |_, _| {
             panic!("a second sync sent an article while the first held the queue")
         });
@@ -1600,7 +2274,7 @@ mod tests {
     fn each_copy_gets_only_the_time_left_and_none_starts_with_too_little() {
         let queue = scratch("deadline");
         for title in ["One", "Two"] {
-            enqueue(&queue, &article(title)).expect("queued");
+            enqueue(&queue, &article(title), None).expect("queued");
         }
         let mut given = Vec::new();
         let report = sync_with(&queue, Duration::from_secs(30), |article, left| {
@@ -1611,7 +2285,7 @@ mod tests {
         assert!(given.iter().all(|left| *left <= Duration::from_secs(30)));
         assert!(given.windows(2).all(|pair| pair[1] <= pair[0]));
 
-        enqueue(&queue, &article("Late")).expect("queued");
+        enqueue(&queue, &article("Late"), None).expect("queued");
         let report = sync_with(&queue, LEAST_COPY - Duration::from_secs(1), |_, _| {
             panic!("a copy started with less time than one takes")
         });
@@ -1647,7 +2321,7 @@ mod tests {
     fn articles_go_before_books_however_they_were_queued() {
         let queue = scratch("order-kinds");
         keep_book(&queue, "Novel.epub", 10, None);
-        enqueue(&queue, &article("Clipped later")).expect("queued");
+        enqueue(&queue, &article("Clipped later"), None).expect("queued");
         let mut sent = Vec::new();
         let report = sync_with(&queue, Duration::from_secs(60), |parcel, _| {
             sent.push((parcel.title.clone(), parcel.held));
@@ -1669,7 +2343,7 @@ mod tests {
     fn a_book_goes_only_to_the_reader_it_was_sent_to() {
         let queue = scratch("addressed");
         keep_book(&queue, "For the study.epub", 10, Some("N222"));
-        enqueue(&queue, &article("For whoever reads")).expect("queued");
+        enqueue(&queue, &article("For whoever reads"), None).expect("queued");
         let to_the_bedroom = Addressed {
             serial: Some("N111"),
             unnamed: true,
@@ -1703,9 +2377,85 @@ mod tests {
     }
 
     #[test]
+    fn an_article_kept_for_a_named_reader_waits_for_that_reader_and_no_other() {
+        let queue = scratch("article-for-the-study");
+        enqueue(&queue, &article("For the study"), Some("N222")).expect("queued");
+        let to_the_bedroom = Addressed {
+            serial: Some("N111"),
+            unnamed: true,
+        };
+        let report = sync_only(
+            &queue,
+            Duration::from_secs(60),
+            to_the_bedroom,
+            |parcel, _| Ok(Saved::New(parcel.file_name.clone())),
+        );
+        assert!(report.delivered.is_empty(), "{:?}", report.delivered);
+        let unasked = sync_with(&queue, Duration::from_secs(60), |_, _| {
+            panic!("a reader that was not asked who it is must not take it")
+        });
+        assert!(unasked.delivered.is_empty());
+
+        let to_the_study = Addressed {
+            serial: Some("N222"),
+            unnamed: false,
+        };
+        let report = sync_only(
+            &queue,
+            Duration::from_secs(60),
+            to_the_study,
+            |parcel, _| Ok(Saved::New(parcel.file_name.clone())),
+        );
+        assert_eq!(report.delivered, ["For the study"]);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_clip_for_a_named_reader_that_is_asleep_waits_for_that_reader() {
+        let queue = scratch("clip-named-asleep");
+        let landing = send_with(
+            &queue,
+            &article("Tonight"),
+            Err(AWAY.to_owned()),
+            Some("N222"),
+            |_, _, _| panic!("nothing should be sent while the reader is away"),
+        )
+        .expect("kept");
+        assert!(matches!(landing, Landing::Waiting { .. }));
+        let left = waiting(&queue);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].reader.as_deref(), Some("N222"));
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_named_reader_reached_now_takes_the_clip_and_the_book_kept_for_it() {
+        let queue = scratch("clip-named-awake");
+        keep_book(&queue, "For the study.epub", 10, Some("N222"));
+        keep_book(&queue, "For the bedroom.epub", 10, Some("N111"));
+        let mut sent = Vec::new();
+        let landing = send_with(
+            &queue,
+            &article("Clipped now"),
+            Ok(Reader::Device("192.168.1.9".to_owned())),
+            Some("N222"),
+            |_, parcel, _| {
+                sent.push(parcel.title.clone());
+                Ok(Saved::New(parcel.file_name.clone()))
+            },
+        )
+        .expect("sent");
+        assert_eq!(sent, ["Clipped now", "For the study"]);
+        assert!(matches!(landing, Landing::Landed { .. }));
+        let left: Vec<_> = waiting(&queue).into_iter().map(|w| w.title).collect();
+        assert_eq!(left, ["For the bedroom"]);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
     fn a_reader_that_takes_only_its_own_leaves_the_articles_for_the_saved_one() {
         let queue = scratch("unnamed");
-        enqueue(&queue, &article("For whoever reads")).expect("queued");
+        enqueue(&queue, &article("For whoever reads"), None).expect("queued");
         let only_its_own = Addressed {
             serial: Some("N222"),
             unnamed: false,
@@ -1774,6 +2524,67 @@ mod tests {
         let _ = fs::remove_dir_all(&queue);
     }
 
+    /// Rewrites the record of the thing queued as `id` as if the kobo of
+    /// `version` had kept it, or one from before records said.
+    fn kept_by(queue: &Path, id: &str, version: Option<&str>) {
+        let mut kept = waiting(queue)
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .expect("it waits");
+        kept.written_by = version.map(str::to_owned);
+        fs::write(queue.join(format!("{id}.json")), kept.record()).expect("its record");
+    }
+
+    #[test]
+    fn everything_kept_says_which_kobo_kept_it() {
+        let queue = scratch("written-by");
+        enqueue(&queue, &article("Tides"), None).expect("queued");
+        keep_book(&queue, "Novel.epub", 10, None);
+        let found = waiting(&queue);
+        assert_eq!(found.len(), 2);
+        for entry in found {
+            assert_eq!(entry.written_by.as_deref(), Some(VERSION));
+        }
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_thing_kept_by_a_newer_kobo_is_left_in_the_queue_for_it() {
+        let queue = scratch("kept-by-newer");
+        let newer = enqueue(&queue, &article("Newer"), None).expect("queued");
+        kept_by(&queue, &newer.id, Some("999.0.0"));
+        let unread = enqueue(&queue, &article("Unread"), None).expect("queued");
+        kept_by(&queue, &unread.id, Some("1.0.0-next"));
+        enqueue(&queue, &article("Ours"), None).expect("queued");
+        let mut tried = Vec::new();
+        let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
+            tried.push(article.title.clone());
+            Ok(Saved::Already(article.file_name.clone()))
+        });
+        assert_eq!(tried, ["Ours"], "neither was sent nor let go");
+        assert_eq!((report.waiting, report.elsewhere), (2, 2));
+        assert_eq!(report.problem, None, "a newer kobo will send them");
+        let left: Vec<_> = waiting(&queue).into_iter().map(|w| w.title).collect();
+        assert_eq!(left, ["Newer", "Unread"]);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_thing_kept_by_this_kobo_an_older_one_or_one_from_before_is_sent() {
+        let queue = scratch("kept-by-older");
+        let older = enqueue(&queue, &article("Older"), None).expect("queued");
+        kept_by(&queue, &older.id, Some("0.3.1"));
+        let before = enqueue(&queue, &article("Before"), None).expect("queued");
+        kept_by(&queue, &before.id, None);
+        enqueue(&queue, &article("Ours"), None).expect("queued");
+        let report = sync_with(&queue, Duration::from_secs(60), |article, _| {
+            Ok(Saved::New(article.file_name.clone()))
+        });
+        assert_eq!(report.delivered, ["Older", "Before", "Ours"]);
+        assert!(waiting(&queue).is_empty());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
     #[test]
     fn a_waiting_book_is_no_epub_a_companion_from_before_would_send_as_an_article() {
         let queue = scratch("book-suffix");
@@ -1787,7 +2598,7 @@ mod tests {
     fn removing_one_thing_takes_its_record_and_its_file_and_nothing_else() {
         let queue = scratch("remove");
         let novel = keep_book(&queue, "Novel.epub", 10, None);
-        let kept = enqueue(&queue, &article("Kept")).expect("queued");
+        let kept = enqueue(&queue, &article("Kept"), None).expect("queued");
         assert_eq!(remove(&queue, &novel.id), Ok(true));
         assert_eq!(remove(&queue, &novel.id), Ok(false), "it was already gone");
         let left = waiting(&queue);
@@ -1800,8 +2611,9 @@ mod tests {
     #[test]
     fn nothing_is_removed_from_under_a_delivery() {
         let queue = scratch("remove-busy");
-        let kept = enqueue(&queue, &article("On its way")).expect("queued");
-        let delivering = Claim::take(&queue).expect("a delivery under way");
+        let kept = enqueue(&queue, &article("On its way"), None).expect("queued");
+        let delivering =
+            Claim::take(&queue, Duration::from_secs(60)).expect("a delivery under way");
         assert!(remove(&queue, &kept.id).is_err());
         drop(delivering);
         assert_eq!(remove(&queue, &kept.id), Ok(true));
@@ -1866,12 +2678,13 @@ mod tests {
     #[test]
     fn a_clip_lands_with_what_was_waiting_and_the_queue_is_left_empty() {
         let queue = scratch("send-landed");
-        enqueue(&queue, &article("Earlier")).expect("queued");
+        enqueue(&queue, &article("Earlier"), None).expect("queued");
         let mut sent = Vec::new();
         let landing = send_with(
             &queue,
             &article("Now"),
             Ok(Reader::Device("192.168.1.9".to_owned())),
+            None,
             |_, article, _| {
                 sent.push(article.title.clone());
                 Ok(Saved::New(article.file_name.clone()))
@@ -1885,6 +2698,7 @@ mod tests {
                 reader: "the reader at 192.168.1.9".to_owned(),
                 also: 1,
                 already: false,
+                updated: false,
             }
         );
         assert!(waiting(&queue).is_empty());
@@ -1898,6 +2712,7 @@ mod tests {
             &queue,
             &article("Now"),
             Ok(Reader::Device("192.168.1.9".to_owned())),
+            None,
             |_, _, _| Err(Missed::Away("ssh: connect to host: timed out".to_owned())),
         )
         .expect("kept");
@@ -1918,6 +2733,7 @@ mod tests {
             &queue,
             &article("Now"),
             Err("No reader is saved.".to_owned()),
+            None,
             |_, _, _| panic!("nothing should be sent without a reader"),
         )
         .expect("kept");
@@ -1928,6 +2744,230 @@ mod tests {
             }
         );
         assert_eq!(waiting(&queue).len(), 1);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_book_addressed_to_one_reader_is_not_sent_with_an_article_to_another() {
+        let queue = scratch("article-carries-book");
+        keep_book(&queue, "For the study.epub", 10, Some("N222"));
+        let mut sent = Vec::new();
+        let landing = send_with(
+            &queue,
+            &article("Clipped now"),
+            Ok(Reader::Device("192.168.1.9".to_owned())),
+            None,
+            |_, parcel, _| {
+                sent.push(parcel.title.clone());
+                Ok(Saved::New(parcel.file_name.clone()))
+            },
+        )
+        .expect("sent");
+        assert_eq!(sent, ["Clipped now"]);
+        assert!(matches!(landing, Landing::Landed { also: 0, .. }));
+        let left: Vec<_> = waiting(&queue).into_iter().map(|w| w.title).collect();
+        assert_eq!(
+            left,
+            ["For the study"],
+            "kept for the reader it was sent to"
+        );
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_book_for_a_named_reader_waits_when_the_reader_reached_could_not_be_asked() {
+        let queue = scratch("unconfirmed");
+        keep_book(&queue, "For the study.epub", 10, Some("N222"));
+        enqueue(&queue, &article("For whoever reads"), None).expect("queued");
+        let report = sync_only(
+            &queue,
+            Duration::from_secs(60),
+            Addressed::UNASKED,
+            |parcel, _| Ok(Saved::New(parcel.file_name.clone())),
+        );
+        assert_eq!(report.delivered, ["For whoever reads"]);
+        assert_eq!(
+            (report.waiting, report.elsewhere, report.unconfirmed),
+            (1, 0, 1),
+            "it may be this very reader's book, so it is owed and not elsewhere"
+        );
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_kept_copy_that_cannot_be_read_for_now_is_kept_and_the_owner_is_told() {
+        let queue = scratch("unreadable");
+        enqueue(&queue, &article("One"), None).expect("queued");
+        let second = enqueue(&queue, &article("Two"), None).expect("queued");
+        let file = second.file(&queue);
+        let report = sync_with(&queue, Duration::from_secs(60), |parcel, _| {
+            if parcel.title == "One" {
+                // Something in the way of reading the next one, which is
+                // there but cannot be read as a file for now.
+                fs::remove_file(&file).expect("its file goes");
+                fs::create_dir(&file).expect("in its place");
+            }
+            Ok(Saved::New(parcel.file_name.clone()))
+        });
+        fs::remove_dir(&file).expect("out of the way again");
+        fs::write(&file, b"an article").expect("readable again");
+        assert_eq!(report.delivered, ["One"]);
+        assert_eq!(report.waiting, 1);
+        let problem = report.problem.expect("the owner is told");
+        assert!(problem.contains("could not be read"), "{problem}");
+        assert!(report.detail.is_some());
+        let left: Vec<_> = waiting(&queue).into_iter().map(|w| w.title).collect();
+        assert_eq!(left, ["Two"], "its record was kept");
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_claim_taken_over_after_its_expiry_is_not_let_go_by_its_first_holder() {
+        let queue = scratch("claim-taken-over");
+        let first = Claim::take(&queue, Duration::from_secs(60)).expect("the first claim");
+        // The first holder ran past the time it asked for.
+        fs::write(
+            first.marker.join(TOKEN),
+            format!("pid=1\nid={}\nexpires=1\n", first.id),
+        )
+        .expect("an expired token");
+        let second = Claim::take(&queue, Duration::from_secs(60)).expect("taken over");
+        drop(first);
+        assert!(
+            queue.join(MARKER).is_dir(),
+            "the second claim is still held"
+        );
+        assert!(
+            Claim::take(&queue, Duration::from_secs(60)).is_none(),
+            "nobody else may take it while the second holds it"
+        );
+        drop(second);
+        assert!(!queue.join(MARKER).exists());
+        assert!(Claim::take(&queue, Duration::from_secs(60)).is_some());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    /// Leaves a claim on `queue` as process `pid` would have made it, held
+    /// for an hour from now.
+    fn claim_owned_by(queue: &Path, pid: u32) {
+        let marker = queue.join(MARKER);
+        fs::create_dir(&marker).expect("a claim folder");
+        fs::write(
+            marker.join(TOKEN),
+            format!(
+                "pid={pid}\nid=elsewhere\nexpires={}\n",
+                seconds_now() + 3600
+            ),
+        )
+        .expect("its token");
+    }
+
+    #[test]
+    fn a_claim_whose_owner_is_still_running_is_honoured_until_its_expiry() {
+        let queue = scratch("claim-owner-running");
+        claim_owned_by(&queue, std::process::id());
+        assert!(Claim::take(&queue, Duration::from_secs(60)).is_none());
+        let kept = enqueue(&queue, &article("On its way"), None).expect("queued");
+        assert!(remove(&queue, &kept.id).is_err());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_whose_owner_has_exited_is_taken_at_once() {
+        let queue = scratch("claim-owner-exited");
+        let mut gone = std::process::Command::new("true")
+            .spawn()
+            .expect("a process to outlive");
+        let pid = gone.id();
+        gone.wait().expect("it exited");
+        claim_owned_by(&queue, pid);
+        let taken = Claim::take(&queue, Duration::from_secs(60)).expect("taken over");
+        assert_eq!(
+            claim_token(&taken.marker).and_then(|token| token.pid),
+            Some(std::process::id())
+        );
+        drop(taken);
+        assert!(!queue.join(MARKER).exists());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_held_by_a_process_this_account_cannot_signal_is_still_honoured() {
+        // The first process runs as the system and refuses an ordinary
+        // account's signal, which says it is running, not that it is gone.
+        let queue = scratch("claim-owner-other-account");
+        claim_owned_by(&queue, 1);
+        assert!(Claim::take(&queue, Duration::from_secs(60)).is_none());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    /// Sets a file's or a folder's modified time `ago` into the past.
+    #[cfg(unix)]
+    fn backdate(path: &Path, ago: Duration) {
+        fs::File::open(path)
+            .and_then(|file| file.set_modified(SystemTime::now() - ago))
+            .expect("backdated");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_is_honoured_until_its_own_expiry_however_old_its_folder() {
+        let queue = scratch("claim-long-batch");
+        let batch = Claim::take(&queue, Duration::from_secs(3 * 60 * 60)).expect("a long batch");
+        backdate(&batch.marker, Duration::from_secs(20 * 60));
+        assert!(
+            Claim::take(&queue, Duration::from_secs(60)).is_none(),
+            "a batch twenty minutes into its hours is still running"
+        );
+        let kept = enqueue(&queue, &article("On its way"), None).expect("queued");
+        assert!(remove(&queue, &kept.id).is_err());
+        drop(batch);
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_claim_from_a_companion_before_tokens_is_honoured_for_the_longest_sync() {
+        let queue = scratch("claim-unmarked");
+        let marker = queue.join(MARKER);
+        fs::create_dir(&marker).expect("an older companion's claim");
+        backdate(&marker, Duration::from_secs(20 * 60));
+        assert!(Claim::take(&queue, Duration::from_secs(60)).is_none());
+        backdate(&marker, Duration::from_secs(3 * 60 * 60));
+        let taken = Claim::take(&queue, Duration::from_secs(60)).expect("long given up");
+        drop(taken);
+        assert!(!marker.exists());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_queue_and_what_waits_in_it_are_readable_by_the_owner_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| fs::metadata(path).expect("there").permissions().mode() & 0o777;
+        let queue = scratch("private");
+        fs::set_permissions(&queue, fs::Permissions::from_mode(0o755)).expect("left open");
+        let kept = enqueue(&queue, &article("Private"), None).expect("queued");
+        assert_eq!(mode(&queue), 0o700);
+        assert_eq!(mode(&kept.file(&queue)), 0o600);
+        assert_eq!(mode(&queue.join(format!("{}.json", kept.id))), 0o600);
+        let book = keep_book(&queue, "Diary.epub", 10, None);
+        assert_eq!(mode(&book.file(&queue)), 0o600, "not the source's own");
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn a_queued_article_keeps_its_query_but_never_a_login_or_a_fragment() {
+        let queue = scratch("queued-address");
+        let mut sent = article("Tides");
+        sent.url = Some("https://me:secret@example.org/tides?id=4#token=abc".to_owned());
+        let kept = enqueue(&queue, &sent, None).expect("queued");
+        let record = fs::read_to_string(queue.join(format!("{}.json", kept.id))).expect("record");
+        assert!(record.contains("example.org/tides?id=4"), "{record}");
+        assert!(!record.contains("secret"), "{record}");
+        assert!(!record.contains("token=abc"), "{record}");
         let _ = fs::remove_dir_all(&queue);
     }
 }

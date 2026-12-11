@@ -17,5 +17,10 @@ endorses or has certified Cobalt.
 - **Kobo** and the names of Kobo readers are trademarks of Rakuten Kobo Inc.
   Cobalt is not affiliated with Rakuten Kobo.
 
+- **Linkwarden** is the name of an open-source project. The Linkwarden app in
+  Cobalt is an independent client that talks to a Linkwarden server over its
+  public REST API. Cobalt is not affiliated with Linkwarden, and the app does
+  not use Linkwarden's logo or artwork: it draws a generic folder symbol.
+
 Other product and company names are trademarks of their owners and are used
 only to identify them.

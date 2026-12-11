@@ -380,10 +380,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The ARM target is for the reader doctor the host command carries.
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.85.1
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},armv7-unknown-linux-musleabihf
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.88.0
@@ -452,6 +453,15 @@ jobs:
           CC_x86_64_unknown_linux_musl: ${{ matrix.cc }}
           CC_aarch64_unknown_linux_musl: ${{ matrix.cc }}
         run: |
+          # `kobo doctor --reader`, `shot --reader`, `record` and
+          # `touch-probe` upload the ARM doctor to the reader. Nobody who
+          # installs a release has the toolchain or the checkout to build it,
+          # so kobo carries it inside, built here from this same commit. It
+          # cannot ship as a file beside kobo: every installed updater checks
+          # the host archive against a fixed list of files.
+          KOBO_BUNDLED_DOCTOR="$(tools/build-bundled-doctor.sh)"
+          test -f "$KOBO_BUNDLED_DOCTOR"
+          export KOBO_BUNDLED_DOCTOR
           # The Sidekick helper ships beside kobo: `kobo sidekick init` and
           # `run` look for it there, and without it Sidekick and Deck cannot
           # be set up at all.

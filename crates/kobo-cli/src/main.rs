@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod account;
 mod apps;
 mod authorize;
+mod backup;
 mod beta_store_smoke;
 mod birds;
 mod books;
@@ -52,11 +53,17 @@ mod queue;
 mod readers;
 mod readlater;
 mod receipts;
+mod release_notes;
+mod repair;
 mod report;
+mod restore;
 mod runtime_dev;
+mod sent_history;
 mod server_secret;
 mod stream_demo;
+mod stream_status;
 mod vault;
+mod wallpaper;
 // Only the `device-write` build dispatches to this, but its tests decide what
 // gets sent to a reader and are worth running on every build. So it compiles
 // either way, and the unused warning is silenced rather than the module gated
@@ -71,6 +78,10 @@ mod steps;
 mod sync;
 mod tailnet;
 mod targets;
+// The stand-in programs tests start are shell scripts, so this is Unix-only
+// like the tests that use it.
+#[cfg(all(test, unix))]
+mod test_programs;
 mod ui;
 
 const DEVICE_PACKAGES: &[&str] = &["kobo-doctor", "kobod", "kobo-todo", "kobo-terminal"];
@@ -508,6 +519,18 @@ const ALIASES: &[(&str, &str)] = &[
 /// `-s` because that is what `adb` calls it and the muscle memory is real;
 /// `--device` because that is what this tool called it first and what every
 /// example still says.
+/// Takes `--json` out of a command line, wherever it stands, and says
+/// whether it was there. The rest is left for the command's own parser,
+/// which still refuses anything it does not know.
+fn take_json(arguments: &[String]) -> (bool, Vec<String>) {
+    let rest: Vec<String> = arguments
+        .iter()
+        .filter(|argument| *argument != "--json")
+        .cloned()
+        .collect();
+    (rest.len() != arguments.len(), rest)
+}
+
 fn is_device_flag(argument: &str) -> bool {
     argument == "--device" || argument == "-s"
 }
@@ -581,6 +604,8 @@ const SEND_USAGE: &str = concat!(
     "--to APP chooses the app yourself, for a file more than one app opens.\n",
     "--to books sends a PDF or a Markdown file to Books as a document. Books\n",
     "lists a PDF or a Kobo EPUB, and the Kobo's own reader opens it.\n",
+    "A file sent to Books under the name of one already there replaces it,\n",
+    "and the same file sent again is left as it is.\n",
     "--replace sends to an app that keeps one thing at a time (Panels keeps\n",
     "one comic) without asking first.\n",
     "--preview renders or checks the file on this computer; nothing is sent.\n",
@@ -1387,6 +1412,10 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "flashcards" => flashcards::command(&arguments[1..]),
         "frame" => frame::command(&arguments[1..]),
         "musicstand" => musicstand::command(&arguments[1..]),
+        "wallpaper" => wallpaper::command(&arguments[1..]),
+        "sleep" => wallpaper::sleep_command(&arguments[1..]),
+        "updates" => wallpaper::updates_command(&arguments[1..]),
+        "timezone" => wallpaper::timezone_command(&arguments[1..]),
         "post" => post::command(&arguments[1..]),
         "readlater" => readlater::command(&arguments[1..]),
         "connect" => account::command(&arguments[1..]),
@@ -1421,6 +1450,9 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         ))),
         "build" => build_device(arguments.iter().any(|argument| is_device_flag(argument))),
         "doctor" => doctor(&arguments[1..]),
+        "backup" => backup::command(&arguments[1..]),
+        "repair" => repair::command(&arguments[1..]),
+        "restore" => restore::command(&arguments[1..]),
         "devices" => list_devices(&arguments[1..]),
         "app-link" => app_link_command(&arguments[1..]),
         "session" => dev_session(&arguments[1..]),
@@ -2205,24 +2237,22 @@ fn stream_companion(arguments: &[String]) -> Result<(), String> {
             );
         }
     };
-    let pairing = kobo_stream::pairing_instructions(port)?;
     if arguments[0] == "pairing" {
-        println!("{pairing}");
+        println!("{}", kobo_stream::pairing_instructions(port)?);
         return Ok(());
     }
-    eprintln!("{pairing}\n");
     #[cfg(unix)]
     let shell = std::env::var("SHELL").ok();
     #[cfg(windows)]
     let shell = std::env::var("COMSPEC").ok();
     let (command, title) = stream_preset(&arguments[0], shell.as_deref())?;
-    eprintln!(
-        "Open Paperterm on your reader and connect to this computer. Keep the computer awake."
-    );
+    let listener = bind_stream_port(port)?;
+    eprintln!("{}", kobo_stream::session_start(port)?);
     if arguments[0] == "demo" {
         eprintln!("This check echoes text; it does not run commands. Type exit to finish.");
     }
-    kobo_stream::run_with_title(
+    kobo_stream::run_on(
+        listener,
         kobo_stream::Options {
             grid: kobo_stream::Grid::fallback(),
             controls: true,
@@ -2234,6 +2264,108 @@ fn stream_companion(arguments: &[String]) -> Result<(), String> {
     )
     .map(|_| ())
 }
+
+/// Takes the session's port before a word of the startup text is printed.
+///
+/// The usual reason it is taken is an older session still sharing in
+/// another terminal, and the owner who hit that read the addresses, the
+/// pairing code and three lines of advice before a raw bind error. Now the
+/// port is taken first, and a port in use is one sentence that says what
+/// holds it, when that can be found out, and the two ways out.
+fn bind_stream_port(port: u16) -> Result<std::net::TcpListener, String> {
+    kobo_stream::listen(port).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AddrInUse {
+            port_in_use(port, port_holder(port))
+        } else {
+            format!("Could not share on port {port}: {error}")
+        }
+    })
+}
+
+/// The process listening on a port, as its pid and command name.
+///
+/// Asked of lsof, which every Mac has and most Linux systems do. It is only
+/// a better sentence, so anything short of a clear answer within a couple of
+/// seconds is no answer.
+#[cfg(unix)]
+fn port_holder(port: u16) -> Option<(u32, String)> {
+    let mut child = Command::new("lsof")
+        .args(["-nP", "-sTCP:LISTEN", "-Fpc"])
+        .arg(format!("-iTCP:{port}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ignored = child.kill();
+            let _reaped = child.wait();
+            return None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut listing = String::new();
+    child.stdout.take()?.read_to_string(&mut listing).ok()?;
+    parse_port_holder(&listing)
+}
+
+#[cfg(not(unix))]
+const fn port_holder(_port: u16) -> Option<(u32, String)> {
+    None
+}
+
+/// The first process in lsof's field output, which lists a `p` line for the
+/// pid and a `c` line for the command name.
+#[cfg(any(unix, test))]
+fn parse_port_holder(listing: &str) -> Option<(u32, String)> {
+    let mut lines = listing.lines();
+    let pid = lines.next()?.strip_prefix('p')?.parse().ok()?;
+    let command = lines.next()?.strip_prefix('c')?.to_owned();
+    Some((pid, command))
+}
+
+fn port_in_use(port: u16, holder: Option<(u32, String)>) -> String {
+    match holder {
+        Some((pid, command)) if command == "kobo" => format!(
+            "Another kobo stream is already sharing on port {port} (pid {pid}). \
+             Press Ctrl+] in its terminal or run kill {pid}, or choose another port with --port."
+        ),
+        Some((pid, command)) => format!(
+            "Port {port} is already in use by {command} (pid {pid}). \
+             Stop it, or choose another port with --port."
+        ),
+        None => format!(
+            "Port {port} is already in use, most likely by another kobo stream. \
+             Press Ctrl+] in its terminal to stop it, or choose another port with --port."
+        ),
+    }
+}
+
+/// The verbs `kobo stream` takes before any flag.
+const STREAM_VERBS: [&str; 7] = [
+    "init", "demo", "terminal", "monitor", "pairing", "status", "stop",
+];
+
+/// What a word that is not a stream verb gets: the nearest verb, when one is
+/// a slip of the finger away, and the short usage.
+///
+/// It used to fall through to the custom-command parser, which found no
+/// `--` and printed the whole reference, so a typo of init answered with
+/// twenty lines about certificates. The reference stays on --help.
+fn unknown_stream_verb(word: &str) -> String {
+    let near = STREAM_VERBS
+        .iter()
+        .find(|verb| apps::distance(verb, word) <= 2);
+    let guess = near.map_or_else(String::new, |verb| format!(" Did you mean {verb}?"));
+    format!("Unknown stream command '{word}'.{guess}\n{STREAM_SHORT_USAGE}")
+}
+
+const STREAM_SHORT_USAGE: &str =
+    "usage: kobo stream init | terminal | monitor | demo | pairing | status | stop [--port PORT]\n\
+                                  \x20      kobo stream [OPTIONS] -- COMMAND [ARG ...]\n\
+                                  More: kobo stream --help";
 
 fn stream_preset(name: &str, shell: Option<&str>) -> Result<(Vec<String>, &'static str), String> {
     match name {
@@ -2301,14 +2433,20 @@ Other sessions:
 Keep the computer awake. Press Ctrl+] on the computer to stop sharing.
 For custom commands and other advanced options: kobo stream --help";
 
-fn stream_command(arguments: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME] [--host ADDRESS ...] [--tailnet]\n\
+/// What `kobo stream --help` prints.
+const STREAM_USAGE: &str = "usage: kobo stream init [--device IP] [--reader NAME] [--host ADDRESS ...] [--tailnet]\n\
                          \x20      kobo stream demo [--port PORT]\n\
                          \x20      kobo stream terminal|monitor [--port PORT]\n\
                          \x20      kobo stream pairing [--port PORT]\n\
+                         \x20      kobo stream status [--port PORT] [--json]\n\
+                         \x20      kobo stream stop [--port PORT]\n\
                          \x20      kobo stream [--grid COLSxROWS] [--controls | --interactive] \
                          [--read-only] [--port PORT] -- COMMAND [ARG ...]\n\
                          Host-only. The reader never opens a shell; it paints rows this command serves.\n\
+                         \n\
+                         status says whether Paperterm is paired with this computer and still reaches it\n\
+                         where it is now, and what is listening on the port. stop ends a kobo stream left\n\
+                         running on the port; anything else listening there is left alone.\n\
                          \n\
                          init gives the reader where to reach this computer:\n\
                          \x20 (neither)       This computer's address on the network it is on, which works while\n\
@@ -2322,31 +2460,30 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
                          \x20                 name when --tailnet is given too.\n\
                          When this computer is on a tailnet, the certificate names its tailnet name and\n\
                          address either way, unless you name the hosts yourself with --host.";
+
+fn stream_command(arguments: &[String]) -> Result<(), String> {
     if arguments.is_empty() {
         println!("{STREAM_START}");
         return Ok(());
     }
     if wants_help(arguments) {
-        return print_command_help(USAGE);
+        return print_command_help(STREAM_USAGE);
     }
     if arguments == ["__connection-check"] {
         return stream_demo::run();
     }
-    if arguments.first().is_some_and(|argument| argument == "init") {
-        return stream_init(&arguments[1..]);
-    }
-    if arguments.first().is_some_and(|argument| {
-        matches!(
-            argument.as_str(),
-            "demo" | "terminal" | "monitor" | "pairing"
-        )
-    }) {
-        return stream_companion(arguments);
+    match arguments[0].as_str() {
+        "init" => return stream_init(&arguments[1..]),
+        "demo" | "terminal" | "monitor" | "pairing" => return stream_companion(arguments),
+        "status" => return stream_status::status(&arguments[1..]),
+        "stop" => return stream_status::stop(&arguments[1..]),
+        word if !word.starts_with('-') => return Err(unknown_stream_verb(word)),
+        _ => {}
     }
     let separator = arguments
         .iter()
         .position(|argument| argument == "--")
-        .ok_or(USAGE)?;
+        .ok_or(STREAM_USAGE)?;
     let mut grid = kobo_stream::Grid::fallback();
     let mut controls = false;
     let mut interactive = false;
@@ -2355,7 +2492,7 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
     while index < separator {
         match arguments[index].as_str() {
             "--grid" => {
-                grid = kobo_stream::Grid::parse(arguments.get(index + 1).ok_or(USAGE)?)?;
+                grid = kobo_stream::Grid::parse(arguments.get(index + 1).ok_or(STREAM_USAGE)?)?;
                 index += 2;
             }
             "--controls" => {
@@ -2375,7 +2512,7 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
             "--port" => {
                 port = arguments
                     .get(index + 1)
-                    .ok_or(USAGE)?
+                    .ok_or(STREAM_USAGE)?
                     .parse::<u16>()
                     .map_err(|_| "--port must be 1 through 65535")?;
                 if port == 0 {
@@ -2383,16 +2520,25 @@ fn stream_command(arguments: &[String]) -> Result<(), String> {
                 }
                 index += 2;
             }
-            _ => return Err(USAGE.to_owned()),
+            _ => return Err(STREAM_USAGE.to_owned()),
         }
     }
-    kobo_stream::run(kobo_stream::Options {
-        grid,
-        controls,
-        interactive,
-        port,
-        command: arguments[separator + 1..].to_vec(),
-    })
+    let command = arguments[separator + 1..].to_vec();
+    let Some(title) = command.first().cloned() else {
+        return Err("kobo stream needs a command after --".to_owned());
+    };
+    let listener = bind_stream_port(port)?;
+    kobo_stream::run_on(
+        listener,
+        kobo_stream::Options {
+            grid,
+            controls,
+            interactive,
+            port,
+            command,
+        },
+        &title,
+    )
     .map(|_| ())
 }
 
@@ -2491,11 +2637,19 @@ fn update_host(arguments: &[String]) -> Result<(), String> {
         .args(["--host-update", "--channel", channel.name()])
         .status()
         .map_err(|error| format!("run verified host updater: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("host update exited with {status}"))
+    if !status.success() {
+        return Err(format!("host update exited with {status}"));
     }
+    // The Safari Quick Action holds its own copy of a script, and the
+    // browsers' launcher and extension folder are copies too, which an
+    // update does not touch. The new release writes its own over them,
+    // where they are installed.
+    let _ = Command::new(root.join("launcher/kobo"))
+        .args(["clip", "refresh"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    Ok(())
 }
 
 /// The installed host this computer has selected, as the window shows it.
@@ -4259,6 +4413,10 @@ fn wait_for_device(arguments: &[String]) -> Result<(), String> {
 /// the host and the runtime for the device: a common constant would mean one
 /// crate depending on the other for a string neither owns.
 const DEVICE_TRACE_LOG: &str = "/mnt/onboard/.kobo-blackbox.log";
+/// Where the runtime's journal lands on the device: the few dated lines
+/// every session writes about sleeping, waking and ending, kept across
+/// sessions and restarts. Named here for the same reason as the trace.
+const DEVICE_JOURNAL_LOG: &str = "/mnt/onboard/.kobo-journal.log";
 /// The most trace lines a single `kobo logs` may print without `--lines`.
 const DEFAULT_TRACE_LINES: u32 = 200;
 const MAXIMUM_TRACE_LINES: u32 = 10_000;
@@ -4283,13 +4441,20 @@ struct LogRequest<'a> {
 /// is a plain `tail -f` over the same bounded SSH session everything else
 /// uses, with output inherited rather than captured so lines appear as they
 /// happen rather than in one lump at the end.
+///
+/// A reader that was never started with the trace on still has the journal,
+/// and that is read instead. It used to answer "no trace on this device
+/// yet", which is every reader but a developer's, and the readers people
+/// report restarts from are those.
 fn device_logs(arguments: &[String]) -> Result<(), String> {
     let request = parse_logs(arguments)?;
     let remote = format!("root@{}", request.host);
     if request.clear {
         // Truncated rather than removed, so a session already holding the file
         // open keeps writing to the same one instead of into a deleted inode.
-        let script = format!(": > {DEVICE_TRACE_LOG}\n");
+        // Only a trace that is there: making an empty one would stand in
+        // front of the journal from then on.
+        let script = format!("if [ -f {DEVICE_TRACE_LOG} ]; then : > {DEVICE_TRACE_LOG}; fi\n");
         let output =
             run_remote_shell(&remote, &script, DEVICE_PROBE_TIMEOUT).map_err(unreachable_device)?;
         if !output.status.success() {
@@ -4311,17 +4476,7 @@ fn device_logs(arguments: &[String]) -> Result<(), String> {
             request.host
         );
     }
-    let script = format!(
-        "if [ ! -f {log} ]; then\n\
-         echo 'no trace on this device yet' >&2\n\
-         echo 'the runtime only writes one when started with KOBO_BLACKBOX=1' >&2\n\
-         exit 3\n\
-         fi\n\
-         exec tail -n {lines}{follow} {log}\n",
-        log = DEVICE_TRACE_LOG,
-        lines = request.lines,
-        follow = if request.follow { " -f" } else { "" },
-    );
+    let script = log_script(request.lines, request.follow);
     let mut command = remote_shell_command(&remote);
     command
         .stdin(Stdio::piped())
@@ -4345,12 +4500,40 @@ fn device_logs(arguments: &[String]) -> Result<(), String> {
     match status.code() {
         Some(0) | None => Ok(()),
         // The script's own refusal, already explained on stderr.
-        Some(3) => Err("no trace to read".to_owned()),
+        Some(3) => Err("no trace or journal to read".to_owned()),
         Some(code) => Err(unreachable_device(format!(
             "reading the trace from {} failed with status {code}",
             request.host
         ))),
     }
+}
+
+/// What the reader's shell runs for `kobo logs`: the trace where a session
+/// is writing one, the journal where it is not, and a refusal that says
+/// what would write either where there is neither.
+///
+/// A trace counts only if it has something in it and the journal is not
+/// newer. A session with the trace on writes each journal line to the trace
+/// as well, so its trace is never the older of the two; a trace left behind
+/// by a developer session weeks ago is, and it used to stand in front of
+/// the journal for good.
+fn log_script(lines: u32, follow: bool) -> String {
+    format!(
+        "if [ -s {trace} ] && ! [ {journal} -nt {trace} ]; then\n\
+         exec tail -n {lines}{follow} {trace}\n\
+         fi\n\
+         if [ -f {journal} ]; then\n\
+         echo 'no current trace on this device; reading the journal {journal} instead' >&2\n\
+         exec tail -n {lines}{follow} {journal}\n\
+         fi\n\
+         echo 'no trace and no journal on this device yet' >&2\n\
+         echo 'the runtime writes a trace only when started with KOBO_BLACKBOX=1' >&2\n\
+         echo 'and a journal from the first session of a version that has one' >&2\n\
+         exit 3\n",
+        trace = DEVICE_TRACE_LOG,
+        journal = DEVICE_JOURNAL_LOG,
+        follow = if follow { " -f" } else { "" },
+    )
 }
 
 /// How long a one-off command is given before the connection is abandoned.
@@ -4479,7 +4662,9 @@ fn signal_of(_status: ExitStatus) -> u8 {
 fn parse_logs(arguments: &[String]) -> Result<LogRequest<'_>, String> {
     const USAGE: &str =
         "usage: kobo logs --device <host> [--follow|-f] [--dump|-d] [--lines|-t <count>] \
-         [--clear|-c]";
+         [--clear|-c]\n\
+         \x20      Prints the runtime's trace, or on a reader with no trace its journal:\n\
+         \x20      the dated lines every session writes about sleeping, waking and ending.";
     let (host, mut rest) = match arguments {
         [device, host, rest @ ..] if is_device_flag(device) => (host.as_str(), rest),
         _ => return Err(USAGE.to_owned()),
@@ -4772,7 +4957,128 @@ struct RemoteArtifact {
     local_binary: PathBuf,
     package: &'static str,
     features: Option<&'static str>,
+    /// The copy a release carries inside this binary.
+    ///
+    /// `None` for the development tools no release ever carries. `Some` but
+    /// empty for the doctor in a development build, which builds it from the
+    /// workspace instead.
+    bundled: Option<&'static [u8]>,
     program: RemoteProgram,
+}
+
+/// The reader-side doctor a release carries inside this binary.
+///
+/// A released `kobo` runs where there is no Rust toolchain and no checkout, so
+/// it cannot build the doctor itself. The release workflow cross-compiles it
+/// from the same commit and `build.rs` puts its bytes here. A development
+/// build leaves this empty.
+const BUNDLED_DOCTOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bundled-kobo-doctor"));
+
+/// Where the bytes uploaded for a fixed artifact come from.
+#[derive(Debug, PartialEq, Eq)]
+enum ArtifactSource {
+    /// The copy the release built from this binary's own commit.
+    Bundled(&'static [u8]),
+    /// Built here, from the workspace this binary was compiled in.
+    Workspace,
+}
+
+/// Decides where an artifact's bytes come from, or says plainly why neither
+/// place has them.
+///
+/// The bundled copy wins whenever there is one: it was built from the same
+/// commit as this binary, which is the guarantee the workspace build exists to
+/// give, and it does not depend on whatever sits at the path the workspace
+/// happened to have on the machine that compiled the release.
+fn artifact_source(
+    artifact: &RemoteArtifact,
+    workspace_manifest: &Path,
+) -> Result<ArtifactSource, String> {
+    if let Some(bytes) = artifact.bundled.filter(|bytes| !bytes.is_empty()) {
+        return Ok(ArtifactSource::Bundled(bytes));
+    }
+    if workspace_manifest.is_file() {
+        return Ok(ArtifactSource::Workspace);
+    }
+    let workspace = workspace_manifest
+        .parent()
+        .map_or_else(|| workspace_manifest.to_path_buf(), normalise_lexically);
+    let remedy = if artifact.bundled.is_some() {
+        "Update kobo with `kobo update`: releases carry this program. \
+         From a Cobalt checkout, `cargo run -p kobo-cli --` builds it instead."
+    } else {
+        "No release carries this program. Run the command from a Cobalt \
+         checkout with `cargo run -p kobo-cli --features device-write --`."
+    };
+    Err(format!(
+        "kobo cannot run the {} on the reader: this copy of kobo does not \
+         carry the reader-side {} program, and the Cobalt source it would be \
+         built from is not on this computer (looked in {}).\n{remedy}",
+        artifact.label,
+        artifact.binary_name,
+        workspace.display(),
+    ))
+}
+
+/// Removes `.` and `name/..` from a path without touching the filesystem, so
+/// an error names the folder rather than `crates/kobo-cli/../..`.
+fn normalise_lexically(path: &Path) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if clean.file_name().is_some() => {
+                clean.pop();
+            }
+            other => clean.push(other),
+        }
+    }
+    clean
+}
+
+/// The exact bytes to upload for an artifact, checked to be a static ARM
+/// hard-float executable whichever way they were obtained.
+fn artifact_bytes(
+    artifact: &RemoteArtifact,
+    workspace_manifest: &Path,
+) -> Result<std::borrow::Cow<'static, [u8]>, String> {
+    match artifact_source(artifact, workspace_manifest)? {
+        ArtifactSource::Bundled(bytes) => {
+            verify_arm_elf_bytes(bytes, true).map_err(|error| {
+                format!(
+                    "the {} program carried inside this kobo is unusable ({error}); \
+                     reinstall kobo",
+                    artifact.binary_name
+                )
+            })?;
+            Ok(std::borrow::Cow::Borrowed(bytes))
+        }
+        ArtifactSource::Workspace => {
+            // Always rebuild from the pinned workspace. Uploading a binary
+            // that does not match the source in front of the reviewer is
+            // exactly how a device ends up running something nobody checked.
+            let mut build = device_build_command(artifact.package, artifact.features)?;
+            run_status(
+                &mut build,
+                format!("build fixed {} artifact", artifact.label),
+            )?;
+            if !artifact.local_binary.is_file() {
+                return Err(format!(
+                    "{} not found after building the fixed {} artifact",
+                    artifact.local_binary.display(),
+                    artifact.label
+                ));
+            }
+            verify_arm_elf(&artifact.local_binary)?;
+            let bytes = fs::read(&artifact.local_binary).map_err(|error| {
+                format!(
+                    "read {} for upload: {error}",
+                    artifact.local_binary.display()
+                )
+            })?;
+            Ok(std::borrow::Cow::Owned(bytes))
+        }
+    }
 }
 
 impl RemoteArtifact {
@@ -4813,6 +5119,7 @@ impl RemoteArtifact {
             local_binary: workspace_doctor_binary(),
             package: "kobo-doctor",
             features: None,
+            bundled: Some(BUNDLED_DOCTOR),
             program: RemoteProgram::Doctor,
         }
     }
@@ -4850,6 +5157,7 @@ impl RemoteArtifact {
             local_binary: workspace_device_binary("kobo-tap"),
             package: "kobo-tap",
             features: Some("device-write"),
+            bundled: None,
             program: RemoteProgram::Tap { sequence, millis },
         }
     }
@@ -4863,6 +5171,7 @@ impl RemoteArtifact {
             local_binary: workspace_device_binary("kobo-guard"),
             package: "kobo-guard",
             features: Some("device-write"),
+            bundled: None,
             program: RemoteProgram::Guard,
         }
     }
@@ -4876,6 +5185,7 @@ impl RemoteArtifact {
             local_binary: workspace_smoke_binary(),
             package: "kobo-smoke",
             features: Some("device-write"),
+            bundled: None,
             program: RemoteProgram::Smoke(stage),
         }
     }
@@ -4901,28 +5211,7 @@ fn run_remote_fixed_artifact(host: &str, artifact: &RemoteArtifact) -> Result<()
 /// the middle of the doctor's ordinary report. Printing that to a terminal
 /// would be a practical joke.
 fn capture_remote_fixed_artifact(host: &str, artifact: &RemoteArtifact) -> Result<String, String> {
-    // Always rebuild from the pinned workspace. Uploading a binary that does not
-    // match the source in front of the reviewer is exactly how a device ends up
-    // running something nobody checked.
-    let mut build = device_build_command(artifact.package, artifact.features)?;
-    run_status(
-        &mut build,
-        format!("build fixed {} artifact", artifact.label),
-    )?;
-    if !artifact.local_binary.is_file() {
-        return Err(format!(
-            "{} not found after building the fixed {} artifact",
-            artifact.local_binary.display(),
-            artifact.label
-        ));
-    }
-    verify_arm_elf(&artifact.local_binary)?;
-    let bytes = fs::read(&artifact.local_binary).map_err(|error| {
-        format!(
-            "read {} for upload: {error}",
-            artifact.local_binary.display()
-        )
-    })?;
+    let bytes = artifact_bytes(artifact, &workspace_manifest())?;
     // Hash exactly the bytes that are uploaded, so the device verifies the same
     // artifact this process read rather than whatever is on disk afterwards.
     let checksum = sha256::hex_digest(&bytes);
@@ -5738,6 +6027,7 @@ fn build_package_bytes() -> Result<BuiltPackage, String> {
         include_str!("../../../licenses/SOURCE-Literata.md"),
         false,
     ));
+    members.extend(wallpaper_members());
     members.push(text_member(
         "VERSION",
         &format!("{}\n", env!("CARGO_PKG_VERSION")),
@@ -5838,6 +6128,12 @@ struct SetupOptions {
     /// Whether a short original welcome note joins the install, so the first
     /// reconnect shows something new to open. `--no-sample` skips it.
     sample: bool,
+    /// Whether the owner's Cobalt data is copied to this computer before
+    /// anything is written. Default on: setup and undo never delete owner
+    /// folders, but a reader can still fail in the middle of a write, and a
+    /// copy here is the one thing that survives that. `--no-backup` is for a
+    /// reader whose data is already backed up, or too large for this disk.
+    backup: bool,
 }
 
 /// What `kobo setup --help` says. It used to answer "unknown option" to the
@@ -5863,6 +6159,7 @@ commands like kobo frame push need no address and no pairing step.
   --no-wait          Do not wait for the reader to come back on Wi-Fi
   --menu, --no-menu  Add or skip the launcher's menu entry
   --no-sample        Skip the welcome note
+  --no-backup        Do not copy your Cobalt data to this computer first
   --release-dir PATH | --source  Install a verified release, or a source build
 
 kobo pair saves a reader again later, under a new name or from another computer.";
@@ -5871,7 +6168,7 @@ kobo pair saves a reader again later, under a new name or from another computer.
 const SETUP_OPTIONS: &str = "kobo setup [--volume PATH] [--undo] [--no-ssh] [--no-key] \
      [--no-eject] [--no-wait] [--menu] [--no-menu] [--dry-run] [--yes] \
      [--non-interactive] [--wait-for-reader] [--release-dir PATH] [--source] \
-     [--no-sample]";
+     [--no-sample] [--no-backup]";
 
 fn parse_setup(arguments: &[String]) -> Result<SetupOptions, String> {
     let mut options = SetupOptions {
@@ -5889,6 +6186,7 @@ fn parse_setup(arguments: &[String]) -> Result<SetupOptions, String> {
         enable_ssh: true,
         authorize_key: true,
         sample: true,
+        backup: true,
     };
     let mut index = 0;
     while index < arguments.len() {
@@ -5922,6 +6220,7 @@ fn parse_setup(arguments: &[String]) -> Result<SetupOptions, String> {
             "--no-ssh" => options.enable_ssh = false,
             "--no-key" => options.authorize_key = false,
             "--no-sample" => options.sample = false,
+            "--no-backup" => options.backup = false,
             "--dry-run" => options.dry_run = true,
             other => {
                 return Err(crate::console::usage(format!(
@@ -5989,6 +6288,14 @@ enum SetupPayload {
 }
 
 impl SetupPayload {
+    /// The Cobalt version this payload would install.
+    fn version(&self) -> &str {
+        match self {
+            Self::Source => env!("CARGO_PKG_VERSION"),
+            Self::Prebuilt { version, .. } => version,
+        }
+    }
+
     fn description(&self) -> String {
         match self {
             Self::Source => format!(
@@ -6190,10 +6497,16 @@ fn confirmed_setup(
             "noninteractive setup was not explicitly confirmed with --yes",
         ));
     }
-    // The prompt bypasses stdio so redirected input cannot approve a device
-    // write. /dev/tty is the Unix controlling terminal; CONIN$/CONOUT$ are
-    // the corresponding Windows console devices and fail closed when this
-    // process has no attached console.
+    ask_on_terminal()
+}
+
+/// Asks "Continue? [y/N]" on the terminal itself, never on standard input.
+///
+/// The prompt bypasses stdio so redirected input cannot approve a device
+/// write. /dev/tty is the Unix controlling terminal; CONIN$/CONOUT$ are the
+/// corresponding Windows console devices and fail closed when this process
+/// has no attached console.
+fn ask_on_terminal() -> Result<bool, String> {
     #[cfg(unix)]
     {
         let tty = fs::OpenOptions::new()
@@ -6271,9 +6584,10 @@ fn choose_reader_list(mut found: Vec<setup::Mounted>) -> Result<setup::Mounted, 
 
 /// Prepares a reader over USB, which is the only way in to a stock one.
 ///
-/// Deliberately the whole of the first install: the files, the firmware's own
-/// SSH server, and the setting that keeps the radio up. Everything after this
-/// happens over Wi-Fi, so everything before it has to happen here.
+/// Deliberately the whole of the first install: the files and the firmware's
+/// own SSH server. Everything after this happens over Wi-Fi, so everything
+/// before it has to happen here. The reader's own Wi-Fi and sleep settings are
+/// left as the owner has them, and put back where an older setup changed them.
 fn setup_device(arguments: &[String]) -> Result<(), String> {
     // A bare setup is the guided run and must not print usage instead of
     // starting, but --help anywhere on the line is a question, not an option.
@@ -6286,6 +6600,7 @@ fn setup_device(arguments: &[String]) -> Result<(), String> {
     setup_device_with_confirmation(arguments, confirmed_setup)
 }
 
+#[allow(clippy::too_many_lines)]
 fn setup_device_with_confirmation(
     arguments: &[String],
     confirm: impl FnOnce(
@@ -6308,11 +6623,23 @@ fn setup_device_with_confirmation(
         setup_payload(&options)?
     };
     println!("{}", identified.found(&reader));
+    let kept = if options.mode == SetupMode::Undo {
+        None
+    } else {
+        setup::Kept::decide(
+            setup::installed_version(&reader.volume).as_deref(),
+            payload.version(),
+        )
+    };
 
     if options.dry_run {
         println!(
             "{}\nrelease: {}",
-            dry_run_plan(&options, &reader),
+            with_backup_line(
+                &options,
+                &reader,
+                plan_keeping(dry_run_plan(&options, &reader), kept.as_ref())
+            ),
             payload.description()
         );
         if let Some(note) = identified
@@ -6323,27 +6650,43 @@ fn setup_device_with_confirmation(
         }
         return Ok(());
     }
+    if let Some(kept) = &kept {
+        println!("\nSetup will leave Cobalt alone: {}.", kept.describe());
+    }
     if !confirm(&options, &reader, &identified, &payload)? {
         println!("Declined; nothing was written.");
         return Ok(());
     }
     reader_still_connected(&reader)?;
+    back_up_before_setup(&options, &reader)?;
     if options.mode == SetupMode::Undo {
         return undo_setup(&reader, options.eject);
     }
 
     // Built or fully verified before anything is written, so a failure leaves
-    // the reader exactly as it was rather than half set up.
-    let built = payload.into_built()?;
-    reader_still_connected(&reader)?;
-    let installed = setup::write_payload(&built.members, &reader.volume)?;
-    setup::verify_payload(&built.members, &reader.volume)?;
+    // the reader exactly as it was rather than half set up. A newer Cobalt on
+    // the reader is never replaced; only a missing launcher is put back, since
+    // without it the menu entry has nothing to start.
+    let installed = if kept.is_some() {
+        if !reader.volume.join(bootstrap::RELATIVE_PATH).is_file() {
+            bootstrap::install(&reader.volume)?;
+        }
+        0
+    } else {
+        let built = payload.into_built()?;
+        reader_still_connected(&reader)?;
+        let installed = setup::write_payload(&built.members, &reader.volume)?;
+        setup::verify_payload(&built.members, &reader.volume)?;
+        installed
+    };
     reader_still_connected(&reader)?;
     let ssh = options
         .enable_ssh
         .then(|| setup::enable_ssh(&reader.volume))
         .transpose()?;
-    let settings = setup::apply_settings(&reader.volume)?;
+    // Not a reason to stop: Cobalt is installed whether or not the reader's
+    // own settings could be put back, and the report says which.
+    let settings = setup::restore_settings(&reader.volume);
     let trust = setup::carry_trust_roots(&reader.volume);
     let menu = (options.menu != MenuEntry::Skip)
         .then(|| add_menu_entry(&reader.volume, options.menu == MenuEntry::Force));
@@ -6369,6 +6712,7 @@ fn setup_device_with_confirmation(
         "{}",
         setup::Report {
             installed,
+            kept,
             ssh,
             key,
             settings,
@@ -6682,6 +7026,72 @@ fn run_remote_shell_by_key(remote: &str, script: &str) -> Result<RemoteShellOutp
     run_shell_session(command, script, SHELL_TIMEOUT)
 }
 
+/// Where setup would copy the owner's data before writing, when it would.
+fn setup_backup_folder(options: &SetupOptions, reader: &setup::Mounted) -> Option<PathBuf> {
+    if !options.backup || !backup::volume_has_owner_data(&reader.volume) {
+        return None;
+    }
+    let root = backup::root().ok()?;
+    Some(backup::destination(&root, &reader.serial, backup::now()))
+}
+
+/// A plan with the backup as its first step, when setup would take one.
+fn with_backup_line(options: &SetupOptions, reader: &setup::Mounted, plan: String) -> String {
+    match setup_backup_folder(options, reader) {
+        Some(folder) => format!("{}\n{plan}", repair::backup_line(&folder)),
+        None => plan,
+    }
+}
+
+/// Copies the owner's data off the reader before setup or undo writes.
+///
+/// A backup that fails stops setup before its first write, because the
+/// owner was told it would be there, and carrying on without it would make
+/// that untrue at exactly the moment it matters.
+fn back_up_before_setup(options: &SetupOptions, reader: &setup::Mounted) -> Result<(), String> {
+    let Some(folder) = setup_backup_folder(options, reader) else {
+        return Ok(());
+    };
+    println!("Copying your Cobalt data to this computer first.");
+    let copied = backup::from_volume(&reader.volume, &folder).map_err(|error| {
+        format!(
+            "The backup did not complete, so nothing was written to the reader: {error}\n\
+             Free some space on this computer and run this again, or pass --no-backup."
+        )
+    })?;
+    for note in &copied.notes {
+        println!("note: {note}");
+    }
+    println!("{}", copied.describe());
+    Ok(())
+}
+
+/// A plan line as a step for a person: without its "would", capitalised.
+fn plan_step(line: &str) -> String {
+    let text = line.trim();
+    let text = text.strip_prefix("would ").unwrap_or(text);
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
+}
+
+/// A dry-run plan with its first line replaced when a newer Cobalt is kept.
+///
+/// [`dry_run_plan`] always opens with the install line; keeping the reader's
+/// own installation changes only that line, so only that line is swapped.
+fn plan_keeping(plan: String, kept: Option<&setup::Kept>) -> String {
+    let Some(kept) = kept else {
+        return plan;
+    };
+    match plan.split_once('\n') {
+        Some((first, rest)) if first.starts_with("would install Cobalt into ") => {
+            format!("would leave Cobalt as it is: {}\n{rest}", kept.describe())
+        }
+        _ => plan,
+    }
+}
+
 /// What a run would do, without doing any of it.
 ///
 /// A pure function of the options and the reader, so that what `--dry-run`
@@ -6698,11 +7108,7 @@ fn dry_run_plan(options: &SetupOptions, reader: &setup::Mounted) -> String {
         MenuEntry::Skip => false,
     };
     let trust_plan = describe_trust_plan();
-    let keys = setup::SETTINGS_APPLIED
-        .iter()
-        .map(|(section, key, value)| format!("{section}/{key}={value}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let settings_plan = describe_settings_plan(&reader.volume);
     if options.mode == SetupMode::Undo {
         return format!(
             "would remove managed Cobalt trees under {}/{} after moving any owner folders\n\
@@ -6710,7 +7116,7 @@ fn dry_run_plan(options: &SetupOptions, reader: &setup::Mounted) -> String {
              would remove {}/{} and the exact Cobalt line from .adds/nm/cobalt and .adds/nm/menu\n\
              would leave any .adds/cobalt.unusable[.N] quarantine for explicit inspection\n\
              would disable the firmware's SSH server by renaming {} back\n\
-             would clear {}\n\
+             {settings_plan}\
              would remove {} and ask NickelMenu to uninstall itself, unless another\n\
              \x20 mod still has a configuration file beside it\n\
              nothing else on the reader is touched",
@@ -6719,14 +7125,13 @@ fn dry_run_plan(options: &SetupOptions, reader: &setup::Mounted) -> String {
             reader.volume.display(),
             bootstrap::RELATIVE_PATH,
             setup::SSH_ENABLED,
-            keys,
             menu::CONFIG,
         );
     }
     format!(
         "would install Cobalt into {}/{}\n\
          {}\n\
-         would set {keys}\n\
+         {settings_plan}\
          {trust_plan}\n\
          {}\n\
          {}\n\
@@ -6784,6 +7189,23 @@ fn dry_run_plan(options: &SetupOptions, reader: &setup::Mounted) -> String {
             (false, false) => ", nothing extracted as root",
         }
     )
+}
+
+/// The dry run's line for the reader's own Wi-Fi and sleep settings, with
+/// its line break, or nothing.
+///
+/// Setup leaves them as the owner has them. Only a reader an older setup
+/// changed them on has anything to say here, and it is told they go back.
+fn describe_settings_plan(volume: &Path) -> String {
+    // Unreadable settings are not a plan: the real run refuses them too, and
+    // says why, so the dry run promises nothing.
+    if kobod::reader_settings::restore_pending(volume).unwrap_or(false) {
+        "would put back the reader's own Wi-Fi and sleep settings where an earlier setup\n\
+         \x20 changed them and they are still as it left them\n"
+            .to_owned()
+    } else {
+        String::new()
+    }
 }
 
 /// The one line of the dry run that covers what happens after the eject.
@@ -6880,7 +7302,7 @@ fn describe_unmenu(removed: menu::Removed) -> String {
 
 /// Puts a reader back to how it shipped.
 fn undo_setup(reader: &setup::Mounted, eject: bool) -> Result<(), String> {
-    let settings = setup::revert_settings(&reader.volume)?;
+    let settings = setup::restore_settings(&reader.volume)?;
     let removal = setup::remove_payload(&reader.volume)?;
     let ssh = setup::disable_ssh(&reader.volume)?;
     let unmenued = menu::remove(&reader.volume)?;
@@ -6902,7 +7324,10 @@ fn undo_setup(reader: &setup::Mounted, eject: bool) -> Result<(), String> {
         if settings.is_empty() {
             "no settings to restore".to_owned()
         } else {
-            format!("settings restored: {}", settings.join(", "))
+            format!(
+                "put back the reader's own Wi-Fi and sleep settings: {}",
+                settings.join(", ")
+            )
         },
         describe_unmenu(unmenued),
         if ejected {
@@ -7200,6 +7625,57 @@ fn inspect_package(arguments: &[String]) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// The pictures a sleeping reader may show, all in the public domain, and
+/// where they came from. Kept small: every reader downloads them with every
+/// update.
+fn wallpaper_members() -> Vec<package::Member> {
+    let mut members: Vec<package::Member> = SHIPPED_WALLPAPERS
+        .iter()
+        .map(|(name, _, bytes)| package::Member {
+            path: format!("{}/wallpapers/{name}", package::INSTALL_ROOT),
+            bytes: bytes.to_vec(),
+            program: false,
+        })
+        .collect();
+    members.push(text_member(
+        "licenses/WALLPAPERS.md",
+        include_str!("../../../licenses/WALLPAPERS.md"),
+        false,
+    ));
+    members
+}
+
+/// The pictures the release ships for a sleeping reader: file name, the
+/// title Settings shows, and the bytes. The first is the one a reader shows
+/// until another is chosen.
+pub(crate) const SHIPPED_WALLPAPERS: [(&str, &str, &[u8]); 5] = [
+    (
+        "great-wave.jpg",
+        "The Great Wave",
+        include_bytes!("../../../assets/wallpapers/great-wave.jpg"),
+    ),
+    (
+        "dore-empyrean.jpg",
+        "The Empyrean",
+        include_bytes!("../../../assets/wallpapers/dore-empyrean.jpg"),
+    ),
+    (
+        "durer-melencolia.jpg",
+        "Melencolia I",
+        include_bytes!("../../../assets/wallpapers/durer-melencolia.jpg"),
+    ),
+    (
+        "apollo-11-liftoff.jpg",
+        "Apollo 11",
+        include_bytes!("../../../assets/wallpapers/apollo-11-liftoff.jpg"),
+    ),
+    (
+        "lange-migrant-mother.jpg",
+        "Migrant Mother",
+        include_bytes!("../../../assets/wallpapers/lange-migrant-mother.jpg"),
+    ),
+];
 
 fn text_member(name: &str, contents: &str, program: bool) -> package::Member {
     package::Member {
@@ -8410,6 +8886,45 @@ Saves a PNG of what is on a panel right now. Read-only.
                      which profile and refresh drew it.
   --ideal            A simulator's frame without the residue e-ink leaves.";
 
+/// What `kobo session --help` prints.
+///
+/// Every flag is explained, because two of them change the reader's own
+/// settings and stay changed until the owner changes them back. Setup no
+/// longer does that for anybody, so these are where an owner who wants the
+/// reader always reachable goes, and they should know what it costs.
+const SESSION_USAGE: &str = "usage: kobo session [--device IP | --reader NAME] [--status]
+       kobo session [--device IP | --reader NAME] --wifi-always-on on|off
+       kobo session [--device IP | --reader NAME] --sleep-after MINUTES|default
+       kobo session [--device IP | --reader NAME] --keep-awake on|off
+       kobo session [--device IP | --reader NAME] --hold [MINUTES]
+       kobo session [--device IP | --reader NAME] --restore-reader-config
+
+Shows or changes what keeps a reader reachable from this computer. With no
+flag it shows the reader's wake lock, Wi-Fi, and the settings below.
+
+Cobalt does not need any of these. It sleeps in place and wakes back into
+itself, and what this computer sends waits until the reader answers.
+
+  --status               Show the state and change nothing
+  --wifi-always-on on    Keep Wi-Fi on while the reader is awake, so it can be
+                         reached without touching it. Costs battery. Cobalt
+                         then rests the reader instead of sleeping it, so it
+                         stays reachable there too
+  --wifi-always-on off   Let the reader turn Wi-Fi off on its own again
+  --sleep-after MINUTES  Make the Kobo reader wait this long, 1 to 240 minutes,
+                         before it sleeps
+  --sleep-after default  Put the Kobo reader's own sleep delay back
+  --keep-awake on|off    Hold the reader awake for two minutes, or let go
+  --hold [MINUTES]       Keep holding it awake, 30 minutes unless given, up to
+                         480
+  --restore-reader-config  Put back the Kobo reader's settings file as it was
+                         before the first change made here
+
+--wifi-always-on and --sleep-after change the Kobo reader's own settings file.
+The Kobo reader reads it when it starts, so restart it for them to apply
+there; inside Cobalt Wi-Fi always on applies at once. Both stay as set until
+changed here or from the Mac app, and kobo setup never changes them back.";
+
 const DRIVE_USAGE: &str = "usage: kobo drive [--address host:port] [--shots DIR] [--ideal]\n\
                            \u{20}                 [--record DIR [--fps N] [--ghosting]]\n\
                            \u{20}                 (--script PATH | --step 'tap Search' ...)\n\
@@ -8417,6 +8932,8 @@ const DRIVE_USAGE: &str = "usage: kobo drive [--address host:port] [--shots DIR]
                            \u{20}       expect-missing TEXT | wait-for TEXT | wait-for-id ACTION | clean | dump\n\
                            \u{20}       lifecycle foreground|background | scenario NAME | wait MS | wait-idle [MS]\n\
                            \u{20}       notice TITLE (an article arriving, as a companion announces one)\n\
+                           \u{20}       keys TEXT | key NAME (a connected keyboard: key alt+tab, key escape)\n\
+                           \u{20}       release (lets go of the modifier the last key left held)\n\
                            expect-state ENDPOINT#JSON_POINTER JSON_VALUE checks typed state.\n\
                            tap-id and wait-for-id accept numeric IDs or stable action names.\n\
                            Transition steps also check for serious layout diagnostics.\n\
@@ -9229,11 +9746,12 @@ Getting started:
                          computer's key, and save the reader for the commands
                          below (run with no options to be asked)
   pair [NAME]            Save or rename a reader that is already on Wi-Fi
-  readers [list] | rename NAME NEW_NAME | forget NAME | eject
+  readers [list] | find | rename NAME NEW_NAME | forget NAME | eject
                          The readers saved on this computer
   apps [search WORD | setup APP]  Find apps and read their setup steps
   apps installed | available | install APP... | remove APP
-                         See and change the apps on a reader connected by USB
+                         See and change the apps on a reader, plugged in or
+                         on Wi-Fi
   ui                     Open Cobalt in a window: set up a reader, manage its
                          apps, set up your browsers and send things to it
   update [--channel stable|beta]  Update this kobo command
@@ -9243,7 +9761,13 @@ Send things to your apps. These go to the reader kobo setup saved; add
   send FILE [--to APP] [--replace] [--later]  Send a file to the app that opens it;
                          a book waits for a reader that is asleep
   frame init | push PHOTOS [--fit crop|pad] | plan | restore | ls | rm ID   Photos for Frame
-  musicstand init | push SCORE.pdf | plan | ls | rm ID  Scores for Music Stand
+  musicstand init | push SCORE.pdf | plan | ls | rm ID | score RECORDING | models  Scores for Music Stand
+  wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
+                         The picture the reader shows while it sleeps
+  sleep status | stay on|off | after MINUTES  How the reader sleeps
+  updates status | notes | cobalt on|off | apps on|off | channel stable|beta
+                         How the reader updates itself
+  timezone status | set ZONE | clear | list  The reader's time zone
   vault init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
   flashcards --help      Import Anki decks and stage them for Flashcards
   fieldbook --help       Field packs in, eBird checklists out
@@ -9279,6 +9803,11 @@ Credentials an app asks for by name:
   trust set NAME --from PATH | list | remove NAME      A private HTTPS root
   report [--out FILE] [--include-paths]  A diagnostic snapshot to share with a helper
 
+Keep your Cobalt data and the way into Cobalt safe:
+  backup [--volume PATH]  Copy your Cobalt data off the reader to this computer
+  repair [--dry-run]     Find why Cobalt will not start from the menu, and fix it
+  restore [--from DIR]   Put a backup back on the reader, apps and all
+
 Build apps:
   new <name>             Create a Rust application
   dev [address]          Run this app in the browser simulator
@@ -9297,7 +9826,7 @@ Look at a reader (the saved reader too, unless shown with a target):
   shot [--reader NAME]   Save a PNG of a reader's panel, or the simulator's
   record [--seconds N] [--fps F] [--out DIR]  Film the panel, read-only
   logs [--follow] [--lines N]  Read the runtime trace
-  session [--hold MINUTES]  Keep a reader awake and on Wi-Fi while developing
+  session [--wifi-always-on on|off]  Keep a reader on Wi-Fi or awake, or not
   wait [--timeout SECONDS]  Block until a reader answers again
   app-link status|unpair  Inspect or revoke browser pairing
   touch-probe [--seconds N]  Watch touch, read-only, to check the transform
@@ -9357,12 +9886,16 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "send",
     "setup",
     "sidekick",
+    "sleep",
     "stream",
     "sync",
     "trust",
     "ui",
+    "timezone",
     "update",
+    "updates",
     "vault",
+    "wallpaper",
 ];
 
 /// The help to print instead of running the command, when the line asks for
@@ -9402,8 +9935,12 @@ fn is_command(word: &str) -> bool {
 fn reference_usage(command: &str) -> String {
     match command {
         "drive" => return DRIVE_USAGE.to_owned(),
+        "session" => return SESSION_USAGE.to_owned(),
         "record" => return RECORD_USAGE.to_owned(),
         "shot" => return SHOT_USAGE.to_owned(),
+        "backup" => return backup::USAGE.to_owned(),
+        "repair" => return repair::USAGE.to_owned(),
+        "restore" => return restore::USAGE.to_owned(),
         _ => {}
     }
     let mut forms = Vec::new();

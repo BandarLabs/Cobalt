@@ -65,7 +65,7 @@ INSTALL=$VOLUME/.adds/cobalt
 if [ ! -f "$INSTALL/VERSION" ] && [ ! -d "$INSTALL/bin" ]; then
     say "Cobalt is already removed from $VOLUME."
     kept_now=""
-    for folder in secrets trust state data apps store; do
+    for folder in secrets trust state data apps store dictionaries sync; do
         [ -e "$INSTALL/$folder" ] && kept_now="$kept_now $folder"
     done
     if [ -n "$kept_now" ]; then
@@ -78,7 +78,7 @@ fi
 # Named rather than globbed. `rm -rf .adds/cobalt` would take the owner's data
 # with it, which is the one thing this must not do.
 PAYLOAD="bin licenses start.sh README.txt LICENSE THIRD-PARTY.md VERSION"
-KEPT="secrets trust state data apps store"
+KEPT="secrets trust state data apps store dictionaries sync"
 
 say "Reader:  $VOLUME"
 say "Removing Cobalt's own files, and keeping:"
@@ -102,15 +102,31 @@ rm -f "$VOLUME/.adds/cobalt-launch.sh"
 # wrote by hand lives in .adds/nm/menu and is not touched.
 rm -f "$VOLUME/.adds/nm/cobalt"
 
-# Rollback and quarantine copies are Cobalt's own, and carry no owner data:
-# the updater moves that into the installation it promotes before it leaves
-# them behind.
+# Rollback and quarantine copies are Cobalt's own. The updater moves the
+# owner's folders into the installation it promotes, but an update cut short,
+# or one from a version that did not know a folder, can leave one behind. So
+# any owner folder still in a copy is moved into a recovery folder first, and
+# only what is left is deleted.
+RECOVERY=""
 for stale in "$VOLUME/.adds"/cobalt.prev "$VOLUME/.adds"/cobalt.next \
              "$VOLUME/.adds"/cobalt.previous "$VOLUME/.adds"/cobalt.unusable.*
 do
     [ -e "$stale" ] || continue
+    for folder in $KEPT; do
+        [ -d "$stale/$folder" ] && [ ! -L "$stale/$folder" ] || continue
+        if [ -z "$RECOVERY" ]; then
+            n=1
+            while [ -e "$VOLUME/.adds/cobalt.recovery.$n" ]; do n=$((n + 1)); done
+            RECOVERY=$VOLUME/.adds/cobalt.recovery.$n
+        fi
+        mkdir -p "$RECOVERY/${stale##*/}"
+        mv "$stale/$folder" "$RECOVERY/${stale##*/}/$folder"
+    done
     rm -rf "$stale"
 done
+if [ -n "$RECOVERY" ]; then
+    say "Folders left in an older copy of Cobalt were kept in $RECOVERY."
+fi
 
 # An archive still waiting in the firmware's slot would reinstall Cobalt at the
 # next start, which is not what somebody uninstalling it expects. Only removed

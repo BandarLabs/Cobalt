@@ -215,7 +215,7 @@ fn dictionary(stopped_on: &str) -> Option<&'static str> {
 }
 
 /// What is said of a reader that stayed silent, however the command put it.
-const SILENT: &str =
+pub const SILENT: &str =
     "The reader did not answer. Wake it with its power button and check that it is \
                       on the same Wi-Fi as this computer.";
 

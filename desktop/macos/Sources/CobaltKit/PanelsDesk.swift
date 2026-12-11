@@ -1,0 +1,557 @@
+import Foundation
+
+/// One answer the window keeps, with when it arrived and whether it is
+/// being asked again. The last answer stays on screen while a new one is
+/// fetched, so a panel does not blank every time it looks again.
+public struct Reading<Value: Equatable & Sendable>: Equatable, Sendable {
+    public var value: Value?
+    public var at: Date?
+    public var busy = false
+    /// Why the last asking did not work, as a sentence. Empty when it did.
+    public var problem = ""
+
+    public init(value: Value? = nil, at: Date? = nil) {
+        self.value = value
+        self.at = at
+    }
+}
+
+/// What the window knows about a reader's apps and settings, for the app
+/// panels and the Reader settings pane.
+public struct PanelsDesk: Equatable, Sendable {
+    /// The saved reader everything here is about.
+    public var reader = ""
+    public var installed = Reading<[String]>()
+    public var sleep = Reading<SleepSettings>()
+    public var updates = Reading<UpdateChoices>()
+    public var releases = Reading<ReleaseNotes>()
+    public var zone = Reading<ReaderTimeZone>()
+    public var zones: [TimeZoneChoice] = []
+    public var frame = Reading<FrameShelf>()
+    public var scores = Reading<ScoreShelf>()
+    public var notes = Reading<NoteShelf>()
+    public var vaults: [FoundVault] = []
+    public var birds = Reading<BirdsListener>()
+    public var sync = Reading<SyncState>()
+    public var paperterm = Reading<PapertermState>()
+    /// Set when the owner asked for a terminal while a stream was already
+    /// sharing on Paperterm's port: a second one would find the port taken.
+    public var streamInTheWay = false
+    /// A terminal is to open once the pairing or the stopping that is
+    /// running now has worked.
+    var terminalOwed = false
+    public var scoreModels = Reading<ScoreModels>()
+    /// The score being made from a recording, until it is sent or put away.
+    public var draft: ScoreDraft?
+    /// Sleep pictures fetched to show, by name.
+    public var pictures: [String: Data] = [:]
+    /// Pictures waiting to be fetched, and whether one is being fetched:
+    /// they are fetched one at a time, because each is a connection to a
+    /// reader with one processor, and a dozen at once starve all of them.
+    var picturesWaiting: [String] = []
+    var fetchingPicture = false
+    /// The change that has been asked for and not answered, by its name,
+    /// such as `sleep.after`.
+    public var changing: String?
+    /// Why the last change did not happen.
+    public var problem = ""
+    /// The push or helper job a panel started, and which panel.
+    public var job: FollowedJob?
+    public var jobFor: PanelApp?
+    /// True for a job that is Settings' rather than a panel's: sending
+    /// sleep pictures.
+    public var jobForSettings = false
+    /// True for a job Music Stand's Listen section started: making a
+    /// score, sending it, or setting up the models. It is shown there
+    /// rather than beside the files chosen to send.
+    public var jobForListening = false
+    /// Why the Listen section's last request did not start.
+    public var listenProblem = ""
+    /// The job is a backup, restore or repair of the Kobo.
+    public var jobForBackup = false
+    public var lastBackup = Reading<LastBackup>()
+
+    public init() {}
+}
+
+/// Remembers which apps each saved reader had when it was last asked, so
+/// the sidebar can show their panels while the reader is asleep.
+public enum PanelMemory {
+    /// Replaced in tests and renders with a suite of their own.
+    nonisolated(unsafe) public static var defaults: UserDefaults = .standard
+
+    private static func key(_ reader: String) -> String { "installedApps.\(reader)" }
+
+    public static func apps(of reader: String) -> (apps: [String], at: Date)? {
+        guard let held = defaults.dictionary(forKey: key(reader)),
+              let apps = held["apps"] as? [String],
+              let at = held["at"] as? Double else { return nil }
+        return (apps, Date(timeIntervalSince1970: at))
+    }
+
+    public static func remember(_ apps: [String], of reader: String, at date: Date) {
+        defaults.set(["apps": apps, "at": date.timeIntervalSince1970], forKey: key(reader))
+    }
+
+    /// The notes folder the owner sends to Vault on a reader.
+    public static func notesFolder(of reader: String) -> String? {
+        defaults.string(forKey: "notesFolder.\(reader)")
+    }
+
+    public static func setNotesFolder(_ path: String?, of reader: String) {
+        defaults.set(path, forKey: "notesFolder.\(reader)")
+    }
+}
+
+extension Companion {
+    /// The saved reader the panels and the Reader settings are about: the
+    /// one chosen to send to, or the only one, or the first.
+    public var panelReader: String? {
+        if !send.reader.isEmpty { return send.reader }
+        return saved.first?.name ?? send.info?.readers.first?.name
+    }
+
+    /// The apps the panel reader has, as last known: asked over Wi-Fi, or
+    /// read off the cable when it is the reader plugged in.
+    public var panelApps: [PanelApp] {
+        var ids = panels.installed.value ?? []
+        if let plugged = apps.installed, saved.contains(where: { $0.name == panelReader && $0.volume != nil }) {
+            ids += plugged.map(\.id)
+        }
+        return PanelApp.shown(for: ids)
+    }
+
+    /// Points the panels at the panel reader, bringing back what was known
+    /// of its apps. Called whenever the state is read.
+    public func settlePanels() {
+        let name = panelReader ?? ""
+        guard name != panels.reader else { return }
+        var fresh = PanelsDesk()
+        fresh.reader = name
+        fresh.job = panels.job
+        fresh.jobFor = panels.jobFor
+        fresh.zones = panels.zones
+        if let known = PanelMemory.apps(of: name) {
+            fresh.installed = Reading(value: known.apps, at: known.at)
+        }
+        panels = fresh
+    }
+
+    /// Asks the reader which apps it has, and remembers the answer.
+    public func loadPanelApps() async {
+        settlePanels()
+        let name = panels.reader
+        guard !name.isEmpty else { return }
+        let answer = await ask(\.installed, "apps") { (answer: AppsOverWifi) in answer.apps }
+        if let answer, panels.reader == name {
+            PanelMemory.remember(answer.apps, of: name, at: clock)
+        }
+    }
+
+    public func loadScoreModels() async {
+        await ask(\.scoreModels, "scoremodels", ofReader: false) { (answer: ScoreModels) in answer }
+    }
+
+    /// Makes a score from `recording` as a job: the recording is copied
+    /// into one drop folder, and the pages are made in another, which is
+    /// what is sent once the owner has looked at them.
+    public func makeScore(from recording: URL, title: String, band: Bool, part: String) async {
+        guard let client, panels.job?.running != true else { return }
+        panels.listenProblem = ""
+        do {
+            let source = try await client.newDrop()
+            let copied = URL(fileURLWithPath: source.folder, isDirectory: true).appendingPathComponent(recording.lastPathComponent)
+            try? FileManager.default.removeItem(at: copied)
+            try FileManager.default.copyItem(at: recording, to: copied)
+            let into = try await client.newDrop()
+            let id = try await client.makeScore(drop: source.drop, into: into.drop, title: title, band: band, part: part)
+            panels.draft = ScoreDraft(into: into.drop, title: title, band: band, made: nil)
+            startPanelJob(id, for: .musicstand, title: "Making the score", listening: true)
+        } catch {
+            panels.listenProblem = heard(error).sentence
+        }
+    }
+
+    /// Sends the score that was made to Music Stand, as one score.
+    public func sendScore() async {
+        guard let client, panels.job?.running != true, let draft = panels.draft, draft.made != nil,
+              !panels.reader.isEmpty else { return }
+        panels.listenProblem = ""
+        do {
+            let id = try await client.push(app: "musicstand", drop: draft.into, reader: panels.reader)
+            panels.draft = nil
+            startPanelJob(id, for: .musicstand, title: Self.pushTitle("musicstand"), listening: true)
+        } catch {
+            panels.listenProblem = heard(error).sentence
+        }
+    }
+
+    /// Puts the score that was made away without sending it.
+    public func discardScore() {
+        guard panels.job?.running != true else { return }
+        panels.draft = nil
+    }
+
+    public func loadSleep() async { await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer } }
+    public func loadUpdates() async { await ask(\.updates, "updates") { (answer: UpdateChoices) in answer } }
+    public func loadReleases() async { await ask(\.releases, "notes") { (answer: ReleaseNotes) in answer } }
+    public func loadLastBackup() async { await ask(\.lastBackup, "lastbackup") { (answer: LastBackup) in answer } }
+    public func loadZone() async { await ask(\.zone, "timezone") { (answer: ReaderTimeZone) in answer } }
+    public func loadFrame() async { await ask(\.frame, "frame") { (answer: FrameShelf) in answer } }
+    public func loadScores() async { await ask(\.scores, "musicstand") { (answer: ScoreShelf) in answer } }
+    public func loadNotes() async { await ask(\.notes, "vault") { (answer: NoteShelf) in answer } }
+    public func loadBirds() async { await ask(\.birds, "birds", ofReader: false) { (answer: BirdsListener) in answer } }
+    public func loadSync() async { await ask(\.sync, "sync", ofReader: false) { (answer: SyncState) in answer } }
+    public func loadPaperterm() async { await ask(\.paperterm, "paperterm", ofReader: false) { (answer: PapertermState) in answer } }
+
+    /// Opens a Terminal window sharing a session with Paperterm.
+    ///
+    /// Asks first, because what it finds decides what comes before the
+    /// window. A stream already sharing on the port is said, not doubled:
+    /// the second would stop at once on a port in use. A pairing that no
+    /// longer reaches this Mac, or none at all, is made over Wi-Fi first,
+    /// and the window opens once it has worked. Otherwise the window opens
+    /// at once.
+    public func openPaperterm() async {
+        guard panels.job?.running != true else { return }
+        panels.problem = ""
+        panels.streamInTheWay = false
+        await loadPaperterm()
+        guard let state = panels.paperterm.value else { return }
+        if state.running != nil {
+            panels.streamInTheWay = true
+        } else if let other = state.listener {
+            panels.problem = Self.portTaken(other, port: state.port)
+        } else if !state.reaches {
+            await owe(.paperterm, "pair")
+        } else {
+            openTerminal(state)
+        }
+    }
+
+    /// Stops the stream that was in the way, then opens a fresh one.
+    public func stopStreamAndOpen() async {
+        guard panels.job?.running != true else { return }
+        panels.streamInTheWay = false
+        await owe(.paperterm, "stop")
+    }
+
+    /// Leaves the stream that was in the way running.
+    public func keepStream() {
+        panels.streamInTheWay = false
+    }
+
+    /// Starts a Paperterm job with a terminal owed at its end.
+    private func owe(_ app: PanelApp, _ action: String) async {
+        panels.terminalOwed = true
+        await helper(app, action)
+        if panels.job?.running != true || panels.jobFor != app {
+            panels.terminalOwed = false
+        }
+    }
+
+    /// Opens the terminal a finished Paperterm job was owed, when it worked.
+    ///
+    /// The job's own last words tell the owner to run the command the
+    /// window is about to run for them, so the job is put away rather than
+    /// left saying so.
+    private func papertermJobFinished() async {
+        let owed = panels.terminalOwed
+        panels.terminalOwed = false
+        await loadPaperterm()
+        guard owed, panels.job?.ok == true, let state = panels.paperterm.value else { return }
+        panels.job = nil
+        panels.jobFor = nil
+        if state.running != nil {
+            panels.streamInTheWay = true
+        } else {
+            openTerminal(state)
+        }
+    }
+
+    private func openTerminal(_ state: PapertermState) {
+        do {
+            try showTerminal(state.launcher, ["stream", "terminal"])
+        } catch {
+            panels.problem = "Terminal did not open."
+        }
+    }
+
+    static func portTaken(_ listener: PortListener, port: Int) -> String {
+        guard let name = listener.name else { return "Port \(port) is in use." }
+        return "Port \(port) is in use by \(name)."
+    }
+
+    public func loadZones() async {
+        guard panels.zones.isEmpty, let client else { return }
+        if let list: TimeZoneList = try? await client.read("zones") {
+            panels.zones = list.zones
+        }
+    }
+
+    public func loadVaults() async {
+        guard let client else { return }
+        if let found: FoundVaults = try? await client.read("vaults") {
+            panels.vaults = found.vaults
+        }
+    }
+
+    /// Asks one question and keeps the answer in `slot`, answering what
+    /// came back so a caller can do more with it.
+    @discardableResult
+    private func ask<Answer: Decodable & Sendable, Kept: Equatable & Sendable>(
+        _ slot: WritableKeyPath<PanelsDesk, Reading<Kept>>,
+        _ what: String,
+        ofReader: Bool = true,
+        keep: (Answer) -> Kept
+    ) async -> Answer? {
+        guard let client else { return nil }
+        // The reader may have changed since the state was last read: the
+        // list of readers to send to also names it.
+        settlePanels()
+        let name = panels.reader
+        if ofReader, name.isEmpty { return nil }
+        guard !panels[keyPath: slot].busy else { return nil }
+        // What it said last stays until this answer replaces it: a
+        // question given up half way leaves the last word standing.
+        panels[keyPath: slot].busy = true
+        do {
+            let answer: Answer = try await client.read(what, reader: ofReader ? name : nil)
+            guard panels.reader == name else { return nil }
+            panels[keyPath: slot] = Reading(value: keep(answer), at: clock)
+            return answer
+        } catch {
+            guard panels.reader == name else { return nil }
+            panels[keyPath: slot].busy = false
+            // A question given up because its panel closed has no answer
+            // to report; the panel asks again when it opens.
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return nil }
+            panels[keyPath: slot].problem = heard(error).sentence
+            return nil
+        }
+    }
+
+    /// Changes one of the reader's settings with its `kobo` command and
+    /// keeps what the reader then holds.
+    public func changeReader(_ what: String, to value: String) async {
+        guard let client, panels.changing == nil, !panels.reader.isEmpty else { return }
+        let name = panels.reader
+        panels.changing = what
+        panels.problem = ""
+        defer { if panels.reader == name { panels.changing = nil } }
+        do {
+            switch what.split(separator: ".").first.map(String.init) ?? "" {
+            case "sleep", "wallpaper":
+                let changed: Changed<SleepSettings> = try await client.changeReader(what, to: value, reader: name)
+                if panels.reader == name { panels.sleep = Reading(value: changed.now, at: clock) }
+            case "updates":
+                let changed: Changed<UpdateChoices> = try await client.changeReader(what, to: value, reader: name)
+                if panels.reader == name { panels.updates = Reading(value: changed.now, at: clock) }
+            case "timezone":
+                let changed: Changed<ReaderTimeZone> = try await client.changeReader(what, to: value, reader: name)
+                if panels.reader == name { panels.zone = Reading(value: changed.now, at: clock) }
+            case "frame":
+                let changed: Changed<FrameShelf> = try await client.changeReader(what, to: value, reader: name)
+                if panels.reader == name { panels.frame = Reading(value: changed.now, at: clock) }
+            case "musicstand":
+                let changed: Changed<ScoreShelf> = try await client.changeReader(what, to: value, reader: name)
+                if panels.reader == name { panels.scores = Reading(value: changed.now, at: clock) }
+            case "vault":
+                let changed: Changed<NoteShelf> = try await client.changeReader(what, to: value, reader: name)
+                if panels.reader == name { panels.notes = Reading(value: changed.now, at: clock) }
+            default:
+                return
+            }
+        } catch {
+            if panels.reader == name { panels.problem = heard(error).sentence }
+        }
+    }
+
+    /// Fetches one sleep picture to show, once.
+    public func loadSleepPicture(_ name: String) async {
+        guard client != nil, panels.pictures[name] == nil, !panels.reader.isEmpty, name != "cobalt" else { return }
+        let reader = panels.reader
+        if let kept = PictureShelf.read(name, of: reader) {
+            panels.pictures[name] = kept
+            return
+        }
+        guard !panels.picturesWaiting.contains(name) else { return }
+        panels.picturesWaiting.append(name)
+        guard !panels.fetchingPicture else { return }
+        panels.fetchingPicture = true
+        defer { if panels.reader == reader { panels.fetchingPicture = false } }
+        while let client, panels.reader == reader, !panels.picturesWaiting.isEmpty {
+            let next = panels.picturesWaiting.removeFirst()
+            if let data = try? await client.sleepPicture(named: next, reader: reader), panels.reader == reader {
+                panels.pictures[next] = data
+                PictureShelf.keep(data, as: next, of: reader)
+            }
+        }
+    }
+
+    /// Copies files into a fresh folder the server made, then starts the
+    /// push that sends them. `prepare` writes the files into the folder; it
+    /// is where photos from the Photos library are written out.
+    public func push(_ app: PanelApp?, server name: String, options: PushOptions = PushOptions(), prepare: @Sendable (URL) async throws -> Void) async {
+        guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
+        panels.problem = ""
+        do {
+            let drop = try await client.newDrop()
+            try await prepare(URL(fileURLWithPath: drop.folder, isDirectory: true))
+            let id = try await client.push(app: name, drop: drop.drop, options: options, reader: panels.reader)
+            startPanelJob(id, for: app, title: Self.pushTitle(name))
+        } catch {
+            panels.problem = heard(error).sentence
+        }
+    }
+
+    /// Sends a notes folder of the owner's to Vault, or only compares it.
+    public func pushNotes(folder: String, options: PushOptions) async {
+        guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
+        panels.problem = ""
+        do {
+            let id = try await client.push(app: "vault", folder: folder, options: options, reader: panels.reader)
+            startPanelJob(id, for: .vault, title: options.plan ? "Comparing the notes with the reader" : "Sending notes to Vault")
+        } catch {
+            panels.problem = heard(error).sentence
+        }
+    }
+
+    /// Starts, stops or sets up the Birds listener or Sync.
+    public func helper(_ app: PanelApp, _ action: String, fields: [String: String] = [:], flags: [String: Bool] = [:]) async {
+        guard let client, panels.job?.running != true else { return }
+        panels.problem = ""
+        let what: String
+        switch app {
+        case .birds: what = "birds"
+        case .paperterm: what = "paperterm"
+        case .musicstand: what = "musicstand"
+        default: what = "sync"
+        }
+        panels.listenProblem = ""
+        do {
+            let id = try await client.helper(what, action, fields: fields, flags: flags, reader: panels.reader)
+            startPanelJob(id, for: app, title: Self.helperTitle(app, action), listening: app == .musicstand)
+        } catch {
+            if app == .musicstand {
+                panels.listenProblem = heard(error).sentence
+            } else {
+                panels.problem = heard(error).sentence
+            }
+        }
+    }
+
+    public func dismissPanelJob() {
+        guard panels.job?.running != true else { return }
+        panels.job = nil
+        panels.jobFor = nil
+        panels.jobForSettings = false
+        panels.jobForListening = false
+        panels.jobForBackup = false
+    }
+
+    private func startPanelJob(_ id: Int, for app: PanelApp?, title: String, listening: Bool = false, backup: Bool = false) {
+        let computer = title.hasPrefix("Stopping") || title.hasPrefix("Pausing") || title.hasPrefix("Resuming")
+            || title == "Starting Sync" || title == "Making the score" || title.hasSuffix("Music Stand's models")
+        let kind: JobKind = computer ? .computer : .send
+        panels.job = FollowedJob(id: id, kind: kind, title: title, volume: nil, began: clock)
+        panels.jobFor = app
+        panels.jobForSettings = app == nil && !backup
+        panels.jobForListening = listening
+        panels.jobForBackup = backup
+    }
+
+    /// Backs up, restores or repairs the Kobo over Wi-Fi: "backup",
+    /// "restore" or "repair". Restore and repair back it up first.
+    public func readerJob(_ action: String) async {
+        guard let client, panels.job?.running != true, !panels.reader.isEmpty else { return }
+        panels.problem = ""
+        do {
+            let id = try await client.helper("reader", action, reader: panels.reader)
+            let title = action == "backup" ? "Backing up" : action == "restore" ? "Restoring the newest backup" : "Repairing"
+            startPanelJob(id, for: nil, title: title, backup: true)
+        } catch {
+            panels.problem = heard(error).sentence
+        }
+    }
+
+    /// Reads again what a finished panel job changed.
+    func panelJobFinished() async {
+        switch panels.jobFor {
+        case .frame: await loadFrame()
+        case .musicstand:
+            if var draft = panels.draft, draft.made == nil, let job = panels.job, job.title == "Making the score" {
+                draft.made = job.ok == true ? MadeScore.from(jobText: job.text) : nil
+                panels.draft = draft.made == nil ? nil : draft
+                // The pages say it was made; the command's last line is
+                // the score as JSON, which is no sentence to show.
+                if draft.made != nil {
+                    panels.job = nil
+                    panels.jobFor = nil
+                    panels.jobForListening = false
+                }
+            } else if panels.job?.title.hasSuffix("Music Stand's models") == true {
+                await loadScoreModels()
+            } else {
+                await loadScores()
+            }
+        case .vault: await loadNotes()
+        case .birds: await loadBirds()
+        case .syncthing: await loadSync()
+        case .paperterm: await papertermJobFinished()
+        case .flashcards: break
+        case nil:
+            await loadLastBackup()
+            await loadSleep()
+        }
+    }
+
+    static func pushTitle(_ name: String) -> String {
+        switch name {
+        case "frame": return "Sending photos to Frame"
+        case "musicstand": return "Sending scores to Music Stand"
+        case "wallpaper": return "Sending sleep pictures"
+        default: return "Sending to your Kobo"
+        }
+    }
+
+    static func helperTitle(_ app: PanelApp, _ action: String) -> String {
+        switch (app, action) {
+        case (.birds, "listen"): return "Starting the Birds listener"
+        case (.birds, _): return "Stopping the Birds listener"
+        case (.musicstand, "models"): return "Installing Music Stand's models"
+        case (.musicstand, _): return "Removing Music Stand's models"
+        case (.paperterm, "pair"): return "Pairing Paperterm"
+        case (.paperterm, _): return "Stopping the stream"
+        case (_, "setup"): return "Setting up Sync"
+        case (_, "run"): return "Starting Sync"
+        case (_, "pause"): return "Pausing Sync"
+        case (_, "resume"): return "Resuming Sync"
+        default: return "Stopping Sync"
+        }
+    }
+}
+
+/// Sleep pictures kept on this Mac between launches, a folder per reader.
+///
+/// A picture's name says what it is: Frame's carry a digest of the photo,
+/// and Cobalt's own never change. So a kept picture is shown at once and
+/// the reader is not asked for it again.
+enum PictureShelf {
+    static func folder(of reader: String) -> URL? {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let safe = reader.map { $0.isLetter || $0.isNumber ? $0 : "-" }
+        return caches.appendingPathComponent("Cobalt/sleep-pictures/\(String(safe))", isDirectory: true)
+    }
+
+    static func read(_ name: String, of reader: String) -> Data? {
+        guard let folder = folder(of: reader) else { return nil }
+        return try? Data(contentsOf: folder.appendingPathComponent(name))
+    }
+
+    static func keep(_ data: Data, as name: String, of reader: String) {
+        guard let folder = folder(of: reader) else { return }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
+    }
+}

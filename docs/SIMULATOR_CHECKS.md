@@ -131,7 +131,8 @@ Beyond taps and typing, a route can do what an owner does around the app:
   and `key NAME` presses one key of it: a character or `enter`, `backspace`,
   `delete`, `tab`, `escape`, `space`, `left`, `right`, `up`, `down`, `home`,
   `end`, `pageup` or `pagedown`, after any of `ctrl+`, `alt+`, `cmd+`,
-  `shift+` and `repeat+`, which marks the press as a held key repeating. `input key 1 30 1;1 30 0` replays raw key events instead. An app
+  `shift+` and `repeat+`, which marks the press as a held key repeating. `input key 1 30 1;1 30 0` replays raw key events instead.
+  `release` lets go of the modifier a `key` step left held. An app
   hears a key only if it listens for keys; a text field the runtime draws
   takes them either way. The simulator's log records how many keys a
   step pressed and never which, because the field they went into may be one
@@ -160,6 +161,19 @@ from, set `KOBO_SIM_KEYBOARD=1` and include `bluetooth-control` in
 `KOBO_SIM_BACKENDS`: a "Simulated keyboard" is then found once Bluetooth is
 on, and pairs, connects and disconnects when asked. The sweep sets both for
 Draft.
+
+The runtime's own keys need the runtime simulator, `kobo dev --runtime` with
+more than one app. `key alt+tab` or `key cmd+tab` opens the list of open
+applications and leaves the modifier held, and `/simulation` reports
+`navigation.switcher` as `"held"` until the list is drawn and `"drawn"` after.
+The list is drawn about 150 ms after the press, on the simulator's clock: under
+`KOBO_SIM_CLOCK_MILLIS` nothing is drawn until `clock advance 200`. `release`
+lets go, which goes to the application marked, and a press and release replayed
+in one `input key` step is the quick press that never draws the list.
+`examples/launcher/drive-switcher.kobo` and `drive-switcher-quick.kobo` are
+both, run by `python3 scripts/quality/check-switcher-sim.py --output DIR`. In
+the browser, the page hears a modifier let go only while it has the keys, and
+most desktops keep Alt and Command with Tab for themselves.
 
 ## Extra routes
 

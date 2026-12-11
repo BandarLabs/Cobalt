@@ -60,8 +60,10 @@ function directory(name, contents = {}) {
       async createWritable() {
         return {
           write: async bytes => {
-            if (hooks.onWrite) await hooks.onWrite(key);
-            this.bytes = bytes;
+            // A hook may hand back other bytes, standing in for a write the
+            // system reports as done but stores wrongly.
+            const stored = hooks.onWrite ? await hooks.onWrite(key, bytes) : undefined;
+            this.bytes = stored ?? bytes;
           },
           close: async () => {}
         };
@@ -643,6 +645,103 @@ test("a download overtaken by a channel change is let go, and Write stays dark u
   assert.equal(await textOf(system, "KoboRoot.tgz"), "test beta release archive");
   const cobalt = await (await drive.getDirectoryHandle(".adds")).getDirectoryHandle("cobalt");
   assert.equal(await textOf(await cobalt.getDirectoryHandle("state"), "auto-update"), "cobalt=on\napps=on\nchannel=beta\n");
+});
+
+test("another install waiting in the update slot is left there and named, not deleted", async () => {
+  const drive = reader({ ".kobo": { version: "N249000000000,4.1.15,4.38.23697\n", "KoboRoot.tgz": "another mod's pending update" } });
+  const ui = page(drive);
+  await ui.click("#pick");
+  await ui.click("#fetch");
+  await ui.click("#write");
+
+  assert.match(ui.node("#write-note").innerHTML, /already waiting to be installed/);
+  const system = await drive.getDirectoryHandle(".kobo");
+  assert.equal(await textOf(system, "KoboRoot.tgz"), "another mod's pending update");
+  assert.equal(ui.node("#write").disabled, false);
+});
+
+test("a waiting archive that cannot be read is left in place and the write stops", async () => {
+  const drive = reader({ ".kobo": { version: "N249000000000,4.1.15,4.38.23697\n", "KoboRoot.tgz": "another mod's pending update" } });
+  const system = await drive.getDirectoryHandle(".kobo");
+  const waiting = await system.getFileHandle("KoboRoot.tgz");
+  waiting.getFile = async () => { throw new DOMException("KoboRoot.tgz", "NotReadableError"); };
+  const ui = page(drive);
+  await ui.click("#pick");
+  await ui.click("#fetch");
+  await ui.click("#write");
+
+  assert.match(ui.node("#write-note").innerHTML, /class="bad"/);
+  assert.equal(system.has("KoboRoot.tgz"), true);
+  assert.equal(waiting.bytes.length, "another mod's pending update".length);
+});
+
+test("a full-length archive that reads back wrong is taken off rather than left for the next start", async () => {
+  const drive = reader();
+  const ui = page(drive);
+  await ui.click("#pick");
+  await ui.click("#fetch");
+  hooks.onWrite = (name, bytes) => {
+    if (name !== "KoboRoot.tgz") return undefined;
+    hooks.onWrite = null;
+    return new Uint8Array(bytes.length).fill(0x2a);
+  };
+  await ui.click("#write");
+  hooks.onWrite = null;
+
+  assert.match(ui.node("#write-note").innerHTML, /not what was downloaded/);
+  assert.match(ui.node("#write-note").innerHTML, /taken off the reader again/);
+  const system = await drive.getDirectoryHandle(".kobo");
+  await assert.rejects(system.getFileHandle("KoboRoot.tgz"), { name: "NotFoundError" });
+});
+
+test("an archive that reads back wrong and cannot be taken off is named as still there", async () => {
+  const drive = reader();
+  const ui = page(drive);
+  await ui.click("#pick");
+  await ui.click("#fetch");
+  hooks.onWrite = (name, bytes) => {
+    if (name !== "KoboRoot.tgz") return undefined;
+    hooks.onWrite = null;
+    return new Uint8Array(bytes.length).fill(0x2a);
+  };
+  hooks.failRemoval = { key: "KoboRoot.tgz", error: new DOMException("denied", "NotAllowedError") };
+  try {
+    await ui.click("#write");
+  } finally {
+    hooks.onWrite = null;
+    hooks.failRemoval = null;
+  }
+
+  const note = ui.node("#write-note").innerHTML;
+  assert.match(note, /not what was downloaded/);
+  assert.match(note, /could not be taken off the reader/);
+  assert.match(note, /Delete \.kobo\/KoboRoot\.tgz/);
+  assert.doesNotMatch(note, /taken off the reader again/);
+  const system = await drive.getDirectoryHandle(".kobo");
+  assert.equal(system.has("KoboRoot.tgz"), true);
+});
+
+test("a write that fails after its archive was checked can be tried again without a restart", async () => {
+  const drive = reader();
+  const ui = page(drive);
+  await ui.click("#pick");
+  await ui.click("#fetch");
+  hooks.onWrite = name => {
+    if (name !== "cobalt") return;
+    hooks.onWrite = null;
+    throw new Error("the drive went away for a moment");
+  };
+  await ui.click("#write");
+  hooks.onWrite = null;
+  assert.match(ui.node("#write-note").innerHTML, /went away/);
+  const system = await drive.getDirectoryHandle(".kobo");
+  assert.equal(await textOf(system, "KoboRoot.tgz"), "test release archive");
+
+  await ui.click("#write");
+  assert.equal(ui.node("#step-write").dataset.state, "done");
+  assert.equal(await textOf(system, "KoboRoot.tgz"), "test release archive");
+  const nm = await (await drive.getDirectoryHandle(".adds")).getDirectoryHandle("nm");
+  assert.match(await textOf(nm, "cobalt"), /menu_item :main :Cobalt/);
 });
 
 test("the write goes dark to channel changes and finishes from what it started with", async () => {

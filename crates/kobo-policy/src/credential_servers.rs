@@ -11,6 +11,7 @@ pub fn may_set(app: &str, name: &str) -> bool {
         || (app == "rss-miniflux" && name == "miniflux")
         || (app == "readlater" && name == "wallabag")
         || (app == "readeck" && name == "readeck")
+        || (app == "linkwarden" && name == "linkwarden")
         || (app == "post" && name == "hermes-post")
         || (app == "webbites" && name == "webbites")
 }
@@ -142,6 +143,7 @@ mod tests {
             ("rss-miniflux", "miniflux"),
             ("readlater", "wallabag"),
             ("readeck", "readeck"),
+            ("linkwarden", "linkwarden"),
             ("webbites", "webbites"),
         ] {
             assert!(may_set(app, name), "{app}/{name}");

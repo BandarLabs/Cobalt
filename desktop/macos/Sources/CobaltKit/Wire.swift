@@ -58,6 +58,41 @@ public struct SavedAnswer: Decodable, Equatable, Sendable {
     public var saved: [SavedLink]
 }
 
+/// Where a saved reader answered on Wi-Fi, or that it did not.
+public struct FoundReader: Decodable, Equatable, Sendable {
+    public var name: String
+    /// The address it answers from now; none when it was not found.
+    public var address: String?
+    /// The address it was saved at before, when it has moved.
+    public var movedFrom: String?
+    /// Its battery, read in the login that found it. None when it was not
+    /// found, when it reports no battery, and from a kobo command too old
+    /// to ask.
+    public var battery: Battery?
+}
+
+/// What a reader's battery said when it was found on Wi-Fi.
+///
+/// Nothing on a reader plugged in by cable says how charged it is, so this
+/// is only ever known for a reader that answered on Wi-Fi, and only as of
+/// that answer.
+public struct Battery: Decodable, Equatable, Sendable {
+    /// Charge remaining, 0 to 100.
+    public var percent: Int
+    /// Taking power from a cable, which a full battery on one still is.
+    public var charging: Bool
+
+    public init(percent: Int, charging: Bool) {
+        self.percent = percent
+        self.charging = charging
+    }
+}
+
+public struct FoundAnswer: Decodable, Equatable, Sendable {
+    public var found: [FoundReader]
+    public var saved: [SavedLink]
+}
+
 /// How far a first install has got, as the server sees it.
 public enum SetupStage: String, Sendable {
     case writing, eject, finding, securing, ready
@@ -177,11 +212,16 @@ public struct Reader: Decodable, Equatable, Sendable, Identifiable {
     /// Where on this model's screen its menu is: "bottom right" or
     /// "top left".
     public var menuCorner: String?
+    /// The newest copy of the reader's Cobalt data on this computer.
+    public var backup: ReaderBackup?
+    /// What repair finds on the reader, in its own words. Empty when
+    /// nothing is wrong or the server is too old to look.
+    public var repair: [RepairFinding]
 
     public var id: String { volume }
 
     enum CodingKeys: String, CodingKey {
-        case volume, model, modelCode, firmware, supported, refusal, untested, standing, cobalt, cobaltProblem, freeBytes, writable, savedAs, menuCorner
+        case volume, model, modelCode, firmware, supported, refusal, untested, standing, cobalt, cobaltProblem, freeBytes, writable, savedAs, menuCorner, backup, repair
     }
 
     public init(from decoder: Decoder) throws {
@@ -203,6 +243,102 @@ public struct Reader: Decodable, Equatable, Sendable, Identifiable {
         writable = try container.decodeIfPresent(Bool.self, forKey: .writable)
         savedAs = try container.decodeIfPresent(String.self, forKey: .savedAs)
         menuCorner = try container.decodeIfPresent(String.self, forKey: .menuCorner)
+        backup = try container.decodeIfPresent(ReaderBackup.self, forKey: .backup)
+        repair = try container.decodeIfPresent([RepairFinding].self, forKey: .repair) ?? []
+    }
+}
+
+/// A copy of a reader's Cobalt data that `kobo backup` made on this
+/// computer: its folder, when it was taken and how much it holds.
+public struct ReaderBackup: Decodable, Equatable, Sendable {
+    public var folder: String
+    /// When it was taken, as 2026-12-03T09:15:00Z.
+    public var taken: String
+    public var bytes: Int64
+}
+
+/// Something repair found on a reader. Fixable when repair itself can put
+/// it right; the rest are for an install or for the owner.
+public struct RepairFinding: Decodable, Equatable, Sendable {
+    /// A name that stays put when the wording changes. Empty from a kobo
+    /// command older than the names.
+    public var kind: String
+    /// The sentence `kobo repair` prints in a terminal.
+    public var text: String
+    public var fixable: Bool
+
+    /// The sentence the window shows, in the window's own words where the
+    /// terminal's names a command.
+    public var said: String { RepairWords.sentence(kind: kind, text: text) }
+
+    enum CodingKeys: String, CodingKey { case kind, text, fixable }
+
+    public init(kind: String = "", text: String, fixable: Bool) {
+        self.kind = kind
+        self.text = text
+        self.fixable = fixable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        fixable = try container.decodeIfPresent(Bool.self, forKey: .fixable) ?? false
+    }
+}
+
+/// What repair found and what it would change, before it changes it.
+public struct RepairPlan: Decodable, Equatable, Sendable {
+    public var found: [String]
+    /// The name of each finding in `found`, in the same order. Empty from a
+    /// kobo command older than the names.
+    public var kinds: [String]
+    public var lines: [String]
+
+    /// What was found, in the window's own words.
+    public var said: [String] {
+        found.enumerated().map { index, text in
+            RepairWords.sentence(kind: index < kinds.count ? kinds[index] : "", text: text)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case found, kinds, lines }
+
+    public init(found: [String], kinds: [String] = [], lines: [String]) {
+        self.found = found
+        self.kinds = kinds
+        self.lines = lines
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        found = try container.decodeIfPresent([String].self, forKey: .found) ?? []
+        kinds = try container.decodeIfPresent([String].self, forKey: .kinds) ?? []
+        lines = try container.decodeIfPresent([String].self, forKey: .lines) ?? []
+    }
+}
+
+/// The window's words for what repair finds, where they differ from the
+/// terminal's.
+///
+/// `kobo repair` tells a terminal which command fixes what it cannot, and a
+/// person in the window has buttons for that instead. Only those findings
+/// are reworded; the rest read the same in both places, and a name the
+/// window does not know keeps the terminal's sentence.
+public enum RepairWords {
+    public static func sentence(kind: String, text: String) -> String {
+        switch kind {
+        case "program-incomplete":
+            return "Some of Cobalt's program files are missing. Installing Cobalt again from here puts them back and keeps your apps and their data."
+        case "nickelmenu-absent":
+            return "NickelMenu is not installed, so there is no menu to start Cobalt from. Installing Cobalt from here puts it back."
+        case "nickelmenu-maybe-removed":
+            // Installing from the window leaves NickelMenu alone once its
+            // marker is there, so the terminal is the honest way back.
+            return "A firmware update may have removed NickelMenu. If Cobalt is not in the reader's menu after a restart, run kobo setup --menu in a terminal to put it back."
+        default:
+            return text
+        }
     }
 }
 
@@ -321,6 +457,26 @@ public struct ReportAnswer: Decodable, Equatable, Sendable {
     public var text: String
 }
 
+/// Whether a saved reader keeps Wi-Fi on in the Kobo reader, as the reader
+/// itself said over Wi-Fi.
+public struct ReaderWifi: Decodable, Equatable, Sendable {
+    /// Nil when the reader answered and the setting could not be read, which
+    /// is drawn as not knowing rather than as off.
+    public var on: Bool?
+    /// False on firmware without the setting, where writing it would look
+    /// like it worked and change nothing.
+    public var supported: Bool
+    /// True when the setting has been changed and the Kobo reader has not
+    /// started since, so it has not read the change yet.
+    public var pendingRestart: Bool?
+
+    public init(on: Bool?, supported: Bool, pendingRestart: Bool?) {
+        self.on = on
+        self.supported = supported
+        self.pendingRestart = pendingRestart
+    }
+}
+
 public struct Ejected: Decodable, Equatable, Sendable {
     public var ejected: Bool
 }
@@ -380,17 +536,22 @@ public struct Browser: Decodable, Equatable, Sendable, Identifiable {
     public var id: String
     public var title: String
     public var setUp: Bool
+    /// Whether the extension in this browser has reached the kobo command,
+    /// which is the only sign that the step in the browser was taken. A
+    /// server from before it was told is read as not yet.
+    public var contacted: Bool
     /// The one thing left to do in the browser itself, as the command
     /// prints it. Empty when nothing is left.
     public var step: String
 
-    enum CodingKeys: String, CodingKey { case id, title, setUp, step }
+    enum CodingKeys: String, CodingKey { case id, title, setUp, contacted, step }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? id
         setUp = try container.decodeIfPresent(Bool.self, forKey: .setUp) ?? false
+        contacted = try container.decodeIfPresent(Bool.self, forKey: .contacted) ?? false
         step = try container.decodeIfPresent(String.self, forKey: .step) ?? ""
     }
 }
@@ -472,8 +633,10 @@ public struct SendInfo: Decodable, Equatable, Sendable {
     /// Absent from a server that cannot send in the background at all.
     public var background: BackgroundSending?
     public var reached: Reached?
+    /// What was sent, and what could not be, newest first.
+    public var history: [SentItem]
 
-    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached }
+    enum CodingKeys: String, CodingKey { case readers, waiting, background, reached, history }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -481,7 +644,27 @@ public struct SendInfo: Decodable, Equatable, Sendable {
         waiting = try container.decodeIfPresent([WaitingItem].self, forKey: .waiting) ?? []
         background = try container.decodeIfPresent(BackgroundSending.self, forKey: .background)
         reached = try container.decodeIfPresent(Reached.self, forKey: .reached)
+        history = try container.decodeIfPresent([SentItem].self, forKey: .history) ?? []
     }
+}
+
+/// One thing sent to the reader, or one that could not be.
+public struct SentItem: Decodable, Equatable, Sendable, Identifiable {
+    /// Names this entry and no other.
+    public var id: String
+    /// When, in seconds since 1970.
+    public var at: Int
+    public var title: String
+    /// The page it came from, for an article.
+    public var url: String?
+    public var site: String?
+    /// "article" or "book".
+    public var kind: String
+    /// "sent" or "failed".
+    public var outcome: String
+    /// Why it failed, or something worth saying about a send.
+    public var note: String?
+    public var failed: Bool { outcome == "failed" }
 }
 
 /// One of the reader's apps as somewhere a file could go.

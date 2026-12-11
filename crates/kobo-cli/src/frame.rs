@@ -273,10 +273,27 @@ fn reader_panel(host: &str) -> Result<Panel, String> {
 }
 
 fn list(arguments: &[String]) -> Result<(), String> {
-    let manifest = match parse_target(arguments)? {
+    let (as_json, arguments) = super::take_json(arguments);
+    let manifest = match parse_target(&arguments)? {
         Target::Device(host) => read_manifest(&host)?,
         Target::Sim => read_local_manifest()?,
     };
+    if as_json {
+        let photos: Vec<serde_json::Value> = manifest
+            .photos
+            .iter()
+            .map(|photo| {
+                serde_json::json!({
+                    "id": photo.id,
+                    "taken": photo.taken,
+                    "album": photo.album,
+                    "name": photo.name,
+                })
+            })
+            .collect();
+        crate::console::Console::print_json("frame ls", &serde_json::json!({ "photos": photos }));
+        return Ok(());
+    }
     if manifest.photos.is_empty() {
         println!("Frame shelf is empty.");
         return Ok(());

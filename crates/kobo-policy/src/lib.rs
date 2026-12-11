@@ -11,6 +11,7 @@
 pub mod audio_library;
 pub mod clock;
 pub mod credentials;
+pub mod exports;
 pub mod library;
 mod persistence;
 pub mod services;

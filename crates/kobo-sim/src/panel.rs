@@ -345,6 +345,11 @@ impl PanelPreview {
         self.ideal.iter().flat_map(|grey| [*grey; 3]).collect()
     }
 
+    /// The last frame handed to the panel, as it was rendered.
+    pub fn surface(&self) -> Option<&Surface> {
+        self.desired.as_ref()
+    }
+
     pub fn frame(&self, ideal: bool) -> &[u8] {
         if ideal {
             &self.ideal

@@ -3,8 +3,8 @@
 Part of [Cobalt](../README.md).
 
 Cobalt selects a device profile at runtime. The Clara BW, Clara Colour,
-Elipsa 2E, Clara HD, Libra 2, Libra Colour, Libra H2O and Nia profiles are tested
-on hardware at the firmware recorded in the
+Elipsa 2E, Clara HD, Clara 2E, Libra 2, Libra Colour, Libra H2O and Nia profiles
+are tested on hardware at the firmware recorded in the
 [device support matrix](DEVICES.md#device-support-matrix).
 
 On a model or firmware without a tested profile, Cobalt derives a profile from
@@ -100,8 +100,11 @@ before anyone has checked the numbers it was derived from. `--dry-run` shows wha
 would be written without writing it, and `setup --undo` switches SSH back off
 and removes everything it wrote.
 
-The doctor cross-compiles its own ARM binary, copies it over, runs it and
-brings the report back. On the Clara BW that report reads:
+The doctor copies a small read-only ARM program to the reader, runs it and
+brings the report back. Run from a checkout, it cross-compiles that program
+from the source in front of you; an installed `kobo` release carries a copy
+built from its own commit, so it needs no Rust toolchain. On the Clara BW
+that report reads:
 
 ```
 profile: clara-bw-391 (Kobo Clara BW)

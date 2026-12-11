@@ -122,6 +122,34 @@ impl Progress {
         }
     }
 
+    /// Sends an article back to its first page, keeping its text size, its
+    /// light and its marks, and says whether the record could be asked yet.
+    ///
+    /// A place is kept as a block's index and an offset into it, which only
+    /// means the same passage in the same text. An article replaced by a newer
+    /// clip of its page can have blocks added or taken away before the place,
+    /// and the old index would open it on a passage the reader never reached
+    /// or one they had long passed, with nothing to say so. The first page is
+    /// a place they know. `false` until the record has been read, so the
+    /// caller holds on to the article and asks again once it has.
+    pub fn restart(&mut self, context: &mut Context, id: &str) -> bool {
+        if !self.loaded {
+            return false;
+        }
+        let Some(memory) = self.records.get_mut(id) else {
+            return true;
+        };
+        if memory.at == 0 && memory.within == 0 {
+            return true;
+        }
+        memory.at = 0;
+        memory.within = 0;
+        if !self.failed {
+            self.flush(context);
+        }
+        true
+    }
+
     /// Whether the last place could not be kept because the record of places
     /// is full, rather than because a write failed.
     ///
@@ -333,6 +361,46 @@ mod tests {
         });
         assert_eq!(reopened.memory(&"c".repeat(64)).scale, larger);
         assert_eq!(reopened.memory(&"a".repeat(64)).scale, larger);
+    }
+
+    #[test]
+    fn a_restarted_article_opens_on_its_first_page_at_the_size_and_with_the_marks_it_had() {
+        let mut progress = super::Progress::default();
+        let mut context = kobo_sdk::Context::default();
+        let id = "a".repeat(64);
+        assert!(
+            !progress.restart(&mut context, &id),
+            "nothing can be restarted before the record is read"
+        );
+        progress.load(StoreResult::Loaded {
+            key: KEY.into(),
+            value: None,
+        });
+        let larger = TextScale::default()
+            .larger()
+            .expect("there is a larger size");
+        let left = Memory {
+            at: 40,
+            within: 120,
+            scale: larger,
+            bookmarks: [3].into(),
+            ..Memory::default()
+        };
+        progress.keep(&mut context, id.clone(), left.clone());
+        progress.saved(&mut context, StoreResult::Saved { key: KEY.into() });
+        assert!(progress.restart(&mut context, &id));
+        assert_eq!(
+            progress.memory(&id),
+            Memory {
+                at: 0,
+                within: 0,
+                ..left
+            }
+        );
+        assert!(
+            progress.restart(&mut context, &"b".repeat(64)),
+            "an article never opened has nothing to restart"
+        );
     }
 
     #[test]

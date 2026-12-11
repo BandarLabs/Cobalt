@@ -1861,7 +1861,7 @@ limitations under the License.
 
 ===============================================================================
 Apache License 2.0 [Apache-2.0]
-Used by: itoa 1.0.18, libc 0.2.189, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.151, syn 2.0.119, syn 3.0.4, unicode-ident 1.0.24
+Used by: itoa 1.0.18, libc 0.2.189, proc-macro2 1.0.107, quote 1.0.47, serde 1.0.229, serde_core 1.0.229, serde_derive 1.0.229, serde_json 1.0.157, syn 2.0.119, syn 3.0.4, unicode-ident 1.0.24
 -------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -4964,7 +4964,7 @@ insights.
 
 ===============================================================================
 GNU Affero General Public License v3.0 [AGPL-3.0]
-Used by: kobo-abi 0.3.50, kobo-dict 0.3.50, kobo-doc 0.3.50, kobo-flashcards 0.3.50, kobo-flashcards-format 0.3.50, kobo-html 0.3.50, kobo-image 0.3.50, kobo-json 0.3.50, kobo-net 0.3.50, kobo-policy 0.3.50, kobo-profile 0.3.50, kobo-protocol 0.3.50, kobo-sdk 0.3.50, kobo-state 0.3.50, kobo-text 0.3.50, kobo-ui 0.3.50
+Used by: kobo-abi 0.3.69, kobo-dict 0.3.69, kobo-doc 0.3.69, kobo-flashcards 0.3.69, kobo-flashcards-format 0.3.69, kobo-html 0.3.69, kobo-image 0.3.69, kobo-json 0.3.69, kobo-net 0.3.69, kobo-policy 0.3.69, kobo-profile 0.3.69, kobo-protocol 0.3.69, kobo-sdk 0.3.69, kobo-state 0.3.69, kobo-text 0.3.69, kobo-ui 0.3.69
 -------------------------------------------------------------------------------
 GNU AFFERO GENERAL PUBLIC LICENSE
 Version 3, 19 November 2007

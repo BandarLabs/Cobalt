@@ -1,0 +1,51 @@
+<!--
+title: Use a Kobo as a Tailscale exit node
+description: Send your phone's or laptop's internet traffic through a Kobo at home, so they appear to be at home wherever you are.
+order: 10
+apps: tailscale
+readers: Kobo Clara BW, firmware 4.46.23852. It carried 391 MB for other devices in a little over two hours.
+-->
+<p>An exit node is a device on your tailnet that your other devices can send their internet traffic through. With the Tailscale app, a Kobo left at home can be one. Your phone on hotel Wi-Fi then browses as if it were on your home network.</p>
+<p>A Kobo is not a router. It has one core and Wi-Fi, so expect a few megabits a second, not a router's speed.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo with Cobalt installed and on Wi-Fi.</li>
+  <li>A Tailscale account, and a phone to sign in with.</li>
+  <li>The Tailscale app, from the Store on the reader.</li>
+</ul>
+
+<h2>Put the Kobo on your tailnet</h2>
+<ol>
+  <li>On the reader, open Tailscale and turn on the switch. The first time, it downloads Tailscale, about 37 MB, and checks it before running it.</li>
+  <li>Scan the code on the reader with your phone, sign in and approve the reader.</li>
+  <li>The reader shows its tailnet name and address. It is now on your tailnet.</li>
+</ol>
+
+<shot src="tailscale/approve.png">The code to scan with your phone</shot>
+<shot src="tailscale.png">Connected, with the reader's tailnet name and address</shot>
+
+<h2>Offer it as an exit node</h2>
+<ol>
+  <li>In the app, open <strong>Options</strong> and turn on <strong>Offer as an exit node</strong>.</li>
+  <li>A device cannot approve its own exit node, so the reader shows a code. Scan it, sign in, choose <strong>Edit route settings</strong>, tick the exit node and save. The code closes within a minute.</li>
+  <li>On your phone or laptop, pick the Kobo as the exit node in the Tailscale app.</li>
+</ol>
+<p>The first screen of the app then has a <strong>Traffic</strong> line. Rx is what the reader received from your devices, and Tx is what it sent back, which is roughly what they downloaded through it.</p>
+
+<shot src="tailscale/options.png">Options, with the exit node approved</shot>
+
+<h2>Keep it running</h2>
+<ul>
+  <li><strong>Leave Cobalt open, on a charger.</strong> Once the exit node is approved, Cobalt stays open instead of closing after an hour. It lets the reader sleep below 20% battery.</li>
+  <li><strong>Sleep stops it.</strong> The power button or a cover puts the reader to sleep as usual, and your phone loses its exit node until you pick another.</li>
+  <li><strong>Battery.</strong> On the test reader, a little over two hours as an exit node, with Cobalt open throughout, took the battery from 81% to 70%.</li>
+  <li><strong>TCP, UDP and ping only.</strong> Other kinds of traffic do not pass.</li>
+</ul>
+
+<h2>Is it safe to put a Kobo on a tailnet?</h2>
+<p>The reader has no firewall, so the app checks every port the reader listens on before it joins. It joins only if SSH accepts keys and no passwords, and nothing else unexpected is listening. If something is, the screen names the port and the program, and the reader stays off the tailnet. If no computer's key is on the reader yet, run <code>kobo setup</code> first.</p>
+<p>Before you give the reader away, open the app and choose <strong>Sign out</strong>. That forgets its key.</p>
+
+<h2>What has not been tried yet</h2>
+<p>One reader has carried traffic as an exit node, a Clara BW. Nobody has yet tried staying connected after leaving Cobalt, or reaching the reader from outside its own Wi-Fi. If you do, report it in the community.</p>

@@ -4,6 +4,20 @@
   <url><loc>https://bandarlabs.github.io/Cobalt/developers.html</loc></url>
   <url><loc>https://bandarlabs.github.io/Cobalt/faq.html</loc></url>
   <url><loc>https://bandarlabs.github.io/Cobalt/sdk.html</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/kobo-tailscale-exit-node/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/kobo-home-network/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/send-books-to-kobo-over-wifi/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/kobo-bluetooth-keyboard-writing/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/kobo-e-ink-terminal/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/kobo-coding-agent-prompts/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/kobo-home-assistant-panel/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/anki-flashcards-on-kobo/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/obsidian-notes-on-kobo/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/arxiv-zotero-papers-on-kobo/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/old-kobo-second-life/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/ask-ai-on-kobo/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/guides/write-a-kobo-app/</loc></url>
   <url><loc>https://bandarlabs.github.io/Cobalt/apps/arxiv/</loc></url>
   <url><loc>https://bandarlabs.github.io/Cobalt/apps/audiobook/</loc></url>
   <url><loc>https://bandarlabs.github.io/Cobalt/apps/backgammon/</loc></url>
@@ -27,6 +41,7 @@
   <url><loc>https://bandarlabs.github.io/Cobalt/apps/inkling/</loc></url>
   <url><loc>https://bandarlabs.github.io/Cobalt/apps/kitchencard/</loc></url>
   <url><loc>https://bandarlabs.github.io/Cobalt/apps/lichess/</loc></url>
+  <url><loc>https://bandarlabs.github.io/Cobalt/apps/linkwarden/</loc></url>
   <url><loc>https://bandarlabs.github.io/Cobalt/apps/logicpack/</loc></url>
   <url><loc>https://bandarlabs.github.io/Cobalt/apps/magnet/</loc></url>
   <url><loc>https://bandarlabs.github.io/Cobalt/apps/morse/</loc></url>

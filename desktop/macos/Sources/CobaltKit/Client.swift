@@ -30,6 +30,13 @@ public struct Patience: Equatable, Sendable {
     /// A picture is fetched from the project's site by the server the
     /// first time it is asked for, so it is allowed longer than a question.
     public var picture: TimeInterval = 30
+    /// A question or change the server puts to the reader over Wi-Fi and
+    /// waits for. Each command it runs there may take up to 45 seconds, and
+    /// a change runs two: the change, then a reading of what it came to.
+    public var overWifi: TimeInterval = 100
+    /// The catalog fetched by a reader on Wi-Fi, over its own radio, which
+    /// the server gives two minutes after waking it.
+    public var catalogOverWifi: TimeInterval = 180
 
     public init() {}
 
@@ -39,6 +46,38 @@ public struct Patience: Equatable, Sendable {
         catalog = everything
         uploadSilence = everything
         picture = everything
+        overWifi = everything
+        catalogOverWifi = everything
+    }
+}
+
+/// How the server is told which reader an apps request is for: by where
+/// its card is mounted, or by the name it is saved under for Wi-Fi.
+public enum AppsReader: Equatable, Sendable {
+    case cable(String)
+    case wifi(String)
+
+    public init(_ target: AppsTarget) {
+        switch target {
+        case .cable(let reader): self = .cable(reader.volume)
+        case .wifi(let name): self = .wifi(name)
+        }
+    }
+
+    var overWifi: Bool {
+        if case .wifi = self { return true }
+        return false
+    }
+
+    var query: [String: String] {
+        switch self {
+        case .cable(let volume): return ["volume": volume]
+        case .wifi(let name): return ["reader": name]
+        }
+    }
+
+    var body: [String: Client.Field] {
+        query.mapValues { .text($0) }
     }
 }
 
@@ -94,6 +133,21 @@ public final class Client: Sendable {
         try await (change("/api/reader/remove", ["volume": .text(volume)]) as JobStarted).job
     }
 
+    /// What repair found on the reader and what it would change.
+    public func repairPlan(volume: String) async throws -> RepairPlan {
+        try await ask("/api/repair", ["volume": volume])
+    }
+
+    public func repairReader(volume: String) async throws -> Int {
+        try await (change("/api/reader/repair", ["volume": .text(volume)]) as JobStarted).job
+    }
+
+    /// Copies the reader's Cobalt data to this computer. Nothing on the
+    /// reader is written.
+    public func backUpReader(volume: String) async throws -> Int {
+        try await (change("/api/reader/backup", ["volume": .text(volume)]) as JobStarted).job
+    }
+
     public func eject(volume: String) async throws {
         let _: Ejected = try await change("/api/reader/eject", ["volume": .text(volume)])
     }
@@ -104,6 +158,12 @@ public final class Client: Sendable {
         try await (change("/api/reader/find", [:]) as JobStarted).job
     }
 
+    /// Looks for every saved reader on this Wi-Fi, and saves the address
+    /// any of them has moved to. Takes a few seconds.
+    public func findSavedReaders() async throws -> FoundAnswer {
+        try await change("/api/readers/find", [:])
+    }
+
     public func renameReader(_ name: String, to new: String) async throws -> [SavedLink] {
         try await (change("/api/readers/rename", ["name": .text(name), "to": .text(new)]) as SavedAnswer).saved
     }
@@ -112,22 +172,45 @@ public final class Client: Sendable {
         try await (change("/api/readers/forget", ["name": .text(name)]) as SavedAnswer).saved
     }
 
-    /// What is on the reader. No network is involved.
+    /// What is on the reader. On the cable no network is involved; on Wi-Fi
+    /// the reader is asked, and given as long as any question put to it.
     public func apps(volume: String) async throws -> [AppEntry] {
-        try await (ask("/api/apps", ["volume": volume]) as AppsAnswer).apps
+        try await apps(on: .cable(volume))
     }
 
-    /// The signed catalog, each entry marked with what the reader has.
+    public func apps(on reader: AppsReader) async throws -> [AppEntry] {
+        try await (ask("/api/apps", reader.query, within: reader.overWifi ? patience.overWifi : nil) as AppsAnswer).apps
+    }
+
+    /// The signed catalog, each entry marked with what the reader has. On
+    /// Wi-Fi the reader fetches and checks it itself, over its own radio.
     public func catalog(volume: String) async throws -> [AppEntry] {
-        try await (change("/api/apps/catalog", ["volume": .text(volume)], within: patience.catalog) as AppsAnswer).apps
+        try await catalog(on: .cable(volume))
+    }
+
+    public func catalog(on reader: AppsReader) async throws -> [AppEntry] {
+        let within = reader.overWifi ? patience.catalogOverWifi : patience.catalog
+        return try await (change("/api/apps/catalog", reader.body, within: within) as AppsAnswer).apps
     }
 
     public func installApps(volume: String, ids: [String]) async throws -> Int {
-        try await (change("/api/apps/install", ["volume": .text(volume), "ids": .list(ids)]) as JobStarted).job
+        try await installApps(on: .cable(volume), ids: ids)
+    }
+
+    public func installApps(on reader: AppsReader, ids: [String]) async throws -> Int {
+        var body = reader.body
+        body["ids"] = .list(ids)
+        return try await (change("/api/apps/install", body) as JobStarted).job
     }
 
     public func removeApp(volume: String, id: String) async throws -> AppRemoved {
-        try await change("/api/apps/remove", ["volume": .text(volume), "id": .text(id)])
+        try await removeApp(on: .cable(volume), id: id)
+    }
+
+    public func removeApp(on reader: AppsReader, id: String) async throws -> AppRemoved {
+        var body = reader.body
+        body["id"] = .text(id)
+        return try await change("/api/apps/remove", body, within: reader.overWifi ? patience.overWifi : nil)
     }
 
     /// Every app the kobo command knows of. No reader and no network.
@@ -246,6 +329,22 @@ public final class Client: Sendable {
         return try await (change("/api/reader/check", body) as JobStarted).job
     }
 
+    /// Whether a saved reader keeps Wi-Fi on in the Kobo reader, read from
+    /// the reader over Wi-Fi with `kobo session --status`.
+    public func readerWifi(_ reader: String?) async throws -> ReaderWifi {
+        var query: [String: String] = [:]
+        if let reader, !reader.isEmpty { query["reader"] = reader }
+        return try await ask("/api/reader/wifi", query, within: patience.overWifi)
+    }
+
+    /// Turns keeping Wi-Fi on in the Kobo reader on or off with `kobo
+    /// session --wifi-always-on`, and answers what the reader then says.
+    public func setReaderWifi(_ on: Bool, reader: String?) async throws -> ReaderWifi {
+        var body: [String: Field] = ["on": .flag(on)]
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await change("/api/reader/wifi/set", body, within: patience.overWifi)
+    }
+
     /// What `kobo report` writes, as text.
     public func report() async throws -> String {
         try await (ask("/api/report") as ReportAnswer).text
@@ -263,6 +362,82 @@ public final class Client: Sendable {
 
     public func job(_ id: Int, from offset: Int) async throws -> JobReport {
         try await ask("/api/job", ["id": String(id), "from": String(offset)])
+    }
+
+    // App panels and the reader's settings.
+
+    /// Asks one of the questions the server keeps a list of (`apps`,
+    /// `sleep`, `updates`, `timezone`, `frame`, `musicstand`, `vault`,
+    /// `zones`, `birds`, `sync`, `vaults`), each a `kobo` command's own
+    /// `--json` answer. A question about a reader goes over Wi-Fi.
+    public func read<Answer: Decodable>(_ what: String, reader: String? = nil) async throws -> Answer {
+        var query = ["what": what]
+        if let reader, !reader.isEmpty { query["reader"] = reader }
+        return try await ask("/api/reader/read", query, within: patience.overWifi)
+    }
+
+    /// Makes one change to a saved reader with its `kobo` command, and
+    /// answers what the reader then holds.
+    public func changeReader<Now: Decodable & Equatable & Sendable>(_ what: String, to value: String, reader: String?) async throws -> Changed<Now> {
+        var body: [String: Field] = ["what": .text(what), "value": .text(value)]
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await change("/api/reader/change", body, within: patience.overWifi)
+    }
+
+    /// One sleep picture, as the bytes of an image.
+    public func sleepPicture(named name: String, reader: String?) async throws -> Data {
+        var query = ["name": name]
+        if let reader, !reader.isEmpty { query["reader"] = reader }
+        let request = try request("/api/reader/picture", query, method: "GET", within: patience.overWifi)
+        do {
+            let (data, response) = try await transport.data(for: request)
+            return try Self.accepted(data, response)
+        } catch let failure as Failure {
+            throw failure
+        } catch {
+            throw Self.failure(from: error)
+        }
+    }
+
+    /// A new empty folder on this computer to copy photos or scores into.
+    public func newDrop() async throws -> DropFolder {
+        try await change("/api/drop", [:])
+    }
+
+    /// Starts a push to Frame or Music Stand from a drop folder, or to Vault
+    /// from a folder of the owner's.
+    public func push(app: String, drop: String? = nil, folder: String? = nil, options: PushOptions = PushOptions(), reader: String?) async throws -> Int {
+        var body: [String: Field] = ["app": .text(app)]
+        if let drop { body["drop"] = .text(drop) }
+        if let folder { body["folder"] = .text(folder) }
+        if let fit = options.fit { body["fit"] = .text(fit) }
+        if let album = options.album, !album.isEmpty { body["album"] = .text(album) }
+        if options.replace { body["replace"] = .flag(true) }
+        if options.plan { body["plan"] = .flag(true) }
+        if !options.exclude.isEmpty { body["exclude"] = .list(options.exclude) }
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await (change("/api/app/push", body) as JobStarted).job
+    }
+
+    /// Starts, stops or sets up a helper on this computer: the Birds
+    /// listener (`listen`, `stop`) or Sync (`setup`, `run`, `stop`,
+    /// `pause`, `resume`).
+    public func helper(_ what: String, _ action: String, fields: [String: String] = [:], flags: [String: Bool] = [:], reader: String?) async throws -> Int {
+        var body: [String: Field] = ["what": .text(what), "action": .text(action)]
+        for (key, value) in fields { body[key] = .text(value) }
+        for (key, value) in flags { body[key] = .flag(value) }
+        if let reader, !reader.isEmpty { body["reader"] = .text(reader) }
+        return try await (change("/api/helper", body) as JobStarted).job
+    }
+
+    /// Starts making a score from the one recording in the drop folder
+    /// `drop`, with its pages going into the empty drop folder `into`.
+    public func makeScore(drop: String, into: String, title: String, band: Bool, part: String) async throws -> Int {
+        let body: [String: Field] = [
+            "drop": .text(drop), "into": .text(into), "title": .text(title),
+            "band": .flag(band), "part": .text(part),
+        ]
+        return try await (change("/api/musicstand/score", body) as JobStarted).job
     }
 
     // Sending and sorting.
@@ -286,8 +461,8 @@ public final class Client: Sendable {
         }
     }
 
-    private func ask<Answer: Decodable>(_ path: String, _ query: [String: String] = [:]) async throws -> Answer {
-        try await send(request(path, query, method: "GET", within: patience.question))
+    private func ask<Answer: Decodable>(_ path: String, _ query: [String: String] = [:], within limit: TimeInterval? = nil) async throws -> Answer {
+        try await send(request(path, query, method: "GET", within: limit ?? patience.question))
     }
 
     private func change<Answer: Decodable>(_ path: String, _ body: [String: Field], within limit: TimeInterval? = nil) async throws -> Answer {

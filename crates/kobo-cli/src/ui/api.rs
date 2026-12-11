@@ -24,6 +24,7 @@ use kobo_protocol::DeviceError;
 use serde_json::{json, Value};
 
 use super::arrival;
+use super::companions;
 use super::http::{Malformed, Response};
 use super::jobs::{self, Finish, Kind};
 use super::page;
@@ -34,7 +35,7 @@ use crate::apps::usb;
 use crate::clip_delivery as delivery;
 use crate::clip_install::{self, Browser, Os, Registration};
 use crate::detect::{self, Companion};
-use crate::{console, queue, readers, setup};
+use crate::{backup, console, queue, readers, repair, setup};
 
 /// Which shape of answers this is.
 ///
@@ -105,9 +106,29 @@ pub const ROUTES: &[Route] = &[
         handle: eject,
     },
     Route {
+        method: "GET",
+        path: "/api/repair",
+        handle: repair_plan,
+    },
+    Route {
+        method: "POST",
+        path: "/api/reader/repair",
+        handle: repair_reader,
+    },
+    Route {
+        method: "POST",
+        path: "/api/reader/backup",
+        handle: back_up_reader,
+    },
+    Route {
         method: "POST",
         path: "/api/reader/find",
         handle: find_reader,
+    },
+    Route {
+        method: "POST",
+        path: "/api/readers/find",
+        handle: find_saved_readers,
     },
     Route {
         method: "POST",
@@ -231,6 +252,16 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/api/reader/wifi",
+        handle: reader_wifi,
+    },
+    Route {
+        method: "POST",
+        path: "/api/reader/wifi/set",
+        handle: set_reader_wifi,
+    },
+    Route {
+        method: "GET",
         path: "/api/report",
         handle: report,
     },
@@ -238,6 +269,41 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/apps/connect",
         handle: connect_account,
+    },
+    Route {
+        method: "GET",
+        path: "/api/reader/read",
+        handle: companions::read,
+    },
+    Route {
+        method: "POST",
+        path: "/api/reader/change",
+        handle: companions::change,
+    },
+    Route {
+        method: "GET",
+        path: "/api/reader/picture",
+        handle: companions::picture,
+    },
+    Route {
+        method: "POST",
+        path: "/api/drop",
+        handle: companions::new_drop,
+    },
+    Route {
+        method: "POST",
+        path: "/api/app/push",
+        handle: companions::push,
+    },
+    Route {
+        method: "POST",
+        path: "/api/helper",
+        handle: companions::helper,
+    },
+    Route {
+        method: "POST",
+        path: "/api/musicstand/score",
+        handle: companions::score,
     },
     Route {
         method: "GET",
@@ -272,6 +338,9 @@ pub type Attached = Box<dyn Fn() -> Option<usize> + Send + Sync>;
 /// How it is told whether this computer is on a network a reader could be
 /// looked for on.
 pub type Network = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// How the saved readers are looked for on this network.
+pub type Locate = Box<dyn Fn() -> Vec<readers::Located> + Send + Sync>;
 
 /// How the installed host that is selected now is read.
 pub type Host = Box<dyn Fn() -> Option<crate::InstalledHost> + Send + Sync>;
@@ -310,10 +379,14 @@ pub struct Machine {
     pub blocked: Blocked,
     pub attached: Attached,
     pub network: Network,
+    /// Looks for every saved reader on this Wi-Fi and saves new addresses.
+    pub locate: Locate,
     pub home: PathBuf,
     /// The companion's own folder: saved readers, the clip queue, the
     /// extension.
     pub config: PathBuf,
+    /// Where backups of readers are kept, one folder per serial.
+    pub backups: PathBuf,
     /// The service that sends what is waiting with no window open.
     pub agent: queue::Agent,
     /// The host the installer has selected. Asked each time and never
@@ -417,8 +490,10 @@ impl Machine {
             blocked,
             attached: Box::new(surroundings::kobos_attached),
             network: Box::new(|| crate::connect::local_subnet().is_some()),
+            locate: Box::new(readers::find_all),
             home: kobo_abi::home_directory().unwrap_or_default(),
             config: delivery::config_root(),
+            backups: crate::backup::root()?,
             agent: queue::Agent::here(),
             host: Box::new(crate::installed_host),
             report: Box::new(|| crate::report::build(false)),
@@ -505,19 +580,19 @@ fn release_here(named: Option<&Path>) -> Result<String, String> {
 }
 
 /// A string field of a JSON body.
-fn text<'a>(body: &'a Value, field: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(body: &'a Value, field: &str) -> Option<&'a str> {
     body.get(field).and_then(Value::as_str)
 }
 
-fn bad(message: &str) -> Response {
+pub(super) fn bad(message: &str) -> Response {
     Response::refusal(400, "Bad Request", "bad_request", message)
 }
 
-fn conflict(kind: &str, message: &str) -> Response {
+pub(super) fn conflict(kind: &str, message: &str) -> Response {
     Response::refusal(409, "Conflict", kind, console::display(message))
 }
 
-fn failed(message: &str) -> Response {
+pub(super) fn failed(message: &str) -> Response {
     Response::refusal(
         500,
         "Internal Server Error",
@@ -546,6 +621,36 @@ fn store_failed(failure: &usb::Failure) -> Response {
         usb::Trouble::Other => (500, "Internal Server Error", "failed"),
     };
     Response::refusal(status, reason, kind, &failure.said)
+}
+
+/// Asks a saved reader on Wi-Fi about its apps with `kobo apps`, and
+/// answers with what `shape` makes of the command's JSON.
+///
+/// The reader is the one named, and it has to be saved here: the name is
+/// put on a command line only once the store has it. The reader does the
+/// fetching, the checking and the writing, so nothing here holds the store
+/// lock a reader on the cable needs; a reader asked twice at once keeps its
+/// own writes apart.
+fn over_wifi(
+    shared: &Arc<Shared>,
+    named: &str,
+    words: &[&str],
+    question: bool,
+    shape: impl FnOnce(&Value) -> Result<Value, Response>,
+) -> Response {
+    let name = match wifi_reader(&shared.machine, Some(named), question) {
+        Ok(name) => name,
+        Err(refusal) => return refusal,
+    };
+    let mut line: Vec<String> = std::iter::once("apps")
+        .chain(words.iter().copied())
+        .map(str::to_owned)
+        .collect();
+    line.extend(["--json".to_owned(), "--reader".to_owned(), name]);
+    match companions::run_json(&shared.machine.program, &line).and_then(|data| shape(&data)) {
+        Ok(answer) => Response::ok(&answer),
+        Err(refusal) => refusal,
+    }
 }
 
 /// Refuses to start writing to a card that is mounted read-only.
@@ -599,7 +704,7 @@ fn reader_is_free(shared: &Shared) -> Result<(), Response> {
 }
 
 /// Starts this program again as a job.
-fn start_command(
+pub(super) fn start_command(
     shared: &Arc<Shared>,
     kind: Kind,
     title: &str,
@@ -690,7 +795,117 @@ fn reader_json(machine: &Machine, saved: &readers::Store, reader: &setup::Mounte
         "writable": room.writable,
         "saved_as": arrival::saved_as(saved, &reader.serial),
         "menu_corner": arrival::menu_corner(&reader.firmware),
+        "backup": backup::latest(&machine.backups, &reader.serial).map(|latest| json!({
+            "folder": latest.folder.to_string_lossy(),
+            "taken": latest.taken,
+            "bytes": latest.bytes,
+        })),
+        "repair": repair_found(reader)
+            .iter()
+            .map(|finding| json!({
+                "kind": finding.kind(),
+                "text": finding.describe(),
+                "fixable": finding.fix().is_some(),
+            }))
+            .collect::<Vec<_>>(),
     })
+}
+
+/// What repair finds on a reader with Cobalt on it. A reader without Cobalt
+/// is described by its install button already, so that finding is left out.
+fn repair_found(reader: &setup::Mounted) -> Vec<repair::Finding> {
+    repair::findings(&repair::probe_volume(&reader.volume))
+        .into_iter()
+        .filter(|finding| *finding != repair::Finding::NotInstalled)
+        .collect()
+}
+
+/// `GET /api/repair`: what repair found on a reader and what it would
+/// change, in the words `kobo repair --dry-run` uses.
+fn repair_plan(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let volume = request.head.query("volume");
+    let reader = match named_reader(shared, volume.as_deref()) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
+    let found = repair_found(&reader);
+    let folder = backup::volume_has_owner_data(&reader.volume)
+        .then(|| backup::destination(&shared.machine.backups, &reader.serial, backup::now()));
+    Response::ok(&json!({
+        "found": found.iter().map(|finding| finding.describe()).collect::<Vec<_>>(),
+        "kinds": found.iter().map(|finding| finding.kind()).collect::<Vec<_>>(),
+        "lines": repair::plan_lines(&found, folder.as_deref()),
+    }))
+}
+
+/// `POST /api/reader/repair`: runs `kobo repair` with its confirmation
+/// already given, which was the owner pressing Repair under the plan.
+fn repair_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let reader = match named_reader(shared, text(&body, "volume")) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
+    if !repair_found(&reader)
+        .iter()
+        .any(|finding| finding.fix().is_some())
+    {
+        return conflict("refused", "Nothing on this reader is for repair to change.");
+    }
+    if let Err(refusal) = card_takes_writes(shared, &reader) {
+        return refusal;
+    }
+    start_command(
+        shared,
+        Kind::Reader,
+        "Repairing Cobalt",
+        Some(&reader.volume),
+        vec![
+            "repair".to_owned(),
+            "--yes".to_owned(),
+            "--non-interactive".to_owned(),
+            "--volume".to_owned(),
+            reader.volume.to_string_lossy().into_owned(),
+        ],
+        None,
+        || {},
+    )
+}
+
+/// `POST /api/reader/backup`: copies the reader's Cobalt data to this
+/// computer with `kobo backup`. Read-only on the reader.
+fn back_up_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let reader = match named_reader(shared, text(&body, "volume")) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
+    if !backup::volume_has_owner_data(&reader.volume) {
+        return conflict("refused", "This reader has no Cobalt data to back up yet.");
+    }
+    start_command(
+        shared,
+        Kind::Reader,
+        "Backing up the reader",
+        Some(&reader.volume),
+        vec![
+            "backup".to_owned(),
+            "--volume".to_owned(),
+            reader.volume.to_string_lossy().into_owned(),
+            "--out".to_owned(),
+            backup::reader_folder(&shared.machine.backups, &reader.serial)
+                .to_string_lossy()
+                .into_owned(),
+        ],
+        None,
+        || {},
+    )
 }
 
 /// The readers saved on this computer. A store that cannot be read is an
@@ -806,9 +1021,14 @@ fn plan(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(identified) => identified,
         Err(reason) => return conflict("refused", &reason),
     };
+    let mut lines = joined(&crate::dry_run_plan(&options, &reader));
+    if backup::volume_has_owner_data(&reader.volume) {
+        let folder = backup::destination(&shared.machine.backups, &reader.serial, backup::now());
+        lines.insert(0, repair::backup_line(&folder));
+    }
     Response::ok(&json!({
         "undo": undo,
-        "lines": joined(&crate::dry_run_plan(&options, &reader)),
+        "lines": lines,
         "release": shared.machine.release.as_ref().ok(),
         "untested": identified.untested(&reader).filter(|_| !undo),
     }))
@@ -913,6 +1133,29 @@ fn find_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         None,
         || {},
     )
+}
+
+/// `POST /api/readers/find`: looks for every saved reader on this Wi-Fi.
+///
+/// A reader takes a new address from the router whenever it pleases, and
+/// the window only ever looked at the cable, so a reader on the next desk
+/// read as no reader at all. This is the search every command already makes
+/// before it acts on a reader by name, asked for all of them at once, and it
+/// saves any address that changed. It takes a few seconds and changes
+/// nothing on a reader. Each reader found comes with its battery, read in
+/// the login that found it, which is the only time this computer can know
+/// it: nothing on a reader's disk says it.
+fn find_saved_readers(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    if let Err(refusal) = request.json() {
+        return refusal;
+    }
+    let machine = &shared.machine;
+    let found: Vec<Value> = (machine.locate)()
+        .iter()
+        .map(readers::Located::json)
+        .collect();
+    let saved = arrival::saved(&saved_readers(machine), &(machine.readers)());
+    Response::ok(&json!({ "found": found, "saved": saved }))
 }
 
 /// `POST /api/readers/rename`: gives a saved reader another name.
@@ -1101,6 +1344,21 @@ fn megabytes(bytes: u64) -> String {
 /// as the reader does at its next start, and there is no way to ask it not
 /// to. It changes nothing an owner chose and is the same whoever asks.
 fn installed_apps(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    if let Some(reader) = request.head.query("reader") {
+        return over_wifi(shared, &reader, &["installed"], true, |data| {
+            // Only a reader whose Cobalt can be asked gives the details. An
+            // older one still names its apps, which is not enough to offer
+            // an update against, and installing on it would be refused.
+            let entries = data.get("entries").ok_or_else(|| {
+                conflict(
+                    "too_old",
+                    "The Cobalt on this reader is too old to change its apps over Wi-Fi. \
+                     Update it from the reader's Settings, or plug the reader in.",
+                )
+            })?;
+            Ok(json!({ "apps": entries, "reader": data.get("reader") }))
+        });
+    }
     let volume = request.head.query("volume");
     with_installation(shared, volume.as_deref(), false, |installation| {
         let apps = installation.installed(&shared.machine.key)?;
@@ -1116,6 +1374,11 @@ fn catalog(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
+    if let Some(reader) = text(&body, "reader") {
+        return over_wifi(shared, reader, &["available"], false, |data| {
+            Ok(json!({ "apps": data.get("apps"), "reader": data.get("reader") }))
+        });
+    }
     with_installation(shared, text(&body, "volume"), true, |installation| {
         let machine = &shared.machine;
         let apps = installation.available(&machine.key, |url, most| (machine.fetch)(url, most))?;
@@ -1130,10 +1393,6 @@ fn install_apps(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
-    let reader = match named_reader(shared, text(&body, "volume")) {
-        Ok(reader) => reader,
-        Err(refusal) => return refusal,
-    };
     let ids: Option<Vec<String>> = body.get("ids").and_then(Value::as_array).and_then(|ids| {
         ids.iter()
             .map(|id| {
@@ -1146,17 +1405,34 @@ fn install_apps(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let Some(ids) = ids.filter(|ids| !ids.is_empty() && ids.len() <= MOST_APPS) else {
         return bad("Name the apps to install by their ids.");
     };
+    let title = if ids.len() == 1 {
+        "Installing an app"
+    } else {
+        "Installing apps"
+    };
+    // Over Wi-Fi the reader does the work and this runs the command that
+    // asks it to, as a job, so the window follows it as it follows one on
+    // the cable.
+    if let Some(reader) = text(&body, "reader") {
+        let name = match wifi_reader(&shared.machine, Some(reader), false) {
+            Ok(name) => name,
+            Err(refusal) => return refusal,
+        };
+        let mut line = vec!["apps".to_owned(), "install".to_owned()];
+        line.extend(ids);
+        line.extend(["--reader".to_owned(), name]);
+        return start_command(shared, Kind::Reader, title, None, line, None, || {});
+    }
+    let reader = match named_reader(shared, text(&body, "volume")) {
+        Ok(reader) => reader,
+        Err(refusal) => return refusal,
+    };
     if let Err(refusal) = card_takes_writes(shared, &reader) {
         return refusal;
     }
     let installation = match usb::Installation::on(&reader.volume) {
         Ok(installation) => installation,
         Err(error) => return conflict("no_cobalt", &error),
-    };
-    let title = if ids.len() == 1 {
-        "Installing an app"
-    } else {
-        "Installing apps"
     };
     let working = Arc::clone(shared);
     let started = shared.jobs.start(
@@ -1292,6 +1568,15 @@ fn remove_app(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
     let Some(id) = text(&body, "id").filter(|id| kobo_protocol::valid_app_id(id)) else {
         return bad("Name the app to remove by its id.");
     };
+    if let Some(reader) = text(&body, "reader") {
+        return over_wifi(shared, reader, &["remove", id], false, |data| {
+            Ok(json!({
+                "apps": data.get("apps"),
+                "removed": data.get("removed"),
+                "reader": data.get("reader"),
+            }))
+        });
+    }
     with_installation(shared, text(&body, "volume"), true, |installation| {
         let key = &shared.machine.key;
         let before = installation.installed(key)?;
@@ -1338,16 +1623,27 @@ fn is_set_up(machine: &Machine, browser: Browser) -> bool {
     }
 }
 
+/// Each browser here, whether it is set up, and whether the extension in it
+/// has reached `kobo`, which is the step the browser's own window takes and
+/// the only sign that it was taken.
 fn browsers_json(machine: &Machine) -> Value {
     let extension = machine.config.join("clip").join("extension");
-    let found: Vec<Value> = browsers_here(machine)
+    let here = browsers_here(machine);
+    let set_up: Vec<Browser> = here
+        .iter()
+        .copied()
+        .filter(|browser| is_set_up(machine, *browser))
+        .collect();
+    let found: Vec<Value> = here
         .into_iter()
         .map(|browser| {
             json!({
                 "id": browser.id(),
                 "title": browser.title(),
-                "set_up": is_set_up(machine, browser),
-                "step": clip_install::steps(browser, &extension),
+                "set_up": set_up.contains(&browser),
+                "contacted": set_up.contains(&browser)
+                    && clip_install::contacted(&machine.config, browser, &set_up),
+                "step": clip_install::steps(browser, Os::current(), &extension),
             })
         })
         .collect();
@@ -1433,8 +1729,17 @@ fn send_answer(machine: &Machine) -> Value {
         .iter()
         .map(|reader| json!({ "name": reader.nickname, "paired": reader.paired }))
         .collect();
+    // What was sent, and what could not be, newest first, so a send from a
+    // browser that landed at once, or did not land at all, is still seen.
+    answer["history"] = crate::sent_history::recent(&queue_of(machine), HISTORY_SHOWN)
+        .iter()
+        .map(crate::sent_history::Entry::json)
+        .collect();
     answer
 }
+
+/// How many entries of the sent history the Send page is given.
+const HISTORY_SHOWN: usize = 50;
 
 /// `GET /api/send`: where a send can go and what is waiting to.
 fn sending(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {
@@ -2039,6 +2344,147 @@ fn check_reader(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         None,
         || {},
     )
+}
+
+/// The saved reader a Wi-Fi question or change is for, by the same rule
+/// [`check_reader`] uses: the one named, which has to be in the store, or the
+/// only one there is.
+///
+/// A question with no reader to put it to is answered as not found, the way
+/// every question here answers something that is not there. A change is
+/// refused as a check is.
+pub(super) fn reader_named(
+    machine: &Machine,
+    named: Option<&str>,
+    question: bool,
+) -> Result<String, Response> {
+    wifi_reader(machine, named, question)
+}
+
+fn wifi_reader(machine: &Machine, named: Option<&str>, question: bool) -> Result<String, Response> {
+    let saved = saved_readers(machine);
+    let not_found = |message: &str| Response::refusal(404, "Not Found", "not_found", message);
+    match (
+        named.filter(|name| !name.is_empty()),
+        saved.readers.as_slice(),
+    ) {
+        (Some(name), _) => match saved.find(name) {
+            Some(reader) => Ok(reader.nickname.clone()),
+            None if question => Err(not_found("No reader is saved under that name.")),
+            None => Err(bad("No reader is saved under that name.")),
+        },
+        (None, [only]) => Ok(only.nickname.clone()),
+        (None, []) => {
+            let message = "No reader is saved on this computer, so there is none to ask. \
+                           Installing Cobalt from Reader saves one.";
+            Err(if question {
+                not_found(message)
+            } else {
+                conflict("refused", message)
+            })
+        }
+        (None, _) => Err(bad("Name the reader.")),
+    }
+}
+
+/// Runs `kobo session` for a saved reader and waits for it, answering what
+/// it printed or the refusal that says why it could not.
+fn session_command(machine: &Machine, name: &str, flags: &[&str]) -> Result<String, Response> {
+    let output = std::process::Command::new(&machine.program)
+        .args(["session", "--reader", name])
+        .args(flags)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| failed(&format!("Could not run the kobo command: {error}")))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    // The command's own category for a reader it could not reach, which is
+    // the trouble an owner can do something about.
+    if output.status.code() == Some(i32::from(console::EXIT_TARGET)) {
+        return Err(Response::refusal(
+            502,
+            "Bad Gateway",
+            "unreachable",
+            super::reasons::SILENT,
+        ));
+    }
+    Err(failed(&format!(
+        "The reader's Wi-Fi setting could not be read or changed. {}",
+        console::display(String::from_utf8_lossy(&output.stderr).trim())
+    )))
+}
+
+/// The Wi-Fi setting as `kobo session --status` reports it.
+///
+/// `unset` and `false` are both off, because a reader with no setting keeps
+/// its own default, and that default lets Wi-Fi go. Anything the status could
+/// not read is null rather than a guess the window would draw as fact.
+fn wifi_json(said: &str) -> Value {
+    let line = |name: &str| {
+        said.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(':').map(str::trim))
+    };
+    let on = match line("ForceWifiOn") {
+        Some(value) if value.eq_ignore_ascii_case("true") => json!(true),
+        Some(value) if value.eq_ignore_ascii_case("false") || value == "unset" => json!(false),
+        _ => Value::Null,
+    };
+    let pending_restart = match line("ForceWifiOn_pending_restart") {
+        Some("yes") => json!(true),
+        Some("no") => json!(false),
+        _ => Value::Null,
+    };
+    json!({
+        "on": on,
+        "supported": line("ForceWifiOn_supported") == Some("yes"),
+        "pending_restart": pending_restart,
+    })
+}
+
+/// `GET /api/reader/wifi`: whether a saved reader keeps Wi-Fi on while it
+/// is awake, from what `kobo session --status` reads on it. Reading it
+/// changes nothing, on the reader or here.
+fn reader_wifi(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let named = request.head.query("reader");
+    let name = match wifi_reader(&shared.machine, named.as_deref(), true) {
+        Ok(name) => name,
+        Err(refusal) => return refusal,
+    };
+    match session_command(&shared.machine, &name, &["--status"]) {
+        Ok(said) => Response::ok(&wifi_json(&said)),
+        Err(refusal) => refusal,
+    }
+}
+
+/// `POST /api/reader/wifi/set`: turns Wi-Fi always on or off on a saved reader
+/// with `kobo session --wifi-always-on`, then answers as the question does.
+///
+/// It is exactly the command, so it deletes the record an older setup kept
+/// and the owner's choice is never put back by a later session. It does not
+/// restart the reader. Cobalt reads the setting each time the reader would
+/// sleep, and the Kobo reader at its next start, which `pending_restart`
+/// says is still to come.
+fn set_reader_wifi(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
+    let body = match request.json() {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let Some(on) = body.get("on").and_then(Value::as_bool) else {
+        return bad("Say whether Wi-Fi stays on, as true or false.");
+    };
+    let name = match wifi_reader(&shared.machine, text(&body, "reader"), false) {
+        Ok(name) => name,
+        Err(refusal) => return refusal,
+    };
+    let switch = if on { "on" } else { "off" };
+    if let Err(refusal) = session_command(&shared.machine, &name, &["--wifi-always-on", switch]) {
+        return refusal;
+    }
+    match session_command(&shared.machine, &name, &["--status"]) {
+        Ok(said) => Response::ok(&wifi_json(&said)),
+        Err(refusal) => refusal,
+    }
 }
 
 /// `GET /api/report`: the snapshot `kobo report` writes for a helper, as

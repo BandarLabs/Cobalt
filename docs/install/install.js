@@ -667,6 +667,11 @@ function setChannelChoiceEnabled(on) {
   }
 }
 
+async function sha256Hex(bytes) {
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
+    .map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function writeToReader() {
   // The button is the usual guard; this is the one that holds if the button
   // and the state ever disagree.
@@ -683,6 +688,12 @@ async function writeToReader() {
   const channel = archiveChannel;
   writeButton.disabled = true;
   setChannelChoiceEnabled(false);
+  // Whether this attempt put the archive in the slot, and whether it read
+  // back as the download. Only an archive this attempt created and could not
+  // verify is taken off again: one that was already there belongs to someone
+  // else, and one that verified is wanted at the next start.
+  let created = false;
+  let verified = false;
   try {
     writeNote.textContent = "Writing the release…";
     const system = await reader.getDirectoryHandle(SLOT_FOLDER, { create: true });
@@ -690,20 +701,37 @@ async function writeToReader() {
     // The firmware reads exactly one archive here and deletes it afterwards.
     // Anything already in the slot belongs to another mod's install that has
     // not been through a restart yet, and replacing it would cancel it
-    // silently.
-    let occupied = true;
-    try { await system.getFileHandle(SLOT_FILE); } catch { occupied = false; }
-    if (occupied) {
-      throw new Error(
-        "something is already waiting to be installed at .kobo/KoboRoot.tgz. " +
-        "Restart the reader to let it finish, then come back."
-      );
+    // silently. The one exception is this same release, left by an earlier
+    // attempt that failed after its archive was checked: writing it again
+    // would change nothing, and refusing would send the owner off to restart
+    // for no reason.
+    // Only an archive that is not there leaves the slot free. One that is
+    // there and cannot be read may still be another install's, and is never
+    // taken for nothing.
+    let waiting = null;
+    try {
+      waiting = await (await system.getFileHandle(SLOT_FILE)).getFile();
+    } catch (error) {
+      if (!error || error.name !== "NotFoundError") throw error;
     }
-
-    const slot = await system.getFileHandle(SLOT_FILE, { create: true });
-    const target = await slot.createWritable();
-    await target.write(bytes);
-    await target.close();
+    let slot;
+    if (waiting) {
+      const same = waiting.size === bytes.length &&
+        (await sha256Hex(new Uint8Array(await waiting.arrayBuffer()))) === described.sha256;
+      if (!same) {
+        throw new Error(
+          "something is already waiting to be installed at .kobo/KoboRoot.tgz. " +
+          "Restart the reader to let it finish, then come back."
+        );
+      }
+      slot = await system.getFileHandle(SLOT_FILE);
+    } else {
+      slot = await system.getFileHandle(SLOT_FILE, { create: true });
+      created = true;
+      const target = await slot.createWritable();
+      await target.write(bytes);
+      await target.close();
+    }
 
     // Read back what was written. There is no way for a page to eject a drive
     // -- no web API offers it -- so the operating system may still be holding
@@ -718,14 +746,13 @@ async function writeToReader() {
     if (written.length !== bytes.length) {
       throw new Error(
         `only ${written.length.toLocaleString()} of ${bytes.length.toLocaleString()} bytes ` +
-        "were written, so the reader was left alone. Check there is room on the drive and try again."
+        "were written. Check there is room on the drive and try again."
       );
     }
-    const writtenDigest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", written))]
-      .map(byte => byte.toString(16).padStart(2, "0")).join("");
-    if (writtenDigest !== described.sha256) {
-      throw new Error("what ended up on the reader is not what was downloaded, so it was taken off again.");
+    if ((await sha256Hex(written)) !== described.sha256) {
+      throw new Error("what ended up on the reader is not what was downloaded.");
     }
+    verified = true;
 
     writeNote.textContent = "Adding the menu entry…";
     const adds = await reader.getDirectoryHandle(MENU_FOLDER, { create: true });
@@ -756,17 +783,29 @@ async function writeToReader() {
     done(step.write);
     enable(step.finish, true);
   } catch (error) {
-    // A partial archive in the slot is worse than none: the firmware would try
-    // it at the next start and fail on its own, with nobody to say why.
-    try {
-      const system = await reader.getDirectoryHandle(SLOT_FOLDER);
-      const slot = await system.getFileHandle(SLOT_FILE);
-      const partial = await slot.getFile();
-      if (partial.size !== bytes.length) {
+    // A partial or wrong archive in the slot is worse than none: the firmware
+    // would try it at the next start and fail on its own, with nobody to say
+    // why. Its length says nothing about that, since a full-length archive can
+    // still hold the wrong bytes, so what decides is whether this attempt made
+    // it and whether it read back as the download.
+    //
+    // What the page says follows what the removal did. A removal the system
+    // refuses leaves the archive for the firmware to try, and a page that
+    // said it was gone would send the owner off to restart into it.
+    let cleanup = "";
+    if (created && !verified) {
+      try {
+        const system = await reader.getDirectoryHandle(SLOT_FOLDER);
         await system.removeEntry(SLOT_FILE);
+        cleanup = " It was taken off the reader again.";
+      } catch (removal) {
+        if (removal?.name !== "NotFoundError") {
+          cleanup = ` It could not be taken off the reader. Delete ${SLOT_FOLDER}/${SLOT_FILE} ` +
+            "on the reader before restarting it.";
+        }
       }
-    } catch { /* nothing was written, or it is complete and stays */ }
-    writeNote.innerHTML = `<span class="bad">${escapeText(error.message)}</span>`;
+    }
+    writeNote.innerHTML = `<span class="bad">${escapeText(error.message + cleanup)}</span>`;
     writeButton.disabled = false;
   } finally {
     setChannelChoiceEnabled(true);

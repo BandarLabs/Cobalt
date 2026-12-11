@@ -22,11 +22,11 @@ use keyboards::Keyboards;
 use kobo_json::{ObjectBuilder, Value};
 use kobo_sdk::clock::{Clock, SystemClock};
 use kobo_sdk::exports::{Export, Format};
-use kobo_sdk::keyboard::{Keyboard, Pressed};
+use kobo_sdk::keyboard::{Keyboard, Pressed, TextEntry, Typing};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, DeviceRequest, DeviceResult, Glyph, Key, KeyPress,
-    KoboApp, Orientation, ParagraphPresentation, Position, RichTextSpan, Screen, ScreenBuilder,
-    StoreResult, TextPresentation, TextScale,
+    KoboApp, LandscapeTurn, Orientation, ParagraphPresentation, Position, RichTextSpan, Screen,
+    ScreenBuilder, StoreResult, TextPresentation, TextScale,
 };
 use kobo_state::record::{self, Schema};
 use manuscript::{Edit, Manuscript};
@@ -50,6 +50,7 @@ const LIST_MORE: &str = "list-more";
 const PAGE_MORE: &str = "page-more";
 const KEYS: &str = "keys";
 const TURN: &str = "turn";
+const OTHER_WAY: &str = "other-way";
 const LARGER: &str = "larger";
 const SMALLER: &str = "smaller";
 const KEYBOARD: &str = "keyboard";
@@ -74,6 +75,11 @@ struct Settings {
     keys: bool,
     /// Whether the reader is on its side.
     sideways: bool,
+    /// Whether a sideways page lies the other way from the quarter turn
+    /// clockwise it is given by default, for a stand or case that holds the
+    /// reader on its other side. Only asked for on a reader that cannot tell
+    /// which way it is held.
+    other_side: bool,
     /// The size the page is set at, when the writer chose one. A page read
     /// from a keyboard's length away wants larger type than a book held in
     /// the hand, so the page has a size of its own.
@@ -90,6 +96,7 @@ impl Default for Settings {
             // blank page with no keys and no keyboard is a dead end.
             keys: true,
             sideways: false,
+            other_side: false,
             size: None,
             open: None,
         }
@@ -104,7 +111,8 @@ impl Settings {
     fn encode(self) -> Vec<u8> {
         let mut record = ObjectBuilder::new()
             .set("keys", self.keys)
-            .set("sideways", self.sideways);
+            .set("sideways", self.sideways)
+            .set("other_side", self.other_side);
         if let Some(open) = self.open {
             record = record.set("open", open.to_string());
         }
@@ -127,6 +135,7 @@ impl Settings {
         Self {
             keys: flag("keys").unwrap_or(defaults.keys),
             sideways: flag("sideways").unwrap_or(defaults.sideways),
+            other_side: flag("other_side").unwrap_or(defaults.other_side),
             // Kept as the percentage it sets type at, which says what was
             // chosen whatever the steps are called in a later release.
             size: restored
@@ -220,6 +229,9 @@ struct Draft {
     keyboard: Keyboard,
     menu: Menu,
     deleting: Option<u32>,
+    /// The draft being given a name, while the field for it is open.
+    renaming: Option<u32>,
+    name_entry: TextEntry,
     list_page: usize,
     keyboards: Keyboards,
     copy: Option<Export>,
@@ -251,6 +263,8 @@ impl Default for Draft {
             keyboard: Keyboard::new(),
             menu: Menu::default(),
             deleting: None,
+            renaming: None,
+            name_entry: TextEntry::new(),
             list_page: 0,
             keyboards: Keyboards::default(),
             copy: None,
@@ -309,6 +323,23 @@ impl Draft {
         } else {
             Orientation::Portrait
         }
+    }
+
+    const fn sideways_turn(&self) -> LandscapeTurn {
+        if self.settings.other_side {
+            LandscapeTurn::CounterClockwise
+        } else {
+            LandscapeTurn::Clockwise
+        }
+    }
+
+    /// What the draft with `id` is called: the name the writer gave it, or
+    /// else its first line, as `first_line` says it now.
+    fn called(&self, id: u32, first_line: String) -> String {
+        self.shelf
+            .get(id)
+            .and_then(|entry| entry.name.clone())
+            .unwrap_or(first_line)
     }
 
     fn now(&self) -> u64 {
@@ -615,6 +646,10 @@ impl Draft {
             self.settings.sideways = held == Orientation::Landscape;
         }
         if self.settings.sideways {
+            // A reader that says how it is held turns the page by that.
+            if self.held.is_none() && self.settings.other_side {
+                context.turn_sideways(self.sideways_turn());
+            }
             context.set_orientation(Orientation::Landscape);
         }
         match self
@@ -643,7 +678,7 @@ impl Draft {
         };
         // An empty page has nothing to copy, and the menu simply closes.
         if let Ok(copy) = Export::new(
-            &writing.words.title(),
+            &self.called(writing.id, writing.words.title()),
             Format::Text,
             writing.words.text().into_bytes(),
         ) {
@@ -665,10 +700,26 @@ impl Draft {
         self.turn_to(context, !self.settings.sideways);
     }
 
+    /// Lays the sideways page the other way round, for a stand or case that
+    /// holds the reader on its other side, and remembers it.
+    fn turn_other_way(&mut self, context: &mut Context) {
+        self.settings.other_side = !self.settings.other_side;
+        context.turn_sideways(self.sideways_turn());
+        // Asked again so the page is drawn the new way now.
+        context.set_orientation(self.orientation());
+        self.stage_settings();
+        self.saver.flush(context);
+        self.menu = Menu::Closed;
+        self.show(context);
+    }
+
     /// Sets everything for the reader upright or on its side, and
     /// remembers it.
     fn turn_to(&mut self, context: &mut Context, sideways: bool) {
         self.settings.sideways = sideways;
+        if sideways && self.held.is_none() && self.settings.other_side {
+            context.turn_sideways(self.sideways_turn());
+        }
         context.set_orientation(self.orientation());
         self.stage_settings();
         self.saver.flush(context);
@@ -700,26 +751,28 @@ impl Draft {
         self.show(context);
     }
 
-    /// The switch that turns the page by hand, for a menu to offer.
+    /// The switches that turn the page by hand, for a menu to offer: upright
+    /// or sideways, and once sideways, the other way round.
     ///
     /// Nothing on a reader that has said how it is held. It turns the page
     /// by being turned, and a switch that the next tilt would undo is a
     /// switch that does not work.
-    fn turn_item(&self) -> Option<(&'static str, &'static str)> {
-        self.held.is_none().then_some((
-            TURN,
-            if self.settings.sideways {
-                "Turn upright"
-            } else {
-                "Turn sideways"
-            },
-        ))
+    fn turn_items(&self) -> Vec<(&'static str, &'static str)> {
+        match (self.held, self.settings.sideways) {
+            (Some(_), _) => Vec::new(),
+            (None, false) => vec![(TURN, "Turn sideways")],
+            (None, true) => vec![(TURN, "Turn upright"), (OTHER_WAY, "Turn the other way")],
+        }
     }
 
     fn show(&self, context: &mut Context) {
         let measuring = context.measuring(self.orientation());
         let screen = match self.view {
             View::Starting | View::Opening => ScreenBuilder::new(APP).top_bar("Draft").build(),
+            View::Drafts if self.renaming.is_some() => ScreenBuilder::new(APP)
+                .top_bar("Rename")
+                .text_entry(&self.name_entry, "Draft name", "Save")
+                .build(),
             View::Drafts => self.drafts(&measuring),
             View::Page => self.page(context),
             View::Keyboards => self.keyboards.screen(&measuring),
@@ -750,7 +803,7 @@ impl Draft {
                     self.menu == Menu::List,
                     [(KEYBOARD, "Bluetooth keyboard")]
                         .into_iter()
-                        .chain(self.turn_item()),
+                        .chain(self.turn_items()),
                 );
             if let Some(notice) = &self.notice {
                 screen = screen.banner(BannerLevel::Info, notice.clone());
@@ -773,7 +826,7 @@ impl Draft {
                 let count = word_count(entry.words);
                 (
                     entry.id,
-                    measuring.one_line_row_with_menu(&entry.title, false),
+                    measuring.one_line_row_with_menu(entry.shown(), false),
                     when.map_or_else(|| count.clone(), |when| format!("{when} · {count}")),
                 )
             })
@@ -810,6 +863,7 @@ impl Draft {
                     format!("menu-{id}"),
                     true,
                     [
+                        (format!("rename-{id}"), "Rename", Glyph::Tag),
                         (format!("copy-{id}"), "Copy to computer", Glyph::Download),
                         (format!("delete-{id}"), "Delete", Glyph::Trash),
                     ],
@@ -836,8 +890,8 @@ impl Draft {
             .writing
             .as_ref()
             .filter(|writing| writing.id == id)
-            .map(|writing| writing.words.title())
-            .or_else(|| self.shelf.get(id).map(|entry| entry.title.clone()))
+            .map(|writing| self.called(id, writing.words.title()))
+            .or_else(|| self.shelf.get(id).map(|entry| entry.shown().to_owned()))
             .unwrap_or_default();
         screen.confirm(
             "Delete this draft?",
@@ -876,7 +930,7 @@ impl Draft {
         };
         let current = writing.words.paragraphs().len() - 1;
         let mut screen = ScreenBuilder::new(APP)
-            .top_bar(writing.words.title())
+            .top_bar(self.called(writing.id, writing.words.title()))
             .top_bar_action(
                 KEYS,
                 if self.settings.keys {
@@ -888,7 +942,7 @@ impl Draft {
             .top_bar_overflow(
                 PAGE_MORE,
                 self.menu == Menu::Page,
-                self.turn_item().into_iter().chain([
+                self.turn_items().into_iter().chain([
                     (LARGER, "Larger text"),
                     (SMALLER, "Smaller text"),
                     (KEYBOARD, "Bluetooth keyboard"),
@@ -1007,6 +1061,8 @@ impl Draft {
             self.show(context);
         } else if action == action_id(TURN) {
             self.turn(context);
+        } else if action == action_id(OTHER_WAY) {
+            self.turn_other_way(context);
         } else if action == action_id(LARGER) {
             self.resize(context, true);
         } else if action == action_id(SMALLER) {
@@ -1091,7 +1147,44 @@ impl Draft {
         self.edited(context, edit, word_gone);
     }
 
+    /// Gives a draft the name the writer typed, cut to the length a title
+    /// from a first line is cut to. A name that is the draft's first line
+    /// again is no name of its own, so the draft goes on following that
+    /// line as it changes.
+    fn rename(&mut self, context: &mut Context, id: u32, typed: &str) {
+        let name = manuscript::title_of(&typed.split_whitespace().collect::<Vec<_>>().join(" "));
+        let first_line = self.shelf.get(id).map(|entry| entry.title.clone());
+        let name = (Some(&name) != first_line.as_ref()).then_some(name);
+        if self.shelf.rename(id, name) {
+            self.saver.put(LIST_KEY, self.shelf.encode());
+            self.saver.flush(context);
+        }
+    }
+
+    /// The field a draft's name is typed in, while it is open.
+    fn naming_action(&mut self, context: &mut Context, id: u32, action: ActionId) {
+        if action == ActionId::BACK {
+            self.name_entry.close();
+            self.renaming = None;
+        } else {
+            match self.name_entry.handle(action) {
+                Some(Typing::Submitted(name)) => {
+                    self.renaming = None;
+                    self.rename(context, id, &name);
+                }
+                Some(Typing::Changed) => {}
+                Some(_) => self.renaming = None,
+                None => return,
+            }
+        }
+        self.show(context);
+    }
+
     fn drafts_action(&mut self, context: &mut Context, action: ActionId) {
+        if let Some(id) = self.renaming {
+            self.naming_action(context, id, action);
+            return;
+        }
         if self.deleting.is_some() {
             if action == action_id(DELETE_YES) {
                 if let Some(id) = self.deleting.take() {
@@ -1117,6 +1210,9 @@ impl Draft {
         } else if action == action_id(TURN) {
             self.turn(context);
             return;
+        } else if action == action_id(OTHER_WAY) {
+            self.turn_other_way(context);
+            return;
         } else if action == action_id(KEYBOARD) {
             self.menu = Menu::Closed;
             self.behind = View::Drafts;
@@ -1134,7 +1230,7 @@ impl Draft {
                 .map(|entry| entry.id)
                 .collect::<Vec<_>>();
             let Some((id, verb)) = ids.into_iter().find_map(|id| {
-                ["open", "menu", "copy", "delete"]
+                ["open", "menu", "rename", "copy", "delete"]
                     .into_iter()
                     .find(|verb| action == action_id(&format!("{verb}-{id}")))
                     .map(|verb| (id, verb))
@@ -1150,6 +1246,16 @@ impl Draft {
                 "copy" => {
                     self.open(context, id, true);
                     return;
+                }
+                "rename" => {
+                    self.menu = Menu::Closed;
+                    let shown = self
+                        .shelf
+                        .get(id)
+                        .map(|entry| entry.shown().to_owned())
+                        .unwrap_or_default();
+                    self.name_entry.open_with(shown);
+                    self.renaming = Some(id);
                 }
                 "menu" => {
                     self.menu = if self.menu == Menu::Row(id) {

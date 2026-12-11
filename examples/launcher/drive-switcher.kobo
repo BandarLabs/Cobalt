@@ -1,0 +1,77 @@
+# sweep: skip
+# The list of open applications a connected keyboard brings up. It needs more
+# than one application running and a clock the route can move past the short
+# wait before the list is drawn, which the single-app sweep gives no route, so
+# this one is run against the runtime simulator:
+#
+#   python3 scripts/quality/check-switcher-sim.py --output target/sim-check-switcher
+#
+# or by hand, against a simulator started with
+#
+#   KOBO_SIM_CLOCK_MILLIS=1788850860000 kobo dev --runtime 127.0.0.1:8787 --apps todo,tictactoe
+#   kobo drive --address 127.0.0.1:8787 --script examples/launcher/drive-switcher.kobo
+#
+# on a launcher whose What's new notes have been read.
+wait-for Cobalt
+# With only the launcher running there is nothing to move to, and the keys do
+# nothing at all.
+key alt+tab
+expect-state /simulation#/navigation/switcher null
+release
+tap-id open-todo
+wait-for Add a task
+expect-state /simulation#/navigation/app "todo"
+tap Back
+wait-for Cobalt
+tap-id open-tictactoe
+wait-for Rules
+expect-state /simulation#/navigation/app "tictactoe"
+tap Back
+wait-for Cobalt
+# Held, the modifier keeps the list waiting, and nothing is drawn until the
+# short wait for a quick press has run out.
+key alt+tab
+expect-state /simulation#/navigation/switcher "held"
+expect-missing Home
+clock advance 200
+expect-state /simulation#/navigation/switcher "drawn"
+# The launcher in front comes first under its own name, then the others, the
+# last one used first.
+expect Home
+expect Tic-tac-toe
+expect Todo
+expect-missing Cobalt
+shot switcher
+# Tab moves the mark on. The front application stays where it is until the
+# modifier is let go.
+key tab
+expect-state /simulation#/navigation/switcher "drawn"
+expect-state /simulation#/navigation/app "launcher"
+shot switcher-moved
+release
+expect-state /simulation#/navigation/switcher null
+expect-state /simulation#/navigation/app "todo"
+wait-for Add a task
+expect-missing Home
+shot switcher-chosen
+# The other modifier opens the same list, Shift with Tab goes back round it,
+# and Escape puts it away where it was opened.
+key cmd+tab
+clock advance 200
+expect-state /simulation#/navigation/switcher "drawn"
+expect Home
+key shift+tab
+key escape
+expect-state /simulation#/navigation/switcher null
+expect-state /simulation#/navigation/app "todo"
+expect-missing Home
+release
+# A finger on a card chooses it.
+key alt+tab
+clock advance 200
+expect Home
+tap Home
+expect-state /simulation#/navigation/switcher null
+expect-state /simulation#/navigation/app "launcher"
+wait-for Cobalt
+release

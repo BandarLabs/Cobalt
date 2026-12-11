@@ -324,8 +324,13 @@ pub fn registry_delete(key: &str) -> Vec<String> {
 }
 
 /// What the owner does in the browser, in a line or two.
-pub fn steps(browser: Browser, extension: &Path) -> String {
+///
+/// The folder is under `~/.config`, which the file picker hides on a Mac and
+/// on Linux, so an owner told to pick it could not find it. Where it is
+/// hidden, the step says how to type the path into the picker instead.
+pub fn steps(browser: Browser, os: Os, extension: &Path) -> String {
     let folder = extension.display();
+    let hidden = hidden_folder_note(os, extension);
     match browser {
         Browser::Chrome | Browser::Edge | Browser::Brave | Browser::Chromium => {
             let page = match browser {
@@ -334,15 +339,33 @@ pub fn steps(browser: Browser, extension: &Path) -> String {
                 _ => "chrome://extensions",
             };
             format!(
-                "{}: open {page}, turn on Developer mode, choose Load unpacked and pick\n  {folder}",
+                "{}: open {page}, turn on Developer mode, choose Load unpacked and pick\n  {folder}{hidden}",
                 browser.title()
             )
         }
         Browser::Firefox => format!(
-            "Firefox: open about:debugging#/runtime/this-firefox, choose Load Temporary Add-on and pick\n  {}\n  Firefox forgets it when it restarts, so load it again after a restart.",
+            "Firefox: open about:debugging#/runtime/this-firefox, choose Load Temporary Add-on and pick\n  {}{hidden}\n  Firefox forgets it when it restarts, so load it again after a restart.",
             extension.join("manifest.json").display()
         ),
         Browser::Safari => "Safari: right-click a link and choose Services, then Send to Kobo. For the page you are on, select its address and do the same.\n  A full Safari extension needs a signed Mac app, which this is not.".to_owned(),
+    }
+}
+
+/// How to reach a folder the file picker hides, as a further line of the
+/// step, or nothing when no part of its path is hidden. Windows hides no
+/// folder for a leading dot.
+fn hidden_folder_note(os: Os, extension: &Path) -> &'static str {
+    let hidden = extension
+        .components()
+        .any(|part| part.as_os_str().to_string_lossy().starts_with('.'));
+    match os {
+        Os::Mac if hidden => {
+            "\n  The folder is hidden. In the picker, press Cmd+Shift+G and paste its path."
+        }
+        Os::Linux if hidden => {
+            "\n  The folder is hidden. In the picker, press Ctrl+L and paste its path."
+        }
+        _ => "",
     }
 }
 
@@ -351,12 +374,38 @@ pub fn safari_service(home: &Path) -> PathBuf {
     home.join("Library/Services/Send to Kobo.workflow")
 }
 
-/// The shell the Quick Action runs for each address Safari hands it.
+/// The shell the Quick Action runs with whatever Safari hands it, from
+/// `clip_safari.sh`, with `kobo` filled in.
+///
+/// The service takes text, and right-clicking a link in Safari selects the
+/// link's words, so what arrives for a link is its words and not its
+/// address: the address is only in the rich text of the selection, which a
+/// text service is never given. The first versions found no address in the
+/// words and sent the page Safari was showing instead, which was the wrong
+/// page. Now every address in what arrives is sent; words without one are
+/// looked up among the links of the page Safari is showing, and the single
+/// link they name is sent; no such link, or more than one, is said in a
+/// notification and nothing is sent. The page Safari is showing is sent only
+/// when nothing at all was handed over.
 pub fn safari_command(kobo: &Path) -> String {
-    format!(
-        "for page in \"$@\"; do\n  case \"$page\" in\n    http://*|https://*) {} clip \"$page\" --notify ;;\n  esac\ndone\n",
-        shell_quote(&kobo.to_string_lossy())
-    )
+    SAFARI_SCRIPT.replacen("@KOBO@", &shell_quote(&kobo.to_string_lossy()), 1)
+}
+
+const SAFARI_SCRIPT: &str = include_str!("clip_safari.sh");
+
+/// The command a Quick Action should run: the installed launcher, which
+/// always starts the current release, when there is one beside this
+/// program's release folder. A release folder's own command stops being the
+/// current one at the next update. The two names are joined one at a time
+/// so that Windows gets its own separator: a written `launcher/kobo` would
+/// name the launcher in a spelling the service file then carries as is.
+pub(crate) fn lasting_command(kobo: &Path) -> PathBuf {
+    kobo.parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .map(|root| root.join("launcher").join("kobo"))
+        .filter(|launcher| launcher.is_file())
+        .unwrap_or_else(|| kobo.to_owned())
 }
 
 fn xml(text: &str) -> String {
@@ -449,6 +498,268 @@ pub fn safari_files(kobo: &Path) -> [(&'static str, String); 2] {
         ("Contents/Info.plist", info),
         ("Contents/document.wflow", workflow),
     ]
+}
+
+/// Writes the Quick Action into `service`, running `kobo`, and asks for the
+/// Services menu to be built again. Answers whether anything changed: files
+/// that already say the same are left alone.
+fn write_safari_service(service: &Path, kobo: &Path) -> Result<bool, String> {
+    let changed = write_safari_files(service, kobo)?;
+    if changed {
+        // Services are read when the menu is next built; this asks for
+        // that now rather than at the next login.
+        let _ = std::process::Command::new("/System/Library/CoreServices/pbs")
+            .arg("-update")
+            .status();
+    }
+    Ok(changed)
+}
+
+fn write_safari_files(service: &Path, kobo: &Path) -> Result<bool, String> {
+    let mut changed = false;
+    for (name, text) in safari_files(kobo) {
+        let path = service.join(name);
+        if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+            write(&path, text.as_bytes())?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// Brings an installed Safari Quick Action up to this release's, so a fix
+/// to it reaches someone who installed it before. The service runs `kobo
+/// clip --notify`, which calls this, and so does `kobo update` once the new
+/// release is in place.
+pub fn refresh_safari_service() -> Result<bool, String> {
+    if Os::current() != Os::Mac {
+        return Ok(false);
+    }
+    let kobo = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|error| format!("could not find this kobo command: {error}"))?;
+    let service = safari_service(&home()?);
+    if !runs_this_command(&service, &lasting_command(&kobo)) {
+        return Ok(false);
+    }
+    write_safari_service(&service, &lasting_command(&kobo))
+}
+
+/// Whether the Quick Action in `service` is there and runs `kobo`. Nothing
+/// is installed where there was none, and one that runs another kobo, such
+/// as the installed one while a copy built from source runs, is left alone.
+fn runs_this_command(service: &Path, kobo: &Path) -> bool {
+    fs::read_to_string(service.join("Contents/document.wflow")).is_ok_and(|flow| {
+        flow.contains(&format!(
+            "{} clip ",
+            xml(&shell_quote(&kobo.to_string_lossy()))
+        )) || flow.contains(&format!(
+            "kobo={}\n",
+            xml(&shell_quote(&kobo.to_string_lossy()))
+        ))
+    })
+}
+
+/// Writes the extension's files into `folder`, leaving alone any that
+/// already say the same. Answers whether anything changed.
+fn write_extension(folder: &Path) -> Result<bool, String> {
+    let mut changed = false;
+    for (name, bytes) in EXTENSION {
+        let path = folder.join(name);
+        if fs::read(&path).ok().as_deref() != Some(*bytes) {
+            write(&path, bytes)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// What `kobo update` runs with the new release: the Safari Quick Action,
+/// for Chrome and its kin the launcher and the extension's folder, and the
+/// background sending service.
+///
+/// A launcher written by an earlier release named that release's own
+/// program, which an update replaces, so the browser went on starting the
+/// old one. The folder the owner loaded keeps the extension of the release
+/// that copied it until it is written again; the browser reads it afresh at
+/// its next start. Nothing is written where nothing was installed.
+pub fn refresh_installed() -> Result<bool, String> {
+    // Asked first and its answer taken last, so a failure in either the
+    // service or a browser does not leave the other on the old release.
+    let background = crate::queue::Agent::here().refresh();
+    let safari = refresh_safari_service()?;
+    let kobo = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|error| format!("could not find this kobo command: {error}"))?;
+    let chromium = refresh_extension(&delivery::config_root().join("clip"), Os::current(), &kobo)?;
+    Ok(background? || safari || chromium)
+}
+
+/// The Chromium half of [`refresh_installed`], under the companion's own
+/// clip folder. A launcher that runs a program outside this installation,
+/// such as a copy built from source, is left alone, and so is its folder.
+fn refresh_extension(clip: &Path, os: Os, kobo: &Path) -> Result<bool, String> {
+    let (name, _) = launcher(os, kobo);
+    let launcher_path = clip.join(name);
+    let Ok(current) = fs::read_to_string(&launcher_path) else {
+        return Ok(false);
+    };
+    let lasting = lasting_command(kobo);
+    let installation = |path: &Path| path.parent().and_then(Path::parent).map(Path::to_owned);
+    let ours = launcher_command(&current).is_some_and(|runs| {
+        runs == lasting
+            || (installation(&runs).is_some() && installation(&runs) == installation(kobo))
+    });
+    if !ours {
+        return Ok(false);
+    }
+    let (_, script) = launcher(os, &lasting);
+    let mut changed = false;
+    if current != script {
+        write(&launcher_path, script.as_bytes())?;
+        executable(&launcher_path)?;
+        changed = true;
+    }
+    let extension = clip.join("extension");
+    if extension.join("manifest.json").is_file() {
+        changed |= write_extension(&extension)?;
+    }
+    Ok(changed)
+}
+
+/// The program a launcher written by [`launcher`] runs.
+fn launcher_command(script: &str) -> Option<PathBuf> {
+    if let Some(rest) = script.lines().find_map(|line| line.strip_prefix("exec '")) {
+        let quoted = rest.split_once("' clip native-host")?.0;
+        return Some(PathBuf::from(quoted.replace(r"'\''", "'")));
+    }
+    let line = script.lines().find(|line| line.starts_with('"'))?;
+    Some(PathBuf::from(
+        line[1..].split_once("\" clip native-host")?.0,
+    ))
+}
+
+/// Where the native host notes that the extension reached it.
+///
+/// Registering the host is all `kobo clip install` can do; loading the
+/// extension happens in the browser, where this cannot see. So a browser
+/// set up here stayed "one step left" for good, however long ago the owner
+/// loaded it. The extension now calls the host once when it is loaded and
+/// at each browser start, and the host leaves a mark here, which is the only
+/// evidence there is that the last step was taken.
+pub fn contact_folder(config: &Path) -> PathBuf {
+    config.join("clip").join("contact")
+}
+
+/// The mark for a Chromium browser that could not be told apart.
+const UNTOLD: &str = "chromium-browser";
+
+/// Leaves the mark that the extension reached the host.
+///
+/// Chrome, Edge, Brave and Chromium all start the host for the same
+/// extension ID and pass the same origin, and Brave may even read Chrome's
+/// registration, so neither the arguments nor the manifest say which
+/// browser it was. The browser is the host's parent process, which `caller`
+/// names when it can. When it cannot, the mark is left as an untold
+/// Chromium browser, which [`contacted`] credits only when one Chromium
+/// browser is set up here and it can only have been that one.
+///
+/// Firefox gets no mark: it forgets a temporary add-on at every restart, so
+/// one contact says nothing about whether the add-on is there now.
+pub fn record_contact(
+    config: &Path,
+    arguments: &[String],
+    caller: Option<Browser>,
+) -> Option<PathBuf> {
+    let origin = format!("chrome-extension://{CHROMIUM_ID}/");
+    if arguments.first() != Some(&origin) {
+        return None;
+    }
+    let name = caller
+        .filter(|browser| is_chromium(*browser))
+        .map_or(UNTOLD, Browser::id);
+    let mark = contact_folder(config).join(name);
+    write(&mark, b"").ok()?;
+    Some(mark)
+}
+
+/// Whether the extension in `browser` has reached the host. `set_up` is
+/// every browser set up here, which decides whether an untold mark can only
+/// have come from this one.
+pub fn contacted(config: &Path, browser: Browser, set_up: &[Browser]) -> bool {
+    if !is_chromium(browser) {
+        return false;
+    }
+    let folder = contact_folder(config);
+    if folder.join(browser.id()).is_file() {
+        return true;
+    }
+    let mut chromium = set_up.iter().filter(|other| is_chromium(**other));
+    folder.join(UNTOLD).is_file() && chromium.next() == Some(&browser) && chromium.next().is_none()
+}
+
+/// Takes a browser's mark away, with the untold one, which may have been
+/// left by it.
+fn forget_contact(config: &Path, browser: Browser) {
+    let folder = contact_folder(config);
+    let _ = fs::remove_file(folder.join(browser.id()));
+    let _ = fs::remove_file(folder.join(UNTOLD));
+}
+
+const fn is_chromium(browser: Browser) -> bool {
+    matches!(
+        browser,
+        Browser::Chrome | Browser::Edge | Browser::Brave | Browser::Chromium
+    )
+}
+
+/// The browser whose program lives at `path`. Brave and Edge are looked for
+/// first, and Chromium before Chrome, because their paths can contain the
+/// words that follow: Chromium on Linux is often a program called chrome in
+/// a chromium folder.
+#[cfg(any(unix, test))]
+pub fn browser_at(path: &str) -> Option<Browser> {
+    let path = path.to_ascii_lowercase();
+    if path.contains("brave") {
+        Some(Browser::Brave)
+    } else if path.contains("msedge") || path.contains("microsoft edge") {
+        Some(Browser::Edge)
+    } else if path.contains("chromium") {
+        Some(Browser::Chromium)
+    } else if path.contains("google chrome")
+        || path.contains("google/chrome")
+        || path.contains("google-chrome")
+    {
+        Some(Browser::Chrome)
+    } else {
+        None
+    }
+}
+
+/// The browser that started this process, from its parent's program.
+///
+/// The launcher replaces itself with `kobo`, so the parent is the browser.
+/// Linux names the program in `/proc`; a Mac answers through ps. Windows
+/// starts the launcher through cmd.exe, which hides the browser one step
+/// further up, so there it is not looked for and the mark is untold.
+#[cfg(unix)]
+pub fn caller() -> Option<Browser> {
+    let parent = std::os::unix::process::parent_id();
+    if let Ok(path) = fs::read_link(format!("/proc/{parent}/exe")) {
+        return browser_at(&path.to_string_lossy());
+    }
+    let output = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &parent.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    browser_at(String::from_utf8_lossy(&output.stdout).trim())
+}
+
+#[cfg(not(unix))]
+pub const fn caller() -> Option<Browser> {
+    None
 }
 
 const USAGE: &str =
@@ -561,15 +872,16 @@ pub fn install(arguments: &[String]) -> Result<(), String> {
     let kobo = std::env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|error| format!("could not find this kobo command: {error}"))?;
-    let (name, script) = launcher(os, &kobo);
+    // The launcher runs the installed launcher, as the Quick Action does,
+    // so an update does not leave the browser starting a release that has
+    // since been replaced.
+    let (name, script) = launcher(os, &lasting_command(&kobo));
     let launcher_path = clip.join(name);
     write(&launcher_path, script.as_bytes())?;
     executable(&launcher_path)?;
     let extension = clip.join("extension");
     if browsers.iter().any(|browser| *browser != Browser::Safari) {
-        for (name, bytes) in EXTENSION {
-            write(&extension.join(name), bytes)?;
-        }
+        write_extension(&extension)?;
     }
     let mut said = Vec::new();
     for browser in &browsers {
@@ -586,17 +898,9 @@ pub fn install(arguments: &[String]) -> Result<(), String> {
             }
         }
         if *browser == Browser::Safari {
-            let service = safari_service(&home);
-            for (name, text) in safari_files(&kobo) {
-                write(&service.join(name), text.as_bytes())?;
-            }
-            // Services are read when the menu is next built; this asks for
-            // that now rather than at the next login.
-            let _ = std::process::Command::new("/System/Library/CoreServices/pbs")
-                .arg("-update")
-                .status();
+            write_safari_service(&safari_service(&home), &lasting_command(&kobo))?;
         }
-        said.push(steps(*browser, &extension));
+        said.push(steps(*browser, os, &extension));
     }
     let names: Vec<&str> = browsers.iter().map(|browser| browser.title()).collect();
     println!(
@@ -638,6 +942,7 @@ pub fn uninstall(arguments: &[String]) -> Result<(), String> {
     let everything = browsers.len() == Browser::ALL.len();
     let config = delivery::config_root();
     for browser in &browsers {
+        forget_contact(&config, *browser);
         match registration(*browser, os, &home, &config) {
             Some(Registration::File(path)) => {
                 let _ = fs::remove_file(path);
@@ -658,6 +963,7 @@ pub fn uninstall(arguments: &[String]) -> Result<(), String> {
         let _ = fs::remove_file(clip.join(launcher(os, Path::new("kobo")).0));
         let _ = fs::remove_dir_all(clip.join("chromium"));
         let _ = fs::remove_dir_all(clip.join("firefox"));
+        let _ = fs::remove_dir_all(contact_folder(&config));
     }
     let names: Vec<&str> = browsers.iter().map(|browser| browser.title()).collect();
     println!(
@@ -897,8 +1203,188 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_folder_is_reached_by_typing_its_path_into_the_picker() {
+        let folder = Path::new("/Users/ada/.config/kobo/clip/extension");
+        let mac = steps(Browser::Chrome, Os::Mac, folder);
+        assert!(
+            mac.ends_with(
+                "\n  The folder is hidden. In the picker, press Cmd+Shift+G and paste its path."
+            ),
+            "{mac}"
+        );
+        assert!(steps(Browser::Firefox, Os::Mac, folder).contains("Cmd+Shift+G"));
+        assert!(steps(Browser::Edge, Os::Linux, folder).contains("Ctrl+L"));
+        let windows = steps(
+            Browser::Chrome,
+            Os::Windows,
+            Path::new(r"C:\Users\ada\.config\kobo\clip\extension"),
+        );
+        assert!(!windows.contains("hidden"), "{windows}");
+        let plain = steps(
+            Browser::Chrome,
+            Os::Mac,
+            Path::new("/Users/ada/kobo/clip/extension"),
+        );
+        assert!(!plain.contains("hidden"), "{plain}");
+    }
+
+    #[test]
+    fn only_the_extensions_own_origin_leaves_a_mark_and_firefox_leaves_none() {
+        let config = std::env::temp_dir().join(format!("kobo-clip-contact-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&config);
+        let origin = format!("chrome-extension://{CHROMIUM_ID}/");
+        assert_eq!(record_contact(&config, &[], Some(Browser::Chrome)), None);
+        assert_eq!(
+            record_contact(
+                &config,
+                &["chrome-extension://someoneelse/".to_owned()],
+                Some(Browser::Chrome)
+            ),
+            None
+        );
+        assert_eq!(
+            record_contact(
+                &config,
+                &["/path/manifest.json".to_owned(), FIREFOX_ID.to_owned()],
+                Some(Browser::Firefox)
+            ),
+            None
+        );
+        let mark = record_contact(&config, &[origin], Some(Browser::Brave)).expect("a mark");
+        assert_eq!(mark, contact_folder(&config).join("brave"));
+        assert!(contacted(
+            &config,
+            Browser::Brave,
+            &[Browser::Chrome, Browser::Brave]
+        ));
+        assert!(!contacted(
+            &config,
+            Browser::Chrome,
+            &[Browser::Chrome, Browser::Brave]
+        ));
+        assert!(!contacted(&config, Browser::Firefox, &[Browser::Firefox]));
+        forget_contact(&config, Browser::Brave);
+        assert!(!contacted(&config, Browser::Brave, &[Browser::Brave]));
+        let _ = fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn an_untold_chromium_browser_counts_only_when_it_can_have_been_just_one() {
+        let config = std::env::temp_dir().join(format!("kobo-clip-untold-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&config);
+        let origin = format!("chrome-extension://{CHROMIUM_ID}/");
+        let mark = record_contact(&config, &[origin], None).expect("a mark");
+        assert_eq!(mark, contact_folder(&config).join(UNTOLD));
+        assert!(contacted(
+            &config,
+            Browser::Chrome,
+            &[Browser::Chrome, Browser::Safari, Browser::Firefox]
+        ));
+        assert!(!contacted(
+            &config,
+            Browser::Chrome,
+            &[Browser::Chrome, Browser::Edge]
+        ));
+        assert!(!contacted(
+            &config,
+            Browser::Edge,
+            &[Browser::Chrome, Browser::Edge]
+        ));
+        assert!(!contacted(&config, Browser::Chrome, &[]));
+        let _ = fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn the_browser_is_known_by_the_path_of_its_program() {
+        for (path, browser) in [
+            (
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                Some(Browser::Chrome),
+            ),
+            ("/opt/google/chrome/chrome", Some(Browser::Chrome)),
+            (
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                Some(Browser::Edge),
+            ),
+            ("/opt/microsoft/msedge/msedge", Some(Browser::Edge)),
+            (
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+                Some(Browser::Brave),
+            ),
+            ("/opt/brave.com/brave/brave", Some(Browser::Brave)),
+            (
+                "/Applications/Chromium.app/Contents/MacOS/Chromium",
+                Some(Browser::Chromium),
+            ),
+            (
+                "/snap/chromium/3000/usr/lib/chromium-browser/chrome",
+                Some(Browser::Chromium),
+            ),
+            ("/usr/bin/zsh", None),
+        ] {
+            assert_eq!(browser_at(path), browser, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_launcher_is_brought_to_the_lasting_command_and_the_folder_to_this_release() {
+        let root = std::env::temp_dir().join(format!("kobo-clip-refresh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let old = root.join("hosts/0.3.65/kobo");
+        let new = root.join("hosts/0.3.66/kobo");
+        write(&root.join("launcher/kobo"), b"#!/bin/sh\n").expect("launcher");
+        let clip = root.join("config/clip");
+        // Nothing installed: nothing written.
+        assert_eq!(refresh_extension(&clip, Os::Mac, &new), Ok(false));
+        assert!(!clip.exists());
+        write(
+            &clip.join("kobo-clip-host"),
+            launcher(Os::Mac, &old).1.as_bytes(),
+        )
+        .expect("old launcher");
+        write(&clip.join("extension/manifest.json"), b"{}").expect("old extension");
+        assert_eq!(refresh_extension(&clip, Os::Mac, &new), Ok(true));
+        let script = fs::read_to_string(clip.join("kobo-clip-host")).expect("launcher");
+        assert_eq!(launcher_command(&script), Some(root.join("launcher/kobo")));
+        assert_eq!(
+            fs::read(clip.join("extension/manifest.json")).expect("manifest"),
+            EXTENSION[0].1
+        );
+        assert_eq!(
+            refresh_extension(&clip, Os::Mac, &new),
+            Ok(false),
+            "a second refresh changed something"
+        );
+        // A launcher that runs a build from elsewhere is someone else's.
+        let elsewhere = launcher(Os::Mac, Path::new("/src/target/debug/kobo")).1;
+        write(&clip.join("kobo-clip-host"), elsewhere.as_bytes()).expect("other launcher");
+        assert_eq!(refresh_extension(&clip, Os::Mac, &new), Ok(false));
+        assert_eq!(
+            fs::read_to_string(clip.join("kobo-clip-host")).expect("launcher"),
+            elsewhere
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_launcher_names_the_program_it_runs_on_every_platform() {
+        let (_, unix) = launcher(Os::Linux, Path::new("/home/ada/it's/kobo"));
+        assert_eq!(
+            launcher_command(&unix),
+            Some(PathBuf::from("/home/ada/it's/kobo"))
+        );
+        let (_, windows) = launcher(Os::Windows, Path::new(r"C:\Cobalt\kobo.exe"));
+        assert_eq!(
+            launcher_command(&windows),
+            Some(PathBuf::from(r"C:\Cobalt\kobo.exe"))
+        );
+        assert_eq!(launcher_command("#!/bin/sh\n"), None);
+    }
+
+    #[test]
     fn each_browser_is_told_exactly_what_to_click() {
         let folder = Path::new("/home/ada/.config/kobo/clip/extension");
+        let steps = |browser, folder| steps(browser, Os::Mac, folder);
         let chrome = steps(Browser::Chrome, folder);
         assert!(chrome.contains("chrome://extensions"));
         assert!(chrome.contains("Developer mode"));
@@ -917,19 +1403,233 @@ mod tests {
     }
 
     #[test]
-    fn the_safari_service_clips_each_address_it_is_given_and_nothing_else() {
+    fn the_safari_service_is_a_text_service_running_the_script_with_kobo_filled_in() {
         let command = safari_command(Path::new("/opt/kobo"));
-        assert!(command.contains("http://*|https://*) '/opt/kobo' clip \"$page\" --notify"));
+        assert!(command.contains("\nset -f\n"), "{command}");
+        assert!(command.contains("\nkobo='/opt/kobo'\n"), "{command}");
+        assert!(!command.contains("@KOBO@"), "{command}");
+        assert!(
+            command.contains("\"$kobo\" clip \"$page\" --notify"),
+            "{command}"
+        );
+        assert!(command.contains("source of front document"), "{command}");
+        assert!(command.contains("URL of front document"), "{command}");
         let [(info_name, info), (flow_name, flow)] = safari_files(Path::new("/opt/a&b/kobo"));
         assert_eq!(info_name, "Contents/Info.plist");
         assert!(info.contains("<string>Send to Kobo</string>"));
-        assert!(info.contains("public.url"));
+        assert!(info.contains("public.utf8-plain-text"));
         assert_eq!(flow_name, "Contents/document.wflow");
         assert!(
-            flow.contains("/opt/a&amp;b/kobo"),
+            flow.contains("kobo='/opt/a&amp;b/kobo'"),
             "the command is escaped for the plist"
         );
         assert!(flow.contains("com.apple.Automator.servicesMenu"));
+        assert!(flow.contains("<string>com.apple.Automator.text</string>"));
+    }
+
+    #[test]
+    fn writing_the_service_again_changes_only_what_differs() {
+        let folder =
+            std::env::temp_dir().join(format!("kobo-clip-install-refresh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let service = folder.join("Send to Kobo.workflow");
+        let kobo = Path::new("/opt/kobo");
+        assert_eq!(write_safari_files(&service, kobo), Ok(true));
+        assert_eq!(write_safari_files(&service, kobo), Ok(false));
+        let flow = service.join("Contents/document.wflow");
+        fs::write(&flow, "an earlier release's workflow").expect("write");
+        assert_eq!(write_safari_files(&service, kobo), Ok(true));
+        let written = fs::read_to_string(&flow).expect("read");
+        assert!(written.contains("source of front document"), "{written}");
+        // Refreshed only where the installed service runs this same kobo,
+        // as the earlier releases' script did, and this one does.
+        assert!(runs_this_command(&service, kobo));
+        assert!(!runs_this_command(&service, Path::new("/elsewhere/kobo")));
+        fs::write(
+            &flow,
+            "<string>set -f\nfound=\n  '/opt/kobo' clip \"$page\" --notify\n</string>",
+        )
+        .expect("write");
+        assert!(runs_this_command(&service, kobo));
+        assert!(!runs_this_command(&folder.join("none"), kobo));
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// Part of a Hacker News front page, as Safari's `source` gives it.
+    #[cfg(unix)]
+    const FRONT_PAGE: &str = r#"<html><body><table>
+<tr><td><span class="titleline"><a href="https://essays.example.org/posts/notes-on-a-long-career">Notes on a Long Career</a><span class="sitebit comhead"> (<a href="from?site=essays.example.org"><span class="sitestr">essays.example.org</span></a>)</span></span></td></tr>
+<tr><td class="subtext"><span class="age"><a href="item?id=50807594">3 hours ago</a></span> | <a href="item?id=50807594">21&nbsp;comments</a></td></tr>
+<tr><td><span class="titleline"><a href="https://example.com/q?a=1&amp;b=2">Q&amp;A with
+  <i>Someone</i></a></span></td></tr>
+<tr><td class="subtext"><span class="age"><a href="item?id=50807349">3 hours ago</a></span></td></tr>
+</table></body></html>
+"#;
+
+    /// What the service did when handed `given`: the addresses it gave
+    /// `kobo clip`, and the notifications it showed. `front` is the
+    /// application in front, `showing` the page Safari is on, whose source
+    /// is `FRONT_PAGE`.
+    #[cfg(unix)]
+    fn service_given(given: &[&str], front: &str, showing: &str) -> (Vec<String>, Vec<String>) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static RUN: AtomicU32 = AtomicU32::new(0);
+        let folder = std::env::temp_dir().join(format!(
+            "kobo-clip-safari-{}-{}",
+            std::process::id(),
+            RUN.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&folder);
+        let bin = folder.join("bin");
+        fs::create_dir_all(&bin).expect("a scratch folder");
+        let log = folder.join("log");
+        let source = folder.join("source.html");
+        fs::write(&source, FRONT_PAGE).expect("write");
+        let stub = |name: &str, body: String| {
+            let path = bin.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}")).expect("write");
+            executable(&path).expect("runnable");
+            path
+        };
+        let log_quoted = shell_quote(&log.to_string_lossy());
+        let kobo = stub(
+            "it's kobo",
+            format!("printf 'SENT %s|%s|%s\\n' \"$1\" \"$2\" \"$3\" >> {log_quoted}\n"),
+        );
+        stub(
+            "osascript",
+            format!(
+                "case \"$*\" in\n\
+                 *'source of front document'*) cat {} ;;\n\
+                 *'URL of front document'*) printf '%s\\n' {} ;;\n\
+                 *'display notification'*) for word; do last=$word; done; printf 'NOTE %s\\n' \"$last\" >> {log_quoted} ;;\n\
+                 esac\n",
+                shell_quote(&source.to_string_lossy()),
+                shell_quote(showing),
+            ),
+        );
+        stub(
+            "lsappinfo",
+            format!(
+                "case \"$1\" in\n\
+                 front) echo 'ASN:0x0-0x1:' ;;\n\
+                 info) printf '[ NULL ]  ASN:0x0-0x1:\\n    bundleID=\"%s\"\\n' {} ;;\n\
+                 esac\n",
+                shell_quote(front)
+            ),
+        );
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(safari_command(&kobo))
+            .arg("sh")
+            .args(given)
+            .env("PATH", path)
+            .status()
+            .expect("run the service's script");
+        assert!(status.success(), "{status}");
+        let said = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_dir_all(&folder);
+        let mut sent = Vec::new();
+        let mut notes = Vec::new();
+        for line in said.lines() {
+            if let Some(call) = line.strip_prefix("SENT ") {
+                let mut words = call.split('|');
+                assert_eq!(words.next(), Some("clip"), "{line}");
+                let address = words.next().unwrap_or_default().to_owned();
+                assert_eq!(words.next(), Some("--notify"), "{line}");
+                sent.push(address);
+            } else if let Some(note) = line.strip_prefix("NOTE ") {
+                notes.push(note.to_owned());
+            }
+        }
+        (sent, notes)
+    }
+
+    #[cfg(unix)]
+    const SAFARI: &str = "com.apple.Safari";
+
+    #[cfg(unix)]
+    const HN: &str = "https://news.ycombinator.com/";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_right_clicked_link_sends_the_link_its_words_name_and_not_the_page() {
+        // Safari hands a text service a right-clicked link's words, as it did
+        // for this link on the Hacker News front page, which was sent instead.
+        let (sent, notes) = service_given(&["Notes on a Long Career"], SAFARI, HN);
+        assert_eq!(
+            sent,
+            ["https://essays.example.org/posts/notes-on-a-long-career"]
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // Spaces and lines Safari puts around or inside the words do not
+        // matter, nor tags and entities in the page.
+        let (sent, _) = service_given(&["  Q&A with\nSomeone \n"], SAFARI, HN);
+        assert_eq!(sent, ["https://example.com/q?a=1&b=2"]);
+        // A link written relative to the page is made whole against it.
+        let (sent, _) = service_given(&["21 comments"], SAFARI, HN);
+        assert_eq!(sent, ["https://news.ycombinator.com/item?id=50807594"]);
+        let (sent, _) = service_given(
+            &["essays.example.org"],
+            SAFARI,
+            "https://news.ycombinator.com/news?p=2",
+        );
+        assert_eq!(
+            sent,
+            ["https://news.ycombinator.com/from?site=essays.example.org"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn words_with_no_address_never_send_the_page_and_say_why() {
+        let (sent, notes) = service_given(&["Notes on a long career"], SAFARI, HN);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("no web address"), "{notes:?}");
+        // Two links with the same words: which was meant is not guessed.
+        let (sent, notes) = service_given(&["3 hours ago"], SAFARI, HN);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(notes[0].contains("more than one link"), "{notes:?}");
+        // Words from another application are not looked up in Safari's page.
+        let (sent, notes) = service_given(&["Notes on a Long Career"], "com.apple.mail", HN);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(notes[0].contains("no web address"), "{notes:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn addresses_handed_over_are_sent_and_the_page_only_when_nothing_was() {
+        let (sent, notes) = service_given(
+            &["Read https://example.com/one and (https://en.wikipedia.org/wiki/Foo_(bar)) today."],
+            SAFARI,
+            HN,
+        );
+        assert_eq!(
+            sent,
+            [
+                "https://example.com/one",
+                "https://en.wikipedia.org/wiki/Foo_(bar)"
+            ]
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // An address selected in the address bar.
+        let (sent, _) = service_given(&["https://news.ycombinator.com/item?id=1&p=*"], SAFARI, HN);
+        assert_eq!(sent, ["https://news.ycombinator.com/item?id=1&p=*"]);
+        // Nothing handed over: the page Safari is showing.
+        let (sent, _) = service_given(&[], SAFARI, HN);
+        assert_eq!(sent, [HN]);
+        let (sent, _) = service_given(&[" \n"], SAFARI, HN);
+        assert_eq!(sent, [HN]);
+        // Nothing handed over and no page to send.
+        let (sent, notes) = service_given(&[], SAFARI, "");
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(notes[0].contains("Right-click a link"), "{notes:?}");
     }
 
     #[test]

@@ -15,8 +15,9 @@
 //!    needs, leaves out the furniture a page set inside the story itself,
 //!    and works out which copy of each picture to fetch.
 //! 3. [`picture`] converts the fetched pictures for the panel.
-//! 4. The pages are written with `kobo_doc::epub::write_publication`, with a
-//!    title page in front that says where the article came from.
+//! 4. The book is written with `kobo_doc::epub::write_publication`: one
+//!    page that opens with the headline and the lines round it, and closes
+//!    with where the article came from.
 //!
 //! Everything is bounded: the page, the number of pictures, the bytes and
 //! time spent on each, and the book. A page that cannot be made into a book
@@ -29,6 +30,7 @@ pub mod body;
 pub mod book;
 pub mod extract;
 pub mod picture;
+mod streamed;
 mod web;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -141,6 +143,11 @@ pub enum Refusal {
     NotAWebPage(&'static str),
     /// No block of readable text was found.
     NotAnArticle,
+    /// The site answered with a check for people instead of the page.
+    Blocked,
+    /// The page says its story is behind a paywall, and holds too little
+    /// of it to be the story.
+    Paywalled,
     /// Most of what was found sits in menus, side notes or forms, which a
     /// book leaves out, so what would be saved is not the article.
     MostlyLeftOut,
@@ -182,6 +189,13 @@ impl std::fmt::Display for Refusal {
                 "No article was found on this page. It may be a home page, a list of links, \
                  or a page that only fills itself in with scripts.",
             ),
+            Self::Blocked => out.write_str(
+                "The site answered with a check for people instead of the page, so it could \
+                 not be read here.",
+            ),
+            Self::Paywalled => out.write_str(
+                "This story is behind a paywall, so the page holds too little of it to send.",
+            ),
             Self::MostlyLeftOut => out.write_str(
                 "Most of this page's text is in menus, side notes or forms, which a book \
                  leaves out, so the article could not be saved whole.",
@@ -212,13 +226,16 @@ impl std::error::Error for Refusal {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Clipping {
     pub title: String,
-    /// The site it came from, as the book's title page names it.
+    /// The site it came from, as the line over the book's headline names it.
     pub site: Option<String>,
     /// A file name for the book, from its title.
     pub file_name: String,
     pub epub: Vec<u8>,
     /// Pictures in the book.
     pub pictures: usize,
+    /// Letters of the article's own text in the book, ignoring whitespace:
+    /// what two books of the same page are weighed by.
+    pub letters: usize,
     /// Plain sentences about anything left out, for the owner.
     pub notes: Vec<String>,
 }
@@ -338,10 +355,209 @@ pub fn fetch_page(address: &str, fetch: &dyn Fetch) -> Result<WebPage, Refusal> 
             timeout: Duration::from_secs(60),
         })
         .map_err(Refusal::Unreachable)?;
+    let html = page_text(&answer.body)?;
+    if is_a_check_for_people(&html) {
+        return Err(Refusal::Blocked);
+    }
+    let html = if is_plain_text(&html) {
+        plain_text_page(&html)
+    } else {
+        html
+    };
     Ok(WebPage {
-        html: page_text(&answer.body)?,
+        html,
         address: answer.address,
     })
+}
+
+/// Tags any web page has near its top. A file with none of them in its
+/// first few kilobytes is plain text, however its address ends.
+const PAGE_TAGS: [&str; 9] = [
+    "<!doctype",
+    "<html",
+    "<head",
+    "<body",
+    "<title",
+    "<meta",
+    "<p",
+    "<div",
+    "<br",
+];
+
+/// Whether a fetched document is plain text rather than a web page.
+fn is_plain_text(text: &str) -> bool {
+    let mut end = text.len().min(8 * 1024);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = text[..end].to_ascii_lowercase();
+    !PAGE_TAGS.iter().any(|tag| head.contains(tag))
+}
+
+/// The longest first block of a text file that is taken for its title.
+const TEXT_TITLE_CHARS: usize = 120;
+
+/// A plain text file as a page of paragraphs.
+///
+/// A text file parts its paragraphs with blank lines and wraps its lines at
+/// a fixed width. Read as a web page it was one paragraph, so a book of
+/// fifty thousand words opened as a single block with no breaks at all.
+/// Each run of lines between blank lines is one paragraph here, its lines
+/// joined with spaces, and a short first run is the title.
+fn plain_text_page(text: &str) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            if !current.is_empty() {
+                blocks.push(current.join(" "));
+                current.clear();
+            }
+        } else {
+            current.push(line);
+        }
+    }
+    if !current.is_empty() {
+        blocks.push(current.join(" "));
+    }
+    let blocks = body::reflowed(blocks);
+    let title = blocks
+        .first()
+        .filter(|first| first.chars().count() <= TEXT_TITLE_CHARS)
+        .cloned();
+    let mut page = String::from("<!DOCTYPE html><html><head>");
+    if let Some(title) = &title {
+        page.push_str(&format!("<title>{}</title>", body::escape(title)));
+    }
+    page.push_str("</head><body><article>");
+    if let Some(title) = &title {
+        page.push_str(&format!("<h1>{}</h1>", body::escape(title)));
+    }
+    for block in blocks.iter().skip(usize::from(title.is_some())) {
+        page.push_str(&format!("<p>{}</p>", body::escape(block)));
+    }
+    page.push_str("</article></body></html>");
+    page
+}
+
+/// Marks the services that stand between a site and a download leave on the
+/// page they send instead of the one asked for.
+///
+/// The two widget class names are for sites that put a picture puzzle in a
+/// page of their own: the page names only the site, and one paragraph says
+/// why the puzzle is there. The last is the path a check that has the
+/// browser work out a sum loads its script from, served by the site itself.
+/// The questions after them, in their own list, are how a check drawn by a
+/// site's own script reads once a browser has shown it.
+const CHECK_MARKS: [&str; 13] = [
+    "<title>just a moment...</title>",
+    "cf-chl",
+    "challenge-platform",
+    "attention required! | cloudflare",
+    "enable javascript and cookies to continue",
+    "verify you are human",
+    "px-captcha",
+    "_incapsula_resource",
+    "ddos-guard",
+    "captcha-delivery.com",
+    "g-recaptcha",
+    "h-captcha",
+    "/.within.website/",
+];
+
+/// How a check drawn by a site's own script reads once a browser has shown
+/// it, with no service's mark left on it. A financial site's check came out
+/// of the page reader as a book titled "Are you a robot?".
+const CHECK_QUESTIONS: [&str; 2] = [
+    "are you a robot?",
+    "unusual activity from your computer network",
+];
+
+/// The most letters a book found on a check for people holds: the check's
+/// few lines, the site's name and a line of its own advertising.
+const CHECK_BOOK_LETTERS: usize = 1500;
+
+/// The most readable text a check for people carries: a line or two, and a
+/// button. A page with more to read than this is a page, whatever it quotes.
+const CHECK_TEXT_CHARS: usize = 600;
+
+/// Whether a page is a check for people rather than the page itself.
+///
+/// Such a page is small, has almost nothing to read, and says what it is in
+/// a handful of fixed ways. All three are asked, so an article that quotes
+/// "verify you are human" or writes about the services that ask it is never
+/// taken for one. Saying "no article was found" about a page that was never
+/// sent left the owner looking for something wrong with the page.
+fn is_a_check_for_people(html: &str) -> bool {
+    if html.len() > 64 * 1024 {
+        return false;
+    }
+    let lower = html.to_ascii_lowercase();
+    CHECK_MARKS
+        .iter()
+        .chain(CHECK_QUESTIONS.iter())
+        .any(|mark| lower.contains(mark))
+        && readable_chars(&lower) <= CHECK_TEXT_CHARS
+}
+
+/// Whether what was found on a page is a check for people asking its
+/// question.
+///
+/// A page the browser has shown carries the site's whole layout and its
+/// scripts around the check, so it can be too large and say too much for
+/// the check on the page itself, and a financial site's check went out as
+/// a book that way. What the extractor finds on such a page is the check's
+/// own few lines, and those are asked instead.
+fn is_a_check_found(article: &extract::Article, body: &body::Body) -> bool {
+    if body::letters_kept(&body.nodes) > CHECK_BOOK_LETTERS {
+        return false;
+    }
+    let mut text = article.title.to_lowercase();
+    body::plain_text(&body.nodes, &mut text);
+    let text = text.to_lowercase();
+    CHECK_QUESTIONS
+        .iter()
+        .any(|question| text.contains(question))
+}
+
+/// Roughly how much a page gives to read: the characters outside its tags,
+/// scripts and styles, with runs of space counted once.
+fn readable_chars(html: &str) -> usize {
+    let mut count = 0;
+    let mut rest = html;
+    let mut spaced = true;
+    while let Some(open) = rest.find('<') {
+        count += visible(&rest[..open], &mut spaced);
+        let after = &rest[open..];
+        let skipped = ["<script", "<style", "<noscript"].iter().find_map(|tag| {
+            after.starts_with(tag).then(|| {
+                let close = format!("</{}", &tag[1..]);
+                after
+                    .find(&close)
+                    .map_or(after.len(), |at| at + close.len())
+            })
+        });
+        let end = skipped.unwrap_or_else(|| after.find('>').map_or(after.len(), |at| at + 1));
+        rest = &after[end..];
+    }
+    count + visible(rest, &mut spaced)
+}
+
+fn visible(text: &str, spaced: &mut bool) -> usize {
+    let mut count = 0;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            if !*spaced {
+                count += 1;
+                *spaced = true;
+            }
+        } else {
+            count += 1;
+            *spaced = false;
+        }
+    }
+    count
 }
 
 /// Said with a book of an abstract page whose paper could not be had.
@@ -411,16 +627,50 @@ pub fn clip_rendered(
     preferring_full_text(page, fetch, options, || clip(html, page, fetch, options))
 }
 
-/// Words in a picture address that mark a site's logo or a stand-in image,
-/// which some pages offer as their preview picture.
-const NOT_A_LEAD: [&str; 6] = [
+/// Words in a picture address that mark a site's logo, a stand-in image, or
+/// a card drawn for link previews with the title lettered on it, which some
+/// pages offer as their preview picture. None of them is a picture of the
+/// story.
+const NOT_A_LEAD: [&str; 16] = [
     "logo",
     "favicon",
     "placeholder",
     "default-",
     "fallback",
     "icon",
+    "avatar",
+    "social",
+    "opengraph",
+    "open_graph",
+    "open-graph",
+    "og-image",
+    "og_image",
+    "ogimage",
+    "-card.",
+    "_card.",
 ];
+
+/// The narrowest a preview picture may be and still open a book. A
+/// narrower one is a portrait of the writer or a badge, and is set small on
+/// the page it came from.
+const LEAD_WIDTH: u32 = 600;
+
+/// The narrowest a preview picture that is plainly a landscape may be, and
+/// how much wider than tall makes it one: three to two. A portrait or a
+/// badge is square or upright. A photograph cut wide for a card is the
+/// story's own picture served small, and a recipe without it has lost the
+/// one picture it had.
+const LANDSCAPE_LEAD: (u32, (u32, u32)) = (400, (3, 2));
+
+/// Whether a preview picture of this size opens a book: wide enough, wide
+/// and low enough, or tall enough to have been narrowed only by being
+/// fitted under the opening's ceiling of `room` pixels.
+fn opens_a_book(width: u32, height: u32, room: u32) -> bool {
+    let (narrowest, (wide, tall)) = LANDSCAPE_LEAD;
+    width >= LEAD_WIDTH
+        || height >= room
+        || (width >= narrowest && width.saturating_mul(tall) >= height.saturating_mul(wide))
+}
 
 /// "1 picture" or "3 pictures".
 fn pictures_word(count: usize) -> String {
@@ -484,6 +734,72 @@ fn is_list_of_links(page: extract::PageText, body: &body::Body) -> bool {
     page_is_mostly_links && kept.saturating_sub(linked) * 2 < said_plainly
 }
 
+/// The most letters a pictureless body may hold and still be weighed as a
+/// scrap: under two lines of a page.
+const SCRAP_LETTERS: usize = 100;
+
+/// How many times a scrap's letters the page has to say outside its menus
+/// before the scrap is taken for a leftover rather than the page's story.
+const SCRAP_SHARE: usize = 4;
+
+/// Whether what was found is a leftover line or two of a page that had no
+/// article to find.
+///
+/// A page that fills itself in with scripts arrives as a shell: a banner, a
+/// sign-in box, the labels of a search form. Once the boxes named as
+/// furniture are gone, what the extractor has left to choose from is a
+/// heading over the site's social links and the line saying who pays for
+/// it, and those two lines went out as a book under the story's title. They
+/// pass every other test: nothing in them is a link, and so little stood
+/// beside them that most of it was kept. So the measure is the page: a
+/// book of under two lines, with no picture, from a page that says several
+/// times as much elsewhere, is not that page's story. A short notice on a
+/// bare page is still a book, since it is most of what its page says.
+///
+/// What a page holds out of sight is weighed the same way. A page whose
+/// script has not run can show nothing but a stand-in while the story sits
+/// in it hidden, and then the stand-in is all there is to find: an
+/// invisible `x` went out as a five-minute essay that way. Refused, the
+/// page goes to a browser where there is one, which runs the script.
+fn is_a_scrap(page: extract::PageText, body: &body::Body) -> bool {
+    let kept = body::letters_kept(&body.nodes);
+    let said_elsewhere = page.letters.max(page.hidden);
+    kept < SCRAP_LETTERS && kept * SCRAP_SHARE < said_elsewhere && !has_pictures(&body.nodes)
+}
+
+fn has_pictures(nodes: &[body::Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        body::Node::Text(_) => false,
+        body::Node::Element(element) => has_pictures(&element.children),
+        body::Node::Picture(_) => true,
+    })
+}
+
+/// The fewest letters of a story a page that says it is behind a paywall
+/// may hold and still be taken for the whole story: about four hundred
+/// words.
+///
+/// A metered page that has not let the reader in shows its lead picture
+/// and its caption, or that and the handful of paragraphs anyone may read,
+/// which measured a couple of thousand letters. Some sites set the same
+/// flag on every page and serve every word all the same, and the shortest
+/// such story among a hundred and sixty clipped was well over twice this.
+const PAYWALLED_LETTERS: usize = 2500;
+
+/// Whether what was found is the part of a story a paywall lets through.
+///
+/// A metered news site came out as a book of its lead picture, the
+/// picture's credit and the line saying where it came from, and the owner
+/// had no way to know the story was missing until they opened it on the
+/// reader. The page says plainly in its structured data that the story is
+/// not free to read, and with that and a body far shorter than any story,
+/// saying so is better than sending the picture. Neither alone is enough:
+/// the flag is set on many stories served whole, and many short pages are
+/// complete.
+fn is_behind_a_paywall(article: &extract::Article, body: &body::Body) -> bool {
+    article.paywalled && body::letters_kept(&body.nodes) < PAYWALLED_LETTERS
+}
+
 /// The article rebuilt for a book, with its lead figure put back, and
 /// checked to be most of what the extractor found.
 ///
@@ -514,7 +830,16 @@ fn rebuilt_body(
     if let Some(figure) = &article.lead_figure {
         root.prepend_html(figure.as_str());
     }
-    let rebuild = |names| body::rebuild(&root, page, title, article.byline.as_deref(), names);
+    let rebuild = |names| {
+        body::rebuild(
+            &root,
+            page,
+            title,
+            article.byline.as_deref(),
+            article.dek.as_deref(),
+            names,
+        )
+    };
     // Weighed together. Names and kinds each taking a third leave a third,
     // and neither alone had taken more than it left, so a book of a third
     // of its article went out as whole.
@@ -523,19 +848,39 @@ fn rebuilt_body(
     if lost(&body) && body.left_to_names > 0 {
         body = rebuild(body::Names::Ignored);
     }
+    if let Some(published) = &article.published {
+        body::drop_repeated_date(&mut body.nodes, published);
+    }
+    if is_behind_a_paywall(article, &body) {
+        return Err(Refusal::Paywalled);
+    }
+    if is_a_check_found(article, &body) {
+        return Err(Refusal::Blocked);
+    }
     if !has_words(&body.nodes) {
         return Err(Refusal::NotAnArticle);
     }
     if lost(&body) {
         return Err(Refusal::MostlyLeftOut);
     }
-    if is_list_of_links(article.page_text, &body) {
+    if is_list_of_links(article.page_text, &body) || is_a_scrap(article.page_text, &body) {
         return Err(Refusal::NotAnArticle);
     }
     Ok(body)
 }
 
-/// The page's preview picture, for the title page of an article that kept
+/// Who wrote the article: the page's own description of itself first, and
+/// failing that the lines the article printed above its first paragraph. A
+/// writer who gives the site their own name is named once, by the site.
+fn byline_of(article: &extract::Article, body: &body::Body, site: Option<&str>) -> Option<String> {
+    article
+        .byline
+        .clone()
+        .or_else(|| body.credit.clone())
+        .filter(|byline| !site.is_some_and(|site| site.trim().eq_ignore_ascii_case(byline.trim())))
+}
+
+/// The page's preview picture, for the opening of an article that kept
 /// no picture of its own. Often it is the story's main photograph; a site's
 /// logo offered in its place is recognised by name and passed over.
 fn lead_picture(
@@ -553,6 +898,7 @@ fn lead_picture(
     let wanted = body::Picture {
         address: lead.to_owned(),
         alt: String::new(),
+        opening: true,
     };
     let mut quiet = Vec::new();
     fetch_pictures(
@@ -565,6 +911,7 @@ fn lead_picture(
     )
     .pop()
     .flatten()
+    .filter(|ready| opens_a_book(ready.width, ready.height, opening_room(options.panel).1))
 }
 
 /// Lets pictures into `room` bytes in page order, the lead first, and
@@ -669,6 +1016,12 @@ fn check_page(html: &str, page: &str) -> Result<(), Refusal> {
             limit: MAX_PAGE_BYTES,
         });
     }
+    // Asked of every page, downloaded or rendered: a browser that could not
+    // pass a check hands back the check, and that is no more an article than
+    // the one a download got.
+    if is_a_check_for_people(html) {
+        return Err(Refusal::Blocked);
+    }
     Ok(())
 }
 
@@ -720,20 +1073,23 @@ pub fn clip(
     // What the book says it was saved from, and what it is known by: the
     // same article reached under another name is the same book.
     let source = article.canonical.as_deref().unwrap_or(page);
+    let byline = byline_of(&article, &body, site.as_deref());
     let date = article
         .published
         .as_deref()
-        .map(|date| book::spoken_date(date, &language));
-    let title_page = |lead: Option<&str>| {
-        book::title_page(&book::TitlePage {
+        .map(|date| book::spoken_date(date, &language))
+        .or_else(|| body.dateline.clone());
+    let opening = |lead: Option<&str>| {
+        book::opening(&book::Opening {
             title: &title,
             site: site.as_deref(),
-            byline: article.byline.as_deref(),
+            dek: article.dek.as_deref(),
+            byline: byline.as_deref(),
             date: date.as_deref(),
-            source,
             lead,
         })
     };
+    let closing = book::closing(source);
 
     // Text first: it is the book. Pictures then join in page order for as
     // long as they fit.
@@ -741,10 +1097,10 @@ pub fn clip(
         .as_ref()
         .map(|lead| format!("images/lead.{}", lead.extension));
     let all_names = picture_names(&prepared);
-    let mut text = title_page(lead_name.as_deref());
+    let mut text = opening(lead_name.as_deref());
     body::render_body(&body, &all_names, &mut text);
     // The package, navigation, style sheet and archive headers.
-    let text_bytes = text.len() + book::STYLESHEET.len() + 16 * 1024;
+    let text_bytes = text.len() + closing.len() + book::STYLESHEET.len() + 16 * 1024;
     if text_bytes > options.max_book_bytes {
         return Err(Refusal::BookTooLarge {
             bytes: text_bytes,
@@ -770,33 +1126,29 @@ pub fn clip(
         .map(|(picture, name)| picture.as_ref().and(name))
         .collect();
     body::settle(&mut body.nodes, &names);
-    let mut article_xhtml = String::new();
-    body::render_body(&body, &names, &mut article_xhtml);
     let lead = lead.zip(lead_name);
-    let title_xhtml = title_page(lead.as_ref().map(|(_, name)| name.as_str()));
+    // One file: the opening, the story under it, and the closing line. A
+    // file of its own for the opening would be a page of its own.
+    let mut article_xhtml = opening(lead.as_ref().map(|(_, name)| name.as_str()));
+    body::render_body(&body, &names, &mut article_xhtml);
+    article_xhtml.push_str(&closing);
     let resources = picture_files(lead, prepared, &names, &article_xhtml);
     let pictures = resources.len();
 
     let epub = write_book(
         &Publication {
             title: title.clone(),
-            author: article.byline.clone(),
+            author: byline,
             language,
             publisher: site.clone(),
             date: article.published.clone(),
             source: Some(source.to_owned()),
             modified: modified_time(options),
             stylesheet: Some(book::STYLESHEET.to_owned()),
-            pages: vec![
-                Page {
-                    title: "Title page".to_owned(),
-                    body: title_xhtml,
-                },
-                Page {
-                    title: title.clone(),
-                    body: article_xhtml,
-                },
-            ],
+            pages: vec![Page {
+                title: title.clone(),
+                body: article_xhtml,
+            }],
             resources,
         },
         options.max_book_bytes,
@@ -807,6 +1159,7 @@ pub fn clip(
         title,
         epub,
         pictures,
+        letters: body::letters_kept(&body.nodes),
         notes,
     })
 }
@@ -838,6 +1191,23 @@ impl Allowance {
             until: Instant::now() + options.pictures_deadline,
         }
     }
+}
+
+/// The share of the panel's height the picture a story opens with may take,
+/// in hundredths.
+///
+/// The opening sets the headline, the standfirst and the credit above it,
+/// and the story is meant to start under it on the same page. A picture is
+/// placed whole or not at all, so one made to fill the panel went over to
+/// the second page and took the start of the story with it, leaving the
+/// first page a headline over white. Two fifths leaves room for a headline
+/// of three lines above it and the first lines of the story below.
+const OPENING_PICTURE_SHARE: u32 = 40;
+
+/// The room the picture a story opens with is fitted to.
+fn opening_room(panel: (u32, u32)) -> (u32, u32) {
+    let height = u64::from(panel.1) * u64::from(OPENING_PICTURE_SHARE) / 100;
+    (panel.0, u32::try_from(height).unwrap_or(panel.1).max(1))
 }
 
 fn fetch_pictures(
@@ -875,8 +1245,12 @@ fn fetch_pictures(
             max_bytes: options.max_picture_bytes,
             timeout: options.picture_timeout.min(left),
         });
-        let ready = match answer
-            .map(|answer| picture::prepare(&answer.body, options.panel, options.colour))
+        let room = if wanted.opening {
+            opening_room(options.panel)
+        } else {
+            options.panel
+        };
+        let ready = match answer.map(|answer| picture::prepare(&answer.body, room, options.colour))
         {
             Ok(Ok(ready)) => Some(ready),
             // An icon or a tracking pixel is meant to be left out, and is not
@@ -914,6 +1288,175 @@ fn fetch_pictures(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers every page with the same body.
+    struct Serves(&'static str);
+
+    impl Fetch for Serves {
+        fn fetch(&self, request: &Request<'_>) -> Result<Answer, String> {
+            Ok(Answer {
+                body: self.0.as_bytes().to_vec(),
+                address: request.address.to_owned(),
+            })
+        }
+    }
+
+    /// A check for people sent in place of the page is said to be one, not
+    /// called a page with no article on it.
+    #[test]
+    fn a_check_for_people_is_named_for_what_it_is() {
+        let check = "<!DOCTYPE html><html><head><title>Just a moment...</title></head>\
+                     <body><div id=\"challenge-platform\"></div></body></html>";
+        assert_eq!(fetch_page(PAGE, &Serves(check)), Err(Refusal::Blocked));
+        assert!(Refusal::Blocked.to_string().contains("check for people"));
+        // An ordinary page is fetched as it was.
+        let page = "<html><head><title>Tides</title></head><body><p>The tide.</p></body></html>";
+        assert_eq!(
+            fetch_page(PAGE, &Serves(page)).map(|page| page.html.len()),
+            Ok(page.len())
+        );
+    }
+
+    /// A short article that quotes the words a check uses is still an
+    /// article: it has far more to read than any check.
+    #[test]
+    fn a_short_article_quoting_a_check_is_still_an_article() {
+        let article = format!(
+            "<html><head><title>Bots</title></head><body><h1>Why sites ask you to \
+             verify you are human</h1>{}{}</body></html>",
+            paragraph(1),
+            paragraph(2).repeat(5)
+        );
+        assert!(article.len() < 64 * 1024);
+        assert!(!is_a_check_for_people(&article));
+        assert_eq!(
+            fetch_page(PAGE, &Serves(Box::leak(article.into_boxed_str()))).map(|_| ()),
+            Ok(())
+        );
+    }
+
+    /// A rendered page that is still a check is refused as one, not cut into
+    /// a book or called a page with no article.
+    #[test]
+    fn a_rendered_check_for_people_is_refused_as_one() {
+        let check = "<html><head><title>Just a moment...</title></head><body>\
+                     <p>Checking your browser</p><script>var cf_chl_opt={};</script></body></html>";
+        assert_eq!(
+            clip(check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::Blocked)
+        );
+    }
+
+    /// A text file is read as paragraphs parted by blank lines, its wrapped
+    /// lines joined, and its short first line as the title. A web page that
+    /// merely has no paragraphs near its top is left as it is.
+    #[test]
+    fn a_plain_text_file_is_read_as_paragraphs_under_its_title() {
+        let text = "Tides of the Harbour\n\nBy Jane Doe\n \nThe tide comes in twice a day,\npulled by the moon.\n\nThe boats sit\non the mud.\n";
+        assert!(is_plain_text(text));
+        let page = plain_text_page(text);
+        assert_eq!(
+            page,
+            "<!DOCTYPE html><html><head><title>Tides of the Harbour</title></head><body><article>\
+             <h1>Tides of the Harbour</h1><p>By Jane Doe</p>\
+             <p>The tide comes in twice a day, pulled by the moon.</p>\
+             <p>The boats sit on the mud.</p></article></body></html>"
+        );
+        assert!(!is_plain_text(
+            "<html><body><section>Tides</section></body></html>"
+        ));
+        assert!(
+            plain_text_page("Salt & sand < tide").contains("<h1>Salt &amp; sand &lt; tide</h1>")
+        );
+    }
+
+    /// A site's own page around a picture puzzle, which names only the site
+    /// and explains the puzzle in a paragraph, is a check like any other.
+    #[test]
+    fn a_page_holding_only_a_picture_puzzle_is_a_check_for_people() {
+        let check = "<html><head><title>example.org</title></head><body>\
+                     <h1>One more step</h1><p>Please complete the security check to reach \
+                     example.org.</p><form><div class=\"g-recaptcha\" data-sitekey=\"x\"></div>\
+                     </form><p>Completing it shows that a person is asking, and opens the \
+                     site for a while.</p></body></html>";
+        assert!(is_a_check_for_people(check));
+        assert_eq!(
+            clip(check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::Blocked)
+        );
+        // An article with a comment form under it is still the article.
+        let mut article = String::from("<html><body><h1>Tides</h1>");
+        for n in 1..=8 {
+            article.push_str(&paragraph(n));
+        }
+        article.push_str("<form><div class=\"g-recaptcha\"></div></form></body></html>");
+        assert!(!is_a_check_for_people(&article));
+    }
+
+    /// A check that has the browser work out a sum, served from the site's
+    /// own address, is a check like any other.
+    #[test]
+    fn a_page_that_sets_the_browser_a_sum_is_a_check_for_people() {
+        let check = "<html><head><title>A quick browser check</title><script type=\"module\" \
+                     src=\"/.within.website/x/static/js/main.mjs\"></script></head><body>\
+                     <h1>A quick browser check</h1><p>Your browser is given a sum to work out, \
+                     which takes a few seconds, and then the page opens.</p></body></html>";
+        assert!(is_a_check_for_people(check));
+    }
+
+    /// A check drawn by the site's own script, as the page reader shows it.
+    #[test]
+    fn a_page_asking_whether_the_reader_is_a_robot_is_a_check_for_people() {
+        let check = "<html><head><title>Bloomberg - Are you a robot?</title></head><body>\
+                     <h2>We've detected unusual activity from your computer network</h2>\
+                     <p>To continue, please click the box below to let us know you're not a \
+                     robot.</p><h3>Why did this happen?</h3><p>Please make sure your browser \
+                     supports JavaScript and cookies.</p><p>Block reference ID: b5556ef9</p>\
+                     </body></html>";
+        assert_eq!(
+            clip(check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::Blocked)
+        );
+    }
+
+    /// The same check as a browser shows it, inside the site's layout and
+    /// with more to read than a check alone, is refused on what was found.
+    #[test]
+    fn a_robot_check_shown_inside_a_site_layout_is_a_check_for_people() {
+        let mut check = String::from(
+            "<html><head><title>Bloomberg - Are you a robot?</title></head><body>\
+             <nav><a href=\"/markets\">Markets</a><a href=\"/tech\">Technology</a></nav>\
+             <main><h2>We've detected unusual activity from your computer network</h2>\
+             <p>To continue, please click the box below to let us know you're not a \
+             robot.</p><h3>Why did this happen?</h3><p>Please make sure your browser \
+             supports JavaScript and cookies and that you are not blocking them from \
+             loading. For more information you can review our Terms of Service and \
+             Cookie Policy.</p><h3>Need Help?</h3><p>For inquiries related to this \
+             message please contact our support team and provide the reference ID \
+             below.</p><p>Block reference ID: b5556ef9-f4ab-11f1-adae-8a6281185736</p>\
+             <p>Get the most important global markets news at your fingertips with a \
+             subscription.</p></main>",
+        );
+        while check.len() < 70 * 1024 {
+            check.push_str("<script>var layout = 'drawn by the site';</script>");
+        }
+        check.push_str("</body></html>");
+        assert_eq!(
+            clip(&check, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::Blocked)
+        );
+    }
+
+    /// A long article that happens to mention a captcha is not taken for one.
+    #[test]
+    fn an_article_about_captchas_is_not_a_check_for_people() {
+        let mut long = String::from("<html><body><h1>On captchas</h1><p>verify you are human</p>");
+        while long.len() < 70 * 1024 {
+            long.push_str(&paragraph(1));
+        }
+        long.push_str("</body></html>");
+        assert!(!is_a_check_for_people(&long));
+    }
 
     const PAGE: &str = "https://example.org/essays/tides";
 
@@ -1013,6 +1556,21 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_picture_opens_a_book_when_it_is_wide_or_a_small_landscape_and_not_when_it_is_a_badge(
+    ) {
+        let room = opening_room((1072, 1448)).1;
+        assert!(opens_a_book(1072, 561, room));
+        assert!(opens_a_book(440, 230, room), "a photograph cut for a card");
+        assert!(!opens_a_book(400, 400, room), "a portrait");
+        assert!(!opens_a_book(400, 300, room));
+        assert!(!opens_a_book(200, 100, room), "a badge");
+        assert!(
+            opens_a_book(300, room, room),
+            "a tall picture narrowed by the opening's ceiling"
+        );
+    }
+
+    #[test]
     fn an_article_with_a_side_note_and_a_form_in_it_is_not_refused() {
         let html = format!(
             "{}<aside>{}</aside>{}<form><button>Sign up</button></form>{}",
@@ -1034,5 +1592,78 @@ mod tests {
             paragraph(3),
         );
         assert_eq!(written(&html).as_deref(), Ok("<p>Shown.</p>\n"));
+    }
+
+    /// A book publisher's excerpt page as it is served before its script
+    /// runs, trimmed: custom elements that draw everything, and one link.
+    #[test]
+    fn a_page_whose_only_words_are_a_skip_link_is_refused_as_no_article() {
+        let shell = r##"<!DOCTYPE html><html lang="en"><head><title>Excerpt from Hit Makers | Penguin Random House Canada</title>
+            <meta property="og:site_name" content="Penguin Random House Canada"></head><body>
+            <a id="skip-link" href="#main-content">Skip to main content</a>
+            <div class="dialog-off-canvas-main-canvas"><div id="main-page" class="layout-container">
+            <header role="banner"><div id="block-mainnavigation"><main-nav></main-nav></div></header>
+            <main role="main"><a id="main-content" tabindex="-1"></a><div class="layout-content">
+            <div id="block-penguin-content"><div class="layout layout--onecol"><book-excerpt-page></book-excerpt-page></div></div>
+            </div></main><footer role="contentinfo"><nl-signup></nl-signup><footer-nav></footer-nav></footer>
+            </div></div></body></html>"##;
+        assert_eq!(
+            clip(shell, PAGE, &Serves(""), &Options::default()).map(|_| ()),
+            Err(Refusal::NotAnArticle)
+        );
+    }
+
+    /// A metered news page as a browser shows it before the reader is let
+    /// in: the lead picture and its credit, under structured data that says
+    /// the story is not free.
+    fn metered_page(flag: &str, story: &str) -> String {
+        format!(
+            r#"<!DOCTYPE html><html><head><title>What Is Glitter? - The New York Times</title>
+            <script type="application/ld+json">{{"@type":"NewsArticle","headline":"What Is Glitter?",{flag}}}</script></head>
+            <body><article id="story"><header><figure><img src="https://example.org/glitter.jpg" width="600" height="480" alt="">
+            <figcaption><span>Ah, the shimmer of aluminum metalized polyethylene terephthalate.</span><span>Chris Maggio</span></figcaption></figure>
+            <h1>What Is Glitter?</h1></header><section name="articleBody" class="meteredContent">{story}</section></article></body></html>"#
+        )
+    }
+
+    #[test]
+    fn a_story_behind_a_paywall_is_refused_when_the_page_holds_too_little_of_it() {
+        let not_free = r#""hasPart":{"@type":"WebPageElement","isAccessibleForFree":false,"cssSelector":".meteredContent"}"#;
+        let teaser = paragraph(1);
+        assert_eq!(
+            clip(
+                &metered_page(not_free, &teaser),
+                PAGE,
+                &Serves(""),
+                &Options::default()
+            )
+            .map(|_| ()),
+            Err(Refusal::Paywalled)
+        );
+        assert!(Refusal::Paywalled.to_string().contains("behind a paywall"));
+        // The same page with no flag is a short article, not a paywall.
+        assert_ne!(
+            clip(
+                &metered_page(r#""isAccessibleForFree":true"#, &teaser),
+                PAGE,
+                &Serves(""),
+                &Options::default()
+            )
+            .map(|_| ()),
+            Err(Refusal::Paywalled)
+        );
+    }
+
+    #[test]
+    fn a_whole_story_is_kept_even_when_its_page_says_it_is_not_free() {
+        let story: String = (1..=40).map(paragraph).collect();
+        let clipping = clip(
+            &metered_page(r#""isAccessibleForFree":false"#, &story),
+            PAGE,
+            &Serves(""),
+            &Options::default(),
+        )
+        .expect("a book");
+        assert!(clipping.letters > PAYWALLED_LETTERS);
     }
 }

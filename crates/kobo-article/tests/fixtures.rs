@@ -82,6 +82,14 @@ impl Pictures {
         if request.address.contains("diagram") {
             return Ok(diagram());
         }
+        if request.address.contains("wide") {
+            let image = image::DynamicImage::from(image::RgbImage::from_fn(900, 500, |x, y| {
+                let shade =
+                    u8::try_from((x.wrapping_mul(31) ^ y.wrapping_mul(17)) & 0xff).unwrap_or(0);
+                image::Rgb([shade, shade / 2, 255 - shade])
+            }));
+            return Ok(encoded(&image, image::ImageFormat::Jpeg));
+        }
         Ok(photograph())
     }
 }
@@ -125,7 +133,9 @@ impl Fetch for Site {
 /// A book, opened up for checking.
 struct Book {
     clipping: Clipping,
-    title_page: String,
+    /// The lines above the story: everything up to the rule under them.
+    opening: String,
+    /// The story and the closing line under it.
     body: String,
     package: String,
     members: BTreeMap<String, Vec<u8>>,
@@ -168,9 +178,18 @@ fn book_with(name: &str, page: &str, options: &Options) -> Book {
     let text = |member: &str| {
         String::from_utf8(members.get(member).cloned().unwrap_or_default()).expect("UTF-8")
     };
+    // One file holds the book. The opening ends at its rule.
+    let page = text("oebps/p1.xhtml");
+    let (opening, body) = page
+        .split_once("<hr/>")
+        .unwrap_or_else(|| panic!("{name}: the opening has no rule under it"));
+    assert!(
+        !members.contains_key("oebps/p2.xhtml"),
+        "{name}: the opening is a file of its own"
+    );
     let book = Book {
-        title_page: text("oebps/p1.xhtml"),
-        body: text("oebps/p2.xhtml"),
+        opening: opening.to_owned(),
+        body: body.to_owned(),
         package: text("oebps/content.opf"),
         members,
         asked: pictures.asked.take(),
@@ -193,7 +212,11 @@ fn check_book(book: &Book) {
     }
     // Every picture a page shows is in the book, and the book carries no
     // picture that nothing shows.
-    let pages = format!("{}{}", book.title_page, book.body);
+    let pages = format!("{}{}", book.opening, book.body);
+    assert!(
+        !book.opening.contains("Saved from") && book.body.contains("Saved from <a href=\""),
+        "where the book was saved from is its closing line"
+    );
     let shown: Vec<&str> = pages
         .split("<img src=\"")
         .skip(1)
@@ -284,7 +307,7 @@ fn assert_well_formed(member: &str, text: &str) {
 /// Asserts the words are in the page and not in the book.
 fn assert_gone(page: &str, book: &Book, furniture: &[&str]) {
     let source = fixture(page);
-    let all = format!("{}{}", book.title_page, book.body);
+    let all = format!("{}{}", book.opening, book.body);
     for words in furniture {
         assert!(source.contains(words), "{page} never said {words:?}");
         assert!(!all.contains(words), "{words:?} came through into the book");
@@ -298,6 +321,15 @@ fn assert_kept(book: &Book, wanted: &[&str]) {
             "{words:?} is missing from the book"
         );
     }
+}
+
+/// The story alone: what stands between the opening's rule and the rule
+/// over the closing line.
+fn story_of(book: &Book) -> &str {
+    book.body
+        .split("<hr/>\n<p class=\"source\">")
+        .next()
+        .unwrap_or_default()
 }
 
 fn count(text: &str, needle: &str) -> usize {
@@ -354,21 +386,18 @@ fn a_news_page_keeps_its_story_and_loses_every_piece_of_furniture() {
 }
 
 #[test]
-fn a_news_page_names_its_site_author_and_date_on_the_title_page() {
+fn a_news_page_names_its_site_author_and_date_in_its_opening() {
     let book = book_of("synthetic-news.html", NEWS);
     assert!(book
-        .title_page
-        .contains("<p class=\"site\">The Harbour Gazette</p>"));
+        .opening
+        .contains("<p class=\"site\"><small>The Harbour Gazette</small></p>"));
     assert!(book
-        .title_page
+        .opening
         .contains("<h1>Harbour wall to be rebuilt after winter storms</h1>"));
     assert!(book
-        .title_page
-        .contains("<p class=\"byline\">Mara Lindqvist</p>"));
-    assert!(book
-        .title_page
-        .contains("<p class=\"date\">14 March 2026</p>"));
-    assert!(book.title_page.contains(&format!("href=\"{NEWS}\"")));
+        .opening
+        .contains("<p class=\"byline\"><small>Mara Lindqvist \u{b7} 14 March 2026</small></p>"));
+    assert!(book.body.contains(&format!("href=\"{NEWS}\"")));
     assert!(book.package.contains("<dc:language>en-GB</dc:language>"));
     assert!(book.package.contains("<dc:date>2026-03-14</dc:date>"));
     assert!(book
@@ -378,9 +407,10 @@ fn a_news_page_names_its_site_author_and_date_on_the_title_page() {
         book.clipping.file_name,
         "Harbour wall to be rebuilt after winter storms.epub"
     );
-    // The headline is on the title page and nowhere in the body's text.
-    let text = book.body.split("<body>").nth(1).unwrap_or_default();
-    assert!(!text.contains("Harbour wall to be rebuilt after winter storms"));
+    // The headline is in the opening and nowhere in the story under it.
+    assert!(!book
+        .body
+        .contains("Harbour wall to be rebuilt after winter storms"));
 }
 
 #[test]
@@ -417,7 +447,7 @@ fn a_picture_that_cannot_be_fetched_leaves_neither_a_broken_reference_nor_its_ca
     let pictures = Pictures::default();
     let clipping = clip(&html, NEWS, &pictures, &options()).expect("a book");
     let archive = Archive::open(&clipping.epub).expect("a zip");
-    let body = String::from_utf8(archive.read("oebps/p2.xhtml").expect("a body")).expect("UTF-8");
+    let body = String::from_utf8(archive.read("oebps/p1.xhtml").expect("a body")).expect("UTF-8");
     assert!(!body.contains("The three phases of the rebuild"), "{body}");
     assert!(body.contains("Waves broke over the east wall"));
     assert_eq!(clipping.pictures, 1);
@@ -465,6 +495,61 @@ fn a_book_over_its_size_limit_leaves_pictures_out_and_says_so() {
         book.clipping.notes
     );
     assert_kept(&book, &["The east wall of the harbour will be rebuilt"]);
+}
+
+/// A page with no picture of its own that offers `preview` to link
+/// previews, and the picture addresses a clip of it asked for.
+fn asked_for_preview(preview: &str) -> (Vec<String>, String) {
+    let paragraph = "<p>The east wall of the harbour will be rebuilt over two winters, the \
+                     council said, after a survey found the footings washed out along a third \
+                     of its length.</p>";
+    let html = format!(
+        "<html><head><title>The harbour wall</title>\
+         <meta property=\"og:image\" content=\"{preview}\"></head><body><article>\
+         <h1>The harbour wall</h1>{}</article></body></html>",
+        paragraph.repeat(6)
+    );
+    let pictures = Pictures::default();
+    let clipping = clip(
+        &html,
+        "https://news.example.org/harbour-wall",
+        &pictures,
+        &options(),
+    )
+    .expect("a book");
+    let archive = Archive::open(&clipping.epub).expect("the book is a zip");
+    let page = archive.read("oebps/p1.xhtml").expect("the page");
+    (
+        pictures.asked.take(),
+        String::from_utf8(page).expect("text"),
+    )
+}
+
+#[test]
+fn a_wide_preview_picture_opens_a_story_that_kept_none_of_its_own() {
+    let (asked, page) = asked_for_preview("https://news.example.org/img/wall-wide.jpg");
+    assert_eq!(asked, ["https://news.example.org/img/wall-wide.jpg"]);
+    assert!(page.contains("<hr/>\n<figure><img src=\"images/"), "{page}");
+}
+
+#[test]
+fn a_card_drawn_for_link_previews_does_not_open_a_story() {
+    for card in [
+        "https://docs.example.org/_images/social_previews/summary_wide_5322.png",
+        "https://example.org/static/wide-card.png",
+        "https://example.org/open_graph_wide.png",
+    ] {
+        let (asked, page) = asked_for_preview(card);
+        assert!(asked.is_empty(), "{card} was fetched");
+        assert!(!page.contains("<img"), "{page}");
+    }
+}
+
+#[test]
+fn a_preview_picture_as_small_as_a_portrait_does_not_open_a_story() {
+    let (asked, page) = asked_for_preview("https://news.example.org/img/11969842.jpg");
+    assert_eq!(asked.len(), 1, "it has to be fetched to be measured");
+    assert!(!page.contains("<img"), "{page}");
 }
 
 #[test]
@@ -581,7 +666,7 @@ fn an_abstract_page_is_made_into_a_book_of_the_paper_where_the_paper_is_served_i
         [PAPER_PAGE, "https://arxiv.org/html/2606.01234v1/x1.png"]
     );
     let archive = Archive::open(&clipping.epub).expect("a zip");
-    let body = String::from_utf8(archive.read("oebps/p2.xhtml").expect("a body")).expect("UTF-8");
+    let body = String::from_utf8(archive.read("oebps/p1.xhtml").expect("a body")).expect("UTF-8");
     assert!(body.contains("<h2>4 Discussion</h2>"), "{body}");
     assert!(body.contains("Discussion, paragraph 4."));
     assert!(body.contains("<figcaption>Figure 1: Predicted and measured high water."));
@@ -596,7 +681,7 @@ fn an_abstract_page_whose_paper_is_not_served_in_full_is_clipped_as_it_is_with_a
         kobo_article::clip_address(ABSTRACT_PAGE, &site, &options()).expect("the abstract");
     assert_eq!(site.asked.take(), [PAPER_PAGE, ABSTRACT_PAGE]);
     let archive = Archive::open(&clipping.epub).expect("a zip");
-    let body = String::from_utf8(archive.read("oebps/p2.xhtml").expect("a body")).expect("UTF-8");
+    let body = String::from_utf8(archive.read("oebps/p1.xhtml").expect("a body")).expect("UTF-8");
     assert!(body.contains("predict high water to within four minutes"));
     assert_eq!(
         clipping.notes,
@@ -708,11 +793,8 @@ fn a_blog_post_keeps_its_code_table_and_headings_without_sidebar_or_comments() {
     // The permalink markers beside each heading are not words of it.
     assert!(!book.body.contains(">#<") && !book.body.contains("#How it works"));
     assert!(book
-        .title_page
-        .contains("<p class=\"byline\">Sam Okafor</p>"));
-    assert!(book
-        .title_page
-        .contains("<p class=\"date\">21 September 2025</p>"));
+        .opening
+        .contains("<p class=\"byline\"><small>Sam Okafor \u{b7} 21 September 2025</small></p>"));
     // The inline drawing cannot be shown; the diagram beside it is.
     assert_eq!(
         book.asked,
@@ -759,11 +841,8 @@ fn a_magazine_feature_loses_its_paywall_prompt_pull_quote_and_recommendations() 
         ],
     );
     assert!(book
-        .title_page
-        .contains("<p class=\"byline\">Ruth Adeyemi</p>"));
-    assert!(book
-        .title_page
-        .contains("<p class=\"date\">2 June 2026</p>"));
+        .opening
+        .contains("<p class=\"byline\"><small>Ruth Adeyemi \u{b7} 2 June 2026</small></p>"));
     // The smallest copy at least as wide as the panel, from all the sizes
     // the picture element and its fallback offer, and the logbook from
     // behind its lazy placeholder. The hidden beacon is never asked for.
@@ -861,7 +940,7 @@ fn a_wikipedia_article_keeps_its_sections_and_figures_without_the_wiki_around_it
         .asked
         .iter()
         .all(|address| !address.contains("OOjs_UI_icon")));
-    assert!(book.title_page.contains("<h1>Common kingfisher</h1>"));
+    assert!(book.opening.contains("<h1>Common kingfisher</h1>"));
 }
 
 #[test]
@@ -888,17 +967,14 @@ fn a_nasa_story_keeps_the_photograph_set_above_its_headline() {
         ],
     );
     assert!(book
-        .title_page
-        .contains("<p class=\"site\">NASA Science</p>"));
-    assert!(book
-        .title_page
-        .contains("<p class=\"byline\">NASA Hubble Mission Team</p>"));
-    assert!(book
-        .title_page
-        .contains("<p class=\"date\">5 November 2026</p>"));
+        .opening
+        .contains("<p class=\"site\"><small>NASA Science</small></p>"));
+    assert!(book.opening.contains(
+        "<p class=\"byline\"><small>NASA Hubble Mission Team \u{b7} 5 November 2026</small></p>"
+    ));
     // The photograph sits in the page's header, outside the block of text
     // extraction keeps; it is put back above the story, once.
-    let story = book.body.split("<body>").nth(1).unwrap_or_default();
+    let story = story_of(&book);
     assert!(
         story
             .trim_start()
@@ -906,7 +982,7 @@ fn a_nasa_story_keeps_the_photograph_set_above_its_headline() {
         "{story}"
     );
     assert_eq!(count(&book.body, "<img"), 1);
-    assert!(!book.title_page.contains("<img"));
+    assert!(!book.opening.contains("<img"));
     assert!(book.package.contains("properties=\"cover-image\""));
 }
 
@@ -935,7 +1011,7 @@ fn a_government_release_keeps_its_figures_and_loses_the_sign_up_and_feedback_box
     assert_eq!(count(&book.body, "<figcaption>"), 2);
     // The site logo the page offers as its preview is not used: the
     // article has photographs of its own.
-    assert!(!book.title_page.contains("<img"));
+    assert!(!book.opening.contains("<img"));
 }
 
 #[test]
@@ -960,7 +1036,7 @@ fn a_book_chapter_keeps_the_story_and_none_of_the_distributor_boilerplate() {
             "Now why should that man have fainted?",
         ],
     );
-    assert!(book.title_page.contains("<h1>The Yellow Wallpaper</h1>"));
+    assert!(book.opening.contains("<h1>The Yellow Wallpaper</h1>"));
 }
 
 #[test]
@@ -1042,6 +1118,45 @@ fn an_archive_and_a_list_of_threads_are_refused_as_lists_of_links() {
 }
 
 #[test]
+fn the_leftover_lines_of_a_page_that_fills_itself_in_with_scripts_are_not_a_book() {
+    // The shell such a page arrives as: a banner of prompts in boxes named
+    // for what they are, and two lines of the site's own under them.
+    // Nothing here is a link and nothing is a form element, so only the
+    // page around the two lines says they are not its story.
+    let mut prompts = String::new();
+    for number in 1..=6 {
+        prompts.push_str(&format!(
+            "<div class=\"newsletter-prompt\">Sign up for the weekly letter, number {number}, \
+             and have the tide tables for the month ahead before anybody else does.</div>"
+        ));
+    }
+    let shell = format!(
+        "<html><head><title>Why the bar moved | Estuary Post</title></head><body>\
+         <header>{prompts}<div class=\"about\"><h3>Follow the Post</h3>\
+         <p><em>An independent paper, paid for by its readers.</em></p></div></header>\
+         <div id=\"app\"></div><script src=\"/app.js\"></script></body></html>"
+    );
+    assert_eq!(
+        refused(&shell, "https://www.estuarypost.example.org/science/bar"),
+        NOT_AN_ARTICLE
+    );
+}
+
+#[test]
+fn a_notice_of_two_lines_on_a_bare_page_is_still_a_book() {
+    let clipping = clip(
+        "<html><head><title>Closed on Saturday</title></head><body><h1>Closed on Saturday</h1>\
+         <p>The workshop is closed this Saturday. Normal hours again from the twelfth.</p>\
+         </body></html>",
+        "https://slipway.example.net/closed",
+        &Pictures::default(),
+        &options(),
+    )
+    .expect("a book");
+    assert_eq!(clipping.title, "Closed on Saturday");
+}
+
+#[test]
 fn a_short_post_is_a_book_even_when_the_links_around_it_outweigh_it() {
     // Two sentences, on a page whose menu, list of recent posts and small
     // print hold more than twice the post's letters, all of it link.
@@ -1049,12 +1164,11 @@ fn a_short_post_is_a_book_even_when_the_links_around_it_outweigh_it() {
         "synthetic-short-post.html",
         "https://slipway.example.net/posts/closed-saturday",
     );
-    let story = book.body.split("<body>").nth(1).unwrap_or_default();
     assert_eq!(
-        story.trim(),
+        story_of(&book).trim(),
         "<p>The workshop is closed this Saturday while the new slip rails go in. Collections \
          can wait until Monday, or ring the bell at the side door and somebody will come down.</p>\n\
-         <p>Normal hours again from the twelfth.</p>\n\n</body>\n</html>"
+         <p>Normal hours again from the twelfth.</p>"
     );
     assert_gone(
         "synthetic-short-post.html",
@@ -1062,7 +1176,7 @@ fn a_short_post_is_a_book_even_when_the_links_around_it_outweigh_it() {
         &["Recent posts", "Bedding a keel bolt", "Feed for new posts"],
     );
     assert!(book
-        .title_page
+        .opening
         .contains("<h1>Workshop closed this Saturday</h1>"));
 }
 
@@ -1133,4 +1247,72 @@ fn a_pdf_or_a_picture_given_as_a_page_is_named_for_what_it_is() {
             "{declaration}"
         );
     }
+}
+
+const STREAMED: &str = "https://harbour-notes.example.org/posts/last-winter";
+
+#[test]
+fn a_page_streamed_in_pieces_is_put_together_before_its_story_is_found() {
+    // The page as a server that streams while it renders sends it: an invisible
+    // stand-in up front, and the story after it in a hidden part that a line
+    // of script would have moved into place.
+    let book = book_of("synthetic-streamed.html", STREAMED);
+    assert_kept(
+        &book,
+        &[
+            "Every evening for forty years, Jory Pascoe has climbed",
+            "the barque Endeavour struck the reef",
+            "<h2>The last log</h2>",
+            "a man is allowed one line of his own after forty years",
+            "still turns on its bath of mercury",
+        ],
+    );
+    assert!(
+        book.opening
+            .contains("<h1>The Lighthouse Keeper\u{2019}s Last Winter</h1>")
+            || book
+                .opening
+                .contains("<h1>The Lighthouse Keeper's Last Winter</h1>"),
+        "{}",
+        book.opening
+    );
+    assert_gone(
+        "synthetic-streamed.html",
+        &book,
+        &[
+            "Loading comments",
+            "My grandfather kept the light",
+            "Recent posts",
+            "requires javascript",
+            "Rebuilding the slipway",
+        ],
+    );
+    assert_ne!(story_of(&book).trim(), "<p>x</p>");
+    // The name, the date and the reading time sit side by side with only
+    // style between them; the writer is named as the metadata names her.
+    assert!(
+        book.opening.contains("Morwenna Tregarthen"),
+        "{}",
+        book.opening
+    );
+    assert!(!book.opening.contains("Tregarthen3rd"), "{}", book.opening);
+    // The story's paragraphs run in the order the page wrote them.
+    let first = book.body.find("Every evening").expect("first paragraph");
+    let last = book.body.find("he has a winter").expect("last paragraph");
+    assert!(first < last);
+}
+
+#[test]
+fn a_story_left_out_of_sight_is_refused_rather_than_sent_as_its_stand_in() {
+    // The same page with its story in a hidden part whose place cannot be
+    // found: no book of the invisible `x`, but a refusal, which sends the
+    // page to a browser where there is one.
+    let html = fixture("synthetic-streamed.html").replace("id=\"S:0\"", "id=\"late\"");
+    let refused = clip(&html, STREAMED, &Pictures::default(), &options())
+        .map(|clipping| clipping.title)
+        .expect_err("the stand-in is not the story");
+    assert!(
+        matches!(refused, kobo_article::Refusal::NotAnArticle),
+        "{refused:?}"
+    );
 }

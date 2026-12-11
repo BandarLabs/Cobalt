@@ -6,6 +6,8 @@ public enum Again: Equatable, Sendable {
     case install(volume: String)
     case remove(volume: String)
     case apps(volume: String, ids: [String])
+    case repair(volume: String)
+    case backup(volume: String)
 }
 
 /// A job the window is following: what the server last said about it, and
@@ -83,6 +85,9 @@ public struct JobScene: Equatable, Sendable {
     public var stages: [Stage] = []
     /// Everything the command has said, for whoever wants all of it.
     public var said: [Block] = []
+    /// How far a backup has got, from its last progress line. Nil for any
+    /// other job, and for a backup that has not said its total yet.
+    public var fraction: Double?
     /// Whether the command has turned to the steps for the reader.
     public var turned = false
     public var setup: SetupProgress?
@@ -143,6 +148,9 @@ public struct JobScene: Equatable, Sendable {
     /// The reader the job wrote to, when it is still mounted and so still
     /// needs ejecting before the cable comes out.
     public var connected: Reader?
+    /// The folder a finished backup went to, so it can be shown in the
+    /// Finder.
+    public var backedUp: String?
 
     /// How long a job may print nothing before the window says so, and how
     /// long before it says something is wrong. Setup's own longest wait is
@@ -156,7 +164,41 @@ public struct JobScene: Equatable, Sendable {
         "Installing Cobalt again": "Cobalt is installed again.",
         "Updating Cobalt": "Cobalt is updated.",
         "Removing Cobalt": "Cobalt is removed.",
+        "Repairing Cobalt": "Cobalt is repaired.",
     ]
+
+    /// The line `kobo backup` ends on, "Backed up 245.3 MB (1840 files) to
+    /// FOLDER", split into the sentence to show and the folder.
+    static func backedUp(_ text: String) -> (heading: String, folder: String)? {
+        guard let line = text.split(separator: "\n").last(where: { $0.hasPrefix("Backed up ") }),
+              let to = line.range(of: " to /") else { return nil }
+        let folder = String(line[line.index(after: to.lowerBound)...].dropFirst(3))
+            .trimmingCharacters(in: .whitespaces)
+        let shown = (folder as NSString).abbreviatingWithTildeInPath
+        return ("\(line[..<to.lowerBound]) to \(shown).", folder)
+    }
+
+    /// How far a backup has got, from the last "copied SIZE of SIZE" line
+    /// `kobo backup` prints. Nil until a line with a total arrives.
+    static func backupFraction(_ text: String) -> Double? {
+        guard let line = text.split(separator: "\n").last(where: { $0.hasPrefix("copied ") }),
+              let of = line.range(of: " of ") else { return nil }
+        let copied = line[line.index(line.startIndex, offsetBy: 7)..<of.lowerBound]
+        guard let done = bytes(in: copied), let total = bytes(in: line[of.upperBound...]), total > 0 else { return nil }
+        return min(max(done / total, 0), 1)
+    }
+
+    /// A size as `kobo` prints one: "900 bytes", "12 kB" or "245.3 MB".
+    private static func bytes(in text: Substring) -> Double? {
+        let parts = text.trimmingCharacters(in: .whitespaces).split(separator: " ")
+        guard parts.count == 2, let number = Double(parts[0]) else { return nil }
+        switch parts[1] {
+        case "bytes": return number
+        case "kB": return number * 1_000
+        case "MB": return number * 1_000_000
+        default: return nil
+        }
+    }
 
     private static func isTurn(_ block: Block?) -> Bool {
         guard case .heading(let text)? = block else { return false }
@@ -182,6 +224,14 @@ public struct JobScene: Equatable, Sendable {
             scene.next = next
             scene.report = report
             scene.connected = reader
+            if case .backup? = job.again {
+                // A backup only reads, so there is nothing to eject for.
+                scene.connected = nil
+                if let backedUp = backedUp(job.text) {
+                    scene.heading = backedUp.heading
+                    scene.backedUp = backedUp.folder
+                }
+            }
             return scene
         }
         var scene = JobScene(phase: .running, heading: job.title.isEmpty ? "Working" : job.title)
@@ -192,6 +242,9 @@ public struct JobScene: Equatable, Sendable {
         scene.stages = stages(of: job)
         scene.setup = job.setup
         scene.elapsed = Said.elapsed(now.timeIntervalSince(job.began))
+        if case .backup? = job.again {
+            scene.fraction = backupFraction(job.text)
+        }
         // Until the command turns to the steps for the reader there is
         // nothing for the owner to do but leave it alone, so that is said.
         if report.isEmpty {

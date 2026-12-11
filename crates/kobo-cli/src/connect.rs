@@ -74,10 +74,11 @@ The device did not answer. In order of how often each one is the cause:
      'kobo setup': it enables that server, installs Cobalt, and ejects. The
      server starts at the next restart, so restart the reader afterwards.
 
-Once it answers, 'kobo session --device <ip> --wifi-always-on on' stops the
-reader powering the radio down while you work, and 'kobo session --device <ip>
---keep-awake on' stops it suspending. Both are reversible and both clear on a
-reboot.";
+Cobalt does not need the reader kept awake: what this computer sends waits
+until the reader answers. To reach it without touching it, 'kobo session
+--device <ip> --wifi-always-on on' keeps its Wi-Fi on while it is awake, which
+costs battery and stays until you turn it off, and 'kobo session --device <ip>
+--keep-awake on' stops it sleeping for two minutes.";
 
 /// This computer's own address on the network the reader is on.
 ///
@@ -275,8 +276,93 @@ pub fn identity_script() -> String {
          else\n\
            echo 'cobalt='\n\
          fi\n\
-         exit\n"
+         {}\
+         exit\n",
+        battery_script(POWER_SUPPLIES)
     )
+}
+
+/// Where Linux publishes a device's power supplies.
+const POWER_SUPPLIES: &str = "/sys/class/power_supply";
+
+/// The lines of [`identity_script`] that read the battery, from `supplies`.
+///
+/// They are part of the login that reads the serial, so knowing the battery
+/// costs no second login and no wait. The battery is the first supply whose
+/// `type` says it is one, never a supply known by name: the Clara BW calls
+/// its gauge `bd71827_bat` and other firmware calls it `battery`. Every
+/// supply that carries a cable is reported too, because the battery's own
+/// status lags the cable and says `Full` with nothing plugged in. What the
+/// lines print is read by [`Identity::parse`], which decides; the reader's
+/// own driver reads the same files by the same rules.
+fn battery_script(supplies: &str) -> String {
+    format!(
+        "battery=\n\
+         for supply in '{supplies}'/*; do\n\
+           case \"$(cat \"$supply/type\" 2>/dev/null)\" in\n\
+             Battery) [ -n \"$battery\" ] || battery=$supply ;;\n\
+             USB|USB_*|Mains|Wireless) echo \"cable=$(cat \"$supply/online\" 2>/dev/null)\" ;;\n\
+           esac\n\
+         done\n\
+         if [ -n \"$battery\" ]; then\n\
+           echo \"battery=$(cat \"$battery/capacity\" 2>/dev/null)\"\n\
+           echo \"battery_status=$(cat \"$battery/status\" 2>/dev/null)\"\n\
+         fi\n"
+    )
+}
+
+/// What a reader's battery said when it was asked.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Battery {
+    /// Charge remaining, 0 to 100.
+    pub percent: u8,
+    /// Taking power from a cable, which a full battery on one still is.
+    pub charging: bool,
+}
+
+impl Battery {
+    /// "64%", or "64%, charging": the words the window and a terminal use.
+    #[must_use]
+    pub fn describe(self) -> String {
+        if self.charging {
+            format!("{}%, charging", self.percent)
+        } else {
+            format!("{}%", self.percent)
+        }
+    }
+
+    /// The reading as the window and `--json` are given it.
+    #[must_use]
+    pub fn json(self) -> serde_json::Value {
+        serde_json::json!({ "percent": self.percent, "charging": self.charging })
+    }
+
+    /// The battery from what [`battery_script`] printed, or none when the
+    /// device reports none or its level cannot be read.
+    ///
+    /// A level is clamped rather than refused above 100, which some gauges
+    /// say while they calibrate. One that is not a number is no reading at
+    /// all, never zero, which would read as a reader about to die. Whether
+    /// it charges is the cable's answer when any cable supply says it
+    /// carries power or every one says it does not, and the battery's own
+    /// status when one of them cannot be read or there is none.
+    fn from_lines(percent: Option<&str>, status: &str, cables: &[String]) -> Option<Self> {
+        let percent = percent?.parse::<i64>().ok()?.clamp(0, 100);
+        let cable = if cables.iter().any(|online| online == "1") {
+            Some(true)
+        } else if !cables.is_empty() && cables.iter().all(|online| online == "0") {
+            Some(false)
+        } else {
+            None
+        };
+        let charging = cable.unwrap_or_else(|| {
+            status.eq_ignore_ascii_case("Charging") || status.eq_ignore_ascii_case("Full")
+        });
+        Some(Self {
+            percent: u8::try_from(percent).unwrap_or(0),
+            charging,
+        })
+    }
 }
 
 /// One identified device, as far as a read-only look can tell.
@@ -288,6 +374,9 @@ pub struct Identity {
     pub firmware: String,
     /// Installed Cobalt version, empty when nothing is installed.
     pub cobalt: String,
+    /// The battery as the same login read it; none when the device does
+    /// not report one.
+    pub battery: Option<Battery>,
 }
 
 impl Identity {
@@ -298,6 +387,9 @@ impl Identity {
     #[must_use]
     pub fn parse(output: &str) -> Self {
         let mut identity = Self::default();
+        let mut percent = None;
+        let mut status = String::new();
+        let mut cables = Vec::new();
         for line in output.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -307,9 +399,13 @@ impl Identity {
                 "serial" => identity.serial = value,
                 "firmware" => identity.firmware = value,
                 "cobalt" => identity.cobalt = value,
+                "battery" => percent = Some(value),
+                "battery_status" => status = value,
+                "cable" => cables.push(value),
                 _ => {}
             }
         }
+        identity.battery = Battery::from_lines(percent.as_deref(), &status, &cables);
         identity
     }
 
@@ -403,7 +499,8 @@ pub fn install_script(encoded_archive: &str, checksum: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        install_script, valid_subnet, Identity, INSTALL_DIRECTORY, OFFLINE_HELP, PROBE_CONCURRENCY,
+        install_script, valid_subnet, Battery, Identity, INSTALL_DIRECTORY, OFFLINE_HELP,
+        PROBE_CONCURRENCY,
     };
 
     #[test]
@@ -499,5 +596,159 @@ mod tests {
     #[test]
     fn a_sweep_round_is_bounded() {
         const { assert!(PROBE_CONCURRENCY > 0 && PROBE_CONCURRENCY <= 128) };
+    }
+
+    fn battery_of(answer: &str) -> Option<Battery> {
+        Identity::parse(&format!("serial=N365410043013\n{answer}")).battery
+    }
+
+    #[test]
+    fn the_battery_is_read_in_the_same_answer_as_the_serial() {
+        // What the owner's Clara BW answers: its gauge, and a mains supply
+        // with nothing plugged in.
+        assert_eq!(
+            battery_of("cable=0\nbattery=20\nbattery_status=Discharging\n"),
+            Some(Battery {
+                percent: 20,
+                charging: false
+            })
+        );
+        assert_eq!(
+            battery_of("battery=64\nbattery_status=Charging\n"),
+            Some(Battery {
+                percent: 64,
+                charging: true
+            })
+        );
+    }
+
+    #[test]
+    fn a_full_battery_charges_only_while_a_cable_carries_power() {
+        let full = "battery=100\nbattery_status=Full\n";
+        assert!(!battery_of(&format!("cable=0\n{full}")).unwrap().charging);
+        assert!(
+            battery_of(&format!("cable=0\ncable=1\n{full}"))
+                .unwrap()
+                .charging
+        );
+        // A cable supply that cannot be read may be the live one, so the
+        // battery's own word stands.
+        assert!(
+            battery_of(&format!("cable=0\ncable=\n{full}"))
+                .unwrap()
+                .charging
+        );
+        assert!(battery_of(full).unwrap().charging);
+    }
+
+    #[test]
+    fn a_reader_with_no_battery_or_an_unreadable_level_reports_none_rather_than_zero() {
+        assert_eq!(battery_of(""), None);
+        assert_eq!(battery_of("cable=1\n"), None);
+        assert_eq!(battery_of("battery=\nbattery_status=Discharging\n"), None);
+        assert_eq!(battery_of("battery=N/A\n"), None);
+        assert_eq!(
+            battery_of("battery=101\nbattery_status=Charging\n").map(|b| b.percent),
+            Some(100)
+        );
+        assert_eq!(
+            Identity::parse("serial=\nfirmware=\ncobalt=\n").battery,
+            None
+        );
+    }
+
+    #[test]
+    fn a_battery_is_described_in_the_words_the_window_uses() {
+        let low = Battery {
+            percent: 7,
+            charging: false,
+        };
+        assert_eq!(low.describe(), "7%");
+        assert_eq!(
+            Battery {
+                percent: 64,
+                charging: true
+            }
+            .describe(),
+            "64%, charging"
+        );
+        assert_eq!(
+            low.json(),
+            serde_json::json!({"percent": 7, "charging": false})
+        );
+    }
+
+    /// The lines the reader runs, run here by the system shell against
+    /// supplies laid out the way two kinds of reader lay them out.
+    #[cfg(unix)]
+    #[test]
+    fn the_battery_lines_find_the_gauge_by_its_type_and_not_its_name() {
+        use std::fs;
+        use std::path::Path;
+        let supply = |root: &Path, name: &str, kind: &str, files: &[(&str, &str)]| {
+            let path = root.join(name);
+            fs::create_dir_all(&path).expect("a supply");
+            fs::write(path.join("type"), format!("{kind}\n")).expect("a type");
+            for (file, value) in files {
+                fs::write(path.join(file), format!("{value}\n")).expect("a file");
+            }
+        };
+        let run = |root: &Path| {
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(super::battery_script(&root.display().to_string()))
+                .output()
+                .expect("sh runs");
+            Identity::parse(&String::from_utf8_lossy(&output.stdout)).battery
+        };
+        let base = std::env::temp_dir().join(format!("kobo-battery-lines-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        let clara = base.join("clara");
+        supply(&clara, "bd71827_ac", "Mains", &[("online", "0")]);
+        supply(
+            &clara,
+            "bd71827_bat",
+            "Battery",
+            &[("capacity", "20"), ("status", "Discharging")],
+        );
+        assert_eq!(
+            run(&clara),
+            Some(Battery {
+                percent: 20,
+                charging: false
+            })
+        );
+
+        let other = base.join("other");
+        supply(&other, "usb", "USB", &[("online", "1")]);
+        supply(
+            &other,
+            "battery",
+            "Battery",
+            &[("capacity", "87"), ("status", "Not charging")],
+        );
+        assert_eq!(
+            run(&other),
+            Some(Battery {
+                percent: 87,
+                charging: true
+            })
+        );
+
+        let none = base.join("none");
+        supply(&none, "ac", "Mains", &[("online", "1")]);
+        assert_eq!(run(&none), None);
+        assert_eq!(run(&base.join("missing")), None);
+        // The whole identity script, battery lines and all, still runs to
+        // its end on a machine with none of a reader's files.
+        let whole = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(super::identity_script())
+            .output()
+            .expect("sh runs");
+        assert!(whole.status.success(), "{whole:?}");
+        assert!(String::from_utf8_lossy(&whole.stdout).contains("cobalt="));
+        let _ = fs::remove_dir_all(&base);
     }
 }

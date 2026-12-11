@@ -139,6 +139,25 @@ const PLATE_WIDTH_MM: u16 = 80;
 /// is several megabytes the panel has no way to show.
 const PLATE_HEIGHT_MM: u16 = 90;
 
+/// How much of the runtime's room for this application's pictures a document
+/// may fill with pictures that are not on the page being read.
+///
+/// The runtime holds eight megabytes of an application's pictures and lets
+/// the least recently drawn fall out to make room for a new one, without
+/// telling the application it has. A long read clipped from a newspaper
+/// carried twenty-four photographs, fourteen megabytes of greys once fitted
+/// to the plate's box, and every one was sent the moment it was decoded: the
+/// last dozen pushed out the first dozen, and the first pages of the article
+/// showed white frames over their captions for as long as it stayed open.
+///
+/// So the view keeps its own count of what it has handed over and gives back
+/// the pictures furthest from the page before the runtime has to choose. Half
+/// leaves the other half for whatever else the application draws -- a shelf
+/// of covers is still there when the book is closed -- and is four
+/// photographs the width of the panel, or six the shape of a newspaper's,
+/// which is the page being read and a few turns either side of it.
+const PLATE_SHARE: usize = kobo_ui::DEFAULT_PICTURE_BUDGET / 2;
+
 /// What a step of the picture pipeline left behind.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Step {
@@ -170,9 +189,23 @@ pub struct BookView {
     /// arrives late has to be merged into what was reserved at open, and the
     /// reader takes the whole map or none of it.
     reserved: BTreeMap<String, TilePicture>,
-    /// Source bytes for pictures with room reserved and no pixels yet, in the
-    /// order the text refers to them.
-    plates: VecDeque<(String, Vec<u8>)>,
+    /// Source bytes for every picture with room reserved, by name.
+    ///
+    /// Kept for as long as the document is open rather than thrown away once
+    /// a picture has been sent, because the runtime cannot hold every picture
+    /// a long article carries and the view lets the far ones go: a picture
+    /// given back is decoded again from these when the reader comes near it.
+    /// They are the file's own compressed bytes, a fraction of the greys they
+    /// become, and every one of them was already held at once while the
+    /// document opened.
+    sources: BTreeMap<String, Vec<u8>>,
+    /// The pictures the runtime is holding for this document, with the bytes
+    /// each was charged.
+    ///
+    /// The runtime never says when it lets a picture go, so this is the
+    /// view's own count, kept under [`PLATE_SHARE`] so that the runtime never
+    /// has to choose.
+    held: BTreeMap<String, usize>,
     /// Formulae the document named and nothing has typeset yet, as the LaTeX
     /// to set them from, in the order the text refers to them.
     ///
@@ -317,7 +350,7 @@ impl BookView {
         // left its first set decoded in the runtime with nothing left that
         // could name it.
         self.release(context);
-        let images = std::mem::take(&mut document.images);
+        let mut images = std::mem::take(&mut document.images);
         let formulae = std::mem::take(&mut document.formulae);
         let metrics = context.metrics();
         let mut reader = Reader::open(document, memory, &metrics);
@@ -347,7 +380,9 @@ impl BookView {
                 continue;
             }
             if self.reserved.len() < MAX_PICTURES {
-                if let Some(bytes) = images.get(&name) {
+                // Taken rather than copied, so that opening a book of
+                // photographs does not hold every one of them twice.
+                if let Some(bytes) = images.remove(&name) {
                     self.reserve(&name, bytes, &metrics);
                 }
             }
@@ -611,10 +646,15 @@ impl BookView {
 
     /// How many plates are still waiting to become pixels.
     ///
-    /// For an application that logs what opening a document cost.
+    /// For an application that logs what opening a document cost. A plate
+    /// given back to make room for nearer ones is waiting again until the
+    /// reader comes near it.
     #[must_use]
     pub fn queued(&self) -> usize {
-        self.plates.len() + usize::from(self.dithering.is_some())
+        self.sources
+            .keys()
+            .filter(|name| !self.held.contains_key(*name))
+            .count()
     }
 
     /// The page to draw, titled.
@@ -645,9 +685,11 @@ impl BookView {
             Outcome::Elsewhere => return None,
             handled => handled,
         };
-        if self.plating.is_none()
-            && (!self.plates.is_empty() || self.dithering.is_some() || !self.unset.is_empty())
-        {
+        // Asked again after every turn, and not only while a pass is due: a
+        // document with more pictures than the runtime holds comes to rest
+        // with the far ones undecoded, and the turn that brings the reader
+        // near them is what makes them worth decoding.
+        if self.plating.is_none() && self.has_work(context) {
             self.decode_more(context);
         }
         // A page turn is also the moment the pictures on the page turned to
@@ -918,9 +960,10 @@ impl BookView {
             return false;
         }
         let metrics = context.metrics();
-        let offered = std::mem::take(&mut self.offered);
+        let mut offered = std::mem::take(&mut self.offered);
         // In the order the text refers to them rather than the order they
-        // happened to arrive, so the queue decodes down the document.
+        // happened to arrive, so that a document with more pictures than the
+        // ceiling loses its last ones rather than whichever arrived last.
         let order: Vec<String> = self.reader.as_ref().map_or_else(Vec::new, |reader| {
             reader
                 .pictures_wanted()
@@ -930,7 +973,7 @@ impl BookView {
         });
         let mut settled = false;
         for name in order {
-            if let Some(bytes) = offered.get(&name) {
+            if let Some(bytes) = offered.remove(&name) {
                 settled |= self.reserve(&name, bytes, &metrics);
             }
         }
@@ -957,14 +1000,14 @@ impl BookView {
     /// A header that will not parse is a picture that will not decode, so it
     /// is left out here and the page reads its description instead -- which is
     /// what a document with a broken figure should look like.
-    fn reserve(&mut self, name: &str, bytes: &[u8], metrics: &DisplayMetrics) -> bool {
+    fn reserve(&mut self, name: &str, bytes: Vec<u8>, metrics: &DisplayMetrics) -> bool {
         if !self.room_for(name) {
             return false;
         }
         let Some((width, height)) = plate_box(metrics) else {
             return false;
         };
-        let Ok(source) = kobo_image::size(bytes) else {
+        let Ok(source) = kobo_image::size(&bytes) else {
             return false;
         };
         // The size claimed here is the size the page is laid out at, so it has
@@ -989,7 +1032,7 @@ impl BookView {
             TilePicture::new(handle, drawn_width, drawn_height),
         );
         self.handles.push(handle);
-        self.plates.push_back((name.to_owned(), bytes.to_vec()));
+        self.sources.insert(name.to_owned(), bytes);
         true
     }
 
@@ -1021,12 +1064,104 @@ impl BookView {
     /// Asks the runtime to carry the pipeline forward, if there is anything
     /// left to carry and nothing already carrying it.
     fn kick(&mut self, context: &mut Context) {
-        if self.plating.is_some()
-            || (self.plates.is_empty() && self.dithering.is_none() && self.unset.is_empty())
-        {
+        if self.plating.is_some() || !self.has_work(context) {
             return;
         }
         self.plating = context.spawn(Task::Sleep { seconds: 0 });
+    }
+
+    /// Whether a pass of the pipeline would do anything.
+    fn has_work(&self, context: &Context) -> bool {
+        self.dithering.is_some()
+            || !self.unset.is_empty()
+            || (self.sources.len() > self.held.len()
+                && self
+                    .next_plate(&self.nearness(), context.panel_shows_colour())
+                    .is_some())
+    }
+
+    /// How far every picture is from the page being read, as things stand.
+    fn nearness(&self) -> Nearness {
+        self.reader
+            .as_ref()
+            .map_or_else(Nearness::default, Nearness::of)
+    }
+
+    /// The picture to decode next: the nearest to the page being read of
+    /// those the runtime is not holding, if there is room for it.
+    ///
+    /// Room is counted as if everything held further away had already been
+    /// given back, because that is what [`BookView::make_room`] will do when
+    /// it arrives. A picture on the page always has room. One that does not
+    /// fit even then is no nearer than everything already held, and neither
+    /// is anything after it, so the pipeline comes to rest until a page turn
+    /// moves the reader.
+    fn next_plate(&self, near: &Nearness, colour: bool) -> Option<String> {
+        let dithering = self.dithering.as_ref().map(|(name, _)| name.as_str());
+        let (name, distance) = self
+            .sources
+            .keys()
+            .filter(|name| !self.held.contains_key(*name) && Some(name.as_str()) != dithering)
+            .map(|name| (name, near.distance(name)))
+            .filter(|(_, distance)| *distance < usize::MAX)
+            .min_by_key(|(_, distance)| *distance)?;
+        if distance == 0 {
+            return Some(name.clone());
+        }
+        let kept: usize = self
+            .held
+            .iter()
+            .filter(|(held, _)| near.distance(held) <= distance)
+            .map(|(_, bytes)| bytes)
+            .sum();
+        let wanted = self.reserved.get(name).map_or(0, |picture| {
+            // A colour panel is charged for the colour plane and the grey one
+            // the runtime derives from it, which is four bytes a pixel.
+            let pixels = picture.source.0 as usize * picture.source.1 as usize;
+            if colour {
+                pixels * 4
+            } else {
+                pixels
+            }
+        });
+        (kept + wanted <= PLATE_SHARE).then(|| name.clone())
+    }
+
+    /// Gives back the pictures furthest from the page until `bytes` more fit
+    /// in this document's share, and answers whether they do.
+    ///
+    /// Only pictures further away than the one arriving are given back, so a
+    /// photograph three pages on never pushes out the one on the next page.
+    /// A picture on the page being read is always let in, even when the page
+    /// alone is more than the share: a colour panel charges four bytes a
+    /// pixel, and two photographs on one page are over it.
+    fn make_room(
+        &mut self,
+        context: &mut Context,
+        name: &str,
+        bytes: usize,
+        near: &Nearness,
+    ) -> bool {
+        let distance = near.distance(name);
+        loop {
+            if self.held.values().sum::<usize>() + bytes <= PLATE_SHARE {
+                return true;
+            }
+            let furthest = self
+                .held
+                .keys()
+                .map(|held| (near.distance(held), held))
+                .max()
+                .filter(|(furthest, _)| *furthest > distance)
+                .map(|(_, held)| held.clone());
+            let Some(furthest) = furthest else {
+                return distance == 0;
+            };
+            self.held.remove(&furthest);
+            if let Some(handle) = self.handed(&furthest) {
+                context.drop_picture(handle);
+            }
+        }
     }
 
     /// Carries one plate one step further towards the panel, and asks to be
@@ -1047,85 +1182,101 @@ impl BookView {
     /// about a hundred and seventy. Either alone is comfortably inside the
     /// deadline.
     ///
-    /// The page being looked at is decoded first. Everything else can arrive
-    /// while it is being read.
+    /// The page being looked at is decoded first, then the pages either side
+    /// of it, nearest first, until this document's share of the runtime is
+    /// full. Everything further away waits for the reader to come nearer.
     fn decode_more(&mut self, context: &mut Context) -> Step {
         let metrics = context.metrics();
         let Some((width, height)) = plate_box(&metrics) else {
-            self.plates.clear();
+            self.sources.clear();
             self.dithering = None;
             self.unset.clear();
             return Step::Quiet;
         };
-        let showing: Vec<String> = self.reader.as_ref().map_or_else(Vec::new, |reader| {
-            reader
-                .pictures_on_page()
-                .into_iter()
-                .map(str::to_owned)
-                .collect()
-        });
+        let near = self.nearness();
         // Formulae first, and their own pass. Typesetting one is a different
         // shape of work from turning a photograph into sixteen greys -- small
         // enough to do several of in the time one plate takes -- and mixing
         // the two would make every pass as long as the slower of them.
         if !self.unset.is_empty() {
-            let repaint = self.set_formulae(context, &showing);
+            let repaint = self.set_formulae(context, &near.showing);
             self.kick(context);
             return repaint;
         }
+        let colour = context.panel_shows_colour();
         let mut on_this_page = false;
         if let Some((name, mut picture)) = self.dithering.take() {
             // The second half: the greys. The colour plane, when the panel
             // asked for one, is left as it was read and sent beside them.
             picture.dither(kobo_image::PANEL_GREYS);
             let (drawn_width, drawn_height) = (picture.width(), picture.height());
+            let planes = if colour {
+                picture.colour().map(<[u8]>::to_vec)
+            } else {
+                None
+            };
+            let bytes =
+                drawn_width as usize * drawn_height as usize + planes.as_ref().map_or(0, Vec::len);
             if let Some(reserved) = self.handed(&name) {
-                let colour = picture.colour().map(<[u8]>::to_vec);
-                if context
-                    .put_picture_shown(
-                        reserved,
-                        drawn_width,
-                        drawn_height,
-                        picture.into_grey(),
-                        colour,
-                    )
-                    .is_some()
-                    && showing.contains(&name)
-                {
-                    on_this_page = true;
+                // A turn while this was being read may have taken the reader
+                // away from it, and it waits until they come back rather than
+                // pushing out something nearer.
+                if self.make_room(context, &name, bytes, &near) {
+                    if context
+                        .put_picture_shown(
+                            reserved,
+                            drawn_width,
+                            drawn_height,
+                            picture.into_grey(),
+                            planes,
+                        )
+                        .is_some()
+                    {
+                        on_this_page = near.showing.contains(&name);
+                        self.held.insert(name, bytes);
+                    } else {
+                        // Refused for its size, which decoding it again
+                        // would not change.
+                        self.sources.remove(&name);
+                    }
                 }
             }
         } else {
-            self.wanted_first(&showing);
             // The first half: the file. A plate that will not read costs
             // nothing, so this goes past it rather than spending a whole round
             // trip discovering there was nothing to draw, and stops on the
             // first one that works.
-            while let Some((name, bytes)) = self.plates.pop_front() {
-                if self.handed(&name).is_none() {
-                    continue;
-                }
+            while let Some(name) = self.next_plate(&near, colour) {
+                let Some(bytes) = self.sources.get(&name) else {
+                    break;
+                };
                 // Read in colour only for a panel that will show it: a colour
                 // read costs twice the memory of a grey one at its peak, and a
                 // greyscale reader draws the same picture either way.
-                let decoded = if context.panel_shows_colour() {
-                    kobo_image::decode_colour(&bytes)
+                let decoded = if colour {
+                    kobo_image::decode_colour(bytes)
                 } else {
-                    kobo_image::decode(&bytes)
+                    kobo_image::decode(bytes)
                 };
-                let Ok(picture) = decoded else {
-                    continue;
-                };
-                let (box_width, box_height) = if name.starts_with(FORMULA_PICTURE_PREFIX) {
-                    formula_box((picture.width(), picture.height()), &metrics)
-                } else {
-                    (width, height)
-                };
-                let Ok(picture) = picture.fit(box_width, box_height) else {
-                    continue;
-                };
-                self.dithering = Some((name, picture));
-                break;
+                let fitted = decoded.and_then(|picture| {
+                    let (box_width, box_height) = if name.starts_with(FORMULA_PICTURE_PREFIX) {
+                        formula_box((picture.width(), picture.height()), &metrics)
+                    } else {
+                        (width, height)
+                    };
+                    picture.fit(box_width, box_height)
+                });
+                match fitted {
+                    Ok(picture) => {
+                        self.dithering = Some((name, picture));
+                        break;
+                    }
+                    // Never read again: it would fail the same way every
+                    // time the reader came past it.
+                    Err(_) => {
+                        self.sources.remove(&name);
+                    }
+                }
             }
         }
         self.kick(context);
@@ -1192,18 +1343,6 @@ impl BookView {
         self.unset = wanted.into_iter().chain(rest).collect();
     }
 
-    /// Moves the named plates to the front of the queue, keeping their order.
-    fn wanted_first(&mut self, names: &[String]) {
-        if names.is_empty() {
-            return;
-        }
-        let (wanted, rest): (VecDeque<_>, VecDeque<_>) = self
-            .plates
-            .drain(..)
-            .partition(|(name, _)| names.contains(name));
-        self.plates = wanted.into_iter().chain(rest).collect();
-    }
-
     /// The handle a plate was reserved against, if it was.
     fn handed(&self, name: &str) -> Option<PictureHandle> {
         self.reserved.get(name).map(|picture| picture.handle)
@@ -1218,7 +1357,8 @@ impl BookView {
         for handle in self.handles.drain(..) {
             context.drop_picture(handle);
         }
-        self.plates.clear();
+        self.sources.clear();
+        self.held.clear();
         self.unset.clear();
         self.offered.clear();
         self.reserved.clear();
@@ -1237,6 +1377,55 @@ impl BookView {
             context.cancel(task);
         }
         self.copy = None;
+    }
+}
+
+/// How far each picture is from the page being read, taken once per pass.
+#[derive(Debug, Default)]
+struct Nearness {
+    /// The page being read, counted from nought.
+    here: usize,
+    /// The pictures on it.
+    showing: Vec<String>,
+    /// The page each picture is first drawn on.
+    pages: BTreeMap<String, usize>,
+}
+
+impl Nearness {
+    fn of(reader: &Reader) -> Self {
+        Self {
+            here: reader.page_number().saturating_sub(1),
+            showing: reader
+                .pictures_on_page()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            pages: reader
+                .picture_pages()
+                .into_iter()
+                .map(|(name, page)| (name.to_owned(), page))
+                .collect(),
+        }
+    }
+
+    /// Nought for a picture on the page being read, and a larger number the
+    /// more turns away it is.
+    ///
+    /// A page ahead counts as nearer than the same page behind, because
+    /// reading goes forwards: of two photographs a turn away, the one the
+    /// next turn shows is the one worth holding. A picture the book does not
+    /// draw on any page is as far away as anything can be.
+    fn distance(&self, name: &str) -> usize {
+        if self.showing.iter().any(|showing| showing == name) {
+            return 0;
+        }
+        match self.pages.get(name) {
+            Some(&page) if page >= self.here => {
+                (page - self.here).saturating_mul(2).saturating_sub(1)
+            }
+            Some(&page) => (self.here - page).saturating_mul(2),
+            None => usize::MAX,
+        }
     }
 }
 
@@ -1855,7 +2044,12 @@ mod tests {
     }
 
     fn illustrated(plate: &[u8]) -> Document {
-        let mut blocks = prose(12);
+        illustrated_after(plate, 12)
+    }
+
+    /// A book of `paragraphs` paragraphs with one plate after them.
+    fn illustrated_after(plate: &[u8], paragraphs: usize) -> Document {
+        let mut blocks = prose(paragraphs);
         blocks.push(Block::Picture {
             name: "plate.png".to_owned(),
             alt: "Four rabbits".to_owned(),
@@ -2006,14 +2200,28 @@ mod tests {
         let mut context = Context::default();
         let metrics = context.metrics();
 
-        let bare = Document {
-            blocks: prose(12),
-            ..Document::default()
+        // As many paragraphs as fill a page, so that the plate has nowhere
+        // to go but another one. With room left under the words a plate is
+        // set a little smaller to stay with them, and the count of pages
+        // would then say nothing about whether it had been measured.
+        let pages = |paragraphs| {
+            let bare = Document {
+                blocks: prose(paragraphs),
+                ..Document::default()
+            };
+            Reader::open(bare, Memory::default(), &metrics).page_count()
         };
-        let without = Reader::open(bare, Memory::default(), &metrics).page_count();
+        let full = (1..200)
+            .find(|paragraphs| pages(paragraphs + 1) > 1)
+            .expect("no number of paragraphs filled a page");
+        let without = pages(full);
 
         let mut view = BookView::new();
-        view.open(&mut context, illustrated(&plate), Memory::default());
+        view.open(
+            &mut context,
+            illustrated_after(&plate, full),
+            Memory::default(),
+        );
 
         assert_eq!(
             view.queued(),
@@ -2087,7 +2295,7 @@ mod tests {
         );
         assert_eq!(step, Step::Quiet, "a plate off screen asked for a repaint");
         assert!(
-            view.plates.is_empty() && view.dithering.is_some(),
+            view.dithering.is_some(),
             "the plate was not read out of the book"
         );
         let next = view.plating.expect("another pass was not asked for");
@@ -2358,5 +2566,195 @@ mod tests {
             }
             context.set_screen(screen);
         }
+    }
+
+    /// The runtime an application's pictures are handed to, as far as a
+    /// picture's lifetime goes: the same bounded cache the reader keeps, with
+    /// the same rule for what falls out of it, and nothing said to the
+    /// application when something does.
+    fn hand_over(runtime: &mut kobo_ui::PictureCache, commands: Vec<Command>) {
+        for command in commands {
+            match command {
+                Command::PutPicture {
+                    handle,
+                    width,
+                    height,
+                    format,
+                    pixels,
+                } => {
+                    let _ = runtime.put_report_with(handle, width, height, format, pixels);
+                }
+                Command::DropPicture(handle) => runtime.remove(handle),
+                _ => {}
+            }
+        }
+    }
+
+    /// Carries the pipeline to a standstill against `runtime`, with a fresh
+    /// context per pass for the reason [`drain`] gives, and answers how many
+    /// pictures the view gave back on the way.
+    fn settle_against(view: &mut BookView, runtime: &mut kobo_ui::PictureCache) -> usize {
+        let mut passes = 0;
+        let mut given_back = 0;
+        while let Some(task) = view.plating {
+            let mut context = Context::default();
+            let _ = view.woke(&mut context, task, &TaskOutcome::Completed(Vec::new()));
+            let commands = context.take_commands();
+            given_back += dropped(&commands).len();
+            hand_over(runtime, commands);
+            passes += 1;
+            assert!(passes < 10_000, "the pipeline never came to rest");
+        }
+        given_back
+    }
+
+    /// An article the way a newspaper's long read arrives: a photograph every
+    /// few paragraphs, two dozen of them, each the width of the panel.
+    fn photographed(photographs: usize) -> Document {
+        let photograph = kobo_image::encode_png_grey(1072, 714, &vec![128; 1072 * 714])
+            .expect("a png of a photograph");
+        let mut blocks = prose(2);
+        let mut images = BTreeMap::new();
+        for index in 1..=photographs {
+            let name = format!("images/{index}.jpg");
+            blocks.push(Block::Picture {
+                name: name.clone(),
+                alt: "A photograph".to_owned(),
+                illustration: true,
+            });
+            blocks.extend(prose(3));
+            images.insert(name, photograph.clone());
+        }
+        Document {
+            blocks,
+            images,
+            ..Document::default()
+        }
+    }
+
+    /// The pictures on the page being read, and whether the runtime still
+    /// holds each one, drawing them as the panel would.
+    fn on_the_page(view: &BookView, runtime: &kobo_ui::PictureCache) -> Vec<(String, bool)> {
+        use kobo_ui::Pictures;
+        let reader = view.reader().expect("a book");
+        reader
+            .pictures_on_page()
+            .into_iter()
+            .map(|name| {
+                let handle = reader
+                    .picture_named(name)
+                    .expect("the picture was reserved")
+                    .handle;
+                (name.to_owned(), runtime.get(handle).is_some())
+            })
+            .collect()
+    }
+
+    /// An article of two dozen photographs draws the ones on the page being
+    /// read, forwards and back.
+    ///
+    /// The runtime holds eight megabytes of one application's pictures and
+    /// lets the least recently drawn fall out without saying so. A long read
+    /// clipped from a newspaper carried twenty-four photographs, which fitted
+    /// to the plate's box come to fourteen megabytes of greys. Every one was
+    /// decoded once, in the order the text named them, and its source thrown
+    /// away; the later ones pushed the earlier ones out, nothing ever sent
+    /// them again, and the article showed a white frame over every caption on
+    /// the Clara BW for as long as anybody cared to turn its pages.
+    #[test]
+    fn an_article_of_two_dozen_photographs_draws_the_ones_on_the_page_being_read() {
+        let mut runtime = kobo_ui::PictureCache::default();
+        let mut context = Context::default();
+        let mut view = BookView::new();
+        view.open(&mut context, photographed(24), Memory::default());
+        hand_over(&mut runtime, context.take_commands());
+        settle_against(&mut view, &mut runtime);
+
+        let mut seen = 0;
+        let turn = |view: &mut BookView, runtime: &mut kobo_ui::PictureCache, name: &str| {
+            let mut context = Context::default();
+            assert!(
+                view.act(&mut context, kobo_sdk::action_id(name)).is_some(),
+                "{name} was not answered"
+            );
+            hand_over(runtime, context.take_commands());
+            settle_against(view, runtime);
+        };
+        loop {
+            let page = view.reader().expect("a book").page_number();
+            for (name, held) in on_the_page(&view, &runtime) {
+                seen += 1;
+                assert!(held, "{name} on page {page} was left white");
+            }
+            if !view.reader().expect("a book").can_go_forward() {
+                break;
+            }
+            turn(&mut view, &mut runtime, kobo_read::action::FORWARD);
+        }
+        assert_eq!(seen, 24, "not every photograph was on a page");
+        while view.reader().expect("a book").page_number() > 1 {
+            turn(&mut view, &mut runtime, kobo_read::action::BACK);
+            let page = view.reader().expect("a book").page_number();
+            for (name, held) in on_the_page(&view, &runtime) {
+                assert!(held, "{name} on page {page} was left white on the way back");
+            }
+        }
+    }
+
+    /// And it holds no more of the runtime than its share while it does.
+    ///
+    /// Sending every photograph and letting the runtime sort it out is what
+    /// lost them, and holding all of them on the application's side instead
+    /// would be fourteen megabytes on a reader with half a gigabyte and no
+    /// swap. The pictures far from the page are given back, by name, before
+    /// the runtime ever has to choose one, and the ones on the next page are
+    /// already there when the reader turns to it.
+    #[test]
+    fn an_article_of_photographs_holds_no_more_of_the_runtime_than_its_share() {
+        let mut runtime = kobo_ui::PictureCache::default();
+        let mut context = Context::default();
+        let mut view = BookView::new();
+        view.open(&mut context, photographed(24), Memory::default());
+        hand_over(&mut runtime, context.take_commands());
+        settle_against(&mut view, &mut runtime);
+        assert!(
+            runtime.len() < 24,
+            "every photograph was decoded at once rather than the ones near the page"
+        );
+
+        let mut given_back = 0;
+        while view.reader().expect("a book").can_go_forward() {
+            assert!(
+                runtime.bytes_held() <= super::PLATE_SHARE,
+                "page {} left the runtime holding {} bytes of photographs",
+                view.reader().expect("a book").page_number(),
+                runtime.bytes_held()
+            );
+            let mut context = Context::default();
+            view.act(
+                &mut context,
+                kobo_sdk::action_id(kobo_read::action::FORWARD),
+            );
+            let commands = context.take_commands();
+            given_back += dropped(&commands).len();
+            hand_over(&mut runtime, commands);
+            // Drawn before the pipeline carries on, which is when the reader
+            // looks: whatever is on the page has to be there already, or be
+            // the one decode the turn itself started.
+            let waiting = on_the_page(&view, &runtime)
+                .into_iter()
+                .filter(|(_, held)| !held)
+                .count();
+            assert!(
+                waiting <= 1,
+                "page {} turned to {waiting} photographs nobody had decoded",
+                view.reader().expect("a book").page_number()
+            );
+            given_back += settle_against(&mut view, &mut runtime);
+        }
+        assert!(
+            given_back > 0,
+            "nothing was given back, so this article no longer tests the share"
+        );
     }
 }

@@ -265,6 +265,19 @@ pub fn catalog_sizes_using(
         .collect())
 }
 
+/// [`catalog_sizes_using`] with Cobalt's built-in release key, for the
+/// reader answering a computer that asked over Wi-Fi.
+///
+/// # Errors
+///
+/// As [`catalog_sizes_using`].
+pub fn catalog_sizes(
+    root: &Path,
+    channel: UpdateChannel,
+) -> Result<Vec<(String, u64)>, DeviceError> {
+    catalog_sizes_using(root, channel, &public_key()?)
+}
+
 /// Lists every installed Store application whose signed manifest verifies.
 ///
 /// This is what the launcher draws its first screen from, so it checks the
@@ -477,6 +490,18 @@ pub fn builtin_declared(id: &str) -> Option<kobo_policy::Declared> {
     kobo_policy::Declared::parse(app.capabilities.iter().copied()).ok()
 }
 
+/// The name the launcher sets under the tile of an application that ships
+/// with the platform, for anything else of the runtime's that has to name a
+/// running application the way its owner knows it.
+#[must_use]
+pub fn builtin_label(id: &str) -> Option<&'static str> {
+    MANAGED_BUILTINS
+        .iter()
+        .chain(SYSTEM_APPS)
+        .find(|app| app.id == id)
+        .map(|app| app.label)
+}
+
 /// Atomically removes one installed package while preserving application data.
 ///
 /// # Errors
@@ -571,7 +596,7 @@ pub fn resolve_launch(root: &Path, id: &str) -> Result<PathBuf, String> {
         if safe_directory(&directory)
             .map_err(|error| format!("read application {id}: {error:?}"))?
         {
-            let manifest = read_installed_manifest(&directory, id, &key)
+            let manifest = read_installed_or_kept(root, &directory, id, &key)
                 .map_err(|error| format!("installed application {id} is invalid: {error:?}"))?;
             return Ok(app_binary(root, manifest.id()));
         }
@@ -630,7 +655,7 @@ fn resolve_checked(
     let directory = apps_root(root).join(id);
     if safe_directory(&directory).map_err(|error| format!("read application {id}: {error:?}"))? {
         let manifest = match check {
-            Check::Full => read_installed_manifest(&directory, id, key),
+            Check::Full => read_installed_or_kept(root, &directory, id, key),
             Check::Listing => read_listed_manifest(&directory, id, key),
         }
         .map_err(|error| format!("installed application {id} is invalid: {error:?}"))?;
@@ -650,6 +675,8 @@ pub struct Admitted {
     /// The binary exactly as it was verified. The jail is written from this,
     /// never from the installed file.
     pub binary: Vec<u8>,
+    /// The name the launcher sets under its tile, from the same manifest.
+    pub label: String,
 }
 
 /// Reads an installed application once and verifies those bytes.
@@ -680,16 +707,37 @@ fn admit_using(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<Admitted
         return Err(format!("no application named {id} is installed"));
     }
     let invalid = |error: DeviceError| format!("installed application {id} is invalid: {error:?}");
-    let manifest = read_signed_manifest(&directory, id, key).map_err(invalid)?;
-    let binary = fs::read(app_binary(root, id))
-        .map_err(|error| invalid(installed_component_read_error(&error)))?;
-    if !binary_matches(&manifest, &binary) {
-        return Err(invalid(DeviceError::Integrity));
+    let read = || -> Result<Admitted, DeviceError> {
+        let manifest = read_signed_manifest(&directory, id, key)?;
+        let binary = fs::read(app_binary(root, id))
+            .map_err(|error| installed_component_read_error(&error))?;
+        if !binary_matches(&manifest, &binary) {
+            return Err(DeviceError::Integrity);
+        }
+        Ok(Admitted {
+            declared: manifest.declared_capabilities().clone(),
+            binary,
+            label: manifest.short_label().to_owned(),
+        })
+    };
+    match read() {
+        Ok(admitted) => Ok(admitted),
+        // The bytes are wrong under the right length, or would not be read
+        // at all, neither of which recovery looks for. The version an update
+        // kept is run instead when it verifies, so a binary that rotted on
+        // the card costs the owner one version and not the application. With
+        // no such copy the first failure is what is reported.
+        Err(failure) => {
+            let restored = {
+                let _alone = swapping(root, Making::Find);
+                restore_kept_copy(root, id, key)
+            };
+            match restored {
+                Ok(true) => read().map_err(invalid),
+                _ => Err(invalid(failure)),
+            }
+        }
     }
-    Ok(Admitted {
-        declared: manifest.declared_capabilities().clone(),
-        binary,
-    })
 }
 
 #[cfg(test)]
@@ -949,6 +997,7 @@ fn read_channel_catalog(
     channel: UpdateChannel,
     key: &Ed25519PublicKey,
 ) -> Result<Catalog, DeviceError> {
+    let _alone = catalog_swapping(root, Making::Find);
     recover_channel_catalog_cache(root, channel, key)?;
     let cache = catalog_cache(root, channel);
     read_catalog_directory(&cache, key)
@@ -1164,7 +1213,7 @@ fn installed_manifest_checked(
         return Err(DeviceError::NotFound);
     }
     match check {
-        Check::Full => read_installed_manifest(&directory, id, key),
+        Check::Full => read_installed_or_kept(root, &directory, id, key),
         Check::Listing => read_listed_manifest(&directory, id, key),
     }
 }
@@ -1239,11 +1288,126 @@ fn installed_component_read_error(error: &std::io::Error) -> DeviceError {
     }
 }
 
+/// Held across the moment an install swaps the new version in, and across
+/// any look at whether a swap was interrupted.
+///
+/// An install renames the live folder away and then renames the new one
+/// into its place, and between the two the live folder is missing, which is
+/// exactly what an interrupted install looks like. Installs used to run on
+/// the session's loop, so nothing else could look in that moment. A
+/// background update now runs beside the loop, and a launcher listing its
+/// applications just then would have taken the swap for an interrupted one
+/// and put the old version back over the new.
+///
+/// The session is not the only program that swaps: a computer installing an
+/// app over Wi-Fi starts another on the reader. So the same moment is also
+/// held across processes, by the kernel's lock on a file beside the catalog.
+///
+/// Only a swap makes that file. A look for an interrupted swap locks it when
+/// it is there and goes on without it when it is not, because a listing
+/// must leave the card exactly as it found it, and with no file there has
+/// never been a swap from another process to wait for. [`writing`] makes it
+/// before any install begins, so it is always there by the time one swaps.
+static SWAPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn swapping(root: &Path, making: Making) -> Held {
+    let mutex = SWAPPING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Held {
+        file: across_processes(root, SWAP_LOCK, making),
+        _mutex: Some(mutex),
+    }
+}
+
+/// Whether taking a lock may make its file, which is a write to the card.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Making {
+    /// Something is about to be written anyway.
+    Make,
+    /// Only something is being read, or put back as it was.
+    Find,
+}
+
+/// Exclusive use of something on the reader, for as long as it is kept: by
+/// the threads of this process, and by every other process that asks.
+///
+/// The file is released before the mutex, so a thread of this process that
+/// was waiting on the mutex never finds the file still locked by the thread
+/// it waited for.
+pub struct Held {
+    file: Option<fs::File>,
+    _mutex: Option<std::sync::MutexGuard<'static, ()>>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        drop(self.file.take());
+    }
+}
+
+const SWAP_LOCK: &str = "swap.lock";
+const CATALOG_LOCK: &str = "catalog.lock";
+const WRITES_LOCK: &str = "writes.lock";
+
+/// The kernel's lock on one file beside the catalog, or nothing.
+///
+/// Nothing when the file cannot be made or locked: a card mounted read-only
+/// on a computer, a filesystem that keeps no locks, or Windows. Each of those
+/// has one writer at most, which is the only case where going on without the
+/// lock is the same as having it.
+fn across_processes(root: &Path, name: &str, making: Making) -> Option<fs::File> {
+    let directory = cache_root(root);
+    if making == Making::Make {
+        fs::create_dir_all(&directory).ok()?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(making == Making::Make)
+        .truncate(false)
+        .write(true)
+        .open(directory.join(name))
+        .ok()?;
+    kobo_abi::lock_exclusive(&file).ok()?;
+    Some(file)
+}
+
+/// Held by whatever writes to the installed applications, from the first
+/// check to the last rename, so that two writers never work on one app's
+/// staged copy at once.
+///
+/// The session holds it for each install and removal it makes, and so does
+/// `kobod --apps` when a computer asks over Wi-Fi. A listing does not take
+/// it, so the launcher is never held behind a download.
+#[must_use]
+pub fn writing(root: &Path) -> Held {
+    // The two swaps' files are made now, before anything is fetched, so a
+    // listing that starts while this writer swaps finds a lock to wait on.
+    for name in [SWAP_LOCK, CATALOG_LOCK] {
+        drop(make_lock_file(root, name));
+    }
+    Held {
+        file: across_processes(root, WRITES_LOCK, Making::Make),
+        _mutex: None,
+    }
+}
+
+fn make_lock_file(root: &Path, name: &str) -> Option<fs::File> {
+    let directory = cache_root(root);
+    fs::create_dir_all(&directory).ok()?;
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join(name))
+        .ok()
+}
+
 fn recover_interrupted_transaction(
     root: &Path,
     id: &str,
     key: &Ed25519PublicKey,
 ) -> Result<(), DeviceError> {
+    let _alone = swapping(root, Making::Find);
     let apps = apps_root(root);
     let current = apps.join(id);
     let removed = apps.join(format!("{id}.removed"));
@@ -1266,9 +1430,30 @@ fn recover_interrupted_transaction(
     if !safe_directory(&removed)? && !safe_directory(&apps.join(format!("{id}.prev")))? {
         return Ok(());
     }
-    if safe_directory(&current)? && read_installed_manifest(&current, id, key).is_ok() {
+    // A kept copy beside the live folder is the ordinary state of every
+    // application that has been updated, not a sign of trouble: an update
+    // leaves the version it replaced there until the next one. What an
+    // interrupted install or removal leaves is a live folder that is missing,
+    // because both rename it away whole and neither writes into it. So a live
+    // folder with its signed manifest and a binary of the signed length is a
+    // finished transaction, and it is measured, not read. Hashing it here
+    // read every updated application's whole binary each time the launcher
+    // came back to the panel, on the one thread that also answers touches.
+    // A binary whose bytes have changed under the right length is still
+    // caught, by the callers that are about to run it or replace it.
+    if safe_directory(&current)? && read_listed_manifest(&current, id, key).is_ok() {
         return Ok(());
     }
+    restore_kept_copy(root, id, key).map(|_| ())
+}
+
+/// Puts a kept copy back in place of the live folder, when one verifies.
+///
+/// The copy is hashed in full first, since it is about to be believed over
+/// what is installed. Answers whether a copy was restored.
+fn restore_kept_copy(root: &Path, id: &str, key: &Ed25519PublicKey) -> Result<bool, DeviceError> {
+    let apps = apps_root(root);
+    let current = apps.join(id);
     for suffix in ["removed", "prev"] {
         let candidate = apps.join(format!("{id}.{suffix}"));
         if safe_directory(&candidate)? && read_installed_manifest(&candidate, id, key).is_ok() {
@@ -1277,10 +1462,41 @@ fn recover_interrupted_transaction(
             for stale_suffix in ["removed", "prev"] {
                 remove_directory(&apps.join(format!("{id}.{stale_suffix}")))?;
             }
-            return Ok(());
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
+}
+
+/// The live package's manifest with its binary read and hashed, falling back
+/// to a kept copy when the live one fails.
+///
+/// Recovery only measures the live binary, so this is where one whose bytes
+/// no longer match is found. The copy an update kept is then worth one more
+/// look before the application is called broken, which is what recovery did
+/// when it hashed everything itself.
+fn read_installed_or_kept(
+    root: &Path,
+    directory: &Path,
+    id: &str,
+    key: &Ed25519PublicKey,
+) -> Result<Manifest, DeviceError> {
+    match read_installed_manifest(directory, id, key) {
+        Ok(manifest) => Ok(manifest),
+        // Whatever went wrong, wrong bytes or a card that would not give
+        // them up, a kept copy that verifies is better than the failure.
+        // With none, the failure is the answer.
+        Err(failure) => {
+            let restored = {
+                let _alone = swapping(root, Making::Find);
+                restore_kept_copy(root, id, key)
+            };
+            match restored {
+                Ok(true) => read_installed_manifest(directory, id, key),
+                _ => Err(failure),
+            }
+        }
+    }
 }
 
 fn stage_and_swap(
@@ -1312,6 +1528,9 @@ fn stage_and_swap(
     sync_directory(&staging.join("bin"))?;
     sync_directory(&staging)?;
     sync_directory(&apps)?;
+    // From here until the new version is in place the live folder may be
+    // missing, so nothing looks for an interrupted swap meanwhile.
+    let _alone = swapping(root, Making::Make);
     remove_directory(&previous)?;
     let retired = if safe_directory(&current)? {
         rename_synced(&current, &previous, &apps)?;
@@ -1336,12 +1555,38 @@ fn write_catalog_cache(root: &Path, json: &[u8], signature: &[u8]) -> Result<(),
     write_channel_catalog_cache(root, UpdateChannel::Stable, json, signature)
 }
 
+/// Held while a fetched catalog is swapped in, and while the saved one is
+/// read.
+///
+/// The swap goes through one fixed folder beside the saved catalog and
+/// leaves the saved one missing for a moment, and a read first repairs a
+/// swap that looks interrupted. A refresh is fetched beside the session's
+/// loop, by the Store and by the background check alike, so two of them can
+/// arrive together, and a read can fall between a swap's two renames. Only
+/// the writing is held: the fetch that came before it waits on the network
+/// and holds nothing.
+///
+/// A refresh asked for by a computer over Wi-Fi runs in a process of its
+/// own, so this is held across processes too.
+static CATALOG_SWAPPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn catalog_swapping(root: &Path, making: Making) -> Held {
+    let mutex = CATALOG_SWAPPING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Held {
+        file: across_processes(root, CATALOG_LOCK, making),
+        _mutex: Some(mutex),
+    }
+}
+
 fn write_channel_catalog_cache(
     root: &Path,
     channel: UpdateChannel,
     json: &[u8],
     signature: &[u8],
 ) -> Result<(), DeviceError> {
+    let _alone = catalog_swapping(root, Making::Make);
     let store = cache_root(root);
     fs::create_dir_all(&store).map_err(|_| DeviceError::Backend)?;
     sync_directory(root)?;
@@ -1674,6 +1919,70 @@ mod tests {
             std::env::temp_dir().join(format!("cobalt-app-store-{}-{name}", std::process::id()));
         let _ignored = fs::remove_dir_all(&root);
         root
+    }
+
+    // The lock is the kernel's, and a second open of the same file is a
+    // second holder to it, which is what a process started over SSH is to
+    // the session. Two threads with a file each stand in for the two.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_writer_waits_until_the_first_has_let_go() {
+        let root = root();
+        let first = writing(&root);
+        assert!(first.file.is_some(), "the lock file could not be locked");
+        let (said, heard) = std::sync::mpsc::channel();
+        let second_root = root.clone();
+        let second = std::thread::spawn(move || {
+            let held = writing(&second_root);
+            said.send(held.file.is_some()).expect("send");
+        });
+        assert!(heard
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_err());
+        drop(first);
+        assert_eq!(
+            heard.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true)
+        );
+        second.join().expect("second writer");
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn listing_the_apps_writes_no_lock_file_to_a_card_that_has_none() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release_for(&seed, "todo", "1.0.0");
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        install_with(&root, "todo", &key, |_, _| Ok(package.clone())).expect("install");
+        for name in [SWAP_LOCK, CATALOG_LOCK, WRITES_LOCK] {
+            let _ignored = fs::remove_file(cache_root(&root).join(name));
+        }
+        assert_eq!(installed_using(&root, &key).expect("listing").len(), 1);
+        catalog_using(&root, UpdateChannel::Stable, &key).expect("catalog");
+        for name in [SWAP_LOCK, CATALOG_LOCK, WRITES_LOCK] {
+            assert!(!cache_root(&root).join(name).exists(), "{name}");
+        }
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_card_that_cannot_be_written_goes_on_without_the_lock() {
+        let root = root();
+        fs::create_dir_all(&root).expect("root");
+        // A file where the store's folder would be is what a card mounted
+        // read-only amounts to here: the lock file cannot be made.
+        fs::write(root.join("store"), b"not a folder").expect("blocker");
+        assert!(writing(&root).file.is_none());
+        let _ignored = fs::remove_dir_all(root);
     }
 
     fn release(seed: &[u8; 32]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
@@ -2552,6 +2861,166 @@ mod tests {
         binary.pop();
         fs::write(&binary_path, &binary).expect("truncate");
         assert_eq!(installed_using(&root, &key), Err(DeviceError::Integrity));
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    /// The copy an update keeps sits beside every application that has been
+    /// updated, so it cannot be what sends a listing off to read binaries.
+    #[test]
+    fn an_updated_application_is_listed_without_its_binary_being_read() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        for _ in 0..2 {
+            install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        }
+        let apps = apps_root(&root);
+        assert!(apps.join("word-count.prev").is_dir());
+
+        // Broken in the one way only reading the bytes would find. A listing
+        // that hashed the binary would put the kept copy back in its place.
+        let binary_path = app_binary(&root, "word-count");
+        let mut binary = fs::read(&binary_path).expect("binary");
+        binary[0] ^= 1;
+        fs::write(&binary_path, &binary).expect("flip one byte");
+
+        let listed = installed_using(&root, &key).expect("listing reads only the length");
+        assert!(listed.iter().any(|app| app.id == "word-count"));
+        assert!(apps.join("word-count.prev").is_dir());
+        assert_eq!(fs::read(&binary_path).expect("binary"), binary);
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    /// Launch hashes what it runs, so launch is where a binary that changed
+    /// under the right length is found, and the kept copy is run instead.
+    #[test]
+    fn an_updated_application_whose_bytes_changed_is_opened_from_the_kept_copy() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        for _ in 0..2 {
+            install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        }
+        let binary_path = app_binary(&root, "word-count");
+        let whole = fs::read(&binary_path).expect("binary");
+        let mut broken = whole.clone();
+        broken[0] ^= 1;
+        fs::write(&binary_path, &broken).expect("flip one byte");
+
+        let admitted = admit_using(&root, "word-count", &key).expect("the kept copy is admitted");
+        assert_eq!(admitted.binary, whole);
+        assert!(!apps_root(&root).join("word-count.prev").exists());
+
+        // With no copy kept there is nothing to fall back on, and the broken
+        // binary is refused as it always was.
+        fs::write(&binary_path, &broken).expect("flip one byte again");
+        assert!(admit_using(&root, "word-count", &key)
+            .err()
+            .is_some_and(|why| why.contains("invalid")));
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    /// A binary that cannot be read at all is as much a reason to fall back
+    /// as one whose bytes are wrong.
+    #[cfg(unix)]
+    #[test]
+    fn an_updated_application_that_cannot_be_read_is_opened_from_the_kept_copy() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        for _ in 0..2 {
+            install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        }
+        let binary_path = app_binary(&root, "word-count");
+        let whole = fs::read(&binary_path).expect("binary");
+
+        // A folder where the binary should be has no length recovery would
+        // accept, so stand in for a failed read with a file of the right
+        // length that this process may not open.
+        fs::set_permissions(&binary_path, fs::Permissions::from_mode(0o000)).expect("lock");
+        if fs::read(&binary_path).is_ok() {
+            // Root reads through any mode, and then there is no failure here
+            // to fall back from.
+            let _ignored = fs::remove_dir_all(root);
+            return;
+        }
+
+        let admitted = admit_using(&root, "word-count", &key).expect("the kept copy is admitted");
+        assert_eq!(admitted.binary, whole);
+        assert_eq!(
+            installed_manifest(&root, "word-count", &key)
+                .expect("the restored copy verifies")
+                .version(),
+            "1.0.0"
+        );
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_kept_earlier_copy_leaves_the_listing_to_measure_and_launch_to_roll_back() {
+        let root = root();
+        let seed = [9_u8; 32];
+        let key = derive_public_key(&seed).expect("key");
+        let (json, signature, package) = release(&seed);
+        refresh_with(&root, &key, |url, _| {
+            if url == CATALOG_URL {
+                Ok(json.clone())
+            } else {
+                Ok(signature.clone())
+            }
+        })
+        .expect("refresh");
+        // Installed twice, so the first copy is kept beside the live one, as
+        // every update leaves it.
+        for _ in 0..2 {
+            install_with(&root, "word-count", &key, |_, _| Ok(package.clone())).expect("install");
+        }
+        let apps = apps_root(&root);
+        assert!(apps.join("word-count.prev").is_dir());
+        let binary_path = app_binary(&root, "word-count");
+        let mut binary = fs::read(&binary_path).expect("binary");
+        binary[0] ^= 1;
+        fs::write(&binary_path, &binary).expect("flip one byte");
+
+        // The listing judges the live copy by its length, as it does every
+        // other, so it neither reads the bytes nor swaps the copies.
+        let listed = installed_using(&root, &key).expect("listing");
+        assert!(listed.iter().any(|app| app.id == "word-count"));
+        assert!(apps.join("word-count.prev").is_dir());
+        assert_eq!(fs::read(&binary_path).expect("still live"), binary);
+
+        // Launch reads them, finds the damage and puts the earlier copy back.
+        assert!(resolve_using(&root, "word-count", &key).is_ok());
+        assert_ne!(fs::read(&binary_path).expect("restored"), binary);
+        assert!(!apps.join("word-count.prev").exists());
         let _ignored = fs::remove_dir_all(root);
     }
 

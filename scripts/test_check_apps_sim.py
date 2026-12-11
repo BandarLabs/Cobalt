@@ -42,6 +42,34 @@ class SimulatorRunnerTests(unittest.TestCase):
         for failure in ('task 1 failed: Offline\n', 'kobo: line 9: expect RateLimited(60)\n'):
             self.assertIsNone(runner.RATE_LIMITED.search(failure), failure)
 
+    def test_a_run_left_waiting_on_a_slow_site_is_told_from_the_apps_own_hang(self):
+        def gave_up(state):
+            return ('kobo: line 25: wait-idle 20000: app did not become idle within 20000 ms: '
+                    + json.dumps(state) + ' (screen at shots/failed-line-25.png)\n')
+        quiet = dict(activeWork=1, pendingCallbacks=0, sleepingTasks=0,
+                     effects=dict(fetch=2, file=0, patch=0, post=0, put=0, sleep=0))
+        self.assertTrue(runner.waited_on_a_site(gave_up(quiet)))
+        for own in (dict(quiet, sleepingTasks=1), dict(quiet, pendingCallbacks=1),
+                    dict(quiet, activeWork=0),
+                    dict(quiet, effects=dict(quiet['effects'], file=1)),
+                    dict(quiet, effects=dict(quiet['effects'], fetch=0))):
+            self.assertFalse(runner.waited_on_a_site(gave_up(own)), own)
+        self.assertFalse(runner.waited_on_a_site('kobo: line 9: wait-for Latest: waited 10s\n'))
+        self.assertFalse(runner.waited_on_a_site(
+            'kobo: line 25: wait-idle 20000: app did not become idle within 20000 ms: {broken\n'))
+
+    def test_a_route_reads_a_site_by_its_own_first_line_however_it_is_run(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            route = Path(temporary) / 'drive-search.kobo'
+            route.write_text('# sweep: --bare needs https://catalog.example/feed\nexpect Home\n')
+            self.assertTrue(runner.reads_a_site(route))
+            route.write_text('# sweep: --bare\nexpect Home\n')
+            self.assertFalse(runner.reads_a_site(route))
+            route.write_text('# sweep: needs catalog.example\n')
+            self.assertFalse(runner.reads_a_site(route))
+            self.assertFalse(runner.reads_a_site(Path(temporary) / 'missing.kobo'))
+            self.assertFalse(runner.reads_a_site(None))
+
     def test_a_route_names_a_site_it_reads_by_its_https_address(self):
         with tempfile.TemporaryDirectory() as temporary:
             route = Path(temporary) / 'drive-catalog.kobo'

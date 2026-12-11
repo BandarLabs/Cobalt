@@ -1,4 +1,4 @@
-# sweep: --bare
+# sweep: --bare needs https://export.arxiv.org/api/query
 # Keep for offline puts a paper and its figures on the reader. The library
 # counts it, it opens with no network, its place is kept, and Remove from
 # library takes it off again.
@@ -95,7 +95,7 @@ wait-idle
 clean
 shot type-panel-tapped
 expect-missing Ready offline
-expect Page 5 of 86
+expect Page 5 of 89
 # Back puts the type panel away first, as it does in every reading app, and
 # only then leaves the paper. By its action, not its word: the page says
 # "back" in its own text.

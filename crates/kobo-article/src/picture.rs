@@ -124,6 +124,76 @@ fn on_paper(image: DynamicImage) -> DynamicImage {
     DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(rgba).to_rgb8())
 }
 
+/// How far a pixel may stray from the tone of a mat and still be part of
+/// it. A mat is drawn to look like card, with a grain to it, and a lossy
+/// format adds its own.
+const MAT_TOLERANCE: u8 = 20;
+
+/// How many pixels of a row or a column may stray further than that and
+/// leave it a row of mat, as a divisor of its length: one in a hundred, for
+/// the odd dark speck in the grain.
+const MAT_SPECKS: u32 = 100;
+
+/// A mat at least this light is paper already and is left alone: trimming
+/// white from a diagram changes nothing a reader sees.
+const PAPER: u8 = 247;
+
+/// The least of each side a mat takes, as a divisor of that side: a
+/// fiftieth. A thinner flat edge is a border the photographer chose.
+const LEAST_MAT: u32 = 50;
+
+/// How much of each side of a picture is a mat: left, top, right, bottom.
+///
+/// A mat is a flat tone that is not white, all the way round, the same on
+/// every side. All four are needed. A flat band on one side is sky, or a
+/// table top, and is the picture.
+fn mat_of(grey: &image::GrayImage) -> Option<(u32, u32, u32, u32)> {
+    let (width, height) = grey.dimensions();
+    if width < 64 || height < 64 {
+        return None;
+    }
+    let tone = grey.get_pixel(0, 0)[0];
+    if tone >= PAPER {
+        return None;
+    }
+    let strays = |x: u32, y: u32| grey.get_pixel(x, y)[0].abs_diff(tone) > MAT_TOLERANCE;
+    let within = |strayed: usize, length: u32| {
+        u32::try_from(strayed).unwrap_or(u32::MAX) <= length / MAT_SPECKS
+    };
+    let flat_row = |y: u32| within((0..width).filter(|x| strays(*x, y)).count(), width);
+    let flat_column = |x: u32| within((0..height).filter(|y| strays(x, *y)).count(), height);
+    let top = (0..height).take_while(|y| flat_row(*y)).count();
+    let bottom = (0..height).rev().take_while(|y| flat_row(*y)).count();
+    let left = (0..width).take_while(|x| flat_column(*x)).count();
+    let right = (0..width).rev().take_while(|x| flat_column(*x)).count();
+    let sides = [left, top, right, bottom].map(|side| u32::try_from(side).unwrap_or(u32::MAX));
+    let [left, top, right, bottom] = sides;
+    let wide_enough = left.min(right) >= (width / LEAST_MAT).max(2)
+        && top.min(bottom) >= (height / LEAST_MAT).max(2);
+    let leaves_a_picture =
+        left.saturating_add(right) < width / 2 && top.saturating_add(bottom) < height / 2;
+    (wide_enough && leaves_a_picture).then_some((left, top, right, bottom))
+}
+
+/// Takes a mat off a picture.
+///
+/// Some pages serve their pictures already mounted: the photograph inset in
+/// a flat grey card, as it is drawn on the page. On a panel of sixteen greys
+/// the card is a pale box round every picture, the picture inside it is a
+/// fifth smaller than it could be, and no rule about how a figure is drawn
+/// can remove it, because it is part of the file.
+fn without_mat(image: DynamicImage) -> DynamicImage {
+    let Some((left, top, right, bottom)) = mat_of(&image.to_luma8()) else {
+        return image;
+    };
+    image.crop_imm(
+        left,
+        top,
+        image.width() - left - right,
+        image.height() - top - bottom,
+    )
+}
+
 /// Prepares one picture for a panel of `panel` pixels.
 ///
 /// # Errors
@@ -132,7 +202,7 @@ fn on_paper(image: DynamicImage) -> DynamicImage {
 /// an icon or a pixel, or cannot be written again.
 pub fn prepare(bytes: &[u8], panel: (u32, u32), colour: bool) -> Result<Prepared, Unusable> {
     let (image, maybe_line_art) = decode(bytes)?;
-    let image = on_paper(image);
+    let image = without_mat(on_paper(image));
     let (width, height) = fitted((image.width(), image.height()), panel);
     let image = if (width, height) == (image.width(), image.height()) {
         image
@@ -298,5 +368,67 @@ pub(crate) mod tests {
             prepare(&[], (1072, 1448), false),
             Err(Unusable::Undecodable)
         );
+    }
+
+    /// A photograph `inner` in size set in a flat card of `tone`, `border`
+    /// wide on every side, with the grain a lossy format leaves in it.
+    fn mounted(inner: (u32, u32), border: u32, tone: u8) -> DynamicImage {
+        let (width, height) = (inner.0 + 2 * border, inner.1 + 2 * border);
+        DynamicImage::ImageRgb8(image::RgbImage::from_fn(width, height, |x, y| {
+            let inside = x >= border && x < width - border && y >= border && y < height - border;
+            let noise =
+                (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)).wrapping_mul(2_654_435_761);
+            if inside {
+                let byte = |shift: u32| u8::try_from((noise >> shift) & 0xff).unwrap_or(0);
+                image::Rgb([byte(0), byte(8), byte(16)])
+            } else {
+                let grain = u8::try_from(noise % 7).unwrap_or(0);
+                image::Rgb([tone - grain; 3])
+            }
+        }))
+    }
+
+    #[test]
+    fn a_grey_card_round_a_photograph_is_taken_off() {
+        let trimmed = without_mat(mounted((600, 400), 60, 228));
+        assert_eq!((trimmed.width(), trimmed.height()), (600, 400));
+    }
+
+    #[test]
+    fn a_white_margin_is_paper_already_and_is_left() {
+        let kept = without_mat(mounted((600, 400), 60, 255));
+        assert_eq!((kept.width(), kept.height()), (720, 520));
+    }
+
+    #[test]
+    fn a_flat_band_on_one_side_is_the_picture_and_is_left() {
+        // A photograph under a flat grey sky: flat along the top, and
+        // nowhere else.
+        let sky = DynamicImage::ImageRgb8(image::RgbImage::from_fn(600, 400, |x, y| {
+            if y < 120 {
+                image::Rgb([200; 3])
+            } else {
+                let noise =
+                    (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)).wrapping_mul(2_654_435_761);
+                let byte = u8::try_from(noise & 0xff).unwrap_or(0);
+                image::Rgb([byte; 3])
+            }
+        }));
+        let kept = without_mat(sky);
+        assert_eq!((kept.width(), kept.height()), (600, 400));
+    }
+
+    #[test]
+    fn a_hairline_border_is_the_photographers_and_is_left() {
+        let kept = without_mat(mounted((600, 400), 3, 120));
+        assert_eq!((kept.width(), kept.height()), (606, 406));
+    }
+
+    #[test]
+    fn a_card_with_a_caption_drawn_on_it_is_not_mostly_picture_and_is_left() {
+        // More card than photograph: what is inside is small print on a
+        // ground, and trimming to it would enlarge a label.
+        let kept = without_mat(mounted((200, 100), 200, 180));
+        assert_eq!((kept.width(), kept.height()), (600, 500));
     }
 }

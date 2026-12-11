@@ -2,61 +2,81 @@ import AppKit
 import CobaltKit
 import SwiftUI
 
-/// A place's content: one column of reading on paper, scrolling when it is
-/// longer than the window.
-struct Pane<Content: View>: View {
-    /// How wide the column may run. Reading wants it narrow; a grid of
-    /// pictures can use more.
-    var width: CGFloat = Paper.column
+/// The few measurements the places share, so that a heading in one starts
+/// where a heading in the next does.
+enum Metrics {
+    /// What a grouped form keeps clear on either side of itself. Anything
+    /// set in a place beside a form is held to the same edge.
+    static let margin: CGFloat = 20
+    /// The widest a place of forms and lists runs. Wider than this, the name
+    /// of a row and what is true of it drift too far apart to be read as one
+    /// line, so the column stops growing and sits in the middle.
+    static let column: CGFloat = 660
+    /// The widest a paragraph runs before its lines are too long to follow
+    /// back to the start of the next.
+    static let reading: CGFloat = 600
+}
+
+/// What the window keeps for itself: things that are about the window and
+/// not about any reader, so they have no place in the record the server
+/// fills in.
+@MainActor
+final class Desk: ObservableObject {
+    /// The owner has asked to add another reader and is being shown how.
+    @Published var addingReader = false
+    /// The saved Kobo whose settings are open over the window, by name.
+    @Published var readerSettings: String?
+    /// Raised to send the keyboard to the web address field, from the menu.
+    @Published var addressFocus = 0
+    /// Something is being held over the window and has not been let go.
+    @Published var dropping = false
+    /// How much of the store the Apps place is showing.
+    @Published var scope: StoreScope = .all
+    /// True while the window is being drawn to a file. A window that is not
+    /// on screen is never the key window, and the system draws a button in
+    /// a window that is not key as if it were switched off.
+    var rendering = false
+}
+
+/// A place's content: one column in the middle of the pane, scrolling when
+/// it is longer than the window.
+///
+/// The column scrolls as a whole and the forms inside it do not scroll by
+/// themselves, so the scroll bar is the pane's and stands at the pane's
+/// edge whatever the column's width.
+struct Page<Content: View>: View {
+    var width: CGFloat = Metrics.column
     @ViewBuilder var content: Content
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 0) {
                 content
             }
-            .frame(maxWidth: width, alignment: .leading)
-            .padding(.horizontal, 28)
-            .padding(.top, 22)
-            .padding(.bottom, 32)
-            // Every column starts at the same left edge whatever its width,
-            // so nothing moves sideways when the owner changes place.
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // Every button in a place is drawn in ink. The toolbar's are
-            // outside this and stay the system's, as the toolbar is.
-            .buttonStyle(InkButtonStyle())
+            .frame(maxWidth: width, alignment: .topLeading)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 8)
         }
-        .background(Paper.ground)
     }
 }
 
-/// A state with nothing in it but what is true and the one thing to do.
-/// It starts where every other place starts, at the top of the column, so
-/// the window does not rearrange itself when a reader appears.
-struct Standstill<Actions: View>: View {
-    var headline: String
-    var detail: String
-    var working = false
-    @ViewBuilder var actions: Actions
+/// The system's grouped form, as one part of a page.
+///
+/// Rows, their separators, the ground they sit on and the type they are set
+/// in are all the system's, so a row here is a row in System Settings on
+/// whichever release of macOS the window is opened on. A form is a scroll
+/// view of its own when left to itself. Here it is made as tall as what is
+/// in it and the page does the scrolling.
+struct Sections<Content: View>: View {
+    @ViewBuilder var content: Content
 
     var body: some View {
-        Pane {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(headline)
-                    .font(Paper.serif(24))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-                if !detail.isEmpty {
-                    Prose(detail)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if working {
-                ProgressView()
-                    .controlSize(.small)
-            }
-            HStack(spacing: 10) { actions }
+        Form {
+            content
         }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -64,18 +84,13 @@ struct Standstill<Actions: View>: View {
 /// owner's browser.
 struct Prose: View {
     var text: String
-    var font: Font
 
-    init(_ text: String, font: Font = .body) {
+    init(_ text: String) {
         self.text = text
-        self.font = font
     }
 
     var body: some View {
         Text(Self.attributed(text))
-            .font(font)
-            .tint(Paper.link)
-            .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }
@@ -84,75 +99,99 @@ struct Prose: View {
         var whole = AttributedString()
         for part in Said.linked(text) {
             var piece = AttributedString(part.text)
-            if let link = part.link {
-                piece.link = link
-                piece.underlineStyle = .single
-            }
+            if let link = part.link { piece.link = link }
             whole.append(piece)
         }
         return whole
     }
 }
 
-/// A line set apart from the page: something to know, or something that
-/// went wrong, with at most one thing to do about it.
-struct Note<Action: View>: View {
+/// Something to know or something that went wrong, with at most a button or
+/// two to do something about it.
+///
+/// What kind it is is said by a symbol in front, the way the system says it
+/// in its own settings: a caution has a warning sign, a thing that finished
+/// has a tick. The symbol is never the only thing that says so. A caution's
+/// sentence is a caution without it, which is what somebody who cannot tell
+/// the colours apart reads.
+struct Notice<Actions: View>: View {
     enum Kind { case plain, caution, done }
 
     var kind: Kind
     var text: String
     var detail: String
-    @ViewBuilder var action: Action
+    @ViewBuilder var actions: Actions
 
-    init(_ text: String, detail: String = "", kind: Kind = .plain, @ViewBuilder action: () -> Action) {
+    init(_ text: String, detail: String = "", kind: Kind = .plain, @ViewBuilder actions: () -> Actions) {
         self.kind = kind
         self.text = text
         self.detail = detail
-        self.action = action()
+        self.actions = actions()
     }
 
-    /// A note is set as a note is in a book: in the margin's rule, not in a
-    /// box. The rule is ink when the note is about something that went
-    /// wrong, and the words are heavier, which is all the emphasis a page
-    /// has and all this needs. Nothing here is coloured, so a caution reads
-    /// the same on a grey screen and to an eye that cannot tell red.
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Prose(text, font: Paper.serif(15, kind == .caution ? .semibold : .regular))
-            if !detail.isEmpty {
-                Prose(detail)
-                    .foregroundStyle(.secondary)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: symbol)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(tint)
+                .frame(width: 16)
+                .accessibilityLabel(spoken)
+            VStack(alignment: .leading, spacing: 4) {
+                Prose(text)
+                if !detail.isEmpty {
+                    Prose(detail)
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) { actions }
+                    .controlSize(.small)
+                    .padding(.top, 2)
             }
-            action
-        }
-        .padding(.leading, 14)
-        .padding(.vertical, 3)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 1)
-                .fill(Paper.ink.opacity(kind == .caution ? 1 : 0.3))
-                .frame(width: 2)
+            Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
     }
+
+    private var symbol: String {
+        switch kind {
+        case .plain: return "info.circle.fill"
+        case .caution: return "exclamationmark.triangle.fill"
+        case .done: return "checkmark.circle.fill"
+        }
+    }
+
+    private var tint: Color {
+        switch kind {
+        case .plain: return .secondary
+        case .caution: return .yellow
+        case .done: return .green
+        }
+    }
+
+    private var spoken: String {
+        switch kind {
+        case .plain: return "Note"
+        case .caution: return "Caution"
+        case .done: return "Done"
+        }
+    }
 }
 
-extension Note where Action == EmptyView {
+extension Notice where Actions == EmptyView {
     init(_ text: String, detail: String = "", kind: Kind = .plain) {
         self.init(text, detail: detail, kind: kind) { EmptyView() }
     }
 }
 
 /// What a command said, as headings, paragraphs, steps, facts and the odd
-/// command line. The words are the command's and are set as reading.
+/// command line. The words are the command's.
 struct SaidView: View {
     var blocks: [Block]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 row(block)
-                    .padding(.top, index > 0 && Self.endsAList(blocks[index - 1], before: block) ? 7 : 0)
+                    .padding(.top, index > 0 && Self.endsAList(blocks[index - 1], before: block) ? 6 : 0)
             }
         }
     }
@@ -178,48 +217,73 @@ struct SaidView: View {
                 .padding(.top, 4)
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let text):
-            Prose(text, font: Paper.serif(15))
+            Prose(text)
         case .step(let number, let text):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(number).")
-                    .font(Paper.serif(15))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, alignment: .trailing)
-                Prose(text, font: Paper.serif(15))
-            }
+            Marked("\(number).") { Prose(text) }
         case .item(let text):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("•")
-                    .font(Paper.serif(15))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, alignment: .trailing)
-                    .accessibilityHidden(true)
-                Prose(text, font: Paper.serif(15))
-            }
+            Marked("•", spoken: false) { Prose(text) }
         case .fact(let name, let value):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(name)
-                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(width: 76, alignment: .leading)
                 Text(value)
-                    .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
             .accessibilityElement(children: .combine)
         case .error(let text):
-            Prose(Said.sentence(text), font: Paper.serif(15, .semibold))
+            Prose(Said.sentence(text))
+                .fontWeight(.medium)
         case .code(let text):
-            Text(text)
-                .font(.system(.callout, design: .monospaced))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Paper.inset, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            CodeLine(text)
         }
+    }
+}
+
+/// One entry in a list: its number or its bullet in a narrow column of its
+/// own, so a second line of the entry starts under the first and not under
+/// the mark.
+struct Marked<Content: View>: View {
+    var mark: String
+    var spoken: Bool
+    @ViewBuilder var content: Content
+
+    init(_ mark: String, spoken: Bool = true, @ViewBuilder content: () -> Content) {
+        self.mark = mark
+        self.spoken = spoken
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(mark)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 18, alignment: .trailing)
+                .accessibilityHidden(!spoken)
+            content
+        }
+    }
+}
+
+/// A command or a path on a line of its own, in the face a terminal would
+/// show it in and on a ground that sets it apart from the sentence above.
+struct CodeLine: View {
+    var text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(.callout, design: .monospaced))
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 }
 
@@ -233,36 +297,175 @@ struct Folded<Content: View>: View {
     var body: some View {
         DisclosureGroup(isExpanded: $open) {
             content
-                .padding(.top, 8)
+                .padding(.top, 6)
                 .padding(.leading, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
             Text(title)
-                .font(.callout)
                 .foregroundStyle(.secondary)
         }
     }
 }
 
-/// A heading inside a place.
-struct Heading: View {
-    var text: String
-
-    init(_ text: String) {
-        self.text = text
-    }
+/// Whatever is in it, in the middle of the pane.
+///
+/// A scroll view only so that a window made very short cuts nothing off. At
+/// any ordinary size what is in it is shorter than the pane and sits in its
+/// middle.
+struct Centred<Content: View>: View {
+    @ViewBuilder var content: Content
 
     var body: some View {
-        Text(text)
-            .font(Paper.serif(17, .semibold))
-            .accessibilityAddTraits(.isHeader)
+        GeometryReader { pane in
+            ScrollView {
+                VStack(spacing: 18) {
+                    content
+                }
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity, minHeight: pane.size.height)
+            }
+        }
     }
 }
 
-/// The quiet words over a part of a form, in the size and grey the reader
-/// labels its own screens in. Not a heading: it names the field under it
-/// and nothing is ever found by it.
-struct Caption: View {
+/// A state with nothing in it but what is true and the one thing to do,
+/// set in the middle of the pane the way the system sets an empty folder
+/// or a search with no results.
+struct EmptyState<Art: View, Actions: View>: View {
+    var title: String
+    var message: String
+    @ViewBuilder var art: Art
+    @ViewBuilder var actions: Actions
+
+    init(_ title: String, message: String = "", @ViewBuilder art: () -> Art, @ViewBuilder actions: () -> Actions) {
+        self.title = title
+        self.message = message
+        self.art = art()
+        self.actions = actions()
+    }
+
+    var body: some View {
+        Centred {
+            Masthead(title, message: message) { art } actions: { actions }
+        }
+    }
+}
+
+extension EmptyState where Actions == EmptyView {
+    init(_ title: String, message: String = "", @ViewBuilder art: () -> Art) {
+        self.init(title, message: message, art: art) { EmptyView() }
+    }
+}
+
+/// A picture over a title, a sentence and what can be done: the head of a
+/// place, centred, whether or not anything follows it.
+struct Masthead<Art: View, Actions: View>: View {
+    var title: String
+    var message: String
+    @ViewBuilder var art: Art
+    @ViewBuilder var actions: Actions
+
+    init(_ title: String, message: String = "", @ViewBuilder art: () -> Art, @ViewBuilder actions: () -> Actions) {
+        self.title = title
+        self.message = message
+        self.art = art()
+        self.actions = actions()
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            art
+            VStack(spacing: 5) {
+                Text(title)
+                    .font(.title2.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if !message.isEmpty {
+                    Prose(message)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            HStack(spacing: 8) { actions }
+                .padding(.top, 2)
+        }
+        .frame(maxWidth: 440)
+        .padding(.horizontal, Metrics.margin)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+extension Masthead where Actions == EmptyView {
+    init(_ title: String, message: String = "", @ViewBuilder art: () -> Art) {
+        self.init(title, message: message, art: art) { EmptyView() }
+    }
+}
+
+/// The symbol an empty state is drawn with when it is not about a reader:
+/// large, and in the grey the system draws its own in.
+struct EmptySymbol: View {
+    var name: String
+
+    init(_ name: String) {
+        self.name = name
+    }
+
+    var body: some View {
+        Image(systemName: name)
+            .font(.system(size: 40, weight: .light))
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+    }
+}
+
+/// One thing with a beginning and an end, which has the pane to itself
+/// while it lasts: a plan to agree to, a job to wait for, how it came out.
+///
+/// It is set as the steps of an assistant are. A title says where things
+/// stand, what there is to read comes under it, and the buttons that move
+/// on sit at the trailing edge beneath, the one that carries on last.
+///
+/// It is headed the way the place it took over was: the picture of what it
+/// is about, and under it what is happening in a line. Somebody who pressed
+/// Install on a reader's page is still looking at that reader.
+struct Flow<Art: View, Content: View, Buttons: View>: View {
+    var title: String
+    var subtitle: String
+    @ViewBuilder var art: Art
+    @ViewBuilder var content: Content
+    @ViewBuilder var buttons: Buttons
+
+    init(_ title: String, subtitle: String = "", @ViewBuilder art: () -> Art, @ViewBuilder content: () -> Content, @ViewBuilder buttons: () -> Buttons) {
+        self.title = title
+        self.subtitle = subtitle
+        self.art = art()
+        self.content = content()
+        self.buttons = buttons()
+    }
+
+    var body: some View {
+        Page(width: 520) {
+            Masthead(title, message: subtitle) { art }
+                .padding(.top, 28)
+            VStack(alignment: .leading, spacing: 16) {
+                content
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    buttons
+                }
+                .padding(.top, 4)
+            }
+            .padding(.horizontal, Metrics.margin)
+            .padding(.top, 22)
+            .padding(.bottom, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// How long something has been going, under its bar.
+struct Elapsed: View {
     var text: String
 
     init(_ text: String) {
@@ -272,137 +475,66 @@ struct Caption: View {
     var body: some View {
         Text(text)
             .font(.callout)
+            .monospacedDigit()
             .foregroundStyle(.secondary)
+            .accessibilityLabel("Running for \(text)")
     }
 }
 
-/// The reader, drawn as plainly as it can be and still be that reader.
-///
-/// Not an illustration of a product: a few lines that say which of two
-/// shapes it is, whether a cable is in it, and what is on its screen as far
-/// as this computer knows. A reader that is not there is drawn in dashes.
-struct ReaderDrawing: View {
-    enum Screen: Equatable {
-        case blank
-        /// The stock reader, showing a page.
-        case page
-        case cobalt(String)
-        /// The question the reader asks when it is plugged in.
-        case connect
-    }
+/// A heading over part of a page that is not a form, in the weight the
+/// system gives the heading of a form's section, with room at its far end
+/// for the one thing that acts on everything under it.
+struct Heading<Trailing: View>: View {
+    var text: String
+    var font: Font
+    @ViewBuilder var trailing: Trailing
 
-    var model: String
-    var screen: Screen
-    var present = true
-    /// Whether the cable is drawn. A reader that things are sent to over
-    /// Wi-Fi is drawn without one, so the picture does not say to plug it in.
-    var cabled = true
-    var scale: CGFloat = 1
-
-    /// The readers with page-turn buttons have a wide grip down one side
-    /// and are nearly square. The rest are a plain slab.
-    private var hasGrip: Bool {
-        ["Libra", "Sage", "Forma", "Aura One", "Oasis"].contains { model.contains($0) }
+    init(_ text: String, font: Font = .headline, @ViewBuilder trailing: () -> Trailing) {
+        self.text = text
+        self.font = font
+        self.trailing = trailing()
     }
 
     var body: some View {
-        let width: CGFloat = (hasGrip ? 68 : 58) * scale
-        let height: CGFloat = 80 * scale
-        let cable: CGFloat = 12 * scale
-        VStack(spacing: 0) {
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 6 * scale, style: .continuous)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1.25, dash: present ? [] : [3, 3]))
-                RoundedRectangle(cornerRadius: 1.5 * scale)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 0.75, dash: present ? [] : [2, 2]))
-                    .frame(width: 46 * scale, height: 62 * scale)
-                    .overlay { face }
-                    .offset(x: 6 * scale, y: 7 * scale)
-                if hasGrip {
-                    VStack(spacing: 5 * scale) {
-                        Capsule().frame(width: 2 * scale, height: 11 * scale)
-                        Capsule().frame(width: 2 * scale, height: 11 * scale)
-                    }
-                    .opacity(present ? 0.8 : 0.35)
-                    .offset(x: 58 * scale, y: 25 * scale)
-                }
-            }
-            .frame(width: width, height: height)
-            // The cable is only there when the reader is.
-            if cabled {
-                Rectangle()
-                    .frame(width: 1.25, height: cable)
-                    .opacity(present ? 1 : 0)
-            }
-        }
-        .foregroundStyle(.primary.opacity(present ? 0.85 : 0.4))
-        .accessibilityHidden(true)
-    }
-
-    @ViewBuilder
-    private var face: some View {
-        switch screen {
-        case .blank:
-            EmptyView()
-        case .page:
-            VStack(alignment: .leading, spacing: 3.5 * scale) {
-                ForEach(0..<7, id: \.self) { line in
-                    Capsule()
-                        .frame(width: (line == 6 ? 18 : line == 2 ? 30 : 34) * scale, height: 1)
-                }
-            }
-            .opacity(0.45)
-        case .cobalt(let version):
-            VStack(spacing: 1 * scale) {
-                Text("Cobalt")
-                    .font(Paper.serif(max(9.5 * scale, 7.5), .medium))
-                // Drawn small, the version would be a smudge, and the row
-                // it sits in says it in words.
-                if scale >= 0.9 {
-                    Text(version)
-                        .font(.system(size: 7 * scale))
-                        .monospacedDigit()
-                        .opacity(0.7)
-                }
-            }
-        case .connect:
-            VStack(spacing: 4 * scale) {
-                Capsule().frame(width: 26 * scale, height: 1).opacity(0.45)
-                Capsule().frame(width: 20 * scale, height: 1).opacity(0.45)
-                HStack(spacing: 3 * scale) {
-                    RoundedRectangle(cornerRadius: 1.5 * scale)
-                        .strokeBorder(lineWidth: 0.75)
-                        .frame(width: 15 * scale, height: 8 * scale)
-                        .opacity(0.5)
-                    RoundedRectangle(cornerRadius: 1.5 * scale)
-                        .frame(width: 15 * scale, height: 8 * scale)
-                }
-                .padding(.top, 2 * scale)
-            }
+        HStack(alignment: .firstTextBaseline) {
+            Text(text)
+                .font(font)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            trailing
         }
     }
 }
 
-/// Something to press that reads as part of a sentence: a way to another
-/// place, in the one blue.
-struct Pointer: View {
-    var title: String
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .foregroundStyle(Paper.link)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(.isLink)
+extension Heading where Trailing == EmptyView {
+    init(_ text: String, font: Font = .headline) {
+        self.init(text, font: font) { EmptyView() }
     }
 }
 
 extension View {
-    /// The one solid button in a place.
-    func leading() -> some View {
-        buttonStyle(InkButtonStyle(solid: true))
+    /// Takes the title out of the toolbar, on the systems that can, and
+    /// leaves it as the window's name. An app's page says the app's name
+    /// in large type at its head, and the same name in the toolbar an inch
+    /// above it said it twice.
+    @ViewBuilder
+    func untitledToolbar() -> some View {
+        if #available(macOS 15.0, *) {
+            toolbar(removing: .title)
+        } else {
+            self
+        }
+    }
+
+    /// The rounded-end shape the store's Get and Update buttons have, on
+    /// the systems that can draw it. The one before draws them as ordinary
+    /// buttons, which is what a button there looks like.
+    @ViewBuilder
+    func pill() -> some View {
+        if #available(macOS 14.0, *) {
+            buttonBorderShape(.capsule)
+        } else {
+            self
+        }
     }
 }

@@ -15,6 +15,7 @@ kobo-abi = { path = "../kobo-abi" }
 kobo-app-store = { path = "../kobo-app-store" }
 kobo-frame-plan = { path = "../kobo-frame-plan" }
 kobo-hal = { path = "../kobo-hal", default-features = false }
+kobo-image = { path = "../kobo-image" }
 kobo-json = { path = "../kobo-json" }
 kobo-net = { path = "../kobo-net" }
 kobo-policy = { path = "../kobo-policy" }

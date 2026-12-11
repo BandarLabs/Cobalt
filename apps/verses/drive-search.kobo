@@ -3,7 +3,7 @@
 # made from a searched poem. Assertions stay on what PoetryDB has held for
 # years: Keats's poems and their line counts.
 wait-for-id poem-menu
-wait-idle 3000
+wait-idle
 tap Browse
 wait-for Poems
 tap Search

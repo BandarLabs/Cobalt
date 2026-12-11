@@ -397,6 +397,12 @@ struct State {
     spans: Vec<InlineSpan>,
     inline: InlineStyle,
     inline_stack: Vec<(String, InlineStyle)>,
+    /// How many `<small>` elements deep the scan is, and whether the block
+    /// being read has had words set inside one and words set outside any.
+    /// A block with the first and not the second is small print.
+    small: usize,
+    said_small: bool,
+    said_plainly: bool,
     block_style: BlockStyle,
     block_stack: Vec<(String, BlockStyle)>,
     stylesheet: StyleSheet,
@@ -545,6 +551,9 @@ impl State {
             spans: Vec::new(),
             inline: InlineStyle::default(),
             inline_stack: Vec::new(),
+            small: 0,
+            said_small: false,
+            said_plainly: false,
             block_style: BlockStyle::default(),
             block_stack: Vec::new(),
             stylesheet,
@@ -620,6 +629,13 @@ impl State {
     fn push_span(&mut self, text: &str) {
         if text.is_empty() {
             return;
+        }
+        if !text.trim().is_empty() {
+            if self.small > 0 {
+                self.said_small = true;
+            } else {
+                self.said_plainly = true;
+            }
         }
         if let Some(last) = self
             .spans
@@ -743,6 +759,7 @@ impl State {
                 "u" => self.inline.underline = true,
                 "sup" => self.inline.superscript = true,
                 "sub" => self.inline.subscript = true,
+                "small" => self.small += 1,
                 _ => {}
             }
             let declarations = self.stylesheet.declarations_for(name, inside);
@@ -974,6 +991,9 @@ impl State {
             }
             let (_, style) = self.inline_stack.remove(at);
             self.inline = style;
+            if name == "small" {
+                self.small = self.small.saturating_sub(1);
+            }
             if let Some(at) = self.block_stack.iter().rposition(|(open, _)| open == name) {
                 let (_, style) = self.block_stack.remove(at);
                 self.block_style = style;
@@ -1055,6 +1075,8 @@ impl State {
         }
         let cell = std::mem::take(&mut self.text);
         self.spans.clear();
+        self.said_small = false;
+        self.said_plainly = false;
         let Some(row) = &mut self.row else { return };
         row.open = false;
         let (span, down) = (row.span.max(1), row.down.max(1));
@@ -1337,12 +1359,22 @@ impl State {
         }
         let text = std::mem::take(&mut self.text);
         let spans = normalise_spans(std::mem::take(&mut self.spans));
-        let style = self.block_style.clone();
+        let mut style = self.block_style.clone();
+        // Both are taken, whichever is set: a mark left standing would be
+        // read as belonging to the next block.
+        let said_small = std::mem::take(&mut self.said_small);
+        let said_plainly = std::mem::take(&mut self.said_plainly);
+        let small_print = said_small && !said_plainly;
         if std::mem::replace(&mut self.titling, false) {
             self.builder.set_title(&text);
             return;
         }
         if self.pre > 0 {
+            // A `<pre>` is drawn in a fixed-pitch face by everything that
+            // draws HTML, and what is written in one is written to that: a
+            // listing whose indents mean something, a table ruled with
+            // dashes. Set in the face of the text its columns fall apart.
+            style.fixed_pitch = true;
             self.builder
                 .push_rich(Block::Preformatted(text), RichBlock { spans, style });
             return;
@@ -1411,6 +1443,7 @@ impl State {
             self.builder
                 .push_rich(Block::Quote(text), RichBlock { spans, style });
         } else {
+            style.small_print = small_print;
             self.builder
                 .push_rich(Block::Paragraph(text), RichBlock { spans, style });
         }
@@ -3362,6 +3395,100 @@ mod tests {
                 .iter()
                 .any(|span| span.text.trim() == "1" && span.style.superscript),
             "{spans:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod small_print_tests {
+    use super::parse;
+    use crate::Block;
+
+    fn small_print(source: &str) -> Vec<(String, bool)> {
+        let document = parse(source);
+        document
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(at, block)| {
+                let Block::Paragraph(text) = block else {
+                    return None;
+                };
+                let small = document
+                    .rich
+                    .get(&at)
+                    .is_some_and(|rich| rich.style.small_print);
+                Some((text.clone(), small))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_paragraph_set_wholly_in_small_is_small_print_and_its_neighbours_are_not() {
+        let found = small_print(
+            "<p class=\"site\"><small>The Gazette</small></p>\
+             <p>The tide came in.</p>\
+             <p><small>Saved from <a href=\"https://example.org/a\">example.org/a</a></small></p>",
+        );
+        assert_eq!(
+            found,
+            [
+                ("The Gazette".to_owned(), true),
+                ("The tide came in.".to_owned(), false),
+                ("Saved from example.org/a".to_owned(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paragraph_with_a_few_small_words_in_it_is_ordinary_text() {
+        let found = small_print("<p>The tide came in <small>(twice)</small> that day.</p>");
+        assert_eq!(
+            found,
+            [("The tide came in (twice) that day.".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn small_words_in_a_table_cell_do_not_make_the_paragraph_after_the_table_small() {
+        let found = small_print(
+            "<table><tr><td><small>n = 12</small></td></tr></table><p>The tide came in.</p>",
+        );
+        assert_eq!(found, [("The tide came in.".to_owned(), false)]);
+    }
+}
+
+#[cfg(test)]
+mod fixed_pitch_tests {
+    use super::parse;
+    use crate::Block;
+
+    #[test]
+    fn a_listing_is_marked_to_be_set_in_fixed_pitch_and_the_text_around_it_is_not() {
+        let document = parse(
+            "<p>Lay the first course.</p>\
+             <pre><code>fn lay() {\n    level();\n}</code></pre>\
+             <p>Then the second.</p>",
+        );
+        let marked: Vec<(bool, bool)> = document
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(at, block)| {
+                (
+                    matches!(block, Block::Preformatted(_)),
+                    document
+                        .rich
+                        .get(&at)
+                        .is_some_and(|rich| rich.style.fixed_pitch),
+                )
+            })
+            .collect();
+        assert_eq!(marked, [(false, false), (true, true), (false, false)]);
+        assert_eq!(
+            document.blocks[1],
+            Block::Preformatted("fn lay() {\n    level();\n}".into()),
+            "with its line breaks and its indents"
         );
     }
 }

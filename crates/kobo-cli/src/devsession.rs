@@ -7,7 +7,8 @@
 //! * The stock reader's `ForceWifiOn` developer setting stops the reader
 //!   powering Wi-Fi down after its inactivity timer. This is a single line in
 //!   the reader's own settings file, is backed up before the first change, and
-//!   is fully reversible.
+//!   is fully reversible. Setup no longer turns it on: it is the owner's to
+//!   choose, here or from the Mac app.
 //!
 //! Neither mechanism touches a partition, the bootloader, the kernel, firmware,
 //! or any book, and neither is required for an application to run.
@@ -17,6 +18,20 @@ pub const READER_CONFIG: &str = "/mnt/onboard/.kobo/Kobo/Kobo eReader.conf";
 
 /// Path of the pristine backup taken before the first change.
 pub const READER_CONFIG_BACKUP: &str = "/mnt/onboard/.kobo/Kobo/Kobo eReader.conf.kobo-sdk-backup";
+
+/// The record an older `kobo setup` kept of the reader's Wi-Fi and sleep
+/// settings, as an absolute path on the reader.
+///
+/// The runtime and the next setup both put those settings back from it, so
+/// every change made here deletes it in the same step. Otherwise an owner who
+/// turned Wi-Fi always on here would find it turned off again at the next
+/// session, because the value they chose is the one setup once applied.
+pub const SETUP_RECORD_ON_READER: &str = "/mnt/onboard/.adds/cobalt/state/setup-settings-v1.json";
+
+/// The marker the runtime leaves once it has looked for settings an older
+/// setup forced without a record. Left here too, so a reader that never had
+/// that look does not take the owner's own choice for setup's.
+pub const SETUP_CHECKED_ON_READER: &str = "/mnt/onboard/.adds/cobalt/state/setup-settings-checked";
 
 /// Name of the wake lock this tool holds.
 pub const WAKE_LOCK_NAME: &str = "kobo-sdk-dev";
@@ -303,15 +318,16 @@ pub fn setting_script(setting: &Setting, switch: Switch) -> String {
         Switch::Off => (format!("grep -q '^{key}' \"$tmp\""), 1),
     };
     // A rewrite that changed nothing means the reader already holds the
-    // intended value, so there is nothing for a restart to pick up.
-    let marker = match switch {
-        Switch::On => format!(
-            "if [ \"$changed\" -gt 0 ]; then\n\
-             \x20 touch '{marker_path}'\n\
-             fi\n"
-        ),
-        Switch::Off => format!("rm -f '{marker_path}'\n"),
-    };
+    // intended value, so there is nothing for a restart to pick up. Turning
+    // a setting off is a change the running reader has not read either, so
+    // it marks a pending restart the same way: removing the marker instead
+    // made the status say it could not tell, and the window then had no
+    // reason to suggest the restart the change still needs.
+    let marker = format!(
+        "if [ \"$changed\" -gt 0 ]; then\n\
+         \x20 touch '{marker_path}'\n\
+         fi\n"
+    );
     // Removing a key is always allowed so recovery never depends on a probe.
     let support_gate = match switch {
         Switch::On => format!(
@@ -366,6 +382,8 @@ pub fn setting_script(setting: &Setting, switch: Switch) -> String {
          \x20 exit 1\n\
          fi\n\
          cat \"$tmp\" > \"$conf\"\n\
+         rm -f '{SETUP_RECORD_ON_READER}'\n\
+         mkdir -p \"$(dirname '{SETUP_CHECKED_ON_READER}')\" && : > '{SETUP_CHECKED_ON_READER}'\n\
          {marker}\
          sync\n\
          echo \"applied; changed_lines=$changed\"\n\
@@ -399,7 +417,7 @@ mod tests {
     use super::{
         restore_config_script, setting_script, status_script, wake_lock_renew_script,
         wake_lock_script, Setting, Switch, APPLIED_MARKER_PREFIX, READER_BINARIES, READER_CONFIG,
-        READER_CONFIG_BACKUP, WAKE_LOCK_NAME,
+        READER_CONFIG_BACKUP, SETUP_CHECKED_ON_READER, SETUP_RECORD_ON_READER, WAKE_LOCK_NAME,
     };
     use std::env;
     use std::fs;
@@ -414,6 +432,60 @@ mod tests {
         for wrong in ["ON", "true", "1", "", "enable"] {
             assert_eq!(Switch::parse(wrong), None);
         }
+    }
+
+    #[test]
+    fn the_setup_record_this_deletes_is_the_one_the_runtime_restores_from() {
+        assert_eq!(
+            std::path::Path::new(SETUP_RECORD_ON_READER),
+            std::path::Path::new("/mnt/onboard").join(kobod::reader_settings::SETUP_RECORD)
+        );
+        assert_eq!(
+            std::path::Path::new(SETUP_CHECKED_ON_READER),
+            std::path::Path::new("/mnt/onboard").join(kobod::reader_settings::SETUP_CHECKED)
+        );
+    }
+
+    #[test]
+    fn choosing_wifi_or_sleep_by_hand_deletes_the_setup_record_so_it_is_never_undone() {
+        let wifi_was_set_by_setup = "[DeveloperSettings]\nForceWifiOn=true\n";
+        for switch in [Switch::On, Switch::Off] {
+            // The harness holds every successful run to deleting the record,
+            // including one that changes no line because the owner chose the
+            // value setup had already written.
+            apply(switch, wifi_was_set_by_setup).expect("applied");
+        }
+        apply_setting(
+            &Setting::auto_sleep_minutes(90),
+            Switch::On,
+            "[PowerOptions]\nAutoSleepMinutes=90\n",
+            true,
+        )
+        .expect("applied");
+        apply_setting(
+            &Setting::auto_sleep_minutes(0),
+            Switch::Off,
+            "[PowerOptions]\nAutoSleepMinutes=90\n",
+            true,
+        )
+        .expect("applied");
+        for script in [
+            setting_script(&Setting::force_wifi_on(), Switch::On),
+            setting_script(&Setting::auto_sleep_minutes(0), Switch::Off),
+        ] {
+            let written = script.find("cat \"$tmp\" > \"$conf\"").expect("write");
+            let deleted = script
+                .find(&format!("rm -f '{SETUP_RECORD_ON_READER}'"))
+                .expect("the record is deleted");
+            assert!(written < deleted, "deleted only once the choice is written");
+        }
+    }
+
+    #[test]
+    fn the_wake_lock_is_the_one_the_runtime_will_not_sleep_through() {
+        // Sleeping in place steps aside while this lock is held, and finds it
+        // by this name.
+        assert_eq!(WAKE_LOCK_NAME, kobod::power::DEVELOPER_WAKE_LOCK);
     }
 
     #[test]
@@ -517,8 +589,16 @@ mod tests {
         // The backup constant starts with the config constant, so it has to be
         // substituted first or it would be rewritten twice.
         let marker = directory.join("wifi-applied");
+        // Every run starts on a reader an older setup left its record on.
+        let record = directory.join("setup-settings-v1.json");
+        fs::write(&record, "{}").expect("write setup record");
         let script = setting_script(setting, switch)
             .replace(&setting.marker(), marker.to_str().expect("utf-8 path"))
+            .replace(SETUP_RECORD_ON_READER, record.to_str().expect("utf-8 path"))
+            .replace(
+                SETUP_CHECKED_ON_READER,
+                directory.join("checked").to_str().expect("utf-8 path"),
+            )
             .replace(READER_BINARIES[0], reader.to_str().expect("utf-8 path"))
             .replace(
                 READER_BINARIES[1],
@@ -565,9 +645,10 @@ mod tests {
             );
         }
         let result = if status.success() {
+            // Either way: turning a setting off is as much a change the
+            // running reader has not read as turning it on.
             assert_eq!(
-                marker_present,
-                switch == Switch::On && changed_something,
+                marker_present, changed_something,
                 "the marker must record only a change the reader has not read yet"
             );
             assert_eq!(
@@ -575,10 +656,19 @@ mod tests {
                 original,
                 "the backup must be a pristine copy of the original"
             );
+            assert!(
+                !record.exists(),
+                "an owner's own choice must never be put back to what setup found"
+            );
+            assert!(
+                directory.join("checked").exists(),
+                "an owner's own choice must never be taken for what an older setup forced"
+            );
             Ok(fs::read_to_string(&config).expect("read settings"))
         } else {
             let unchanged = fs::read_to_string(&config).expect("read settings");
             assert_eq!(unchanged, original, "a rejected change must not be applied");
+            assert!(record.exists(), "a rejected change keeps the setup record");
             Err(format!("script exited with {status}"))
         };
         let _ = fs::remove_dir_all(&directory);

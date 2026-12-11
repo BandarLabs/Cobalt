@@ -57,6 +57,18 @@ fn a_working_application_is_stopped_when_every_candidate_is_working() {
     assert_eq!(coldest(&seen, 3), Some(1));
 }
 
+/// Ending the session takes every application down with it, so only the
+/// Settings that ships with the runtime may ask, and only for the button under
+/// a staged update. Any other caller is refused before the session can end.
+#[test]
+fn only_settings_may_end_the_session_and_return_to_the_reader() {
+    let leave = kobo_protocol::DeviceRequest::ReturnToReader;
+    assert!(super::system_request_allowed("settings", &leave));
+    for caller in ["launcher", "store", "books", "todo"] {
+        assert!(!super::system_request_allowed(caller, &leave), "{caller}");
+    }
+}
+
 #[test]
 fn platform_and_app_updates_have_separate_builtin_authorities() {
     use kobo_protocol::DeviceRequest;

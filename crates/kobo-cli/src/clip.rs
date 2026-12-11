@@ -25,11 +25,12 @@ usage: kobo clip URL [--sim | --device IP | --reader NAME] [--colour] [--no-pict
 Makes a web article into an EPUB, as a browser's reader mode shows it: the
 text, headings, lists, tables, code, and figures with their captions, with
 the menus, advertisements, share buttons and cookie notices left out. The
-first page names the site, the author and the date, and links back to the
-page. Pictures are fitted to the reader's screen and turned grey; --colour
-keeps their colour, and --no-pictures leaves them out. An arXiv abstract
-page becomes a book of the paper itself where arXiv serves the paper as a
-web page, and of the abstract with a note where it does not.
+story starts on the first page, under its headline with the site, the
+author and the date, and ends with a link back to the page. Pictures are
+fitted to the reader's screen and turned grey; --colour keeps their colour,
+and --no-pictures leaves them out. An arXiv abstract page becomes a book of
+the paper itself where arXiv serves the paper as a web page, and of the
+abstract with a note where it does not.
 
 The book goes to your Kobo's Articles shelf, the saved reader unless a
 target is named. A reader that is asleep or away gets it later: it waits on
@@ -38,6 +39,8 @@ background sending is on (kobo queue background on) or Cobalt is open. Sync
 on the reader's Articles shelf fetches it too, and so does the next clip that
 finds the reader awake. --later keeps it waiting without trying now. --out
 saves it to a file or folder on this computer instead and sends nothing.
+A page clipped again replaces the copy the reader has, under the same name,
+when anything in it changed, and leaves it alone when nothing did.
 
 kobo clip sync sends what is waiting now, books kept by kobo send among it.
 kobo queue lists what is waiting and removes what was sent by mistake.
@@ -91,9 +94,17 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         Some(("native-host", _)) => return super::clip_host::run(),
         Some(("install", rest)) => return super::clip_install::install(rest),
         Some(("uninstall", rest)) => return super::clip_install::uninstall(rest),
+        // Not in the usage: `kobo update` runs it with the new release.
+        Some(("refresh", _)) => return super::clip_install::refresh_installed().map(|_| ()),
         _ => {}
     }
     let notify = arguments.iter().any(|word| word == "--notify");
+    if notify {
+        // Only the Safari service passes --notify. A service installed by an
+        // earlier release keeps that release's script until it is written
+        // again, so it is brought up to this one for the next time.
+        let _ = super::clip_install::refresh_safari_service();
+    }
     let arguments: Vec<String> = arguments
         .iter()
         .filter(|word| *word != "--notify")
@@ -138,7 +149,11 @@ fn clip(arguments: &[String]) -> Result<String, String> {
         .as_deref()
         .map(|out| destination(Some(out)))
         .transpose()?;
-    let clipping = make(&request.source, &request.options)?;
+    let clipping = make(&request.source, &request.options).inspect_err(|why| {
+        if folder.is_none() {
+            note_failed(&request.source, why);
+        }
+    })?;
     let pictures = match clipping.pictures {
         1 => "1 picture".to_owned(),
         count => format!("{count} pictures"),
@@ -151,18 +166,30 @@ fn clip(arguments: &[String]) -> Result<String, String> {
             size(clipping.epub.len())
         )
     } else {
-        let article = article_of(&clipping);
+        let article = article_of(&clipping, Some(request.source.page()));
         let queue = delivery::queue_folder();
+        let serial = named_serial(&target)?;
         let landing = if request.later {
-            delivery::enqueue(&queue, &article)?;
+            delivery::enqueue(&queue, &article, serial.as_deref())?;
             delivery::Landing::Waiting { why: String::new() }
         } else {
-            delivery::send_now(&queue, &article, reader_for(&target))?
+            delivery::send_now(&queue, &article, reader_for(&target), serial.as_deref())?
         };
         match landing {
-            delivery::Landing::Landed { also, already, .. } => {
+            delivery::Landing::Landed {
+                also,
+                already,
+                updated,
+                ..
+            } => {
                 let mut said = if already {
                     format!("Already on your Kobo: {}.", clipping.title)
+                } else if updated {
+                    format!(
+                        "Updated on your Kobo: {} ({pictures}, {}).",
+                        clipping.title,
+                        size(clipping.epub.len())
+                    )
                 } else {
                     format!(
                         "Landed on your Kobo: {} ({pictures}, {}).",
@@ -190,14 +217,45 @@ fn clip(arguments: &[String]) -> Result<String, String> {
     Ok(said)
 }
 
-/// The clipped book as the queue and the reader take it.
-pub(crate) fn article_of(clipping: &kobo_article::Clipping) -> delivery::Article {
+/// The clipped book as the queue and the reader take it, with the page it
+/// came from.
+pub(crate) fn article_of(
+    clipping: &kobo_article::Clipping,
+    url: Option<&str>,
+) -> delivery::Article {
     delivery::Article {
         title: clipping.title.clone(),
         site: clipping.site.clone(),
         file_name: clipping.file_name.clone(),
         epub: clipping.epub.clone(),
+        url: url.map(str::to_owned),
     }
+}
+
+impl Source {
+    /// The page this source came from.
+    pub(crate) fn page(&self) -> &str {
+        match self {
+            Self::Address(address) => address,
+            Self::File { url, .. } | Self::Html { url, .. } | Self::Selection { url, .. } => url,
+        }
+    }
+}
+
+/// Writes a page that could not be made into a book, or not sent, into the
+/// history, so the Send page says what became of it where the browser said
+/// nothing.
+pub(crate) fn note_failed(source: &Source, why: &str) {
+    use super::sent_history::{record, Entry, Outcome};
+    let page = source.page();
+    let mut failed = Entry::now(
+        &super::sent_history::host_and_path(page),
+        "article",
+        Outcome::Failed,
+    );
+    failed.url = Some(page.to_owned());
+    failed.note = Some(why.to_owned());
+    record(&delivery::queue_folder(), &failed);
 }
 
 /// Reads the page and makes the book.
@@ -218,10 +276,204 @@ pub(crate) fn make(
             eprintln!("Fetching {address}");
             // Read against wherever the address redirected to, so the page's
             // pictures and links resolve as they did in the browser.
-            kobo_article::clip_address(address, &fetch, options)
+            match kobo_article::clip_address(address, &fetch, options) {
+                Err(refusal) if a_browser_may_help(&refusal) => match page_in_a_browser(address) {
+                    None => Err(refusal),
+                    Some(Err(why)) => {
+                        eprintln!("The page could not be loaded as a browser would: {why}");
+                        Err(refusal)
+                    }
+                    Some(Ok((html, page))) => {
+                        kobo_article::clip_rendered(&html, &page, &fetch, options)
+                    }
+                },
+                Ok(downloaded) if is_thin(&downloaded) => match page_in_a_browser(address) {
+                    Some(Ok((html, page))) => Ok(fuller(
+                        downloaded,
+                        kobo_article::clip_rendered(&html, &page, &fetch, options).ok(),
+                    )),
+                    _ => Ok(downloaded),
+                },
+                answer => answer,
+            }
         }
     }
     .map_err(|refusal| said_of(&refusal))
+}
+
+/// Whether a browser might get the article where a download did not.
+///
+/// A page that fills itself in with scripts arrives as an empty frame, so
+/// it reads as no article, or as one that is mostly menus. A check for
+/// people, or a site that refuses or fails anything that is not a browser,
+/// is the same page kept from a download. A metered site may send a
+/// download the opening of its story and fill in the rest with its script
+/// for a reader it lets in, so a story behind a paywall is asked for again
+/// too. A computer that is offline, or an address that is not a web page, a
+/// browser cannot help with.
+fn a_browser_may_help(refusal: &kobo_article::Refusal) -> bool {
+    use kobo_article::Refusal;
+    match refusal {
+        Refusal::NotAnArticle | Refusal::MostlyLeftOut | Refusal::Blocked | Refusal::Paywalled => {
+            true
+        }
+        Refusal::Unreachable(why) => !why.contains("offline"),
+        _ => false,
+    }
+}
+
+/// The fewest letters a downloaded article may hold before the browser is
+/// asked for the page as well: about two short paragraphs.
+///
+/// A page that fills itself in with scripts can still hand a download a
+/// little text: a stand-in, a teaser, the first paragraph of a story whose
+/// rest arrives later. The extractor finds that and makes a book of it, and
+/// nothing in the book says the rest is missing. A real article is nearly
+/// always longer than this, so a shorter one is checked against the page a
+/// browser shows, which costs a few seconds and only for short pages.
+const THIN_LETTERS: usize = 600;
+
+/// Whether a downloaded article is short enough to be checked against the
+/// page a browser shows, by [`THIN_LETTERS`].
+fn is_thin(clipping: &kobo_article::Clipping) -> bool {
+    clipping.letters < THIN_LETTERS
+}
+
+/// The book of the two that holds more of the article: the browser's when
+/// it holds clearly more, so a page that merely loads slower in a browser
+/// does not swap one book for an equal one, and the download's otherwise.
+fn fuller(
+    downloaded: kobo_article::Clipping,
+    rendered: Option<kobo_article::Clipping>,
+) -> kobo_article::Clipping {
+    match rendered {
+        Some(rendered) if rendered.letters > downloaded.letters + downloaded.letters / 2 => {
+            rendered
+        }
+        _ => downloaded,
+    }
+}
+
+/// How long the page is given to load in the browser, beyond the app's own
+/// thirty seconds, before it is given up.
+const BROWSER_SECONDS: u64 = 45;
+
+/// The page as this computer's own browser engine shows it, and the address
+/// it ended at, when there is a browser to ask.
+///
+/// On a Mac that is the Cobalt app installed beside this program, which
+/// loads the page in `WebKit` with nothing shown and nothing kept. Elsewhere,
+/// or with no app, there is none, and the download's own answer stands.
+fn page_in_a_browser(address: &str) -> Option<Result<(String, String), String>> {
+    let reader = page_reader()?;
+    eprintln!("Loading it the way a browser would");
+    let out = std::env::temp_dir().join(format!("kobo-page-{}.html", std::process::id()));
+    let _ = fs::remove_file(&out);
+    let answer = run_page_reader(&reader, address, &out).and_then(|said| {
+        let (ended_at, status) = page_reader_answer(&said);
+        match status {
+            Some(code) if is_missing(code) => Err(format!(
+                "the site answers that there is no page at this address ({code})"
+            )),
+            _ => Ok(ended_at),
+        }
+    });
+    let page = answer.and_then(|ended_at| {
+        let bytes =
+            fs::read(&out).map_err(|error| format!("its page could not be read: {error}"))?;
+        let html = String::from_utf8_lossy(&bytes).into_owned();
+        let ended_at = if ended_at.is_empty() {
+            address.to_owned()
+        } else {
+            ended_at
+        };
+        Ok((html, ended_at))
+    });
+    let _ = fs::remove_file(&out);
+    Some(page)
+}
+
+/// The address a page ended at and the HTTP status it came with, from what
+/// the page reader printed: the address on its first line, and `status N`
+/// on a later one. An app from before the status was printed says only the
+/// address, and its page is taken as it always was.
+fn page_reader_answer(said: &str) -> (String, Option<u16>) {
+    let mut lines = said.lines().map(str::trim);
+    let ended_at = lines.next().unwrap_or_default().to_owned();
+    let status = lines.find_map(|line| line.strip_prefix("status ")?.trim().parse().ok());
+    (ended_at, status)
+}
+
+/// Whether a status says the page is not there: not found, or gone for good.
+///
+/// A browser draws the site's own "page not found" page as readily as an
+/// article, and that page has a headline and a paragraph, so it was cut into
+/// a book that said only that the page was missing. Other errors are left
+/// alone: a site that refuses anything but a browser, or that sends its
+/// check for people with an error status, still has the article behind it.
+fn is_missing(status: u16) -> bool {
+    matches!(status, 404 | 410)
+}
+
+/// The program that loads a page as a browser would, when there is one.
+fn page_reader() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("KOBO_PAGE_READER") {
+        return Some(PathBuf::from(path));
+    }
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let program = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let app = program.parent()?.join("Cobalt.app/Contents/MacOS/Cobalt");
+    app.is_file().then_some(app)
+}
+
+/// Runs the page reader and answers the address the page ended at.
+fn run_page_reader(reader: &Path, address: &str, out: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(reader)
+        .arg("--read-page")
+        .arg(address)
+        .arg("--out")
+        .arg(out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("the app could not be started: {error}"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(BROWSER_SECONDS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("the page took too long to load".to_owned());
+            }
+            Err(error) => return Err(format!("the app stopped answering: {error}")),
+        }
+    };
+    let mut said = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut said);
+    }
+    if status.success() {
+        return Ok(said.trim().to_owned());
+    }
+    let mut why = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut why);
+    }
+    let why = why.trim();
+    Err(if why.is_empty() {
+        "the page did not load".to_owned()
+    } else {
+        why.to_owned()
+    })
 }
 
 /// A refusal in the clipper's words, with the way forward when there is one.
@@ -231,10 +483,18 @@ pub(crate) fn make(
 /// file as it is. Saying only what the link was not left them to find that
 /// out.
 fn said_of(refusal: &kobo_article::Refusal) -> String {
+    use kobo_article::Refusal;
     match refusal {
-        kobo_article::Refusal::NotAWebPage("a PDF" | "an archive") => {
+        Refusal::NotAWebPage("a PDF" | "an archive") => {
             format!("{refusal} Save the file, then send it with kobo send FILE.")
         }
+        // A browser that shows the page can send what it shows, which no
+        // download here could get: a subscriber's browser shows the whole
+        // of a story behind a paywall.
+        Refusal::Blocked | Refusal::NotAnArticle | Refusal::Paywalled => format!(
+            "{refusal} Open it in Chrome, Edge, Brave or Firefox and use Send to Kobo there, \
+             which sends the page as you see it."
+        ),
         _ => refusal.to_string(),
     }
 }
@@ -254,6 +514,23 @@ const NO_READER: &str =
 /// The reader to send to, found without waiting for it to be woken: a
 /// reader that is asleep is the article waiting for later, not a minute of
 /// someone looking at a browser notification.
+/// The serial of the saved reader `--reader` named, which a clip that has
+/// to wait is kept for.
+///
+/// Only a saved name has one without asking the reader. An address or the
+/// simulator is a reader for this invocation only, and a clip with no
+/// target goes to whichever reader syncs next, as it always has.
+fn named_serial(target: &super::targets::TargetArgs) -> Result<Option<String>, String> {
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let super::targets::Target::Nickname(name) = target.resolve()? else {
+        return Ok(None);
+    };
+    let store = super::readers::Store::load(&super::readers::store_path())?;
+    Ok(store.find(&name).map(|saved| saved.serial.clone()))
+}
+
 pub(crate) fn reader_for(target: &super::targets::TargetArgs) -> Result<delivery::Reader, String> {
     use super::targets::{DefaultReader, Target};
     let saved = |name: &str| {
@@ -376,10 +653,13 @@ fn sync(arguments: &[String]) -> Result<(), String> {
         }
     }
     if owed > 0 {
-        let reason = report.problem.as_deref().unwrap_or(
+        let short = if report.unconfirmed > 0 {
+            delivery::UNCONFIRMED
+        } else {
             "There was not the time for the larger books in one sync; kobo queue send takes \
-             as long as they need.",
-        );
+             as long as they need."
+        };
+        let reason = report.problem.as_deref().unwrap_or(short);
         return Err(format!(
             "{owed} still waiting for {}. {reason}",
             reader.label()
@@ -624,6 +904,28 @@ fn size(bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_page_reader_answer_is_read_with_and_without_a_status() {
+        assert_eq!(
+            super::page_reader_answer("https://example.org/a\nstatus 404\n"),
+            ("https://example.org/a".to_owned(), Some(404))
+        );
+        assert_eq!(
+            super::page_reader_answer("https://example.org/a\n"),
+            ("https://example.org/a".to_owned(), None)
+        );
+        assert_eq!(super::page_reader_answer(""), (String::new(), None));
+    }
+
+    #[test]
+    fn only_not_found_and_gone_count_as_a_missing_page() {
+        assert!(super::is_missing(404));
+        assert!(super::is_missing(410));
+        for code in [200, 301, 403, 429, 503] {
+            assert!(!super::is_missing(code), "{code}");
+        }
+    }
+
     use super::*;
 
     fn words(line: &str) -> Vec<String> {
@@ -764,5 +1066,43 @@ mod tests {
             destination(Some(Path::new("out.EPUB"))).expect("an epub"),
             Destination::Named(PathBuf::from("out.EPUB"))
         );
+    }
+
+    fn clipping(title: &str, letters: usize) -> kobo_article::Clipping {
+        kobo_article::Clipping {
+            title: title.to_owned(),
+            site: None,
+            file_name: format!("{title}.epub"),
+            epub: Vec::new(),
+            pictures: 0,
+            letters,
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_short_download_is_checked_against_the_browser_and_a_long_one_is_not() {
+        assert!(is_thin(&clipping("stand-in", 1)));
+        assert!(is_thin(&clipping("teaser", THIN_LETTERS - 1)));
+        assert!(!is_thin(&clipping("story", THIN_LETTERS)));
+    }
+
+    #[test]
+    fn the_browser_book_is_kept_only_when_it_holds_clearly_more() {
+        let kept = |downloaded: usize, rendered: Option<usize>| {
+            fuller(
+                clipping("downloaded", downloaded),
+                rendered.map(|letters| clipping("rendered", letters)),
+            )
+            .title
+        };
+        // The page that sent one invisible letter for a whole essay.
+        assert_eq!(kept(1, Some(6_800)), "rendered");
+        assert_eq!(kept(400, Some(601)), "rendered");
+        // A browser that saw the same short post, or a little more of it.
+        assert_eq!(kept(400, Some(400)), "downloaded");
+        assert_eq!(kept(400, Some(600)), "downloaded");
+        // A browser that could not make a book at all.
+        assert_eq!(kept(400, None), "downloaded");
     }
 }

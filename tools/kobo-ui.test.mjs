@@ -13,6 +13,7 @@ import {
   appFacts,
   appStanding,
   browserStep,
+  browserState,
   chosenReader,
   elapsed,
   failure,
@@ -603,6 +604,16 @@ test("a browser's one step is split into what to do, what to pick and what to kn
     "C:\\Users\\me\\.config\\kobo\\clip\\extension",
   ]);
   assert.deepEqual(browserStep("", "Chrome"), { instruction: "", paths: [], notes: [] });
+});
+
+test("a browser is set up once the extension has reached kobo, and a step short before", () => {
+  const step = browserStep("Chrome: open chrome://extensions and pick\n  /Users/me/.config/kobo/clip/extension", "Chrome");
+  assert.equal(browserState({ set_up: false }, step), "Not set up");
+  assert.equal(browserState({ set_up: true }, step), "One step left");
+  assert.equal(browserState({ set_up: true, contacted: false }, step), "One step left");
+  assert.equal(browserState({ set_up: true, contacted: true }, step), "Set up");
+  // Safari's step is how to use it, with nothing left to do.
+  assert.equal(browserState({ set_up: true }, browserStep("Safari: right-click a link.", "Safari")), "Set up");
 });
 
 test("a size reads the way a person says it", () => {

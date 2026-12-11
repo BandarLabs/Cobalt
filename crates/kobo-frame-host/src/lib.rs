@@ -554,6 +554,40 @@ fn decode(path: &Path, bytes: &[u8]) -> Result<DynamicImage, String> {
     Ok(image)
 }
 
+/// `bytes`, a photo read from `path`, made small enough for a reader to
+/// decode: turned the way the camera held it, shrunk so its long side is at
+/// most `longest`, and saved as a JPEG. Any shape is kept; the reader crops
+/// or borders it for its own panel when the picture is chosen.
+///
+/// For the sleep wallpaper, which the reader prepares itself because the
+/// owner chooses there how it meets the panel. A phone photo is too large
+/// for the reader's own decoder, which is bounded by its memory.
+///
+/// # Errors
+///
+/// Returns an error when the photo cannot be read or is larger than Frame
+/// decodes.
+pub fn picture_for_reader(path: &Path, bytes: &[u8], longest: u32) -> Result<Vec<u8>, String> {
+    let image = decode(path, bytes)?;
+    let (width, height) = (image.width(), image.height());
+    let image = if width.max(height) > longest {
+        image.resize(longest, longest, FilterType::Lanczos3)
+    } else {
+        image
+    };
+    let colour = image.to_rgb8();
+    let mut encoded = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, COLOUR_JPEG_QUALITY)
+        .write_image(
+            colour.as_raw(),
+            colour.width(),
+            colour.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|error| format!("encode {}: {error}", path.display()))?;
+    Ok(encoded)
+}
+
 /// When the camera says the photo was taken, as seconds since the epoch.
 ///
 /// The image decoder already finds the Exif block in a JPEG's APP1 segment,

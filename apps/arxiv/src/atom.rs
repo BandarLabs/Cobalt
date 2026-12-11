@@ -12,6 +12,7 @@
 //! entry it is inside. A feed of a hundred papers is a few hundred kilobytes,
 //! and this runs inside a lifecycle callback with a 250 ms deadline over it.
 
+use crate::tex::untex;
 use kobo_xml::{scan, split_name, Event};
 
 /// One paper, as far as the feed describes it.
@@ -238,15 +239,15 @@ pub fn parse(input: &str) -> Results {
                     // before the first entry. Those describe the query, not a
                     // paper, so only what is inside an entry is taken.
                     Field::Id if in_entry => paper.id = identifier(&text),
-                    Field::Title if in_entry => paper.title = dashes(&text),
-                    Field::Summary if in_entry => paper.summary = dashes(&text),
+                    Field::Title if in_entry => paper.title = dashes(&untex(&text)),
+                    Field::Summary if in_entry => paper.summary = dashes(&untex(&text)),
                     Field::Name if in_entry && in_author && !text.is_empty() => {
-                        paper.authors.push(text);
+                        paper.authors.push(untex(&text));
                     }
                     Field::Published if in_entry => paper.published = day(&text),
                     Field::Updated if in_entry => paper.updated = day(&text),
-                    Field::Comment if in_entry => paper.comment = text,
-                    Field::Journal if in_entry => paper.journal = text,
+                    Field::Comment if in_entry => paper.comment = untex(&text),
+                    Field::Journal if in_entry => paper.journal = untex(&text),
                     Field::Total if !in_entry => results.total = text.parse().unwrap_or_default(),
                     _ => {}
                 }

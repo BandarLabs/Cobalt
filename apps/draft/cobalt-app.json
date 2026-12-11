@@ -4,9 +4,9 @@
   "short_label": "Draft",
   "summary": "Write on a quiet page with a Bluetooth keyboard or the keys on the panel.",
   "page_description": "A page to write on with a Bluetooth keyboard or the keys on the panel, upright or sideways. Drafts are kept as you type and copy to your computer as plain text.",
-  "version": "0.1.0",
-  "minimum_cobalt_version": "0.3.50",
-  "release_notes": "First release: a page to write on with a Bluetooth keyboard or the keys on the panel, upright or sideways, with drafts that copy to your computer.",
+  "version": "0.2.0",
+  "minimum_cobalt_version": "0.3.56",
+  "release_notes": "Rename a draft from its menu on the list, and lay a sideways page on its other side.",
   "glyph": "note",
   "capabilities": [
     "bluetooth-control"

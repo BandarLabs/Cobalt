@@ -1,0 +1,51 @@
+<!--
+title: Read your Obsidian notes on a Kobo
+description: Read your Obsidian notes offline on a Kobo with Vault, and keep them current with Sync, the Syncthing app.
+order: 90
+apps: vault, syncthing
+readers: Not yet tried on a reader. Checked in the simulator.
+-->
+<p>Vault is a read-only reader for your Obsidian notes. It works offline. You can browse folders, filter by tag, see recent notes and search every note's text. Wiki links such as <code>[[Note]]</code> open the note they name when it is on the reader, and <strong>Links</strong> in a note's top bar lists the notes that link to it.</p>
+<p>There are two ways to get notes onto the reader. You can push them from your computer when you choose, or let Sync bring them over with Syncthing.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo with Cobalt installed, set up once over USB with <code>kobo setup</code>.</li>
+  <li>The Vault app, and for syncing the Sync app, from the Store on the reader.</li>
+  <li>For syncing, Syncthing on your computer, installed with its package manager.</li>
+</ul>
+
+<shot src="vault/note.png">A note, with its links and tags</shot>
+<shot src="vault/backlinks.png">The notes that link to it</shot>
+
+<h2>Push notes by hand</h2>
+<p>Send your vault folder, here <code>~/Notes</code>:</p>
+<pre><code>kobo vault push ~/Notes</code></pre>
+<p>Push again whenever your notes change. Only changed notes are sent, and a renamed note keeps its place. A push adds to what is on the reader. <code>--replace</code> makes the reader hold exactly this folder, and <code>--exclude TEXT</code> skips matching files. <code>kobo vault plan ~/Notes</code> shows what a push would change.</p>
+
+<h2>Keep notes current with Sync</h2>
+<ol>
+  <li>With the reader awake on Wi-Fi, pair your notes folder with the reader's <code>vault</code> folder. The first time, the reader downloads the Syncthing engine.</li>
+  <li>Start your computer's side of Sync and leave it running.</li>
+  <li>On the reader, open Sync and turn on the <strong>Sync</strong> switch. The first sync starts at once and takes up to five minutes.</li>
+</ol>
+<pre><code>kobo sync setup ~/Notes --folder vault
+kobo sync run</code></pre>
+<p>Notes in <code>vault</code> then open in Vault. They appear the next time you come back to Vault.</p>
+<p>Your computer packs the notes into a package under <code>~/.config/kobo/syncthing</code>, and that package is what syncs. Nothing is written into your notes folder, so Obsidian sees only your own notes. To send edits made while <code>kobo sync run</code> is already running:</p>
+<pre><code>kobo sync publish --folder vault</code></pre>
+
+<shot src="syncthing.png">Sync, with the folders it keeps current</shot>
+
+<h2>How syncing runs</h2>
+<ul>
+  <li><strong>Sync now</strong> sends and receives for up to five minutes.</li>
+  <li>A schedule, every hour, every 4 hours or once a day, syncs while Cobalt is open on Wi-Fi.</li>
+  <li>The reader cannot yet wake from sleep to sync. A schedule missed while it slept runs the next time Cobalt opens.</li>
+  <li>Notes only come to the Kobo. Changes made on the Kobo never go back, and deletions are not carried over.</li>
+  <li><code>kobo sync status</code> shows each folder, and <code>kobo sync stop</code> stops your computer's side.</li>
+</ul>
+<p>Vault is for reading. Make edits in Obsidian on your computer, and push or sync again.</p>
+
+<h2>What has not been tried yet</h2>
+<p>Vault and Sync have been checked in the simulator. A sync from a computer to a reader, and reading the synced notes in Vault on one, have not been recorded yet. If you try it, report it in the community.</p>

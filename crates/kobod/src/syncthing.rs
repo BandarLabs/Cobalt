@@ -15,7 +15,15 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const APP_STATE: &str = "/mnt/onboard/.adds/cobalt/state/syncthing";
-const HOME: &str = "/var/lib/cobalt/syncthing";
+/// The engine's identity, peers, key and index, beside Tailscale's home.
+///
+/// Not under `/var/lib`, where this began. The firmware mounts a sixteen
+/// kilobyte RAM disk there at every start, so the reader came up after each
+/// restart with a new device identity and no peers, unpaired from every
+/// computer it had been paired with, and the engine's index never fitted in
+/// it in the first place. `/usr/local` is on the flash, is not exported over
+/// USB, and a firmware update writes only the files it carries.
+const HOME: &str = "/usr/local/cobalt/syncthing";
 /// Left in the engine's home by a session that is ending, so the window it
 /// started, running in a process of its own, ends with it.
 const STOP: &str = "stop-window";

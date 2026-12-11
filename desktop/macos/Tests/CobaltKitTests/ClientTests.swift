@@ -188,6 +188,22 @@ struct ClientTests {
         #expect(bodies[1] == ["upload": 7, "to": "panels", "replace": true, "reader": "kobo"])
         #expect(bodies[2] == ["url": "https://example.org/a?b=c"])
     }
+
+    @Test("The Wi-Fi setting names a reader only when one is given, and a setting that could not be read stays unknown")
+    func wifiSetting() async throws {
+        let stage = StandIn.stage { _ in .json(200, #"{"on": null, "supported": true, "pending_restart": null}"#) }
+        defer { stage.close() }
+        let client = stage.client()
+        let read = try await client.readerWifi(nil)
+        #expect(read == ReaderWifi(on: nil, supported: true, pendingRestart: nil))
+        _ = try await client.readerWifi("attic")
+        _ = try await client.setReaderWifi(false, reader: nil)
+        #expect(stage.asked[0].query.isEmpty)
+        #expect(stage.asked[1].query == ["reader": "attic"])
+        #expect(stage.asked[2].route == "POST /api/reader/wifi/set")
+        let body = try JSONSerialization.jsonObject(with: stage.asked[2].body) as? [String: AnyHashable]
+        #expect(body == ["on": false])
+    }
 }
 
 @Suite("Being handed a server")

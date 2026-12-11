@@ -11,6 +11,8 @@
 //! takes the reader's memory and, on a device with no swap and no fan, the
 //! reader with it.
 
+pub mod sleep;
+
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, RgbImage};

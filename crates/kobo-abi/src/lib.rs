@@ -76,6 +76,50 @@ pub fn set_nonblocking(fd: &impl AsRawFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Waits until this open file holds the exclusive advisory lock on what it
+/// names, and keeps it until the file is closed.
+///
+/// Two programs on the reader write its installed applications: the session
+/// that is running, and the one a computer starts over SSH to install an app
+/// from the Mac. A lock inside one process does nothing for the other, and
+/// the kernel's lock is the one both can see. It is released when the file
+/// is closed, including when its holder dies, so a lock can never be left
+/// behind by a program that crashed.
+///
+/// # Errors
+///
+/// Returns the kernel's error, notably when the filesystem keeps no locks.
+#[cfg(unix)]
+pub fn lock_exclusive(file: &File) -> io::Result<()> {
+    loop {
+        // SAFETY: flock takes the borrowed live descriptor and an integer
+        // operation, and keeps no pointer.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// Windows has no `flock`, and nothing on Windows writes a reader's
+/// applications from two processes at once, so the lock is said to be
+/// unavailable and the caller goes on without it.
+///
+/// # Errors
+///
+/// Always, as unsupported.
+#[cfg(windows)]
+pub fn lock_exclusive(file: &File) -> io::Result<()> {
+    let _ = file;
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "advisory file locks are not used on Windows",
+    ))
+}
+
 /// The account's home directory, where the host tools keep keys, readers and
 /// configuration.
 ///
@@ -354,6 +398,35 @@ fn value_ioctl(file: &File, request: u64, value: c_int) -> io::Result<()> {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+/// The board-control device on Kobo's i.MX and Allwinner readers.
+///
+/// Their Wi-Fi chip has no power node of its own the way the `MediaTek` chip
+/// does. Its supply is switched either by loading and unloading a small
+/// kernel module or, on boards that ship without that module, through this
+/// device. Sleeping in place needs the supply off, because a chip left
+/// powered either refuses the suspend or wakes the reader from it.
+#[cfg(feature = "device-write")]
+pub mod ntx_io {
+    use super::{c_int, io, File};
+
+    /// Where the device is.
+    pub const PATH: &str = "/dev/ntx_io";
+
+    /// The request that switches the Wi-Fi chip's supply. Not an encoded
+    /// request number: the vendor driver switches on the bare number and
+    /// takes the state by value.
+    const WIFI_POWER: u64 = 208;
+
+    /// Switches the Wi-Fi chip's supply on or off.
+    ///
+    /// # Errors
+    ///
+    /// Returns the kernel's error when the device refuses the request.
+    pub fn set_wifi_power(device: &File, on: bool) -> io::Result<()> {
+        super::value_ioctl(device, WIFI_POWER, c_int::from(on))
     }
 }
 
@@ -2659,6 +2732,16 @@ pub mod pty {
     /// faster than the panel can consume it.
     const CHUNK: usize = 4096;
 
+    /// How many chunks may wait to be consumed, a megabyte of output.
+    ///
+    /// Past that the reading thread waits, the terminal fills, and the
+    /// program waits in its own write, as it does on any terminal nobody is
+    /// reading. The channel had no limit, and a reader that rests with a
+    /// terminal open consumes nothing for as long as it rests: a program
+    /// left printing overnight would have had all of it kept in memory on a
+    /// reader with half a gigabyte.
+    const WAITING_CHUNKS: usize = 256;
+
     /// A running program with a terminal attached.
     ///
     /// Output arrives on a channel rather than being polled, so a caller
@@ -2761,7 +2844,7 @@ pub mod pty {
             // reporting that the program has finished.
             drop(slave);
 
-            let (sender, output) = mpsc::channel();
+            let (sender, output) = mpsc::sync_channel(WAITING_CHUNKS);
             let mut reader = master.try_clone()?;
             thread::spawn(move || {
                 let mut buffer = [0u8; CHUNK];

@@ -2683,6 +2683,119 @@ fn a_menu_is_exactly_as_tall_as_the_buttons_it_was_measured_as() {
     )));
 }
 
+/// A page's dots menu, as a terminal or a book offers it, on a reading screen
+/// whose prose is set two steps larger than the interface around it.
+fn reading_page_menu() -> Screen {
+    let item = |id: u32, action: u32, label: &str| Node::Button {
+        id: NodeId(id),
+        action: ActionId(action),
+        label: label.to_owned(),
+        state: ControlState::Enabled,
+        emphasis: Emphasis::Normal,
+    };
+    Screen::new(1, vec![item(1, 5, "More")])
+        .with_reading(true)
+        .with_text_scale(Some(TextScale::STEPS[8]))
+        .with_overlay(Overlay::popover(
+            NodeId(40),
+            ActionId(5),
+            vec![
+                item(41, 6, "Turn upright"),
+                item(42, 7, "Turn the other way"),
+                item(43, 8, "Text size"),
+                item(44, 9, "Colours"),
+                item(45, 10, "Pairing"),
+            ],
+        ))
+}
+
+#[test]
+fn a_menu_on_a_reading_page_is_measured_in_the_face_and_size_it_is_drawn_in() {
+    let screen = reading_page_menu();
+    for (panel, upright) in PANELS {
+        for metrics in [upright, upright.oriented(Orientation::Landscape)] {
+            let label = format!("{panel} {}x{}", metrics.width, metrics.height);
+            let chrome = Chrome::default();
+            let layout = screen.layout_with(&metrics, &chrome);
+            let frame = layout
+                .nodes
+                .iter()
+                .find(|node| node.kind == LayoutKind::Overlay)
+                .expect("the popover")
+                .rect;
+            assert!(
+                frame.x >= 0
+                    && frame.y >= 0
+                    && frame.x + frame.width <= metrics.width
+                    && frame.y + frame.height <= metrics.height,
+                "{label}: the menu at {frame:?} leaves the panel"
+            );
+            let titles: Vec<_> = layout
+                .nodes
+                .iter()
+                .filter(|node| node.kind == LayoutKind::RowTitle)
+                .collect();
+            assert_eq!(titles.len(), 5, "{label}: every choice is a row");
+            // Measured as the painter draws a row's words: the book's face, at
+            // the page's own size.
+            with_reading_scale(TextScale::STEPS[8], || {
+                for title in &titles {
+                    for line in &title.text_lines {
+                        let wide = measure_text_in(line, FontSize::Body, Face::Reading).0;
+                        assert!(
+                            wide <= title.rect.width,
+                            "{label}: {line:?} is {wide} wide in a row of {}",
+                            title.rect.width
+                        );
+                        assert!(
+                            title.rect.x + wide <= frame.x + frame.width,
+                            "{label}: {line:?} runs past the menu's edge"
+                        );
+                    }
+                    let tall = FontSize::Body.line_height_in(Face::Reading)
+                        * i32::try_from(title.text_lines.len()).expect("a count");
+                    assert!(
+                        tall <= title.rect.height,
+                        "{label}: {:?} is taller than its row",
+                        title.text_lines
+                    );
+                }
+            });
+            assert!(
+                screen.diagnostics(&metrics, &chrome).issues.is_empty(),
+                "{label}: {:?}",
+                screen.diagnostics(&metrics, &chrome).issues
+            );
+        }
+    }
+}
+
+#[test]
+fn a_menu_off_a_reading_page_is_laid_out_exactly_as_before() {
+    // The same menu in the interface's face: every row where its button was
+    // measured, so a menu on any other screen is the menu it always was.
+    let layout =
+        menu_popover(ControlState::Enabled).layout_with(&CLARA_BW_METRICS, &Chrome::default());
+    let buttons =
+        menu_popover(ControlState::Disabled).layout_with(&CLARA_BW_METRICS, &Chrome::default());
+    let rows: Vec<Rect> = layout
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, LayoutKind::Row(_)))
+        .map(|node| node.rect)
+        .collect();
+    let measured: Vec<Rect> = buttons
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, LayoutKind::Button(ActionId(6..=8), _, _)))
+        .map(|node| node.rect)
+        .collect();
+    assert_eq!(rows.len(), 3);
+    for (row, button) in rows.iter().zip(&measured) {
+        assert_eq!((row.y, row.height), (button.y, button.height));
+    }
+}
+
 #[test]
 fn an_overlay_with_nothing_to_point_at_is_still_shown() {
     // Naming an anchor that is not on the screen is an application bug.

@@ -150,6 +150,14 @@ public enum Advice {
     }
 
     /// A size as a person reads it.
+    /// The Last backup fact: when and how much, or Never.
+    public static func lastBackup(_ backup: ReaderBackup?) -> String {
+        guard let backup else { return "Never" }
+        let size = fileSize(backup.bytes)
+        guard let taken = ISO8601DateFormatter().date(from: backup.taken) else { return size }
+        return "\(taken.formatted(date: .abbreviated, time: .shortened)), \(size)"
+    }
+
     public static func fileSize(_ bytes: Int64?) -> String {
         guard let bytes, bytes >= 0 else { return "" }
         if bytes < 1000 { return "\(bytes) bytes" }
@@ -254,6 +262,21 @@ public enum Advice {
     /// The facts under a waiting thing's name: what it is, how large, where
     /// it came from, which reader it is for when that is not the only one,
     /// and how long it has waited. Only what is known is said.
+    /// The line under something in the sent history: what it was, where
+    /// from, and when, or that it was not sent.
+    public static func sentFacts(_ item: SentItem, now: Date) -> String {
+        var facts: [String] = []
+        if item.failed {
+            facts.append("Not sent")
+        } else {
+            facts.append(item.kind == "book" ? "Book" : "Article")
+            if let site = item.site, !site.isEmpty { facts.append(site) }
+        }
+        let age = age(since: item.at, now: now)
+        if !age.isEmpty { facts.append(age) }
+        return facts.joined(separator: " · ")
+    }
+
     public static func waitingFacts(_ item: WaitingItem, readers: Int, now: Date) -> String {
         var facts: [String] = []
         switch item.kind {
@@ -278,11 +301,40 @@ public enum Advice {
     /// no use to somebody looking at a button that does it. What is kept of
     /// its words is what waits and why.
     public static func keptWaiting(_ said: String) -> String? {
+        kept(said)?.sentence
+    }
+
+    /// What a finished send left waiting, by the name the command gave it,
+    /// or nothing when it ended any other way.
+    public static func keptName(_ said: String) -> String? {
+        kept(said)?.name
+    }
+
+    /// Whether what a finished send left waiting has gone to the reader
+    /// since.
+    ///
+    /// The queue sends on its own once the reader is back, with nobody
+    /// asking again, so a minute later the list below says the thing went
+    /// while the note under the send still said it waited. It has gone when
+    /// nothing waiting carries its name and the history has it sent after
+    /// the send began. A name the history spells differently keeps the note,
+    /// which is the old behaviour rather than a wrong one.
+    public static func keptAndSinceSent(_ said: String, began: Date, waiting: [WaitingItem], history: [SentItem]) -> Bool {
+        guard let name = keptName(said) else { return false }
+        // A file is named with its size after it, "Tides.epub (1 KB)".
+        func named(_ title: String) -> Bool { name == title || name.hasPrefix(title + " (") }
+        if waiting.contains(where: { named($0.title) || ($0.file.map(named) ?? false) }) { return false }
+        let since = Int(began.timeIntervalSince1970) - 1
+        return history.contains { !$0.failed && $0.at >= since && named($0.title) }
+    }
+
+    private static func kept(_ said: String) -> (name: String, sentence: String)? {
         let opening = "Waiting for your Kobo: "
         let already = " is already waiting for your Kobo."
         for line in said.split(separator: "\n").map(String.init) {
             if let end = line.range(of: already) {
-                return "\(line[..<end.lowerBound]) was already waiting for the reader."
+                let name = String(line[..<end.lowerBound])
+                return (name, "\(name) was already waiting for the reader.")
             }
             guard line.hasPrefix(opening) else { continue }
             let rest = line.dropFirst(opening.count)
@@ -296,8 +348,9 @@ public enum Advice {
             let found = endings
                 .compactMap { ending in rest.range(of: ending.0).map { ($0.lowerBound, ending.1) } }
                 .min { $0.0 < $1.0 }
-            guard let (end, sentence) = found else { return String(rest) }
-            return sentence.replacingOccurrences(of: "%@", with: String(rest[..<end]))
+            guard let (end, sentence) = found else { return (String(rest), String(rest)) }
+            let name = String(rest[..<end])
+            return (name, sentence.replacingOccurrences(of: "%@", with: name))
         }
         return nil
     }
@@ -338,9 +391,9 @@ public enum Advice {
     }
 }
 
-/// The four places, in the order the sidebar lists them.
+/// The three places, in the order the sidebar lists them.
 public enum Place: String, CaseIterable, Identifiable, Sendable {
-    case reader, apps, browser, send
+    case reader, apps, send
 
     public var id: String { rawValue }
 
@@ -348,14 +401,19 @@ public enum Place: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .reader: return "Reader"
         case .apps: return "Apps"
-        case .browser: return "Browser"
-        case .send: return "Send"
+        case .send: return "Send to Kobo"
         }
     }
 
     /// The place a saved name stands for. Anything unrecognised is Reader,
-    /// which is where the window opens.
+    /// which is where the window opens. Setting up a browser was a place of
+    /// its own until it moved into Settings, and a window last left there
+    /// opens on Send, which is where the browsers are now listed.
     public init(named: String?) {
+        if named == "browser" {
+            self = .send
+            return
+        }
         self = Place(rawValue: named ?? "") ?? .reader
     }
 }

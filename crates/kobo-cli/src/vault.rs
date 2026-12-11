@@ -31,6 +31,7 @@ const USAGE: &str = concat!(
     crate::targets::target_choice!(),
     "\n\
                      \x20      kobo vault preview NOTE.md\n\
+                     \x20      kobo vault find [--json]\n\
                      \x20      kobo vault ls ",
     crate::targets::target_choice!(),
     "\n\
@@ -45,7 +46,11 @@ const USAGE: &str = concat!(
                      pushed note.\n\
                      \n\
                      ingest packs a folder that another tool delivered onto a separate\n\
-                     shelf; push and ingest never overwrite each other.\n",
+                     shelf; push and ingest never overwrite each other.\n\
+                     \n\
+                     find lists the notes vaults on this computer that the Obsidian\n\
+                     app knows of, including its iCloud folder, newest opened first.\n\
+                     ls and find take --json for one JSON object instead.\n",
     crate::targets::saved_reader_note!(),
 );
 
@@ -67,8 +72,125 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         Some("preview") => preview(&arguments[1..]),
         Some("ls") => list(&arguments[1..]),
         Some("rm") => remove(&arguments[1..]),
+        Some("find") => find_command(&arguments[1..]),
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// One notes vault found on this computer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FoundVault {
+    pub name: String,
+    pub path: PathBuf,
+    /// When the notes app last opened it, in seconds since 1970, if it says.
+    pub opened: Option<u64>,
+}
+
+/// The notes vaults on this computer, newest opened first.
+///
+/// Obsidian keeps a list of the vaults it has opened in its settings
+/// folder, and a vault is a plain folder of Markdown, so each can be pushed
+/// as it is. Vaults kept in its iCloud folder are listed as well, because
+/// the list only holds the ones opened on this computer.
+#[must_use]
+pub fn find_vaults(home: &Path) -> Vec<FoundVault> {
+    let mut found: Vec<FoundVault> = Vec::new();
+    let lists = [
+        home.join("Library/Application Support/obsidian/obsidian.json"),
+        home.join(".config/obsidian/obsidian.json"),
+    ];
+    for list in lists {
+        let Ok(text) = fs::read_to_string(&list) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let Some(vaults) = value.get("vaults").and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        for vault in vaults.values() {
+            let Some(path) = vault.get("path").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let opened = vault
+                .get("ts")
+                .and_then(serde_json::Value::as_u64)
+                .map(|milliseconds| milliseconds / 1000);
+            add_found(&mut found, Path::new(path), opened);
+        }
+    }
+    let icloud = home.join("Library/Mobile Documents/iCloud~md~obsidian/Documents");
+    if let Ok(entries) = fs::read_dir(&icloud) {
+        for entry in entries.flatten() {
+            add_found(&mut found, &entry.path(), None);
+        }
+    }
+    found.sort_by(|left, right| {
+        right
+            .opened
+            .cmp(&left.opened)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+    found
+}
+
+/// Adds a vault once, by where it really is, and only when it is a folder
+/// that is there.
+fn add_found(found: &mut Vec<FoundVault>, path: &Path, opened: Option<u64>) {
+    let Ok(real) = fs::canonicalize(path) else {
+        return;
+    };
+    if !real.is_dir()
+        || real
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+    {
+        return;
+    }
+    if let Some(known) = found.iter_mut().find(|vault| vault.path == real) {
+        known.opened = known.opened.max(opened);
+        return;
+    }
+    let name = real.file_name().map_or_else(
+        || real.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    found.push(FoundVault {
+        name,
+        path: real,
+        opened,
+    });
+}
+
+fn find_command(arguments: &[String]) -> Result<(), String> {
+    let (as_json, rest) = super::take_json(arguments);
+    if !rest.is_empty() {
+        return Err(USAGE.to_owned());
+    }
+    let home = kobo_abi::home_directory().ok_or("HOME is not set")?;
+    let found = find_vaults(&home);
+    if as_json {
+        let vaults: Vec<serde_json::Value> = found
+            .iter()
+            .map(|vault| {
+                serde_json::json!({
+                    "name": vault.name,
+                    "path": vault.path.display().to_string(),
+                    "opened": vault.opened,
+                })
+            })
+            .collect();
+        crate::console::Console::print_json("vault find", &serde_json::json!({ "vaults": vaults }));
+        return Ok(());
+    }
+    if found.is_empty() {
+        println!("No notes vaults found on this computer. Push any folder of Markdown notes with kobo vault push FOLDER.");
+    }
+    for vault in &found {
+        println!("{}\t{}", vault.name, vault.path.display());
+    }
+    Ok(())
 }
 
 fn parse_target(arguments: &[String]) -> Result<Target, String> {
@@ -552,7 +674,8 @@ fn on_the_reader(manifest: &Manifest) -> String {
 }
 
 fn list(arguments: &[String]) -> Result<(), String> {
-    let (pushed, synced) = match parse_target(arguments)? {
+    let (as_json, arguments) = super::take_json(arguments);
+    let (pushed, synced) = match parse_target(&arguments)? {
         Target::Device(host) => (
             read_manifest_named(&host, MANIFEST)?,
             read_manifest_named(&host, SYNCED_MANIFEST)?,
@@ -562,6 +685,26 @@ fn list(arguments: &[String]) -> Result<(), String> {
             read_local_manifest_named(SYNCED_MANIFEST)?,
         ),
     };
+    if as_json {
+        let note = |note: &kobo_vault_host::NoteEntry, synced: bool| serde_json::json!({ "id": note.id, "path": note.path, "bytes": note.bytes, "synced": synced });
+        let notes: Vec<serde_json::Value> = pushed
+            .notes
+            .iter()
+            .map(|entry| note(entry, false))
+            .chain(synced.notes.iter().map(|entry| note(entry, true)))
+            .collect();
+        let failures: Vec<serde_json::Value> = pushed
+            .failures
+            .iter()
+            .chain(synced.failures.iter())
+            .map(|failure| serde_json::json!({ "input": failure.input, "reason": failure.reason }))
+            .collect();
+        crate::console::Console::print_json(
+            "vault ls",
+            &serde_json::json!({ "notes": notes, "failures": failures }),
+        );
+        return Ok(());
+    }
     if pushed.notes.is_empty() && synced.notes.is_empty() {
         println!("The Vault shelf is empty.");
     }
@@ -781,6 +924,42 @@ fn remote(host: &str, script: &str) -> Result<super::RemoteShellOutput, String> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vaults_are_found_from_the_notes_apps_list_and_its_icloud_folder() {
+        let home = std::env::temp_dir().join(format!("kobo-vault-find-{}", std::process::id()));
+        let _ignored = super::fs::remove_dir_all(&home);
+        let settings = home.join("Library/Application Support/obsidian");
+        let icloud = home.join("Library/Mobile Documents/iCloud~md~obsidian/Documents");
+        for folder in [
+            &settings,
+            &icloud.join("Phone"),
+            &home.join("Notes"),
+            &home.join("Old"),
+        ] {
+            super::fs::create_dir_all(folder).unwrap();
+        }
+        let notes = home.join("Notes");
+        let old = home.join("Old");
+        // Built as JSON rather than pasted into it: a Windows path's
+        // backslashes are escapes in JSON, and a list written by hand there
+        // did not parse, so only the cloud folder was found.
+        let list = serde_json::json!({
+            "vaults": {
+                "a": {"path": notes, "ts": 2_000_000},
+                "b": {"path": old, "ts": 1_000_000},
+                "c": {"path": home.join("Gone"), "ts": 3_000_000},
+                "d": {"path": notes, "ts": 500},
+            }
+        });
+        super::fs::write(settings.join("obsidian.json"), list.to_string()).unwrap();
+        let found = super::find_vaults(&home);
+        let names: Vec<&str> = found.iter().map(|vault| vault.name.as_str()).collect();
+        assert_eq!(names, ["Notes", "Old", "Phone"]);
+        assert_eq!(found[0].opened, Some(2000));
+        assert_eq!(found[2].opened, None);
+        let _ignored = super::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn flag_like_hosts_fail_before_input_or_network() {
         let base = ["/nonexistent", "--exclude", "fixture"]

@@ -507,6 +507,14 @@ export function browserStep(step, title) {
   return { instruction, paths, notes };
 }
 
+// Where a browser stands, as its row says it. Set up and still wanting a
+// folder picked in its own window is a step short, until the extension has
+// reached kobo, which is the sign the step was taken.
+export function browserState(browser, step) {
+  if (!browser.set_up) return "Not set up";
+  return browser.contacted || step.paths.length === 0 ? "Set up" : "One step left";
+}
+
 // A size as a person reads it.
 export function fileSize(bytes) {
   const size = Number(bytes);

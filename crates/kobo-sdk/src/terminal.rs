@@ -12,6 +12,7 @@
 
 use crate::keyboard::{key_name, Keyboard, Layer, BACKSPACE, ENTER, LAYER, SHIFT, SPACE};
 use crate::ScreenBuilder;
+use kobo_protocol::{Key, KeyPress};
 use kobo_ui::ActionId;
 
 /// What a tap on the terminal keys produced.
@@ -212,9 +213,223 @@ impl ScreenBuilder {
     }
 }
 
+/// The bytes a terminal sends for a key pressed on a keyboard connected to
+/// the reader, or `None` for a press a terminal has no bytes for.
+///
+/// The on-screen keys above send what [`SPECIALS`] says. A real keyboard has
+/// every key those have and more, and sends what xterm sends for them, since
+/// a streamed session runs under `TERM=xterm-256color` and a program there
+/// looks its keys up in xterm's table: Delete, Home, End and the page keys,
+/// Shift with Tab, and an arrow with a modifier held. The keys the screen
+/// draws send the same bytes either way, so a habit learned on one works on
+/// the other.
+///
+/// Control with a letter is the letter's control character, as on every
+/// terminal: `Ctrl-C` is 0x03. Alt sends Escape before the key, which is what
+/// a shell's word motions and Emacs's meta bindings listen for. The Command
+/// key sends nothing: no terminal gives it a meaning, and a shortcut the
+/// owner meant for the reader should never reach a shell as stray text.
+#[must_use]
+pub fn bytes_for_key(press: KeyPress) -> Option<Vec<u8>> {
+    let held = press.modifiers;
+    if held.command {
+        return None;
+    }
+    // xterm's modifier parameter: 1 plus shift 1, alt 2, control 4.
+    let parameter = 1 + u8::from(held.shift) + 2 * u8::from(held.alt) + 4 * u8::from(held.control);
+    let cursor = |last: char| {
+        if parameter == 1 {
+            format!("\x1b[{last}").into_bytes()
+        } else {
+            format!("\x1b[1;{parameter}{last}").into_bytes()
+        }
+    };
+    let tilde = |number: u8| {
+        if parameter == 1 {
+            format!("\x1b[{number}~").into_bytes()
+        } else {
+            format!("\x1b[{number};{parameter}~").into_bytes()
+        }
+    };
+    let bytes = match press.key {
+        Key::Character(character) if held.control => vec![control_byte(character)?],
+        Key::Character(character) => character.to_string().into_bytes(),
+        Key::Enter => b"\r".to_vec(),
+        // Delete, as the on-screen key sends, and as every terminal since the
+        // VT220 has. Control with it is the old backspace, which some
+        // programs take as "erase a word".
+        Key::Backspace if held.control => vec![0x08],
+        Key::Backspace => vec![0x7f],
+        Key::Tab if held.shift => b"\x1b[Z".to_vec(),
+        Key::Tab => b"\t".to_vec(),
+        Key::Escape => vec![0x1b],
+        Key::Up => cursor('A'),
+        Key::Down => cursor('B'),
+        Key::Right => cursor('C'),
+        Key::Left => cursor('D'),
+        Key::Home => cursor('H'),
+        Key::End => cursor('F'),
+        Key::Delete => tilde(3),
+        Key::PageUp => tilde(5),
+        Key::PageDown => tilde(6),
+    };
+    // Alt is a prefix on what the key types. On a key that already sent a
+    // sequence with the modifier inside it, the prefix would say it twice.
+    let sequence = bytes.first() == Some(&0x1b) && bytes.len() > 1;
+    if held.alt && !sequence {
+        let mut prefixed = vec![0x1b];
+        prefixed.extend(bytes);
+        return Some(prefixed);
+    }
+    Some(bytes)
+}
+
+/// The control character Control with `character` types, as xterm types
+/// it, or `None` where it types none.
+const fn control_byte(character: char) -> Option<u8> {
+    match character {
+        'a'..='z' => Some(character as u8 - b'a' + 1),
+        'A'..='Z' => Some(character as u8 - b'A' + 1),
+        ' ' | '@' | '2' => Some(0x00),
+        '[' | '3' => Some(0x1b),
+        '\\' | '4' => Some(0x1c),
+        ']' | '5' => Some(0x1d),
+        '^' | '6' => Some(0x1e),
+        '_' | '-' | '7' => Some(0x1f),
+        '?' | '8' => Some(0x7f),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{TerminalKeys, Typed};
+
+    use super::{bytes_for_key, SPECIALS};
+    use kobo_protocol::{Key, KeyModifiers, KeyPress};
+
+    fn pressed(key: Key, shift: bool, control: bool, alt: bool) -> Option<Vec<u8>> {
+        bytes_for_key(KeyPress {
+            key,
+            modifiers: KeyModifiers {
+                shift,
+                control,
+                alt,
+                command: false,
+            },
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn a_real_keyboard_types_what_xterm_types() {
+        let plain = |key| bytes_for_key(KeyPress::plain(key));
+        assert_eq!(plain(Key::Character('q')), Some(b"q".to_vec()));
+        assert_eq!(plain(Key::Character('é')), Some("é".as_bytes().to_vec()));
+        assert_eq!(plain(Key::Enter), Some(b"\r".to_vec()));
+        assert_eq!(plain(Key::Backspace), Some(vec![0x7f]));
+        assert_eq!(plain(Key::Tab), Some(b"\t".to_vec()));
+        assert_eq!(plain(Key::Escape), Some(vec![0x1b]));
+        assert_eq!(plain(Key::Up), Some(b"\x1b[A".to_vec()));
+        assert_eq!(plain(Key::Left), Some(b"\x1b[D".to_vec()));
+        assert_eq!(plain(Key::Home), Some(b"\x1b[H".to_vec()));
+        assert_eq!(plain(Key::End), Some(b"\x1b[F".to_vec()));
+        assert_eq!(plain(Key::Delete), Some(b"\x1b[3~".to_vec()));
+        assert_eq!(plain(Key::PageUp), Some(b"\x1b[5~".to_vec()));
+        assert_eq!(plain(Key::PageDown), Some(b"\x1b[6~".to_vec()));
+    }
+
+    #[test]
+    fn control_with_a_letter_is_its_control_character_in_either_case() {
+        assert_eq!(
+            pressed(Key::Character('c'), false, true, false),
+            Some(vec![0x03])
+        );
+        assert_eq!(
+            pressed(Key::Character('D'), true, true, false),
+            Some(vec![0x04])
+        );
+        assert_eq!(
+            pressed(Key::Character('['), false, true, false),
+            Some(vec![0x1b])
+        );
+        assert_eq!(
+            pressed(Key::Character(' '), false, true, false),
+            Some(vec![0x00])
+        );
+        assert_eq!(
+            pressed(Key::Backspace, false, true, false),
+            Some(vec![0x08])
+        );
+        // A control character xterm has none for sends nothing rather than
+        // the plain digit, which would be typed into the shell.
+        assert_eq!(pressed(Key::Character('1'), false, true, false), None);
+    }
+
+    #[test]
+    fn alt_is_escape_first_and_a_modifier_inside_a_sequence() {
+        assert_eq!(
+            pressed(Key::Character('b'), false, false, true),
+            Some(b"\x1bb".to_vec())
+        );
+        assert_eq!(
+            pressed(Key::Backspace, false, false, true),
+            Some(b"\x1b\x7f".to_vec())
+        );
+        assert_eq!(
+            pressed(Key::Right, false, false, true),
+            Some(b"\x1b[1;3C".to_vec())
+        );
+        assert_eq!(
+            pressed(Key::Left, false, true, false),
+            Some(b"\x1b[1;5D".to_vec())
+        );
+        assert_eq!(
+            pressed(Key::Up, true, false, false),
+            Some(b"\x1b[1;2A".to_vec())
+        );
+        assert_eq!(
+            pressed(Key::Delete, false, true, false),
+            Some(b"\x1b[3;5~".to_vec())
+        );
+        assert_eq!(
+            pressed(Key::Tab, true, false, false),
+            Some(b"\x1b[Z".to_vec())
+        );
+    }
+
+    #[test]
+    fn the_command_key_never_reaches_the_shell() {
+        let press = KeyPress {
+            key: Key::Character('c'),
+            modifiers: KeyModifiers {
+                command: true,
+                ..KeyModifiers::NONE
+            },
+            repeat: false,
+        };
+        assert_eq!(bytes_for_key(press), None);
+    }
+
+    #[test]
+    fn a_real_key_and_the_key_drawn_for_it_send_the_same_bytes() {
+        for (name, key) in [
+            ("kb.enter", Key::Enter),
+            ("kb.backspace", Key::Backspace),
+            ("term.esc", Key::Escape),
+            ("term.tab", Key::Tab),
+            ("term.up", Key::Up),
+            ("term.down", Key::Down),
+            ("term.left", Key::Left),
+            ("term.right", Key::Right),
+        ] {
+            let drawn = SPECIALS
+                .iter()
+                .find(|(special, _)| *special == name)
+                .map(|(_, bytes)| bytes.to_vec());
+            assert_eq!(bytes_for_key(KeyPress::plain(key)), drawn, "{name}");
+        }
+    }
     use crate::action_id;
     use kobo_ui::{
         mono_cell, render_with, terminal_grid, Caret, Chrome, ControlState, DisplayMetrics,
@@ -426,6 +641,99 @@ mod tests {
                             node.kind
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// A terminal on a reading screen that hides its top bar is given the
+    /// rows the bar and the band gave back, and a grid that size fits the
+    /// panel whether the bar is out of sight or called back over the page.
+    #[test]
+    fn a_terminal_under_a_hidden_top_bar_is_given_the_whole_panel() {
+        for profile in kobo_profile::SUPPORTED_PROFILES {
+            let portrait = kobo_ui::DisplayMetrics::for_panel(
+                i32::try_from(profile.width).expect("profile width fits layout"),
+                i32::try_from(profile.height).expect("profile height fits layout"),
+                i32::from(profile.pixels_per_inch),
+                kobo_ui::TextScale::Default,
+            );
+            for metrics in [portrait, portrait.oriented(Orientation::Landscape)] {
+                let compose = |rows: Vec<String>, hidden: bool| {
+                    crate::ScreenBuilder::new("terminal")
+                        .top_bar("Terminal")
+                        .terminal(rows, None)
+                        .build()
+                        .with_reading(hidden)
+                        .with_auto_hidden_top_bar(hidden)
+                };
+                let pinned = kobo_ui::terminal_grid_for(&compose(Vec::new(), false), &metrics);
+                let (columns, rows) =
+                    kobo_ui::terminal_grid_for(&compose(Vec::new(), true), &metrics);
+                assert_eq!(columns, pinned.0, "{}", profile.id);
+                // More rows, unless the pinned screen already had all a
+                // terminal may have.
+                assert!(
+                    rows > pinned.1 || usize::from(rows) == kobo_ui::MAX_TERMINAL_ROWS,
+                    "{}: {rows} rows under a hidden bar, {} under a pinned one",
+                    profile.id,
+                    pinned.1
+                );
+                let full = compose(vec!["x".repeat(columns as usize); rows as usize], true);
+                let mut bare = full.clone();
+                bare.top_bar = None;
+                for (shown, screen) in [("bar called back", &full), ("bar hidden", &bare)] {
+                    let layout = screen.layout_with(&metrics, &kobo_ui::Chrome::with_back(true));
+                    let grid = layout
+                        .nodes
+                        .iter()
+                        .find(|node| node.kind == kobo_ui::LayoutKind::TerminalGrid)
+                        .expect("a terminal");
+                    assert_eq!(
+                        grid.text_lines.len(),
+                        rows as usize,
+                        "{} {shown}: rows were cut",
+                        profile.id
+                    );
+                    assert!(
+                        grid.rect.y + grid.rect.height <= metrics.height,
+                        "{} {shown}: the grid left the panel",
+                        profile.id
+                    );
+                }
+            }
+        }
+    }
+
+    /// A look changes the tones and nothing else: the grid negotiated
+    /// for a terminal is the same either way, on every reader and both ways
+    /// up, so an owner who switches never resizes the session.
+    #[test]
+    fn every_terminal_look_negotiates_the_same_grid() {
+        for profile in kobo_profile::SUPPORTED_PROFILES {
+            let portrait = kobo_ui::DisplayMetrics::for_panel(
+                i32::try_from(profile.width).expect("profile width fits layout"),
+                i32::try_from(profile.height).expect("profile height fits layout"),
+                i32::from(profile.pixels_per_inch),
+                kobo_ui::TextScale::Default,
+            );
+            for metrics in [portrait, portrait.oriented(Orientation::Landscape)] {
+                let rows = vec!["x".repeat(20); 3];
+                let paper = crate::ScreenBuilder::new("terminal")
+                    .top_bar("Terminal")
+                    .terminal(rows.clone(), None)
+                    .build();
+                for look in kobo_ui::TerminalLook::ALL {
+                    let drawn = crate::ScreenBuilder::new("terminal")
+                        .top_bar("Terminal")
+                        .terminal_in(rows.clone(), None, look)
+                        .build();
+                    assert_eq!(
+                        kobo_ui::terminal_grid_for(&drawn, &metrics),
+                        kobo_ui::terminal_grid_for(&paper, &metrics),
+                        "{} {look:?}",
+                        profile.id
+                    );
                 }
             }
         }

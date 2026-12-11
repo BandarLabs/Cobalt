@@ -36,12 +36,23 @@ Browse and search arXiv preprints, and read them on your Kobo.
   opens without a connection. A paper says it is offline only once it is
   fully on the reader. **Remove from library** undoes it. Library shows how
   many papers are ready offline and how much room they take.
+- A search finds papers with all of its words, in any order. Words in quotes
+  stay a phrase. arXiv's own syntax works too: `au:hinton AND ti:capsule`,
+  `abs:"diffusion model" ANDNOT cat:cs.CV`, with the fields `ti`, `au`, `abs`,
+  `co`, `jr`, `cat`, `rn`, `id` and `all`.
+- **Sort** above search results lists them **Newest** first or most
+  **Relevant** first. A new search uses the last order chosen, and a saved
+  search keeps its own.
 - **Save this search** and **Follow this subject** add shortcuts to **Saved**.
   Followed subjects also sit at the top of the first screen.
 - The bar over a paper shows its title.
-- Results come 25 at a time. **Older papers** appears when there are more.
+- Results come 100 at a time. **Older papers** appears on the last page when
+  there are more, and adds the next hundred to the end of the list.
   The button at the foot of a listing cycles its reach between **Any time**,
-  **This week** and **Last 30 days**.
+  **Latest mailing**, **This week** and **Last 30 days**. **Latest mailing** is
+  the new submissions and cross-lists in arXiv's newest announcement, read from
+  the subject's "new" page, and it works at the weekend too. For a search it is
+  the submission window behind that announcement.
 
 ## Permissions
 

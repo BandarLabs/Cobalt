@@ -477,3 +477,174 @@ fn what_follows_an_empty_state_rests_above_the_bottom_bar_rather_than_on_its_rul
         CLARA_BW_METRICS.space(Space::Small)
     );
 }
+
+/// What something that packs a page ahead of the layout is told about a
+/// command has to be what the layout then draws, or the page it packed is a
+/// line too long.
+#[test]
+fn a_command_is_as_tall_and_breaks_as_the_measures_offered_for_packing_say() {
+    let listing = "fn lay(stone: Stone, mortar: Mortar, level: Level) -> Course {\n    \
+                   let bed = mortar.spread(level); // and a comment long enough to run past the edge of any panel\n    \
+                   bed.set(stone)\n}";
+    for (name, metrics) in PANELS {
+        let screen = Screen::new(1, vec![command(2, 0, listing), text(3, "After.")]);
+        let layout = screen.layout_for(&metrics);
+        let panel = layout
+            .nodes
+            .iter()
+            .find(|node| node.id == NodeId(2))
+            .expect("laid out");
+        let lines = command_lines(listing, panel.rect.width, &metrics);
+        assert_eq!(panel.text_lines, lines, "{name}");
+        assert_eq!(
+            panel.rect.height,
+            command_block_height(lines.len(), &metrics),
+            "{name}"
+        );
+        assert!(
+            command_lines_within(panel.rect.height, &metrics) >= lines.len(),
+            "{name}: a panel has room for the lines it holds"
+        );
+        assert!(
+            command_lines_within(panel.rect.height - 1, &metrics) <= lines.len(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn small_print_is_as_tall_as_the_measure_offered_for_packing_says() {
+    let line = "Saved from estuarypost.example.org/harbour/how-the-quay-was-rebuilt-and-what-it-cost-the-people-who-did-it";
+    for (name, metrics) in PANELS {
+        for reading in [false, true] {
+            let mut screen = Screen::new(
+                1,
+                vec![Node::Quote {
+                    id: NodeId(2),
+                    depth: 0,
+                    role: QuoteRole::Byline,
+                    text: line.to_owned(),
+                    fold: None,
+                }],
+            );
+            screen.reading = reading;
+            let layout = screen.layout_for(&metrics);
+            let drawn = layout
+                .nodes
+                .iter()
+                .find(|node| node.id == NodeId(2))
+                .expect("laid out");
+            assert_eq!(
+                drawn.rect.height,
+                byline_block_height(drawn.text_lines.len(), layout.prose_face, &metrics),
+                "{name}, reading {reading}"
+            );
+        }
+    }
+}
+
+/// A table of eight columns cannot be drawn as columns on a six inch panel,
+/// and is stacked with each value beside its heading. One that is only the
+/// row of headings has no values to stack, and was drawn as nothing at all:
+/// a page whose only block it was came out with a node and no place for it.
+#[test]
+fn a_table_that_is_only_its_heading_row_and_too_wide_for_columns_is_still_drawn() {
+    let cells: Vec<String> = [
+        "Maker",
+        "Model",
+        "Intro year",
+        "Screen size",
+        "Lit",
+        "Touch screen",
+        "Radio",
+        "Notes on the firmware",
+    ]
+    .iter()
+    .map(|cell| (*cell).to_owned())
+    .collect();
+    for (name, metrics) in PANELS {
+        let screen = Screen::new(
+            1,
+            vec![Node::Table {
+                id: NodeId(2),
+                rows: vec![TableRow {
+                    header: true,
+                    cells: cells.clone(),
+                }],
+                weights: Vec::new(),
+            }],
+        );
+        let layout = screen.layout_for(&metrics);
+        // Stacked on a narrow panel and in columns on a wide one: either
+        // way every word of every heading is on the page.
+        let drawn: Vec<&str> = layout
+            .nodes
+            .iter()
+            .filter(|node| node.kind == LayoutKind::TableHeaderCell)
+            .flat_map(|node| node.text_lines.iter())
+            .flat_map(|line| line.split_whitespace())
+            .collect();
+        for word in cells.iter().flat_map(|cell| cell.split_whitespace()) {
+            assert!(
+                drawn.contains(&word),
+                "{name}: {word} is not on the page, which holds {drawn:?}"
+            );
+        }
+        let issues = screen.validate(&metrics);
+        assert!(issues.is_empty(), "{name}: {issues:?}");
+    }
+}
+
+/// A note's number is drawn small, so what follows it has to start where
+/// the small figures end. Placed by the width the number would have had at
+/// the size of the text, every citation in a paragraph was followed by a gap
+/// that read as two spaces.
+#[test]
+fn what_follows_a_raised_run_starts_where_the_small_figures_end() {
+    let text = "The tide came in.[12] It went out again.";
+    let raised = (17, 21);
+    for (name, metrics) in PANELS {
+        let screen = Screen::new(
+            1,
+            vec![Node::RichText {
+                id: NodeId(2),
+                text: text.to_owned(),
+                spans: vec![RichTextSpan {
+                    start: raised.0,
+                    end: raised.1,
+                    presentation: TextPresentation {
+                        superscript: true,
+                        ..TextPresentation::default()
+                    },
+                }],
+                links: Vec::new(),
+                presentation: ParagraphPresentation::default(),
+                selection: None,
+                formulae: Vec::new(),
+            }],
+        );
+        let layout = screen.layout_for(&metrics);
+        let runs: Vec<&LayoutNode> = layout
+            .nodes
+            .iter()
+            .filter(|node| {
+                matches!(node.kind, LayoutKind::RichText(_)) && !node.text_lines.is_empty()
+            })
+            .collect();
+        let number = runs
+            .iter()
+            .position(|run| run.text_lines == ["[12]"])
+            .unwrap_or_else(|| panic!("{name}: the number is a run of its own: {runs:?}"));
+        let (small, full) = (
+            measure_text_in("[12]", FontSize::Caption, layout.prose_face).0,
+            measure_text_in("[12]", FontSize::Body, layout.prose_face).0,
+        );
+        assert!(small < full, "{name}");
+        assert_eq!(runs[number].rect.width, small, "{name}");
+        assert_eq!(
+            runs[number + 1].rect.x,
+            runs[number].rect.x + small,
+            "{name}"
+        );
+    }
+}

@@ -19,24 +19,18 @@ struct DictionariesSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Heading("Dictionaries")
-                .padding(.bottom, 8)
+        Section("Dictionaries") {
             if let held = desk.held {
                 if held.dictionaries.isEmpty {
-                    Divider().overlay(Paper.rule)
                     Text("None on this reader.")
                         .foregroundStyle(.secondary)
-                        .padding(.vertical, 10)
                 }
                 ForEach(held.dictionaries) { dictionary in
-                    Divider().overlay(Paper.rule)
                     row(dictionary)
                 }
-                Divider().overlay(Paper.rule)
             } else if let problem = desk.problem {
-                Note(problem.sentence, kind: .caution) {
-                    Button("Try Again") { Task { await store.loadDictionaries() } }.controlSize(.small)
+                Notice(problem.sentence, kind: .caution) {
+                    Button("Try Again") { Task { await store.loadDictionaries() } }
                 }
             } else {
                 HStack(spacing: 8) {
@@ -44,35 +38,22 @@ struct DictionariesSection: View {
                     Text("Reading the reader’s dictionaries.").foregroundStyle(.secondary)
                 }
             }
-            VStack(alignment: .leading, spacing: 10) {
-                work
-                if !desk.refusal.isEmpty {
-                    Note(desk.refusal, kind: .caution)
-                }
-                Button("Add a Dictionary…") { Questions.chooseDictionary(store: store) }
+            work
+            if !desk.refusal.isEmpty {
+                Notice(desk.refusal, kind: .caution)
+            }
+            HStack {
+                Spacer(minLength: 0)
+                Button("Add Dictionary…") { Questions.chooseDictionary(store: store) }
                     .disabled(busy || reader.writable == false)
                     .help("Choose a .tsv dictionary, or a StarDict dictionary in a .zip")
             }
-            .padding(.top, 12)
         }
-        .padding(.top, 10)
         .task(id: desk.key) { await store.loadDictionaries() }
     }
 
     private func row(_ dictionary: ReaderDictionary) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(dictionary.name)
-                    .font(Paper.serif(17))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(Advice.dictionaryFacts(dictionary))
-                    .font(.callout)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 8)
+        LabeledContent {
             if desk.removing == dictionary.name {
                 ProgressView().controlSize(.small)
             }
@@ -80,8 +61,15 @@ struct DictionariesSection: View {
                 .controlSize(.small)
                 .disabled(busy || reader.writable == false)
                 .accessibilityLabel("Remove \(dictionary.name)")
+        } label: {
+            Text(dictionary.name)
+            Text(Advice.dictionaryFacts(dictionary))
+                .monospacedDigit()
         }
-        .padding(.vertical, 9)
+        .contextMenu {
+            Button("Remove…", role: .destructive) { Questions.askToRemove(dictionary: dictionary.name, store: store) }
+                .disabled(busy || reader.writable == false)
+        }
     }
 
     /// A dictionary on its way in: handed over, being converted and
@@ -100,15 +88,15 @@ struct DictionariesSection: View {
                     Text("Installing a dictionary. Leave the reader plugged in.")
                 }
             } else if job.failed {
-                Note(job.whyFailed, kind: .caution) {
-                    Button("Dismiss") { store.dismissDictionaryJob() }.controlSize(.small)
+                Notice(job.whyFailed, kind: .caution) {
+                    Button("Dismiss") { store.dismissDictionaryJob() }
                 }
             } else {
                 // Cobalt reads its dictionaries when it starts, and the
                 // reader starts it afresh once it is unplugged, so there is
                 // nothing to do on the reader but that.
-                Note("The dictionary is installed. Eject the reader before you unplug it.", kind: .done) {
-                    Button("Dismiss") { store.dismissDictionaryJob() }.controlSize(.small)
+                Notice("The dictionary is installed. Eject the reader before you unplug it.", kind: .done) {
+                    Button("Dismiss") { store.dismissDictionaryJob() }
                 }
             }
         }

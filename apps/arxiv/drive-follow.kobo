@@ -1,4 +1,4 @@
-# sweep: --bare
+# sweep: --bare needs https://export.arxiv.org/api/query
 # A live subject listing pages, cycles its date window, and can be followed.
 # A followed subject leads the first screen and survives a restart, and
 # Saved can take it away again.
@@ -23,6 +23,11 @@ wait-for 1 of
 # One button holds the window and says which one is in force.
 tap Any time
 wait-idle 60000
+wait-for Latest mailing
+clean
+shot listing-mailing
+tap Latest mailing
+wait-idle 60000
 wait-for This week
 tap This week
 wait-idle 60000
@@ -32,11 +37,25 @@ shot listing-month
 tap Last 30 days
 wait-idle 60000
 wait-for Any time
-# Older papers shows only on the last page, and fetches the next 25.
+# Older papers shows only on the last page, and adds the next hundred to
+# the list, opening on the page where they start.
 expect-missing Older papers
+# A hundred papers run to twenty pages or more. These turns get most of the
+# way at once; tap-paged looks after each of the rest.
+tap-id list-next
+tap-id list-next
+tap-id list-next
+tap-id list-next
+tap-id list-next
+tap-id list-next
+tap-id list-next
+tap-id list-next
+tap-id list-next
+tap-id list-next
+tap-id list-next
+tap-id list-next
 tap-paged Older papers
 wait-idle 60000
-wait-for 1 of
 expect-missing Older papers
 clean
 shot listing-older

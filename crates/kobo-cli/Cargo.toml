@@ -20,6 +20,10 @@ kobo-app-store = { path = "../kobo-app-store" }
 kobo-opml = { path = "../kobo-opml" }
 kobo-sim = { path = "../kobo-sim" }
 kobo-image = { path = "../kobo-image" }
+# `kobo musicstand score` draws engraved pages in Cobalt's own type. Both are
+# already built for the flashcards format at these pins.
+kobo-text = { path = "../kobo-text" }
+resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 kobo-json = { path = "../kobo-json" }
 kobo-zstory = { path = "../kobo-zstory" }
 kobo-comic = { path = "../kobo-comic" }

@@ -13,7 +13,7 @@
 //! Books only has to list the card again. The pairing is the one Sidekick
 //! and Deck use, written by `kobo sidekick init`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// The identifier prefix of a file in the card's `Articles` folder.
@@ -105,6 +105,10 @@ pub struct State {
     pub deleting: Option<String>,
     /// Said on the shelf when a delete did not go through.
     pub delete_failed: bool,
+    /// Articles whose file was replaced by a newer copy since Books last saw
+    /// them, by library id, waiting for the record of reading places to be
+    /// read so each one's place can go back to its first page.
+    pub renewed: BTreeSet<String>,
 }
 
 /// What Books keeps about one article.
