@@ -221,6 +221,9 @@ private struct FramePanel: View {
     @State private var album = ""
     @State private var fit = "crop"
     @State private var replace = false
+    /// Set while the owner is asked to agree to a send that replaces what
+    /// the reader holds, the one send that takes photos off it.
+    @State private var confirmingReplace = false
 
     private var chosen: Int { photos.count + files.count }
     private var busy: Bool { store.panels.job?.running == true }
@@ -250,40 +253,24 @@ private struct FramePanel: View {
                     HStack {
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
-                        Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") { send() }
-                            .buttonStyle(.borderedProminent)
-                            .keyboardShortcut(.defaultAction)
+                        Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") {
+                            if replace { confirmingReplace = true } else { send() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
                     }
                     .disabled(busy)
+                    .confirmationDialog("Replace the photos on your Kobo?", isPresented: $confirmingReplace) {
+                        Button("Replace", role: .destructive) { send() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(Self.replacing(store.panels.frame.value?.photos.count))
+                    }
                 }
                 PanelJobRow()
                 ProblemRow(text: store.panels.problem)
             }
-            Section {
-                if let shelf = store.panels.frame.value {
-                    if shelf.photos.isEmpty {
-                        Text("No Photos").foregroundStyle(.secondary)
-                    }
-                    ForEach(shelf.albums, id: \.name) { album in
-                        DisclosureGroup {
-                            ForEach(album.photos) { photo in
-                                LabeledContent((photo.name as NSString).deletingPathExtension, value: taken(photo))
-                                    .contextMenu {
-                                        Button("Remove from Frame") {
-                                            Task { await store.changeReader("frame.rm", to: photo.id) }
-                                        }
-                                    }
-                            }
-                        } label: {
-                            LabeledContent(album.name, value: album.photos.count == 1 ? "1 photo" : "\(album.photos.count) photos")
-                        }
-                    }
-                }
-                ProblemRow(text: store.panels.frame.problem)
-                ReadAtRow(reading: store.panels.frame) { await store.loadFrame() }
-            } header: {
-                Text("On Your Kobo")
-            }
+            FrameShelfSection()
         }
         .task(id: store.panels.reader) { await store.loadFrame() }
     }
@@ -295,15 +282,20 @@ private struct FramePanel: View {
         replace = false
     }
 
+    /// What a replacing send takes off the reader, counted when the
+    /// panel knows what is there.
+    static func replacing(_ onReader: Int?) -> String {
+        switch onReader {
+        case .some(1): return "The photo on it now is removed unless it is in this send."
+        case .some(let count) where count > 1: return "The \(count) photos on it now are removed unless they are in this send."
+        default: return "The photos on it now are removed unless they are in this send."
+        }
+    }
+
     /// The album photos go into when none is named: the day they were
     /// sent, so each sending stays together on the reader.
     private var today: String {
         store.clock.formatted(.dateTime.day().month(.wide).year())
-    }
-
-    private func taken(_ photo: FramePhoto) -> String {
-        guard let seconds = photo.taken else { return "" }
-        return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .omitted)
     }
 
     private func send() {
@@ -318,6 +310,128 @@ private struct FramePanel: View {
                 try await PhotoExport.write(items, into: folder)
             }
         }
+    }
+}
+
+/// What Frame holds on the reader: its photos, album by album, as small
+/// pictures that can be chosen and deleted.
+///
+/// While the reader is asleep it shows what Frame held when it was last
+/// read, and the row under it says when that was.
+private struct FrameShelfSection: View {
+    @EnvironmentObject private var store: Companion
+    @State private var selection: Set<String> = []
+    @State private var confirmingDelete = false
+
+    private let columns = [GridItem(.adaptive(minimum: 92, maximum: 104), spacing: 10)]
+    private var changing: Bool { store.panels.changing != nil }
+
+    var body: some View {
+        Section {
+            if let shelf = store.panels.frame.value {
+                if shelf.photos.isEmpty {
+                    Text("No Photos").foregroundStyle(.secondary)
+                }
+                ForEach(shelf.albums, id: \.name) { album in
+                    VStack(alignment: .leading, spacing: 8) {
+                        LabeledContent(album.name, value: album.photos.count == 1 ? "1 photo" : "\(album.photos.count) photos")
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                            ForEach(album.photos) { photo in
+                                FrameTile(photo: photo, data: store.panels.thumbnails[photo.id], selected: selection.contains(photo.id)) {
+                                    if selection.contains(photo.id) { selection.remove(photo.id) } else { selection.insert(photo.id) }
+                                }
+                                .contextMenu {
+                                    Button(selection.contains(photo.id) && selection.count > 1 ? "Delete \(selection.count) Photos…" : "Delete…") {
+                                        if !selection.contains(photo.id) { selection = [photo.id] }
+                                        confirmingDelete = true
+                                    }
+                                }
+                                .task { await store.loadThumbnail(photo) }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                if !selection.isEmpty {
+                    HStack {
+                        Text(selection.count == 1 ? "1 photo selected" : "\(selection.count) photos selected")
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Button("Deselect All") { selection = [] }
+                        Button(selection.count == 1 ? "Delete 1 Photo…" : "Delete \(selection.count) Photos…") { confirmingDelete = true }
+                    }
+                    .disabled(changing)
+                }
+            }
+            ProblemRow(text: store.panels.frame.problem)
+            ReadAtRow(reading: store.panels.frame) { await store.loadFrame() }
+        } header: {
+            Text("On Your Kobo")
+        }
+        .confirmationDialog(selection.count == 1 ? "Delete 1 photo from your Kobo?" : "Delete \(selection.count) photos from your Kobo?", isPresented: $confirmingDelete) {
+            Button("Delete", role: .destructive) {
+                let chosen = Array(selection)
+                Task { await store.removeFramePhotos(chosen) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .onChange(of: store.panels.frame.value) { shelf in
+            // A photo that is gone, by this change or another, is no
+            // longer chosen.
+            let ids = Set(shelf?.photos.map(\.id) ?? [])
+            selection.formIntersection(ids)
+        }
+        .onChange(of: store.panels.reader) { _ in selection = [] }
+    }
+}
+
+/// One photo on the reader, in the shape of the reader's screen, ringed
+/// in the accent colour while it is chosen, as a sleep picture is.
+private struct FrameTile: View {
+    var photo: FramePhoto
+    var data: Data?
+    var selected: Bool
+    var toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            VStack(spacing: 4) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                    if let data, let image = NSImage(data: data) {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image(systemName: "photo")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 84, height: 112)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .animation(.easeOut(duration: 0.2), value: data != nil)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.3), lineWidth: selected ? 3 : 1)
+                }
+                Text(taken)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: 92)
+            }
+        }
+        .buttonStyle(.plain)
+        .help((photo.name as NSString).deletingPathExtension)
+        .accessibilityLabel((photo.name as NSString).deletingPathExtension)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var taken: String {
+        guard let seconds = photo.taken, seconds > 0 else { return " " }
+        return Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(.dateTime.day().month(.abbreviated).year(.twoDigits))
     }
 }
 

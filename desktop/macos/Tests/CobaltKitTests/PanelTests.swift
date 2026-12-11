@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Testing
 @testable import CobaltKit
 
@@ -148,5 +149,50 @@ import Testing
         #expect(PanelMemory.apps(of: "Clara")?.apps == ["frame", "vault"])
         #expect(PanelMemory.apps(of: "Clara")?.at == at)
         #expect(PanelMemory.apps(of: "Libra") == nil)
+    }
+
+    @Test("Frame's photos are read with the size of each file, which names the small copy kept of it")
+    func framePhotosDecodeWithSizes() throws {
+        let shelf = try decode(FrameShelf.self, """
+        {"photos":[{"album":"11 December 2026","bytes":970549,"id":"photo-0123456789abcdef","name":"IMG_0001.jpg","taken":1765000000},{"album":"Photos","bytes":null,"id":"photo-fedcba9876543210","name":"api-check.png","taken":0}]}
+        """)
+        #expect(shelf.photos.first?.bytes == 970_549)
+        #expect(shelf.photos.last?.bytes == nil)
+        #expect(shelf.photos.first?.pictureName == "frame.photo-0123456789abcdef.png")
+        #expect(shelf.albums.map(\.name) == ["11 December 2026", "Photos"])
+    }
+
+    @Test("What Frame held is remembered per reader with when it was read, so a sleeping reader still shows it")
+    func frameMemory() {
+        let defaults = UserDefaults(suiteName: "PanelTests.\(UUID().uuidString)")!
+        let kept = PanelMemory.defaults
+        PanelMemory.defaults = defaults
+        defer { PanelMemory.defaults = kept }
+        #expect(PanelMemory.frame(of: "Clara") == nil)
+        let at = Date(timeIntervalSince1970: 1_765_000_000)
+        let shelf = FrameShelf(photos: [FramePhoto(id: "photo-a", taken: 1, album: "Sea", name: "a.jpg", bytes: 12)])
+        PanelMemory.remember(frame: shelf, of: "Clara", at: at)
+        #expect(PanelMemory.frame(of: "Clara")?.shelf == shelf)
+        #expect(PanelMemory.frame(of: "Clara")?.at == at)
+        #expect(PanelMemory.frame(of: "Libra") == nil)
+    }
+
+    @Test("A photo the reader sends at screen size is kept as a copy no wider than a tile needs")
+    func thumbnailsAreSmall() throws {
+        let width = 1072, height = 1448
+        let space = CGColorSpaceCreateDeviceGray()
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.setFillColor(gray: 0.5, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        let out = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        let small = try #require(ThumbnailShelf.shrink(out as Data))
+        let source = try #require(CGImageSourceCreateWithData(small as CFData, nil))
+        let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        #expect(properties[kCGImagePropertyPixelHeight] as? Int == ThumbnailShelf.longest)
+        #expect((properties[kCGImagePropertyPixelWidth] as? Int ?? 0) < ThumbnailShelf.longest)
     }
 }
