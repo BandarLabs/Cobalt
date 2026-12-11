@@ -632,6 +632,7 @@ fn sync(arguments: &[String]) -> Result<(), String> {
         delivery::Addressed {
             serial: serial.as_deref(),
             unnamed: true,
+            again: false,
         },
     );
     if json {

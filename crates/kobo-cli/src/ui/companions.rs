@@ -343,6 +343,15 @@ pub fn change(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
         Ok(said) => said,
         Err(refusal) => return refusal,
     };
+    // A removal for a reader that did not answer was kept in the queue for
+    // it. Asking that reader what it holds now would only fail again, so
+    // the answer is what was said, with nothing new about the reader.
+    if said
+        .lines()
+        .any(|line| line.starts_with("Waiting for your Kobo: "))
+    {
+        return Response::ok(&json!({ "said": said, "now": null, "kept": true }));
+    }
     let question = QUESTIONS
         .iter()
         .find(|question| question.name == answer)

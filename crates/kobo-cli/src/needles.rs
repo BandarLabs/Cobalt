@@ -34,6 +34,7 @@ const USAGE: &str = concat!(
     "A push adds the pattern to the ones already on the reader, replacing one of the same title.\n",
     "--replace leaves only this pattern there.\n",
     crate::targets::saved_reader_note!(),
+    crate::app_sends::waits_note!(),
 );
 
 pub fn command(arguments: &[String]) -> Result<(), String> {

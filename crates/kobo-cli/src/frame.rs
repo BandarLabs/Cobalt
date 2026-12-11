@@ -40,6 +40,7 @@ const USAGE: &str = concat!(
      rm takes the named photos off, by the ids ls gives.\n\
      restore puts back the shelf as it was before the last push or rm.\n",
     crate::targets::saved_reader_note!(),
+    crate::app_sends::waits_note!(),
 );
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -49,6 +49,7 @@ const USAGE: &str = concat!(
                      PDFs need Poppler's pdftoppm: brew install poppler on a Mac,\n\
                      sudo apt install poppler-utils on Debian or Ubuntu.\n",
     crate::targets::saved_reader_note!(),
+    crate::app_sends::waits_note!(),
 );
 /// What an owner without Poppler is told, before anything is read or sent.
 const NO_POPPLER: &str = "Music Stand needs Poppler to prepare PDF scores, and pdftoppm \

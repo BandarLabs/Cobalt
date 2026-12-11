@@ -287,10 +287,15 @@ public enum Advice {
             let suffix = (item.file ?? "").split(separator: ".").last.map { $0.uppercased() } ?? ""
             facts.append(["EPUB", "PDF"].contains(suffix) ? suffix : "Document")
             if let bytes = item.bytes, bytes > 0 { facts.append(fileSize(bytes)) }
+        case .app:
+            if let bytes = item.bytes, bytes > 0 { facts.append(fileSize(bytes)) }
         }
         if readers > 1, let reader = item.reader, !reader.isEmpty { facts.append("for “\(reader)”") }
         let age = age(since: item.since, now: now)
         if !age.isEmpty { facts.append(age) }
+        if let refused = item.refused, !refused.isEmpty {
+            facts.append("Not taken: \(refused.hasSuffix(".") ? String(refused.dropLast()) : refused)")
+        }
         return facts.joined(separator: " · ")
     }
 

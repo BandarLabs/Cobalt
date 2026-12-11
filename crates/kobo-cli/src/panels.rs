@@ -20,6 +20,7 @@ const USAGE: &str = concat!(
                      writes one comic to a file to copy over USB.\n\
                      CBR/RAR is not supported; convert it to CBZ without changing the page images.\n",
     crate::targets::saved_reader_note!(),
+    crate::app_sends::waits_note!(),
 );
 
 #[derive(Clone, Copy)]

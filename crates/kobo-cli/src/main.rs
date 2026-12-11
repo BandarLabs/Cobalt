@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod account;
+mod app_sends;
 mod apps;
 mod authorize;
 mod backup;
@@ -611,12 +612,13 @@ const SEND_USAGE: &str = concat!(
     "--preview renders or checks the file on this computer; nothing is sent.\n",
     "--retry repeats the last send that failed.\n",
     "\n",
-    "A book or a document for Books does not need the reader awake. When the\n",
+    "A file for a saved reader does not need the reader awake. When the\n",
     "reader does not answer, the file waits on this computer and goes over the\n",
-    "next time the reader is on Wi-Fi, if background sending is on (kobo queue\n",
-    "background on) or Cobalt is open. --later keeps it waiting without trying\n",
-    "now. kobo queue lists what is waiting, sends it and removes it. The other\n",
-    "apps take a file only while the reader is awake.\n",
+    "next time that reader is on Wi-Fi, if background sending is on (kobo queue\n",
+    "background on) or Cobalt is open, and never to another reader. --later\n",
+    "keeps it waiting without trying now. kobo queue lists what is waiting,\n",
+    "sends it and removes it. Flashcards decks do not wait: they are imported\n",
+    "first.\n",
     targets::saved_reader_note!()
 );
 
@@ -670,21 +672,16 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
     if let Some(advice) = not_a_push(chosen, &file) {
         return advice;
     }
-    // Books is the one app a file can wait for, because getting a book to
-    // it is a copy into a folder and needs nothing of the app. The others
-    // talk to the reader as they send, and say so when asked to wait.
+    // A book waits as a file in a folder. Every other app's file waits
+    // with the app's own command, which is run once the reader is back.
     if chosen == detect::Companion::Books {
         return send_to_books(&file, &target, options.later, &target_words);
     }
-    if options.later {
-        return Err(console::unsupported(format!(
-            "{} takes a file only while the reader is awake, so {file} cannot wait for it. \
-             Send it without --later when the reader is on Wi-Fi.",
-            chosen.title()
-        )));
-    }
-
-    let (reader_label, device_flags, target_label) = send_target(&target.resolve()?)?;
+    let Some((reader_label, device_flags, target_label)) =
+        app_destination(chosen, &file, &target.resolve()?, options.later)?
+    else {
+        return Ok(());
+    };
 
     // Preparing is real work: hashing the content is what makes "already
     // sent" mean the same bytes, and it is what a resumed send compares. A
@@ -945,6 +942,70 @@ fn send_target(resolved: &targets::Target) -> Result<(String, Vec<String>, Strin
         _ => "sim".to_owned(),
     };
     Ok((reader_label, device_flags, target_label))
+}
+
+/// Where a file for an app other than Books goes, or `None` when it was
+/// kept for its reader instead.
+///
+/// A saved reader is looked for the way a book's is, and when it does not
+/// answer, or `--later` says not to look, the file waits for that reader,
+/// named by its serial so it goes to no other. A reader given by address
+/// or the simulator is sent to at once, as before, because neither names a
+/// reader the queue could recognise when it comes back.
+fn app_destination(
+    chosen: detect::Companion,
+    file: &str,
+    resolved: &targets::Target,
+    later: bool,
+) -> Result<Option<(String, Vec<String>, String)>, String> {
+    let targets::Target::Nickname(name) = resolved else {
+        if later {
+            return Err(console::usage(
+                "--later keeps a file for a saved reader; name one with --reader NAME",
+            ));
+        }
+        return send_target(resolved).map(Some);
+    };
+    let store = readers::Store::load(&readers::store_path())?;
+    let (Some(saved), Some(kind)) = (store.find(name), app_sends::kind(chosen.name(), "push"))
+    else {
+        // The resolver words a name nobody saved, with the names that are.
+        return send_target(resolved).map(Some);
+    };
+    let serial = saved.serial.clone();
+    if !later {
+        let found = if targets::somebody_is_there() {
+            targets::resolve_nickname(name)
+        } else {
+            targets::resolve_nickname_now(name)
+        };
+        if let Ok(address) = found {
+            let target_label = targets::probe_serial(&address).unwrap_or_else(|| address.clone());
+            return Ok(Some((
+                format!("\"{name}\""),
+                vec!["--device".to_owned(), address],
+                target_label,
+            )));
+        }
+    }
+    let parsed = app_sends::Parsed {
+        kind: kind.app,
+        verb: kind.verb,
+        inputs: vec![PathBuf::from(file)],
+        names: Vec::new(),
+        options: Vec::new(),
+        reader: None,
+    };
+    let kept = app_sends::keep(&clip_delivery::queue_folder(), &parsed, &serial)?;
+    println!(
+        "{}",
+        app_sends::kept_words(
+            &kept.title,
+            kept.bytes,
+            if later { "" } else { clip_delivery::AWAY }
+        )
+    );
+    Ok(None)
 }
 
 /// The answer for an app that takes this file some other way than a push.
@@ -1398,7 +1459,14 @@ fn run(arguments: &[String]) -> Result<(), String> {
     reason = "one arm per command, so its length is the number of commands"
 )]
 fn run_command(arguments: &[String]) -> Result<(), String> {
-    let filled = with_default_reader(arguments)?;
+    // A send to an app for a saved reader that is not there waits for it,
+    // as a book does; one whose reader answers goes to the address it
+    // answered at.
+    let filled = match app_sends::reach_or_keep(arguments)? {
+        app_sends::Reach::Kept => return Ok(()),
+        app_sends::Reach::Line(line) => line,
+        app_sends::Reach::Unchanged => with_default_reader(arguments)?,
+    };
     let arguments = filled.as_slice();
     let Some(command) = arguments.first().map(String::as_str) else {
         return run_owner_menu();
@@ -1576,6 +1644,7 @@ const PARSER_USAGE: &str = concat!(
      inspect reports format, title and Parser compatibility.\n\
      push validates with the interpreter's shared inspector first.\n",
     targets::saved_reader_note!(),
+    app_sends::waits_note!(),
 );
 
 fn parser_command(arguments: &[String]) -> Result<(), String> {
