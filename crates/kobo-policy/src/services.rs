@@ -1116,12 +1116,12 @@ pub fn request_capability(request: &DeviceRequest) -> Option<Capability> {
         | DeviceRequest::SetAudioSpeed { .. } => Capability::BluetoothAudio,
         DeviceRequest::ListAudio => Capability::Audio,
         // An update is fetched from the network and applied to the
-        // installation the requester is already running from, so the network
-        // permission is the one that governs it.
-        DeviceRequest::Update { .. } => Capability::Network,
-        // A dictionary is downloaded from reader.dict, so installing one is
-        // network use like any other.
-        DeviceRequest::InstallDictionary { .. } => Capability::Network,
+        // installation the requester is already running from, and a
+        // dictionary is downloaded from reader.dict, so the network
+        // permission is the one that governs both.
+        DeviceRequest::Update { .. } | DeviceRequest::InstallDictionary { .. } => {
+            Capability::Network
+        }
         DeviceRequest::ListInstalledApps
         | DeviceRequest::ReadAppCatalog
         | DeviceRequest::RefreshAppCatalog

@@ -11,6 +11,7 @@ use crate::viewport::{Fit, Viewport};
 
 /// Everything about the look of a page that is not where the reader is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Look {
     pub right_to_left: bool,
     pub spreads: bool,

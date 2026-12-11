@@ -9499,10 +9499,10 @@ fn page_key_message(
 ) -> Option<kobo_protocol::Message> {
     match screen.layout_with(&metrics_for(screen), chrome).page_turns {
         kobo_ui::PagingState::Declared(turns) => Some(kobo_protocol::Message::Action {
-            action: if forward != turns.style.keys_swapped {
-                turns.next
-            } else {
+            action: if forward == turns.style.keys_swapped {
                 turns.previous
+            } else {
+                turns.next
             },
         }),
         kobo_ui::PagingState::None => Some(kobo_protocol::Message::PageTurn { forward }),

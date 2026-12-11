@@ -613,6 +613,7 @@ impl ComicView {
             })
     }
 
+    #[allow(clippy::too_many_lines)]
     fn controls(&self, preview: u16, paired: bool) -> Screen {
         let memory = self.reader.memory();
         let mut screen = ScreenBuilder::new("comic-controls")
@@ -1122,10 +1123,11 @@ impl ComicView {
     /// Recent timings, one line each, for the owning app to keep.
     #[must_use]
     pub fn timings(&self) -> String {
-        self.timings
-            .iter()
-            .map(|line| format!("{line}\n"))
-            .collect()
+        self.timings.iter().fold(String::new(), |mut all, line| {
+            all.push_str(line);
+            all.push('\n');
+            all
+        })
     }
 
     /// Adds a line of the owning app's own to the timings.

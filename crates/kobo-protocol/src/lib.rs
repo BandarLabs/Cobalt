@@ -5028,6 +5028,25 @@ fn valid_cobalt_version(version: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+fn decode_installed_dictionaries(reader: &mut Reader<'_>) -> Result<DeviceResult, ProtocolError> {
+    let count = usize::from(reader.u8()?);
+    if count > MAX_INSTALLED_DICTIONARIES {
+        return Err(ProtocolError::InvalidValue("too many dictionaries"));
+    }
+    let mut installed = Vec::with_capacity(count);
+    for _ in 0..count {
+        let entry = InstalledDictionary {
+            file: reader.string()?,
+            name: reader.string()?,
+            language: reader.string()?,
+            bytes: reader.u64()?,
+        };
+        validate_installed_dictionary(&entry)?;
+        installed.push(entry);
+    }
+    Ok(DeviceResult::Dictionaries { installed })
+}
+
 fn decode_device_result(
     reader: &mut Reader<'_>,
     version: u8,
@@ -5087,24 +5106,7 @@ fn decode_device_result(
         9 => decode_audio_result(reader),
         12 => decode_apps_result(reader, version),
         13 => decode_dictionary_result(reader),
-        31 => {
-            let count = usize::from(reader.u8()?);
-            if count > MAX_INSTALLED_DICTIONARIES {
-                return Err(ProtocolError::InvalidValue("too many dictionaries"));
-            }
-            let mut installed = Vec::with_capacity(count);
-            for _ in 0..count {
-                let entry = InstalledDictionary {
-                    file: reader.string()?,
-                    name: reader.string()?,
-                    language: reader.string()?,
-                    bytes: reader.u64()?,
-                };
-                validate_installed_dictionary(&entry)?;
-                installed.push(entry);
-            }
-            Ok(DeviceResult::Dictionaries { installed })
-        }
+        31 => decode_installed_dictionaries(reader),
         14 => decode_app_link(reader),
         15 => decode_remote_install(reader),
         16 => identity(reader).map(DeviceResult::Identity),
@@ -6952,7 +6954,7 @@ fn encode_screen(
             // The fifth, light on dark; the sixth, a full refresh.
             let shown = if turns.dark { 16 } else { 0 } | if turns.clean { 32 } else { 0 };
             // The seventh and eighth, how far the sides are drawn in.
-            let shown = shown | turns.inset.min(kobo_ui::PageTurns::MOST_INSET) << 6;
+            let shown = shown | (turns.inset.min(kobo_ui::PageTurns::MOST_INSET) << 6);
             match turns.position {
                 Some((page, of)) => {
                     output.push(1 | pinch | styled | edge | shown);

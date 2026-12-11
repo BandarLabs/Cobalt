@@ -721,6 +721,7 @@ pub enum Outcome {
 
 /// A book, open.
 #[derive(Clone, Debug)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Reader {
     document: Document,
     memory: Memory,
@@ -1807,6 +1808,7 @@ impl Reader {
     }
 
     /// Applies one named action.
+    #[allow(clippy::too_many_lines)]
     pub fn act(&mut self, name: &str, panel: &DisplayMetrics) -> Outcome {
         if self.problem.take().is_some() {
             let at_end = !self.can_go_forward();
@@ -1949,6 +1951,7 @@ impl Reader {
     /// Apart from [`Self::act`] because each of those screens keeps its own
     /// state and answers its own names, and the one list of every name the
     /// reader knows had grown past what could be read in a sitting.
+    #[allow(clippy::too_many_lines)]
     fn act_beyond_the_page(&mut self, name: &str, panel: &DisplayMetrics) -> Option<Outcome> {
         Some(match name {
             action::WORD_HIGHLIGHT
@@ -2100,6 +2103,7 @@ impl Reader {
     /// is the only thing in a position to try them -- an application doing it
     /// would have to keep its own copy of that list in step, and the failure
     /// when it drifted would be a control that silently did nothing.
+    #[allow(clippy::too_many_lines)]
     pub fn act_on(&mut self, action: kobo_ui::ActionId, panel: &DisplayMetrics) -> Outcome {
         // An open field is the runtime's while it is up, and what comes back
         // from it is an answer rather than a tap on anything drawn here.
@@ -2299,6 +2303,7 @@ impl Reader {
         Some((page, total))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn book_screen(&self, title: &str) -> Screen {
         let mut screen = ScreenBuilder::new("reader")
             .reading(true)

@@ -78,23 +78,23 @@ impl Display {
             .position(|one| *one == self.hold)
             .unwrap_or(0);
         u16::from(self.every.min(MOST_PAGES))
-            | u16::from(self.chapter) << 5
-            | u16::try_from(hold).unwrap_or(0) << 6
-            | u16::from(self.dark) << 8
-            | u16::from(self.soften) << 9
+            | (u16::from(self.chapter) << 5)
+            | (u16::try_from(hold).unwrap_or(0) << 6)
+            | (u16::from(self.dark) << 8)
+            | (u16::from(self.soften) << 9)
     }
 
     #[must_use]
     pub fn from_bits(bits: u16) -> Self {
         Self {
             every: u8::try_from(bits & 31).unwrap_or(0).min(MOST_PAGES),
-            chapter: bits & 1 << 5 != 0,
+            chapter: bits & (1 << 5) != 0,
             hold: Hold::ALL
-                .get(usize::from(bits >> 6 & 3))
+                .get(usize::from((bits >> 6) & 3))
                 .copied()
                 .unwrap_or_default(),
-            dark: bits & 1 << 8 != 0,
-            soften: bits & 1 << 9 != 0,
+            dark: bits & (1 << 8) != 0,
+            soften: bits & (1 << 9) != 0,
         }
     }
 }

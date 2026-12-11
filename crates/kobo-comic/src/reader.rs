@@ -14,6 +14,7 @@ pub const MAX_MEMORY_BYTES: usize = 8 * 1024;
 pub const MAX_CACHED_PAGES: usize = 2;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Memory {
     pub page: usize,
     pub right_to_left: bool,

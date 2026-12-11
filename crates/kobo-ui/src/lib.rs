@@ -2332,6 +2332,7 @@ impl PagingState {
 /// front light, bookmarks and marked passages were all built, shipped, and
 /// impossible to get at with a finger.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct PageTurns {
     pub previous: ActionId,
     pub next: ActionId,
@@ -2422,7 +2423,7 @@ impl TurnStyle {
             .position(|z| *z == self.zones)
             .unwrap_or(0);
         let by = Self::BY.iter().position(|b| *b == self.by).unwrap_or(0);
-        u8::try_from(zones | by << 2).unwrap_or(0) | u8::from(self.keys_swapped) << 4
+        u8::try_from(zones | (by << 2)).unwrap_or(0) | (u8::from(self.keys_swapped) << 4)
     }
 
     #[must_use]
@@ -2430,7 +2431,7 @@ impl TurnStyle {
         Self {
             zones: Self::ZONES[usize::from(bits & 0b11)],
             by: Self::BY
-                .get(usize::from(bits >> 2 & 0b11))
+                .get(usize::from((bits >> 2) & 0b11))
                 .copied()
                 .unwrap_or_default(),
             keys_swapped: bits & 0b1_0000 != 0,
@@ -23096,6 +23097,7 @@ fn emphasis_skew(line: i32, down: i32) -> i32 {
     (line / 2 - down.clamp(0, line)) / 7
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_rich_text(
     surface: &mut Surface,
     text: &str,

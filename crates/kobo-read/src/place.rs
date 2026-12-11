@@ -150,9 +150,9 @@ impl Progress {
     pub const fn bits(self) -> u8 {
         Self::KEPT
             | self.head.bits()
-            | self.foot.bits() << 2
-            | (self.bar as u8) << 4
-            | (self.clock as u8) << 5
+            | (self.foot.bits() << 2)
+            | ((self.bar as u8) << 4)
+            | ((self.clock as u8) << 5)
     }
 
     /// A choice kept with [`Self::bits`].

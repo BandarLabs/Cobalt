@@ -89,14 +89,14 @@ impl Look {
     pub fn bits(self) -> u16 {
         let place = |found: Option<usize>| u16::try_from(found.unwrap_or(0)).unwrap_or(0);
         place(Font::ALL.iter().position(|one| *one == self.font))
-            | u16::from(self.spacing.min(most_spacing())) << 2
-            | u16::from(self.margins.min(PageTurns::MOST_INSET)) << 5
-            | place(Align::ALL.iter().position(|one| *one == self.align)) << 7
+            | (u16::from(self.spacing.min(most_spacing())) << 2)
+            | (u16::from(self.margins.min(PageTurns::MOST_INSET)) << 5)
+            | (place(Align::ALL.iter().position(|one| *one == self.align)) << 7)
     }
 
     #[must_use]
     pub fn from_bits(bits: u16) -> Self {
-        let small = |shift: u16, mask: u16| u8::try_from(bits >> shift & mask).unwrap_or(0);
+        let small = |shift: u16, mask: u16| u8::try_from((bits >> shift) & mask).unwrap_or(0);
         Self {
             font: Font::ALL
                 .get(usize::from(small(0, 3)))
