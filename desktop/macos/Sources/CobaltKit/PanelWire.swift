@@ -148,23 +148,30 @@ public struct TimeZoneList: Decodable, Equatable, Sendable {
 }
 
 /// One photo in Frame.
-public struct FramePhoto: Decodable, Equatable, Sendable, Identifiable {
+public struct FramePhoto: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     /// When it was taken, in seconds since 1970, as Frame keeps it: from
     /// the camera's record, or the file's date when there is none.
     public var taken: Int?
     public var album: String
     public var name: String
+    /// The size of its file on the reader. With the id it names one
+    /// picture, which is what a small copy kept on this Mac is filed under.
+    public var bytes: Int?
 
-    public init(id: String, taken: Int?, album: String, name: String) {
+    public init(id: String, taken: Int?, album: String, name: String, bytes: Int? = nil) {
         self.id = id
         self.taken = taken
         self.album = album
         self.name = name
+        self.bytes = bytes
     }
+
+    /// The name the reader serves the photo's picture under.
+    public var pictureName: String { "frame.\(id).png" }
 }
 
-public struct FrameShelf: Decodable, Equatable, Sendable {
+public struct FrameShelf: Codable, Equatable, Sendable {
     public var photos: [FramePhoto]
 
     public init(photos: [FramePhoto]) { self.photos = photos }

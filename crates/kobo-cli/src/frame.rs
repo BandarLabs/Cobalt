@@ -30,12 +30,14 @@ const USAGE: &str = concat!(
                      \x20      kobo frame ls ",
     crate::targets::target_choice!(),
     "\n\
-                     \x20      kobo frame rm ID ",
+                     \x20      kobo frame rm ID... ",
     crate::targets::target_choice!(),
     "\n\n\
      push adds the photos to Frame. Only --replace takes photos the reader\n\
      has off it, keeping only the photos sent, and a push that takes any\n\
      off says how many and why. plan says what a push would do.\n\
+     ls lists the photos on the reader; with --json, each with its size.\n\
+     rm takes the named photos off, by the ids ls gives.\n\
      restore puts back the shelf as it was before the last push or rm.\n",
     crate::targets::saved_reader_note!(),
 );
@@ -350,6 +352,11 @@ fn list(arguments: &[String]) -> Result<(), String> {
         Target::Sim => read_local_manifest()?,
     };
     if as_json {
+        // The size of each photo's file on the reader goes with it, so the
+        // window can keep a small copy of each by name and size and ask for
+        // a photo again only when it has changed.
+        let target = parse_target(&arguments)?;
+        let sizes = shelf_sizes(&target, &manifest).unwrap_or_default();
         let photos: Vec<serde_json::Value> = manifest
             .photos
             .iter()
@@ -359,6 +366,7 @@ fn list(arguments: &[String]) -> Result<(), String> {
                     "taken": photo.taken,
                     "album": photo.album,
                     "name": photo.name,
+                    "bytes": sizes.get(&photo.id),
                 })
             })
             .collect();
@@ -378,25 +386,39 @@ fn list(arguments: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `kobo frame rm ID...`: takes the named photos off Frame in one change.
+///
+/// Several at once are one list written and one shelf saved for `restore`,
+/// so taking ten photos off is undone by one restore, as the owner who chose
+/// ten in the window would expect. A photo already gone is passed over and
+/// said, because a removal that arrives after the photo went by some other
+/// way has nothing left to do and is not a failure.
 fn remove(arguments: &[String]) -> Result<(), String> {
-    let (id, target) = parse_remove(arguments)?;
+    let (ids, target) = parse_remove(arguments)?;
     let existing = match &target {
         Target::Device(host) => read_manifest(host)?,
         Target::Sim => read_local_manifest()?,
     };
     let (shelf, lost) = on_shelf(&existing, &shelf_sizes(&target, &existing)?);
-    if !existing.photos.iter().any(|photo| photo.id == id) {
-        return Err(format!("Frame has no photo with id {id:?}"));
+    let (here, gone): (Vec<&String>, Vec<&String>) = ids
+        .iter()
+        .partition(|id| existing.photos.iter().any(|photo| &&photo.id == id));
+    for id in &gone {
+        println!("Frame has no photo {id}, so there is nothing to remove for it.");
     }
+    if here.is_empty() {
+        return Ok(());
+    }
+    let chosen = |photo: &Photo| here.iter().any(|id| **id == photo.id);
     let mut manifest = shelf.clone();
-    manifest.photos.retain(|photo| photo.id != id);
+    manifest.photos.retain(|photo| !chosen(photo));
     let push = Push {
         manifest,
         photos: Vec::new(),
         removed: existing
             .photos
             .iter()
-            .filter(|photo| photo.id == id || lost.contains(photo))
+            .filter(|photo| chosen(photo) || lost.contains(photo))
             .cloned()
             .collect(),
     };
@@ -408,12 +430,14 @@ fn remove(arguments: &[String]) -> Result<(), String> {
         Target::Device(host) => read_fit_map(host)?,
         Target::Sim => read_local_fit_map()?,
     };
-    fits.remove(&id);
     let mut digests = match &target {
         Target::Device(host) => read_digest_map(host)?,
         Target::Sim => read_local_digest_map()?,
     };
-    digests.remove(&id);
+    for id in &here {
+        fits.remove(*id);
+        digests.remove(*id);
+    }
     match target {
         Target::Device(host) => {
             remote(
@@ -430,7 +454,13 @@ fn remove(arguments: &[String]) -> Result<(), String> {
             publish_local(&push, &fits, &digests)?;
         }
     }
-    println!("Removed Frame photo {id}. Use `kobo frame restore` with the same target to undo.");
+    println!(
+        "Removed {} from Frame. Use `kobo frame restore` with the same target to undo.",
+        match here.as_slice() {
+            [one] => format!("photo {one}"),
+            several => format!("{} photos", several.len()),
+        }
+    );
     Ok(())
 }
 
@@ -585,17 +615,22 @@ fn parse_target(arguments: &[String]) -> Result<Target, String> {
     }
 }
 
-fn parse_remove(arguments: &[String]) -> Result<(String, Target), String> {
-    match arguments {
-        [id, flag, host] if super::is_device_flag(flag) => {
-            if !super::valid_device_host(host) {
-                return Err("device host contains unsupported characters".to_owned());
-            }
-            Ok((id.clone(), Target::Device(host.clone())))
-        }
-        [id, flag] if flag == "--sim" => Ok((id.clone(), Target::Sim)),
-        _ => Err(USAGE.to_owned()),
+fn parse_remove(arguments: &[String]) -> Result<(Vec<String>, Target), String> {
+    let at = arguments
+        .iter()
+        .position(|word| word == "--sim" || super::is_device_flag(word))
+        .ok_or_else(|| USAGE.to_owned())?;
+    let (ids, target) = arguments.split_at(at);
+    if ids.is_empty() || ids.iter().any(|id| id.starts_with('-')) {
+        return Err(USAGE.to_owned());
     }
+    let mut unique: Vec<String> = Vec::new();
+    for id in ids {
+        if !unique.contains(id) {
+            unique.push(id.clone());
+        }
+    }
+    Ok((unique, parse_target(target)?))
 }
 
 fn sim_root() -> PathBuf {
@@ -1166,7 +1201,7 @@ mod tests {
         );
         assert_eq!(
             parse_remove(&["photo-abc".into(), "--sim".into()]).expect("remove"),
-            ("photo-abc".into(), Target::Sim)
+            (vec!["photo-abc".to_owned()], Target::Sim)
         );
         assert!(parse_push(&[
             "harbour.png".into(),
@@ -1447,6 +1482,32 @@ mod tests {
                  the reader."
             )
         );
+    }
+
+    #[test]
+    fn several_photos_are_removed_by_one_command_and_each_is_named_once() {
+        let words = |list: &[&str]| {
+            list.iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parse_remove(&words(&[
+                "photo-a",
+                "photo-b",
+                "photo-a",
+                "--device",
+                "192.0.2.1"
+            ])),
+            Ok((
+                words(&["photo-a", "photo-b"]),
+                Target::Device("192.0.2.1".into())
+            ))
+        );
+        assert!(parse_remove(&words(&["--sim"])).is_err());
+        assert!(parse_remove(&words(&["photo-a"])).is_err());
+        assert!(parse_remove(&words(&["photo-a", "--fit", "--sim"])).is_err());
+        assert!(parse_remove(&words(&["photo-a", "--sim", "extra"])).is_err());
     }
 
     #[test]

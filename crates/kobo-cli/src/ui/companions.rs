@@ -287,7 +287,16 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
             words(&["timezone", "set", zone.id])
         }
         "timezone.clear" => words(&["timezone", "clear"]),
-        "frame.rm" | "musicstand.rm" | "vault.rm" => {
+        // Frame takes several photos off in one change, named with commas
+        // between them, so a selection is one list written on the reader.
+        "frame.rm" => {
+            let mut line = words(&["frame", "rm"]);
+            for id in value.split(',') {
+                line.push(plain_name(id.trim()).ok_or_else(wrong)?.to_owned());
+            }
+            line
+        }
+        "musicstand.rm" | "vault.rm" => {
             let app = what.trim_end_matches(".rm");
             words(&[app, "rm", plain_name(value).ok_or_else(wrong)?])
         }
@@ -900,6 +909,12 @@ mod tests {
             line("wallpaper.choose", "picture-harbour.jpg").unwrap(),
             "wallpaper choose picture-harbour.jpg"
         );
+        assert_eq!(
+            line("frame.rm", "photo-a,photo-b").unwrap(),
+            "frame rm photo-a photo-b"
+        );
+        assert!(line("frame.rm", "photo-a,--sim").is_err());
+        assert!(line("musicstand.rm", "a,b").is_err());
         for hostile in ["--sim", "../x", "a b", ".hidden", ""] {
             assert!(line("wallpaper.choose", hostile).is_err(), "{hostile}");
             assert!(line("frame.rm", hostile).is_err(), "{hostile}");
