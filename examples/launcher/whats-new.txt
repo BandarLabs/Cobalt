@@ -8,6 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.69
-Apps: install, update and remove apps from the Mac app while your Kobo is on Wi-Fi.
-Command line: kobo apps does the same over Wi-Fi, with the saved reader or --reader.
+0.3.70
+Frame: stays on while open, changes photos as often as every 30 seconds, with nothing in between.
+Mac app: Frame shows the photos on your Kobo as pictures, and you choose which to delete.
+Sending: files for any app wait until your Kobo is back, and only go to the Kobo you chose.
+Sync: the Mac keeps Sync answering and only talks to the Kobo it paired with.
