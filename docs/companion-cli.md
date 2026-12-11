@@ -332,6 +332,16 @@ rather than the stub the page itself gave. A page that is simply short is not
 a paywall, so a copy only replaces it when the copy holds clearly more of the
 story.
 
+No archive is asked about an address that names something private. A page's
+address can carry a token, a signed link, a sign-in, or a hostname that means
+something only inside your own network, and the site that served the page
+already knew all of that where an archive does not. So a page whose address
+has a `user:password@` part, names a machine on your own network such as
+`localhost`, a bare address or a name under `.internal`, `.local` or `.lan`,
+or carries a query that looks like a credential or a signed link, is never
+offered to an archive. Where the address is ambiguous it is not offered
+either, and the command says that no copy was looked for and why.
+
 Pictures are fitted to the reader's screen and turned grey. `--colour`
 keeps their colour and `--no-pictures` leaves them out. At most 40 pictures
 are fetched and an article that goes to the reader is kept under 4 MB, the

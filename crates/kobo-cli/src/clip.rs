@@ -33,7 +33,9 @@ the paper itself where arXiv serves the paper as a web page, and of the
 abstract with a note where it does not. A page that keeps its story behind a
 paywall, or hands out only the opening of it, is read from a copy of the page
 that the Wayback Machine or archive.today kept, when one of them holds the
-story, and the command says which.
+story, and the command says which. A page whose address names something
+private, such as a sign-in, a signed link, or a machine only your own network
+can reach, is never offered to an archive at all.
 
 The book goes to your Kobo's Articles shelf, the saved reader unless a
 target is named. A reader that is asleep or away gets it later: it waits on
@@ -275,6 +277,7 @@ pub(crate) fn note_failed(source: &Source, why: &str) {
 
 /// A book made from a page, and the archive its text was read from when the
 /// page itself would not give the story up.
+#[derive(Debug)]
 pub(crate) struct Made {
     pub clipping: kobo_article::Clipping,
     /// The copy the text came from, when it was not the page itself.
@@ -316,18 +319,38 @@ fn from_the_address(
         // copy of it is asked for, and sent when it holds the story the page
         // would not give up.
         Err(refusal) if a_copy_may_hold_the_story(&refusal) => {
-            match from_an_archive(address, fetch, options, None) {
-                Some((clipping, copy)) => Ok(Made {
-                    clipping,
-                    copy: Some(copy),
-                }),
-                None => Err(format!(
-                    "No copy of the page in an archive held the story either. {}",
+            match kobo_article::archive::may_ask(address) {
+                // The address names something private, so no archive is told
+                // about it, and the refusal says so rather than leaving the
+                // owner to wonder why no copy was found.
+                Err(withheld) => Err(format!(
+                    "No archived copy was looked for, because {}. {}",
+                    withheld.why(),
                     said_of(&refusal)
                 )),
+                Ok(()) => match from_an_archive(address, fetch, options, None) {
+                    Some((clipping, copy)) => Ok(Made {
+                        clipping,
+                        copy: Some(copy),
+                    }),
+                    None => Err(format!(
+                        "No copy of the page in an archive held the story either. {}",
+                        said_of(&refusal)
+                    )),
+                },
             }
         }
-        Ok(clipping) if is_thin(&clipping) => {
+        Ok(mut clipping) if is_thin(&clipping) => {
+            if let Err(withheld) = kobo_article::archive::may_ask(address) {
+                clipping.notes.push(format!(
+                    "No archived copy of the page was looked for, because {}.",
+                    withheld.why()
+                ));
+                return Ok(Made {
+                    clipping,
+                    copy: None,
+                });
+            }
             match from_an_archive(address, fetch, options, Some(&clipping)) {
                 Some((copied, copy)) => Ok(Made {
                     clipping: copied,
@@ -1392,6 +1415,183 @@ mod tests {
         ] {
             assert!(!a_copy_may_hold_the_story(&refusal), "{refusal}");
         }
+    }
+
+    /// A fetch that answers from a table and remembers every address it was
+    /// asked for, so a test can say that nothing was asked at all.
+    struct Counted {
+        answers: Vec<(String, String)>,
+        asked: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Counted {
+        fn new(answers: Vec<(String, String)>) -> Self {
+            Self {
+                answers,
+                asked: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.asked.borrow().clone()
+        }
+
+        /// Whether anything at an archive was asked for.
+        fn asked_an_archive(&self) -> bool {
+            self.asked()
+                .iter()
+                .any(|address| address.contains("archive.org") || address.contains("archive.ph"))
+        }
+    }
+
+    impl kobo_article::Fetch for Counted {
+        fn fetch(
+            &self,
+            request: &kobo_article::Request<'_>,
+        ) -> Result<kobo_article::Answer, String> {
+            self.asked.borrow_mut().push(request.address.to_owned());
+            self.answers
+                .iter()
+                .find(|(asked, _)| request.address.starts_with(asked.as_str()))
+                .map(|(_, body)| kobo_article::Answer {
+                    body: body.as_bytes().to_vec(),
+                    address: request.address.to_owned(),
+                })
+                .ok_or_else(|| "the site could not be reached".to_owned())
+        }
+    }
+
+    /// Every address that names something the site that served it already
+    /// knew and an archive did not: who to sign in as, a machine only this
+    /// computer or its own network can reach, and a query that looks like a
+    /// credential or a signed link.
+    const PRIVATE: [&str; 30] = [
+        "https://owner:hunter2@example.org/story",
+        "https://owner@example.org/story",
+        "http://localhost:8080/story",
+        "http://127.0.0.1/story",
+        "http://[::1]/story",
+        "http://192.168.1.4/story",
+        "http://10.1.2.3/story",
+        "http://172.16.9.9/story",
+        "http://169.254.1.1/story",
+        "http://100.64.0.1/story",
+        "http://[fd00::1]/story",
+        "http://[::ffff:192.168.0.1]/story",
+        "https://intranet/story",
+        "https://wiki.internal/story",
+        "https://nas.local/story",
+        "https://printer.lan/story",
+        "https://app.corp/story",
+        "https://box.home/story",
+        "https://example.org/story?token=abc",
+        "https://example.org/story?access_token=abc",
+        "https://example.org/story?X-Amz-Signature=abc",
+        "https://example.org/story?X-Amz-Credential=abc",
+        "https://example.org/story?Signature=abc&Expires=1700000000",
+        "https://example.org/story?sig=abc",
+        "https://example.org/story?key=abc",
+        "https://example.org/story?password=abc",
+        "https://example.org/story?code=abc",
+        "https://example.org/story?id=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+        "https://example.org/story?id=8f14e45fceea167a5a36dedd4bea2543",
+        "not an address",
+    ];
+
+    #[test]
+    fn an_address_that_names_something_private_is_never_handed_to_an_archive() {
+        let options = kobo_article::Options::default();
+        for address in PRIVATE {
+            let served = Counted::new(Vec::new());
+            assert!(
+                from_an_archive(address, &served, &options, None).is_none(),
+                "{address}"
+            );
+            // Nothing at all was fetched: no archive was told about the
+            // address, not even that it was asked about and declined.
+            assert!(
+                served.asked().is_empty(),
+                "an archive was asked about {address}: {:?}",
+                served.asked()
+            );
+        }
+    }
+
+    #[test]
+    fn a_public_article_address_is_asked_about_and_its_copy_used() {
+        let served = Counted::new(vec![
+            (
+                ASKED.to_owned(),
+                held(
+                    "http://web.archive.org/web/20251203123456/https://example.org/story",
+                    "20251203123456",
+                ),
+            ),
+            (COPY.to_owned(), story(3_000)),
+        ]);
+        let options = kobo_article::Options::default();
+        let (clipping, _copy) = from_an_archive(STORY, &served, &options, None).expect("a copy");
+        assert!(clipping.letters >= COPY_LETTERS);
+        assert!(served.asked_an_archive(), "{:?}", served.asked());
+        // Campaign tracking and a page number are the parameters of an
+        // article, not a credential, so the page is asked about.
+        let tracked = Counted::new(Vec::new());
+        assert!(from_an_archive(
+            "https://example.org/story?utm_source=newsletter&page=2",
+            &tracked,
+            &options,
+            None
+        )
+        .is_none());
+        assert!(tracked.asked_an_archive(), "{:?}", tracked.asked());
+    }
+
+    /// A page that says its story is behind a paywall and holds a teaser of
+    /// it.
+    fn metered() -> String {
+        r#"<!DOCTYPE html><html><head><title>What Is Glitter? - The New York Times</title>
+        <script type="application/ld+json">{"@type":"NewsArticle","headline":"What Is Glitter?",
+        "hasPart":{"@type":"WebPageElement","isAccessibleForFree":false,"cssSelector":".meteredContent"}}
+        </script></head><body><article id="story"><header><h1>What Is Glitter?</h1></header>
+        <section name="articleBody" class="meteredContent"><p>Ah, the shimmer of aluminum
+        metalized polyethylene terephthalate, and the story that was not sent.</p></section>
+        </article></body></html>"#
+            .to_owned()
+    }
+
+    #[test]
+    fn a_paywalled_page_with_a_private_address_says_that_no_copy_was_looked_for() {
+        let address = "https://www.example.org/story?token=abc";
+        let served = Counted::new(vec![(address.to_owned(), metered())]);
+        let options = kobo_article::Options::default();
+        let said = from_the_address(address, &served, &options).expect_err("a refusal");
+        assert!(
+            said.contains(
+                "No archived copy was looked for, because it carries something that looks \
+                 like a credential or a signed link."
+            ),
+            "{said}"
+        );
+        assert!(said.contains("behind a paywall"), "{said}");
+        assert!(!served.asked_an_archive(), "{:?}", served.asked());
+    }
+
+    #[test]
+    fn a_short_page_with_a_private_address_keeps_its_own_book_and_says_why() {
+        let address = "https://wiki.internal/story";
+        let served = Counted::new(vec![(address.to_owned(), story(400))]);
+        let options = kobo_article::Options::default();
+        let made = from_the_address(address, &served, &options).expect("a book");
+        assert!(made.copy.is_none());
+        let note = made.clipping.notes.join(" ");
+        assert!(
+            note.contains(
+                "No archived copy of the page was looked for, because it is an address only \
+                 this computer or its own network can reach."
+            ),
+            "{note}"
+        );
+        assert!(!served.asked_an_archive(), "{:?}", served.asked());
     }
 
     #[test]

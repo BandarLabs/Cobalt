@@ -219,6 +219,41 @@ pub fn host_of(address: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
+/// What an address says about who it is for: whether it names somebody to
+/// sign in as, the host it names, and the query it carries.
+///
+/// A page's address is not the page. The site that served it already knew all
+/// of this; anybody else the address is handed to learns it for the first
+/// time.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Naming<'a> {
+    /// The `user:password@` part, when the address carries one.
+    pub userinfo: Option<&'a str>,
+    /// The host, without its port and lowercased, and without the brackets an
+    /// IPv6 host is written in.
+    pub host: String,
+    pub query: Option<&'a str>,
+}
+
+/// The address's naming, when it is an absolute address at all.
+#[must_use]
+pub fn naming(address: &str) -> Option<Naming<'_>> {
+    let parts = split(address)?;
+    let (userinfo, authority) = match parts.authority.rsplit_once('@') {
+        Some((userinfo, host)) => (Some(userinfo), host),
+        None => (None, parts.authority),
+    };
+    let host = match authority.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(rest),
+        None => authority.split(':').next().unwrap_or(authority),
+    };
+    (!host.is_empty()).then(|| Naming {
+        userinfo,
+        host: host.to_ascii_lowercase(),
+        query: parts.query,
+    })
+}
+
 /// Whether `address` is an absolute `http` or `https` address with a host.
 #[must_use]
 pub fn is_web_address(address: &str) -> bool {

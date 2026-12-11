@@ -86,9 +86,13 @@ const ASK_SECONDS: u64 = 15;
 /// stay put, and archive.today after it.
 ///
 /// An archive that does not answer, or answers that it holds nothing, is
-/// passed over. A clip is not failed for the sake of a copy.
+/// passed over. A clip is not failed for the sake of a copy. An address that
+/// names something private is not asked about at all: see [`may_ask`].
 pub fn copies(page: &str, fetch: &dyn Fetch) -> Vec<Snapshot> {
     let mut copies = Vec::new();
+    if may_ask(page).is_err() {
+        return copies;
+    }
     if let Some(kept) = wayback(page, fetch) {
         copies.push(kept);
     }
@@ -96,6 +100,175 @@ pub fn copies(page: &str, fetch: &dyn Fetch) -> Vec<Snapshot> {
         copies.push(kept);
     }
     copies
+}
+
+/// Why a page's address may not be handed to an archive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Withheld {
+    /// The address names somebody to sign in as.
+    SignIn,
+    /// The address is one only this computer or its own network can reach.
+    NotPublic,
+    /// The query carries something that looks like a credential or a signed
+    /// link rather than the parameters of an article.
+    Signed,
+}
+
+impl Withheld {
+    /// The words a note uses, as the reason no copy was looked for.
+    #[must_use]
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::SignIn => "it names somebody to sign in as",
+            Self::NotPublic => "it is an address only this computer or its own network can reach",
+            Self::Signed => "it carries something that looks like a credential or a signed link",
+        }
+    }
+}
+
+/// Whether an archive may be asked about the page at `address`.
+///
+/// A page's address is not the page. Handing it to an archive tells a third
+/// party what the owner was reading, and an address can carry a token, a
+/// signed link, or a hostname that means something only inside their own
+/// network, even when they chose to clip it. The site that served the page
+/// knew all of that already; an archive did not, so it is asked only about an
+/// address that names nothing private. Where the address is ambiguous, it is
+/// not asked.
+///
+/// # Errors
+///
+/// The [`Withheld`] reason the address may not be sent anywhere else.
+pub fn may_ask(address: &str) -> Result<(), Withheld> {
+    let Some(naming) = crate::address::naming(address) else {
+        return Err(Withheld::NotPublic);
+    };
+    if naming.userinfo.is_some() {
+        return Err(Withheld::SignIn);
+    }
+    if !is_a_public_host(&naming.host) {
+        return Err(Withheld::NotPublic);
+    }
+    if naming.query.is_some_and(looks_private) {
+        return Err(Withheld::Signed);
+    }
+    Ok(())
+}
+
+/// Suffixes that name a machine on somebody's own network rather than a site
+/// anybody can reach.
+const PRIVATE_SUFFIXES: [&str; 11] = [
+    "localhost",
+    "local",
+    "localdomain",
+    "internal",
+    "intranet",
+    "lan",
+    "home",
+    "corp",
+    "private",
+    "test",
+    "invalid",
+];
+
+/// Whether `host` names a site anybody can reach.
+///
+/// A bare address is never a site's: articles are served under names. A name
+/// with no dot in it is one machine's own, and so is one under a suffix that
+/// says the network it lives on.
+fn is_a_public_host(host: &str) -> bool {
+    if host.is_empty() || host == "localhost" {
+        return false;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    if !host.contains('.') {
+        return false;
+    }
+    !PRIVATE_SUFFIXES
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+}
+
+/// Words a query uses for a credential or a signed link rather than for the
+/// parameters of an article.
+const CREDENTIAL_WORDS: [&str; 34] = [
+    "token",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "auth",
+    "authorization",
+    "apikey",
+    "api_key",
+    "key",
+    "secret",
+    "client_secret",
+    "password",
+    "passwd",
+    "pwd",
+    "sig",
+    "signature",
+    "signed",
+    "expires",
+    "expiry",
+    "policy",
+    "credential",
+    "session",
+    "sessionid",
+    "session_id",
+    "jwt",
+    "otp",
+    "nonce",
+    "hmac",
+    "ticket",
+    "saml",
+    "hdnts",
+    "auth_key",
+    "code",
+    "state",
+];
+
+/// Whether a query carries something that is nobody else's business.
+///
+/// A query on an article is usually campaign tracking or a page number. A
+/// query that names a credential, or holds a value shaped like a token, is a
+/// signed link or a key, and an archive is not told about it.
+fn looks_private(query: &str) -> bool {
+    query.split(['&', ';']).any(|pair| {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let name = name.trim().to_ascii_lowercase();
+        let name = name.strip_prefix("amp;").unwrap_or(&name);
+        CREDENTIAL_WORDS.contains(&name)
+            || name.contains("token")
+            || name.contains("secret")
+            || name.contains("signature")
+            || name.starts_with("x-amz-")
+            || name.starts_with("x-goog-")
+            || looks_like_a_token(value)
+    })
+}
+
+/// Whether a query's value is shaped like a token rather than like a word:
+/// a signed-in token's three parts, a long run of hex, or a long opaque
+/// string.
+fn looks_like_a_token(value: &str) -> bool {
+    let value = value.trim();
+    if value.len() < 24 {
+        return false;
+    }
+    if value.starts_with("eyJ") && value.matches('.').count() == 2 {
+        return true;
+    }
+    let opaque = value.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'%' | b'+' | b'/' | b'=')
+    });
+    if !opaque {
+        return false;
+    }
+    let hex = value.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (hex && value.len() >= 32) || value.len() >= 44
 }
 
 /// What the Wayback Machine holds of `page`, when it holds anything.
@@ -353,6 +526,39 @@ mod tests {
             wayback_index(r#"[["urlkey"],["org,example)/a","20261125014202","not a page"]]"#),
             None
         );
+    }
+
+    #[test]
+    fn an_address_that_names_something_private_is_not_asked_about() {
+        for address in [
+            "https://owner:hunter2@example.org/a",
+            "https://owner@example.org/a",
+            "http://localhost/a",
+            "http://127.0.0.1/a",
+            "http://192.168.0.1/a",
+            "http://10.0.0.1/a",
+            "http://[::1]/a",
+            "https://intranet/a",
+            "https://wiki.internal/a",
+            "https://nas.local/a",
+            "https://example.org/a?token=abc",
+            "https://example.org/a?X-Amz-Signature=abc",
+            "https://example.org/a?Signature=abc&Expires=1700000000",
+            "https://example.org/a?t=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+            "https://example.org/a?d=8f14e45fceea167a5a36dedd4bea2543",
+            "not an address",
+        ] {
+            assert!(may_ask(address).is_err(), "{address}");
+        }
+        // An article's own address, with the tracking a shared link picks up,
+        // is asked about.
+        for address in [
+            "https://www.nytimes.com/2026/12/10/world/canada/canada-intelligence-spy-agency.html",
+            "https://example.org/a?utm_source=newsletter&utm_medium=email",
+            "https://example.org/a?page=2",
+        ] {
+            assert_eq!(may_ask(address), Ok(()), "{address}");
+        }
     }
 
     #[test]
