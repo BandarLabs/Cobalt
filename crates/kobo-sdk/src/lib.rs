@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+//! (A scratch change that measures a pull request touching the SDK.)
 
 //! Plain Rust application API for producing Kobo UI commands.
 //!
