@@ -122,3 +122,5 @@ Cobalt develops in public. Owners and contributors can help by:
 
 Completed work is recorded in release notes and the repository history. This
 file stays focused on work that remains useful to owners.
+
+A scratch line that measures a pull request touching only documentation.
