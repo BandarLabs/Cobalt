@@ -2238,6 +2238,9 @@ fn diagnostic(code: &str, message: &str) -> Diagnostic {
     }
 }
 
+/// A merged manifest, the media it refers to, and what the merge has to say.
+type Merged = (BundleManifest, BTreeMap<String, Vec<u8>>, Vec<Diagnostic>);
+
 /// Adds a package to the collection already on the reader the way someone
 /// adding a deck expects: what the reader has stays as it is, with its
 /// scheduling, and only what is new is added. A record that merely shares an
@@ -2250,7 +2253,7 @@ fn merge_existing(
     incoming: BundleManifest,
     incoming_media: BTreeMap<String, Vec<u8>>,
     existing_path: Option<&Path>,
-) -> Result<(BundleManifest, BTreeMap<String, Vec<u8>>, Vec<Diagnostic>), ImportError> {
+) -> Result<Merged, ImportError> {
     let Some(existing_path) = existing_path else {
         return Ok((incoming, incoming_media, Vec::new()));
     };
@@ -2295,11 +2298,10 @@ fn merge_existing(
     let (reviews_added, reviews_clashed) =
         merge_identical(&mut merged.revlog, reviews, |review| review.id);
     said.reviews_left_out += reviews_clashed;
-    let (graves_added, graves_clashed) = merge_identical(
-        &mut merged.graves,
-        incoming.graves,
-        |grave| (grave.object_id, grave.object_kind),
-    );
+    let (graves_added, graves_clashed) =
+        merge_identical(&mut merged.graves, incoming.graves, |grave| {
+            (grave.object_id, grave.object_kind)
+        });
     said.deletions_left_out += graves_clashed;
 
     let mut shown = BTreeSet::new();
@@ -2411,6 +2413,13 @@ impl MergeNotes {
                 ),
             ));
         }
+        self.kept_and_left_out(&mut said);
+        said
+    }
+
+    /// The clauses for records the reader's copy won over, or that were left
+    /// out because they clashed with one of the reader's.
+    fn kept_and_left_out(&self, said: &mut Vec<Diagnostic>) {
         if self.options_kept > 0 {
             said.push(diagnostic(
                 "merge-options-kept",
@@ -2461,7 +2470,6 @@ impl MergeNotes {
                 ));
             }
         }
-        said
     }
 }
 
@@ -2536,19 +2544,13 @@ fn merge_deck_configurations(
 ) -> bool {
     let mut added = false;
     for configuration in incoming {
-        match existing
-            .iter()
-            .find(|prior| prior.id == configuration.id)
-        {
-            Some(prior) => {
-                if prior.name != configuration.name {
-                    said.options_kept += 1;
-                }
+        if let Some(prior) = existing.iter().find(|prior| prior.id == configuration.id) {
+            if prior.name != configuration.name {
+                said.options_kept += 1;
             }
-            None => {
-                existing.push(configuration);
-                added = true;
-            }
+        } else {
+            existing.push(configuration);
+            added = true;
         }
     }
     existing.sort_by_key(|configuration| configuration.id);
@@ -2612,12 +2614,7 @@ fn merge_notetypes(
     incoming: Vec<NoteType>,
     said: &mut MergeNotes,
 ) -> Result<(BTreeMap<i64, i64>, bool), ImportError> {
-    let mut fresh = FreshIds::new(
-        existing
-            .iter()
-            .chain(&incoming)
-            .map(|notetype| notetype.id),
-    );
+    let mut fresh = FreshIds::new(existing.iter().chain(&incoming).map(|notetype| notetype.id));
     let mut ids = BTreeMap::new();
     let mut added = Vec::new();
     for mut notetype in incoming {
@@ -4115,7 +4112,7 @@ mod tests {
     }
 
     #[test]
-    fn apkg_merge_preserves_all_metadata_and_rejects_content_conflicts() {
+    fn a_second_deck_keeps_all_its_records_and_a_renamed_default_deck_lands_in_its_own_deck() {
         let root = unique("metadata-merge");
         fs::create_dir_all(&root).expect("merge root");
         let first_collection = root.join("first.anki2");
@@ -4124,7 +4121,10 @@ mod tests {
         fs::copy(&first_collection, &second_collection).expect("copy collection");
         let database = Connection::open(&second_collection).expect("second collection");
         database
-            .execute("UPDATE notes SET id = id + 100000", [])
+            .execute(
+                "UPDATE notes SET id = id + 100000, guid = guid || '-second'",
+                [],
+            )
             .expect("remap notes");
         database
             .execute("UPDATE cards SET id = id + 100000, nid = nid + 100000", [])
@@ -4139,54 +4139,347 @@ mod tests {
         write_fixture_media_package(&second_package, &second_collection, "collection.anki2");
         let first_bundle = root.join("first.cobfc");
         import(&first_package, &first_bundle, &ImportOptions::apkg()).expect("first import");
-        let mut options = ImportOptions::apkg();
-        options.merge_into = Some(first_bundle.clone());
         let merged_bundle = root.join("merged.cobfc");
-        import(&second_package, &merged_bundle, &options).expect("metadata merge");
-        let merged_bytes = fs::read(&merged_bundle).expect("merged bundle");
-        let merged = decode(&merged_bytes).expect("merged decode");
-        assert_eq!(merged.manifest().sources.len(), 2);
-        assert_eq!(merged.manifest().notes.len(), 4);
-        assert_eq!(merged.manifest().cards.len(), 6);
-        assert_eq!(merged.manifest().revlog.len(), 2);
-        assert_eq!(merged.manifest().review_queue.card_ids.len(), 6);
-        assert_eq!(
-            merged.manifest().notetypes.len(),
-            decode(&fs::read(&first_bundle).expect("first bytes"))
-                .expect("first decode")
-                .manifest()
-                .notetypes
-                .len()
-        );
+        let report =
+            merge_into(&second_package, &first_bundle, &merged_bundle).expect("metadata merge");
+        assert!(report.merge_diagnostics.is_empty(), "{report:?}");
+        let merged = manifest_of(&merged_bundle);
+        let first = manifest_of(&first_bundle);
+        assert_eq!(merged.sources.len(), 2);
+        assert_eq!(merged.notes.len(), 4);
+        assert_eq!(merged.cards.len(), 6);
+        assert_eq!(merged.revlog.len(), 2);
+        assert_eq!(merged.review_queue.card_ids.len(), 6);
+        assert_eq!(merged.notetypes, first.notetypes);
+        assert_eq!(merged.decks, first.decks);
 
-        let conflicting_collection = root.join("conflict.anki2");
-        fs::copy(&second_collection, &conflicting_collection).expect("conflict collection");
-        let conflict_db = Connection::open(&conflicting_collection).expect("conflict db");
-        let decks_json: String = conflict_db
-            .query_row("SELECT decks FROM col", [], |row| row.get(0))
-            .expect("decks json");
-        let mut decks: Value = serde_json::from_str(&decks_json).expect("decks");
-        decks["1"]["name"] = Value::String("Conflicting deck".to_owned());
-        conflict_db
-            .execute(
-                "UPDATE col SET decks = ?",
-                [serde_json::to_string(&decks).expect("decks json")],
-            )
-            .expect("conflicting deck");
-        drop(conflict_db);
-        let conflict_package = root.join("conflict.apkg");
-        write_fixture_media_package(
-            &conflict_package,
-            &conflicting_collection,
-            "collection.anki2",
+        let renamed_collection = root.join("renamed.anki2");
+        fs::copy(&second_collection, &renamed_collection).expect("renamed collection");
+        edit_collection_json(&renamed_collection, "decks", |decks| {
+            decks["1"]["name"] = Value::String("Spanish".to_owned());
+        });
+        let renamed_package = root.join("renamed.apkg");
+        write_fixture_media_package(&renamed_package, &renamed_collection, "collection.anki2");
+        let renamed_bundle = root.join("renamed.cobfc");
+        let report = merge_into(&renamed_package, &first_bundle, &renamed_bundle)
+            .expect("a deck that reuses id 1 is added");
+        assert_eq!(
+            said(&report),
+            ["merge-new-ids: 1 deck shared ids with the reader's and got new ones"]
         );
-        assert!(
-            import(&conflict_package, &root.join("conflict.cobfc"), &options)
-                .expect_err("deck conflict refused")
-                .to_string()
-                .contains("deck identifier/content conflict")
+        let renamed = manifest_of(&renamed_bundle);
+        assert_eq!(renamed.decks.len(), 2);
+        assert_eq!(renamed.decks[0], first.decks[0]);
+        let spanish = renamed
+            .decks
+            .iter()
+            .find(|deck| deck.name == "Spanish")
+            .expect("Spanish is a deck of its own");
+        assert_ne!(spanish.id, 1);
+        assert!(spanish
+            .original_json
+            .contains(&format!("\"id\":{}", spanish.id)));
+        let first_cards = first
+            .cards
+            .iter()
+            .map(|card| card.id)
+            .collect::<BTreeSet<_>>();
+        let (old, new): (Vec<_>, Vec<_>) = renamed
+            .cards
+            .iter()
+            .partition(|card| first_cards.contains(&card.id));
+        assert_eq!((old.len(), new.len()), (3, 3));
+        assert!(old.iter().all(|card| card.deck_id == 1));
+        assert!(new.iter().all(|card| card.deck_id == spanish.id));
+        assert!(renamed
+            .review_queue
+            .decks
+            .iter()
+            .any(|queue| queue.root_deck_id == spanish.id && queue.card_ids.len() == 3));
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn two_packages_made_independently_both_import() {
+        let root = unique("independent-merge");
+        fs::create_dir_all(&root).expect("merge root");
+        let (first_package, second_package) = independent_packages(&root, |_| {});
+        let first_bundle = root.join("first.cobfc");
+        import(&first_package, &first_bundle, &ImportOptions::apkg()).expect("first import");
+        let second_alone = root.join("second-alone.cobfc");
+        import(&second_package, &second_alone, &ImportOptions::apkg()).expect("second import");
+        let first = manifest_of(&first_bundle);
+        let second = manifest_of(&second_alone);
+        // These two differences are what used to refuse every second deck.
+        assert_eq!(first.decks[0].id, second.decks[0].id);
+        assert_ne!(first.decks[0], second.decks[0]);
+        assert_eq!(
+            first.deck_configurations[0].id,
+            second.deck_configurations[0].id
+        );
+        assert_ne!(first.deck_configurations[0], second.deck_configurations[0]);
+
+        let merged_bundle = root.join("merged.cobfc");
+        let report =
+            merge_into(&second_package, &first_bundle, &merged_bundle).expect("second deck added");
+        let merged = manifest_of(&merged_bundle);
+        assert_eq!(merged.sources.len(), 2);
+        assert_eq!(merged.notes.len(), 4);
+        assert_eq!(merged.cards.len(), 6);
+        assert_eq!(merged.review_queue.card_ids.len(), 6);
+        assert_eq!(merged.decks, first.decks);
+        assert_eq!(merged.deck_configurations, first.deck_configurations);
+        assert!(merged.cards.iter().all(|card| card.deck_id == 1));
+        // Both fixtures write review 99 against their own first card, so the
+        // second one cannot be kept beside the reader's.
+        assert_eq!(merged.revlog, first.revlog);
+        assert_eq!(
+            said(&report),
+            ["merge-reviews-left-out: 1 review record clashed with the reader's and was left out"]
         );
         let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_same_package_sent_twice_adds_nothing_and_leaves_the_bundle_as_it_was() {
+        let root = unique("resend-merge");
+        fs::create_dir_all(&root).expect("merge root");
+        let collection = root.join("deck.anki2");
+        create_fixture_collection(&collection);
+        let package = root.join("deck.apkg");
+        write_fixture_media_package(&package, &collection, "collection.anki2");
+        let first_bundle = root.join("first.cobfc");
+        import(&package, &first_bundle, &ImportOptions::apkg()).expect("first import");
+        let again = root.join("again.cobfc");
+        let report = merge_into(&package, &first_bundle, &again).expect("sent again");
+        assert_eq!(
+            said(&report),
+            ["merge-cards-already-there: 3 cards were already on the reader and left as they were"]
+        );
+        assert_eq!(
+            fs::read(&again).expect("again"),
+            fs::read(&first_bundle).expect("first")
+        );
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_note_type_that_reuses_an_id_with_other_templates_is_kept_beside_the_readers() {
+        let root = unique("notetype-merge");
+        fs::create_dir_all(&root).expect("merge root");
+        let (first_package, second_package) = independent_packages(&root, |second| {
+            let basic = basic_notetype_id(&second.with_file_name("first.anki2"));
+            let own = basic_notetype_id(second);
+            edit_collection_json(second, "models", |models| {
+                let mut notetype = models
+                    .as_object_mut()
+                    .expect("models")
+                    .remove(&own.to_string())
+                    .expect("own basic notetype");
+                notetype["id"] = Value::from(basic);
+                notetype["tmpls"][0]["name"] = Value::String("Forward".to_owned());
+                models[basic.to_string()] = notetype;
+            });
+            Connection::open(second)
+                .expect("second collection")
+                .execute(
+                    "UPDATE notes SET mid = ?1 WHERE mid = ?2",
+                    params![basic, own],
+                )
+                .expect("move notes to the clashing id");
+        });
+        let basic = basic_notetype_id(&root.join("first.anki2"));
+        let first_bundle = root.join("first.cobfc");
+        import(&first_package, &first_bundle, &ImportOptions::apkg()).expect("first import");
+        let merged_bundle = root.join("merged.cobfc");
+        let report = merge_into(&second_package, &first_bundle, &merged_bundle).expect("both kept");
+        assert!(said(&report).iter().any(|line| line
+            == "merge-new-ids: 1 note type shared ids with the reader's and got new ones"));
+        let first = manifest_of(&first_bundle);
+        let merged = manifest_of(&merged_bundle);
+        let readers = first
+            .notetypes
+            .iter()
+            .find(|notetype| notetype.id == basic)
+            .expect("reader's basic");
+        assert!(merged.notetypes.contains(readers));
+        let incoming = merged
+            .notetypes
+            .iter()
+            .find(|notetype| notetype.id != basic && notetype.original_json.contains("Forward"))
+            .expect("incoming basic kept under a new id");
+        let reader_notes = first
+            .notes
+            .iter()
+            .map(|note| note.id)
+            .collect::<BTreeSet<_>>();
+        let moved = merged
+            .notes
+            .iter()
+            .filter(|note| !reader_notes.contains(&note.id) && note.notetype_id == incoming.id)
+            .count();
+        assert_eq!(moved, 1);
+        assert_eq!(merged.notes.len(), 4);
+        assert!(merged
+            .cards
+            .iter()
+            .any(|card| card.template_name == "Forward"));
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_readers_own_deck_options_survive_an_import() {
+        let root = unique("options-merge");
+        fs::create_dir_all(&root).expect("merge root");
+        let (first_package, second_package) = independent_packages(&root, |second| {
+            edit_collection_json(second, "dconf", |options| {
+                options["1"]["name"] = Value::String("Cramming".to_owned());
+                options["1"]["new"]["perDay"] = Value::from(999);
+            });
+        });
+        let first_bundle = root.join("first.cobfc");
+        import(&first_package, &first_bundle, &ImportOptions::apkg()).expect("first import");
+        let merged_bundle = root.join("merged.cobfc");
+        let report = merge_into(&second_package, &first_bundle, &merged_bundle)
+            .expect("deck added with the reader's options");
+        assert!(said(&report).iter().any(|line| line
+            == "merge-options-kept: the reader's settings were kept for 1 deck options preset that shares an id with the reader's"));
+        let first = manifest_of(&first_bundle);
+        let merged = manifest_of(&merged_bundle);
+        assert_eq!(merged.deck_configurations, first.deck_configurations);
+        assert!(!merged.deck_configurations[0].original_json.contains("999"));
+        assert_eq!(merged.decks[0].configuration_id, Some(1));
+        assert_eq!(merged.cards.len(), 6);
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_note_changed_since_it_was_sent_keeps_the_readers_copy_and_leaves_its_cards_out() {
+        let root = unique("changed-note-merge");
+        fs::create_dir_all(&root).expect("merge root");
+        let collection = root.join("deck.anki2");
+        create_fixture_collection(&collection);
+        let package = root.join("deck.apkg");
+        write_fixture_media_package(&package, &collection, "collection.anki2");
+        let first_bundle = root.join("first.cobfc");
+        import(&package, &first_bundle, &ImportOptions::apkg()).expect("first import");
+
+        let changed_collection = root.join("changed.anki2");
+        fs::copy(&collection, &changed_collection).expect("changed collection");
+        Connection::open(&changed_collection)
+            .expect("changed collection")
+            .execute(
+                "UPDATE notes SET flds = replace(flds, 'Answer', 'Changed answer')",
+                [],
+            )
+            .expect("edit the basic note");
+        let picture = kobo_image::encode_png_grey(2, 1, &[0, 255]).expect("changed PNG");
+        let changed_package = root.join("changed.apkg");
+        write_package(
+            &changed_package,
+            &changed_collection,
+            "collection.anki2",
+            &[
+                ("picture.png", picture.as_slice()),
+                ("clip.mp3", b"ID3audio"),
+            ],
+        );
+        let merged_bundle = root.join("merged.cobfc");
+        let report = merge_into(&changed_package, &first_bundle, &merged_bundle)
+            .expect("the reader's copy is kept");
+        assert_eq!(
+            said(&report),
+            [
+                "merge-cards-already-there: 1 card was already on the reader and left as it was",
+                "merge-notes-kept: 1 note differs from the reader's copy, which was kept, so 2 cards were not added",
+                "merge-media-kept: 1 media file differs from the reader's copy, which was kept",
+            ]
+        );
+        assert_eq!(
+            fs::read(&merged_bundle).expect("merged"),
+            fs::read(&first_bundle).expect("first")
+        );
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    fn merge_into(
+        package: &Path,
+        existing: &Path,
+        output: &Path,
+    ) -> Result<ImportReport, ImportError> {
+        let mut options = ImportOptions::apkg();
+        options.merge_into = Some(existing.to_path_buf());
+        import(package, output, &options)
+    }
+
+    fn manifest_of(bundle: &Path) -> BundleManifest {
+        decode(&fs::read(bundle).expect("bundle bytes"))
+            .expect("bundle")
+            .manifest()
+            .clone()
+    }
+
+    fn said(report: &ImportReport) -> Vec<String> {
+        report
+            .merge_diagnostics
+            .iter()
+            .map(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.message))
+            .collect()
+    }
+
+    /// Two packages made apart, the way two people's exports are: separate
+    /// collections with their own notes, and a Default deck and options
+    /// preset whose modification times differ. `change` edits the second
+    /// collection before it is packed.
+    fn independent_packages(root: &Path, change: impl FnOnce(&Path)) -> (PathBuf, PathBuf) {
+        let first_collection = root.join("first.anki2");
+        create_fixture_collection(&first_collection);
+        let second_collection = root.join("second.anki2");
+        create_fixture_collection(&second_collection);
+        edit_collection_json(&second_collection, "decks", |decks| {
+            decks["1"]["mod"] = Value::from(1_700_000_000);
+        });
+        edit_collection_json(&second_collection, "dconf", |options| {
+            options["1"]["mod"] = Value::from(1_700_000_000);
+        });
+        change(&second_collection);
+        let first_package = root.join("first.apkg");
+        let second_package = root.join("second.apkg");
+        write_fixture_media_package(&first_package, &first_collection, "collection.anki2");
+        write_fixture_media_package(&second_package, &second_collection, "collection.anki2");
+        (first_package, second_package)
+    }
+
+    /// Edits one JSON column of a schema-11 collection's single `col` row,
+    /// where decks, options presets and note types live.
+    fn edit_collection_json(collection: &Path, column: &str, edit: impl FnOnce(&mut Value)) {
+        let database = Connection::open(collection).expect("collection");
+        let text: String = database
+            .query_row(&format!("SELECT {column} FROM col"), [], |row| row.get(0))
+            .expect("collection JSON");
+        let mut value: Value = serde_json::from_str(&text).expect("JSON");
+        edit(&mut value);
+        database
+            .execute(
+                &format!("UPDATE col SET {column} = ?"),
+                [serde_json::to_string(&value).expect("JSON")],
+            )
+            .expect("collection JSON update");
+    }
+
+    fn basic_notetype_id(collection: &Path) -> i64 {
+        let database = Connection::open(collection).expect("collection");
+        let text: String = database
+            .query_row("SELECT models FROM col", [], |row| row.get(0))
+            .expect("models");
+        let models: Value = serde_json::from_str(&text).expect("models JSON");
+        models
+            .as_object()
+            .expect("models")
+            .iter()
+            .find(|(_, notetype)| notetype["name"] == "Basic (and reversed card)")
+            .map(|(id, _)| id.parse().expect("numeric id"))
+            .expect("basic and reversed notetype")
     }
 
     #[test]
