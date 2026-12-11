@@ -95,6 +95,10 @@ pub struct ImportReport {
     pub image_bearing_notes: usize,
     pub sound_bearing_notes: usize,
     pub diagnostics: Vec<Diagnostic>,
+    /// What this merge left as the reader had it or gave a new id, at most
+    /// one entry per kind. Unlike `diagnostics` it is not kept in the bundle,
+    /// since it describes one send rather than the collection.
+    pub merge_diagnostics: Vec<Diagnostic>,
     pub bundle_sha256: String,
 }
 
@@ -173,15 +177,16 @@ pub fn import(
     )?;
     let mut imported_media = unpacked.media;
     prepare_rendered_media(&mut manifest, &mut imported_media)?;
-    let (manifest, media) = match options.mode {
+    let (manifest, media, merge_diagnostics) = match options.mode {
         ImportMode::MergeApkg => {
             merge_existing(manifest, imported_media, options.merge_into.as_deref())?
         }
-        ImportMode::ReplaceColpkg => (manifest, imported_media),
+        ImportMode::ReplaceColpkg => (manifest, imported_media, Vec::new()),
     };
     let encoded = encode(manifest.clone(), media)?;
     let parsed = verify_bundle_bytes(&encoded)?;
-    let report = report_for(&parsed, package_kind.name(), &encoded);
+    let mut report = report_for(&parsed, package_kind.name(), &encoded);
+    report.merge_diagnostics = merge_diagnostics;
     atomic_write(output, &encoded, options.fail_after_bytes)?;
     Ok(report)
 }
@@ -2233,88 +2238,706 @@ fn diagnostic(code: &str, message: &str) -> Diagnostic {
     }
 }
 
+/// Adds a package to the collection already on the reader the way someone
+/// adding a deck expects: what the reader has stays as it is, with its
+/// scheduling, and only what is new is added. A record that merely shares an
+/// id with a different one gets a new id instead of refusing the package,
+/// because ids from two unrelated collections collide routinely: the Default
+/// deck and its options are id 1 in nearly every package. Everything left out
+/// or given a new id is counted in the diagnostics returned, so the person
+/// sending the deck can be told in one line rather than find cards missing.
 fn merge_existing(
-    mut incoming: BundleManifest,
-    mut incoming_media: BTreeMap<String, Vec<u8>>,
+    incoming: BundleManifest,
+    incoming_media: BTreeMap<String, Vec<u8>>,
     existing_path: Option<&Path>,
-) -> Result<(BundleManifest, BTreeMap<String, Vec<u8>>), ImportError> {
+) -> Result<(BundleManifest, BTreeMap<String, Vec<u8>>, Vec<Diagnostic>), ImportError> {
     let Some(existing_path) = existing_path else {
-        return Ok((incoming, incoming_media));
+        return Ok((incoming, incoming_media, Vec::new()));
     };
     let existing_bytes = fs::read(existing_path)?;
     let existing = verify_bundle_bytes(&existing_bytes)?;
     let mut merged = existing.manifest().clone();
-    let existing_card_ids = merged
-        .cards
-        .iter()
-        .map(|card| card.id)
-        .collect::<BTreeSet<_>>();
-    if incoming
-        .cards
-        .iter()
-        .any(|card| existing_card_ids.contains(&card.id))
-    {
-        return Err(ImportError::InvalidPackage(
-            "APKG card identifier conflict: existing cards are never overwritten or deduplicated"
-                .to_owned(),
-        ));
-    }
-
+    let mut said = MergeNotes::default();
     let source_offset = merged.sources.len();
-    for deck_queue in &mut incoming.review_queue.decks {
-        deck_queue.source_index = deck_queue.source_index.saturating_add(source_offset);
-    }
-    merged.sources.append(&mut incoming.sources);
-    merge_exact_records(&mut merged.notes, incoming.notes, |note| note.id, "note")?;
-    merge_exact_records(
-        &mut merged.notetypes,
-        incoming.notetypes,
-        |notetype| notetype.id,
-        "notetype",
-    )?;
-    merge_exact_records(&mut merged.decks, incoming.decks, |deck| deck.id, "deck")?;
-    merge_exact_records(
+
+    let options_added = merge_deck_configurations(
         &mut merged.deck_configurations,
         incoming.deck_configurations,
-        |configuration| configuration.id,
-        "deck configuration",
+        &mut said,
+    );
+    let (deck_ids, decks_added) = merge_decks(&mut merged.decks, incoming.decks, &mut said)?;
+    let (notetype_ids, notetypes_added) =
+        merge_notetypes(&mut merged.notetypes, incoming.notetypes, &mut said)?;
+    let (note_fates, notes_added) =
+        merge_notes(&mut merged.notes, incoming.notes, &notetype_ids, &mut said)?;
+    let cards = merge_cards(
+        &mut merged.cards,
+        incoming.cards,
+        &note_fates,
+        &deck_ids,
+        &mut said,
     )?;
-    merged.cards.append(&mut incoming.cards);
-    merged.cards.sort_by_key(|card| card.id);
-    merge_exact_records(
-        &mut merged.revlog,
-        incoming.revlog,
-        |review| review.id,
-        "revlog",
-    )?;
-    merge_exact_records(
+    merge_queue(
+        &mut merged.review_queue,
+        incoming.review_queue,
+        &cards,
+        &deck_ids,
+        source_offset,
+    );
+    let reviews = incoming
+        .revlog
+        .into_iter()
+        .filter_map(|mut review| {
+            review.card_id = (*cards.ids.get(&review.card_id)?)?;
+            Some(review)
+        })
+        .collect();
+    let (reviews_added, reviews_clashed) =
+        merge_identical(&mut merged.revlog, reviews, |review| review.id);
+    said.reviews_left_out += reviews_clashed;
+    let (graves_added, graves_clashed) = merge_identical(
         &mut merged.graves,
         incoming.graves,
         |grave| (grave.object_id, grave.object_kind),
-        "grave",
-    )?;
-    merged
-        .review_queue
-        .card_ids
-        .append(&mut incoming.review_queue.card_ids);
-    merged.review_queue.new_count = merged
-        .review_queue
-        .new_count
-        .saturating_add(incoming.review_queue.new_count);
-    merged.review_queue.learning_count = merged
-        .review_queue
-        .learning_count
-        .saturating_add(incoming.review_queue.learning_count);
-    merged.review_queue.review_count = merged
-        .review_queue
-        .review_count
-        .saturating_add(incoming.review_queue.review_count);
-    merged
-        .review_queue
-        .decks
-        .append(&mut incoming.review_queue.decks);
-    merged.diagnostics.append(&mut incoming.diagnostics);
+    );
+    said.deletions_left_out += graves_clashed;
 
+    let mut shown = BTreeSet::new();
+    for card in merged
+        .cards
+        .iter()
+        .filter(|card| cards.added.contains(&card.id))
+    {
+        merged.diagnostics.extend(card.diagnostics.iter().cloned());
+        shown.extend(card.media_names.iter().cloned());
+        shown.extend(
+            card.attachments
+                .iter()
+                .filter_map(|attachment| attachment.rendered_name.clone()),
+        );
+    }
+    let (media, media_added) = merge_media(&existing, incoming_media, &shown, &mut said)?;
+
+    // A package that brought nothing new leaves no trace, so sending the
+    // same deck again gives back the very bundle the reader already has.
+    if options_added
+        || decks_added
+        || notetypes_added
+        || notes_added
+        || !cards.added.is_empty()
+        || reviews_added
+        || graves_added
+        || media_added
+    {
+        merged.sources.extend(incoming.sources);
+    }
+    Ok((merged, media, said.diagnostics()))
+}
+
+/// What one merge left as the reader had it, or had to give a new id, by
+/// kind. Each kind becomes at most one diagnostic, so a deck of thousands of
+/// cards sent twice is still said in one line.
+#[derive(Debug, Default)]
+struct MergeNotes {
+    cards_already_there: usize,
+    notes_kept: usize,
+    cards_of_kept_notes: usize,
+    decks_joined: usize,
+    new_deck_ids: usize,
+    new_notetype_ids: usize,
+    new_note_ids: usize,
+    new_card_ids: usize,
+    options_kept: usize,
+    media_kept: usize,
+    reviews_left_out: usize,
+    deletions_left_out: usize,
+}
+
+impl MergeNotes {
+    fn diagnostics(&self) -> Vec<Diagnostic> {
+        let mut said = Vec::new();
+        if self.cards_already_there > 0 {
+            said.push(diagnostic(
+                "merge-cards-already-there",
+                &format!(
+                    "{} already on the reader and left as {}",
+                    counted(self.cards_already_there, "card was", "cards were"),
+                    if self.cards_already_there == 1 {
+                        "it was"
+                    } else {
+                        "they were"
+                    }
+                ),
+            ));
+        }
+        if self.notes_kept > 0 {
+            let one = self.notes_kept == 1;
+            said.push(diagnostic(
+                "merge-notes-kept",
+                &format!(
+                    "{} from the reader's {}, which {} kept, so {} not added",
+                    counted(self.notes_kept, "note differs", "notes differ"),
+                    if one { "copy" } else { "copies" },
+                    if one { "was" } else { "were" },
+                    counted(self.cards_of_kept_notes, "card was", "cards were"),
+                ),
+            ));
+        }
+        if self.decks_joined > 0 {
+            said.push(diagnostic(
+                "merge-decks-joined",
+                &format!(
+                    "{} into the reader's deck of the same name",
+                    counted(self.decks_joined, "deck went", "decks went"),
+                ),
+            ));
+        }
+        let renumbered = [
+            (self.new_deck_ids, "deck", "decks"),
+            (self.new_notetype_ids, "note type", "note types"),
+            (self.new_note_ids, "note", "notes"),
+            (self.new_card_ids, "card", "cards"),
+        ]
+        .into_iter()
+        .filter(|(count, _, _)| *count > 0)
+        .map(|(count, one, many)| counted(count, one, many))
+        .collect::<Vec<_>>();
+        if !renumbered.is_empty() {
+            said.push(diagnostic(
+                "merge-new-ids",
+                &format!(
+                    "{} shared ids with the reader's and got new ones",
+                    listed(&renumbered)
+                ),
+            ));
+        }
+        if self.options_kept > 0 {
+            said.push(diagnostic(
+                "merge-options-kept",
+                &format!(
+                    "the reader's settings were kept for {} that shares an id with the reader's",
+                    counted(
+                        self.options_kept,
+                        "deck options preset",
+                        "deck options presets"
+                    ),
+                ),
+            ));
+        }
+        if self.media_kept > 0 {
+            let one = self.media_kept == 1;
+            said.push(diagnostic(
+                "merge-media-kept",
+                &format!(
+                    "{} from the reader's {}, which {} kept",
+                    counted(self.media_kept, "media file differs", "media files differ"),
+                    if one { "copy" } else { "copies" },
+                    if one { "was" } else { "were" },
+                ),
+            ));
+        }
+        for (count, code, one, many) in [
+            (
+                self.reviews_left_out,
+                "merge-reviews-left-out",
+                "review record",
+                "review records",
+            ),
+            (
+                self.deletions_left_out,
+                "merge-deletions-left-out",
+                "deletion record",
+                "deletion records",
+            ),
+        ] {
+            if count > 0 {
+                said.push(diagnostic(
+                    code,
+                    &format!(
+                        "{} with the reader's and {} left out",
+                        counted(count, &format!("{one} clashed"), &format!("{many} clashed")),
+                        if count == 1 { "was" } else { "were" }
+                    ),
+                ));
+            }
+        }
+        said
+    }
+}
+
+fn counted(count: usize, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {many}")
+    }
+}
+
+fn listed(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Hands out ids no record of one kind uses on either side of a merge. Each
+/// is one past the largest in use, rather than random, so merging the same
+/// two inputs always makes the same bundle.
+struct FreshIds(BTreeSet<i64>);
+
+impl FreshIds {
+    fn new(ids: impl IntoIterator<Item = i64>) -> Self {
+        Self(ids.into_iter().collect())
+    }
+
+    fn take(&mut self, kind: &str) -> Result<i64, ImportError> {
+        let next = self
+            .0
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .max(0)
+            .checked_add(1)
+            .ok_or_else(|| ImportError::InvalidPackage(format!("no unused {kind} id is left")))?;
+        self.0.insert(next);
+        Ok(next)
+    }
+}
+
+/// Writes a record's new id into its retained original JSON too, so the copy
+/// kept for a later round trip never names an id another record now owns.
+fn json_with_id(json: &str, id: i64) -> Result<String, ImportError> {
+    if json.is_empty() {
+        return Ok(String::new());
+    }
+    let mut value: Value = serde_json::from_str(json)
+        .map_err(|error| ImportError::InvalidPackage(format!("retained record JSON: {error}")))?;
+    if let Some(slot) = value.get_mut("id") {
+        *slot = if slot.is_string() {
+            Value::String(id.to_string())
+        } else {
+            Value::from(id)
+        };
+    }
+    Ok(serde_json::to_string(&canonical_json_value(value))
+        .expect("JSON value serialization cannot fail"))
+}
+
+/// The reader's deck options always stay. They are the owner's settings for
+/// decks already being studied, and a package's preset of the same id is
+/// almost always the same Default preset with another modification time.
+/// Incoming decks that name a clashing preset keep naming it, and so study
+/// with the reader's settings. Only a preset of another name is worth saying.
+fn merge_deck_configurations(
+    existing: &mut Vec<DeckConfiguration>,
+    incoming: Vec<DeckConfiguration>,
+    said: &mut MergeNotes,
+) -> bool {
+    let mut added = false;
+    for configuration in incoming {
+        match existing
+            .iter()
+            .find(|prior| prior.id == configuration.id)
+        {
+            Some(prior) => {
+                if prior.name != configuration.name {
+                    said.options_kept += 1;
+                }
+            }
+            None => {
+                existing.push(configuration);
+                added = true;
+            }
+        }
+    }
+    existing.sort_by_key(|configuration| configuration.id);
+    added
+}
+
+/// Puts each incoming deck where the reader would look for it. A deck is
+/// known by its full name, compared without regard to case: a deck the
+/// reader already has takes the incoming cards whatever its id, which is
+/// what happens to the Default deck nearly every package carries. A deck
+/// with a new name keeps its id unless the reader uses that id for another
+/// deck, as with a package whose Default deck was renamed, and then gets a
+/// new one. Child decks need nothing more, because a deck's parent is named
+/// in its own name rather than pointed to by id.
+fn merge_decks(
+    existing: &mut Vec<Deck>,
+    incoming: Vec<Deck>,
+    said: &mut MergeNotes,
+) -> Result<(BTreeMap<i64, i64>, bool), ImportError> {
+    let by_name = existing
+        .iter()
+        .map(|deck| (UniCase::new(deck.name.clone()), deck.id))
+        .collect::<BTreeMap<_, _>>();
+    let taken = existing.iter().map(|deck| deck.id).collect::<BTreeSet<_>>();
+    let mut fresh = FreshIds::new(
+        taken
+            .iter()
+            .copied()
+            .chain(incoming.iter().map(|deck| deck.id)),
+    );
+    let mut ids = BTreeMap::new();
+    let mut added = false;
+    for mut deck in incoming {
+        if let Some(&id) = by_name.get(&UniCase::new(deck.name.clone())) {
+            if id != deck.id {
+                said.decks_joined += 1;
+            }
+            ids.insert(deck.id, id);
+            continue;
+        }
+        let original = deck.id;
+        if taken.contains(&deck.id) {
+            deck.id = fresh.take("deck")?;
+            deck.original_json = json_with_id(&deck.original_json, deck.id)?;
+            said.new_deck_ids += 1;
+        }
+        ids.insert(original, deck.id);
+        existing.push(deck);
+        added = true;
+    }
+    existing.sort_by_key(|deck| deck.id);
+    Ok((ids, added))
+}
+
+/// A note type with the reader's id is the same note type when its fields
+/// and card templates have the same names in the same order, and then the
+/// reader's copy stays. Otherwise its notes could not be read against the
+/// reader's fields, so the incoming one gets a new id and its notes follow.
+fn merge_notetypes(
+    existing: &mut Vec<NoteType>,
+    incoming: Vec<NoteType>,
+    said: &mut MergeNotes,
+) -> Result<(BTreeMap<i64, i64>, bool), ImportError> {
+    let mut fresh = FreshIds::new(
+        existing
+            .iter()
+            .chain(&incoming)
+            .map(|notetype| notetype.id),
+    );
+    let mut ids = BTreeMap::new();
+    let mut added = Vec::new();
+    for mut notetype in incoming {
+        let original = notetype.id;
+        let new = match existing.iter().find(|prior| prior.id == notetype.id) {
+            Some(prior) if same_notetype(prior, &notetype) => false,
+            Some(_) => {
+                notetype.id = fresh.take("note type")?;
+                notetype.original_json = json_with_id(&notetype.original_json, notetype.id)?;
+                said.new_notetype_ids += 1;
+                true
+            }
+            None => true,
+        };
+        ids.insert(original, notetype.id);
+        if new {
+            added.push(notetype);
+        }
+    }
+    let any = !added.is_empty();
+    existing.extend(added);
+    existing.sort_by_key(|notetype| notetype.id);
+    Ok((ids, any))
+}
+
+fn same_notetype(left: &NoteType, right: &NoteType) -> bool {
+    match (notetype_shape(left), notetype_shape(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+/// The field names and template names of a note type, in order. Styling and
+/// template wording may differ between two copies of one note type without
+/// making their notes unreadable against each other.
+fn notetype_shape(notetype: &NoteType) -> Option<(Vec<String>, Vec<String>)> {
+    let value: Value = serde_json::from_str(&notetype.original_json).ok()?;
+    let names = |key: &str| -> Option<Vec<String>> {
+        value
+            .get(key)?
+            .as_array()?
+            .iter()
+            .map(|entry| entry.get("name")?.as_str().map(ToOwned::to_owned))
+            .collect()
+    };
+    Some((names("flds")?, names("tmpls")?))
+}
+
+/// Where an incoming note went.
+#[derive(Clone, Copy, Debug)]
+enum NoteFate {
+    /// Added under this id, its own or a new one.
+    Added(i64),
+    /// Already on the reader, unchanged, under this id.
+    Same(i64),
+    /// The reader has another version of it under this id, which stays.
+    Kept(i64),
+}
+
+/// A note is known by its guid, which survives export and import, so a deck
+/// sent again finds its notes even when their ids moved. The reader's version
+/// of a note always stays, because its cards carry the reader's scheduling,
+/// which a package from elsewhere knows nothing of; an incoming version that
+/// differs is left out with its cards. A note without a guid can only be
+/// recognised by its id. A different note that happens to use an id the
+/// reader has gets a new one.
+fn merge_notes(
+    existing: &mut Vec<BundleNote>,
+    incoming: Vec<BundleNote>,
+    notetype_ids: &BTreeMap<i64, i64>,
+    said: &mut MergeNotes,
+) -> Result<(BTreeMap<i64, NoteFate>, bool), ImportError> {
+    let mut fates = BTreeMap::new();
+    let mut added = Vec::new();
+    {
+        let by_guid = existing
+            .iter()
+            .filter(|note| !note.guid.is_empty())
+            .map(|note| (note.guid.as_str(), note))
+            .collect::<BTreeMap<_, _>>();
+        let by_id = existing
+            .iter()
+            .map(|note| (note.id, note))
+            .collect::<BTreeMap<_, _>>();
+        let mut fresh = FreshIds::new(
+            by_id
+                .keys()
+                .copied()
+                .chain(incoming.iter().map(|note| note.id)),
+        );
+        for mut note in incoming {
+            let original = note.id;
+            if let Some(&id) = notetype_ids.get(&note.notetype_id) {
+                note.notetype_id = id;
+            }
+            let prior = if note.guid.is_empty() {
+                by_id
+                    .get(&note.id)
+                    .filter(|prior| prior.guid.is_empty())
+                    .copied()
+            } else {
+                by_guid.get(note.guid.as_str()).copied()
+            };
+            if let Some(prior) = prior {
+                let fate = if prior.notetype_id == note.notetype_id
+                    && prior.fields == note.fields
+                    && prior.tags == note.tags
+                {
+                    NoteFate::Same(prior.id)
+                } else {
+                    said.notes_kept += 1;
+                    NoteFate::Kept(prior.id)
+                };
+                fates.insert(original, fate);
+                continue;
+            }
+            if by_id.contains_key(&note.id) {
+                note.id = fresh.take("note")?;
+                said.new_note_ids += 1;
+            }
+            fates.insert(original, NoteFate::Added(note.id));
+            added.push(note);
+        }
+    }
+    let any = !added.is_empty();
+    existing.extend(added);
+    existing.sort_by_key(|note| note.id);
+    Ok((fates, any))
+}
+
+/// Where each incoming card went.
+#[derive(Debug, Default)]
+struct CardFates {
+    /// Each incoming card's id in the merged bundle: its own, a new one, or
+    /// the reader's card it turned out to be. Nothing when it was left out
+    /// and no card of the reader's stands for it.
+    ids: BTreeMap<i64, Option<i64>>,
+    /// The merged ids of the cards this package added.
+    added: BTreeSet<i64>,
+    /// The scheduler queue each incoming card was in, which says which due
+    /// count a card left out of the due queue is taken from.
+    queues: BTreeMap<i64, i32>,
+}
+
+/// A card is the same card when it belongs to the same note and template,
+/// and then the reader's copy stays with its scheduling, so a deck sent
+/// again adds nothing twice. Cards of a note whose reader version was kept
+/// are left out, since they were drawn from text the reader does not have. A
+/// card that uses an id the reader has for some other card gets a new one.
+fn merge_cards(
+    existing: &mut Vec<Card>,
+    incoming: Vec<Card>,
+    note_fates: &BTreeMap<i64, NoteFate>,
+    deck_ids: &BTreeMap<i64, i64>,
+    said: &mut MergeNotes,
+) -> Result<CardFates, ImportError> {
+    let by_note_template = existing
+        .iter()
+        .map(|card| ((card.note_id, card.ordinal), card.id))
+        .collect::<BTreeMap<_, _>>();
+    let taken = existing.iter().map(|card| card.id).collect::<BTreeSet<_>>();
+    let mut fresh = FreshIds::new(
+        taken
+            .iter()
+            .copied()
+            .chain(incoming.iter().map(|card| card.id)),
+    );
+    let mut fates = CardFates::default();
+    let mut added = Vec::new();
+    for mut card in incoming {
+        let original = card.id;
+        fates.queues.insert(original, card.queue);
+        let fate = note_fates.get(&card.note_id).copied().ok_or_else(|| {
+            ImportError::InvalidPackage(format!("card {original} has no note in its package"))
+        })?;
+        match fate {
+            NoteFate::Kept(note) => {
+                said.cards_of_kept_notes += 1;
+                fates.ids.insert(
+                    original,
+                    by_note_template.get(&(note, card.ordinal)).copied(),
+                );
+                continue;
+            }
+            NoteFate::Same(note) => {
+                if let Some(&id) = by_note_template.get(&(note, card.ordinal)) {
+                    said.cards_already_there += 1;
+                    fates.ids.insert(original, Some(id));
+                    continue;
+                }
+                card.note_id = note;
+            }
+            NoteFate::Added(note) => card.note_id = note,
+        }
+        if let Some(&deck) = deck_ids.get(&card.deck_id) {
+            card.deck_id = deck;
+        }
+        if let Some(&deck) = deck_ids.get(&card.original_deck_id) {
+            card.original_deck_id = deck;
+        }
+        if taken.contains(&card.id) {
+            card.id = fresh.take("card")?;
+            said.new_card_ids += 1;
+        }
+        fates.ids.insert(original, Some(card.id));
+        fates.added.insert(card.id);
+        added.push(card);
+    }
+    existing.extend(added);
+    existing.sort_by_key(|card| card.id);
+    Ok(fates)
+}
+
+/// Carries the package's due queue over for the cards it added, under the
+/// decks they went to. A card left out also leaves its deck's count, so the
+/// counts still add up to the cards listed; a deck queue left with no cards
+/// is dropped rather than shown as an empty deck.
+fn merge_queue(
+    merged: &mut ReviewQueue,
+    incoming: ReviewQueue,
+    cards: &CardFates,
+    deck_ids: &BTreeMap<i64, i64>,
+    source_offset: usize,
+) {
+    for mut deck in incoming.decks {
+        let mut kept = Vec::with_capacity(deck.card_ids.len());
+        for id in std::mem::take(&mut deck.card_ids) {
+            match cards.ids.get(&id) {
+                Some(Some(merged_id)) if cards.added.contains(merged_id) => kept.push(*merged_id),
+                _ => uncount(&mut deck, cards.queues.get(&id).copied()),
+            }
+        }
+        if kept.is_empty() {
+            continue;
+        }
+        deck.card_ids = kept;
+        if let Some(&root) = deck_ids.get(&deck.root_deck_id) {
+            deck.root_deck_id = root;
+        }
+        deck.source_index = deck.source_index.saturating_add(source_offset);
+        merged.card_ids.extend_from_slice(&deck.card_ids);
+        merged.new_count = merged.new_count.saturating_add(deck.new_count);
+        merged.learning_count = merged.learning_count.saturating_add(deck.learning_count);
+        merged.review_count = merged.review_count.saturating_add(deck.review_count);
+        merged.decks.push(deck);
+    }
+}
+
+/// Takes one card out of a deck queue's counts: from new for a new card,
+/// review for a review card and learning otherwise. The scheduler that made
+/// the counts may file a card differently from its queue field, so when that
+/// count is already spent another is used, keeping the totals consistent.
+fn uncount(deck: &mut DeckQueue, queue: Option<i32>) {
+    let preferred = match queue {
+        Some(0) => 0,
+        Some(2) => 2,
+        _ => 1,
+    };
+    let counts = [
+        &mut deck.new_count,
+        &mut deck.learning_count,
+        &mut deck.review_count,
+    ];
+    let index = if *counts[preferred] > 0 {
+        preferred
+    } else {
+        counts
+            .iter()
+            .position(|count| **count > 0)
+            .unwrap_or(preferred)
+    };
+    let left = counts[index].saturating_sub(1);
+    *counts[index] = left;
+}
+
+/// Merges records that are only ever the same or different: one with an id
+/// the reader lacks is added, an equal one changes nothing, and one that
+/// differs from the reader's record of the same id is left out and counted.
+/// Returns whether anything was added and how many were left out.
+fn merge_identical<T, K>(
+    existing: &mut Vec<T>,
+    incoming: Vec<T>,
+    key: impl Fn(&T) -> K,
+) -> (bool, usize)
+where
+    T: Eq,
+    K: Ord,
+{
+    let mut records = existing
+        .drain(..)
+        .map(|record| (key(&record), record))
+        .collect::<BTreeMap<_, _>>();
+    let mut added = false;
+    let mut clashed = 0;
+    for record in incoming {
+        match records.get(&key(&record)) {
+            Some(prior) if prior == &record => {}
+            Some(_) => clashed += 1,
+            None => {
+                records.insert(key(&record), record);
+                added = true;
+            }
+        }
+    }
+    *existing = records.into_values().collect();
+    (added, clashed)
+}
+
+/// Media is known by its name, and equal bytes are the same file. When the
+/// bytes differ and no card this package added shows the file, the reader's
+/// copy stays: that is a deck sent again after its author changed a picture,
+/// whose cards were kept as the reader had them. When an added card would
+/// show it, the merge stops, because keeping either file would show one card
+/// the wrong picture and renaming it would mean rewriting the card.
+fn merge_media(
+    existing: &kobo_flashcards_format::ParsedBundle,
+    incoming: BTreeMap<String, Vec<u8>>,
+    shown: &BTreeSet<String>,
+    said: &mut MergeNotes,
+) -> Result<(BTreeMap<String, Vec<u8>>, bool), ImportError> {
     let mut media = BTreeMap::new();
     for record in &existing.manifest().media {
         let bytes = existing.media(&record.name).ok_or_else(|| {
@@ -2322,49 +2945,23 @@ fn merge_existing(
         })?;
         media.insert(record.name.clone(), bytes.to_vec());
     }
-    for (name, bytes) in incoming_media {
-        if let Some(existing) = media.get(&name) {
-            if existing != &bytes {
+    let mut added = false;
+    for (name, bytes) in incoming {
+        match media.get(&name) {
+            Some(prior) if prior == &bytes => {}
+            Some(_) if shown.contains(&name) => {
                 return Err(ImportError::InvalidPackage(format!(
-                    "media name conflict for {name:?}; files are not silently renamed"
+                    "media file {name:?} differs from the one on the reader and a new card shows it"
                 )));
             }
-        } else {
-            media.insert(name, bytes);
-        }
-    }
-    incoming_media = media;
-    Ok((merged, incoming_media))
-}
-
-fn merge_exact_records<T, K>(
-    existing: &mut Vec<T>,
-    incoming: Vec<T>,
-    key: impl Fn(&T) -> K,
-    label: &str,
-) -> Result<(), ImportError>
-where
-    T: Clone + Eq,
-    K: Ord,
-{
-    let mut records = BTreeMap::new();
-    for record in existing.drain(..) {
-        records.insert(key(&record), record);
-    }
-    for record in incoming {
-        let record_key = key(&record);
-        if let Some(prior) = records.get(&record_key) {
-            if prior != &record {
-                return Err(ImportError::InvalidPackage(format!(
-                    "APKG {label} identifier/content conflict; neither record was overwritten"
-                )));
+            Some(_) => said.media_kept += 1,
+            None => {
+                media.insert(name, bytes);
+                added = true;
             }
-        } else {
-            records.insert(record_key, record);
         }
     }
-    *existing = records.into_values().collect();
-    Ok(())
+    Ok((media, added))
 }
 
 fn report_for(
@@ -2409,6 +3006,7 @@ fn report_for(
         image_bearing_notes,
         sound_bearing_notes,
         diagnostics: manifest.diagnostics.clone(),
+        merge_diagnostics: Vec::new(),
         bundle_sha256: digest_hex(bytes),
     }
 }
