@@ -599,7 +599,10 @@ const SEND_USAGE: &str = concat!(
     "  OPML lists                          Feeds\n",
     "  CBZ comics                          Panels\n",
     "  story files                         Parser\n",
-    "  APKG/COLPKG decks                   Flashcards, which imports them first\n",
+    "  APKG decks                          Flashcards, into the collection on\n",
+    "                                      the reader\n",
+    "  a COLPKG collection                 Flashcards, in place of every deck:\n",
+    "                                      you are asked\n",
     "\n",
     "--to APP chooses the app yourself, for a file more than one app opens.\n",
     "--to books sends a PDF or a Markdown file to Books as a document. Books\n",
@@ -710,6 +713,11 @@ fn send_file(arguments: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if !options.replace && !replacing_is_agreed(chosen, &file, &reader_label)? {
+        return Ok(());
+    }
+    let replace_collection =
+        chosen == detect::Companion::Flashcards && flashcards::replaces_every_deck(&file);
+    if replace_collection && !options.replace && !flashcards::replacing_is_agreed(&file)? {
         return Ok(());
     }
 
@@ -949,18 +957,15 @@ fn send_target(resolved: &targets::Target) -> Result<(String, Vec<String>, Strin
 
 /// The answer for an app that takes this file some other way than a push.
 ///
-/// Decks are a two-step import and Fanshelf fetches its own books. Each says
-/// how it is done instead of pretending a push happened, and neither claims
-/// success: nothing reached the reader. Fanshelf is only ever reached by
-/// naming it, now that a book goes to Books, so its answer says where the
-/// file can go.
+/// Fanshelf fetches its own books, so it says how it is done instead of
+/// pretending a push happened, and claims no success: nothing reached the
+/// reader. It is only ever reached by naming it, now that a book goes to
+/// Books, so its answer says where the file can go. Decks used to be
+/// answered here too, with the commands of a two-step import over USB, and
+/// that refusal was all the window's Import Deck ever said; they now go
+/// into the reader's collection over Wi-Fi like any other send.
 fn not_a_push(chosen: detect::Companion, file: &str) -> Option<Result<(), String>> {
     let advice = match chosen {
-        detect::Companion::Flashcards => format!(
-            "{file} is a study deck. Flashcards imports decks into a collection first, then \
-             copies it over USB:\n  kobo flashcards import {file} --merge COLLECTION.cobfc\n  \
-             kobo flashcards stage COLLECTION.cobfc --kobo-root MOUNT"
-        ),
         detect::Companion::Fanshelf => format!(
             "Fanshelf downloads the works on its shelf itself and takes no files: add the \
              work from the app on the reader. To read {file} on the reader, send it to \
@@ -1048,9 +1053,19 @@ fn send_dispatch(
         detect::Companion::Needles => needles::command(&forwarded),
         detect::Companion::MusicStand => musicstand::command(&forwarded),
         detect::Companion::Vault => vault_push(file, device_flags),
-        // Answered before anything is resolved: Books by its own send, the
-        // other two by not_a_push. None of them reaches a transfer here.
-        detect::Companion::Books | detect::Companion::Flashcards | detect::Companion::Fanshelf => {
+        // A deck goes into the collection the reader has. A whole collection
+        // gets here only once replacing it was agreed in send_file.
+        detect::Companion::Flashcards => {
+            let mut added = vec!["add".to_owned(), file.to_owned()];
+            if flashcards::replaces_every_deck(file) {
+                added.push("--replace".to_owned());
+            }
+            added.extend(device_flags.iter().cloned());
+            flashcards::command(&added)
+        }
+        // Answered before anything is resolved: Books by its own send,
+        // Fanshelf by not_a_push. Neither reaches a transfer here.
+        detect::Companion::Books | detect::Companion::Fanshelf => {
             receipts::Pending::clear(&pending_path);
             return Ok(());
         }
