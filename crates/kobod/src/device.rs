@@ -5020,7 +5020,7 @@ fn host_applications(
                                     &mut panel,
                                     &home,
                                     &mut status,
-                                    pinch,
+                                    *pinch,
                                 )?;
                             }
                             continue;
@@ -8356,7 +8356,7 @@ fn paint_pinch(
     panel: &mut Painter,
     home: &Path,
     status: &mut StatusSource,
-    pinch: &kobod::pinch::Pinch,
+    pinch: kobod::pinch::Pinch,
 ) -> Result<(), String> {
     let Some(index) = index_of(apps, id) else {
         return Ok(());
@@ -9970,6 +9970,7 @@ fn step_field(
 /// of ownership: the caller still leaves if no new screen follows.
 #[allow(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "touch delivery needs the negotiated protocol, retained screen, and physical pose"
 )]
 fn deliver_touch(
@@ -10109,6 +10110,7 @@ const SWIPE_TENTH_MM: i32 = 80;
 /// (a right-to-left comic swaps the two when it declares them), and down is
 /// the reading menu. `None` is not a swipe, or a screen that does not page;
 /// `Some(None)` is a swipe that asks for nothing and must not be a tap either.
+#[allow(clippy::option_option)]
 fn swipe_action(
     screen: &Screen,
     chrome: &Chrome,

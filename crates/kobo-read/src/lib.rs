@@ -7393,6 +7393,7 @@ mod tests {
     /// in and as justified as they go, every page is still drawn to its last
     /// word, the place is kept, and the panel fits at every text size.
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn the_type_panel_sets_the_book_and_every_page_is_still_drawn_whole() {
         let html = format!(
             "<h2>A chapter</h2>{}",
