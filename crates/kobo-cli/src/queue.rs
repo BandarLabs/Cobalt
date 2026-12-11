@@ -149,10 +149,15 @@ pub(crate) fn age_words(since: u64, now: u64) -> String {
 /// One waiting thing as a line of the list: what it is called, what it is,
 /// and the facts that tell two like it apart.
 fn line(number: usize, waiting: &Waiting, store: &Store, now: u64) -> String {
+    // Files for an app are named for the app already, as "2 photos for
+    // Frame", so the kind would only say "app" again.
     let mut facts = vec![
         waiting.held.word().to_owned(),
         super::books::size_words(waiting.bytes),
     ];
+    if waiting.held == Held::App {
+        facts.remove(0);
+    }
     if let Some(site) = &waiting.site {
         facts.push(site.clone());
     }
@@ -242,19 +247,29 @@ pub fn listing(
         "waiting": waiting
             .iter()
             .enumerate()
-            .map(|(index, entry)| json!({
-                "number": index + 1,
-                "id": entry.id,
-                "title": entry.title,
-                "file": entry.file_name,
-                "kind": entry.held.word(),
-                "bytes": entry.bytes,
-                "site": entry.site,
-                "reader": entry.reader.as_deref().and_then(|serial| name_of(store, serial)),
-                "since": entry.since(),
-                "app": entry.app.as_ref().map(|send| send.app.as_str()),
-                "refused": entry.app.as_ref().and_then(|send| send.refused.as_deref()),
-            }))
+            .map(|(index, entry)| {
+                let mut listed = json!({
+                    "number": index + 1,
+                    "id": entry.id,
+                    "title": entry.title,
+                    "file": entry.file_name,
+                    "kind": entry.held.word(),
+                    "bytes": entry.bytes,
+                    "site": entry.site,
+                    "reader": entry.reader.as_deref().and_then(|serial| name_of(store, serial)),
+                    "since": entry.since(),
+                });
+                // Only files for an app say which app, and why the reader
+                // last would not take them, so a list of books reads as it
+                // always did.
+                if let Some(send) = &entry.app {
+                    listed["app"] = json!(send.app);
+                    if let Some(why) = &send.refused {
+                        listed["refused"] = json!(why);
+                    }
+                }
+                listed
+            })
             .collect::<Vec<_>>(),
         "background": {
             "supported": !matches!(background, Background::Unsupported(_)),
@@ -1569,6 +1584,38 @@ mod tests {
             said,
             "  2  Middlemarch.epub\n       book, 1.2 MB, for \"study\", 2 hours ago"
         );
+    }
+
+    #[test]
+    fn files_for_an_app_are_listed_by_what_they_are_with_why_the_reader_would_not_take_them() {
+        let mut photos = waiting("1700000000000-1-0", Held::App, Some("N222"));
+        photos.title = "2 photos for Frame".to_owned();
+        photos.bytes = 4_096;
+        photos.app = Some(delivery::AppSend {
+            app: "frame".to_owned(),
+            verb: "push".to_owned(),
+            refused: Some("Frame is not installed on this reader.".to_owned()),
+            ..delivery::AppSend::default()
+        });
+        assert_eq!(
+            line(1, &photos, &two_readers(), 1_700_000_000 + 60),
+            "  1  2 photos for Frame\n       4 KB, for \"study\", just now, not taken: \
+             Frame is not installed on this reader."
+        );
+        let home = scratch("listing-app");
+        let listed = listing(
+            &[photos, waiting("1700000000001-1-0", Held::Book, None)],
+            &two_readers(),
+            &Agent::here(),
+            &home,
+        );
+        assert_eq!(listed["waiting"][0]["app"], "frame");
+        assert_eq!(
+            listed["waiting"][0]["refused"],
+            "Frame is not installed on this reader."
+        );
+        assert!(listed["waiting"][1].get("app").is_none());
+        let _ = fs::remove_dir_all(&home);
     }
 
     fn agent(kind: Kind, home: &Path, ran: &Arc<Mutex<Vec<String>>>) -> Agent {
