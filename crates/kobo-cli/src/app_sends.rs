@@ -311,19 +311,15 @@ pub(crate) fn reach_or_keep(arguments: &[String]) -> Result<Reach, String> {
     } else {
         targets::resolve_nickname_now(&name)
     };
-    match found {
-        Ok(address) => {
-            if !named {
-                eprintln!("Using your saved reader \"{name}\" at {address}.");
-            }
-            Ok(Reach::Line(with_address(arguments, &address)))
+    if let Ok(address) = found {
+        if !named {
+            eprintln!("Using your saved reader \"{name}\" at {address}.");
         }
-        Err(_) => {
-            let kept = keep(&delivery::queue_folder(), &parsed, &serial)?;
-            println!("{}", kept_words(&kept.title, kept.bytes, delivery::AWAY));
-            Ok(Reach::Kept)
-        }
+        return Ok(Reach::Line(with_address(arguments, &address)));
     }
+    let kept = keep(&delivery::queue_folder(), &parsed, &serial)?;
+    println!("{}", kept_words(&kept.title, kept.bytes, delivery::AWAY));
+    Ok(Reach::Kept)
 }
 
 /// The line with `--reader NAME` taken out and the address put at its end,

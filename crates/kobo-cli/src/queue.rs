@@ -701,12 +701,7 @@ fn look(queue: &Path, memory: &mut Memory, seen: &mut Seen) -> Vec<String> {
     // with kobo queue send, so they are no reason to go looking.
     let waiting: Vec<Waiting> = delivery::waiting(queue)
         .into_iter()
-        .filter(|entry| {
-            !entry
-                .app
-                .as_ref()
-                .is_some_and(|send| send.refused.is_some())
-        })
+        .filter(|entry| !entry.was_refused())
         .collect();
     if waiting.is_empty() {
         return Vec::new();

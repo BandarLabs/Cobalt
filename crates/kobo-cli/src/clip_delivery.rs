@@ -703,6 +703,12 @@ pub struct AppSend {
 }
 
 impl Waiting {
+    /// Whether the reader would not take it the last time it was tried.
+    #[must_use]
+    pub fn was_refused(&self) -> bool {
+        self.app.as_ref().is_some_and(|send| send.refused.is_some())
+    }
+
     /// When it joined the queue, in seconds since 1970. Its name begins with
     /// the moment it was made, so there is no second clock to disagree.
     #[must_use]
@@ -1288,6 +1294,53 @@ impl Addressed<'_> {
 pub const UNCONFIRMED: &str =
     "Books sent to a particular reader wait for it, and this one could not be asked which reader it is.";
 
+/// Sends one app's files with the app's own command, and says whether they
+/// went (`Some(true)`), were refused and stay for the owner (`Some(false)`),
+/// or found the reader gone, which ends the sync (`None`).
+///
+/// Files refused before are tried again only when `again` says the owner
+/// asked, with `kobo queue send`.
+fn sync_app(
+    queue: &Path,
+    entry: &Waiting,
+    (time_left, again): (Duration, bool),
+    send: &mut impl FnMut(&Parcel, Duration) -> Result<Saved, Missed>,
+    report: &mut Report,
+) -> Option<bool> {
+    if entry.was_refused() && !again {
+        return Some(false);
+    }
+    let parcel = match crate::app_sends::parcel(queue, entry) {
+        Ok(parcel) => parcel,
+        Err(why) => {
+            note_refused(queue, entry, &why);
+            report.problem = Some(format!("Your Kobo did not get {}.", entry.title));
+            report.detail = Some(why);
+            return Some(false);
+        }
+    };
+    match send(&parcel, time_left) {
+        Ok(_) => {
+            forget(queue, entry);
+            note_sent(queue, entry, None);
+            report.delivered.push(entry.title.clone());
+            report.apps.push(entry.title.clone());
+            Some(true)
+        }
+        Err(Missed::Away(reason)) => {
+            report.problem = Some(AWAY.to_owned());
+            report.detail = Some(reason);
+            None
+        }
+        Err(Missed::Refused(reason)) => {
+            note_refused(queue, entry, &reason);
+            report.problem = Some(format!("Your Kobo would not take {}.", entry.title));
+            report.detail = Some(reason);
+            Some(false)
+        }
+    }
+}
+
 /// Sends what is waiting and addressed to `reader`, articles first and each
 /// kind oldest first, until `patience` runs out or the reader stops
 /// answering. Each copy gets only the time left, so the sync, and its claim
@@ -1391,14 +1444,6 @@ pub(crate) fn sync_only(
             }
             continue;
         }
-        if entry
-            .app
-            .as_ref()
-            .is_some_and(|send| send.refused.is_some())
-            && !addressed.again
-        {
-            continue;
-        }
         let time_left = patience.saturating_sub(started.elapsed());
         if time_left < LEAST_COPY {
             break;
@@ -1411,34 +1456,11 @@ pub(crate) fn sync_only(
             continue;
         }
         if entry.held == Held::App {
-            let parcel = match crate::app_sends::parcel(queue, entry) {
-                Ok(parcel) => parcel,
-                Err(why) => {
-                    note_refused(queue, entry, &why);
-                    report.problem = Some(format!("Your Kobo did not get {}.", entry.title));
-                    report.detail = Some(why);
-                    continue;
-                }
+            let timing = (time_left, addressed.again);
+            let Some(went) = sync_app(queue, entry, timing, &mut send, &mut report) else {
+                break;
             };
-            match send(&parcel, time_left) {
-                Ok(_) => {
-                    forget(queue, entry);
-                    left -= 1;
-                    note_sent(queue, entry, None);
-                    report.delivered.push(entry.title.clone());
-                    report.apps.push(entry.title.clone());
-                }
-                Err(Missed::Away(reason)) => {
-                    report.problem = Some(AWAY.to_owned());
-                    report.detail = Some(reason);
-                    break;
-                }
-                Err(Missed::Refused(reason)) => {
-                    note_refused(queue, entry, &reason);
-                    report.problem = Some(format!("Your Kobo would not take {}.", entry.title));
-                    report.detail = Some(reason);
-                }
-            }
+            left -= usize::from(went);
             continue;
         }
         let parcel = match load(queue, entry) {
