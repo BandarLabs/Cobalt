@@ -305,6 +305,31 @@ fn pagination_reuses_the_measurement_until_content_or_metrics_change() {
 }
 
 #[test]
+fn the_shelf_is_measured_once_until_a_favourite_or_the_panel_changes() {
+    let mut runner = AppRunner::new(Verses {
+        view: View::Browse,
+        ..Verses::default()
+    });
+    let (_, before) = runner.app().browse(&runner.context());
+    let key = runner.app().browse_layout.borrow().as_ref().unwrap().1;
+    runner.app_mut().browse_page = 1;
+    let (_, again) = runner.app().browse(&runner.context());
+    assert_eq!(before, again);
+    assert_eq!(runner.app().browse_layout.borrow().as_ref().unwrap().1, key);
+    // A new favourite adds a row, so the shelf is measured again and the
+    // favourite is on its first page.
+    runner
+        .app_mut()
+        .saved
+        .favorites
+        .insert(CORPUS[0].id.to_owned());
+    runner.app_mut().browse_page = 0;
+    let (screen, _) = runner.app().browse(&runner.context());
+    assert_ne!(runner.app().browse_layout.borrow().as_ref().unwrap().1, key);
+    assert!(format!("{screen:?}").contains("Favorites"));
+}
+
+#[test]
 fn long_unbroken_lines_keep_combining_characters_together() {
     let text = "e\u{301}".repeat(1000);
     let runner = AppRunner::new(Verses::default());

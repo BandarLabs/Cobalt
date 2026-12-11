@@ -1777,7 +1777,7 @@ pub(super) const CORPUS: &[Poem] = &[
         author: "William Shakespeare",
         year: 1623,
         source: "As You Like It",
-        tags: "nature · two minutes",
+        tags: "nature · a minute",
         stanzas: &[
             &[
                 "Under the greenwood tree,",
@@ -1798,19 +1798,6 @@ pub(super) const CORPUS: &[Poem] = &[
                 "Here shall he see",
                 "No enemy",
                 "But winter and rough weather.",
-            ],
-            &[
-                "Jaques replies:",
-            ],
-            &[
-                "If it do come to pass",
-                "That any man turn ass,",
-                "Leaving his wealth and ease",
-                "A stubborn will to please,",
-                "Ducdamè, ducdamè, ducdamè:",
-                "Here shall he see",
-                "Gross fools as he,",
-                "An if he will come to me.",
             ],
         ],
     },
@@ -2525,9 +2512,6 @@ pub(super) const CORPUS: &[Poem] = &[
                 "The other, let it sleep with death:",
                 "Fitter, where it died, to tell",
                 "Than that it lived at all. Farewell.",
-            ],
-            &[
-                "ii",
             ],
         ],
     },
@@ -4304,7 +4288,7 @@ pub(super) const CORPUS: &[Poem] = &[
                 "Mistaking Earth for Heaven.",
             ],
             &[
-                "GRAND CHORUS.",
+                "Grand Chorus",
             ],
             &[
                 "As from the power of sacred lays",
@@ -5633,9 +5617,6 @@ pub(super) const CORPUS: &[Poem] = &[
                 "Your locks are like the snow;",
                 "But blessings on your frosty pow,",
                 "John Anderson, my jo!",
-            ],
-            &[
-                "pate.",
             ],
             &[
                 "John Anderson, my jo, John,",

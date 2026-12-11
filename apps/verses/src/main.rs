@@ -203,6 +203,9 @@ type PoemLayout = (
     Vec<Vec<VerseRun>>,
 );
 type OnlineLayout = (kobo_sdk::DisplayMetrics, u64, OnlinePages);
+/// The shelf's rows and pages, with the panel and the favourites they were
+/// measured for.
+type BrowseLayout = (kobo_sdk::DisplayMetrics, u64, Vec<PoemRow>, Vec<Vec<usize>>);
 
 #[derive(Clone)]
 struct PoemRow {
@@ -345,6 +348,11 @@ struct Verses {
     /// worth doing once per poem and panel rather than on every repaint of a
     /// single core reader.
     poem_layout: std::cell::RefCell<Option<PoemLayout>>,
+    /// The shelf's rows and how they fall into pages, with the panel and the
+    /// favourites they were measured for. The shelf is several hundred
+    /// poems, and measuring every row to find one page's worth took longer
+    /// on a single core reader than the page turn it was for.
+    browse_layout: std::cell::RefCell<Option<BrowseLayout>>,
     browse_page: usize,
     results_page: usize,
     online_from: View,
@@ -400,6 +408,7 @@ impl Default for Verses {
             online_page: 0,
             online_layout: std::cell::RefCell::new(None),
             poem_layout: std::cell::RefCell::new(None),
+            browse_layout: std::cell::RefCell::new(None),
             browse_page: 0,
             results_page: 0,
             online_from: View::Results,
@@ -965,6 +974,13 @@ impl Verses {
         rows: &[PoemRow],
         page: usize,
     ) -> (Screen, usize) {
+        let pages = Self::row_pages(context, &screen, rows);
+        Self::page_of_poems(screen, rows, &pages, page)
+    }
+
+    /// Which rows land on which page, measured under the screen they are
+    /// drawn on.
+    fn row_pages(context: &Context, screen: &ScreenBuilder, rows: &[PoemRow]) -> Vec<Vec<usize>> {
         let labels = rows
             .iter()
             .map(|row| {
@@ -975,12 +991,20 @@ impl Verses {
                 )
             })
             .collect::<Vec<_>>();
-        let pages = context.paginate_rows_in_sections_under(
+        context.paginate_rows_in_sections_under(
             &labels,
             false,
             kobo_sdk::Position::AtTheFoot,
             &screen.clone().build(),
-        );
+        )
+    }
+
+    fn page_of_poems(
+        screen: ScreenBuilder,
+        rows: &[PoemRow],
+        pages: &[Vec<usize>],
+        page: usize,
+    ) -> (Screen, usize) {
         let count = pages.len().max(1);
         let page = page.min(count - 1);
         let visible = pages.get(page).map(Vec::as_slice).unwrap_or_default();
@@ -1025,6 +1049,32 @@ impl Verses {
         if let Some(notice) = &self.notice {
             screen = screen.banner(BannerLevel::Attention, notice);
         }
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.saved.favorites.hash(&mut hash);
+        self.saved.online_favorites.hash(&mut hash);
+        self.notice.hash(&mut hash);
+        let key = hash.finish();
+        let metrics = context.metrics();
+        let measured = matches!(
+            self.browse_layout.borrow().as_ref(),
+            Some((was, saved_key, _, _)) if *was == metrics && *saved_key == key
+        );
+        if !measured {
+            let rows = self.browse_rows(context);
+            let pages = Self::row_pages(context, &screen, &rows);
+            *self.browse_layout.borrow_mut() = Some((metrics, key, rows, pages));
+        }
+        let layout = self.browse_layout.borrow();
+        let (rows, pages) = layout
+            .as_ref()
+            .map_or((&[][..], &[][..]), |(_, _, rows, pages)| {
+                (rows.as_slice(), pages.as_slice())
+            });
+        Self::page_of_poems(screen, rows, pages, self.browse_page)
+    }
+
+    /// Favourites first, then every poem on the shelf.
+    fn browse_rows(&self, context: &Context) -> Vec<PoemRow> {
         let mut rows = self
             .saved
             .favorites
@@ -1076,7 +1126,7 @@ impl Verses {
                 glyph: Glyph::Note,
             }
         }));
-        Self::paged_poems(context, screen, &rows, self.browse_page)
+        rows
     }
 
     /// What the search box asks for, which follows where the search looks.
