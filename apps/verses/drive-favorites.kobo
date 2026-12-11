@@ -34,6 +34,16 @@ shot tiger-favourite
 tap Back
 wait-idle
 tap Back
+# Back returns to the page of the shelf The Tiger was chosen from, a few
+# pages in; favourites are filed at the top, so the route turns back to the
+# first page. On the first page a turn back stays put.
+wait-for The Tiger
+page back
+page back
+page back
+page back
+page back
+page back
 wait-for Favorites
 expect The Tiger
 clean
