@@ -11,6 +11,12 @@ const USAGE: &str = concat!(
                      \x20      kobo flashcards import DECK.apkg --merge COLLECTION.cobfc [--merge-into EXISTING.cobfc]\n\
                      \x20      kobo flashcards import COLLECTION.colpkg --replace COLLECTION.cobfc\n\
                      \x20      kobo flashcards verify COLLECTION.cobfc\n\
+                     \x20      kobo flashcards add DECK.apkg ",
+    crate::targets::target_choice!(),
+    "\n\
+                     \x20      kobo flashcards add COLLECTION.colpkg --replace ",
+    crate::targets::target_choice!(),
+    "\n\
                      \x20      kobo flashcards push COLLECTION.cobfc ",
     crate::targets::target_choice!(),
     "\n\
@@ -20,8 +26,12 @@ const USAGE: &str = concat!(
                      \x20      kobo flashcards formats\n\
                      \x20      kobo flashcards --licenses\n\n\
                      Uses the signed flashcards-import helper installed beside kobo. Source builds may also use PATH.\n\
+                     add puts an Anki deck into the collection on the reader over Wi-Fi in one step: it reads\n\
+                     the collection the reader has, adds the deck, and sends the result. kobo send DECK.apkg\n\
+                     and Import Deck in the Cobalt window do the same. A .colpkg is a whole Anki collection\n\
+                     and replaces every deck on the reader, so it needs --replace.\n\
                      Import prepares a local bundle. Push sends it over Wi-Fi; stage copies it to a reader plugged in over USB.\n\
-                     The reader holds one collection: add decks to it with --merge-into before pushing.\n\
+                     The reader holds one collection: add puts decks into it, as import --merge-into does here.\n\
                      Grades on the reader are kept when a collection is sent again.\n",
     crate::targets::saved_reader_note!(),
 );
@@ -98,6 +108,9 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     }
     if arguments.first().map(String::as_str) == Some("push") {
         return push(&arguments[1..]);
+    }
+    if arguments.first().map(String::as_str) == Some("add") {
+        return add(&arguments[1..]);
     }
     let path = helper();
     let forwarded = helper_arguments(arguments)?;
@@ -257,6 +270,265 @@ fn push_script(bytes: &[u8]) -> String {
     )
 }
 
+/// The two kinds of Anki file a reader's collection can be made from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Package {
+    /// Decks, added to what the reader already studies.
+    Deck,
+    /// A whole collection, in place of what the reader studies.
+    Collection,
+}
+
+impl Package {
+    fn of(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?;
+        if extension.eq_ignore_ascii_case("apkg") {
+            Some(Self::Deck)
+        } else if extension.eq_ignore_ascii_case("colpkg") {
+            Some(Self::Collection)
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether sending `file` replaces every deck on the reader, which is what
+/// a whole Anki collection does.
+pub(crate) fn replaces_every_deck(file: &str) -> bool {
+    Package::of(Path::new(file)) == Some(Package::Collection)
+}
+
+/// What a window or a script is told, in place of the question a terminal
+/// is asked, before a whole collection takes the place of every deck.
+pub(crate) fn replacing_said(file: &str) -> String {
+    format!(
+        "{file} is a whole Anki collection, and sending it replaces every deck on the reader. \
+         The grades the reader has recorded are kept. To add decks instead, export them from \
+         Anki as .apkg files and send those."
+    )
+}
+
+/// Asks before a whole collection replaces every deck on the reader.
+///
+/// A terminal is asked. A window or a script has nobody to answer, and is
+/// told what would happen in words, without the commands a terminal would
+/// use; `--replace` on the command line is how a script says yes.
+pub(crate) fn replacing_is_agreed(file: &str) -> Result<bool, String> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        eprintln!("Add --replace to send it anyway.");
+        return Err(crate::console::unsupported(replacing_said(file)));
+    }
+    print!("{} Replace them? [y/N] ", replacing_said(file));
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| format!("read the answer: {error}"))?;
+    if super::confirmation_answer(&answer) {
+        Ok(true)
+    } else {
+        println!("Nothing was sent.");
+        Ok(false)
+    }
+}
+
+/// Puts an Anki file into the collection the reader studies, in one step.
+///
+/// The reader holds one collection, and the importer only ever writes a
+/// whole one. So adding a deck used to be three commands and a USB cable,
+/// and `kobo send` and the window's Import Deck turned every deck away with
+/// those commands as the error. Here the collection the reader has is read
+/// back over Wi-Fi, the deck is merged into it on this computer, and the
+/// result goes back the way `push` sends one. The grades live in their own
+/// file on the reader and are never touched.
+fn add(arguments: &[String]) -> Result<(), String> {
+    let replace = arguments.iter().any(|argument| argument == "--replace");
+    let rest = arguments
+        .iter()
+        .filter(|argument| *argument != "--replace")
+        .cloned()
+        .collect::<Vec<_>>();
+    let (file, target) = parse_push(&rest)?;
+    let deck = Path::new(file);
+    let package = Package::of(deck).ok_or_else(|| {
+        format!("{file} is not an Anki deck. Flashcards takes .apkg decks and .colpkg collections.")
+    })?;
+    if package == Package::Collection && !replace {
+        return Err(crate::console::usage(format!(
+            "{}\n  kobo flashcards add {file} --replace",
+            replacing_said(file)
+        )));
+    }
+    if !deck.is_file() {
+        return Err(format!("{file} is not a file on this computer."));
+    }
+    let work = std::env::temp_dir().join(format!("kobo-flashcards-add-{}", std::process::id()));
+    fs::create_dir_all(&work).map_err(|error| format!("create {}: {error}", work.display()))?;
+    let added = add_through(deck, file, package, &target, &work);
+    let _ = fs::remove_dir_all(&work);
+    let (size, grades) = added?;
+    println!(
+        "On the reader: one collection of {}, and {} kept in its review log.",
+        megabytes(size),
+        match grades {
+            1 => "1 grade".to_owned(),
+            count => format!("{count} grades"),
+        }
+    );
+    println!("Flashcards opens it the next time it starts or the reader wakes.");
+    Ok(())
+}
+
+fn add_through(
+    deck: &Path,
+    file: &str,
+    package: Package,
+    target: &Target,
+    work: &Path,
+) -> Result<(u64, usize), String> {
+    let existing = match package {
+        Package::Deck => match target {
+            Target::Sim => read_local(&kobo_sim::simulated_data_root("flashcards").join(BUNDLE))?,
+            Target::Device(host) => read_remote(host)?,
+        },
+        Package::Collection => None,
+    };
+    let existing = match existing {
+        Some(bytes) => {
+            let path = work.join("on-the-reader.cobfc");
+            fs::write(&path, bytes)
+                .map_err(|error| format!("write {}: {error}", path.display()))?;
+            Some(path)
+        }
+        None => None,
+    };
+    let made = work.join(BUNDLE);
+    let arguments = import_arguments(deck, package, &made, existing.as_deref());
+    run_import(&helper(), &arguments, file)?;
+    let bytes = read_collection(&made)?;
+    match target {
+        Target::Sim => push_local(&kobo_sim::simulated_data_root("flashcards"), &bytes),
+        Target::Device(host) => push_remote(host, &bytes),
+    }
+}
+
+/// The importer's arguments: a deck merged into the reader's collection
+/// when it has one, or a whole collection made new.
+fn import_arguments(
+    deck: &Path,
+    package: Package,
+    made: &Path,
+    existing: Option<&Path>,
+) -> Vec<String> {
+    let mut arguments = vec![
+        "import".to_owned(),
+        deck.display().to_string(),
+        match package {
+            Package::Deck => "--merge".to_owned(),
+            Package::Collection => "--replace".to_owned(),
+        },
+        made.display().to_string(),
+    ];
+    if let (Package::Deck, Some(existing)) = (package, existing) {
+        arguments.push("--merge-into".to_owned());
+        arguments.push(existing.display().to_string());
+    }
+    arguments
+}
+
+/// Runs the importer with its words kept, so that what it refused is said
+/// as the owner would put it rather than as the importer's own report.
+fn run_import(path: &Path, arguments: &[String], file: &str) -> Result<(), String> {
+    let output = Command::new(path).args(arguments).output().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            "The Flashcards importer is not installed or is missing from this host installation. Run 'kobo update' to restore the signed helper. Nothing was sent.".to_owned()
+        } else {
+            format!("Could not start the Flashcards importer: {error}")
+        }
+    })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(import_refusal(
+        file,
+        &String::from_utf8_lossy(&output.stderr),
+        &String::from_utf8_lossy(&output.stdout),
+    ))
+}
+
+fn import_refusal(file: &str, stderr: &str, stdout: &str) -> String {
+    if stderr.contains("identifier conflict") {
+        return format!(
+            "The cards in {file} are already in the collection on the reader, so nothing was sent."
+        );
+    }
+    let said = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or("it stopped without saying why");
+    format!("{file} could not be added to Flashcards: {said}. Nothing was sent.")
+}
+
+/// The collection the simulator holds, when it holds one.
+fn read_local(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => checked_existing(bytes).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("read {}: {error}", path.display())),
+    }
+}
+
+/// The collection the reader holds, read back over Wi-Fi, when it holds one.
+fn read_remote(host: &str) -> Result<Option<Vec<u8>>, String> {
+    // A collection can be 32 MB, which is a while to cross Wi-Fi as base64.
+    let timeout = super::REMOTE_COMMAND_TIMEOUT + Duration::from_secs(160);
+    let output = super::run_remote_shell(&format!("root@{host}"), &read_script(), timeout)
+        .map_err(super::unreachable_device)?;
+    if !output.status.success() {
+        return Err(format!(
+            "the reader would not give its collection back: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    parse_read(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn read_script() -> String {
+    format!(
+        "set -eu\nf='{DEVICE_DATA}/{BUNDLE}'\nif test -f \"$f\"; then\n  test \"$(wc -c < \"$f\")\" -le {MAX_BUNDLE}\n  printf 'present\\n'\n  base64 < \"$f\"\nelse\n  printf 'absent\\n'\nfi\n"
+    )
+}
+
+fn parse_read(said: &str) -> Result<Option<Vec<u8>>, String> {
+    let (first, rest) = said.split_once('\n').unwrap_or((said, ""));
+    match first.trim() {
+        "absent" => Ok(None),
+        "present" => {
+            let bytes = super::frame::base64_decode(rest).map_err(|_| {
+                "the collection on the reader came back damaged, so nothing was sent. Try again."
+                    .to_owned()
+            })?;
+            checked_existing(bytes).map(Some)
+        }
+        _ => Err(
+            "the reader did not say whether it has a collection, so nothing was sent.".to_owned(),
+        ),
+    }
+}
+
+/// A collection that is not one is not merged into: the deck would go to
+/// the reader on top of something it cannot open.
+fn checked_existing(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if bytes.starts_with(MAGIC) {
+        Ok(bytes)
+    } else {
+        Err("The collection on the reader cannot be read, so the deck was not added to it. Sending a whole Anki collection (.colpkg) starts it again.".to_owned())
+    }
+}
+
 fn megabytes(bytes: u64) -> String {
     if bytes < 1024 * 1024 {
         format!("{} KB", bytes.div_ceil(1024))
@@ -363,6 +635,130 @@ mod tests {
         assert!(script.contains("mv -f \"$partial\" \"$root/collection.cobfc\""));
         assert!(!script.contains("rm -f \"$root/cobalt-review-log"));
         assert!(script.contains("wc -l < \"$root/cobalt-review-log.ndjson\""));
+    }
+
+    #[test]
+    fn a_deck_is_merged_into_the_readers_collection_and_a_collection_replaces_it() {
+        let made = Path::new("work").join("collection.cobfc");
+        let existing = Path::new("work").join("on-the-reader.cobfc");
+        assert_eq!(
+            import_arguments(Path::new("Art.apkg"), Package::Deck, &made, Some(&existing)),
+            args(&[
+                "import",
+                "Art.apkg",
+                "--merge",
+                &made.display().to_string(),
+                "--merge-into",
+                &existing.display().to_string(),
+            ])
+        );
+        assert_eq!(
+            import_arguments(Path::new("Art.apkg"), Package::Deck, &made, None),
+            args(&["import", "Art.apkg", "--merge", &made.display().to_string()])
+        );
+        assert_eq!(
+            import_arguments(
+                Path::new("All.colpkg"),
+                Package::Collection,
+                &made,
+                Some(&existing)
+            ),
+            args(&[
+                "import",
+                "All.colpkg",
+                "--replace",
+                &made.display().to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn a_whole_collection_is_not_sent_without_replace() {
+        let error = add(&args(&["All.colpkg", "--sim"])).unwrap_err();
+        assert!(error.contains("replaces every deck"), "{error}");
+        assert!(replaces_every_deck("All.COLPKG"));
+        assert!(!replaces_every_deck("Art.apkg"));
+        assert!(add(&args(&["notes.txt", "--sim"])).is_err());
+    }
+
+    #[test]
+    fn the_reader_says_whether_it_has_a_collection_before_sending_it() {
+        assert_eq!(parse_read("absent\n").unwrap(), None);
+        let encoded = super::super::base64_encode(b"CBFLASH\0bundle");
+        assert_eq!(
+            parse_read(&format!("present\n{encoded}\n")).unwrap(),
+            Some(b"CBFLASH\0bundle".to_vec())
+        );
+        let damaged = super::super::base64_encode(b"PK\x03\x04");
+        assert!(parse_read(&format!("present\n{damaged}\n")).is_err());
+        assert!(parse_read("").is_err());
+        let script = read_script();
+        assert!(script.contains("/mnt/onboard/.adds/cobalt/data/flashcards/collection.cobfc"));
+        assert!(script.contains("base64 <"));
+    }
+
+    #[test]
+    fn a_deck_already_on_the_reader_is_said_plainly_and_other_refusals_keep_the_importers_reason() {
+        let already = import_refusal(
+            "Art.apkg",
+            "error: invalid package: APKG card identifier conflict: existing cards are never overwritten or deduplicated\n",
+            "",
+        );
+        assert_eq!(
+            already,
+            "The cards in Art.apkg are already in the collection on the reader, so nothing was sent."
+        );
+        let other = import_refusal("Art.apkg", "error: not a zip archive\n\n", "");
+        assert!(other.contains("not a zip archive"), "{other}");
+        assert!(!other.contains("kobo "), "{other}");
+    }
+
+    /// The whole step against a folder standing in for the reader, with a
+    /// stand-in importer that records what it was asked and writes a
+    /// collection.
+    #[cfg(unix)]
+    #[test]
+    fn adding_a_deck_merges_it_into_the_collection_already_there_and_keeps_the_grades() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("flashcards-add-{}", std::process::id()));
+        let reader = root.join("reader");
+        let work = root.join("work");
+        fs::create_dir_all(&reader).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::write(reader.join(BUNDLE), b"CBFLASH\0old").unwrap();
+        fs::write(reader.join(REVIEW_LOG), b"{}\n{}\n").unwrap();
+        let asked = root.join("asked");
+        let importer = root.join("flashcards-import");
+        fs::write(
+            &importer,
+            format!(
+                "#!/bin/sh\necho \"$@\" > '{}'\nprintf 'CBFLASH\\0merged' > \"$4\"\n",
+                asked.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&importer, fs::Permissions::from_mode(0o755)).unwrap();
+        let deck = root.join("Art.apkg");
+        fs::write(&deck, b"PK\x03\x04").unwrap();
+
+        let existing = read_local(&reader.join(BUNDLE)).unwrap().unwrap();
+        let on_reader = work.join("on-the-reader.cobfc");
+        fs::write(&on_reader, existing).unwrap();
+        let made = work.join(BUNDLE);
+        run_import(
+            &importer,
+            &import_arguments(&deck, Package::Deck, &made, Some(&on_reader)),
+            "Art.apkg",
+        )
+        .unwrap();
+        let (_, grades) = push_local(&reader, &read_collection(&made).unwrap()).unwrap();
+
+        let asked = fs::read_to_string(asked).unwrap();
+        assert!(asked.contains("--merge-into"), "{asked}");
+        assert_eq!(fs::read(reader.join(BUNDLE)).unwrap(), b"CBFLASH\0merged");
+        assert_eq!(grades, 2);
+        assert!(read_local(&root.join("nothing-here")).unwrap().is_none());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
