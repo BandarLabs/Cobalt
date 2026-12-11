@@ -14,7 +14,7 @@ This is an unofficial client and is not affiliated with the Grimmory project.
   runtime does not accept a certificate for a bare IP address, and the server
   entry says so. It needs the QR sign-in (`/api/v1/auth/device/code` and
   `/token`) and, for the password sign-in, `/api/v1/auth/device/login`.
-- Cobalt 0.3.70 or later. Cobalt keeps a fixed list of which app may store
+- Cobalt 0.3.71 or later. Cobalt keeps a fixed list of which app may store
   which server-bound credential and where it may be sent (`crates/kobo-policy`,
   `grimmory_credentials.rs`), and that release is the first with Grimmory on
   it, and with the dictionary and reader services the app uses.

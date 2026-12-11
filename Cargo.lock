@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-grimmory"
-version = "0.3.69"
+version = "0.3.70"
 dependencies = [
  "kobo-image",
  "kobo-json",
@@ -1844,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-stock-bookview"
-version = "0.3.69"
+version = "0.3.70"
 dependencies = [
  "kobo-doc",
  "kobo-image",
@@ -1860,7 +1860,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-stock-comic"
-version = "0.3.69"
+version = "0.3.70"
 dependencies = [
  "flate2",
  "kobo-image",
@@ -1871,7 +1871,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-stock-read"
-version = "0.3.69"
+version = "0.3.70"
 dependencies = [
  "kobo-doc",
  "kobo-image",
