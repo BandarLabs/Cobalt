@@ -2183,7 +2183,9 @@ fn the_paperterm_panel_reads_the_stream_status_and_pairs_or_stops_with_the_strea
 }
 
 /// What `kobo apps installed --json` prints for a reader on Wi-Fi whose
-/// Cobalt can be asked, with one app on it.
+/// Cobalt can be asked, with one app on it. Only the test that runs the
+/// kobo command through a shell reads it, so it is built where that test is.
+#[cfg(unix)]
 fn wifi_listing() -> String {
     let entry = json!({
         "id": "vault", "title": "Vault", "summary": "Keep notes.", "version": "1.2.0",
