@@ -1,4 +1,5 @@
 //! Offline viewer for snapshots prepared by the host-side `kobo birds` companion.
+//! (A scratch change that measures a pull request touching one app.)
 
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, Glyph, KoboApp, PictureHandle, Screen,
