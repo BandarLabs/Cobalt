@@ -38,24 +38,13 @@ permissions:
   actions: read
 
 env:
-  # The screen and golden tests render whole app screens, and unoptimised
-  # code spent most of the hour this workflow took doing it: one app's
-  # tests ran in 91 s at opt-level 0 and in 6 s at opt-level 1, and the
-  # whole workspace's in under three minutes instead of thirty-seven. The
-  # dependencies are optimised too: leaving them at opt-level 0 made the
-  # tests slower than the compile time it saved. Debug assertions and
-  # overflow checks are separate settings from the optimisation level and
-  # are kept on by name, so every assertion a test relies on still runs.
-  # The release profile is untouched.
-  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
-  CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "true"
-  CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
-  CARGO_PROFILE_DEV_OVERFLOW_CHECKS: "true"
-  CARGO_PROFILE_TEST_OVERFLOW_CHECKS: "true"
-  # No debug information: it made the test build two minutes slower and the
-  # build cache larger, and a failing assertion still names its file and
-  # line, which the panic message carries without it.
+  # No debug information in CI's debug and test builds: it took a third of
+  # the test build's time and most of the build cache's size, and a failing
+  # assertion still names its file and line, which the panic message
+  # carries without it. Optimisation is left to the workspace's own profile,
+  # which optimises the text crates the screen tests spend their time in.
+  # Optimising every crate on top of that was measured: the tests ran four
+  # minutes faster and the build took six minutes longer.
   CARGO_PROFILE_DEV_DEBUG: "false"
   CARGO_PROFILE_TEST_DEBUG: "false"
   # Every CI build starts from a fresh checkout, so incremental state is
@@ -197,10 +186,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
-      # Still cargo test, one binary after another. Running each test in a
-      # process of its own made two tests fail that pass when the tests
-      # around them have run first in the same process, and at opt-level 1
-      # the whole run takes under three minutes either way.
+      # Still cargo test, one binary after another. A runner that starts
+      # every test in a process of its own was tried: two tests failed under
+      # it that pass only when other tests have run first in the same
+      # process, and once the text crates are optimised it saved little.
       - name: Test
         env:
           TEST_ARGS: ${{ needs.plan.outputs.test_args }}
@@ -406,11 +395,6 @@ jobs:
   device-check:
     needs: plan
     if: needs.plan.outputs.device_check == 'true' || needs.plan.outputs.app_check != '[]'
-    # This job runs no tests: it checks, links and builds for the device in
-    # release, and runs the companion only to drive those builds. Its debug
-    # builds gain nothing from optimisation and would only compile slower.
-    env:
-      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -552,11 +536,6 @@ jobs:
   app-check:
     needs: plan
     if: needs.plan.outputs.app_check != '[]'
-    # This job runs no tests: it checks, links and builds for the device in
-    # release, and runs the companion only to drive those builds. Its debug
-    # builds gain nothing from optimisation and would only compile slower.
-    env:
-      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Each Store app is built for the device on its own, as it is published,
