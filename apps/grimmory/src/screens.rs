@@ -245,6 +245,7 @@ impl App {
 
     /// A paged list under whatever `prefix` builds, with the open row menu.
     /// Also says how many pages the list has.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn list(
         &self,
         context: &Context,
@@ -761,6 +762,7 @@ impl App {
     /// spans one to three of them, its name at the top and a cover to each
     /// column beneath. The name opens the whole of the part. Parts that do not
     /// fit in one row of three columns start another.
+    #[allow(clippy::too_many_lines)]
     fn home_page(
         &self,
         context: &Context,
@@ -859,9 +861,9 @@ impl App {
         let (screen, mut ids) = loop {
             let size = (high * card.0 / card.1, high);
             let (screen, ids) = build(size);
-            let built = Self::nav(screen, Tab::Home).build();
+            let page = Self::nav(screen, Tab::Home).build();
             let tall = i32::try_from(high).unwrap_or(i32::MAX);
-            let squeezed = built
+            let squeezed = page
                 .layout_with(&metrics, &chrome)
                 .nodes
                 .iter()
@@ -871,9 +873,9 @@ impl App {
                 });
             // A row the grid had no room for is dropped, not squeezed, so the
             // whole screen must also fit.
-            let fits = built.diagnostics(&metrics, &chrome).issues.is_empty();
+            let fits = page.diagnostics(&metrics, &chrome).issues.is_empty();
             if (!squeezed && fits) || high <= card.1 / 3 {
-                break (built, ids);
+                break (page, ids);
             }
             high -= 10;
         };

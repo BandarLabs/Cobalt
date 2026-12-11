@@ -504,7 +504,9 @@ mod tests {
         let mut library = Library::default();
         let kept = comic(5, &[b"one", b"two", b"three"]);
         assert_eq!(kept.files().len(), 3);
-        assert!(kept.files()[0].ends_with(".cbz"));
+        assert!(std::path::Path::new(&kept.files()[0])
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cbz")));
         assert!(kept.parts()[2].verifies(b"three"));
         library.insert(kept.clone()).unwrap();
         let encoded = library.encode().unwrap();

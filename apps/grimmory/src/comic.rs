@@ -375,7 +375,7 @@ impl Comics {
         let done = keep.done.len();
         let total = (done > 0).then(|| {
             let finished: usize = keep.done.iter().map(|part| part.size).sum();
-            finished / done * keep.manifest.map_or(1, |m| m.parts())
+            finished / done * keep.manifest.map_or(1, Manifest::parts)
         });
         let left = total
             .filter(|_| !keep.idle)

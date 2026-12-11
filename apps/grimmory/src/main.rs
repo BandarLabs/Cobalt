@@ -738,6 +738,7 @@ impl KoboApp for App {
         self.show(context);
     }
 
+    #[allow(clippy::too_many_lines)]
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         if key == SESSION {
             self.signed_out_flag = Some(matches!(

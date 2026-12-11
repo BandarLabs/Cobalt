@@ -374,17 +374,14 @@ impl Thumbs {
                 canvas[to..to + length].copy_from_slice(&source[from..from + length]);
             }
         };
-        match picture.colour() {
-            Some(rgb) => {
-                let mut canvas = vec![255; wide_px * high_px * 3];
-                paste(&mut canvas, rgb, 3, wide_px);
-                kobo_image::Picture::from_rgb(wide, high, canvas)
-            }
-            None => {
-                let mut canvas = vec![255; wide_px * high_px];
-                paste(&mut canvas, picture.grey(), 1, wide_px);
-                kobo_image::Picture::from_grey(wide, high, canvas)
-            }
+        if let Some(rgb) = picture.colour() {
+            let mut canvas = vec![255; wide_px * high_px * 3];
+            paste(&mut canvas, rgb, 3, wide_px);
+            kobo_image::Picture::from_rgb(wide, high, canvas)
+        } else {
+            let mut canvas = vec![255; wide_px * high_px];
+            paste(&mut canvas, picture.grey(), 1, wide_px);
+            kobo_image::Picture::from_grey(wide, high, canvas)
         }
     }
 

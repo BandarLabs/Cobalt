@@ -6,7 +6,7 @@
   "page_description": "Browse your Grimmory library and shelves, read EPUB books and CBZ comics or manga straight from the server (large ones too, squeezed to a quality you choose) or download them to read without Wi-Fi, and keep your reading status and place in step. Sign in by scanning a QR code with your phone, or with your username and password. Grimmory is an unofficial client and is not affiliated with or endorsed by the Grimmory project.",
   "version": "0.5.32",
   "minimum_cobalt_version": "0.3.70",
-  "release_notes": "First Store release: browse your Grimmory library and shelves, read EPUB books and CBZ comics from the server or offline, keep your place and status in step, look up words in downloadable dictionaries, and keep a shelf downloaded automatically.",
+  "release_notes": "First Store release: browse your Grimmory library, read EPUB books and CBZ comics from the server or offline, keep your place in step, look up words in downloadable dictionaries, and keep a shelf downloaded.",
   "glyph": "reader",
   "capabilities": [
     "network",

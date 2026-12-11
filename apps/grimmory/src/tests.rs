@@ -1599,7 +1599,7 @@ fn a_book_opens_with_the_light_the_kobo_is_at() {
             .offline
             .view
             .reader()
-            .and_then(|r| r.light())
+            .and_then(kobo_read::Reader::light)
     };
     // The device reports 40%, and that is where the panel starts.
     assert_eq!(light(&sim), Some(40));
@@ -1624,7 +1624,7 @@ fn the_light_set_from_the_edge_of_the_page_is_where_the_controls_start() {
             .offline
             .view
             .reader()
-            .and_then(|r| r.light())
+            .and_then(kobo_read::Reader::light)
     };
     sim.tap(&format!("{}70", kobo_ui::LIGHT_LEVEL_ACTION));
     assert_eq!(light(&sim), Some(70));
@@ -2017,7 +2017,7 @@ fn reading_river() -> (Sim, String, kobo_sdk::TextHit) {
             Some((
                 word.to_owned(),
                 kobo_sdk::TextHit {
-                    context: u64::try_from(piece.block).ok()?,
+                    context: u64::from(piece.block),
                     start: u32::try_from(start).ok()?,
                     end: u32::try_from(start + word.len()).ok()?,
                 },
