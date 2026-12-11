@@ -138,6 +138,7 @@ running that command:
 | Send Now | `kobo queue send` |
 | Remove a waiting book or article | `kobo queue remove NUMBER` |
 | Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
+| Keep Sync on the reader answered while Cobalt is open: the helper running, and the reader paired again when this computer's address changes | `kobo sidekick keep` |
 | List, add and remove a plugged-in reader's dictionaries (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` |
 | Connect an app's account, such as Home Panel's (Mac app) | `kobo connect APP` |
 | Update Cobalt on this computer (Mac app) | `kobo update` |
@@ -355,9 +356,23 @@ each one's menu marks it, archives it or deletes it.
 
 Sync on that shelf asks this computer for anything waiting. It reaches the
 Sidekick helper over the pairing `kobo sidekick init` writes onto the
-reader, so run that once and keep `kobo sidekick run` going; the helper then
-sends what is waiting back to the address the reader asked from. Books
-also asks, without a word unless something arrives, each time it opens.
+reader, so run that once. The Cobalt window keeps the helper running while
+it is open, and `kobo sidekick keep` does the same from a terminal: a helper
+that stopped is started again, one from before an update is started from
+the new release, and when this computer's network address changes the
+reader is paired again at the new one, keeping the Tailscale name. The
+window says what it did once, under what is waiting in Send. The helper
+sends what is waiting back to the address the reader asked from, and only
+to a reader saved on this computer that proves it with the key it was
+saved with. Books also asks, without a word unless something arrives, each
+time it opens.
+
+Every connection to a saved reader is held to the SSH key it showed when it
+was saved by `kobo setup`, `kobo pair` or `kobo stream init`, whatever
+address it answers at, so a book, an app or a pairing never goes to another
+Kobo that has taken its address. A reader saved before keys were kept is
+held to the key it shows the next time it is found. A reader that was reset
+makes a new key; save it again with `kobo pair NAME`.
 
 ### From the browser
 
@@ -473,7 +488,7 @@ unless you name another target.
 | [Parser](../apps/parser/README.md) | `kobo parser inspect`, `push` | Checks and sends story files |
 | [Post](../apps/post/README.md) | `kobo post login` | Connects Post to a Hermes gateway |
 | [Read Later](../apps/readlater/README.md) | `kobo readlater login` | Signs in to Wallabag |
-| [Sidekick](../examples/sidekick/README.md) | `kobo sidekick init`, `setup`, `run`, `status`, `stop`, `sample`, `test` | Runs the helper that forwards agent prompts |
+| [Sidekick](../examples/sidekick/README.md) | `kobo sidekick init`, `setup`, `run`, `status`, `stop`, `keep`, `sample`, `test` | Runs the helper that forwards agent prompts |
 | [Sync](../apps/syncthing/README.md) | `kobo sync setup`, `run`, `plan`, `status`, `publish`, `pause`, `resume`, `stop` | Runs a private Syncthing peer |
 | [Vault](../apps/vault/README.md) | `kobo vault init`, `plan`, `push`, `ingest`, `preview`, `ls`, `rm` | Sends notes from a folder |
 
@@ -585,8 +600,10 @@ recovery on a physical reader.
 
 `kobo sidekick init` pairs the reader, `kobo sidekick setup [AGENT]` connects
 an agent, and `kobo sidekick run`, `status` and `stop` manage the helper in the
-background. With the helper running, `kobo sidekick test` sends the reader a
-harmless question and prints the answer.
+background. `kobo sidekick keep` keeps it running and the reader's pairing
+current, as the Cobalt window does while it is open. With the helper running,
+`kobo sidekick test` sends the reader a harmless question and prints the
+answer.
 
 For the full list of integrations, run `kobo-sidekickd setup` in a terminal
 and choose one by number. Enter or **0** cancels. Redirected input displays status

@@ -52,6 +52,7 @@ const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
 const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet]\n\
                      \x20      kobo sidekick setup [AGENT] | run [--foreground] | status | stop | sample | test\n\
+                     \x20      kobo sidekick keep [--once]\n\
                      \n\
                      The helper on this computer that the reader's Sidekick and Deck apps talk to: a\n\
                      coding agent's questions are answered from the reader, and Deck's pads run here.\n\
@@ -62,7 +63,17 @@ const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader
                      \x20 run      Start the helper in the background. --foreground keeps it in this\n\
                      \x20          terminal and shows what it says.\n\
                      \x20 status   Whether the helper is running and whether a reader is watching.\n\
-                     \x20 stop     Stop the helper this command started.\n\
+                     \x20 stop     Stop the helper this command started. The Cobalt window then\n\
+                     \x20          leaves it stopped until kobo sidekick run.\n\
+                     \x20 keep     Keep the helper running, which Sync on the reader's Articles\n\
+                     \x20          shelf needs, and the reader's pairing current, looking every\n\
+                     \x20          minute until stopped. A helper that stopped is started again, and\n\
+                     \x20          one left from before an update is started from the new release.\n\
+                     \x20          When this computer's network address changes, the reader paired\n\
+                     \x20          by kobo sidekick init is paired again at the new address, keeping\n\
+                     \x20          its Tailscale name, once that reader is found on the same network\n\
+                     \x20          and proves it is the saved one. The Cobalt window does this while\n\
+                     \x20          it is open. --once looks once and stops.\n\
                      \x20 sample   Run the helper with made-up questions, to see the reader's side\n\
                      \x20          with no agent set up.\n\
                      \x20 test     Send the running helper one harmless question and print the answer\n\
@@ -112,6 +123,14 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
                 Ok(())
             }
             ("stop", []) => stop(),
+            ("keep", []) => {
+                keep::command(false);
+                Ok(())
+            }
+            ("keep", [once]) if once == "--once" => {
+                keep::command(true);
+                Ok(())
+            }
             ("sample", []) => sample(),
             ("test", extra) => test(extra),
             _ => Err(USAGE.to_owned()),
@@ -163,7 +182,7 @@ fn init(arguments: &[String]) -> Result<(), String> {
             );
             false
         }
-        Destination::Reader(host) => {
+        Destination::Reader(host, name) => {
             let changed = deliver(host, &pairing.roots, &pairing.apps).map_err(|error| {
                 format!(
                     "{error}\n\nThis computer is ready. Run kobo sidekick init again once the \
@@ -182,6 +201,9 @@ fn init(arguments: &[String]) -> Result<(), String> {
             // Only sharpens what a later Paperterm session says if this
             // computer moves, so failing to write it undoes nothing.
             let _ignored = kobo_stream::record_paired_hosts(&computers);
+            // Which reader holds this pairing, so it is that reader, and no
+            // other, that is paired again when this computer moves.
+            keep::remember_paired_reader(host, name.as_deref());
             changed
         }
     };
@@ -238,6 +260,18 @@ fn mint(
     if let Some(named) = &plan.named {
         println!("{named}");
     }
+    mint_planned(helper, plan, local.as_deref(), simulator)
+}
+
+/// Mints both identities for hosts already decided, saying nothing: `init`
+/// has said what the plan is, and the keeper that pairs a reader again
+/// speaks only once it is done.
+fn mint_planned(
+    helper: &Path,
+    plan: super::tailnet::Plan,
+    local: Option<&str>,
+    simulator: bool,
+) -> Result<Minted, String> {
     // The helper finds the local address itself each time it starts and
     // keeps what it is given here for good. So it is given every host but
     // that one: an address the router handed out would otherwise stay in its
@@ -245,7 +279,7 @@ fn mint(
     let extra: Vec<String> = plan
         .certificate
         .iter()
-        .filter(|host| Some(host.as_str()) != local.as_deref())
+        .filter(|host| Some(host.as_str()) != local)
         .cloned()
         .collect();
     let leaf = config()?.join("cert.pem");
@@ -253,6 +287,7 @@ fn mint(
     let output = Command::new(helper)
         .arg("init")
         .args(super::host_flags(&extra))
+        .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("run {}: {error}", helper.display()))?;
     if !output.status.success() {
@@ -330,7 +365,9 @@ fn parse_hosts(rest: &[String]) -> Result<(Vec<String>, bool), String> {
 /// Where the pairing goes.
 enum Destination {
     Simulator,
-    Reader(String),
+    /// A reader's address, and the name it is saved under when it was
+    /// named by one.
+    Reader(String, Option<String>),
 }
 
 /// The target named on the command line, or the reader saved on this
@@ -345,17 +382,19 @@ fn destination(target: &super::targets::TargetArgs) -> Result<Option<Destination
                 if !super::valid_device_host(&host) {
                     return Err(format!("{host:?} is not an address this can reach"));
                 }
-                Destination::Reader(host)
+                Destination::Reader(host, None)
             }
-            Target::Nickname(name) => Destination::Reader(super::targets::resolve_nickname(&name)?),
+            Target::Nickname(name) => {
+                Destination::Reader(super::targets::resolve_nickname(&name)?, Some(name))
+            }
         }));
     }
     Ok(match super::targets::configured_default() {
-        Some(DefaultReader::Address(host)) => Some(Destination::Reader(host)),
+        Some(DefaultReader::Address(host)) => Some(Destination::Reader(host, None)),
         Some(DefaultReader::Nickname(name)) => {
             let host = super::targets::resolve_nickname(&name)?;
             println!("Using your saved reader \"{name}\" at {host}.");
-            Some(Destination::Reader(host))
+            Some(Destination::Reader(host, Some(name)))
         }
         None => None,
     })
@@ -667,6 +706,8 @@ fn run(arguments: &[String]) -> Result<(), String> {
     if listening() {
         return Err("the Sidekick helper is already running".to_owned());
     }
+    // Asked for by name, so the window is free to keep it running again.
+    keep::release_hold();
     if foreground {
         let status = Command::new(&helper)
             .arg("run")
@@ -707,6 +748,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
     while Instant::now() < deadline {
         if listening() {
             write_pid(pid)?;
+            keep::remember_helper(&helper);
             println!(
                 "Sidekick helper started in the background (PID {pid}).\nRun 'kobo sidekick test' to send the reader a harmless question, or 'kobo sidekick stop' to stop it."
             );
@@ -735,7 +777,14 @@ fn status() {
         println!("  started  PID {pid} by this companion");
     }
     if !running {
-        println!("Run 'kobo sidekick run' to start it.");
+        if keep::held() {
+            println!(
+                "Stopped with 'kobo sidekick stop', so the Cobalt window leaves it stopped. Run \
+                 'kobo sidekick run' to start it."
+            );
+        } else {
+            println!("Run 'kobo sidekick run' to start it.");
+        }
         return;
     }
     println!("{}", reader_line(reader_watching()));
@@ -784,6 +833,9 @@ fn stop() -> Result<(), String> {
             Ok(())
         };
     };
+    // Stopped by name, so the window does not start it again behind the
+    // owner's back; kobo sidekick run lifts this.
+    keep::hold();
     // A helper that is not answering has gone, and the number it left behind
     // may by now belong to something else entirely. Signalling it would end
     // that instead, so a silent helper's record is only cleared.
@@ -792,6 +844,13 @@ fn stop() -> Result<(), String> {
         println!("The Sidekick helper is not running.");
         return Ok(());
     }
+    halt(pid)?;
+    println!("Sidekick helper stopped.");
+    Ok(())
+}
+
+/// Ends the helper running as `pid` and waits until it no longer answers.
+fn halt(pid: u32) -> Result<(), String> {
     let signalled = stop_command(pid)
         .status()
         .map_err(|error| format!("stop PID {pid}: {error}"))?;
@@ -803,7 +862,6 @@ fn stop() -> Result<(), String> {
     while Instant::now() < deadline {
         if !listening() {
             clear_pid();
-            println!("Sidekick helper stopped.");
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -973,6 +1031,11 @@ fn companion() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kobo"))
 }
 
+/// The helper's file name on this system.
+fn helper_name() -> String {
+    format!("kobo-sidekickd{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// The helper beside this binary first, then whatever is on PATH.
 ///
 /// Beside first because that is where a release puts them together, and an
@@ -981,7 +1044,7 @@ fn companion() -> PathBuf {
 /// builtin and not a program: starting it directly found nothing on Linux or
 /// Windows, and on Windows the helper is also named with `.exe`.
 fn locate() -> Result<PathBuf, String> {
-    let name = format!("kobo-sidekickd{}", std::env::consts::EXE_SUFFIX);
+    let name = helper_name();
     let beside = std::env::current_exe()
         .ok()
         .and_then(|here| here.parent().map(|directory| directory.join(&name)));
@@ -1001,6 +1064,9 @@ fn locate() -> Result<PathBuf, String> {
 
 /// The helper's own folder, found the way the helper finds it, so the two
 /// never disagree about where the pairing code lives.
+#[path = "sidekick_keep.rs"]
+pub(crate) mod keep;
+
 fn config() -> Result<PathBuf, String> {
     if let Some(root) = std::env::var_os("KOBO_SIDEKICK_CONFIG_DIR") {
         return Ok(PathBuf::from(root).join("sidekick"));
@@ -1047,7 +1113,7 @@ mod tests {
     fn every_verb_is_one_the_other_helpers_already_use() {
         // Sync established setup, run, status and stop, and an owner who has
         // used one helper should not have to learn another vocabulary.
-        for verb in ["setup", "run", "status", "stop", "sample", "test"] {
+        for verb in ["setup", "run", "status", "stop", "sample", "test", "keep"] {
             assert!(USAGE.contains(verb), "{verb} is not in the usage line");
         }
     }
