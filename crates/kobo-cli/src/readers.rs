@@ -616,6 +616,7 @@ pub fn resolve_saved(
         )));
     };
     let serial = reader.serial.clone();
+    crate::reader_keys::clear_refused(&serial);
     for address in reader.addresses.clone() {
         if probe(&address).as_deref() == Some(serial.as_str()) {
             return Ok(address);
@@ -633,6 +634,12 @@ pub fn resolve_saved(
         }
         waited = true;
     };
+    // Something said it was this reader and could not prove it. That is
+    // the answer, and it is not "asleep": waking the reader changes nothing
+    // about a stranger holding its address.
+    if let Some(host) = crate::reader_keys::refused(&serial) {
+        return Err(crate::reader_keys::refusal(&host, nickname));
+    }
     let error = crate::targets::not_answering(Some(nickname), waited);
     Err(crate::console::Console::with_details(
         error,
