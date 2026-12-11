@@ -16,7 +16,7 @@ A public-domain poem each day, set as a reading page.
 ## Features
 
 - A new public-domain poem every day. With no network, the day's poem comes
-  from 519 bundled poems by 96 poets, from Wyatt and Shakespeare to Hardy,
+  from 556 bundled poems by 113 poets, from Wyatt and Shakespeare to Hardy,
   Dickinson, Yeats and Millay.
 - Sonnets and short poems sit whole on one page. Longer poems turn the page
   between stanzas. Tap the sides of the page to turn it, and touch the top to
@@ -24,7 +24,8 @@ A public-domain poem each day, set as a reading page.
 - Tap the middle of a poem for **Make a quote card**. The card is kept on the
   reader and offered to your paired computer.
 - An offline shelf that keeps each poem's author, first publication year and
-  source.
+  source. Browse it by poem, with favourites first, or by poet, with how many
+  of each poet's poems are here.
 - Search [PoetryDB](https://poetrydb.org/) by title, poet or line, and keep
   poems you find as offline favourites.
 - Translations appear only when the translation itself is in the public

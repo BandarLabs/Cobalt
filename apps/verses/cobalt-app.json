@@ -4,8 +4,8 @@
   "short_label": "Verses",
   "summary": "Read a public-domain poem each day.",
   "page_description": "Discover a daily poem, browse its source, and keep favorites for later.",
-  "version": "0.1.19",
-  "release_notes": "The offline shelf holds 519 poems by 96 poets, from Wyatt to Millay, up from 41.",
+  "version": "0.1.20",
+  "release_notes": "Browse the shelf by poet: each poet is listed once with how many of their poems are here. The shelf now holds 556 poems by 113 poets, adding The Raven, Goblin Market, Casey at the Bat and Sailing to Byzantium.",
   "glyph": "quote",
   "capabilities": [
     "network"
