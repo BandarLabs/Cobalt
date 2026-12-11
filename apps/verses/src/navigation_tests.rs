@@ -69,7 +69,9 @@ fn verify_collection(runner: &mut AppRunner<Verses>, prefix: &str, count: usize)
             break;
         }
         steps += 1;
-        assert!(steps <= count + 10);
+        // A guard against paging for ever, not a page budget: the poems
+        // list runs past every favourite and the whole shelf before it ends.
+        assert!(steps <= count + 2 * CORPUS.len() + 10);
     }
     assert_eq!(found, (0..count).collect());
     let last = screen(runner);
