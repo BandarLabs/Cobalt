@@ -43,7 +43,10 @@ env:
   # tests ran in 91 s at opt-level 0 and in 6 s at opt-level 1, and the
   # whole workspace's in under three minutes instead of thirty-seven. The
   # dependencies are optimised too: leaving them at opt-level 0 made the
-  # tests slower than the compile time it saved. Debug assertions and
+  # tests slower than the compile time it saved. Optimising only the text
+  # crates in the workspace profile was measured as well: the test build was
+  # three times quicker but the tests took six to eleven minutes, and the
+  # test job as a whole was slower. Debug assertions and
   # overflow checks are separate settings from the optimisation level and
   # are kept on by name, so every assertion a test relies on still runs.
   # The release profile is untouched.
