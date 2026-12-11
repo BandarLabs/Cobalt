@@ -155,6 +155,23 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(all(entry['cargo'] for entry in plan['release']))
 
 
+class ShardTests(unittest.TestCase):
+    def test_a_pull_request_reaching_many_apps_splits_its_sweeps_like_a_full_run(self):
+        apps = [f'app{n}' for n in range(49)]
+        seconds = {app: 60 for app in apps}
+        shards = ci_plan.simulator_shards(apps, seconds)
+        self.assertEqual(len(shards), ci_plan.SIMULATOR_SHARDS)
+        self.assertEqual(sorted(' '.join(shards).split()), sorted(apps))
+        checks = ci_plan.app_check_shards([f'kobo-{app}' for app in apps])
+        self.assertEqual(len(checks), ci_plan.APP_CHECK_SHARDS)
+
+    def test_a_few_apps_stay_in_one_job(self):
+        self.assertEqual(ci_plan.simulator_shards(['a', 'b'], {'a': 100, 'b': 120}), ['a b'])
+        self.assertEqual(ci_plan.app_check_shards(['kobo-a']), ['kobo-a'])
+        self.assertEqual(ci_plan.simulator_shards([], {}), [])
+        self.assertEqual(ci_plan.app_check_shards([]), [])
+
+
 class BalanceTests(unittest.TestCase):
     def test_the_slowest_items_are_spread_and_every_item_runs_once(self):
         weights = {'a': 10, 'b': 9, 'c': 2, 'd': 2, 'e': 1}

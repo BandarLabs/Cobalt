@@ -17,6 +17,7 @@ check more, never less.
 """
 import argparse
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -124,9 +125,15 @@ RELEASE_PLATFORMS = [
 # every change meets before beta builds all four.
 PULL_REQUEST_RELEASE_PLATFORMS = ('macos-arm64', 'linux-x86_64')
 
-# How many parallel jobs a full run splits each long sweep into.
-FULL_SIMULATOR_SHARDS = 5
-FULL_APP_CHECK_SHARDS = 3
+# The long sweeps are split across parallel jobs, a full run's and a pull
+# request's alike: a change to the SDK reaches every app, and one job driving
+# all of them ran into its half-hour limit. A simulator slice aims at about
+# ten minutes of recorded route time, an app-check slice at about seventeen
+# apps, and neither sweep is split more ways than these.
+SIMULATOR_SHARDS = 5
+SIMULATOR_SHARD_SECONDS = 600
+APP_CHECK_SHARDS = 3
+APP_CHECK_SHARD_PACKAGES = 17
 
 # A string literal holding a parent step names a file outside the source
 # file's own directory, by include_str!/include_bytes! or at run time.
@@ -258,6 +265,22 @@ def balance(items, weights, count):
     return [sorted(shard['items']) for shard in shards]
 
 
+def simulator_shards(apps, sim_seconds):
+    if not apps:
+        return []
+    known = sorted(sim_seconds[app] for app in apps if app in sim_seconds)
+    # With nothing recorded, an app counts as a minute, about the median.
+    typical = known[len(known) // 2] if known else 60
+    total = sum(sim_seconds.get(app, typical) for app in apps)
+    count = min(SIMULATOR_SHARDS, max(1, math.ceil(total / SIMULATOR_SHARD_SECONDS)))
+    return [' '.join(shard) for shard in balance(apps, sim_seconds, count)]
+
+
+def app_check_shards(packages):
+    count = min(APP_CHECK_SHARDS, max(1, math.ceil(len(packages) / APP_CHECK_SHARD_PACKAGES)))
+    return [' '.join(shard) for shard in balance(packages, {}, count)]
+
+
 def plan_full(reason, workspace, registry, sim_seconds):
     apps = [app['id'] for app in registry]
     packages = [app['package'] for app in registry]
@@ -269,8 +292,8 @@ def plan_full(reason, workspace, registry, sim_seconds):
         device_check=True,
         runtime_link=True,
         device_emulated=True,
-        app_check=[' '.join(shard) for shard in balance(packages, {}, FULL_APP_CHECK_SHARDS)],
-        simulator=[' '.join(shard) for shard in balance(apps, sim_seconds, FULL_SIMULATOR_SHARDS)],
+        app_check=app_check_shards(packages),
+        simulator=simulator_shards(apps, sim_seconds),
         importer=True,
         advisories=True,
         release=[dict(entry, cargo=True, mac_app=entry['runner'].startswith('macos'))
@@ -279,7 +302,8 @@ def plan_full(reason, workspace, registry, sim_seconds):
     )
 
 
-def plan_scoped(changed, workspace, inputs, registry, importer_deps):
+def plan_scoped(changed, workspace, inputs, registry, importer_deps, sim_seconds=None):
+    sim_seconds = sim_seconds or {}
     """What a pull request changing `changed` has to check, and why."""
     why = []
     touched = set()
@@ -367,8 +391,8 @@ def plan_scoped(changed, workspace, inputs, registry, importer_deps):
         device_check=bool(affected),
         runtime_link=RUNTIME_PACKAGE in affected,
         device_emulated=bool(affected & set(DEVICE_PACKAGES)),
-        app_check=[' '.join(app_check)] if app_check else [],
-        simulator=[' '.join(simulator)] if simulator else [],
+        app_check=app_check_shards(app_check),
+        simulator=simulator_shards(simulator, sim_seconds),
         importer=importer or bool(affected & importer_deps),
         advisories=advisories,
         release=release,
@@ -451,7 +475,7 @@ def main(argv=None):
             reason = f'the changed files could not be listed ({error})'
         else:
             plan, reason = plan_scoped(changed, workspace, referenced_inputs(ROOT, workspace),
-                                       registry, importer_dependencies(ROOT))
+                                       registry, importer_dependencies(ROOT), sim_seconds)
     if plan is None:
         plan = plan_full(reason, workspace, registry, sim_seconds)
 
