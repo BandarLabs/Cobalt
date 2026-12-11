@@ -4,8 +4,8 @@
   "short_label": "Panels",
   "summary": "Read comics added from your computer or Komga library.",
   "page_description": "Read CBZ comics on your Kobo with zoom, spreads and right-to-left reading. Add comics over USB or download them from your Komga library.",
-  "version": "0.1.13",
-  "release_notes": "Large comic pages are scaled to fit when sent, and comics sent while you read are added when you go back to the shelf.",
+  "version": "0.1.14",
+  "release_notes": "The comic reader's menu shows the page above tabs for the page, its layout and a reading profile: comics, manga or webtoon.",
   "glyph": "comic-panels",
   "capabilities": [
     "network"

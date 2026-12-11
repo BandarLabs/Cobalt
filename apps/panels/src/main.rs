@@ -1202,7 +1202,8 @@ impl KoboApp for Panels {
                         self.show(context);
                         return;
                     }
-                    ComicOutcome::Elsewhere => {}
+                    // Panels opens a comic whole, so every page is in hand.
+                    ComicOutcome::Elsewhere | ComicOutcome::Jump(_) => {}
                 }
             }
         }
