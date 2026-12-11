@@ -151,10 +151,15 @@ public/demo evidence is appropriate. Mechanical release work is automated.
 
 Pull-request CI has read-only repository permissions and runs:
 
-- formatting, Node policy tests, full Rust tests, and strict clippy;
+- formatting, Node policy tests, and the Rust tests and strict clippy for
+  every package the change reaches, including the packages built on it;
 - generated registry/page freshness;
 - targeted ARM build/static verification only for affected apps; and
 - published-version/protocol compatibility gates.
+
+The plan job's summary lists what a run checked and why. Before a change
+reaches `beta`, the merge queue runs the whole suite on it; while `beta` has
+no merge queue, pull requests into it run the whole suite themselves.
 
 After merge to `beta`, `Publish apps`:
 
