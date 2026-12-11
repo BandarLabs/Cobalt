@@ -118,6 +118,19 @@ unsafe_code = "forbid"
 all = "warn"
 pedantic = "warn"
 
+# Tests lay out screens by the thousand to check that every page fits at
+# every text size, and nearly all of that time is spent measuring text.
+# Unoptimised, the text crates made those checks take minutes; at opt-level 1
+# they take seconds, and debug assertions and overflow checks stay on.
+[profile.dev.package.kobo-ui]
+opt-level = 1
+
+[profile.dev.package.kobo-text]
+opt-level = 1
+
+[profile.dev.package.fontdue]
+opt-level = 1
+
 [profile.release]
 codegen-units = 1
 lto = "thin"
