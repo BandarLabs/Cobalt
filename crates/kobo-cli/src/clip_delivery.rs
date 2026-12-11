@@ -714,7 +714,7 @@ impl Waiting {
         u64::try_from(millis / 1000).unwrap_or(0)
     }
 
-    fn file(&self, queue: &Path) -> PathBuf {
+    pub(crate) fn file(&self, queue: &Path) -> PathBuf {
         queue.join(format!("{}{}", self.id, self.held.suffix()))
     }
 
@@ -2617,6 +2617,7 @@ mod tests {
         let to_the_bedroom = Addressed {
             serial: Some("N111"),
             unnamed: true,
+            again: false,
         };
         let report = sync_only(
             &queue,
@@ -2634,6 +2635,7 @@ mod tests {
         let to_the_study = Addressed {
             serial: Some("N222"),
             unnamed: false,
+            again: false,
         };
         let report = sync_only(
             &queue,
@@ -2653,6 +2655,7 @@ mod tests {
         let to_the_bedroom = Addressed {
             serial: Some("N111"),
             unnamed: true,
+            again: false,
         };
         let report = sync_only(
             &queue,
@@ -2669,6 +2672,7 @@ mod tests {
         let to_the_study = Addressed {
             serial: Some("N222"),
             unnamed: false,
+            again: false,
         };
         let report = sync_only(
             &queue,
@@ -2729,6 +2733,7 @@ mod tests {
         let only_its_own = Addressed {
             serial: Some("N222"),
             unnamed: false,
+            again: false,
         };
         let report = sync_only(&queue, Duration::from_secs(60), only_its_own, |_, _| {
             panic!("an article for nobody by name went to a reader that takes only its own")

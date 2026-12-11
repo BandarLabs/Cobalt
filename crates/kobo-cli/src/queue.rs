@@ -42,15 +42,19 @@ usage: kobo queue [list] [--json]
        kobo queue watch [--once]
        kobo queue background on | off | status
 
-What is waiting for your Kobo: the books and documents kobo send kept, and the
-articles kobo clip kept, because the reader was asleep or away when they were
-sent. They wait on this computer and nowhere else.
+What is waiting for your Kobo: the books, documents and files for apps that
+kobo send and the apps' own push commands kept, and the articles kobo clip
+kept, because the reader was asleep or away when they were sent. They wait on
+this computer and nowhere else, and a file sent to a saved reader goes to that
+reader and no other.
 
   list        What is waiting, numbered, oldest first. This is what kobo queue
               prints with nothing after it. --json prints it for a program.
   send        Send what is waiting now. The reader has to be awake and on
               Wi-Fi. With no reader named, each thing goes to the reader it
-              was sent to, and an article goes to your saved reader.
+              was sent to, and an article goes to your saved reader. Files
+              an app on the reader would not take are tried again only here;
+              list says why they were not taken.
   remove      Take things out of the queue without sending them, by the
               numbers list gives. --all empties it.
   watch       Look for the reader every half minute and send what is waiting
@@ -160,8 +164,15 @@ fn line(number: usize, waiting: &Waiting, store: &Store, now: u64) -> String {
         facts.push(format!("for \"{name}\""));
     }
     facts.push(age_words(waiting.since(), now));
+    if let Some(why) = waiting
+        .app
+        .as_ref()
+        .and_then(|send| send.refused.as_deref())
+    {
+        facts.push(format!("not taken: {why}"));
+    }
     let shown = match waiting.held {
-        Held::Article => waiting.title.as_str(),
+        Held::Article | Held::App => waiting.title.as_str(),
         Held::Book => waiting.file_name.as_str(),
     };
     format!("{number:>3}  {shown}\n       {}", facts.join(", "))
@@ -241,6 +252,8 @@ pub fn listing(
                 "site": entry.site,
                 "reader": entry.reader.as_deref().and_then(|serial| name_of(store, serial)),
                 "since": entry.since(),
+                "app": entry.app.as_ref().map(|send| send.app.as_str()),
+                "refused": entry.app.as_ref().and_then(|send| send.refused.as_deref()),
             }))
             .collect::<Vec<_>>(),
         "background": {
@@ -301,7 +314,7 @@ fn remove(arguments: &[String]) -> Result<(), String> {
             println!(
                 "Removed {} from the queue. It was not sent.",
                 match entry.held {
-                    Held::Article => &entry.title,
+                    Held::Article | Held::App => &entry.title,
                     Held::Book => &entry.file_name,
                 }
             );
@@ -456,6 +469,7 @@ fn send(arguments: &[String]) -> Result<(), String> {
             Addressed {
                 serial: serial.as_deref(),
                 unnamed,
+                again: true,
             },
         );
         if let Some(detail) = report
@@ -683,7 +697,17 @@ impl Seen {
 /// One look: every reader the queue has something for is looked for, and
 /// sent what it is owed if it answers. Returns what there is to say.
 fn look(queue: &Path, memory: &mut Memory, seen: &mut Seen) -> Vec<String> {
-    let waiting = delivery::waiting(queue);
+    // Files an app's reader refused wait for the owner to send them again
+    // with kobo queue send, so they are no reason to go looking.
+    let waiting: Vec<Waiting> = delivery::waiting(queue)
+        .into_iter()
+        .filter(|entry| {
+            !entry
+                .app
+                .as_ref()
+                .is_some_and(|send| send.refused.is_some())
+        })
+        .collect();
     if waiting.is_empty() {
         return Vec::new();
     }
@@ -707,6 +731,7 @@ fn look(queue: &Path, memory: &mut Memory, seen: &mut Seen) -> Vec<String> {
             Addressed {
                 serial: Some(&stop.reader.serial),
                 unnamed: stop.unnamed,
+                again: false,
             },
         );
         if !report.delivered.is_empty() || !report.already.is_empty() {
