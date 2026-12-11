@@ -716,7 +716,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.88.0
+      # Building cargo-audit took most of this job's three minutes, and every
+      # run built the same version with the same compiler. The binary is kept
+      # in the Actions cache under both, so a change to either builds it again.
+      - name: Restore cargo-audit
+        id: cargo-audit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.22.2-rust-1.88.0-${{ runner.os }}-${{ runner.arch }}
       - name: Install cargo-audit
+        if: steps.cargo-audit.outputs.cache-hit != 'true'
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Audit dependencies
         run: |
