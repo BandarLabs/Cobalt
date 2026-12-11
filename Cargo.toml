@@ -91,6 +91,7 @@ members = [
     "apps/post",
     "apps/pubquiz",
     "apps/readlater",
+    "apps/linkwarden",
     "apps/readeck",
     "apps/rss-miniflux",
     "apps/sudoku",
@@ -105,7 +106,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.3.50"
+version = "0.3.69"
 edition = "2021"
 rust-version = "1.85.1"
 license = "AGPL-3.0-only"

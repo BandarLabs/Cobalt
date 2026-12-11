@@ -239,6 +239,301 @@ impl Power {
     }
 }
 
+/// Where the owner's choice to sleep in place is kept, under Cobalt's folder:
+/// a key in the Settings application's own saved state, so Settings can
+/// switch it without a new runtime request, the way Tailscale's switches
+/// reach the runtime. The folder's name is one no published app may take.
+pub const SLEEP_IN_PLACE_FILE: &str = "state/settings/sleep-in-place";
+
+/// Where the runtime tells Settings what sleeping in place does on this
+/// reader when the owner has not chosen, beside the choice itself. Settings
+/// cannot tell one family of reader from another, and without this its
+/// switch would show off on a reader that in fact sleeps in place.
+pub const SLEEP_IN_PLACE_DEFAULT_FILE: &str = "state/settings/sleep-in-place-default";
+
+/// What the owner chose for sleeping in place, when they chose: `on` or
+/// `off`, in any case and with space around it. Anything else, a missing
+/// file included, is no choice, and the reader's default applies.
+#[must_use]
+pub fn sleep_in_place_choice(root: &std::path::Path) -> Option<bool> {
+    let text = std::fs::read_to_string(root.join(SLEEP_IN_PLACE_FILE)).ok()?;
+    let word = text.trim();
+    if word.eq_ignore_ascii_case("on") {
+        Some(true)
+    } else if word.eq_ignore_ascii_case("off") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Whether the reader sleeps under Cobalt rather than being handed back to
+/// sleep. The owner's choice wins either way. Without one, `proven` decides:
+/// it is true for the `MediaTek` readers, where sleeping in place has been
+/// measured and owners were waking into the stock reader for nothing, and
+/// false for the i.MX readers, where it has not yet run on hardware.
+#[must_use]
+pub fn sleep_in_place_chosen(root: &std::path::Path, proven: bool) -> bool {
+    sleep_in_place_choice(root).unwrap_or(proven)
+}
+
+/// Where the owner's choice of how long an untouched reader waits before it
+/// sleeps in place is kept, beside the switch for sleeping in place, so
+/// Settings sets it the same way.
+pub const SLEEP_AFTER_FILE: &str = "state/settings/sleep-after";
+
+/// How long an untouched reader waits before it sleeps in place when the
+/// owner has not chosen. Sleeping in place costs nothing to come back from,
+/// since the reader wakes on the same page, so there is no reason to keep
+/// the panel and the radios up for the hour a handback waits.
+pub const SLEEP_AFTER_DEFAULT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// How long an untouched reader waits before it sleeps in place: the whole
+/// number of minutes in [`SLEEP_AFTER_FILE`], from one to two hours, with
+/// space around it. Anything else, a missing file included, is no choice,
+/// and [`SLEEP_AFTER_DEFAULT`] applies. Read again while a session runs, so
+/// a change in Settings counts from the next quiet minute rather than from
+/// the next start.
+#[must_use]
+pub fn sleep_after(root: &std::path::Path) -> std::time::Duration {
+    std::fs::read_to_string(root.join(SLEEP_AFTER_FILE))
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .filter(|minutes| (1..=120).contains(minutes))
+        .map_or(SLEEP_AFTER_DEFAULT, |minutes| {
+            std::time::Duration::from_secs(minutes * 60)
+        })
+}
+
+/// Tells Settings the default [`sleep_in_place_chosen`] uses on this reader,
+/// so its switch shows what the reader will do. Written only when it differs
+/// from what is there, because the book partition is flash and this runs at
+/// every session start.
+///
+/// # Errors
+///
+/// When the file cannot be written. The switch then shows off until a later
+/// session manages it, which is what it showed before there was a default.
+pub fn note_sleep_in_place_default(root: &std::path::Path, proven: bool) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let path = root.join(SLEEP_IN_PLACE_DEFAULT_FILE);
+    let word = if proven { "on" } else { "off" };
+    if std::fs::read_to_string(&path).is_ok_and(|text| text.trim() == word) {
+        return Ok(());
+    }
+    let folder = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(folder)?;
+    // Named the way Settings' own store names a write in progress, so the
+    // store never lists a half-written default as a key.
+    let temporary = folder.join(".sleep-in-place-default.writing");
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(word.as_bytes())?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, &path)?;
+    kobo_protocol::durability::sync_directory(folder)
+}
+
+/// Why the kernel is not put to sleep in place this time. Each one sends the
+/// reader back to the stock software to sleep, as before.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InPlace {
+    /// It is off here, by the owner's choice or this reader's default, or
+    /// this reader cannot do it.
+    NotHere,
+    /// Earlier sleeps kept ending with nobody there, so this session stopped
+    /// trusting them.
+    Spent,
+    /// A terminal is open. Its programs would be frozen mid-command, so the
+    /// kernel is not put to sleep under them. The runtime rests the reader
+    /// instead when the owner presses the power button: handing it back was
+    /// a restart, which ended those programs for good.
+    Terminal,
+    /// The battery does not say it is discharging. Suspending a `MediaTek`
+    /// reader on a cable is reported to hang its kernel, and a full battery
+    /// on a charger and a charger holding for temperature both say something
+    /// other than discharging. The runtime rests the reader instead, without
+    /// the kernel, so this one alone does not hand it back.
+    NotOnBattery,
+    /// The owner asked the stock reader to keep Wi-Fi on, with `kobo session
+    /// --wifi-always-on`, so the reader stays reachable. Sleeping in place
+    /// switches Wi-Fi off and would take it off the network for as long as it
+    /// slept, which is the one thing that switch is for. The runtime rests
+    /// the reader instead, without the kernel, radios left on.
+    WifiKeptOn,
+    /// A developer session holds the reader awake with a kernel wake lock,
+    /// through `kobo session --keep-awake` or `--hold`. The kernel would
+    /// refuse every request to sleep, so the radios would go down for nothing.
+    /// The runtime rests the reader instead, which keeps the hold.
+    KeptAwake,
+}
+
+/// Where the stock reader keeps its settings, among them the developer
+/// switch `kobo session --wifi-always-on` sets.
+pub const READER_SETTINGS: &str = "/mnt/onboard/.kobo/Kobo/Kobo eReader.conf";
+
+/// The kernel's list of wake locks taken from userspace.
+pub const WAKE_LOCKS: &str = "/sys/power/wake_lock";
+
+/// The wake lock a developer session takes. The command line names it too,
+/// and the two must agree.
+pub const DEVELOPER_WAKE_LOCK: &str = "kobo-sdk-dev";
+
+/// Whether something the owner set to keep the reader reachable rules out
+/// sleeping in place, from the stock reader's settings and the kernel's wake
+/// locks as read. The reader then rests without the kernel, radios left as
+/// they are, so neither setting means anything different with sleep in place
+/// switched on and the power button never restarts the reader over one.
+///
+/// # Errors
+///
+/// [`InPlace`] naming which.
+pub fn kept_reachable(settings: &str, wake_locks: &str) -> Result<(), InPlace> {
+    if wake_locks
+        .split_whitespace()
+        .any(|lock| lock == DEVELOPER_WAKE_LOCK)
+    {
+        return Err(InPlace::KeptAwake);
+    }
+    let mut developer = false;
+    for line in settings.lines().map(str::trim) {
+        if let Some(section) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            developer = section == "DeveloperSettings";
+        } else if developer {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == "ForceWifiOn" && value.trim().eq_ignore_ascii_case("true") {
+                    return Err(InPlace::WifiKeptOn);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether this sleep may happen in place. Only a battery that says, in so
+/// many words, that it is discharging, with no cable seen, lets it: an
+/// unknown is a cable as far as this is concerned.
+///
+/// # Errors
+///
+/// [`InPlace`] naming the first reason it may not.
+pub fn may_sleep_in_place(
+    available: bool,
+    spent: bool,
+    terminal_open: bool,
+    battery_status: Option<&str>,
+    external: Option<bool>,
+    usb: Option<bool>,
+) -> Result<(), InPlace> {
+    if !available {
+        Err(InPlace::NotHere)
+    } else if spent {
+        Err(InPlace::Spent)
+    } else if terminal_open {
+        Err(InPlace::Terminal)
+    } else if battery_status != Some("Discharging") || external != Some(false) || usb == Some(true)
+    {
+        Err(InPlace::NotOnBattery)
+    } else {
+        Ok(())
+    }
+}
+
+/// How soon after waking a press of the power button is taken to be part of
+/// waking it. The kernel reports the press that woke it only once it is
+/// awake, and read as an ordinary press its release would put the reader
+/// straight back to sleep. A second press this soon is the same owner, who
+/// pressed, saw the sleeping picture still there, and pressed again.
+pub const WAKING_PRESS_MILLIS: u64 = 2_000;
+
+/// How long a reader that woke with nobody there stays awake before it
+/// sleeps again.
+pub const UNEXPECTED_WAKE_MILLIS: u64 = 15_000;
+
+/// Unexpected wakes in a row after which this session stops sleeping in
+/// place and hands the reader back to sleep instead.
+pub const UNEXPECTED_WAKE_LIMIT: u32 = 20;
+
+/// What to do about a reader that woke with nobody there.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Again {
+    Sleep,
+    /// Too many in a row: stop sleeping in place for this session.
+    GiveUp,
+}
+
+/// Watches a reader that has just woken from sleep in place.
+///
+/// The kernel wakes for a clock, a charger, a cover or the power button, and
+/// with the radios off it should not wake for anything else. A wake nobody
+/// follows with a press, a touch, a key or the cover is taken to be one of
+/// the others, and the reader sleeps again shortly after, so a stray wake
+/// costs seconds of battery rather than the hour of the idle limit.
+#[derive(Debug, Default)]
+pub struct WakeWatch {
+    woke_at: Option<u64>,
+    /// When the reader last woke, kept after the owner has been seen, for
+    /// telling which presses of the power button belong to that wake.
+    last_woke: Option<u64>,
+    owner_seen: bool,
+    unexpected: u32,
+}
+
+impl WakeWatch {
+    pub fn woke(&mut self, now: u64) {
+        self.woke_at = Some(now);
+        self.last_woke = Some(now);
+        self.owner_seen = false;
+    }
+
+    /// Whether a press of the power button at `now` belongs to waking the
+    /// reader, to be spent on that.
+    ///
+    /// Every press inside the window counts, not only the first, and whether
+    /// or not the owner has been seen some other way. Counting only the
+    /// first made the second press of an owner who thought the first had
+    /// done nothing an ordinary one, so the reader went back to sleep as
+    /// they looked at it. And a cover being opened was the owner seen, so
+    /// the press that followed it was ordinary too: opening the cover and
+    /// pressing the button put the reader to sleep.
+    pub fn waking_press(&mut self, now: u64) -> bool {
+        let waking = self
+            .last_woke
+            .is_some_and(|at| now.saturating_sub(at) < WAKING_PRESS_MILLIS);
+        if waking {
+            self.owner();
+        }
+        waking
+    }
+
+    /// Somebody used the reader, so the wake was theirs.
+    pub fn owner(&mut self) {
+        self.owner_seen = true;
+        self.unexpected = 0;
+    }
+
+    /// Whether the reader should sleep again at `now`, asked once per pass.
+    pub fn due(&mut self, now: u64) -> Option<Again> {
+        let woke_at = self.woke_at?;
+        if self.owner_seen {
+            self.woke_at = None;
+            return None;
+        }
+        if now.saturating_sub(woke_at) < UNEXPECTED_WAKE_MILLIS {
+            return None;
+        }
+        self.woke_at = None;
+        self.unexpected += 1;
+        Some(if self.unexpected > UNEXPECTED_WAKE_LIMIT {
+            Again::GiveUp
+        } else {
+            Again::Sleep
+        })
+    }
+}
+
 /// One physical press can cancel preparation or request handback, never both.
 #[derive(Debug, Default)]
 pub struct Button {
@@ -416,6 +711,166 @@ mod tests {
     }
 
     #[test]
+    fn without_a_choice_a_proven_reader_sleeps_in_place_and_an_untried_one_does_not() {
+        let root = std::env::temp_dir().join(format!("kobo-sleep-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(sleep_in_place_chosen(&root, true));
+        assert!(!sleep_in_place_chosen(&root, false));
+        // Something that is neither word is no choice either.
+        let file = root.join(SLEEP_IN_PLACE_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "onward\n").unwrap();
+        assert_eq!(sleep_in_place_choice(&root), None);
+        assert!(sleep_in_place_chosen(&root, true));
+        assert!(!sleep_in_place_chosen(&root, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_explicit_choice_wins_over_the_readers_default_either_way() {
+        let root = std::env::temp_dir().join(format!("kobo-sleep-choice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join(SLEEP_IN_PLACE_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, " OFF\n").unwrap();
+        assert!(!sleep_in_place_chosen(&root, true));
+        std::fs::write(&file, "on\n").unwrap();
+        assert!(sleep_in_place_chosen(&root, false));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_untouched_reader_sleeps_after_fifteen_minutes_unless_the_owner_chose_another_wait() {
+        let root = std::env::temp_dir().join(format!("kobo-sleep-after-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(sleep_after(&root), std::time::Duration::from_secs(15 * 60));
+        let file = root.join(SLEEP_AFTER_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, " 5\n").unwrap();
+        assert_eq!(sleep_after(&root), std::time::Duration::from_secs(5 * 60));
+        std::fs::write(&file, "60").unwrap();
+        assert_eq!(sleep_after(&root), std::time::Duration::from_secs(60 * 60));
+        // Nothing, a word, or a wait outside one minute to two hours is no
+        // choice, so a bad file never keeps the reader awake for a day.
+        for kept in ["", "soon", "0", "121", "-5", "1.5"] {
+            std::fs::write(&file, kept).unwrap();
+            assert_eq!(sleep_after(&root), SLEEP_AFTER_DEFAULT, "{kept:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_is_told_the_default_and_it_is_rewritten_only_when_it_changes() {
+        let root = std::env::temp_dir().join(format!("kobo-sleep-told-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join(SLEEP_IN_PLACE_DEFAULT_FILE);
+        note_sleep_in_place_default(&root, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "on");
+        let written = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        note_sleep_in_place_default(&root, true).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            written
+        );
+        note_sleep_in_place_default(&root, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "off");
+        // The default never stands in for the owner's own choice.
+        assert!(!root.join(SLEEP_IN_PLACE_FILE).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_a_reader_that_says_it_is_discharging_with_no_cable_sleeps_in_place() {
+        let on_battery =
+            |status| may_sleep_in_place(true, false, false, status, Some(false), Some(false));
+        assert_eq!(on_battery(Some("Discharging")), Ok(()));
+        for status in [Some("Charging"), Some("Full"), Some("Not charging"), None] {
+            assert_eq!(on_battery(status), Err(InPlace::NotOnBattery));
+        }
+        let discharging = Some("Discharging");
+        assert_eq!(
+            may_sleep_in_place(true, false, false, discharging, None, None),
+            Err(InPlace::NotOnBattery)
+        );
+        assert_eq!(
+            may_sleep_in_place(true, false, false, discharging, Some(false), Some(true)),
+            Err(InPlace::NotOnBattery)
+        );
+        assert_eq!(
+            may_sleep_in_place(false, false, false, discharging, Some(false), None),
+            Err(InPlace::NotHere)
+        );
+        assert_eq!(
+            may_sleep_in_place(true, true, false, discharging, Some(false), None),
+            Err(InPlace::Spent)
+        );
+        assert_eq!(
+            may_sleep_in_place(true, false, true, discharging, Some(false), None),
+            Err(InPlace::Terminal)
+        );
+    }
+
+    #[test]
+    fn every_press_soon_after_a_wake_is_spent_on_waking_and_a_later_one_is_not() {
+        let mut watch = WakeWatch::default();
+        assert!(!watch.waking_press(10), "no wake, no waking press");
+        watch.woke(1_000);
+        assert!(watch.waking_press(1_300));
+        assert_eq!(watch.due(1_400), None, "the owner is there");
+        assert!(
+            watch.waking_press(1_600),
+            "a second press this soon is the same owner, still waking it"
+        );
+        assert!(
+            !watch.waking_press(1_000 + WAKING_PRESS_MILLIS),
+            "a press after that is the owner's own"
+        );
+        watch.woke(5_000);
+        assert!(!watch.waking_press(5_000 + WAKING_PRESS_MILLIS));
+    }
+
+    #[test]
+    fn a_press_after_the_cover_was_opened_still_belongs_to_the_wake() {
+        let mut watch = WakeWatch::default();
+        watch.woke(1_000);
+        // The cover is seen before the press that came with it.
+        watch.owner();
+        assert_eq!(watch.due(1_100), None);
+        assert!(watch.waking_press(1_200));
+    }
+
+    #[test]
+    fn a_wake_nobody_follows_sleeps_again_and_too_many_give_up() {
+        let mut watch = WakeWatch::default();
+        let mut now = 0;
+        for _ in 0..UNEXPECTED_WAKE_LIMIT {
+            watch.woke(now);
+            assert_eq!(watch.due(now + UNEXPECTED_WAKE_MILLIS - 1), None);
+            assert_eq!(watch.due(now + UNEXPECTED_WAKE_MILLIS), Some(Again::Sleep));
+            assert_eq!(
+                watch.due(now + 2 * UNEXPECTED_WAKE_MILLIS),
+                None,
+                "asked once"
+            );
+            now += 100_000;
+        }
+        watch.woke(now);
+        assert_eq!(watch.due(now + UNEXPECTED_WAKE_MILLIS), Some(Again::GiveUp));
+    }
+
+    #[test]
+    fn an_owner_who_touches_the_reader_after_it_wakes_keeps_it_awake_and_resets_the_count() {
+        let mut watch = WakeWatch::default();
+        watch.woke(0);
+        assert_eq!(watch.due(UNEXPECTED_WAKE_MILLIS), Some(Again::Sleep));
+        watch.woke(100_000);
+        watch.owner();
+        assert_eq!(watch.due(100_000 + UNEXPECTED_WAKE_MILLIS), None);
+        assert_eq!(watch.unexpected, 0);
+    }
+
+    #[test]
     fn waking_twice_never_resumes_the_same_attempt_twice() {
         let mut power = Power::default();
         power.begin(&[1], 0, SleepReason::Owner, quiet()).unwrap();
@@ -426,5 +881,23 @@ mod tests {
         assert!(power.wake(WakeReason::Scheduled).is_some());
         assert_eq!(power.wake(WakeReason::PowerButton), None);
         assert_eq!(power.last_wake(), Some(WakeReason::Scheduled));
+    }
+
+    #[test]
+    fn wifi_kept_on_for_the_owner_or_a_developer_wake_lock_rules_out_sleeping_in_place() {
+        assert_eq!(kept_reachable("", ""), Ok(()));
+        let kept = "[PowerOptions]\nAutoOffMinutes=0\n\n[DeveloperSettings]\nEnableDebugServices=true\nForceWifiOn=true\n";
+        assert_eq!(kept_reachable(kept, ""), Err(InPlace::WifiKeptOn));
+        assert_eq!(
+            kept_reachable("[DeveloperSettings]\nForceWifiOn=false\n", ""),
+            Ok(())
+        );
+        // The same key under another section is not the developer switch.
+        assert_eq!(kept_reachable("[Other]\nForceWifiOn=true\n", ""), Ok(()));
+        assert_eq!(
+            kept_reachable("", "PowerManagerService kobo-sdk-dev\n"),
+            Err(InPlace::KeptAwake)
+        );
+        assert_eq!(kept_reachable("", "kobo-sdk-devices\n"), Ok(()));
     }
 }

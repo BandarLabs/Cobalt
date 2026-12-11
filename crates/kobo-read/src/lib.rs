@@ -44,7 +44,7 @@
 //! has two ends, and placing them is the thing the paragraph list exists to
 //! avoid.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kobo_doc::{Block, Document};
 use kobo_sdk::{BannerLevel, Screen, ScreenBuilder};
@@ -240,6 +240,11 @@ pub struct Piece {
     /// rows is reached, and carried on every row of it, so a table split over
     /// two pages keeps the same columns on both.
     row: Option<(Vec<String>, Vec<u16>)>,
+    /// The tallest a picture is drawn on this page, in millimetres, when it
+    /// was set smaller than it would otherwise be so as to stay on the page
+    /// with the words before it. Nothing for a picture given its full room,
+    /// and for everything that is not a picture.
+    plate_mm: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -258,8 +263,15 @@ enum Kind {
     Marked,
     Quote,
     Preformatted,
+    /// A listing: lines kept as written and set in the fixed-pitch face on
+    /// a panel of their own, as against verse, which keeps its lines and is
+    /// set in the face of the text.
+    Listing,
     Item,
     Caption,
+    /// Small print: a credit, a dateline, a note of where something came
+    /// from. Set as a caption is, smaller and quieter than the text.
+    Small,
     /// A picture the book set into its text.
     Picture,
     /// One row of a table. Consecutive rows are drawn as one table.
@@ -274,9 +286,16 @@ impl Kind {
     const fn size(self) -> FontSize {
         match self {
             Kind::Heading(level) => FontSize::for_heading_level(level),
-            Kind::Caption => FontSize::Caption,
+            Kind::Caption | Kind::Small => FontSize::Caption,
             _ => FontSize::Body,
         }
+    }
+
+    /// Whether a piece is drawn as quiet small type: a caption or small
+    /// print. Both are set by the toolkit as a byline is, at its size, in
+    /// its tone and with its air, so both are measured as one.
+    const fn is_small(self) -> bool {
+        matches!(self, Kind::Caption | Kind::Small)
     }
 
     /// How many rules a piece stands beside. An item of a list stands beside
@@ -1979,7 +1998,20 @@ impl Reader {
                 // and is set as one: its links are pressed and its words
                 // held as a paragraph's are.
                 Kind::Item | Kind::Body | Kind::Preformatted => self.prose(screen, piece),
-                Kind::Caption => screen.secondary(piece.text.clone()),
+                // In the fixed-pitch face, on the panel a command is set on:
+                // the one place in the toolkit where a line is kept exactly
+                // as written and broken only where a terminal would break
+                // it. Set as prose, a listing lost the alignment that makes
+                // it readable and its long lines were broken at hyphens and
+                // slashes as though they were sentences.
+                Kind::Listing => {
+                    screen.quote_as(0, kobo_ui::QuoteRole::Command, piece.text.clone())
+                }
+                // In the face of the book, a size down and in the quiet
+                // tone. A caption was drawn in the interface face, so under
+                // every picture the page changed typeface for a line, and it
+                // was measured at one size and drawn at another.
+                Kind::Caption | Kind::Small => screen.byline(0, piece.text.clone()),
                 Kind::Picture => {
                     // The handle is the application's to supply, because
                     // handing pixels to the runtime needs a `Context` and this
@@ -1987,9 +2019,15 @@ impl Reader {
                     // Until one arrives, or when the picture will not decode,
                     // what the book said the picture shows is better than a
                     // gap the reader cannot account for.
+                    //
+                    // No rule round it. A hairline box round a photograph is
+                    // a second, greyer edge beside the photograph's own, and
+                    // round a diagram on white it frames a rectangle of
+                    // paper. The air a plate is given says where it stops.
                     match self.picture_for(piece.block) {
-                        Some((drawn, true)) => screen.picture(drawn, MAX_PICTURE_MM),
-                        Some((drawn, false)) => screen.unframed_picture(drawn, MAX_PICTURE_MM),
+                        Some(drawn) => {
+                            screen.unframed_picture(drawn, piece.plate_mm.unwrap_or(MAX_PICTURE_MM))
+                        }
                         None if piece.text.is_empty() => screen,
                         // A figure's description is writing *about* the page
                         // and is set as such. A displayed formula's is the
@@ -2301,16 +2339,19 @@ impl Reader {
         let Some(page) = self.pages.get(self.page) else {
             return Vec::new();
         };
-        let (Some(first), Some(last)) = (page.first(), page.last()) else {
-            return Vec::new();
-        };
-        let (from, to) = (first.block, last.block);
+        // By the blocks that are on the page, and not by the first and the
+        // last of them: a picture that waited for this page stands among
+        // blocks that come after it in the book, so the two ends of a page
+        // do not bound what is on it. Taken as a range, a page that ended
+        // on such a picture's caption had its ends the wrong way round and
+        // offered none of its links.
+        let here: BTreeSet<Locator> = page.iter().map(|piece| piece.block).collect();
         let mut found: Vec<(String, usize)> = Vec::new();
         for link in &self.document.links {
             let Ok(at) = Locator::try_from(link.block) else {
                 continue;
             };
-            if at < from || at > to {
+            if !here.contains(&at) {
                 continue;
             }
             let Some(block) = self.document.destination(link) else {
@@ -3017,8 +3058,33 @@ impl Reader {
     /// waited for.
     #[must_use]
     pub fn pictures_on_page(&self) -> Vec<&str> {
+        self.pictures_drawn_on(self.page())
+    }
+
+    /// The page each picture is first drawn on, counted from nought.
+    ///
+    /// What an application asks in order to know which pictures are near the
+    /// page being read and which are far from it. The runtime holds only so
+    /// many of an application's pictures, and a long read with two dozen
+    /// photographs in it is more than that: the ones worth holding are the
+    /// ones a page turn or two away, and the ones worth letting go are at the
+    /// other end of the article. A picture the measured book does not draw
+    /// anywhere is not in the map.
+    #[must_use]
+    pub fn picture_pages(&self) -> BTreeMap<&str, usize> {
+        let mut pages = BTreeMap::new();
+        for (index, page) in self.pages.iter().enumerate() {
+            for name in self.pictures_drawn_on(page) {
+                pages.entry(name).or_insert(index);
+            }
+        }
+        pages
+    }
+
+    /// Every picture one measured page refers to, in the order it does.
+    fn pictures_drawn_on<'a>(&'a self, page: &'a [Piece]) -> Vec<&'a str> {
         let mut wanted = Vec::new();
-        for piece in self.page() {
+        for piece in page {
             let Some(at) = usize::try_from(piece.block).ok() else {
                 continue;
             };
@@ -3157,20 +3223,13 @@ impl Reader {
             })
     }
 
-    /// The picture to draw for a block, when one has been handed over, and
-    /// whether it is an illustration rather than a drawn piece of the text.
-    fn picture_for(&self, block: Locator) -> Option<(kobo_ui::TilePicture, bool)> {
+    /// The picture to draw for a block, when one has been handed over.
+    fn picture_for(&self, block: Locator) -> Option<kobo_ui::TilePicture> {
         let at = usize::try_from(block).ok()?;
-        let Block::Picture {
-            name, illustration, ..
-        } = self.document.blocks.get(at)?
-        else {
+        let Block::Picture { name, .. } = self.document.blocks.get(at)? else {
             return None;
         };
-        self.pictures
-            .get(name)
-            .copied()
-            .map(|drawn| (drawn, *illustration))
+        self.pictures.get(name).copied()
     }
 }
 
@@ -3226,7 +3285,10 @@ mod grouping_tests {
             .map(|node| match node {
                 kobo_sdk::Node::Spacer { .. } => "space",
                 kobo_sdk::Node::Picture { .. } => "picture",
-                kobo_sdk::Node::Secondary { .. } => "caption",
+                kobo_sdk::Node::Quote {
+                    role: kobo_sdk::QuoteRole::Byline,
+                    ..
+                } => "caption",
                 _ => "prose",
             })
             .collect();
@@ -3285,14 +3347,19 @@ mod grouping_tests {
 
 /// What a piece of a page is, as far as the space around it is concerned.
 ///
-/// Three kinds rather than the dozen [`Kind`] has, because this is only ever
-/// asked in order to find the seam between a figure and the reading around it.
+/// Five kinds rather than the dozen [`Kind`] has, because this is only ever
+/// asked in order to find the seam between a figure or a list and the
+/// reading around it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Set {
     /// Prose, headings, quotes, rows: the body of the document.
     Prose,
-    /// An illustration, or a caption belonging to one.
+    /// An item of a list.
+    Item,
+    /// An illustration.
     Plate,
+    /// The caption under an illustration.
+    Caption,
     /// A formula set on a line of its own.
     Formula,
 }
@@ -3313,22 +3380,36 @@ fn set_of(document: &Document, block: Locator, kind: Kind) -> Set {
             )
         });
     match kind {
-        Kind::Caption => Set::Plate,
+        Kind::Caption => Set::Caption,
         Kind::Picture if illustration => Set::Plate,
         Kind::Picture => Set::Formula,
+        Kind::Item => Set::Item,
         _ => Set::Prose,
     }
 }
 
 /// The air owed at the seam between two kinds of piece, if any.
+///
+/// A caption stands close under its own picture and apart from the next
+/// one. A picture and its caption used to be one kind, so two figures in a
+/// row had nothing between them: the second picture stood as close under
+/// the first one's caption as that caption stood under its own picture, and
+/// two pictures with no captions touched.
+///
+/// The end of a list is a seam too. The items of a list stand close, as
+/// they should, and what came after the last of them stood as close: a
+/// heading under a list read as one more item of it, and a paragraph as the
+/// rest of the last one. A list is led into by the sentence above it, which
+/// brings its own space or none, so nothing is added before the first item.
 fn between(before: Set, after: Set) -> Option<kobo_ui::Space> {
-    if before == after {
-        return None;
+    let figure = |set| matches!(set, Set::Plate | Set::Caption);
+    match (before, after) {
+        (Set::Plate, Set::Caption) | (Set::Prose, Set::Item) => None,
+        (_, Set::Plate) => Some(kobo_ui::Space::Small),
+        _ if before == after => None,
+        _ if figure(before) || figure(after) => Some(kobo_ui::Space::Small),
+        _ => Some(kobo_ui::Space::Tight),
     }
-    if before == Set::Plate || after == Set::Plate {
-        return Some(kobo_ui::Space::Small);
-    }
-    Some(kobo_ui::Space::Tight)
 }
 
 /// The room the seam before a piece takes on the page: the spacer the screen
@@ -3386,18 +3467,98 @@ struct Placing<'a> {
     caption: i32,
 }
 
+/// A picture put off until the page has turned, with the captions under it.
+///
+/// The blocks from the picture up to `end`, which is the first block that
+/// is not part of it.
+struct Waiting {
+    picture: usize,
+    end: usize,
+}
+
+impl Waiting {
+    /// The picture at `picture` and every caption that follows it directly.
+    fn of(document: &Document, picture: usize) -> Self {
+        let captions = document
+            .blocks
+            .iter()
+            .skip(picture.saturating_add(1))
+            .take_while(|block| matches!(block, Block::Caption(_)))
+            .count();
+        Self {
+            picture,
+            end: picture.saturating_add(1).saturating_add(captions),
+        }
+    }
+
+    fn blocks(&self) -> std::ops::Range<usize> {
+        self.picture..self.end
+    }
+}
+
+/// A block the page turned in the middle of while a picture waited, to be
+/// taken up again once the picture is on the new page.
+struct BrokenOff {
+    block: usize,
+    /// How many of its lines are on the pages before.
+    placed: usize,
+    /// How far into the block its styled runs have been handed out.
+    source_at: usize,
+}
+
+/// Whether the piece about to be placed comes under a piece of another
+/// block, and so is set apart from it as the seam between the two asks.
+///
+/// The first lines of a block do, and so does the rest of a block taken up
+/// again under a picture that waited for this page: the layout draws the
+/// air between a caption and the words under it, so the page has to be
+/// charged for it.
+fn follows_another(last: Option<&Piece>, block: Locator, placed: usize) -> bool {
+    placed == 0 || last.is_some_and(|last| last.block != block)
+}
+
+/// Whether the block at `at` is prose that may be read on into while a
+/// picture waits for the next page.
+///
+/// Paragraphs, quoted passages, list items and listings are. A heading is
+/// not, because the picture belongs to the section it was in; nor is a
+/// table, whose rows a picture must not come between, another picture,
+/// which would otherwise overtake this one, a rule or the seam between two
+/// files, or anything the book starts a page at. A formula drawn on its own
+/// line is text and never waits, so it is never asked about here.
+fn runs_on(document: &Document, opens_chapter: &BTreeSet<usize>, at: usize) -> bool {
+    let prose = matches!(
+        document.blocks.get(at),
+        Some(Block::Paragraph(_) | Block::Quote(_) | Block::Item { .. } | Block::Preformatted(_))
+    );
+    prose
+        && !opens_chapter.contains(&at)
+        && !document
+            .rich
+            .get(&at)
+            .is_some_and(|rich| rich.style.page_break_before)
+}
+
+/// Whether a picture `height` tall has to leave a page of which `taken` is
+/// spoken for, counting the opening of its caption: it does not fit, and
+/// not set smaller either.
+fn goes_over(height: i32, taken: i32, metrics: &kobo_ui::DisplayMetrics, area: ProseArea) -> bool {
+    taken.saturating_add(height) > area.height
+        && shrunk_plate(height, area.height.saturating_sub(taken), metrics).is_none()
+}
+
 /// Puts a picture on the page, or on the next one when it will not fit.
 ///
 /// Whole or not at all: there is no half of a picture to leave behind, which
 /// is the one way it differs from the prose around it.
 fn place_picture(
     drawn: kobo_ui::TilePicture,
-    piece: Piece,
+    mut piece: Piece,
     placing: &mut Placing<'_>,
     metrics: &kobo_ui::DisplayMetrics,
     area: ProseArea,
 ) {
-    let height = picture_height(drawn, metrics, area);
+    let mut height = picture_height(drawn, metrics, area);
     // With the start of its caption, or not on this page. A picture at the
     // foot of one page and the line that says what it is at the head of the
     // next is a picture nobody is told about until they have stopped looking
@@ -3405,8 +3566,14 @@ fn place_picture(
     if !placing.page.is_empty()
         && *placing.used + placing.gap + placing.seam + height + placing.caption > area.height
     {
-        placing.pages.push(std::mem::take(placing.page));
-        *placing.used = 0;
+        let room = area.height - *placing.used - placing.gap - placing.seam - placing.caption;
+        if let Some((plate_mm, shrunk)) = shrunk_plate(height, room, metrics) {
+            piece.plate_mm = Some(plate_mm);
+            height = shrunk;
+        } else {
+            placing.pages.push(std::mem::take(placing.page));
+            *placing.used = 0;
+        }
     }
     *placing.used += if placing.page.is_empty() {
         height
@@ -3414,6 +3581,89 @@ fn place_picture(
         placing.gap + placing.seam + height
     };
     placing.page.push(piece);
+}
+
+/// Packs `text` onto the page as plain paragraphs of the reading face, as
+/// many lines to a page as fit.
+///
+/// For words that have no paragraph of their own in the book: the cells of
+/// a table row too tall to be drawn as a row.
+fn place_lines(text: &str, block: Locator, placing: &mut Placing<'_>, area: ProseArea) {
+    let line = FontSize::Body.line_height_in(area.face).max(1);
+    let lines = wrap_text_in(text, area.width.max(1), FontSize::Body, area.face);
+    let offsets = line_offsets(text, &lines);
+    let mut placed = 0;
+    while placed < lines.len() {
+        let lead = if placing.page.is_empty() {
+            0
+        } else if placed == 0 {
+            placing.gap + placing.seam
+        } else {
+            placing.gap
+        };
+        let fits = usize::try_from((area.height - *placing.used - lead) / line).unwrap_or(0);
+        if fits == 0 && !placing.page.is_empty() {
+            placing.pages.push(std::mem::take(placing.page));
+            *placing.used = 0;
+            continue;
+        }
+        let take = fits.clamp(1, lines.len() - placed);
+        *placing.used += lead + lines_high(take, line);
+        placing.page.push(Piece {
+            block,
+            text: rejoined(text, &lines, offsets.as_deref(), placed, placed + take),
+            kind: Kind::Body,
+            spans: Vec::new(),
+            formulae: Vec::new(),
+            presentation: kobo_ui::ParagraphPresentation::default(),
+            source_offset: None,
+            row: None,
+            plate_mm: None,
+        });
+        placed += take;
+    }
+}
+
+/// The least of its height a picture may be set at to stay on a page: two
+/// thirds, as a fraction.
+const LEAST_PLATE: (i32, i32) = (2, 3);
+
+/// The shortest a picture is ever shrunk to, in millimetres. Under this a
+/// photograph on a six inch panel is a thumbnail, and is better whole on the
+/// next page.
+const MIN_SHRUNK_PLATE_MM: u16 = 30;
+
+/// How a picture that does not fit in `room` is set smaller to stay on the
+/// page: the ceiling to draw it under, in millimetres, and the height that
+/// comes to. Nothing when that would be less than [`LEAST_PLATE`] of it.
+///
+/// A picture is placed whole or not at all, and one that missed the foot of
+/// a page by a few lines used to go over whole, leaving a third of the page
+/// white behind it. On an article with a picture every few paragraphs that
+/// was a hole on every other page. A plate drawn a little smaller, still
+/// with the start of its caption under it, wastes nothing and loses nothing
+/// a reader would miss; one that would have to lose a third of its height
+/// still goes over, because a picture squeezed into a corner is worse than
+/// the white.
+fn shrunk_plate(height: i32, room: i32, metrics: &kobo_ui::DisplayMetrics) -> Option<(u16, i32)> {
+    if room < least_plate(height, metrics) {
+        return None;
+    }
+    (MIN_SHRUNK_PLATE_MM..MAX_PICTURE_MM).rev().find_map(|mm| {
+        let ceiling = metrics.tenth_mm(i32::from(mm) * 10);
+        (ceiling <= room).then_some((mm, ceiling))
+    })
+}
+
+/// The least height a picture `height` tall may be set at to stay on a
+/// page: [`LEAST_PLATE`] of it and never under [`MIN_SHRUNK_PLATE_MM`], or
+/// all of it when it is shorter than that already.
+fn least_plate(height: i32, metrics: &kobo_ui::DisplayMetrics) -> i32 {
+    let (least, of) = LEAST_PLATE;
+    let floor = metrics.tenth_mm(i32::from(MIN_SHRUNK_PLATE_MM) * 10);
+    (height.saturating_mul(least) / of.max(1))
+        .max(floor)
+        .min(height)
 }
 
 /// The room the opening of a picture's caption needs under the picture at
@@ -3442,9 +3692,20 @@ fn caption_opening(
     };
     i32::try_from(kept)
         .unwrap_or(i32::MAX)
-        .saturating_mul(size.line_height_in(area.face).max(1))
+        .saturating_mul(small_line(area.face))
         .saturating_add(metrics.space(kobo_ui::Space::Small))
         .saturating_add(gap.saturating_mul(2))
+}
+
+/// What one line of a caption or of small print costs a page.
+///
+/// The toolkit sets these as a byline: the lines, and a sixth of their
+/// height in air above and below. Charged as a third of a line more on each
+/// line, rounded up, which is never less than the layout spends however the
+/// lines are divided between two pages.
+fn small_line(face: Face) -> i32 {
+    let line = FontSize::Caption.line_height_in(face).max(1);
+    line.saturating_add((line + 2) / 3)
 }
 
 /// How tall a picture will be drawn, so a page can be packed around it.
@@ -3562,6 +3823,48 @@ fn force_page_break(pages: &mut Vec<Vec<Piece>>, page: &mut Vec<Piece>, used: &m
     }
 }
 
+/// A stretch of a piece's text that is a stretch of its block as written.
+struct Run {
+    /// Where it starts in the piece's text.
+    within: usize,
+    /// Where it starts in the block.
+    source: usize,
+    length: usize,
+}
+
+/// Where the words of a piece are in the block they came from, looking
+/// forward from `from`.
+///
+/// Prose is one stretch: the piece is the block's own text between two
+/// offsets. A piece packed as lines (`lines` says where it starts) is one
+/// stretch for each line, because the line breaks in it are not the
+/// block's. Nothing when a stretch is not found, which means the piece did
+/// not come from this text as it stands.
+fn runs_in_source(source: &str, from: usize, text: &str, lines: Option<usize>) -> Option<Vec<Run>> {
+    if lines.is_none() {
+        let start = from + source.get(from..)?.find(text)?;
+        return Some(vec![Run {
+            within: 0,
+            source: start,
+            length: text.len(),
+        }]);
+    }
+    let mut at = from;
+    let mut within = 0;
+    let mut runs = Vec::new();
+    for line in text.split('\n') {
+        let start = at + source.get(at..)?.find(line)?;
+        runs.push(Run {
+            within,
+            source: start,
+            length: line.len(),
+        });
+        at = start + line.len();
+        within += line.len() + 1;
+    }
+    Some(runs)
+}
+
 fn decorate_annotation_ranges(
     document: &Document,
     annotations: &BTreeMap<AnnotationId, Annotation>,
@@ -3577,9 +3880,14 @@ fn decorate_annotation_ranges(
             continue;
         };
         let cursor = cursors.entry(piece.block).or_default();
-        let Some(relative) = source
-            .get(*cursor..)
-            .and_then(|rest| rest.find(&piece.text))
+        // A piece that was told where it starts when it was packed is a
+        // listing's: its lines are the book's words, but the breaks between
+        // them are the wrapper's, so the piece as a whole is nowhere in the
+        // block to be found. Each of its lines is, from where it starts.
+        let known = piece
+            .source_offset
+            .and_then(|start| usize::try_from(start).ok());
+        let Some(runs) = runs_in_source(source, known.unwrap_or(*cursor), &piece.text, known)
         else {
             // This piece could not be placed in its block. Leaving the cursor
             // where it is would let a later piece match text this one already
@@ -3589,8 +3897,10 @@ fn decorate_annotation_ranges(
             *cursor = source.len();
             continue;
         };
-        let piece_from = *cursor + relative;
-        let piece_to = piece_from + piece.text.len();
+        let (Some(first), Some(last)) = (runs.first(), runs.last()) else {
+            continue;
+        };
+        let (piece_from, piece_to) = (first.source, last.source + last.length);
         *cursor = piece_to;
         piece.source_offset = u32::try_from(piece_from).ok();
         let mut ranges = Vec::new();
@@ -3610,10 +3920,15 @@ fn decorate_annotation_ranges(
             } else {
                 source.len()
             };
-            let start = from.max(piece_from);
-            let end = to.min(piece_to);
-            if start < end {
-                ranges.push((start - piece_from, end - piece_from));
+            for run in &runs {
+                let start = from.max(run.source);
+                let end = to.min(run.source + run.length);
+                if start < end {
+                    ranges.push((
+                        run.within + (start - run.source),
+                        run.within + (end - run.source),
+                    ));
+                }
             }
         }
         if !ranges.is_empty() {
@@ -3748,13 +4063,17 @@ fn following_height(
             // end of a document is the one that is allowed to stand alone.
             return total;
         };
-        let kind = kind_of(block, false);
+        let kind = kind_of(block, document.rich.get(&at), false);
         if matches!(kind, Kind::Break | Kind::Rule) {
             // A rule or a seam is not the section starting.
             return total;
         }
         let size = kind.size();
-        let height = size.line_height_in(area.face).max(1);
+        let height = if kind.is_small() {
+            small_line(area.face)
+        } else {
+            size.line_height_in(area.face).max(1)
+        };
         let (_, width) = quote_offsets(metrics, area.width, kind.depth());
         let width = item_indents(block, kind, area.face)
             .map_or(width, |hung| hung.width_in(area.width, area.face));
@@ -3766,8 +4085,14 @@ fn following_height(
             if let Some(drawn) = pictures.get(name.as_str()) {
                 // And the opening of its caption, which the picture will
                 // not be placed without.
+                // At the least it may be set at: a picture is drawn smaller
+                // to stay on a page, so what introduces it has to ask for no
+                // more than that. Asked for the whole height, the rule under
+                // an article's headline went over with its lead picture and
+                // left the first page a headline over white, when the
+                // picture a little smaller would have kept both.
                 return total
-                    .saturating_add(picture_height(*drawn, metrics, area))
+                    .saturating_add(least_plate(picture_height(*drawn, metrics, area), metrics))
                     .saturating_add(metrics.space(kobo_ui::Space::Small))
                     .saturating_add(gap.saturating_mul(2))
                     .saturating_add(caption_opening(document, at, metrics, area, gap));
@@ -3883,6 +4208,7 @@ fn row_piece(block: usize, kind: Kind, cells: &[String], columns: &[u16]) -> Pie
         presentation: kobo_ui::ParagraphPresentation::default(),
         source_offset: None,
         row: Some((cells.to_vec(), columns.to_vec())),
+        plate_mm: None,
     }
 }
 
@@ -4000,7 +4326,49 @@ fn paginate(
     let mut head: Option<(usize, Vec<String>)> = None;
     let mut row_index = 0_usize;
 
-    for (index, block) in document.blocks.iter().enumerate() {
+    // A picture that would not fit under what is already on the page, and
+    // the page count when it was put off. It is set after the words that
+    // follow it instead of taking the page over with it, which used to leave
+    // whatever was left of this page white: under an article's headline that
+    // was most of the first page.
+    let mut waiting: Option<(Waiting, usize)> = None;
+    // The blocks of a picture that has waited long enough, to be packed
+    // before the book is read any further.
+    let mut due: VecDeque<usize> = VecDeque::new();
+    // The block a page turned in the middle of while a picture waited, and
+    // how much of it was on the pages before. The picture is set at the head
+    // of the new page and the block is taken up again under it. Waiting for
+    // the block to end instead put the picture after the last line of it,
+    // which for a paragraph or a listing several pages long was several
+    // pages from where the book had it.
+    let mut broken_off: Option<BrokenOff> = None;
+    let mut next = 0_usize;
+
+    'blocks: loop {
+        // A picture that waited is set once the page has turned, and before
+        // anything that the words around it must not be carried across: a
+        // heading, a table, another picture, the end of the book.
+        if let Some((figure, since)) = waiting.take() {
+            if pages.len() > since || !runs_on(document, &opens_chapter, next) {
+                due.extend(figure.blocks());
+            } else {
+                waiting = Some((figure, since));
+            }
+        }
+        let (index, late, resumed) = match (due.pop_front(), broken_off.take()) {
+            (Some(index), unfinished) => {
+                broken_off = unfinished;
+                (index, true, None)
+            }
+            (None, Some(part)) => (part.block, true, Some(part)),
+            (None, None) => (next, false, None),
+        };
+        let Some(block) = document.blocks.get(index) else {
+            break;
+        };
+        if !late {
+            next += 1;
+        }
         let rich = document.rich.get(&index);
         let Ok(index) = Locator::try_from(index) else {
             break;
@@ -4009,7 +4377,7 @@ fn paginate(
             capped = true;
             break;
         }
-        let kind = kind_of(block, highlights.contains(&index));
+        let kind = kind_of(block, rich, highlights.contains(&index));
         // A seam is a new page when the book marks a start there, or when the
         // file before it held only pictures: a cover or a plate is a page,
         // and the words of the next file drawn under it are not.
@@ -4055,18 +4423,23 @@ fn paginate(
         let natural_height = natural_height.max(1);
         // The toolkit sets a heading's lines solid; only prose is given the
         // book's line spacing, so only prose may be charged for it.
-        let line_percent = rich.filter(|_| !heading).map(|rich| {
+        // Small type likewise: it is set solid, with air of its own.
+        let line_percent = rich.filter(|_| !heading && !kind.is_small()).map(|rich| {
             reading_line_percent(
                 rich.style.line_height_percent,
                 wrap_size.em_in(wrap_face),
                 natural_height,
             )
         });
-        let height = line_percent
-            .map_or(natural_height, |percent| {
-                natural_height.saturating_mul(i32::from(percent)) / 100
-            })
-            .max(1);
+        let height = if kind.is_small() {
+            small_line(wrap_face)
+        } else {
+            line_percent
+                .map_or(natural_height, |percent| {
+                    natural_height.saturating_mul(i32::from(percent)) / 100
+                })
+                .max(1)
+        };
         let (_, mut width) = quote_offsets(metrics, area.width, kind.depth());
         // An item is set in from the margin by its level in the list, with
         // its mark hung out to the left of its words, and wrapped in the room
@@ -4099,7 +4472,42 @@ fn paginate(
                 continue;
             }
             let seam = seam_height(document, page.last(), index, kind, metrics, gap);
-            if used + gap + seam + height > area.height {
+            // A rule goes with what it introduces, as a heading does. Left
+            // at the foot of a page with nothing under it, it closes the
+            // page like the end of the book, and the line it was ruling
+            // off stands alone at the top of the next.
+            let introduced = if kind == Kind::Rule {
+                let whole =
+                    following_height(document, index_of(index), pictures, metrics, area, gap);
+                // A picture under the rule that can wait for the next page
+                // does not hold the rule to its own height: the words after
+                // it are what the rule will stand over on this page, so it
+                // is their opening that has to fit.
+                let figure = Waiting::of(document, index_of(index) + 1);
+                let may_wait = matches!(
+                    document.blocks.get(figure.picture),
+                    Some(Block::Picture {
+                        illustration: true,
+                        ..
+                    })
+                ) && waiting.is_none()
+                    && runs_on(document, &opens_chapter, figure.end);
+                if may_wait {
+                    whole.min(following_height(
+                        document,
+                        figure.end - 1,
+                        pictures,
+                        metrics,
+                        area,
+                        gap,
+                    ))
+                } else {
+                    whole
+                }
+            } else {
+                0
+            };
+            if used + gap + seam + height + introduced > area.height {
                 pages.push(std::mem::take(&mut page));
                 used = 0;
                 continue;
@@ -4114,6 +4522,7 @@ fn paginate(
                 presentation: kobo_ui::ParagraphPresentation::default(),
                 source_offset: None,
                 row: None,
+                plate_mm: None,
             });
             continue;
         }
@@ -4141,9 +4550,32 @@ fn paginate(
                 kind
             };
             let header = matches!(kind, Kind::Row { header: true });
+            let next_row = match document.blocks.get(index_of(index) + 1) {
+                Some(Block::Row { cells, .. }) => Some(cells),
+                _ => None,
+            };
             // Stacked, the heading row is not drawn at all: its headings are
-            // written beside the values instead, so it takes no room.
-            let height = if stacked && row_index == 0 && !labels.is_empty() {
+            // written beside the values instead, so it takes no room. Unless
+            // it is the whole table, when there are no values to write them
+            // beside and it is read as the one row it is.
+            let under = next_row.map(|next| {
+                row_drawn(
+                    row_height(next, &columns, labels, 1, metrics, area),
+                    false,
+                    stacked,
+                    metrics,
+                )
+            });
+            let unseen = stacked
+                && row_index == 0
+                && !labels.is_empty()
+                && under.is_some_and(|under| under <= area.height);
+            let labels = if row_index == 0 && !unseen {
+                &[][..]
+            } else {
+                labels
+            };
+            let height = if unseen {
                 0
             } else {
                 row_drawn(
@@ -4152,6 +4584,72 @@ fn paginate(
                     stacked,
                     metrics,
                 )
+            };
+            // A row taller than the page cannot be placed whole on any page.
+            // It used to be placed anyway and drawn off the foot of the
+            // panel, which the renderer refuses, so a book that keeps a
+            // chapter in one cell of a table, as pages laid out with tables
+            // do, could not be read past that point. Its cells are set as
+            // the paragraphs they are instead, one under the other.
+            let heading_again = match &head {
+                Some((at, cells)) if *at != index_of(index) && !stacked => row_drawn(
+                    row_height(cells, &columns, &[], 0, metrics, area),
+                    true,
+                    false,
+                    metrics,
+                ),
+                _ => 0,
+            };
+            if height > area.height - heading_again {
+                for (column, cell) in cells.iter().enumerate() {
+                    if cell.trim().is_empty() {
+                        continue;
+                    }
+                    let labelled = kobo_ui::stacked_cell(labels, row_index, column, cell);
+                    place_lines(
+                        labelled.as_deref().unwrap_or(cell),
+                        index,
+                        &mut Placing {
+                            seam: seam_height(
+                                document,
+                                page.last(),
+                                index,
+                                Kind::Body,
+                                metrics,
+                                gap,
+                            ),
+                            caption: 0,
+                            pages: &mut pages,
+                            page: &mut page,
+                            used: &mut used,
+                            gap,
+                        },
+                        area,
+                    );
+                }
+                if pages.len() >= MAX_PAGES {
+                    return (pages, true);
+                }
+                // The rows after it are a table of their own, measured and
+                // headed afresh: the layout sees them apart from the rows
+                // before, and has to be told the same thing this was.
+                columns.clear();
+                head = None;
+                row_index = 0;
+                continue;
+            }
+            // The row that names the columns goes with the first row under
+            // it, as a heading goes with its section. Alone at the foot of a
+            // page it named nothing, and stacked, where it is not drawn, it
+            // left a table on that page with nothing in it to draw, which
+            // the renderer refused.
+            let introduced = under
+                .filter(|_| row_index == 0 && head.is_some())
+                .map_or(0, |under| under + if stacked { row_gap } else { 0 });
+            let introduced = if height + introduced > area.height {
+                0
+            } else {
+                introduced
             };
             // Rows in a run are one table on the screen, spaced by the table
             // itself; only the first is set apart from what comes before it.
@@ -4169,7 +4667,7 @@ fn paginate(
             } else {
                 gap + seam_height(document, page.last(), index, kind, metrics, gap)
             };
-            if !page.is_empty() && used + lead + height > area.height {
+            if !page.is_empty() && used + lead + height + introduced > area.height {
                 pages.push(std::mem::take(&mut page));
                 used = 0;
                 // The heading row goes at the top of the continuation, drawn
@@ -4199,13 +4697,111 @@ fn paginate(
         head = None;
         row_index = 0;
 
+        // A listing is packed by its own lines, which are not the lines
+        // prose would wrap to: it is set in another face, inside a panel,
+        // and broken only where a terminal would break it. Each piece is a
+        // panel of its own, so a listing longer than the page goes over it
+        // as two panels rather than as one cut off at the foot.
+        if kind == Kind::Listing {
+            let Some(text) = block.text() else { continue };
+            let lines = kobo_ui::command_lines(text, area.width, metrics);
+            // Where each line starts in the listing as the book wrote it.
+            // The lines are not the book's: a long one is broken, the spaces
+            // it broke at are dropped, and so the piece made of them cannot
+            // be looked for in the block afterwards as prose is. Its place
+            // is written down here, where it is known.
+            let starts = line_offsets(text, &lines);
+            let mut placed = resumed.as_ref().map_or(0, |part| part.placed);
+            while placed < lines.len() {
+                let seam = if follows_another(page.last(), index, placed) {
+                    seam_height(document, page.last(), index, kind, metrics, gap)
+                } else {
+                    0
+                };
+                let lead = if page.is_empty() { 0 } else { gap + seam };
+                let left = lines.len() - placed;
+                let fits = kobo_ui::command_lines_within(area.height - used - lead, metrics);
+                let mut take = if fits >= left {
+                    left
+                } else if fits >= MIN_KEEP_LINES && left >= MIN_KEEP_LINES.saturating_mul(2) {
+                    fits.min(left - MIN_KEEP_LINES)
+                } else {
+                    0
+                };
+                if take == 0 && page.is_empty() {
+                    // Taller than a whole page, or a page too small for the
+                    // rule about lines left alone: as much as there is room
+                    // for, and never nothing.
+                    take = kobo_ui::command_lines_within(area.height, metrics).clamp(1, left);
+                }
+                if take == 0 {
+                    pages.push(std::mem::take(&mut page));
+                    used = 0;
+                    if pages.len() >= MAX_PAGES {
+                        return (pages, true);
+                    }
+                    if let Some((figure, _)) = waiting.take() {
+                        due.extend(figure.blocks());
+                        broken_off = Some(BrokenOff {
+                            block: index_of(index),
+                            placed,
+                            source_at: 0,
+                        });
+                        continue 'blocks;
+                    }
+                    continue;
+                }
+                used += lead + kobo_ui::command_block_height(take, metrics);
+                page.push(Piece {
+                    block: index,
+                    text: lines[placed..placed + take].join("\n"),
+                    kind,
+                    spans: Vec::new(),
+                    formulae: Vec::new(),
+                    presentation: kobo_ui::ParagraphPresentation::default(),
+                    source_offset: starts
+                        .as_deref()
+                        .and_then(|starts| starts.get(placed))
+                        .and_then(|(start, _)| u32::try_from(*start).ok()),
+                    row: None,
+                    plate_mm: None,
+                });
+                placed += take;
+            }
+            continue;
+        }
+
         // A picture is placed whole or moved to the next page: there is no
         // half of one to leave behind, which is what the line-by-line packing
         // below does for prose. A picture nobody has handed over yet falls
         // through to that packing with its description standing in for it.
         let described;
-        let text = if let Block::Picture { name, alt, .. } = block {
+        let text = if let Block::Picture {
+            name,
+            alt,
+            illustration,
+        } = block
+        {
             if let Some(drawn) = pictures.get(name.as_str()) {
+                let seam = seam_height(document, page.last(), index, kind, metrics, gap);
+                let caption = caption_opening(document, index_of(index), metrics, area, gap);
+                let figure = Waiting::of(document, index_of(index));
+                if *illustration
+                    && !late
+                    && waiting.is_none()
+                    && !page.is_empty()
+                    && runs_on(document, &opens_chapter, figure.end)
+                    && goes_over(
+                        picture_height(*drawn, metrics, area),
+                        used + gap + seam + caption,
+                        metrics,
+                        area,
+                    )
+                {
+                    next = figure.end;
+                    waiting = Some((figure, pages.len()));
+                    continue;
+                }
                 place_picture(
                     *drawn,
                     Piece {
@@ -4217,10 +4813,11 @@ fn paginate(
                         presentation: kobo_ui::ParagraphPresentation::default(),
                         source_offset: None,
                         row: None,
+                        plate_mm: None,
                     },
                     &mut Placing {
-                        seam: seam_height(document, page.last(), index, kind, metrics, gap),
-                        caption: caption_opening(document, index_of(index), metrics, area, gap),
+                        seam,
+                        caption,
                         pages: &mut pages,
                         page: &mut page,
                         used: &mut used,
@@ -4296,10 +4893,11 @@ fn paginate(
         }
 
         let offsets = line_offsets(text, &lines);
-        let mut placed = 0;
-        let mut source_at = 0usize;
+        let (mut placed, mut source_at) = resumed
+            .as_ref()
+            .map_or((0, 0), |part| (part.placed, part.source_at));
         while placed < lines.len() {
-            let seam = if placed == 0 {
+            let seam = if follows_another(page.last(), index, placed) {
                 seam_height(document, page.last(), index, kind, metrics, gap)
             } else {
                 0
@@ -4395,6 +4993,7 @@ fn paginate(
                         presentation,
                         source_offset: None,
                         row: None,
+                        plate_mm: None,
                     });
                     placed = end;
                 }
@@ -4402,6 +5001,17 @@ fn paginate(
                 used = 0;
                 if pages.len() >= MAX_PAGES {
                     return (pages, true);
+                }
+                if placed < lines.len() {
+                    if let Some((figure, _)) = waiting.take() {
+                        due.extend(figure.blocks());
+                        broken_off = Some(BrokenOff {
+                            block: index_of(index),
+                            placed,
+                            source_at,
+                        });
+                        continue 'blocks;
+                    }
                 }
                 continue;
             }
@@ -4440,6 +5050,7 @@ fn paginate(
                 presentation,
                 source_offset: None,
                 row: None,
+                plate_mm: None,
             });
             placed += take;
         }
@@ -4577,15 +5188,17 @@ fn hung_presentation(
     }
 }
 
-fn kind_of(block: &Block, marked: bool) -> Kind {
+fn kind_of(block: &Block, rich: Option<&kobo_doc::RichBlock>, marked: bool) -> Kind {
     if marked && block.text().is_some() {
         return Kind::Marked;
     }
     match block {
         Block::Heading { level, .. } if *level >= SUBHEAD_LEVEL => Kind::Subhead,
         Block::Heading { level, .. } => Kind::Heading(*level),
+        Block::Paragraph(_) if rich.is_some_and(|rich| rich.style.small_print) => Kind::Small,
         Block::Paragraph(_) => Kind::Body,
         Block::Quote(_) => Kind::Quote,
+        Block::Preformatted(_) if rich.is_some_and(|rich| rich.style.fixed_pitch) => Kind::Listing,
         Block::Preformatted(_) => Kind::Preformatted,
         Block::Item { .. } => Kind::Item,
         Block::Caption(_) => Kind::Caption,
@@ -5083,8 +5696,9 @@ mod tests {
         // in its place, and the page has to be packed around the picture's
         // real height rather than a line of text's.
         // Padded until a page is nearly full, because a picture is capped at
-        // ninety millimetres and an otherwise empty page has room for one.
-        let mut blocks: Vec<Block> = (0..12)
+        // ninety millimetres and an otherwise empty page has room for one, and
+        // a page with two thirds of that left keeps it by setting it smaller.
+        let mut blocks: Vec<Block> = (0..20)
             .map(|n| {
                 Block::Paragraph(format!(
                     "Paragraph number {n} of the chapter before the plate."
@@ -6300,6 +6914,7 @@ mod tests {
             presentation: spaced,
             source_offset: None,
             row: None,
+            plate_mm: None,
         };
         let next = super::collapsed_after(Some(&previous), spaced);
         assert_eq!(next.margin_before_em, 0, "a quarter em, not half of one");
@@ -8817,5 +9432,881 @@ mod tests {
         assert!(bookmark_cell(&reader).selected);
         reader.act(action::BOOKMARK, &panel());
         assert!(!bookmark_cell(&reader).selected);
+    }
+}
+
+/// What a web article sent to the reader asks of it: listings, small print,
+/// figures one after another, tables, and pictures that nearly fit.
+#[cfg(test)]
+mod article_tests {
+    use super::{Kind, Locator, Memory, Piece, Reader};
+    use kobo_doc::{Block, BlockStyle, Document, RichBlock};
+    use std::collections::BTreeMap;
+
+    fn panel() -> kobo_ui::DisplayMetrics {
+        kobo_ui::CLARA_BW_METRICS
+    }
+
+    fn styled(style: BlockStyle) -> RichBlock {
+        RichBlock {
+            spans: Vec::new(),
+            style,
+        }
+    }
+
+    fn paragraphs(count: usize) -> Vec<Block> {
+        (0..count)
+            .map(|n| Block::Paragraph(format!("Paragraph number {n} of the story.")))
+            .collect()
+    }
+
+    fn plate(name: &str) -> Block {
+        Block::Picture {
+            name: name.into(),
+            alt: "A harbour".into(),
+            illustration: true,
+        }
+    }
+
+    fn with_pictures(document: Document, sizes: &[(&str, u32, u32)]) -> Reader {
+        let mut reader = Reader::open(document, Memory::default(), &panel());
+        let pictures: BTreeMap<String, kobo_ui::TilePicture> = sizes
+            .iter()
+            .zip(1..)
+            .map(|((name, width, height), handle)| {
+                (
+                    (*name).to_owned(),
+                    kobo_ui::TilePicture::new(kobo_ui::PictureHandle(handle), *width, *height),
+                )
+            })
+            .collect();
+        reader.set_pictures(pictures, &panel());
+        reader
+    }
+
+    /// Every page of the book, each checked to be one the renderer draws.
+    fn pages_drawn(reader: &mut Reader) -> Vec<Vec<Piece>> {
+        let mut pages = Vec::new();
+        loop {
+            let problems = reader.screen("An article").validate(&panel());
+            assert!(
+                problems.is_empty(),
+                "page {}: {problems:?}",
+                pages.len() + 1
+            );
+            pages.push(reader.page().to_vec());
+            if !reader.forward() {
+                return pages;
+            }
+        }
+    }
+
+    fn shown(reader: &Reader) -> Vec<&'static str> {
+        reader
+            .screen("An article")
+            .nodes
+            .iter()
+            .map(|node| match node {
+                kobo_sdk::Node::Spacer { .. } => "space",
+                kobo_sdk::Node::Picture { .. } => "picture",
+                kobo_sdk::Node::Divider { .. } => "rule",
+                kobo_sdk::Node::Table { .. } => "table",
+                kobo_sdk::Node::Quote {
+                    role: kobo_sdk::QuoteRole::Byline,
+                    ..
+                } => "small",
+                kobo_sdk::Node::Quote {
+                    role: kobo_sdk::QuoteRole::Command,
+                    ..
+                } => "listing",
+                _ => "prose",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_listing_is_set_in_a_panel_of_fixed_pitch_and_goes_over_a_page_as_two_panels() {
+        let listing = (0..120)
+            .map(|line| format!("let line_{line} = {line};"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let document = Document {
+            blocks: vec![
+                Block::Paragraph("Before the listing.".into()),
+                Block::Preformatted(listing),
+                Block::Preformatted("A verse\n  set as written".into()),
+            ],
+            rich: std::iter::once((
+                1,
+                styled(BlockStyle {
+                    fixed_pitch: true,
+                    ..BlockStyle::default()
+                }),
+            ))
+            .collect(),
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(shown(&reader), ["prose", "listing"]);
+        let pages = pages_drawn(&mut reader);
+        assert!(pages.len() > 1, "the listing has to go over a page");
+        let lines: usize = pages
+            .iter()
+            .flatten()
+            .filter(|piece| piece.kind == Kind::Listing)
+            .map(|piece| piece.text.lines().count())
+            .sum();
+        assert_eq!(lines, 120, "every line of the listing is on some page");
+        assert!(
+            pages
+                .iter()
+                .flatten()
+                .any(|piece| piece.kind == Kind::Preformatted),
+            "text that only keeps its line breaks is not a listing"
+        );
+    }
+
+    #[test]
+    fn a_paragraph_of_small_print_is_set_small_and_charged_for_the_room_it_takes() {
+        let mut blocks = vec![Block::Paragraph("The Harbour Gazette".into())];
+        blocks.extend(paragraphs(3));
+        let mut rich: BTreeMap<usize, RichBlock> = BTreeMap::new();
+        rich.insert(
+            0,
+            styled(BlockStyle {
+                small_print: true,
+                ..BlockStyle::default()
+            }),
+        );
+        // A page of nothing but small print, so a line charged short of
+        // what is drawn would run the last of them off the foot.
+        for at in 4..90 {
+            blocks.push(Block::Paragraph(format!(
+                "Saved line {at} of the small print."
+            )));
+            rich.insert(
+                at,
+                styled(BlockStyle {
+                    small_print: true,
+                    ..BlockStyle::default()
+                }),
+            );
+        }
+        let document = Document {
+            blocks,
+            rich,
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(shown(&reader)[..2], ["small", "prose"]);
+        let pages = pages_drawn(&mut reader);
+        assert!(pages.len() > 1);
+    }
+
+    #[test]
+    fn two_figures_in_a_row_are_set_apart_and_each_caption_stays_close_under_its_own() {
+        let document = Document {
+            blocks: vec![
+                Block::Paragraph("Before.".into()),
+                plate("one.jpg"),
+                Block::Caption("The first.".into()),
+                plate("two.jpg"),
+                plate("three.jpg"),
+                Block::Caption("The third.".into()),
+                Block::Paragraph("After.".into()),
+            ],
+            ..Document::default()
+        };
+        let reader = with_pictures(
+            document,
+            &[
+                ("one.jpg", 600, 200),
+                ("two.jpg", 600, 200),
+                ("three.jpg", 600, 200),
+            ],
+        );
+        assert_eq!(
+            shown(&reader),
+            [
+                "prose", "space", "picture", "small", "space", "picture", "space", "picture",
+                "small", "space", "prose"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_that_misses_the_foot_of_a_page_by_a_little_is_set_smaller_and_stays() {
+        // Twelve short paragraphs leave more than two thirds of the room a
+        // full plate wants and less than all of it.
+        let mut blocks = paragraphs(12);
+        blocks.push(plate("tall.jpg"));
+        blocks.push(Block::Caption("A cathedral tower at dawn.".into()));
+        blocks.push(Block::Paragraph("After.".into()));
+        let mut reader = with_pictures(
+            Document {
+                blocks,
+                ..Document::default()
+            },
+            &[("tall.jpg", 600, 4000)],
+        );
+        let pages = pages_drawn(&mut reader);
+        let first = &pages[0];
+        let picture = first
+            .iter()
+            .find(|piece| piece.kind == Kind::Picture)
+            .expect("the picture stayed on the first page");
+        assert!(
+            picture
+                .plate_mm
+                .is_some_and(|mm| (super::MIN_SHRUNK_PLATE_MM..super::MAX_PICTURE_MM).contains(&mm)),
+            "{:?}",
+            picture.plate_mm
+        );
+        assert!(
+            first.iter().any(|piece| piece.kind == Kind::Caption),
+            "and its caption with it"
+        );
+    }
+
+    #[test]
+    fn a_picture_that_would_lose_a_third_of_itself_goes_over_whole() {
+        let mut blocks = paragraphs(20);
+        blocks.push(plate("tall.jpg"));
+        let mut reader = with_pictures(
+            Document {
+                blocks,
+                ..Document::default()
+            },
+            &[("tall.jpg", 600, 4000)],
+        );
+        let pages = pages_drawn(&mut reader);
+        assert!(pages[0].iter().all(|piece| piece.kind != Kind::Picture));
+        let picture = pages[1].first().expect("a second page");
+        assert_eq!(picture.kind, Kind::Picture);
+        assert_eq!(picture.plate_mm, None);
+    }
+
+    #[test]
+    fn the_rule_under_a_headline_is_followed_by_its_picture_or_by_the_story() {
+        let (mut smaller, mut waited) = (0, 0);
+        for lines in 1..30 {
+            let mut blocks = vec![Block::Heading {
+                level: 1,
+                text: "A headline long enough to run over three lines of the panel it is set on"
+                    .into(),
+            }];
+            blocks.extend(paragraphs(lines));
+            blocks.push(Block::Rule);
+            blocks.push(plate("lead.jpg"));
+            blocks.push(Block::Caption("The harbour at low water.".into()));
+            blocks.extend(paragraphs(3));
+            let mut reader = with_pictures(
+                Document {
+                    blocks,
+                    ..Document::default()
+                },
+                &[("lead.jpg", 1072, 579)],
+            );
+            let pages = pages_drawn(&mut reader);
+            for page in &pages {
+                let kinds: Vec<Kind> = page.iter().map(|piece| piece.kind).collect();
+                let Some(rule) = kinds.iter().position(|kind| *kind == Kind::Rule) else {
+                    continue;
+                };
+                match kinds.get(rule + 1) {
+                    Some(Kind::Picture) if page[rule + 1].plate_mm.is_some() => smaller += 1,
+                    Some(Kind::Picture) => {}
+                    Some(Kind::Body) => waited += 1,
+                    other => panic!("{lines} paragraphs above, {other:?} under the rule"),
+                }
+            }
+        }
+        assert!(smaller > 0, "some opening sets its picture smaller to stay");
+        assert!(
+            waited > 0,
+            "and some opening starts the story under the rule"
+        );
+    }
+
+    /// The kinds on each page and the blocks they came from, in the order
+    /// they are read.
+    fn read_in_order(pages: &[Vec<Piece>]) -> Vec<(Kind, Locator)> {
+        let mut read: Vec<(Kind, Locator)> = Vec::new();
+        for piece in pages.iter().flatten() {
+            if read.last() != Some(&(piece.kind, piece.block)) {
+                read.push((piece.kind, piece.block));
+            }
+        }
+        read
+    }
+
+    #[test]
+    fn a_picture_with_no_room_waits_for_the_next_page_and_the_story_fills_this_one() {
+        let mut blocks = paragraphs(20);
+        blocks.push(plate("tall.jpg"));
+        blocks.push(Block::Caption("A cathedral tower at dawn.".into()));
+        blocks.extend(paragraphs(30));
+        let count = blocks.len();
+        let mut reader = with_pictures(
+            Document {
+                blocks,
+                ..Document::default()
+            },
+            &[("tall.jpg", 600, 4000)],
+        );
+        let pages = pages_drawn(&mut reader);
+        assert!(pages[0].iter().all(|piece| piece.kind != Kind::Picture));
+        assert!(
+            pages[0].iter().any(|piece| piece.block > 20),
+            "the paragraphs after the picture carry on under the ones before it"
+        );
+        let second: Vec<Kind> = pages[1].iter().map(|piece| piece.kind).collect();
+        let picture = second
+            .iter()
+            .position(|kind| *kind == Kind::Picture)
+            .expect("the picture is on the page after the one it had no room on");
+        assert_eq!(second.get(picture + 1), Some(&Kind::Caption));
+        assert_eq!(pages[1][picture].plate_mm, None, "at its own size");
+        // Every block is read once, the picture and its caption included.
+        let mut blocks: Vec<Locator> = read_in_order(&pages)
+            .iter()
+            .map(|(_, block)| *block)
+            .collect();
+        blocks.sort_unstable();
+        blocks.dedup();
+        assert_eq!(blocks.len(), count);
+    }
+
+    #[test]
+    fn a_picture_does_not_wait_past_a_heading_a_table_or_another_picture() {
+        let stops = [
+            Block::Heading {
+                level: 2,
+                text: "The next section".into(),
+            },
+            Block::Row {
+                cells: vec!["Tide".into(), "Height".into()],
+                header: false,
+            },
+            plate("other.jpg"),
+            Block::Rule,
+        ];
+        for stop in stops {
+            let mut blocks = paragraphs(20);
+            blocks.push(plate("tall.jpg"));
+            blocks.push(Block::Caption("A cathedral tower at dawn.".into()));
+            blocks.push(stop.clone());
+            blocks.extend(paragraphs(30));
+            let mut reader = with_pictures(
+                Document {
+                    blocks,
+                    ..Document::default()
+                },
+                &[("tall.jpg", 600, 4000), ("other.jpg", 600, 300)],
+            );
+            let read: Vec<Locator> = read_in_order(&pages_drawn(&mut reader))
+                .iter()
+                .map(|(_, block)| *block)
+                .collect();
+            assert_eq!(
+                read[..=21],
+                (0..=21).collect::<Vec<Locator>>(),
+                "up to {stop:?} the book is read in its own order"
+            );
+        }
+    }
+
+    #[test]
+    fn a_formula_on_its_own_line_never_waits() {
+        let mut blocks = paragraphs(20);
+        blocks.push(Block::Picture {
+            name: "formula.png".into(),
+            alt: "x squared".into(),
+            illustration: false,
+        });
+        blocks.extend(paragraphs(30));
+        let mut reader = with_pictures(
+            Document {
+                blocks,
+                ..Document::default()
+            },
+            &[("formula.png", 600, 4000)],
+        );
+        let read: Vec<Locator> = read_in_order(&pages_drawn(&mut reader))
+            .iter()
+            .map(|(_, block)| *block)
+            .collect();
+        assert!(read.windows(2).all(|pair| pair[0] < pair[1]), "{read:?}");
+    }
+
+    /// A listing of `lines` lines, each too long for the column, so that
+    /// the wrapper breaks every one of them.
+    fn long_lined_listing(lines: usize) -> String {
+        (0..lines)
+            .map(|line| {
+                format!(
+                    "let reading_{line} = tide_gauge.height_at(station_{line}, hour_{line}) \
+                     + correction_for(pressure_{line}, wind_{line});"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn fixed_pitch_at(block: usize) -> BTreeMap<usize, RichBlock> {
+        std::iter::once((
+            block,
+            styled(BlockStyle {
+                fixed_pitch: true,
+                ..BlockStyle::default()
+            }),
+        ))
+        .collect()
+    }
+
+    /// Twenty paragraphs, a picture with no room under them and its
+    /// caption, then `after`: the picture is block 20 and `after` starts at
+    /// block 22.
+    fn story_with_a_picture_that_waits(after: Vec<Block>) -> Vec<Block> {
+        let mut blocks = paragraphs(20);
+        blocks.push(plate("tall.jpg"));
+        blocks.push(Block::Caption("A cathedral tower at dawn.".into()));
+        blocks.extend(after);
+        blocks
+    }
+
+    #[test]
+    fn a_picture_that_waits_heads_the_next_page_though_the_paragraph_after_it_runs_on_for_pages() {
+        let long = (0..1500)
+            .map(|word| format!("word{word}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut after = vec![Block::Paragraph(long.clone())];
+        after.extend(paragraphs(3));
+        let mut reader = with_pictures(
+            Document {
+                blocks: story_with_a_picture_that_waits(after),
+                ..Document::default()
+            },
+            &[("tall.jpg", 600, 4000)],
+        );
+        let pages = pages_drawn(&mut reader);
+        let holding: Vec<usize> = pages
+            .iter()
+            .enumerate()
+            .filter(|(_, page)| page.iter().any(|piece| piece.block == 22))
+            .map(|(number, _)| number)
+            .collect();
+        assert!(
+            holding.len() >= 3 && holding[0] == 0,
+            "the paragraph starts under the story and runs over several pages: {holding:?}"
+        );
+        let kinds: Vec<(Kind, Locator)> = pages[1]
+            .iter()
+            .map(|piece| (piece.kind, piece.block))
+            .collect();
+        assert_eq!(
+            kinds[..3],
+            [(Kind::Picture, 20), (Kind::Caption, 21), (Kind::Body, 22)],
+            "the picture heads the page after the one it had no room on"
+        );
+        // And the paragraph it came into the middle of is all there, once
+        // and in order.
+        let read: Vec<&str> = pages
+            .iter()
+            .flatten()
+            .filter(|piece| piece.block == 22)
+            .flat_map(|piece| piece.text.split_whitespace())
+            .collect();
+        assert_eq!(read, long.split_whitespace().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_picture_that_waits_heads_the_next_page_though_the_listing_after_it_runs_on_for_pages() {
+        let listing = (0..150)
+            .map(|line| format!("let line_{line} = {line};"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut reader = with_pictures(
+            Document {
+                blocks: story_with_a_picture_that_waits(vec![Block::Preformatted(listing)]),
+                rich: fixed_pitch_at(22),
+                ..Document::default()
+            },
+            &[("tall.jpg", 600, 4000)],
+        );
+        let pages = pages_drawn(&mut reader);
+        assert!(
+            pages[0].iter().any(|piece| piece.block == 22),
+            "the listing starts under the story"
+        );
+        assert!(pages.len() >= 4, "and runs over several pages");
+        let kinds: Vec<(Kind, Locator)> = pages[1]
+            .iter()
+            .map(|piece| (piece.kind, piece.block))
+            .collect();
+        assert_eq!(
+            kinds[..3],
+            [
+                (Kind::Picture, 20),
+                (Kind::Caption, 21),
+                (Kind::Listing, 22)
+            ],
+            "the picture heads the page after the one it had no room on"
+        );
+        let lines: Vec<&str> = pages
+            .iter()
+            .flatten()
+            .filter(|piece| piece.block == 22)
+            .flat_map(|piece| piece.text.lines())
+            .collect();
+        assert_eq!(lines.len(), 150, "every line of the listing, once");
+        assert!(
+            lines
+                .iter()
+                .enumerate()
+                .all(|(line, text)| *text == format!("let line_{line} = {line};")),
+            "and in order"
+        );
+    }
+
+    /// A story whose picture waits, with a link in an early paragraph, in
+    /// the picture's caption, in the paragraph after it and in a late one.
+    fn story_with_links() -> Reader {
+        let link = |block: usize, text: &str| kobo_doc::Link {
+            block,
+            text: text.into(),
+            target: format!("note-{block}"),
+        };
+        let mut after = vec![Block::Paragraph(
+            "The first reading is in the appendix.".into(),
+        )];
+        after.extend(paragraphs(40));
+        let mut blocks = story_with_a_picture_that_waits(after);
+        blocks[21] = Block::Caption("A cathedral tower at dawn, from the survey.".into());
+        let document = Document {
+            links: vec![
+                link(3, "number 3"),
+                link(21, "the survey"),
+                link(22, "the appendix"),
+                link(40, "number 17"),
+            ],
+            anchors: [3, 21, 22, 40]
+                .into_iter()
+                .map(|block| (format!("note-{block}"), 60))
+                .collect(),
+            blocks,
+            ..Document::default()
+        };
+        with_pictures(document, &[("tall.jpg", 600, 4000)])
+    }
+
+    fn links_offered(reader: &Reader) -> Vec<String> {
+        reader
+            .links_here()
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect()
+    }
+
+    #[test]
+    fn a_page_offers_the_links_of_the_blocks_on_it_and_of_no_block_it_read_past() {
+        let mut reader = story_with_links();
+        // The first page reads on past the picture, which is not on it, so
+        // neither is the link in its caption.
+        assert_eq!(links_offered(&reader), ["number 3", "the appendix"]);
+        assert!(reader.forward());
+        assert!(
+            links_offered(&reader).contains(&"the survey".to_owned()),
+            "the caption's link is offered on the page the caption is on"
+        );
+    }
+
+    #[test]
+    fn a_page_whose_last_block_comes_before_its_first_in_the_book_still_offers_its_links() {
+        let mut reader = story_with_links();
+        // Prose, then the picture that waited and its caption.
+        let piece = |block: Locator| {
+            reader
+                .pages
+                .iter()
+                .flatten()
+                .find(|piece| piece.block == block)
+                .cloned()
+                .expect("the block is on some page")
+        };
+        reader.pages = vec![vec![piece(22), piece(20), piece(21)]];
+        reader.page = 0;
+        assert_eq!(links_offered(&reader), ["the survey", "the appendix"]);
+    }
+
+    #[test]
+    fn a_place_in_a_listing_whose_lines_were_broken_is_kept_through_closing_and_resizing() {
+        let listing = long_lined_listing(60);
+        let document = Document {
+            blocks: vec![
+                Block::Paragraph("Before the listing.".into()),
+                Block::Preformatted(listing.clone()),
+                Block::Paragraph("After the listing.".into()),
+            ],
+            rich: fixed_pitch_at(1),
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document.clone(), Memory::default(), &panel());
+        let pages = pages_drawn(&mut reader);
+        let fragments: Vec<&Piece> = pages
+            .iter()
+            .flatten()
+            .filter(|piece| piece.kind == Kind::Listing)
+            .collect();
+        assert!(fragments.len() >= 3, "the listing runs over several pages");
+        assert!(
+            fragments
+                .iter()
+                .any(|piece| piece.text.lines().count() > piece.text.matches("let ").count()),
+            "its lines are broken to fit the column"
+        );
+        // Every fragment knows where in the listing it starts.
+        let mut before = None;
+        for piece in &fragments {
+            let start = piece
+                .source_offset
+                .and_then(|start| usize::try_from(start).ok())
+                .expect("a fragment of the listing knows where it starts");
+            let first = piece.text.lines().next().unwrap_or_default();
+            assert!(listing[start..].starts_with(first), "{start}: {first}");
+            assert!(before < Some(start), "each starts after the one before");
+            before = Some(start);
+        }
+
+        // Left on the third page of it, the book opens there again.
+        let mut reader = Reader::open(document.clone(), Memory::default(), &panel());
+        assert!(reader.forward() && reader.forward());
+        let left = reader.page().to_vec();
+        let memory = reader.memory().clone();
+        assert_eq!((memory.at, left[0].kind), (1, Kind::Listing));
+        assert!(memory.within > 0, "the place is inside the listing");
+        let reopened = Reader::open(document.clone(), memory.clone(), &panel());
+        assert_eq!(reopened.page(), left.as_slice());
+
+        // And at a larger size it opens on the page that holds those lines,
+        // which is not the first page of the listing.
+        let larger = Reader::open(
+            document,
+            Memory {
+                scale: kobo_ui::TextScale::Large,
+                ..memory.clone()
+            },
+            &panel(),
+        );
+        let shown = larger
+            .page()
+            .iter()
+            .find(|piece| piece.kind == Kind::Listing)
+            .and_then(|piece| piece.source_offset)
+            .expect("a page of the listing");
+        assert!(
+            shown > 0 && shown <= memory.within,
+            "{shown} against {}",
+            memory.within
+        );
+    }
+
+    #[test]
+    fn a_highlight_in_a_listing_lands_on_its_words_in_the_broken_lines() {
+        // The wrapper broke the line at the run of spaces and dropped them.
+        let source = "alpha beta   gamma delta";
+        let runs = super::runs_in_source(source, 0, "alpha beta\ngamma delta", Some(0))
+            .expect("both lines are in the listing");
+        let placed: Vec<(usize, usize, usize)> = runs
+            .iter()
+            .map(|run| (run.within, run.source, run.length))
+            .collect();
+        assert_eq!(placed, [(0, 0, 10), (11, 13, 11)]);
+        assert!(
+            super::runs_in_source(source, 0, "alpha beta\ngamma delta", None).is_none(),
+            "looked for as one stretch of prose, the piece is not there"
+        );
+    }
+
+    #[test]
+    fn a_rule_is_never_left_at_the_foot_of_a_page_with_what_it_introduces_overleaf() {
+        for before in 10..40 {
+            let mut blocks = paragraphs(before);
+            blocks.push(Block::Rule);
+            blocks.push(Block::Paragraph("Saved from example.org/the-story".into()));
+            let mut reader = Reader::open(
+                Document {
+                    blocks,
+                    ..Document::default()
+                },
+                Memory::default(),
+                &panel(),
+            );
+            for page in pages_drawn(&mut reader) {
+                assert_ne!(
+                    page.last().map(|piece| piece.kind),
+                    Some(Kind::Rule),
+                    "after {before} paragraphs the rule closed a page"
+                );
+            }
+        }
+    }
+
+    fn row(header: bool, cells: &[&str]) -> Block {
+        Block::Row {
+            header,
+            cells: cells.iter().map(|cell| (*cell).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_row_that_names_a_tables_columns_is_never_left_alone_at_the_foot_of_a_page() {
+        let wide = [
+            "Maker",
+            "Model",
+            "Intro year",
+            "Screen size",
+            "Self-lit",
+            "Screen type",
+            "Weight",
+            "Screen pixels",
+            "Pixel density",
+            "Touch screen",
+            "Page-turn buttons",
+            "Storage",
+        ];
+        let values = [
+            "Harbour Works",
+            "Reader Six",
+            "2016",
+            "6 in",
+            "Yes",
+            "Electrophoretic",
+            "180 g",
+            "1072 by 1448",
+            "300 ppi",
+            "Yes",
+            "None",
+            "8 GB",
+        ];
+        // Stacked, where the heading row is not drawn, and in columns.
+        for (head, cells) in [(&wide[..], &values[..]), (&wide[..3], &values[..3])] {
+            for before in 0..30 {
+                let mut blocks = paragraphs(before);
+                blocks.push(row(true, head));
+                blocks.extend((0..6).map(|_| row(false, cells)));
+                let mut reader = Reader::open(
+                    Document {
+                        blocks,
+                        ..Document::default()
+                    },
+                    Memory::default(),
+                    &panel(),
+                );
+                for page in pages_drawn(&mut reader) {
+                    assert_ne!(
+                        page.last().map(|piece| piece.kind),
+                        Some(Kind::Row { header: true }),
+                        "after {before} paragraphs the heading row closed a page"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_that_is_only_its_heading_row_is_drawn_as_that_row() {
+        let cells: Vec<String> = (0..12)
+            .map(|column| format!("Column heading number {column}"))
+            .collect();
+        let document = Document {
+            blocks: vec![
+                Block::Paragraph("Before.".into()),
+                Block::Row {
+                    header: true,
+                    cells,
+                },
+                Block::Paragraph("After.".into()),
+            ],
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document, Memory::default(), &panel());
+        assert_eq!(shown(&reader), ["prose", "table", "prose"]);
+        pages_drawn(&mut reader);
+    }
+
+    #[test]
+    fn a_row_taller_than_the_page_is_set_as_paragraphs_and_the_rows_after_it_as_a_table() {
+        let chapter = "The tide comes in twice a day, pulled by the moon. ".repeat(160);
+        let document = Document {
+            blocks: vec![
+                Block::Paragraph("Before.".into()),
+                row(false, &[&chapter, "Other pages"]),
+                row(false, &["North", "4 m"]),
+                row(false, &["South", "2 m"]),
+                Block::Paragraph("After.".into()),
+            ],
+            ..Document::default()
+        };
+        let mut reader = Reader::open(document, Memory::default(), &panel());
+        let pages = pages_drawn(&mut reader);
+        assert!(pages.len() > 2, "the chapter runs over several pages");
+        let words: usize = pages
+            .iter()
+            .flatten()
+            .filter(|piece| piece.block == 1)
+            .map(|piece| piece.text.split_whitespace().count())
+            .sum();
+        assert_eq!(
+            words,
+            chapter.split_whitespace().count() + 2,
+            "every word of both cells is on some page"
+        );
+        assert!(pages
+            .iter()
+            .flatten()
+            .filter(|piece| piece.block == 1)
+            .all(|piece| piece.kind == Kind::Body));
+        assert_eq!(
+            pages
+                .iter()
+                .flatten()
+                .filter(|piece| matches!(piece.kind, Kind::Row { .. }))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn what_follows_a_list_is_set_apart_from_its_last_item_and_nothing_else_about_it_moves() {
+        let item = |text: &str| Block::Item {
+            ordered: false,
+            text: format!("\u{2022} {text}"),
+            depth: 0,
+        };
+        let mut reader = with_pictures(
+            Document {
+                blocks: vec![
+                    Block::Paragraph("In this article:".into()),
+                    item("The quay"),
+                    item("The slip"),
+                    Block::Heading {
+                        level: 3,
+                        text: "The quay".into(),
+                    },
+                    Block::Paragraph("It was rebuilt in the dry summer.".into()),
+                    item("A course at a time"),
+                    Block::Paragraph("And then it rained.".into()),
+                ],
+                ..Document::default()
+            },
+            &[],
+        );
+        pages_drawn(&mut reader);
+        assert_eq!(
+            shown(&reader),
+            ["prose", "prose", "prose", "space", "prose", "prose", "prose", "space", "prose"]
+        );
     }
 }

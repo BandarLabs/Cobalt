@@ -3,12 +3,13 @@
   "display_name": "Paperterm",
   "short_label": "Paperterm",
   "summary": "Pair with a computer to mirror a terminal session on e-ink. Needs your computer.",
-  "version": "0.1.21",
+  "version": "0.3.2",
+  "minimum_cobalt_version": "0.3.66",
   "glyph": "keyboard",
   "capabilities": [
     "network"
   ],
-  "release_notes": "Paperterm can be paired with your computer's home address and its tailnet name at once. It asks the one that answered last, and the other when that one is not there.",
+  "release_notes": "Back and the menu stay on screen while Paperterm connects, reconnects or has ended, so a lost connection never leaves you stuck on the terminal.",
   "setup": {
     "steps": [
       {

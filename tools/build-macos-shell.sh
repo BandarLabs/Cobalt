@@ -78,6 +78,16 @@ for face in Literata-Regular.ttf Literata-SemiBold.ttf Literata-Italic.ttf LICEN
     cp "$fonts/$face" "$app/Contents/Resources/Fonts/$face"
 done
 
+# The picture of Cobalt's launcher that the Reader page shows on the drawn
+# reader: the capture the site publishes, copied from there so the window
+# and the site show the same launcher.
+launcher="$root/docs/media/site/apps/launcher.png"
+[ -s "$launcher" ] || {
+    echo "$launcher is missing, and the Reader page shows it" >&2
+    exit 1
+}
+cp "$launcher" "$app/Contents/Resources/launcher.png"
+
 # Signed ad hoc, and only once the bundle is whole. Apple silicon refuses to
 # run code with no signature at all. Signing the assembled bundle rather
 # than the bare executable seals Info.plist into the signature and makes the
@@ -89,8 +99,8 @@ done
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
-# The bundle is an executable, a list, an icon, the reader's book face and
-# the signature over them. Anything else in it arrived by accident and would
+# The bundle is an executable, a list, an icon, the reader's book face, the
+# launcher's picture and the signature over them. Anything else in it arrived by accident and would
 # ship.
 extra=$(cd "$app" && find . ! -type d \
     ! -path ./Contents/MacOS/Cobalt \
@@ -100,6 +110,7 @@ extra=$(cd "$app" && find . ! -type d \
     ! -path ./Contents/Resources/Fonts/Literata-SemiBold.ttf \
     ! -path ./Contents/Resources/Fonts/Literata-Italic.ttf \
     ! -path ./Contents/Resources/Fonts/LICENSE-Literata.txt \
+    ! -path ./Contents/Resources/launcher.png \
     ! -path ./Contents/_CodeSignature/CodeResources)
 [ -z "$extra" ] || {
     echo "unexpected files in $app:" >&2

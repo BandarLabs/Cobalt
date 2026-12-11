@@ -14,6 +14,11 @@ final class Launch {
     var whenServerStops: (@MainActor (String) -> Void)?
     /// Whether the server in use is the one a terminal started.
     private(set) var servedByTerminal = false
+    /// Whether the server in use is one this app started, from the
+    /// installed command and not from a session or a command a developer
+    /// named. Only such a window is the owner's everyday Cobalt, and only
+    /// it keeps itself up to date.
+    var ownsServer: Bool { server != nil && environment["COBALT_UI_KOBO"] == nil }
 
     private var server: ServerProcess?
     private var firstAttempt = true
@@ -44,10 +49,16 @@ final class Launch {
         }
         server?.stop()
         server = nil
-        // The kobo command is installed in the same folder as the app. A
-        // development build has no such neighbour and may name one.
+        // The kobo command is installed in the same folder as the app. The
+        // installer's copy in Applications has no such neighbour and reaches
+        // the command through the installer's launcher, which runs the
+        // release that copy came from. A development build may name one.
         let command = environment["COBALT_UI_KOBO"].map { URL(fileURLWithPath: $0) }
-            ?? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("kobo")
+            ?? InstalledCommand.locate(
+                beside: Bundle.main.bundleURL,
+                environment: environment,
+                home: FileManager.default.homeDirectoryForCurrentUser
+            )
         do {
             let started = try await ServerProcess.start(command: command) { [weak self] said in
                 Task { @MainActor in self?.whenServerStops?(said) }
@@ -125,6 +136,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let launch = Launch()
     private var store: Companion!
     private var window: NSWindow!
+    /// Built the first time it is asked for and kept, so it comes back on
+    /// the pane and in the place it was left.
+    private var settings: NSWindow?
     private var watching: Set<AnyCancellable> = []
     private var polling: [Task<Void, Never>] = []
     /// Files and links handed over before there was a server to take them.
@@ -153,8 +167,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.center()
         // After the first run the window comes back where it was left.
         window.setFrameAutosaveName("Cobalt")
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if CommandLine.arguments.contains(Relaunch.outOfSight) {
+            // Opened by a window an update had left behind, at a moment
+            // when that window was out of the owner's sight. This one takes
+            // its place where it was: behind the owner's work, and hidden if
+            // the app was.
+            window.orderBack(nil)
+            if CommandLine.arguments.contains(Relaunch.hidden) { NSApp.hide(nil) }
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
 
         store.$place.dropFirst().sink { place in
             UserDefaults.standard.set(place.rawValue, forKey: "place")
@@ -180,9 +203,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 await store?.tick()
             }
         })
+        // Once a minute is often enough to notice an update finished under
+        // the window and to find a moment to move onto it, and reading one
+        // small file that often costs nothing.
+        polling.append(Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                await self?.keepUpToDate()
+            }
+        })
+    }
+
+    // Keeping this computer up to date.
+
+    private let opened = Date()
+    /// When the newer release last failed to open, so it is not tried
+    /// again every minute.
+    private var relaunchFailed: Date?
+    /// Set from the moment the newer release is asked to open, so it is
+    /// asked once, and cleared only if it did not.
+    private var relaunching = false
+
+    /// The owner's way to turn this off, until there is a setting for it:
+    /// `defaults write io.github.bandarlabs.cobalt AutomaticUpdates -bool false`.
+    private static let automaticUpdatesKey = "AutomaticUpdates"
+    /// When this computer was last asked about, by any window.
+    private static let lastCheckKey = "AutomaticUpdateCheckedAt"
+
+    /// Moves this window onto a newer release installed under it, or asks
+    /// for an update when one is due, whichever there is to do.
+    ///
+    /// Both wait for the owner to be elsewhere. The question waits for the
+    /// app not to be the one in front, so a button pressed meanwhile is not
+    /// refused because an update is busy. The swap also waits for the
+    /// window to be out of sight, hidden, in the Dock or covered, with
+    /// nothing in progress, so nothing the owner is looking at or in the
+    /// middle of goes away. Until then the window says a newer release is
+    /// installed, and the owner can open it at once.
+    private func keepUpToDate() async {
+        guard let store, !relaunching, keepsItselfUpToDate, store.link == .connected,
+              let installed = store.computer?.update else { return }
+        let now = Date()
+        let target = SelfUpdate.relaunchTarget(
+            installed: installed,
+            appVersion: store.appVersion,
+            bundle: Bundle.main.bundleURL,
+            onDisk: SelfUpdate.versionOnDisk(of: Bundle.main.bundleURL)
+        )
+        if let target {
+            if relaunchFailed.map({ now.timeIntervalSince($0) >= SelfUpdate.relaunchRetry }) ?? true, outOfSight, quiet(now: now) {
+                relaunching = true
+                Relaunch.quietly(target, hidden: NSApp.isHidden) { [weak self] opened in
+                    guard !opened else { return }
+                    self?.relaunching = false
+                    self?.relaunchFailed = Date()
+                }
+            }
+            return
+        }
+        let defaults = UserDefaults.standard
+        guard installed.running, !NSApp.isActive, store.computer?.network != false,
+              SelfUpdate.checkIsDue(opened: opened, lastCheck: defaults.object(forKey: Self.lastCheckKey) as? Date, now: now),
+              store.nothingInProgress else { return }
+        // Written before the question and not after its answer, so one that
+        // fails waits as long as one that found nothing.
+        defaults.set(now, forKey: Self.lastCheckKey)
+        await store.updateInBackground()
+    }
+
+    /// Whether this window is the kind that updates itself: a bundled app,
+    /// opened by itself and not by a terminal, running the installed
+    /// command, with the owner not having turned it off.
+    private var keepsItselfUpToDate: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
+            && launch.origin == .finder
+            && launch.ownsServer
+            && (UserDefaults.standard.object(forKey: Self.automaticUpdatesKey) as? Bool ?? true)
+    }
+
+    /// Whether the window is somewhere the owner cannot see it.
+    private var outOfSight: Bool {
+        guard let window, !NSApp.isActive else { return false }
+        return NSApp.isHidden || window.isMiniaturized || !window.isVisible || !window.occlusionState.contains(.visible)
+    }
+
+    /// Whether nothing in the window or behind it would be cut short by
+    /// closing it now.
+    private func quiet(now: Date) -> Bool {
+        guard let store, store.nothingInProgress, window?.attachedSheet == nil,
+              settings?.isVisible != true, desk.readerSettings == nil, !desk.addingReader,
+              !Listener.shared.recording else { return false }
+        let config = SelfUpdate.configFolder(
+            environment: ProcessInfo.processInfo.environment,
+            home: FileManager.default.homeDirectoryForCurrentUser
+        )
+        return !SelfUpdate.queueIsClaimed(config: config, now: now)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// The app is its one window. Closing it with Settings still open would
+    /// leave Settings as the whole of the app, so Settings goes with it and
+    /// the app ends as it does with no Settings open.
+    func windowWillClose(_ notification: Notification) {
+        guard notification.object as? NSWindow === window else { return }
+        settings?.close()
+    }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
@@ -225,6 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationWillTerminate(_ notification: Notification) {
         polling.forEach { $0.cancel() }
         launch.stop()
+        Previews.clear()
     }
 
     // What the menus do.
@@ -247,7 +374,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func findApp(_ sender: Any?) {
+        // The field is the list's, so a page that is open gives way to it.
+        store.closeApp()
         store.place = .apps
+        window.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async {
             let search = self.window.toolbar?.items.compactMap { $0 as? NSSearchToolbarItem }.first
             search?.beginSearchInteraction()
@@ -259,11 +389,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             await store.refresh()
             switch store.place {
             case .reader: break
-            case .apps: await store.loadApps()
-            case .browser: await store.loadBrowsers()
-            case .send: await store.loadSend()
+            case .apps:
+                await store.loadStore()
+                await store.loadApps()
+            case .send:
+                await store.loadSend()
+                await store.loadBrowsers()
             }
         }
+    }
+
+    @objc func showSettings(_ sender: Any?) {
+        openSettings(on: nil)
+    }
+
+    /// Settings, on the pane that sets up browsers. Send to Kobo and the
+    /// end of an install both point at it.
+    @objc func showBrowserSettings(_ sender: Any?) {
+        openSettings(on: .browsers)
+    }
+
+    private func openSettings(on tab: SettingsWindow.Tab?) {
+        if let settings {
+            if let tab { SettingsWindow.show(tab, in: settings) }
+        } else {
+            let made = SettingsWindow.make(store: store, desk: desk, opening: tab ?? .general)
+            made.center()
+            made.setFrameAutosaveName("CobaltSettings")
+            settings = made
+        }
+        settings?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func showScope(_ sender: NSMenuItem) {
+        guard let scope = StoreScope(rawValue: sender.representedObject as? String ?? "") else { return }
+        store.closeApp()
+        store.place = .apps
+        desk.scope = scope
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Back from an app's page to the store, as the button in the toolbar
+    /// does.
+    @objc func goBack(_ sender: Any?) {
+        store.closeApp()
+    }
+
+    @objc func sendWaiting(_ sender: Any?) {
+        store.place = .send
+        Task { await store.sendQueue() }
+    }
+
+    @objc func updateAllApps(_ sender: Any?) {
+        store.place = .apps
+        let updates = store.storefront.updates
+        Task { await store.installApps(updates) }
+    }
+
+    @objc func getOpenApp(_ sender: Any?) {
+        guard let entry = openApp else { return }
+        Task { await store.installApps([entry.id]) }
+    }
+
+    @objc func removeOpenApp(_ sender: Any?) {
+        guard let entry = openApp else { return }
+        Questions.askToRemove(id: entry.id, title: entry.title, store: store)
+    }
+
+    /// The app whose page is open, which is the one the Apps menu acts on.
+    private var openApp: StoreEntry? {
+        guard store.place == .apps, let id = store.store.open else { return nil }
+        return store.storefront(unfiltered: id)
+    }
+
+    @objc func repairReader(_ sender: Any?) {
+        store.place = .reader
+        Task { await store.openRepairPlan() }
+    }
+
+    @objc func backUpReader(_ sender: Any?) {
+        store.place = .reader
+        Task { await store.backUpReader() }
+    }
+
+    @objc func addDictionary(_ sender: Any?) {
+        store.place = .reader
+        Questions.chooseDictionary(store: store)
+    }
+
+    @objc func addAnotherReader(_ sender: Any?) {
+        store.place = .reader
+        desk.addingReader = true
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func lookForReaders(_ sender: Any?) {
+        store.place = .reader
+        Task { await store.lookForReaders() }
     }
 
     @objc func installCobalt(_ sender: Any?) {
@@ -341,6 +563,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let reader = store.chosen.reader
         let readerBusy = store.running.contains { $0.kind == .reader } || store.reader.plan != nil
         let advice = reader.map { Advice.standing(of: $0, on: store.computer) }
+        // The reader whose apps can be changed now, on the cable or on
+        // Wi-Fi: writable, with nothing else being written to it.
+        let appsTarget = store.appsBusy || store.appsTarget?.plugged?.writable == false ? nil : store.appsTarget
         switch item.action {
         case #selector(showPlace(_:)):
             item.state = (item.representedObject as? String) == store.place.rawValue ? .on : .off
@@ -371,6 +596,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(chooseAnotherReader(_:)):
             if case .one(_, let among) = store.chosen { return working && !among.isEmpty && !readerBusy }
             return false
+        case #selector(showScope(_:)):
+            let chosen = store.place == .apps && store.store.open == nil && (item.representedObject as? String) == desk.scope.rawValue
+            item.state = chosen ? .on : .off
+            return working
+        case #selector(goBack(_:)):
+            return store.place == .apps && store.store.open != nil
+        case #selector(sendWaiting(_:)):
+            return working && store.send.info?.waiting.isEmpty == false && store.send.job?.running != true
+        case #selector(updateAllApps(_:)):
+            return working && appsTarget != nil && !store.storefront.updates.isEmpty
+        case #selector(getOpenApp(_:)):
+            let offer = openApp.map { StoreWords.offer(for: $0, target: store.storeTarget, hasCatalog: store.apps.catalog != nil) }
+            item.title = offer == .update ? "Update" : "Get"
+            return working && appsTarget != nil && (offer == .get || offer == .update)
+        case #selector(removeOpenApp(_:)):
+            return working && appsTarget != nil && openApp?.isInstalled == true
+        case #selector(repairReader(_:)):
+            return working && !readerBusy && reader?.writable == true && reader?.repair.contains(where: \.fixable) == true
+        case #selector(backUpReader(_:)):
+            // Reading only, so a reader mounted read-only can still be
+            // backed up.
+            return working && !readerBusy && reader?.cobalt != nil
+        case #selector(addDictionary(_:)):
+            return working && reader?.writable == true && reader?.cobalt != nil && store.dictionary.job?.running != true
+        case #selector(addAnotherReader(_:)):
+            return working && !readerBusy && !desk.addingReader
+        case #selector(lookForReaders(_:)):
+            return working && !readerBusy && store.canLookForReaders
         default:
             return true
         }
@@ -389,6 +642,8 @@ enum Menus {
         app.addItem(withTitle: "About Cobalt", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(item("Update This Computer…", #selector(AppDelegate.updateComputer(_:)), "", target: delegate))
         app.addItem(.separator())
+        app.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ",", target: delegate))
+        app.addItem(.separator())
         let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
         services.submenu = NSMenu(title: "Services")
         NSApp.servicesMenu = services.submenu
@@ -403,6 +658,7 @@ enum Menus {
         let file = menu("File", in: bar)
         file.addItem(item("Send File…", #selector(AppDelegate.sendFile(_:)), "o", target: delegate))
         file.addItem(item("Send Web Address…", #selector(AppDelegate.sendWebAddress(_:)), "l", target: delegate))
+        file.addItem(item("Send Waiting Items Now", #selector(AppDelegate.sendWaiting(_:)), "d", [.command, .shift], target: delegate))
         file.addItem(.separator())
         file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 
@@ -425,6 +681,7 @@ enum Menus {
             view.addItem(entry)
         }
         view.addItem(.separator())
+        view.addItem(item("Back", #selector(AppDelegate.goBack(_:)), "[", target: delegate))
         view.addItem(item("Check Again", #selector(AppDelegate.checkAgain(_:)), "r", target: delegate))
         view.addItem(.separator())
         view.addItem(item("Show Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]))
@@ -432,12 +689,33 @@ enum Menus {
 
         let reader = menu("Reader", in: bar)
         reader.addItem(item("Install Cobalt…", #selector(AppDelegate.installCobalt(_:)), "", target: delegate))
+        reader.addItem(item("Repair…", #selector(AppDelegate.repairReader(_:)), "", target: delegate))
         reader.addItem(item("Remove Cobalt…", #selector(AppDelegate.removeCobalt(_:)), "", target: delegate))
+        reader.addItem(.separator())
+        reader.addItem(item("Back Up Now", #selector(AppDelegate.backUpReader(_:)), "b", target: delegate))
+        reader.addItem(item("Add Dictionary…", #selector(AppDelegate.addDictionary(_:)), "", target: delegate))
         reader.addItem(.separator())
         reader.addItem(item("Eject", #selector(AppDelegate.ejectReader(_:)), "e", target: delegate))
         reader.addItem(item("Choose Another Reader", #selector(AppDelegate.chooseAnotherReader(_:)), "", target: delegate))
         reader.addItem(.separator())
+        reader.addItem(item("Look for Readers Again", #selector(AppDelegate.lookForReaders(_:)), "", target: delegate))
+        reader.addItem(item("Add Another Reader…", #selector(AppDelegate.addAnotherReader(_:)), "", target: delegate))
         reader.addItem(item("Check a Saved Reader…", #selector(AppDelegate.checkReader(_:)), "", target: delegate))
+
+        // What the Apps place does, in the order it is laid out: which
+        // apps are shown, all of the updates, then the one app whose page
+        // is open.
+        let apps = menu("Apps", in: bar)
+        for (index, scope) in StoreScope.allCases.enumerated() {
+            let entry = item(scope == .all ? "All Apps" : scope.title, #selector(AppDelegate.showScope(_:)), "\(index + 1)", [.command, .option], target: delegate)
+            entry.representedObject = scope.rawValue
+            apps.addItem(entry)
+        }
+        apps.addItem(.separator())
+        apps.addItem(item("Update All", #selector(AppDelegate.updateAllApps(_:)), "", target: delegate))
+        apps.addItem(.separator())
+        apps.addItem(item("Get", #selector(AppDelegate.getOpenApp(_:)), "", target: delegate))
+        apps.addItem(item("Remove…", #selector(AppDelegate.removeOpenApp(_:)), "", target: delegate))
 
         let window = menu("Window", in: bar)
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

@@ -340,7 +340,22 @@ impl State {
                 }
                 self.builder.push(Block::Heading { level, text });
             }
-            Inside::Code => self.builder.push(Block::Preformatted(text)),
+            // A fenced or indented block is a listing, and is marked as one
+            // so that it is set in a face its columns line up in.
+            Inside::Code => self.builder.push_rich(
+                Block::Preformatted(text.clone()),
+                crate::RichBlock {
+                    spans: vec![crate::InlineSpan {
+                        text,
+                        style: crate::InlineStyle::default(),
+                        formula: None,
+                    }],
+                    style: crate::BlockStyle {
+                        fixed_pitch: true,
+                        ..crate::BlockStyle::default()
+                    },
+                },
+            ),
             Inside::Item { ordered, depth } => {
                 // An item that brought a mark of its own, a task's box, is
                 // not given a bullet as well.
@@ -677,5 +692,23 @@ mod tests {
         ] {
             let _ = parse(source);
         }
+    }
+
+    #[test]
+    fn a_fenced_block_is_marked_to_be_set_in_fixed_pitch() {
+        let document = parse("Lay the first course.\n\n```\nfn lay() {\n    level();\n}\n```\n");
+        let listing = document
+            .blocks
+            .iter()
+            .position(|block| matches!(block, Block::Preformatted(_)))
+            .expect("the fenced block is a listing");
+        assert!(document
+            .rich
+            .get(&listing)
+            .is_some_and(|rich| rich.style.fixed_pitch));
+        assert!(!document
+            .rich
+            .get(&0)
+            .is_some_and(|rich| rich.style.fixed_pitch));
     }
 }

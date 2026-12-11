@@ -1,0 +1,577 @@
+import AppKit
+import CobaltKit
+import SwiftUI
+
+/// The dry run, shown before anything is written, with the one button that
+/// writes it.
+struct PlanPane: View {
+    @EnvironmentObject private var store: Companion
+    var reader: Reader
+    var plan: Plan
+    @State private var starting = false
+
+    private var release: String { plan.release ?? store.computer?.release ?? "" }
+
+    private var linking: Bool { !plan.undo && store.needsLinking(reader) }
+
+    private var title: String {
+        plan.undo ? "What removing Cobalt changes" : linking ? "What linking this computer changes" : "What installing Cobalt \(release) changes"
+    }
+
+    /// The button says what will happen in the words the reader's standing
+    /// was described in, so installing the same release again is not called
+    /// an update.
+    private var verb: String {
+        if plan.undo { return "Remove Cobalt" }
+        if linking { return "Link This Computer" }
+        guard reader.cobalt != nil else { return "Install Cobalt \(release)" }
+        return reader.standing == .current ? "Install Again" : "Update to \(release)"
+    }
+
+    var body: some View {
+        Flow(title, subtitle: reader.model) {
+            ReaderDrawing(model: reader.model, screen: screen(of: reader))
+        } content: {
+            // What it comes to, in the owner's words. The dry run's own
+            // lines name files and settings, and are there for whoever
+            // wants them and not in the way of whoever does not.
+            SaidView(blocks: FirstRun.plan(undo: plan.undo).map { .item($0) })
+            if !plan.undo {
+                Notice(FirstRun.localNetworkAhead)
+            }
+            if let untested = plan.untested, !untested.isEmpty {
+                Notice(Said.sentence(untested))
+            }
+            Folded(title: "Exactly what changes") {
+                PlanSteps(lines: plan.lines)
+            }
+            if !store.reader.error.isEmpty {
+                Notice(store.reader.error, kind: .caution)
+            }
+        } buttons: {
+            if starting {
+                ProgressView().controlSize(.small)
+            }
+            Button("Cancel", role: .cancel) { store.closePlan() }
+                .keyboardShortcut(.cancelAction)
+            Button(verb) {
+                starting = true
+                Task {
+                    await store.agreeToPlan()
+                    starting = false
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(starting)
+        }
+    }
+}
+
+/// A dry run's own lines, numbered, as the plan steps they are.
+private struct PlanSteps: View {
+    var lines: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                Marked("\(index + 1).") {
+                    Text(Said.planStep(line))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .font(.callout)
+    }
+}
+
+/// What repair found and what it would change, with the one button that
+/// changes it. Laid out as the install plan is, so it reads the same.
+struct RepairPane: View {
+    @EnvironmentObject private var store: Companion
+    var reader: Reader
+    var plan: RepairPlan
+    @State private var starting = false
+
+    var body: some View {
+        Flow("What repairing changes", subtitle: reader.model) {
+            ReaderDrawing(model: reader.model, screen: screen(of: reader))
+        } content: {
+            SaidView(blocks: plan.said.map { .item($0) })
+            Folded(title: "Exactly what changes") {
+                PlanSteps(lines: plan.lines)
+            }
+            if !store.reader.error.isEmpty {
+                Notice(store.reader.error, kind: .caution)
+            }
+        } buttons: {
+            if starting {
+                ProgressView().controlSize(.small)
+            }
+            Button("Cancel", role: .cancel) { store.closeRepairPlan() }
+                .keyboardShortcut(.cancelAction)
+            Button("Repair") {
+                starting = true
+                Task {
+                    await store.agreeToRepair()
+                    starting = false
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(starting || plan.lines.isEmpty)
+        }
+    }
+}
+
+/// A reader job: going, done, or failed with its reason.
+///
+/// What it said is led by the steps for the owner once it has got to them,
+/// with the report of what it did folded away beneath, so that somebody
+/// waiting to be told what to do with the reader is told first.
+struct JobPane: View {
+    @EnvironmentObject private var store: Companion
+    var job: FollowedJob
+
+    var body: some View {
+        // The clock is read through TimelineView so the count of seconds
+        // moves while nothing else in the record is changing.
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let scene = JobScene.scene(for: job, state: store.state, now: store.clock)
+            if let setup = job.setup, setup.stage != .failed, setup.stage != .unknown, !job.failed || setup.stage != .writing {
+                SetupPane(job: job, scene: scene, setup: setup)
+            } else {
+                Flow(scene.heading) {
+                    ReaderArt(volume: job.volume)
+                } content: {
+                    switch scene.phase {
+                    case .running: running(scene)
+                    case .done: done(scene)
+                    case .failed: failed(scene)
+                    }
+                } buttons: {
+                    switch scene.phase {
+                    case .running:
+                        EmptyView()
+                    case .done:
+                        if let folder = scene.backedUp {
+                            Button("Show in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
+                            }
+                        }
+                        Button("Done") { Task { await store.dismissReaderJob() } }
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                    case .failed:
+                        Button("Back") { Task { await store.dismissReaderJob() } }
+                            .keyboardShortcut(.cancelAction)
+                        if job.again != nil {
+                            Button("Try Again") { Task { await store.tryReaderJobAgain() } }
+                                .buttonStyle(.borderedProminent)
+                                .keyboardShortcut(.defaultAction)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func running(_ scene: JobScene) -> some View {
+        if let fraction = scene.fraction {
+            // A backup says how much it has copied, so its bar can.
+            ProgressView(value: fraction)
+                .progressViewStyle(.linear)
+                .accessibilityLabel(scene.heading)
+                .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
+        } else if scene.stages.isEmpty {
+            ProgressView()
+                .progressViewStyle(.linear)
+                .accessibilityLabel(scene.heading)
+        } else {
+            // Which of four things is happening, not a log of them, under
+            // a bar that says how many of them are behind.
+            ProgressView(value: Double(scene.stages.filter { $0.state == .done }.count), total: Double(scene.stages.count))
+                .progressViewStyle(.linear)
+                .accessibilityLabel(scene.heading)
+            StageList(stages: scene.stages)
+        }
+        Elapsed(scene.elapsed)
+        if !scene.waiting.isEmpty {
+            Prose(scene.waiting)
+        }
+        if !scene.pulled.isEmpty {
+            Notice(scene.pulled, kind: .caution)
+        }
+        if !scene.quiet.isEmpty {
+            Notice(scene.quiet)
+        }
+        if scene.turned, !scene.stages.isEmpty {
+            OnTheReader(corner: corner)
+        }
+        if !scene.said.isEmpty {
+            Folded(title: "Details") { SaidView(blocks: scene.said) }
+        }
+    }
+
+    private var corner: String? {
+        store.state?.readers.first { $0.volume == job.volume }?.menuCorner ?? store.lastMenuCorner
+    }
+
+    @ViewBuilder
+    private func done(_ scene: JobScene) -> some View {
+        if let reader = scene.connected {
+            // A reader still mounted after a finished job has not seen what
+            // was written to it, and pulling the cable now can lose the end
+            // of it.
+            Notice("The reader is still connected. Eject it before you unplug it.") {
+                if store.computer?.ejects == true {
+                    Button("Eject Now") { Task { await store.eject(volume: reader.volume) } }
+                        .disabled(store.reader.ejecting)
+                }
+            }
+        }
+        if !store.reader.notice.isEmpty {
+            Notice(store.reader.notice, kind: .done)
+        }
+        if !store.reader.error.isEmpty {
+            Notice(store.reader.error, kind: .caution)
+        }
+        if !scene.stages.isEmpty {
+            OnTheReader(corner: corner)
+        }
+        if !scene.said.isEmpty {
+            Folded(title: "Details") { SaidView(blocks: scene.said) }
+        }
+    }
+
+    @ViewBuilder
+    private func failed(_ scene: JobScene) -> some View {
+        Notice(scene.reason, detail: scene.aftermath, kind: .caution)
+        Folded(title: "Details") { SaidView(blocks: scene.next) }
+    }
+}
+
+/// The reader a job is working on, as it is now: plugged in and showing
+/// what it shows, or unplugged and on its own.
+struct ReaderArt: View {
+    @EnvironmentObject private var store: Companion
+    var volume: String?
+
+    var body: some View {
+        if let reader = store.state?.readers.first(where: { $0.volume == volume }) {
+            ReaderDrawing(model: reader.model, screen: screen(of: reader))
+        } else {
+            ReaderDrawing(model: "", screen: .blank, cabled: false)
+        }
+    }
+}
+
+/// What to do with the reader after an install, in the owner's words. A
+/// kobo command too old to report its stages still prints its own account
+/// of these steps; that stays behind the disclosure with the rest of what
+/// it said.
+private struct OnTheReader: View {
+    var corner: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Heading("On the reader")
+            SaidView(blocks: FirstRun.onTheReader(menuCorner: corner).enumerated().map { .step($0.offset + 1, $0.element) })
+        }
+        .padding(.top, 4)
+    }
+}
+
+/// The steps of a job as a list that advances: what is behind, what is
+/// happening, what is still to come.
+///
+/// Each step is marked the way the system marks the steps of an install: a
+/// tick when it is done, a spinner while it is going, an open ring while it
+/// waits its turn.
+struct StageList: View {
+    var stages: [JobScene.Stage]
+    /// False when the step the list has reached is the owner's to take. A
+    /// spinner there would say the computer was doing something.
+    var working = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(stages.enumerated()), id: \.offset) { index, stage in
+                HStack(alignment: .center, spacing: 8) {
+                    mark(stage.state)
+                        .frame(width: 16, height: 16)
+                    Text(stage.title)
+                        .foregroundStyle(stage.state == .waiting ? .secondary : .primary)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Step \(index + 1), \(stage.title), \(stage.state == .done ? "done" : stage.state == .current ? "in progress" : "not started")")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func mark(_ state: JobScene.Stage.State) -> some View {
+        switch state {
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.green)
+        case .current:
+            if working {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "arrow.right.circle.fill")
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(Color.accentColor)
+            }
+        case .waiting:
+            Image(systemName: "circle")
+                .foregroundStyle(.tertiary)
+        }
+    }
+}
+
+/// A first install from the moment Cobalt starts being copied to the
+/// moment the reader has been found on Wi-Fi and saved. One thing is on
+/// screen at a time, and it changes when the server says the last thing
+/// has happened; the owner is never left with something to type.
+struct SetupPane: View {
+    @EnvironmentObject private var store: Companion
+    var job: FollowedJob
+    var scene: JobScene
+    var setup: SetupProgress
+
+    private var mounted: Reader? {
+        store.state?.readers.first { $0.volume == job.volume }
+    }
+
+    private var heading: String {
+        switch setup.stage {
+        case .eject: return "Cobalt is on the reader."
+        case .finding, .securing: return "Finding the reader"
+        case .ready: return readyHeading
+        case .notFound: return "The reader was not found on Wi-Fi."
+        case .several: return "More than one reader answered."
+        case .noNetwork: return "This computer is not on a network."
+        default: return scene.heading
+        }
+    }
+
+    /// A reader the owner named is called by that name. One saved under
+    /// the name every first reader gets is "kobo", which is no name at all
+    /// at the head of a sentence.
+    private var readyHeading: String {
+        guard let name = setup.savedAs, name.lowercased() != "kobo" else {
+            return "Your Kobo is ready."
+        }
+        return "\(name) is ready."
+    }
+
+    var body: some View {
+        if setup.stage == .ready {
+            ready
+        } else if setup.stage == .several || setup.stage == .noNetwork {
+            // One thing is wrong and there is one thing to do about it, so
+            // it is said under the heading and the button is under that.
+            Page(width: 520) {
+                Masthead(heading, message: FirstRun.notFoundCauses(setup.stage).first ?? "") {
+                    ReaderDrawing(model: "", screen: .blank, present: false)
+                } actions: {
+                    LookAgainButtons(stage: setup.stage)
+                }
+                .padding(.top, 28)
+                VStack(alignment: .leading, spacing: 16) {
+                    notes
+                    if !store.reader.error.isEmpty {
+                        Notice(store.reader.error, kind: .caution)
+                    }
+                    details
+                }
+                .padding(.horizontal, Metrics.margin)
+                .padding(.top, 22)
+            }
+        } else {
+            Flow(heading) {
+                if setup.stage == .notFound {
+                    ReaderDrawing(model: "", screen: .blank, present: false)
+                } else {
+                    ReaderArt(volume: job.volume)
+                }
+            } content: {
+                if !scene.stages.isEmpty {
+                    StageList(stages: scene.stages, working: job.running)
+                }
+                notes
+                switch setup.stage {
+                case .eject:
+                    if mounted != nil {
+                        Prose(store.computer?.ejects == true ? "Eject the reader, then unplug it." : "Eject the reader in the Finder, then unplug it.")
+                    }
+                case .finding:
+                    finding
+                case .notFound:
+                    LookAgainCauses(stage: setup.stage)
+                default:
+                    Elapsed(scene.elapsed)
+                    if !scene.waiting.isEmpty { Prose(scene.waiting) }
+                    if !scene.pulled.isEmpty { Notice(scene.pulled, kind: .caution) }
+                    if !scene.quiet.isEmpty { Notice(scene.quiet) }
+                }
+                if !store.reader.error.isEmpty, setup.stage == .eject {
+                    Notice(store.reader.error, kind: .caution)
+                }
+                details
+            } buttons: {
+                switch setup.stage {
+                case .eject:
+                    if let reader = mounted {
+                        if store.computer?.ejects == true {
+                            Button("Eject") { Task { await store.ejectThenLook(volume: reader.volume) } }
+                                .buttonStyle(.borderedProminent)
+                                .keyboardShortcut(.defaultAction)
+                                .disabled(store.reader.ejecting)
+                        }
+                    } else {
+                        Button("Look for the Reader") { Task { await store.lookAgain() } }
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                    }
+                case .notFound:
+                    LookAgainButtons(stage: setup.stage)
+                default:
+                    EmptyView()
+                }
+            }
+        }
+    }
+
+    /// What did not go as planned and did not stop it, in the server's own
+    /// sentences, before anything is offered.
+    private var notes: some View {
+        ForEach(setup.notes, id: \.self) { note in
+            Notice(note)
+        }
+    }
+
+    @ViewBuilder
+    private var details: some View {
+        if !scene.said.isEmpty {
+            Folded(title: "Details") { SaidView(blocks: scene.said) }
+        }
+    }
+
+    @ViewBuilder
+    private var finding: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ProgressView(value: Double(min(setup.waited, setup.limit)), total: Double(max(setup.limit, 1)))
+                .accessibilityLabel("Looking for the reader")
+            Text("\(Said.elapsed(TimeInterval(setup.waited))) of \(Said.elapsed(TimeInterval(setup.limit)))")
+                .font(.callout)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        OnTheReader(corner: store.state?.readers.first?.menuCorner ?? store.lastMenuCorner)
+        if setup.waited * 2 >= setup.limit {
+            // Half the time has gone. What is most often missing is said
+            // while there is still time to do it.
+            Notice("It has not answered yet. It has to be awake, on the same Wi-Fi as this computer, and showing Cobalt.")
+        }
+    }
+
+    /// The end of the path: the reader, that it is ready, and the three
+    /// things most people do next, each a row that goes there.
+    private var ready: some View {
+        Page(width: 520) {
+            Masthead(readyHeading) {
+                ReaderDrawing(model: "", screen: .cobalt(store.computer?.release ?? ""), cabled: false)
+            }
+            .padding(.top, 28)
+            .padding(.bottom, 4)
+            Sections {
+                if setup.secured == false || !setup.notes.isEmpty {
+                    Section {
+                        notes
+                        if setup.secured == false {
+                            Notice("This computer could not confirm that it is the only one allowed to manage the reader.", kind: .caution)
+                        }
+                    }
+                }
+                Section("Next") {
+                    way("Add Apps", "square.grid.2x2") { leave(for: .apps) }
+                    way("Add Send to Kobo to a Browser", "globe") {
+                        leave(for: .send)
+                        NSApp.sendAction(#selector(AppDelegate.showBrowserSettings(_:)), to: nil, from: nil)
+                    }
+                    way("Send an Article or a Book", "paperplane") { leave(for: .send) }
+                }
+                if !scene.said.isEmpty {
+                    Section {
+                        details
+                    }
+                }
+            }
+            HStack {
+                Spacer(minLength: 0)
+                Button("Done") { Task { await store.dismissReaderJob() } }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, Metrics.margin)
+            .padding(.bottom, 12)
+        }
+    }
+
+    /// A row that goes somewhere, with the arrow at its end that says so.
+    private func way(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Label(title, systemImage: symbol)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func leave(for place: Place) {
+        Task {
+            await store.dismissReaderJob()
+            store.place = place
+        }
+    }
+}
+
+/// Why the reader was not found.
+struct LookAgainCauses: View {
+    @EnvironmentObject private var store: Companion
+    var stage: SetupStage
+
+    var body: some View {
+        SaidView(blocks: FirstRun.notFoundCauses(stage).map { .item($0) })
+        if !store.reader.error.isEmpty {
+            Notice(store.reader.error, kind: .caution)
+        }
+    }
+}
+
+/// The one thing to do about a reader that was not found, and the way into
+/// System Settings beside it when the system may be what is in the way.
+struct LookAgainButtons: View {
+    @EnvironmentObject private var store: Companion
+    var stage: SetupStage
+
+    var body: some View {
+        if stage == .notFound {
+            Button("Open Local Network Settings") { NSWorkspace.shared.open(Privacy.localNetwork(origin: store.origin).settings) }
+        }
+        Button("Scan Again") { Task { await store.lookAgain() } }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+    }
+}

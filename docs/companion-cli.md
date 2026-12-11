@@ -35,7 +35,7 @@ type them. See [The companion window](#the-companion-window).
 
 ## The companion window
 
-`kobo ui` opens Cobalt in a window with four places:
+`kobo ui` opens Cobalt in a window. It does four things:
 
 - **Reader** walks a new reader in, one step at a time: plug it in, tap
   Connect, read what installing changes, install, unplug, finish on the
@@ -47,12 +47,12 @@ type them. See [The companion window](#the-companion-window).
   model and firmware, the Cobalt on it and the release this computer would
   install, and offers to update or remove it. Readers saved on this computer
   are listed by name and can be renamed or forgotten.
-- **Apps** is a store. Every app is shown by a picture of its first screen
-  under the group the website lists it in, with what is on the reader first.
-  An app opens to a page with its pictures, what it does, its version and
-  size, what it needs, the access it asks for, what changed and its setup
-  steps, and installs, updates or removes it over the cable. The store can be
-  read with no reader plugged in.
+- **Apps** is a store. Every app is listed by a picture of its first screen,
+  its name and what it is for, under the group the website lists it in, with
+  updates and what is on the reader first. An app opens to a page with its
+  pictures, what it does, its version and size, what it needs, the access it
+  asks for, what changed and its setup steps, and installs, updates or
+  removes it over the cable. The store can be read with no reader plugged in.
 - **Browser** sets up Send to Kobo for each browser found on this computer
   and shows the one step left to take in the browser itself.
 - **Send** sends a file or a web article to the saved reader. A book or an
@@ -62,18 +62,28 @@ type them. See [The companion window](#the-companion-window).
   window is open, and with the window closed once Keep sending when Cobalt is
   closed is switched on.
 
-These are the four places in the Mac app, and an app's page, with sample
-data:
+On the page a browser shows, those are four places. The Mac app has three in
+its sidebar: the reader, by its model name while one is plugged in, **Apps**
+and **Send to Kobo**. What is set once is in its Settings window instead
+(Cobalt > Settings, or Command-comma): **Browsers** is what Browser does,
+and **General** has Keep sending when Cobalt is closed. Send to Kobo lists
+each browser with where it stands and a button that opens that pane.
 
-![The Reader place: a Kobo Clara BW with its firmware, the Cobalt on it, free space, and two saved readers](media/desktop/mac-reader.png)
+These are the Mac app's places and an app's page, with sample data:
 
-![The Apps place: the apps on the reader, each by a picture of its first screen](media/desktop/mac-apps.png)
+![The reader's page: a Kobo Clara BW with its firmware, the Cobalt on it, the last backup, free space and the Keep Wi-Fi on switch](media/desktop/mac-reader-1600w.webp)
 
-![An app's page: Chess, with its first screen, what it does, its version and size, what it needs and an Install button](media/desktop/mac-app-page.png)
+![What installing Cobalt changes, said before anything is written, with Cancel and Install](media/desktop/mac-install-1600w.webp)
 
-![The Browser place: Chrome and Safari set up for Send to Kobo, Firefox not yet](media/desktop/mac-browser.png)
+![The Apps place: updates first, then the apps on the reader, then every Store app by group](media/desktop/mac-store-1600w.webp)
 
-![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send.png)
+![An app's Store page: Lichess, with its screens, what it does, what is new and its version and size](media/desktop/mac-store-lichess-1600w.webp)
+
+![The Send place: a comic on its way to the reader, a field for a web article, and an article and two books waiting for the reader](media/desktop/mac-send-1600w.webp)
+
+![Send with the browsers below it: Chrome one step from set up, Firefox not set up, Safari set up](media/desktop/mac-send-browsers-1600w.webp)
+
+![Recently sent: an article that could not be read, two that landed, and a book](media/desktop/mac-send-history-1600w.webp)
 
 The window says what it finds when things are not as expected: a reader that
 is plugged in but has not been told to connect, a drive macOS will not let
@@ -82,7 +92,11 @@ cannot be reached, a reader unplugged in the middle of an install.
 
 On a Mac the window is the Cobalt app. The installer puts it in the same
 folder as the `kobo` binary, which is the only place `kobo ui` looks for it,
-and opening the app from the Dock starts `kobo ui` for itself. A Mac that
+and a copy in Applications (`/Applications`, or `~/Applications` when that
+is not writable), which every install and update replaces with the current
+release's app. Opening the app from Applications or the Dock starts
+`kobo ui` for itself. The installer never replaces a `Cobalt.app` in
+Applications that it did not put there. A Mac that
 was updated from a release older than the app has the command and not yet
 the app: `kobo ui` opens the page and says so, and `kobo update` adds the
 app. From a source checkout, `tools/build-macos-shell.sh` builds it.
@@ -113,8 +127,9 @@ running that command:
 | Install, update or remove Cobalt on a plugged-in reader | `kobo setup`, `kobo setup --undo` |
 | Find the reader on Wi-Fi after installing | `kobo pair` |
 | List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
+| Find saved readers on this Wi-Fi after an address change, with each one's battery level | `kobo readers find` |
 | Eject the reader | `kobo readers eject` |
-| See, install, update and remove apps over the cable | `kobo apps installed`, `available`, `install APP...`, `remove APP` |
+| See, install, update and remove apps, over the cable or on Wi-Fi | `kobo apps installed`, `available`, `install APP...`, `remove APP`, each with `--reader NAME` on Wi-Fi |
 | Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |
 | Set up Send to Kobo in a browser, or take it out | `kobo clip install --browser NAME`, `kobo clip uninstall` |
 | Send a file | `kobo send FILE` |
@@ -128,15 +143,37 @@ running that command:
 | Update Cobalt on this computer (Mac app) | `kobo update` |
 | Check that a saved reader answers over Wi-Fi (Mac app) | `kobo wait --reader NAME --timeout 20` |
 | Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
+| See which apps a reader has over Wi-Fi, for the app panels (Mac app) | `kobo apps installed --reader NAME --json` |
+| Frame panel: list, send and remove photos (Mac app) | `kobo frame ls`, `push FOLDER --fit crop --album NAME`, `rm ID` |
+| Music Stand panel: list, send and remove scores (Mac app) | `kobo musicstand ls`, `push FILE...`, `rm ID` |
+| Music Stand panel: make a score from a recording (Mac app) | `kobo musicstand score RECORDING --title TITLE --band --part PART` |
+| Music Stand panel: set up or remove the models that hear notes (Mac app) | `kobo musicstand models status`, `install --band`, `remove` |
+| Vault panel: find notes folders, compare, send and list notes (Mac app) | `kobo vault find`, `plan FOLDER`, `push FOLDER --exclude NAME`, `ls` |
+| Flashcards panel: import a deck (Mac app) | `kobo send DECK.apkg` |
+| Birds panel: listen to a station, see how it goes, stop (Mac app) | `kobo birds listen --source URL`, `status`, `stop` |
+| Sync panel: choose folders, start, pause, resume, stop (Mac app) | `kobo sync setup FOLDER --folder vault`, `run`, `status`, `pause`, `resume`, `stop` |
+| Reader settings: sleep (Mac app) | `kobo sleep status`, `kobo sleep stay on`, `kobo sleep after MINUTES` |
+| Reader settings: sleep wallpaper (Mac app) | `kobo wallpaper ls`, `choose NAME`, `add FILE`, `rm NAME`, `border on`, `logo top`, `get NAME --out FILE` |
+| Reader settings: backup (Mac app) | `kobo backup last`, `kobo backup`, `kobo restore --yes`, `kobo repair --yes` |
+| Reader settings: updates (Mac app) | `kobo updates status`, `kobo updates notes`, `kobo updates cobalt off`, `apps on`, `channel beta` |
+| Reader settings: time zone (Mac app) | `kobo timezone list`, `status`, `set ZONE`, `clear` |
 
-The five marked Mac app are in the Mac app's menus, its Reader place and its app pages.
-The page a browser shows does not have them yet.
+The ones marked Mac app are in the Mac app's menus, its Reader place, its
+app pages, the panels listed under the reader's name in its sidebar and the
+Reader pane of its Settings. The page a browser shows does not have them yet.
+
+A panel is listed only for an app the reader has. The window asks the reader
+which apps it has with `kobo apps installed` over Wi-Fi, reads them off the
+cable when it is plugged in, and remembers the answer, so the panels are
+there while the reader is asleep. Light, warmth and the radios stay on the
+reader: they have no stored setting for a computer to change.
 
 `kobo COMMAND --help` describes each one, and `kobo help` lists them all.
 
-## Apps on a reader over USB
+## Apps on a reader, plugged in or on Wi-Fi
 
-With the reader plugged in and **Connect** chosen on its screen:
+With the reader plugged in and **Connect** chosen on its screen, or on Wi-Fi
+with Cobalt open:
 
 - `kobo apps installed` lists the apps on the reader. It needs no network.
 - `kobo apps available` fetches the signed catalog for the channel the
@@ -155,6 +192,14 @@ the command has finished, and `--json` prints one JSON object in the
 versioned envelope `kobo devices --json` uses. Cobalt must already be on the
 reader; `kobo setup` installs it. Eject the reader before unplugging it, so
 the change is fully written.
+
+`--reader NAME` or `--device IP` asks a reader on Wi-Fi instead, and with
+nothing plugged in the reader `kobo setup` or `kobo pair` saved is asked. The
+computer sends only the verb and the app's id, over the same SSH login sending
+a book uses. The reader fetches the signed catalog for its own channel and
+checks it, and each package, with the Store it already has, so what it refuses
+over Wi-Fi is what its Store would refuse. A reader whose Cobalt is too old to
+be asked this way says so, and `kobo apps installed` still lists its apps.
 
 ## Which reader a command goes to
 
@@ -275,8 +320,8 @@ the card refuses, such as `?` or `:`, is saved without them.
 browser's reader mode shows it, and sends it to your Kobo: the text,
 headings, lists, quotes, code, tables, and figures with their captions,
 without the menus, advertisements, share buttons, cookie notices and lists
-of other stories. The first page names the site, the author and the date,
-and gives the page's address.
+of other stories. The story starts on the first page, under its headline
+with the site, the author and the date, and ends with the page's address.
 
 For a page you saved from the browser, such as one you had to sign in to
 read, give the file and the address it came from:
@@ -323,7 +368,8 @@ one click or with Alt+Shift+K, and adds Send page to Kobo, Send link to Kobo
 and Send selection to Kobo to the right-click menu. The extension sends the
 page as you see it, so a page you signed in to read clips as it reads, and a
 notification says Sending to your Kobo, then Landed on your Kobo or Waiting
-for your Kobo. A browser may keep the button in its extensions menu until
+for your Kobo. The toolbar button shows the same with a mark and its
+tooltip, for when the browser's notifications are off. A browser may keep the button in its extensions menu until
 you pin it, and its shortcuts page is where to change the keys.
 
 Install writes the small manifest each browser reads to find `kobo` (in your
@@ -331,7 +377,10 @@ own profile folders, or under `HKEY_CURRENT_USER` on Windows) and copies the
 extension to `~/.config/kobo/clip/extension`, then says the one step left:
 
 - Chrome, Edge, Brave and Chromium: open the browser's extensions page, turn
-  on Developer mode, choose Load unpacked and pick that folder.
+  on Developer mode, choose Load unpacked and pick that folder. The picker
+  hides `.config`: press Cmd+Shift+G on a Mac, or Ctrl+L on Linux, and paste
+  the folder's path. Once the extension is loaded it says hello to `kobo`,
+  and the Cobalt window stops saying there is a step left.
 - Firefox: open `about:debugging#/runtime/this-firefox`, choose Load
   Temporary Add-on and pick `manifest.json` in that folder. Firefox forgets
   it when it restarts, so load it again after a restart.
@@ -416,7 +465,7 @@ unless you name another target.
 | [Fieldbook](../apps/fieldbook/README.md) | `kobo fieldbook new`, `inspect`, `photos`, `push`, `ls`, `export` | Prepares field packs and fetches checklists |
 | [Flashcards](../apps/flashcards/README.md) | `kobo flashcards import`, `verify`, `preview`, `push`, `stage`, `status`, `export-review-log` | Converts Anki packages and sends them over Wi-Fi or USB |
 | [Frame](../apps/frame/README.md) | `kobo frame preview`, `init`, `plan`, `push`, `restore`, `ls`, `rm` | Prepares and sends photo albums |
-| [Music Stand](../apps/musicstand/README.md) | `kobo musicstand init`, `plan`, `push`, `ls`, `rm` | Sends scores from PDF or images |
+| [Music Stand](../apps/musicstand/README.md) | `kobo musicstand init`, `plan`, `push`, `ls`, `rm`, `score`, `models` | Sends scores from PDF or images, and writes scores from recordings |
 | [Needles](../apps/needles/README.md) | `kobo needles setup`, `converter`, `preview`, `prepare`, `push` | Converts and sends knitting patterns |
 | [Nonograms](../apps/nonograms/README.md) | `kobo nonograms preview`, `push` | Turns photos into puzzles |
 | [Panels](../apps/panels/README.md) | `kobo panels inspect`, `preview`, `push` | Checks and sends CBZ comics |

@@ -76,6 +76,9 @@ pub struct Asked {
     pub selection: Option<String>,
 }
 
+/// What a selection ask with nothing in it is answered with.
+pub const NOTHING_SELECTED: &str = "Nothing was selected, so nothing was sent.";
+
 /// Reads an ask.
 ///
 /// # Errors
@@ -95,11 +98,19 @@ pub fn asked(bytes: &[u8]) -> Result<Asked, String> {
     if !kobo_article::address::is_web_address(&url) {
         return Err("Only web pages can be sent to your Kobo.".to_owned());
     }
+    let selection = text("selection");
+    // An ask for a selection that carries none would otherwise be taken for
+    // the page or the link, and the owner who chose two paragraphs would
+    // get the whole article. An extension from before asks said what they
+    // were sends no kind, and is read as it always was.
+    if text("kind").as_deref() == Some("selection") && selection.is_none() {
+        return Err(NOTHING_SELECTED.to_owned());
+    }
     Ok(Asked {
         url,
         title: text("title"),
         html: text("html"),
-        selection: text("selection"),
+        selection,
     })
 }
 
@@ -159,13 +170,31 @@ pub fn done(outcome: &str, title: &str, message: &str) -> String {
 
 /// Serves the browser until it closes the connection.
 ///
+/// Before anything else it notes that the extension got through, which is
+/// how the companion knows the extension was loaded at all: see
+/// [`super::clip_install::record_contact`]. The browser passes the caller's
+/// origin after the verb.
+///
 /// # Errors
 ///
 /// Only when the browser's side of the pipe fails.
 pub fn run() -> Result<(), String> {
+    let arguments: Vec<String> = std::env::args()
+        .skip_while(|word| word != "native-host")
+        .skip(1)
+        .collect();
+    let _ = super::clip_install::record_contact(
+        &delivery::config_root(),
+        &arguments,
+        super::clip_install::caller(),
+    );
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     while let Some(bytes) = read_message(&mut input)? {
+        if let Some(reply) = greeting(&bytes) {
+            write_message(&mut output, &reply)?;
+            continue;
+        }
         let reply = handle(&bytes, &mut |text| {
             let _ = write_message(&mut output, &progress(text));
         });
@@ -174,19 +203,37 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
+/// The answer to the extension's hello, or `None` for anything else.
+///
+/// The extension says hello when it is loaded and when the browser starts,
+/// only so that the host runs and leaves its mark. It is answered so the
+/// extension can close the connection, and nothing is made or sent.
+pub(crate) fn greeting(bytes: &[u8]) -> Option<String> {
+    let value = kobo_json::parse(std::str::from_utf8(bytes).ok()?).ok()?;
+    (value.get("type").and_then(kobo_json::Value::as_str) == Some("hello")).then(|| {
+        kobo_json::ObjectBuilder::new()
+            .set("type", "hello")
+            .build()
+            .to_json()
+    })
+}
+
 fn handle(bytes: &[u8], say: &mut dyn FnMut(&str)) -> String {
     handle_with(
         bytes,
         say,
         |asked| {
-            let clipping = super::clip::make(&source_of(asked), &super::clip::reader_options())?;
-            Ok(super::clip::article_of(&clipping))
+            let source = source_of(asked);
+            let clipping = super::clip::make(&source, &super::clip::reader_options())
+                .inspect_err(|why| super::clip::note_failed(&source, why))?;
+            Ok(super::clip::article_of(&clipping, Some(source.page())))
         },
         |article| {
             delivery::send_now(
                 &delivery::queue_folder(),
                 article,
                 super::clip::reader_for(&super::targets::TargetArgs::default()),
+                None,
             )
         },
     )
@@ -212,11 +259,15 @@ pub(crate) fn handle_with(
     };
     say("Sending to your Kobo");
     match send(&article) {
-        Ok(delivery::Landing::Landed { already, .. }) => done(
+        Ok(delivery::Landing::Landed {
+            already, updated, ..
+        }) => done(
             "landed",
             &article.title,
             &if already {
                 format!("Already on your Kobo: {}", article.title)
+            } else if updated {
+                format!("Updated on your Kobo: {}", article.title)
             } else {
                 format!("Landed on your Kobo: {}", article.title)
             },
@@ -236,6 +287,19 @@ pub(crate) fn handle_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hello_is_answered_with_a_hello_and_a_page_is_not_taken_for_one() {
+        assert_eq!(
+            greeting(br#"{"type":"hello"}"#).as_deref(),
+            Some(r#"{"type":"hello"}"#)
+        );
+        assert_eq!(
+            greeting(br#"{"url":"https://example.org/","title":"hello"}"#),
+            None
+        );
+        assert_eq!(greeting(b"not json"), None);
+    }
 
     fn framed(json: &str) -> Vec<u8> {
         let mut bytes = u32::try_from(json.len())
@@ -323,6 +387,7 @@ mod tests {
             site: None,
             file_name: "Tides.epub".to_owned(),
             epub: Vec::new(),
+            url: None,
         }
     }
 
@@ -350,6 +415,7 @@ mod tests {
                     reader: "the reader".to_owned(),
                     also: 0,
                     already: false,
+                    updated: false,
                 })
             },
         );
@@ -396,5 +462,28 @@ mod tests {
                 "This page has no article on it.".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn a_selection_ask_with_nothing_selected_is_refused_and_never_fetches_the_page() {
+        let empty =
+            br#"{"kind":"selection","url":"https://a.example/x","title":"X","selection":"  "}"#;
+        assert_eq!(asked(empty), Err(NOTHING_SELECTED.to_owned()));
+        let answer = handle_with(
+            br#"{"kind":"selection","url":"https://a.example/x","title":"X"}"#,
+            &mut |_| {},
+            |_| panic!("nothing is made from a selection that is not there"),
+            |_| panic!("nothing is sent"),
+        );
+        assert_eq!(
+            reply(&answer),
+            ("failed".to_owned(), NOTHING_SELECTED.to_owned())
+        );
+        let older = asked(br#"{"url":"https://a.example/x","title":"X"}"#)
+            .expect("an older extension's ask is read as it always was");
+        assert!(matches!(
+            source_of(&older),
+            super::super::clip::Source::Address(_)
+        ));
     }
 }

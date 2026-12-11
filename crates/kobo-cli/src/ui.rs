@@ -51,6 +51,7 @@
 //! [`server`], and each has a test that sees it refuse.
 
 mod api;
+mod companions;
 // The saved readers are renamed and forgotten by the same functions from
 // `kobo readers` as from the window, so the two cannot come to differ.
 pub(crate) mod arrival;
@@ -496,20 +497,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_session_reaches_the_app_on_its_input_and_never_on_its_command_line() {
-        use std::os::unix::fs::PermissionsExt as _;
         let folder = std::env::temp_dir().join(format!("kobo-ui-handoff-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("folder");
         // A stand-in for the app: it records how it was started and what it
         // was sent, the way the app reads them.
         let app = folder.join("app");
-        std::fs::write(
+        crate::test_programs::write(
             &app,
-            "#!/bin/sh\necho \"args:$*\" > \"$0.saw\"\necho \"told:$COBALT_UI_HANDOFF\" >> \"$0.saw\"\n\
+            b"#!/bin/sh\necho \"args:$*\" > \"$0.saw\"\necho \"told:$COBALT_UI_HANDOFF\" >> \"$0.saw\"\n\
              cat >> \"$0.saw\"\n",
+            0o755,
         )
         .expect("stand-in");
-        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).expect("executable");
         let mut child = open_window(&app, "{\"token\":\"secret\"}").expect("started");
         child.wait().expect("the stand-in ends when its input does");
         let saw = std::fs::read_to_string(folder.join("app.saw")).expect("what it saw");

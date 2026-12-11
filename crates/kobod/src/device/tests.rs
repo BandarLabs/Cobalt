@@ -362,6 +362,7 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         tasks: TaskRunner::simulated(root.join("data")),
         declared: kobo_policy::Declared::all(),
         shells: kobo_shell::Shells::new(&[]),
+        held_answers: super::HeldAnswers::default(),
         screen: None,
         pictures: super::PictureCache::default(),
         fonts: kobod::fonts::FontOwner::default(),
@@ -371,8 +372,12 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         started: std::time::Instant::now(),
         used: std::time::Instant::now(),
         typing: None,
+        asking_awake: None,
         listening: false,
         watching_hold: false,
+        label: None,
+        preview: None,
+        redrawn: false,
     }];
     let mut power = kobod::power::Power::default();
     apps[0].protocol = kobod::power::MIN_APP_PROTOCOL - 1;
@@ -509,6 +514,7 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         tasks: TaskRunner::simulated(root.join("data")),
         declared: kobo_policy::Declared::all(),
         shells: kobo_shell::Shells::new(&[]),
+        held_answers: super::HeldAnswers::default(),
         screen: None,
         pictures: super::PictureCache::default(),
         fonts: kobod::fonts::FontOwner::default(),
@@ -518,8 +524,12 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         started: std::time::Instant::now(),
         used: std::time::Instant::now(),
         typing: None,
+        asking_awake: None,
         listening: false,
         watching_hold: false,
+        label: None,
+        preview: None,
+        redrawn: false,
     };
     (hosted, client, root)
 }
@@ -1921,4 +1931,283 @@ fn a_calibration_screen_draws_its_one_dot_where_the_tap_is_expected() {
             "nothing crowds it"
         );
     }
+}
+
+/// The list of open applications names each one as the launcher does where
+/// the runtime knows that name, and the launcher itself as the place it is.
+#[test]
+fn open_applications_are_listed_under_the_names_their_owner_knows_them_by() {
+    let (mut launcher, _launcher_end, launcher_root) = hosted_peer(kobo_protocol::VERSION);
+    launcher.name = "launcher".into();
+    let home = launcher.path.clone();
+    let (mut labelled, _labelled_end, labelled_root) = hosted_peer(kobo_protocol::VERSION);
+    labelled.id = 2;
+    labelled.label = Some("Things to do".into());
+    let (mut titled, _titled_end, titled_root) = hosted_peer(kobo_protocol::VERSION);
+    titled.id = 3;
+    titled.name = "almanac".into();
+    let mut screen = kobo_ui::Screen::new(1, Vec::new());
+    screen.top_bar = Some(kobo_ui::TopBar::new(kobo_ui::NodeId(1), "Almanac"));
+    titled.screen = Some(screen);
+
+    let listed = super::running(&[launcher, labelled, titled], &home);
+
+    assert_eq!(
+        listed
+            .iter()
+            .map(|app| (app.id, app.title.as_str(), app.home))
+            .collect::<Vec<_>>(),
+        [
+            (1, kobod::switcher::HOME, true),
+            (2, "Things to do", false),
+            (3, "Almanac", false)
+        ]
+    );
+    for root in [launcher_root, labelled_root, titled_root] {
+        let _ignored = std::fs::remove_dir_all(root);
+    }
+}
+
+/// An application that has painted nothing has nothing of its own on the
+/// surface, so no picture is taken of whatever was there before it. Once it
+/// has, the picture is a quarter of the panel each way and is the current
+/// one.
+#[test]
+fn a_picture_is_taken_only_of_an_application_that_has_drawn() {
+    let (mut app, _end, root) = hosted_peer(kobo_protocol::VERSION);
+    let surface = kobo_ui::Surface::new(1072, 1448);
+    app.redrawn = true;
+
+    assert!(super::picture_of(&mut app, &surface).is_none());
+    assert!(app.preview.is_none());
+    assert!(app.redrawn);
+
+    app.painted = 1;
+    let picture = super::picture_of(&mut app, &surface).expect("a picture");
+    assert_eq!(picture.size(), (268, 362));
+    assert!(app
+        .preview
+        .as_ref()
+        .is_some_and(|kept| Arc::ptr_eq(kept, &picture)));
+    assert!(!app.redrawn);
+    let _ignored = std::fs::remove_dir_all(root);
+}
+
+/// A control under a finger is drawn inverted on the surface. A key that
+/// changes what is on the panel while the finger is still down takes the
+/// mark off first, so it is neither in the picture nor undone later onto a
+/// different screen.
+#[test]
+fn a_finger_still_down_leaves_no_mark_when_a_key_changes_the_screen() {
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let untouched = kobo_ui::Surface::new(1072, 1448);
+    let mut surface = kobo_ui::Surface::new(1072, 1448);
+    let rect = kobo_ui::Rect {
+        x: 100,
+        y: 200,
+        width: 300,
+        height: 120,
+    };
+    surface.invert_press(rect, &metrics);
+    assert_ne!(surface.pixels, untouched.pixels);
+    let mut pressed = Some((rect, metrics, super::FeedbackKind::Control));
+
+    super::lift_press(&mut pressed, &mut surface);
+
+    assert!(pressed.is_none());
+    assert_eq!(surface.pixels, untouched.pixels);
+    super::lift_press(&mut pressed, &mut surface);
+    assert_eq!(surface.pixels, untouched.pixels);
+}
+
+/// A reader that would be handed back stays in Cobalt while it is left alone
+/// on a charger, and one whose owner presses the power button goes whatever
+/// it is plugged into.
+#[test]
+fn the_power_button_is_not_held_off_by_a_charger_a_cable_or_an_open_shell() {
+    let plugged = kobo_hal::power_source::Observation {
+        external: Some(true),
+        usb: Some(true),
+    };
+    assert_eq!(
+        held_off_by(plugged, true, Asker::IdleHandsBack),
+        (true, true, true)
+    );
+    assert_eq!(
+        held_off_by(plugged, true, Asker::Owner),
+        (false, false, false)
+    );
+
+    // A supply that cannot be read still counts as a charger for a reader
+    // nobody is touching, as it did before.
+    let unknown = kobo_hal::power_source::Observation::default();
+    assert_eq!(
+        held_off_by(unknown, false, Asker::IdleHandsBack),
+        (true, false, false)
+    );
+    let unplugged = kobo_hal::power_source::Observation {
+        external: Some(false),
+        usb: Some(false),
+    };
+    assert_eq!(
+        held_off_by(unplugged, false, Asker::IdleHandsBack),
+        (false, false, false)
+    );
+}
+
+/// A reader that sleeps where it is only rests on a cable, so the idle timer
+/// puts one left on its charger to rest as it would one on its battery. Only
+/// an open shell, somebody working on it from elsewhere, holds that up.
+#[test]
+fn a_reader_left_on_its_charger_rests_when_it_sleeps_in_place() {
+    let plugged = kobo_hal::power_source::Observation {
+        external: Some(true),
+        usb: Some(true),
+    };
+    assert_eq!(Asker::idle(true), Asker::IdleRests);
+    assert_eq!(Asker::idle(false), Asker::IdleHandsBack);
+    assert_eq!(
+        held_off_by(plugged, false, Asker::IdleRests),
+        (false, false, false)
+    );
+    assert_eq!(
+        held_off_by(plugged, true, Asker::IdleRests),
+        (false, false, true)
+    );
+    assert_eq!(woken_by(plugged, Asker::IdleRests), None);
+}
+
+/// The whole of a press on a plugged-in reader, as the host runs it: the
+/// attempt begins, the application saves, and the reader is handed back with
+/// the cable still in. The same reader left alone never begins when it would
+/// be handed back, and an idle attempt to hand back that was already waiting
+/// when the cable went in is given up. Left alone where it rests instead, it
+/// begins and goes on with the cable in.
+#[test]
+fn a_press_on_a_plugged_in_reader_reaches_handback_and_an_idle_one_does_not() {
+    use kobod::power::{Conditions, Effect, Power, Refusal, SleepReason, State, WakeReason};
+
+    let plugged = kobo_hal::power_source::Observation {
+        external: Some(true),
+        usb: Some(true),
+    };
+    let conditions = |source, asker, settled| {
+        let (charging, usb_attached, terminal_open) = held_off_by(source, true, asker);
+        Conditions {
+            charging,
+            usb_attached,
+            keep_awake_until: 0,
+            terminal_open,
+            input_quiet: true,
+            panel_idle: settled,
+            tasks_idle: settled,
+        }
+    };
+
+    let mut power = Power::default();
+    let begun = power.begin(
+        &[7],
+        0,
+        SleepReason::PowerButton,
+        conditions(plugged, Asker::Owner, false),
+    );
+    assert_eq!(begun, Ok(Effect::Prepare { generation: 1 }));
+    assert_eq!(power.reason(), Some(SleepReason::PowerButton));
+    assert_eq!(woken_by(plugged, Asker::Owner), None);
+    assert_eq!(
+        power.poll(10, conditions(plugged, Asker::Owner, false), false),
+        None
+    );
+    assert_eq!(power.acknowledge(7, 1, true), None);
+    assert_eq!(
+        power.poll(20, conditions(plugged, Asker::Owner, true), false),
+        Some(Effect::Handback { generation: 1 })
+    );
+    assert_eq!(power.state(), State::Handback);
+
+    let mut idle = Power::default();
+    assert_eq!(
+        idle.begin(
+            &[7],
+            0,
+            SleepReason::Idle,
+            conditions(plugged, Asker::IdleHandsBack, false)
+        ),
+        Err(Refusal::Usb)
+    );
+    assert_eq!(idle.state(), State::Awake);
+
+    let mut resting = Power::default();
+    let mut alone = conditions(plugged, Asker::IdleRests, false);
+    alone.terminal_open = false;
+    assert_eq!(
+        resting.begin(&[7], 0, SleepReason::Idle, alone),
+        Ok(Effect::Prepare { generation: 1 })
+    );
+    assert_eq!(woken_by(plugged, Asker::IdleRests), None);
+
+    let unplugged = kobo_hal::power_source::Observation {
+        external: Some(false),
+        usb: Some(false),
+    };
+    let mut waiting = Power::default();
+    let mut quiet = conditions(unplugged, Asker::IdleHandsBack, false);
+    quiet.terminal_open = false;
+    assert!(waiting.begin(&[7], 0, SleepReason::Idle, quiet).is_ok());
+    assert_eq!(
+        woken_by(plugged, Asker::IdleHandsBack),
+        Some(WakeReason::Usb)
+    );
+    assert_eq!(
+        woken_by(plugged, Asker::IdleHandsBack).and_then(|reason| waiting.wake(reason)),
+        Some(Effect::Resume {
+            generation: 1,
+            reason: WakeReason::Usb
+        })
+    );
+    assert_eq!(waiting.state(), State::Awake);
+}
+
+#[test]
+fn the_press_waiting_when_the_reader_wakes_is_its_owner_and_nothing_else_is_lost() {
+    use super::{input_waiting, Event};
+    use kobo_hal::gpio::{Button, GpioEvent};
+    let (sender, events) = std::sync::mpsc::channel();
+    sender.send(Event::TaskReady).unwrap();
+    sender
+        .send(Event::Gpio(GpioEvent::Button {
+            button: Button::Power,
+            pressed: true,
+        }))
+        .unwrap();
+    sender.send(Event::AppGone(7)).unwrap();
+    assert!(input_waiting(&events, &sender));
+    assert!(matches!(events.try_recv(), Ok(Event::TaskReady)));
+    assert!(matches!(events.try_recv(), Ok(Event::AppGone(7))));
+    assert!(events.try_recv().is_err(), "the press itself is spent");
+    assert!(
+        !input_waiting(&events, &sender),
+        "nothing was waiting the second time"
+    );
+}
+
+#[test]
+fn a_request_to_stop_abandons_a_sleep_and_still_reaches_the_loop() {
+    use super::{input_waiting, Event};
+    let (sender, events) = std::sync::mpsc::channel();
+    sender.send(Event::Stopping(15)).unwrap();
+    assert!(input_waiting(&events, &sender));
+    assert!(matches!(events.try_recv(), Ok(Event::Stopping(15))));
+}
+
+#[test]
+fn how_long_a_reader_slept_is_said_in_plurals_as_a_sentence_says_it() {
+    use std::time::Duration;
+    let said = |seconds| super::how_long(Duration::from_secs(seconds));
+    assert_eq!(said(1), "1 second");
+    assert_eq!(said(50), "50 seconds");
+    assert_eq!(said(60), "1 minute");
+    assert_eq!(said(3272), "54 minutes 32 seconds");
+    assert_eq!(said(7200), "2 hours");
+    assert_eq!(said(7505), "2 hours 5 minutes");
 }

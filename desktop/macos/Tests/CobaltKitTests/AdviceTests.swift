@@ -218,7 +218,7 @@ struct ShelfTests {
     }
 }
 
-@Suite("What the Browser and Send places say")
+@Suite("What Send to Kobo and its browsers say")
 struct SendingTests {
     @Test("A browser's one step is split into what to do, what to pick and what to know")
     func browserSteps() {
@@ -246,6 +246,9 @@ struct SendingTests {
 
     @Test("A size reads the way a person says it")
     func sizes() {
+        #expect(Advice.lastBackup(nil) == "Never")
+        #expect(Advice.lastBackup(ReaderBackup(folder: "/b", taken: "not a time", bytes: 1500)) == "1.5 KB")
+        #expect(Advice.lastBackup(ReaderBackup(folder: "/b", taken: "2026-12-03T09:15:07Z", bytes: 1500)).hasSuffix(", 1.5 KB"))
         #expect(Advice.fileSize(0) == "0 bytes")
         #expect(Advice.fileSize(999) == "999 bytes")
         #expect(Advice.fileSize(1500) == "1.5 KB")
@@ -254,6 +257,33 @@ struct SendingTests {
         #expect(Advice.fileSize(3_200_000_000) == "3.2 GB")
         #expect(Advice.fileSize(-1) == "")
         #expect(Advice.fileSize(nil) == "")
+    }
+
+    @Test("A repair finding that names a kobo command in a terminal points at the window's own button here")
+    func repairWords() {
+        let absent: RepairFinding = decoded(#"{"kind": "nickelmenu-absent", "text": "NickelMenu is not installed, so there is no menu to start Cobalt from. kobo setup --menu installs it.", "fixable": false}"#)
+        #expect(absent.said == "NickelMenu is not installed, so there is no menu to start Cobalt from. Installing Cobalt from here puts it back.")
+        #expect(!RepairWords.sentence(kind: "program-incomplete", text: "").contains("kobo "))
+        // The rest read as the terminal says them, and so does anything from
+        // a command too old to name its findings.
+        let entry: RepairFinding = decoded(#"{"kind": "entry-missing", "text": "The Cobalt entry in NickelMenu's folder is missing.", "fixable": true}"#)
+        #expect(entry.said == entry.text)
+        let old: RepairFinding = decoded(#"{"text": "Something kobo setup --menu fixes.", "fixable": false}"#)
+        #expect(old.said == "Something kobo setup --menu fixes.")
+        let plan: RepairPlan = decoded(#"{"found": ["a", "b"], "kinds": ["entry-missing", "nickelmenu-absent"], "lines": []}"#)
+        #expect(plan.said.first == "a")
+        #expect(plan.said.last?.hasSuffix("Installing Cobalt from here puts it back.") == true)
+        let older: RepairPlan = decoded(#"{"found": ["a"], "lines": []}"#)
+        #expect(older.said == ["a"])
+    }
+
+    @Test("A backup's bar follows its last progress line once the total is known")
+    func backupProgress() {
+        #expect(JobScene.backupFraction("copying Cobalt data from the reader\n") == nil)
+        #expect(JobScene.backupFraction("copied 12.3 MB\n") == nil)
+        #expect(JobScene.backupFraction("copied 61.5 MB of 246.0 MB\ncopied 123.0 MB of 246.0 MB\n") == 0.5)
+        #expect(JobScene.backupFraction("copied 900 bytes of 1.8 kB\n") == 0.5)
+        #expect(JobScene.backupFraction("copied 300.0 MB of 246.0 MB\n") == 1)
     }
 
     @Test("A file that cannot be sent is refused before any of it is, with the reason")
@@ -295,6 +325,27 @@ struct SendingTests {
         // A clock that was set back, and a server that gave no time at all.
         #expect(Advice.age(since: 1_000_050, now: now) == "just now")
         #expect(Advice.age(since: nil, now: now) == "")
+    }
+
+    @Test("Under something sent is what it was, where from and when; under something that failed, that it was not sent")
+    func sentFacts() throws {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let info = try Wire.decode(SendInfo.self, from: Data(#"""
+        {"readers": [], "waiting": [], "history": [
+          {"id": "a", "at": 999900, "title": "https://example.org/app", "url": "https://example.org/app", "kind": "article", "outcome": "failed", "note": "No article was found on this page."},
+          {"id": "b", "at": 989200, "title": "Tides", "url": "https://example.org/tides", "site": "example.org", "kind": "article", "outcome": "sent"},
+          {"id": "c", "at": 913600, "title": "Middlemarch", "kind": "book", "outcome": "sent", "note": "It was already on your Kobo."}
+        ]}
+        """#.utf8))
+        #expect(info.history.count == 3)
+        #expect(info.history[0].failed)
+        #expect(Advice.sentFacts(info.history[0], now: now) == "Not sent · 2 minutes ago")
+        #expect(Advice.sentFacts(info.history[1], now: now) == "Article · example.org · 3 hours ago")
+        #expect(info.history[1].url == "https://example.org/tides")
+        #expect(Advice.sentFacts(info.history[2], now: now) == "Book · 1 day ago")
+        // A server from before the history sends none, and that is no history.
+        let older = try Wire.decode(SendInfo.self, from: Data(#"{"readers": [], "waiting": []}"#.utf8))
+        #expect(older.history.isEmpty)
     }
 
     @Test("Under a waiting thing are the facts that tell it from the next one, and only the ones that are known")
@@ -343,6 +394,28 @@ struct SendingTests {
         #expect(Advice.keptWaiting("") == nil)
     }
 
+    @Test("A note that something waits goes once the queue has sent it, and stays while it still waits or the history does not have it")
+    func keptAndSinceSent() {
+        let said = "Waiting for your Kobo: The Singularity. Your Kobo did not answer. It may be asleep or away from Wi-Fi.\n"
+        let began = Date(timeIntervalSince1970: 1_000)
+        let waiting: [WaitingItem] = decoded(#"[{"id": "a1", "title": "The Singularity", "kind": "article"}]"#)
+        let sentAfter: [SentItem] = decoded(#"[{"id": "s1", "at": 1060, "title": "The Singularity", "kind": "article", "outcome": "sent"}]"#)
+        let sentBefore: [SentItem] = decoded(#"[{"id": "s0", "at": 900, "title": "The Singularity", "kind": "article", "outcome": "sent"}]"#)
+        let failed: [SentItem] = decoded(#"[{"id": "s2", "at": 1060, "title": "The Singularity", "kind": "article", "outcome": "failed"}]"#)
+        #expect(Advice.keptName(said) == "The Singularity")
+        #expect(Advice.keptAndSinceSent(said, began: began, waiting: [], history: sentAfter))
+        // Still in the queue, or never sent since: the note holds.
+        #expect(!Advice.keptAndSinceSent(said, began: began, waiting: waiting, history: sentAfter))
+        #expect(!Advice.keptAndSinceSent(said, began: began, waiting: [], history: sentBefore))
+        #expect(!Advice.keptAndSinceSent(said, began: began, waiting: [], history: failed))
+        // A file is named with its size; the history names it without.
+        let file = "Waiting for your Kobo: Tides.epub (1 KB). It goes over when the reader is next on Wi-Fi.\n"
+        let fileSent: [SentItem] = decoded(#"[{"id": "s3", "at": 1060, "title": "Tides.epub", "kind": "book", "outcome": "sent"}]"#)
+        #expect(Advice.keptAndSinceSent(file, began: began, waiting: [], history: fileSent))
+        // A send that went at once left nothing waiting to clear.
+        #expect(!Advice.keptAndSinceSent("Sent Tides.epub to Books on \"kobo\".\n", began: began, waiting: [], history: fileSent))
+    }
+
     @Test("A window that opens mid-job picks up the one still running in a place and nothing that has finished")
     func runningJobs() {
         let jobs: [JobSummary] = decoded("""
@@ -356,13 +429,109 @@ struct SendingTests {
         #expect(Advice.runningJob([], kind: .reader) == nil)
     }
 
-    @Test("The window has four places, opens on Reader, and an unknown name is Reader too")
+    @Test("The window has three places, opens on Reader, and an unknown name is Reader too")
     func places() {
-        #expect(Place.allCases.map(\.rawValue) == ["reader", "apps", "browser", "send"])
+        #expect(Place.allCases.map(\.rawValue) == ["reader", "apps", "send"])
+        #expect(Place.allCases.map(\.title) == ["Reader", "Apps", "Send to Kobo"])
         #expect(Place(named: "") == .reader)
         #expect(Place(named: "apps") == .apps)
         #expect(Place(named: "send") == .send)
         #expect(Place(named: "settings") == .reader)
         #expect(Place(named: nil) == .reader)
+    }
+
+    @Test("A window last left on the place that set up browsers opens on Send, where they are listed now")
+    func theBrowserPlaceMoved() {
+        #expect(Place(named: "browser") == .send)
+    }
+}
+
+@Suite("What the window says around a place")
+struct ChromeTests {
+    let clara = readerWithCobalt("0.3.37", "current", #""saved_as": "kobo""#)
+    let libra = reader(volume: "/Volumes/KOBOeReader 1", model: "Kobo Libra 2")
+    let noon = Date(timeIntervalSince1970: 1_795_176_000)
+
+    @Test("The sidebar calls the reader by its model while one is chosen and Reader otherwise")
+    func namingTheReader() {
+        #expect(Chrome.readerTitle(.one(clara, among: [])) == "Kobo Clara BW")
+        #expect(Chrome.readerTitle(.none) == "Reader")
+        #expect(Chrome.readerTitle(.several([clara, libra])) == "Reader")
+    }
+
+    @Test("The line under the title says what the reader has, which reader apps are for, and when a send last arrived")
+    func subtitles() {
+        let plugged = state(#""readers": []"#)
+        let send: SendInfo = decoded(#"{"readers": [{"name": "kobo"}], "waiting": [], "reached": {"reader": "kobo", "at": 1795003200}}"#)
+        func line(_ place: Place, _ chosen: Chosen, connected: Bool = true, send: SendInfo? = nil) -> String {
+            Chrome.subtitle(for: place, connected: connected, state: plugged, chosen: chosen, send: send, now: noon)
+        }
+        #expect(line(.reader, .one(clara, among: [])) == "Cobalt 0.3.37")
+        #expect(line(.reader, .one(libra, among: [])) == "Cobalt not installed")
+        #expect(line(.reader, .one(reader(#""cobalt_problem": "It does not say which release it is.""#), among: [])) == "Cobalt damaged")
+        #expect(line(.reader, .none) == "")
+        #expect(line(.reader, .several([clara, libra])) == "")
+        #expect(line(.apps, .one(clara, among: [])) == "Kobo Clara BW")
+        #expect(line(.apps, .none) == "No reader connected")
+        #expect(line(.send, .none, send: send) == "Last reached 2 days ago")
+        #expect(line(.send, .none) == "")
+        // With no server there is nothing known to say.
+        #expect(line(.reader, .none, connected: false) == "")
+        #expect(Chrome.subtitle(for: .reader, connected: true, state: nil, chosen: .none, send: nil, now: noon) == "")
+    }
+
+    @Test("A plugged-in reader is said to be connected, with the name this computer sends to it by")
+    func connection() {
+        #expect(Chrome.connection(of: clara) == "Connected · Saved as “kobo”")
+        #expect(Chrome.connection(of: libra) == "Connected")
+    }
+
+    @Test("What is waiting is headed by the reader it waits for, and the name every first reader gets is not treated as a name")
+    func waitingHeading() {
+        func saved(_ names: [String]) -> [SavedReader] {
+            names.map { decoded(#"{"name": "\#($0)"}"#) }
+        }
+        #expect(Chrome.waitingHeading(readers: saved(["kobo"]), chosen: "kobo") == "Waiting for Your Kobo")
+        #expect(Chrome.waitingHeading(readers: saved(["study"]), chosen: "study") == "Waiting for “study”")
+        #expect(Chrome.waitingHeading(readers: saved(["kobo", "study"]), chosen: "study") == "Waiting")
+        #expect(Chrome.waitingHeading(readers: [], chosen: "") == "Waiting for a Reader")
+    }
+
+    @Test("A browser that still wants a folder picked in its own window is not called set up")
+    func browserStates() {
+        func browser(_ setUp: Bool, _ step: String = "") -> Browser {
+            let fields: [String: Any] = ["id": "chrome", "title": "Chrome", "set_up": setUp, "step": step]
+            let json = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data()
+            return decoded(String(decoding: json, as: UTF8.self))
+        }
+        #expect(Chrome.browserState(browser(false)) == "Not set up")
+        #expect(Chrome.browserState(browser(true)) == "Set up")
+        #expect(Chrome.browserState(browser(true, "Chrome: open chrome://extensions and pick\n  /Users/me/.config/kobo/clip/extension")) == "One step left")
+        // Safari's step is how to use it, with nothing left to do.
+        #expect(Chrome.browserState(browser(true, "Chrome: right-click a link and choose Services.\n  A full extension needs a signed app.")) == "Set up")
+    }
+
+    @Test("A browser whose extension has reached the kobo command is set up, and an older server never says so")
+    func contactedBrowsers() {
+        let step = "Chrome: open chrome://extensions and pick\n  /Users/me/.config/kobo/clip/extension"
+        func browser(_ fields: [String: Any]) -> Browser {
+            let base: [String: Any] = ["id": "chrome", "title": "Chrome", "step": step]
+            let all = base.merging(fields) { $1 }
+            let json = (try? JSONSerialization.data(withJSONObject: all)) ?? Data()
+            return decoded(String(decoding: json, as: UTF8.self))
+        }
+        #expect(Chrome.browserState(browser(["set_up": true, "contacted": true])) == "Set up")
+        #expect(Chrome.browserState(browser(["set_up": true, "contacted": false])) == "One step left")
+        #expect(browser(["set_up": true]).contacted == false)
+        #expect(Chrome.browserState(browser(["set_up": false, "contacted": true])) == "Not set up")
+    }
+
+    @Test("Each browser the server names has an application to take its icon from, and a new one has none")
+    func browserIcons() {
+        for id in ["chrome", "edge", "brave", "chromium", "firefox", "safari"] {
+            #expect(Chrome.browserBundle(id) != nil)
+        }
+        #expect(Chrome.browserBundle("safari") == "com.apple.Safari")
+        #expect(Chrome.browserBundle("lynx") == nil)
     }
 }

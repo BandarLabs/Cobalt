@@ -24,6 +24,7 @@
 //! goes before either opening something or changing the query.
 
 mod atom;
+mod tex;
 
 use atom::{Paper, Results};
 use kobo_bookview::offline::{Heard, Keeper, NO_ROOM};
@@ -53,12 +54,60 @@ fn html_base() -> String {
     std::env::var("ARXIV_HTML_BASE").unwrap_or_else(|_| "https://arxiv.org/html".to_owned())
 }
 
-/// How many papers one listing fetch asks for.
-const PAGE: usize = 25;
+/// Where arXiv's subject listings live, overridable for the same reason.
+fn list_base() -> String {
+    std::env::var("ARXIV_LIST_BASE").unwrap_or_else(|_| "https://arxiv.org/list".to_owned())
+}
 
-/// The ceiling on a listing. Twenty-five abstracts is well under this; the
+/// The ceiling on a subject's "new" page. It carries every abstract in the
+/// mailing, which for the busiest subjects is well over a megabyte.
+const ANNOUNCED_BYTES: u32 = 4 * 1024 * 1024;
+
+/// The papers a subject's "new" page announces, in its order: the new
+/// submissions, then the cross-lists. Replacements are left out, since
+/// they are papers the reader has seen before.
+fn announced_ids(html: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for section in html.split("<h3>").skip(1) {
+        let heading = section.split("</h3>").next().unwrap_or_default();
+        if !(heading.starts_with("New submissions") || heading.starts_with("Cross")) {
+            continue;
+        }
+        for link in section.split("/abs/").skip(1) {
+            let id: String = link
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-'))
+                .collect();
+            if !id.is_empty() && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+/// An arXiv identifier without its version, "2612.04711" for "2612.04711v2".
+fn unversioned(id: &str) -> &str {
+    match id.rfind('v') {
+        Some(at)
+            if at > 0 && id[at + 1..].bytes().all(|b| b.is_ascii_digit()) && at + 1 < id.len() =>
+        {
+            &id[..at]
+        }
+        _ => id,
+    }
+}
+
+/// How many papers one listing fetch asks for.
+///
+/// A busy subject announces several hundred papers a day, so a fetch has to
+/// be big enough that reading one mailing is a few taps of "Older papers"
+/// rather than a dozen. A hundred entries is about 200 kB of Atom.
+const PAGE: usize = 100;
+
+/// The ceiling on a listing. A hundred abstracts is well under this; the
 /// margin is for a query that matches papers with long author lists.
-const LISTING_BYTES: u32 = 512 * 1024;
+const LISTING_BYTES: u32 = 1024 * 1024;
 
 /// The most papers the library will hold.
 ///
@@ -312,24 +361,72 @@ fn escape(text: &str) -> String {
     out
 }
 
-/// Wraps a search in quotes when it is more than one word.
+/// The fields arXiv's search reads, written `au:hinton` or `ti:"capsule networks"`.
+const FIELDS: &[&str] = &["ti", "au", "abs", "co", "jr", "cat", "rn", "id", "all"];
+
+/// Whether a search is written in arXiv's own syntax: a field or an operator.
 ///
-/// arXiv reads an unquoted space as `OR`: `all:machine learning` comes back
-/// from the API as the query `all:machine OR all:learning`, which is every
-/// paper containing either word and is not what anybody typing two words
-/// meant. Quoting asks for the phrase, which is.
+/// Someone who types `au:hinton AND ti:capsule` knows the syntax and means
+/// it, so it goes to arXiv as typed. The operators are capitals, as arXiv
+/// writes them, so "salt and pepper noise" is still words.
+fn written_in_syntax(words: &str) -> bool {
+    words.split_whitespace().any(|token| {
+        matches!(token, "AND" | "OR" | "ANDNOT")
+            || FIELDS.iter().any(|field| {
+                token
+                    .trim_start_matches('(')
+                    .strip_prefix(field)
+                    .is_some_and(|rest| rest.starts_with(':'))
+            })
+    })
+}
+
+/// The `search_query` for words somebody typed.
 ///
-/// A quote somebody typed themselves is dropped rather than escaped. There is
-/// no escape for it in the API's syntax, and an unbalanced one turns the rest
-/// of the query into nonsense.
-fn phrase(words: &str) -> String {
-    let cleaned = words.replace('"', " ");
-    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    if cleaned.contains(' ') {
-        format!("\"{cleaned}\"")
+/// Plain words must all appear, in any order: `all:quantum AND all:error`.
+/// arXiv reads a bare space as `OR`, which was every paper with either word,
+/// and the phrase this used to send instead missed "error correction for
+/// quantum codes" when the search was "quantum error correction". Words in
+/// quotes stay a phrase. A search in arXiv's own syntax goes as typed.
+///
+/// A quote left open has no escape in the API's syntax and turns the rest of
+/// the query into nonsense, so an unbalanced one is dropped.
+fn search_terms(words: &str) -> String {
+    let words = if words.matches('"').count() % 2 == 1 {
+        words.replace('"', " ")
     } else {
-        cleaned
+        words.to_owned()
+    };
+    if written_in_syntax(&words) {
+        let typed = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        return escape(&typed).replace("%3A", ":");
     }
+    let mut terms: Vec<String> = Vec::new();
+    for (index, part) in words.split('"').enumerate() {
+        let inside_quotes = index % 2 == 1;
+        let pieces: Vec<&str> = part.split_whitespace().collect();
+        if pieces.is_empty() {
+            continue;
+        }
+        if inside_quotes {
+            terms.push(pieces.join(" "));
+        } else {
+            terms.extend(pieces.iter().map(|piece| (*piece).to_owned()));
+        }
+    }
+    terms
+        .iter()
+        .map(|term| {
+            // A phrase, or a word with a colon arXiv would read as a field,
+            // goes in quotes.
+            if term.contains([' ', ':']) {
+                format!("all:{}", escape(&format!("\"{term}\"")))
+            } else {
+                format!("all:{}", escape(term))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(&escape(" AND "))
 }
 
 /// What a listing is a listing of.
@@ -353,6 +450,9 @@ enum Query {
 enum Window {
     #[default]
     Any,
+    /// The papers arXiv announced in its newest mailing: one day's new
+    /// submissions and cross-lists, which is how a subject is read daily.
+    Mailing,
     Week,
     Month,
 }
@@ -361,7 +461,8 @@ impl Window {
     /// The next window in the cycle, for a control that has one button.
     const fn next(self) -> Self {
         match self {
-            Self::Any => Self::Week,
+            Self::Any => Self::Mailing,
+            Self::Mailing => Self::Week,
             Self::Week => Self::Month,
             Self::Month => Self::Any,
         }
@@ -369,7 +470,7 @@ impl Window {
 
     const fn days(self) -> u64 {
         match self {
-            Self::Any => 0,
+            Self::Any | Self::Mailing => 0,
             Self::Week => 7,
             Self::Month => 30,
         }
@@ -378,6 +479,7 @@ impl Window {
     const fn label(self) -> &'static str {
         match self {
             Self::Any => "Any time",
+            Self::Mailing => "Latest mailing",
             Self::Week => "This week",
             Self::Month => "Last 30 days",
         }
@@ -385,17 +487,128 @@ impl Window {
 
     /// The `submittedDate:[from TO to]` clause, or nothing for `Any`.
     ///
-    /// `today` is a count of days since the Unix epoch, taken as an argument
-    /// rather than read from the clock so that the shape of the clause can
-    /// be tested against a date that will not move.
-    fn clause(self, today: u64) -> Option<String> {
-        if self == Self::Any {
-            return None;
+    /// `now` is seconds since the Unix epoch, taken as an argument rather
+    /// than read from the clock so that the shape of the clause can be
+    /// tested against a moment that will not move.
+    fn clause(self, now: u64) -> Option<String> {
+        match self {
+            Self::Any => None,
+            Self::Mailing => {
+                let mailing = mailing(now);
+                // Both ends of arXiv's range are inclusive, so the window
+                // stops a minute short of the cutoff the next one opens at.
+                let from = minute(mailing.from);
+                let to = minute(mailing.to.saturating_sub(60));
+                Some(format!("submittedDate:[{from} TO {to}]"))
+            }
+            Self::Week | Self::Month => {
+                let today = now / DAY;
+                let from = stamp(today.saturating_sub(self.days()), false);
+                let to = stamp(today, true);
+                Some(format!("submittedDate:[{from} TO {to}]"))
+            }
         }
-        let from = stamp(today.saturating_sub(self.days()), false);
-        let to = stamp(today, true);
-        Some(format!("submittedDate:[{from} TO {to}]"))
     }
+}
+
+const DAY: u64 = 86_400;
+const HOUR: u64 = 3_600;
+
+/// One arXiv mailing: the submissions that arrived between two cutoffs, and
+/// when they were announced. All three are seconds since the epoch, in UTC.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Mailing {
+    from: u64,
+    to: u64,
+    announced: u64,
+}
+
+/// The newest mailing arXiv had announced at `now`.
+///
+/// arXiv runs on New York time. Submissions close at 14:00 on weekdays and
+/// are announced at 20:00 from Sunday to Thursday: Monday's mailing holds
+/// everything since Friday's cutoff, and Sunday's holds Thursday to Friday.
+/// Asking the search API for exactly that submission window returns the
+/// same new papers and cross-lists as arXiv's own "new" page, and unlike
+/// arXiv's feeds it still answers at the weekend, when the feeds are empty.
+/// A holiday skips an announcement; the caller steps back a mailing when
+/// one comes back empty.
+fn mailing(now: u64) -> Mailing {
+    let here = now.saturating_sub(eastern_behind(now));
+    // A local time is turned back into UTC with the offset an hour or so
+    // later, which is the same offset everywhere except the small hours of
+    // two Sundays a year, and no cutoff or announcement falls there.
+    let utc = |local: u64| local + eastern_behind(local + 5 * HOUR);
+    let mut day = here / DAY;
+    loop {
+        let announced = day * DAY + 20 * HOUR;
+        let weekday = weekday(day);
+        if weekday <= 4 && announced <= here {
+            let (opens, closes) = match weekday {
+                0 => (day.saturating_sub(3), day.saturating_sub(2)),
+                1 => (day.saturating_sub(3), day),
+                _ => (day.saturating_sub(1), day),
+            };
+            return Mailing {
+                from: utc(opens * DAY + 14 * HOUR),
+                to: utc(closes * DAY + 14 * HOUR),
+                announced: utc(announced),
+            };
+        }
+        if day == 0 {
+            return Mailing {
+                from: 0,
+                to: 0,
+                announced: 0,
+            };
+        }
+        day -= 1;
+    }
+}
+
+/// How far New York's clock is behind UTC at `utc`, daylight saving
+/// included: from 02:00 on the second Sunday of March to 02:00 on the first
+/// Sunday of November.
+fn eastern_behind(utc: u64) -> u64 {
+    let (year, _, _) = civil(utc / DAY);
+    let starts = nth_sunday(year, 3, 2) * DAY + 7 * HOUR;
+    let ends = nth_sunday(year, 11, 1) * DAY + 6 * HOUR;
+    if (starts..ends).contains(&utc) {
+        4 * HOUR
+    } else {
+        5 * HOUR
+    }
+}
+
+/// The day of the week, Sunday first, for a count of days since 1970-01-01,
+/// which was a Thursday.
+const fn weekday(day: u64) -> u64 {
+    (day + 4) % 7
+}
+
+/// The `n`th Sunday of a month, as days since the epoch.
+fn nth_sunday(year: u64, month: u64, n: u64) -> u64 {
+    let first = days_from_civil(year, month, 1);
+    first + (7 - weekday(first)) % 7 + 7 * (n - 1)
+}
+
+/// Days since 1970-01-01 for a calendar date, the inverse of [`civil`].
+fn days_from_civil(year: u64, month: u64, date: u64) -> u64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year / 400;
+    let year_of_era = year - era * 400;
+    let shifted = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * shifted + 2) / 5 + date - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    (era * 146_097 + day_of_era).saturating_sub(719_468)
+}
+
+/// The `YYYYMMDDHHMM` stamp arXiv wants, for a moment in UTC.
+fn minute(utc: u64) -> String {
+    let (year, month, date) = civil(utc / DAY);
+    let hour = utc % DAY / HOUR;
+    let minute = utc % HOUR / 60;
+    format!("{year:04}{month:02}{date:02}{hour:02}{minute:02}")
 }
 
 /// The `YYYYMMDDHHMM` stamp arXiv wants, at either end of a day.
@@ -429,19 +642,19 @@ fn civil(day: u64) -> (u64, u64, u64) {
     (if month <= 2 { year + 1 } else { year }, month, date)
 }
 
-/// Today, as days since the Unix epoch.
-fn today() -> u64 {
+/// Seconds since the Unix epoch.
+fn seconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() / 86_400)
+        .map_or(0, |since| since.as_secs())
 }
 
 impl Query {
     /// The `search_query` arXiv expects.
-    fn expression(&self, window: Window, today: u64) -> String {
+    fn expression(&self, window: Window, now: u64) -> String {
         let subject = match self {
             Self::Subject { code, .. } => format!("cat:{}", escape(code)),
-            Self::Words(words) => format!("all:{}", escape(&phrase(words))),
+            Self::Words(words) => search_terms(words),
         };
         // A window narrows whichever question was asked, so it is an AND
         // against the term rather than a term of its own.
@@ -450,7 +663,7 @@ impl Query {
         // is a malformed URL, and arXiv answers a malformed URL with an
         // empty feed rather than an error, which would look like a subject
         // that had simply stopped publishing.
-        match window.clause(today) {
+        match window.clause(now) {
             Some(clause) => format!("{subject}{}{}", escape(" AND "), escape(&clause)),
             None => subject,
         }
@@ -557,6 +770,22 @@ struct Arxiv {
     total: u32,
     /// How far into the result set the papers in hand start.
     offset: usize,
+    /// Where in the result set the fetch in flight starts. Equal to the end
+    /// of the papers in hand when it is "Older papers", whose answer is
+    /// added to the list rather than replacing it.
+    asked: usize,
+    /// How many mailings back "Latest mailing" has stepped, past empty ones.
+    mailing_back: u8,
+    /// When the listing in hand was first asked for. Every later batch,
+    /// retry and step back reckons from this, so a listing that straddles
+    /// an announcement still pages through one mailing.
+    listing_at: u64,
+    /// The papers a subject's newest mailing announced, read from its "new"
+    /// page. Their details are fetched from the API a batch at a time.
+    announced: Vec<String>,
+    /// The first paper of a batch that has just been added, so the listing
+    /// opens on the page where the new papers start.
+    reveal: Option<usize>,
     listing_page: usize,
     /// Which paper is open, as an index into `papers`.
     open: Option<usize>,
@@ -598,6 +827,15 @@ struct Arxiv {
     /// Subject codes the reader follows, pinned to the top of the subject
     /// list in the order they were followed.
     followed: Vec<String>,
+    /// Whether the search on screen lists by relevance rather than newest
+    /// first.
+    relevant: bool,
+    /// The order a newly typed search lists in, the last one chosen.
+    prefer_relevant: bool,
+    /// The saved searches that list by relevance.
+    relevant_saved: Vec<String>,
+    /// Whether the sort menu is hanging from its chip.
+    sort_open: bool,
     saved_page: usize,
     /// Whether the saved list is removing rather than running: Manage turns
     /// every row into the removal of itself, and Done turns them back.
@@ -660,6 +898,13 @@ const LIBRARY_KEY: &str = "library";
 /// The store keys the saved searches and the followed subjects are written
 /// under.
 const SEARCHES_KEY: &str = "searches";
+/// The saved searches that list by relevance rather than newest first.
+///
+/// Kept apart from the list of searches, so a version of the app that does
+/// not know about order still reads every saved search.
+const RELEVANT_KEY: &str = "searches-relevant";
+/// The order a new search lists in: whichever was chosen last.
+const ORDER_KEY: &str = "search-order";
 const FOLLOWED_KEY: &str = "followed";
 
 /// How many saved searches and followed subjects each list holds. A saved
@@ -833,6 +1078,9 @@ const SAVED: &str = "saved";
 const MANAGE: &str = "manage";
 const DONE: &str = "done";
 const SAVE_SEARCH: &str = "save-search";
+const SORT: &str = "sort";
+const SORT_NEWEST: &str = "sort-newest";
+const SORT_RELEVANT: &str = "sort-relevant";
 const FOLLOW: &str = "follow";
 const UNFOLLOW: &str = "unfollow";
 const SSEARCH: &str = "ssearch-";
@@ -853,25 +1101,99 @@ impl Arxiv {
     /// engine; sorted by date it is a periodical, which is what browsing a
     /// subject means.
     fn ask_listing(&mut self, context: &mut Context, query: Query, offset: usize) {
-        let url = format!(
-            "{}?search_query={}&start={offset}&max_results={PAGE}\
-             &sortBy=submittedDate&sortOrder=descending",
-            api_base(),
-            query.expression(self.window, today())
-        );
+        if offset == 0 {
+            // A new question. What was on screen answered the old one, so
+            // it goes now: kept, a failure would leave Older papers asking
+            // the new question for more of the old answer.
+            self.papers.clear();
+            self.total = 0;
+            self.offset = 0;
+            self.mailing_back = 0;
+            self.listing_at = seconds();
+            self.announced.clear();
+        }
+        self.fetch_listing(context, query, offset);
+    }
+
+    /// The moment the listing is asked about: when it was first asked for,
+    /// or for a mailing that came back empty, just before the announcement
+    /// of the one it skipped.
+    fn listing_moment(&self) -> u64 {
+        let mut at = self.listing_at;
+        for _ in 0..self.mailing_back {
+            at = mailing(at).announced.saturating_sub(1);
+        }
+        at
+    }
+
+    /// Whether this listing is a subject's newest mailing, which is read
+    /// from what arXiv announced rather than from submission dates.
+    ///
+    /// A paper's submission date is not when it was announced: one held
+    /// for moderation, or submitted just before a cutoff, is announced a
+    /// mailing later, and an old paper can be cross-listed today. On a busy
+    /// subject the date window missed about one paper in ten. A search has
+    /// no announcement page, so it keeps the date window.
+    fn reads_announcement(&self, query: &Query) -> bool {
+        self.window == Window::Mailing && matches!(query, Query::Subject { .. })
+    }
+
+    fn fetch_listing(&mut self, context: &mut Context, query: Query, offset: usize) {
+        let (url, max_bytes) = match &query {
+            Query::Subject { code, .. }
+                if self.reads_announcement(&query) && self.announced.is_empty() =>
+            {
+                (
+                    format!("{}/{}/new?skip=0&show=2000", list_base(), escape_path(code)),
+                    ANNOUNCED_BYTES,
+                )
+            }
+            _ if self.reads_announcement(&query) => {
+                let batch: Vec<&str> = self
+                    .announced
+                    .iter()
+                    .skip(offset)
+                    .take(PAGE)
+                    .map(String::as_str)
+                    .collect();
+                (
+                    format!(
+                        "{}?id_list={}&start=0&max_results={PAGE}",
+                        api_base(),
+                        batch.join(",")
+                    ),
+                    LISTING_BYTES,
+                )
+            }
+            _ => (
+                format!(
+                    "{}?search_query={}&start={offset}&max_results={PAGE}\
+                     &sortBy={}&sortOrder=descending",
+                    api_base(),
+                    query.expression(self.window, self.listing_moment()),
+                    if self.relevant && matches!(query, Query::Words(_)) {
+                        "relevance"
+                    } else {
+                        "submittedDate"
+                    }
+                ),
+                LISTING_BYTES,
+            ),
+        };
         self.trouble = None;
         self.listing_offline = false;
         match context.spawn_retrying(Task::Fetch {
             url,
             offset: 0,
-            max_bytes: LISTING_BYTES,
+            max_bytes,
             credential: None,
             headers: Vec::new(),
         }) {
             Some(task) => {
                 self.task = Some((task, Awaiting::Listing));
                 self.query = Some(query);
-                self.offset = offset;
+                self.asked = offset;
+                self.reveal = None;
             }
             None => self.trouble = Some("Another arXiv search is still loading.".to_owned()),
         }
@@ -1372,6 +1694,26 @@ impl Arxiv {
             .build()
     }
 
+    /// The sort control beside the date control in a search's bottom band.
+    ///
+    /// A search can be read newest first or most relevant first. A subject
+    /// is a stream of new papers, where relevance has no meaning. Above the
+    /// results it took a row of every page for a choice made once; beside
+    /// the date it costs the list nothing, and the two controls that decide
+    /// what the list is sit together.
+    fn sort_picker(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        if !matches!(self.query, Some(Query::Words(_))) || self.papers.is_empty() {
+            return screen;
+        }
+        screen.bottom_picker(
+            SORT,
+            "Sort",
+            self.sort_open,
+            usize::from(self.relevant),
+            [(SORT_NEWEST, "Newest"), (SORT_RELEVANT, "Relevant")],
+        )
+    }
+
     fn listing(&self, context: &Context) -> Screen {
         let title = self
             .query
@@ -1440,7 +1782,11 @@ impl Arxiv {
             kobo_sdk::Position::AtTheFoot,
             &screen.clone().build(),
         );
-        let page = self.listing_page.min(pages.len().saturating_sub(1));
+        let page = self
+            .reveal
+            .and_then(|first| pages.iter().position(|page| page.contains(&first)))
+            .unwrap_or(self.listing_page)
+            .min(pages.len().saturating_sub(1));
         let shown = pages.get(page).map(Vec::as_slice).unwrap_or_default();
         screen = screen.rows(shown.iter().filter_map(|index| {
             self.papers
@@ -1482,8 +1828,8 @@ impl Arxiv {
             }
             _ => {}
         }
-        screen
-            .bottom_action_marked(narrowing.0, narrowing.1, narrowing.2)
+        let screen = screen.bottom_action_marked(narrowing.0, narrowing.1, narrowing.2);
+        self.sort_picker(screen)
             .page_turns(LIST_BACK, LIST_NEXT)
             .page_position(page_number(page), page_total(pages.len()))
             .build()
@@ -1604,16 +1950,84 @@ impl Arxiv {
             self.trouble = Some("arXiv sent something unreadable.".to_owned());
             return;
         };
-        let Results { papers, total } = atom::parse(text);
-        if papers.is_empty() && self.offset > 0 {
+        let announcing = self
+            .query
+            .as_ref()
+            .is_some_and(|query| self.reads_announcement(query));
+        if announcing && self.announced.is_empty() {
+            self.announced = announced_ids(text);
+            return;
+        }
+        let Results {
+            mut papers,
+            mut total,
+        } = atom::parse(text);
+        if announcing {
+            total = u32::try_from(self.announced.len()).unwrap_or(u32::MAX);
+            // The API answers a list of identifiers in an order of its own,
+            // so the batch is put back into the announcement's.
+            papers.sort_by_key(|paper| {
+                let id = unversioned(&paper.id);
+                self.announced
+                    .iter()
+                    .position(|announced| announced == id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        if papers.is_empty() && self.asked > 0 {
             // Asked past the end. The papers already on screen are still the
             // right ones, so they stay rather than being replaced by nothing.
             self.trouble = Some("That is the end of this listing.".to_owned());
             return;
         }
-        self.papers = papers;
         self.total = total;
+        if self.asked > 0 && self.asked == self.offset + self.papers.len() {
+            // Older papers go on the end of the list, so paging back still
+            // reaches the ones already read.
+            self.reveal = Some(self.papers.len());
+            self.papers.extend(papers);
+            return;
+        }
+        self.papers = papers;
+        self.offset = self.asked;
         self.listing_page = 0;
+    }
+
+    /// Steps back past an empty mailing, and moves the page to a batch that
+    /// has just been added.
+    fn after_listing(&mut self, context: &mut Context) {
+        let announcing = self
+            .query
+            .as_ref()
+            .is_some_and(|query| self.reads_announcement(query));
+        if announcing && !self.announced.is_empty() && self.papers.is_empty() && self.asked == 0 {
+            // The announcement is in hand; now the details of its first batch.
+            if let Some(query) = self.query.clone() {
+                self.fetch_listing(context, query, 0);
+            }
+            return;
+        }
+        let empty = self.papers.is_empty() && self.trouble.is_none() && self.asked == 0;
+        // A holiday has no announcement, and arXiv's index can trail the
+        // announcement by a while, so an empty newest mailing means the
+        // one before it, up to a few back.
+        if empty && self.window == Window::Mailing && !announcing && self.mailing_back < 3 {
+            if let Some(query) = self.query.clone() {
+                self.mailing_back += 1;
+                self.fetch_listing(context, query, 0);
+            }
+            return;
+        }
+        if self.reveal.is_some() && self.view == View::Listing {
+            let shown = self
+                .listing(context)
+                .page_turns
+                .and_then(|turns| turns.position);
+            if let Some((page, _)) = shown {
+                self.listing_page = usize::from(page).saturating_sub(1);
+            }
+        }
+        self.reveal = None;
     }
 
     fn took_full_text(&mut self, context: &mut Context, bytes: &[u8]) {
@@ -1886,8 +2300,53 @@ impl Arxiv {
             ));
             return;
         }
+        let words = words.clone();
         self.saved.insert(0, words.clone());
         context.store().save(SEARCHES_KEY, encode_list(&self.saved));
+        if self.relevant && !self.relevant_saved.contains(&words) {
+            self.relevant_saved.push(words);
+            self.save_relevant(context);
+        }
+    }
+
+    fn save_relevant(&mut self, context: &mut Context) {
+        self.relevant_saved
+            .retain(|words| self.saved.contains(words));
+        context
+            .store()
+            .save(RELEVANT_KEY, encode_list(&self.relevant_saved));
+    }
+
+    /// Lists the search on screen in the order chosen from the sort menu,
+    /// asking arXiv again from the first result.
+    fn choose_order(&mut self, context: &mut Context, relevant: bool) {
+        self.sort_open = false;
+        if relevant == self.relevant {
+            return;
+        }
+        self.relevant = relevant;
+        self.prefer_relevant = relevant;
+        context.store().save(
+            ORDER_KEY,
+            if relevant {
+                b"relevant".to_vec()
+            } else {
+                b"newest".to_vec()
+            },
+        );
+        let Some(Query::Words(words)) = self.query.clone() else {
+            return;
+        };
+        // A saved search is this listing, so it keeps the order chosen here.
+        if self.saved.contains(&words) {
+            self.relevant_saved.retain(|saved| saved != &words);
+            if relevant {
+                self.relevant_saved.push(words.clone());
+            }
+            self.save_relevant(context);
+        }
+        self.listing_page = 0;
+        self.ask_listing(context, Query::Words(words), 0);
     }
 
     /// Follows the listing's subject, pinning it to the top of the list.
@@ -2124,6 +2583,8 @@ impl KoboApp for Arxiv {
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(LIBRARY_KEY);
         context.store().load(SEARCHES_KEY);
+        context.store().load(RELEVANT_KEY);
+        context.store().load(ORDER_KEY);
         context.store().load(FOLLOWED_KEY);
         self.keeper.start(context);
         self.show(context);
@@ -2139,6 +2600,7 @@ impl KoboApp for Arxiv {
                     self.papers.clear();
                     self.group = None;
                     self.view = View::Listing;
+                    self.relevant = self.prefer_relevant;
                     self.ask_listing(context, Query::Words(typed), 0);
                 }
                 // Backing out of the keyboard is Back from the search, which
@@ -2185,6 +2647,18 @@ impl KoboApp for Arxiv {
                 self.show(context);
                 return;
             }
+        }
+
+        // The sort menu answers first while it is open: a tap that misses it
+        // arrives as Back and only closes it.
+        if self.sort_open || action == action_id(SORT) {
+            if action == action_id(SORT_NEWEST) || action == action_id(SORT_RELEVANT) {
+                self.choose_order(context, action == action_id(SORT_RELEVANT));
+            } else {
+                self.sort_open = action == action_id(SORT) && !self.sort_open;
+            }
+            self.show(context);
+            return;
         }
 
         if action == ActionId::BACK {
@@ -2321,7 +2795,7 @@ impl KoboApp for Arxiv {
         if action == action_id(RETRY_LISTING) {
             if let Some(query) = self.query.clone() {
                 self.listing_page = 0;
-                self.ask_listing(context, query, self.offset);
+                self.fetch_listing(context, query, self.asked);
             }
             self.show(context);
             return;
@@ -2453,10 +2927,12 @@ impl KoboApp for Arxiv {
                 if self.managing {
                     self.saved.remove(index);
                     context.store().save(SEARCHES_KEY, encode_list(&self.saved));
+                    self.save_relevant(context);
                     self.show(context);
                     return;
                 }
                 let words = self.saved[index].clone();
+                self.relevant = self.relevant_saved.contains(&words);
                 self.papers.clear();
                 self.group = None;
                 self.listing_page = 0;
@@ -2603,6 +3079,10 @@ impl KoboApp for Arxiv {
             } else if key == SEARCHES_KEY {
                 self.saved = value.as_deref().map(decode_list).unwrap_or_default();
                 self.show(context);
+            } else if key == RELEVANT_KEY {
+                self.relevant_saved = value.as_deref().map(decode_list).unwrap_or_default();
+            } else if key == ORDER_KEY {
+                self.prefer_relevant = value.as_deref() == Some(b"relevant".as_slice());
             } else if key == FOLLOWED_KEY {
                 self.followed = value.as_deref().map(decode_list).unwrap_or_default();
                 self.show(context);
@@ -2794,7 +3274,10 @@ impl Arxiv {
         self.task = None;
         match outcome {
             TaskOutcome::Completed(bytes) => match awaiting {
-                Awaiting::Listing => self.took_listing(&bytes),
+                Awaiting::Listing => {
+                    self.took_listing(&bytes);
+                    self.after_listing(context);
+                }
                 Awaiting::FullText => self.took_full_text(context, &bytes),
             },
             TaskOutcome::Failed(error) => {
@@ -2849,6 +3332,10 @@ mod tests {
         Kept, Query, View, Window, ABSTRACT, DISCARD, DONE, FOLLOW, FOLLOWED_KEY, FULL_TEXT, KEEP,
         LIBRARY_KEY, MANAGE, MAX_SAVED, SAVED, SAVE_SEARCH, SEARCHES_KEY, SSEARCH, SUBJECTS,
         UNFOLLOW, WINDOW,
+    };
+    use super::{
+        civil, days_from_civil, eastern_behind, mailing, nth_sunday, DAY, HOUR, MORE, ORDER_KEY,
+        PAGE, SORT, SORT_RELEVANT,
     };
     use super::{group_subjects, GROUP, GROUPS, LIBRARY, SUBJECT};
     use crate::atom::Paper;
@@ -4039,36 +4526,64 @@ mod tests {
         }
     }
 
-    /// Two words meant both words, not either.
+    /// Two words mean both words, in any order, not either and not only the
+    /// phrase.
     ///
     /// arXiv reads an unquoted space as `OR` -- the API echoes the query back
-    /// as `all:machine OR all:learning` -- so searching for two words used to
-    /// return every paper containing either of them, which reads as search
-    /// being broken.
+    /// as `all:machine OR all:learning` -- which reads as search being broken.
+    /// The phrase sent after that missed papers with the words in another
+    /// order.
     #[test]
-    fn a_search_for_two_words_asks_for_the_phrase_rather_than_either_word() {
+    fn a_search_for_two_words_asks_for_both_words() {
         let two = Query::Words("machine learning".into());
         assert_eq!(
             two.expression(Window::Any, 20_000),
-            "all:%22machine%20learning%22"
+            "all:machine%20AND%20all:learning"
         );
-        // One word needs no quoting, and quoting it would only make the URL
-        // longer and the query stricter than it was asked to be.
         assert_eq!(
             Query::Words("transformer".into()).expression(Window::Any, 20_000),
             "all:transformer"
         );
-        // Whatever somebody typed, the query has to stay balanced.
-        let hostile = Query::Words("say \"hello\" there".into()).expression(Window::Any, 20_000);
+        // Words in quotes stay a phrase, beside words that do not.
         assert_eq!(
-            hostile.matches("%22").count() % 2,
-            0,
-            "unbalanced: {hostile}"
+            Query::Words("\"error correction\" quantum".into()).expression(Window::Any, 0),
+            "all:%22error%20correction%22%20AND%20all:quantum"
         );
-        assert_eq!(hostile, "all:%22say%20hello%20there%22");
-        // And a window still narrows a phrase.
-        let narrowed = two.expression(Window::Week, 20_000);
-        assert!(narrowed.starts_with("all:%22machine%20learning%22%20AND%20"));
+        // A quote left open is dropped, so the query stays balanced.
+        let hostile = Query::Words("say \"hello there".into()).expression(Window::Any, 0);
+        assert_eq!(hostile, "all:say%20AND%20all:hello%20AND%20all:there");
+        // A colon arXiv would read as a field is quoted when it is not one.
+        assert_eq!(
+            Query::Words("BERT: revisited".into()).expression(Window::Any, 0),
+            "all:%22BERT%3A%22%20AND%20all:revisited"
+        );
+        // And a window still narrows the words.
+        let narrowed = two.expression(Window::Week, 20_000 * DAY);
+        assert!(narrowed.starts_with("all:machine%20AND%20all:learning%20AND%20"));
+    }
+
+    /// A search in arXiv's own syntax goes as typed, so `au:` and `ti:` and
+    /// the operators work for anyone who knows them.
+    #[test]
+    fn a_search_in_arxivs_syntax_goes_as_typed() {
+        assert_eq!(
+            Query::Words("au:hinton AND ti:capsule".into()).expression(Window::Any, 0),
+            "au:hinton%20AND%20ti:capsule"
+        );
+        assert_eq!(
+            Query::Words("abs:\"diffusion model\" ANDNOT cat:cs.CV".into())
+                .expression(Window::Any, 0),
+            "abs:%22diffusion%20model%22%20ANDNOT%20cat:cs.CV"
+        );
+        assert_eq!(
+            Query::Words("(au:smith OR au:jones)".into()).expression(Window::Any, 0),
+            "%28au:smith%20OR%20au:jones%29"
+        );
+        // Lower-case "and" is a word, not an operator.
+        assert_eq!(
+            Query::Words("salt and pepper".into()).expression(Window::Any, 0),
+            "all:salt%20AND%20all:and%20AND%20all:pepper"
+        );
     }
 
     #[test]
@@ -4221,7 +4736,7 @@ mod tests {
             code: "cs.AI".into(),
             name: "Artificial Intelligence".into(),
         };
-        let week = subject.expression(Window::Week, 20_000);
+        let week = subject.expression(Window::Week, 20_000 * DAY);
         assert_eq!(
             week,
             "cat:cs.AI%20AND%20submittedDate%3A%5B202409270000%20TO%20202410042359%5D"
@@ -4243,18 +4758,73 @@ mod tests {
         assert_eq!(stamp(20_000, false), "202410040000");
         assert_eq!(stamp(20_000, true), "202410042359");
         // A month back from 2024-10-04 is 2024-09-04, across a month boundary.
-        let month = Window::Month.clause(20_000).expect("a month has a clause");
+        let month = Window::Month
+            .clause(20_000 * DAY)
+            .expect("a month has a clause");
         assert_eq!(month, "submittedDate:[202409040000 TO 202410042359]");
         // A week back from 2024-03-04 crosses a leap day.
-        let leap = Window::Week.clause(19_786).expect("a week has a clause");
+        let leap = Window::Week
+            .clause(19_786 * DAY)
+            .expect("a week has a clause");
         assert_eq!(leap, "submittedDate:[202402260000 TO 202403042359]");
         assert_eq!(Window::Any.clause(20_000), None, "any time has no range");
+    }
+
+    /// The latest mailing is the submission window behind arXiv's newest
+    /// announcement, on New York's clock.
+    #[test]
+    fn the_latest_mailing_is_the_window_arxiv_last_announced() {
+        // 2026-12-06 is a Sunday. Before 20:00 in New York the newest
+        // announcement is Thursday's, which holds Wednesday 14:00 to
+        // Thursday 14:00, Eastern standard time.
+        let sunday_morning = days_from_civil(2026, 12, 6) * DAY + 8 * HOUR + 45 * 60;
+        assert_eq!(
+            Window::Mailing.clause(sunday_morning).as_deref(),
+            Some("submittedDate:[202612021900 TO 202612031859]")
+        );
+        // After Sunday's announcement it is Thursday 14:00 to Friday 14:00.
+        let sunday_night = days_from_civil(2026, 12, 7) * DAY + 2 * HOUR;
+        assert_eq!(
+            Window::Mailing.clause(sunday_night).as_deref(),
+            Some("submittedDate:[202612031900 TO 202612041859]")
+        );
+        // Monday's announcement reaches back over the weekend to Friday.
+        let tuesday_morning = days_from_civil(2026, 12, 8) * DAY + 9 * HOUR;
+        assert_eq!(
+            Window::Mailing.clause(tuesday_morning).as_deref(),
+            Some("submittedDate:[202612041900 TO 202612071859]")
+        );
+        // In summer New York is four hours behind, not five.
+        let july = days_from_civil(2026, 7, 9) * DAY + 12 * HOUR;
+        assert_eq!(
+            Window::Mailing.clause(july).as_deref(),
+            Some("submittedDate:[202607071800 TO 202607081759]")
+        );
+        // Stepping back from an announcement reaches the one before it.
+        let thursday = mailing(sunday_morning);
+        let wednesday = mailing(thursday.announced - 1);
+        assert_eq!(wednesday.to, thursday.from);
+    }
+
+    #[test]
+    fn daylight_saving_in_new_york_starts_and_ends_on_its_sundays() {
+        // 2026: 8 March and 1 November.
+        assert_eq!(nth_sunday(2026, 3, 2), days_from_civil(2026, 3, 8));
+        assert_eq!(nth_sunday(2026, 11, 1), days_from_civil(2026, 11, 1));
+        assert_eq!(civil(days_from_civil(2024, 2, 29)), (2024, 2, 29));
+        let noon = |month, date| days_from_civil(2026, month, date) * DAY + 12 * HOUR;
+        assert_eq!(eastern_behind(noon(3, 7)), 5 * HOUR);
+        assert_eq!(eastern_behind(noon(3, 8)), 4 * HOUR);
+        assert_eq!(eastern_behind(noon(10, 31)), 4 * HOUR);
+        assert_eq!(eastern_behind(noon(11, 1)), 5 * HOUR);
     }
 
     #[test]
     fn the_window_control_cycles_back_round_to_any_time() {
         let mut window = Window::default();
         assert_eq!(window, Window::Any);
+        window = window.next();
+        assert_eq!(window, Window::Mailing);
         window = window.next();
         assert_eq!(window, Window::Week);
         window = window.next();
@@ -4761,6 +5331,262 @@ mod tests {
         assert!(!runner.app().managing, "an empty library is left managing");
     }
 
+    /// An Atom answer holding papers `from..to` of a listing `total` long.
+    fn atom_batch(total: usize, from: usize, to: usize) -> Vec<u8> {
+        use std::fmt::Write as _;
+        let mut entries = String::new();
+        for n in from..to {
+            let _ = write!(
+                entries,
+                "<entry><id>http://arxiv.org/abs/2612.{n:05}v1</id>\
+                 <published>2026-12-03T10:00:00Z</published>\
+                 <title>Paper {n}</title><summary>Short.</summary>\
+                 <author><name>A. Author</name></author>\
+                 <category term=\"math.AC\"/></entry>"
+            );
+        }
+        format!(
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\" \
+             xmlns:opensearch=\"http://a9.com/-/spec/opensearch/1.1/\">\
+             <opensearch:totalResults>{total}</opensearch:totalResults>{entries}</feed>"
+        )
+        .into_bytes()
+    }
+
+    fn fetched_url(commands: &[Command]) -> Option<String> {
+        commands.iter().find_map(|command| match command {
+            Command::Spawn {
+                work: Task::Fetch { url, .. },
+                ..
+            } => Some(url.clone()),
+            _ => None,
+        })
+    }
+
+    /// Older papers are added to the end of the list rather than replacing
+    /// it, so a long mailing reads straight through and paging back still
+    /// finds the papers already passed.
+    #[test]
+    fn older_papers_join_the_list_and_open_where_the_new_ones_start() {
+        let mut runner = AppRunner::new(Arxiv::default());
+        runner.start();
+        let commands = runner.action(action_id("subject-0"));
+        let url = fetched_url(&commands).expect("no listing was asked for");
+        assert!(url.contains(&format!("max_results={PAGE}")), "{url}");
+        let first = runner.app().task.expect("no listing in flight").0;
+        runner.task_outcome(first, TaskOutcome::Completed(atom_batch(250, 0, PAGE)));
+        assert_eq!(runner.app().papers.len(), PAGE);
+
+        let commands = runner.action(action_id(MORE));
+        let url = fetched_url(&commands).expect("Older papers asked for nothing");
+        assert!(url.contains(&format!("start={PAGE}")), "{url}");
+        let second = runner.app().task.expect("no second batch in flight").0;
+        runner.task_outcome(
+            second,
+            TaskOutcome::Completed(atom_batch(250, PAGE, 2 * PAGE)),
+        );
+
+        let app = runner.app();
+        assert_eq!(app.papers.len(), 2 * PAGE, "the batch replaced the list");
+        assert_eq!(app.offset, 0);
+        assert_eq!(app.papers[0].title, "Paper 0");
+        assert_eq!(app.papers[PAGE].title, format!("Paper {PAGE}"));
+        assert!(app.reveal.is_none());
+        let titles = row_titles(&app.listing(&runner.context()));
+        assert!(
+            titles.iter().any(|title| title == &format!("Paper {PAGE}")),
+            "the listing did not open on the new batch: {titles:?}"
+        );
+    }
+
+    /// A subject's newest mailing is the papers its "new" page announced,
+    /// new submissions then cross-lists, fetched by identifier. Submission
+    /// dates miss papers held for moderation and old papers cross-listed
+    /// today.
+    #[test]
+    fn a_subjects_latest_mailing_is_what_arxiv_announced() {
+        let mut runner = AppRunner::new(Arxiv {
+            window: Window::Mailing,
+            ..Arxiv::default()
+        });
+        runner.start();
+        let commands = runner.action(action_id("subject-0"));
+        let page = fetched_url(&commands).expect("no announcement was asked for");
+        assert!(
+            page.contains("/list/") && page.ends_with("/new?skip=0&show=2000"),
+            "{page}"
+        );
+        let html = "<h3>Showing new listings for Friday, 4 December 2026</h3>\
+            <h3>New submissions (showing 2 of 2 entries)</h3>\
+            <a href =\"/abs/2612.00002\">arXiv:2612.00002</a>\
+            <a href =\"/abs/2612.00001\">arXiv:2612.00001</a>\
+            <a href =\"/abs/2612.00002\">other</a>\
+            <h3>Cross submissions (showing 1 of 1 entries)</h3>\
+            <a href =\"/abs/math/0601001\">arXiv:math/0601001</a>\
+            <h3>Replacement submissions (showing 1 of 1 entries)</h3>\
+            <a href =\"/abs/2611.09999\">arXiv:2611.09999</a>";
+        let first = runner.app().task.expect("no announcement in flight").0;
+        let commands = runner.task_outcome(first, TaskOutcome::Completed(html.as_bytes().to_vec()));
+        let details = fetched_url(&commands).expect("the announced papers were not fetched");
+        assert!(
+            details.contains("id_list=2612.00002,2612.00001,math/0601001&"),
+            "{details}"
+        );
+        let second = runner.app().task.expect("no details in flight").0;
+        let answer = "<feed xmlns=\"http://www.w3.org/2005/Atom\">\
+            <entry><id>http://arxiv.org/abs/math/0601001v3</id><title>Cross</title></entry>\
+            <entry><id>http://arxiv.org/abs/2612.00001v1</id><title>Second</title></entry>\
+            <entry><id>http://arxiv.org/abs/2612.00002v2</id><title>First</title></entry>\
+            </feed>";
+        runner.task_outcome(second, TaskOutcome::Completed(answer.as_bytes().to_vec()));
+        let titles: Vec<&str> = runner
+            .app()
+            .papers
+            .iter()
+            .map(|paper| paper.title.as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            ["First", "Second", "Cross"],
+            "not in the announcement's order"
+        );
+        assert_eq!(runner.app().total, 3, "the total is the announcement's");
+    }
+
+    /// A search has no announcement page, so its latest mailing is a
+    /// submission window, and an empty one, from a holiday or an index that
+    /// has not caught up, steps back to the mailing before.
+    #[test]
+    fn an_empty_latest_mailing_search_steps_back_to_the_one_before() {
+        let mut runner = AppRunner::new(Arxiv {
+            window: Window::Mailing,
+            saved: vec!["qubits".to_owned()],
+            ..Arxiv::default()
+        });
+        runner.start();
+        let _ = runner.action(action_id(SAVED));
+        let commands = runner.action(action_id(&format!("{SSEARCH}0")));
+        let newest = fetched_url(&commands).expect("no listing was asked for");
+        assert!(newest.contains("submittedDate"), "{newest}");
+        let first = runner.app().task.expect("no listing in flight").0;
+        let commands = runner.task_outcome(first, TaskOutcome::Completed(atom_batch(0, 0, 0)));
+        let before = fetched_url(&commands).expect("an empty mailing asked for nothing more");
+        assert_ne!(newest, before);
+        assert_eq!(runner.app().mailing_back, 1);
+        assert!(before.contains("start=0"), "{before}");
+    }
+
+    /// Every batch of one listing reckons from when it was first asked for,
+    /// so a listing that straddles an announcement pages through one mailing.
+    #[test]
+    fn older_papers_ask_about_the_same_moment_as_the_first_batch() {
+        let mut runner = AppRunner::new(Arxiv {
+            window: Window::Mailing,
+            saved: vec!["qubits".to_owned()],
+            ..Arxiv::default()
+        });
+        runner.start();
+        let _ = runner.action(action_id(SAVED));
+        let _ = runner.action(action_id(&format!("{SSEARCH}0")));
+        let first = runner.app().task.expect("no listing in flight").0;
+        runner.task_outcome(first, TaskOutcome::Completed(atom_batch(250, 0, PAGE)));
+        // As if the first batch had been asked for on a Sunday morning and
+        // Older papers pressed after that evening's announcement.
+        let asked = days_from_civil(2026, 12, 6) * DAY + 8 * HOUR;
+        runner.app_mut().listing_at = asked;
+        let before = runner.app().listing_moment();
+        let commands = runner.action(action_id(MORE));
+        let url = fetched_url(&commands).expect("Older papers asked for nothing");
+        assert_eq!(runner.app().listing_moment(), before);
+        assert!(url.contains(&format!("start={PAGE}")), "{url}");
+        let window = Window::Mailing
+            .clause(asked)
+            .expect("a mailing has a clause");
+        assert!(url.contains(&escape(&window)), "{url}");
+    }
+
+    /// A new question that fails leaves no answer to the old one behind for
+    /// Older papers to add to.
+    #[test]
+    fn a_new_listing_clears_the_old_one_before_it_arrives() {
+        let mut runner = AppRunner::new(Arxiv::default());
+        runner.start();
+        let _ = runner.action(action_id("subject-0"));
+        let first = runner.app().task.expect("no listing in flight").0;
+        runner.task_outcome(first, TaskOutcome::Completed(atom_batch(250, 0, PAGE)));
+        let _ = runner.action(action_id(WINDOW));
+        assert!(runner.app().papers.is_empty());
+        let second = runner.app().task.expect("no listing in flight").0;
+        runner.task_outcome(second, TaskOutcome::Failed(TaskError::Offline));
+        assert!(runner.app().papers.is_empty());
+        assert_eq!(runner.app().total, 0);
+    }
+
+    /// A search can be sorted from a dropdown above its results: Relevant asks
+    /// arXiv to rank, the choice carries to the next search, and a saved
+    /// search keeps the order it was saved with. A subject has no dropdown.
+    #[test]
+    fn a_search_sorts_by_relevance_from_its_dropdown() {
+        let mut runner = AppRunner::new(Arxiv {
+            saved: vec!["qubits".to_owned()],
+            ..Arxiv::default()
+        });
+        runner.start();
+        let _ = runner.action(action_id(SAVED));
+        let commands = runner.action(action_id(&format!("{SSEARCH}0")));
+        let url = fetched_url(&commands).expect("no search was asked for");
+        assert!(url.contains("sortBy=submittedDate"), "{url}");
+        let first = runner.app().task.expect("no search in flight").0;
+        runner.task_outcome(first, TaskOutcome::Completed(atom_batch(250, 0, PAGE)));
+        let screen = runner.app().listing(&runner.context());
+        assert!(
+            format!("{screen:?}").contains("Sort: Newest"),
+            "a search has no sort dropdown"
+        );
+
+        let _ = runner.action(action_id(SORT));
+        assert!(runner.app().sort_open);
+        let commands = runner.action(action_id(SORT_RELEVANT));
+        assert!(!runner.app().sort_open, "choosing did not close the menu");
+        let url = fetched_url(&commands).expect("choosing an order asked for nothing");
+        assert!(
+            url.contains("sortBy=relevance") && url.contains("start=0"),
+            "{url}"
+        );
+        assert!(runner.app().prefer_relevant);
+        assert_eq!(
+            runner.app().relevant_saved,
+            ["qubits"],
+            "the saved search forgot its order"
+        );
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            Command::Store(StoreRequest::Save { key, value }) if key == ORDER_KEY && value == b"relevant"
+        )));
+
+        // A tap that misses the open menu only closes it.
+        let _ = runner.action(action_id(SORT));
+        let commands = runner.action(ActionId::BACK);
+        assert!(!runner.app().sort_open);
+        assert_eq!(runner.app().view, View::Listing);
+        assert!(fetched_url(&commands).is_none());
+    }
+
+    #[test]
+    fn a_subject_listing_has_no_sort_dropdown() {
+        let mut runner = AppRunner::new(Arxiv::default());
+        runner.start();
+        let commands = runner.action(action_id("subject-0"));
+        assert!(fetched_url(&commands).is_some_and(|url| url.contains("sortBy=submittedDate")));
+        let first = runner.app().task.expect("no listing in flight").0;
+        runner.task_outcome(first, TaskOutcome::Completed(atom_batch(250, 0, PAGE)));
+        let screen = runner.app().listing(&runner.context());
+        assert!(
+            !format!("{screen:?}").contains("Sort:"),
+            "a subject offered a sort"
+        );
+    }
+
     /// Changing the window asks the question again rather than filtering what
     /// is already on the screen, because the window is part of the question.
     #[test]
@@ -4772,7 +5598,7 @@ mod tests {
         runner.task_outcome(first, TaskOutcome::Completed(Vec::new()));
 
         let commands = runner.action(action_id(WINDOW));
-        assert_eq!(runner.app().window, Window::Week);
+        assert_eq!(runner.app().window, Window::Mailing);
         let asked = commands.iter().find_map(|command| match command {
             Command::Spawn {
                 work: Task::Fetch { url, .. },
@@ -4781,12 +5607,20 @@ mod tests {
             _ => None,
         });
         let url = asked.expect("changing the window asked for nothing");
+        assert!(url.ends_with("/new?skip=0&show=2000"), "{url}");
+
+        let first = runner.app().task.expect("no announcement in flight").0;
+        runner.task_outcome(first, TaskOutcome::Failed(TaskError::Offline));
+        let commands = runner.action(action_id(WINDOW));
+        assert_eq!(runner.app().window, Window::Week);
+        let url = fetched_url(&commands).expect("changing the window asked for nothing");
         assert!(url.contains("submittedDate"), "{url}");
         assert!(
             url.contains("start=0"),
             "the window kept an old offset: {url}"
         );
     }
+
     /// The titles of a screen's rows, top to bottom.
     fn row_titles(screen: &kobo_sdk::Screen) -> Vec<String> {
         let mut titles = Vec::new();
@@ -4874,7 +5708,7 @@ mod tests {
                 Command::Spawn {
                     work: Task::Fetch { url, .. },
                     ..
-                } if url.contains("deep%20learning")
+                } if url.contains("all:deep%20AND%20all:learning")
             )),
             "the saved search asked arXiv for nothing"
         );

@@ -35,7 +35,8 @@ over Wi-Fi, and your Kobo's own reader stays as it was.
 
 > [!IMPORTANT]
 > Tested on the Kobo Clara BW (N365 and the 2025 P365), Clara Colour, Clara HD,
-> Elipsa 2E, Libra 2, Libra Colour, Libra H2O and Nia, at the firmware listed in the
+> Clara 2E, Elipsa 2E, Libra 2, Libra Colour, Libra H2O and Nia, at the firmware
+> listed in the
 > [device support matrix](docs/DEVICES.md#device-support-matrix). Other Kobos
 > can run it too: Cobalt lists what has not been tested and asks once before
 > it starts. Kobo firmware 5.x is not supported. Cobalt is not affiliated with
@@ -132,44 +133,49 @@ Screenshots are from a Kobo Clara BW or its simulator.
 <td width="33%" valign="top"><a href="apps/lichess/README.md"><img width="230" src="docs/media/site/apps/lichess.png" alt="Lichess on Kobo with Play the computer first, then Play online, Your games, Puzzles and How to play."></a><br><b><a href="apps/lichess/README.md">Lichess</a></b><br>Play Lichess games, challenge players, solve puzzles, or play offline.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/linkwarden/README.md"><img width="230" src="docs/media/site/apps/linkwarden/inbox.png" alt="Linkwarden inbox on a Kobo listing saved articles with their site, collection and tags."></a><br><b><a href="apps/linkwarden/README.md">Linkwarden</a></b><br>Read and search the links you saved in Linkwarden. Needs an account.</td>
 <td width="33%" valign="top"><a href="apps/logicpack/README.md"><img width="230" src="docs/media/site/apps/logicpack.png" alt="A solved Hashi puzzle in Logic Pack, with sixteen islands joined by single and double bridges."></a><br><b><a href="apps/logicpack/README.md">Logic Pack</a></b><br>Play four familiar logic games offline.</td>
 <td width="33%" valign="top"><a href="examples/magnet/README.md"><img width="230" src="docs/media/site/apps/magnet.png" alt="The Kobo hall sensor responding to a magnet"></a><br><b><a href="examples/magnet/README.md">Magnet</a></b><br>Find the hall sensor behind the bezel and watch it respond to a magnet.</td>
-<td width="33%" valign="top"><a href="apps/morse/README.md"><img width="230" src="docs/media/site/apps/morse.png" alt="A letter filling the Kobo screen while the front light sends Morse code"></a><br><b><a href="apps/morse/README.md">Morse</a></b><br>Type a message and send it in Morse code with the front light.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/morse/README.md"><img width="230" src="docs/media/site/apps/morse.png" alt="A letter filling the Kobo screen while the front light sends Morse code"></a><br><b><a href="apps/morse/README.md">Morse</a></b><br>Type a message and send it in Morse code with the front light.</td>
 <td width="33%" valign="top"><a href="apps/musicstand/README.md"><img width="230" src="docs/media/site/apps/musicstand.png" alt="Music Stand showing the opening of the Prelude from Bach's Cello Suite No. 1 at reading size."></a><br><b><a href="apps/musicstand/README.md">Music Stand</a></b><br>Read music scores with setlists and half-page turns. Needs your computer.</td>
 <td width="33%" valign="top"><a href="apps/needles/README.md"><img width="230" src="docs/media/site/apps/needles.png" alt="Needles row counter showing the current row, section and repeat progress, with +1 row and Undo."></a><br><b><a href="apps/needles/README.md">Needles</a></b><br>Count rows, browse Ravelry collections, and read your synced patterns offline.</td>
-<td width="33%" valign="top"><a href="apps/nonograms/README.md"><img width="230" src="docs/media/site/apps/nonograms.png" alt="A Nonograms puzzle with the selected square and its row and column clues highlighted."></a><br><b><a href="apps/nonograms/README.md">Nonograms</a></b><br>Solve 78 picture and pattern puzzles, or make your own from photos.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/nonograms/README.md"><img width="230" src="docs/media/site/apps/nonograms.png" alt="A Nonograms puzzle with the selected square and its row and column clues highlighted."></a><br><b><a href="apps/nonograms/README.md">Nonograms</a></b><br>Solve 78 picture and pattern puzzles, or make your own from photos.</td>
 <td width="33%" valign="top"><a href="apps/panels/README.md"><img width="230" src="docs/media/site/apps/panels.png" alt="The Panels comic shelf with a cover and saved progress, page 3 of 4."></a><br><b><a href="apps/panels/README.md">Panels</a></b><br>Read comics added from your computer or Komga library.</td>
 <td width="33%" valign="top"><a href="apps/paperterm/README.md"><img width="230" src="docs/media/site/apps/paperterm.png" alt="Paperterm showing a laptop terminal session in portrait, with the keyboard open."></a><br><b><a href="apps/paperterm/README.md">Paperterm</a></b><br>Pair with a computer to mirror a terminal session on e-ink. Needs your computer.</td>
-<td width="33%" valign="top"><a href="apps/parlor/README.md"><img width="230" src="docs/media/site/apps/parlor.png" alt="Reversi against the computer on a Kobo, on a ruled board with the computer's last disc marked and the legal moves shown as grey dots."></a><br><b><a href="apps/parlor/README.md">Parlor</a></b><br>Play Reversi, Draughts, Nine Men's Morris and Kalah on one Kobo.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/parlor/README.md"><img width="230" src="docs/media/site/apps/parlor.png" alt="Reversi against the computer on a Kobo, on a ruled board with the computer's last disc marked and the legal moves shown as grey dots."></a><br><b><a href="apps/parlor/README.md">Parlor</a></b><br>Play Reversi, Draughts, Nine Men's Morris and Kalah on one Kobo.</td>
 <td width="33%" valign="top"><a href="apps/parser/README.md"><img width="230" src="docs/media/site/apps/parser.png" alt="Parser opening Lamplight, with every word of the story tappable, a run of verbs such as Look and Take, and a row of compass directions."></a><br><b><a href="apps/parser/README.md">Parser</a></b><br>Play an original interactive story without Wi-Fi.</td>
 <td width="33%" valign="top"><a href="apps/post/README.md"><img width="230" src="docs/media/site/apps/post.png" alt="Post inbox listing Hermes letters newest first, with Newer and Older paging."></a><br><b><a href="apps/post/README.md">Post</a></b><br>Read and reply to letters from Hermes. Needs an account.</td>
-<td width="33%" valign="top"><a href="apps/arxiv/README.md"><img width="230" src="docs/media/site/apps/arxiv.png" alt="The newest Artificial Intelligence preprints listed newest first in the Preprints app on a Kobo"></a><br><b><a href="apps/arxiv/README.md">Preprints</a></b><br>Browse every arXiv category, keep preprints with their figures, and read them offline on your Kobo.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/arxiv/README.md"><img width="230" src="docs/media/site/apps/arxiv.png" alt="The newest Artificial Intelligence preprints listed newest first in the Preprints app on a Kobo"></a><br><b><a href="apps/arxiv/README.md">Preprints</a></b><br>Browse every arXiv category, keep preprints with their figures, and read them offline on your Kobo.</td>
 <td width="33%" valign="top"><a href="apps/pubquiz/README.md"><img width="230" src="docs/media/site/apps/pubquiz.png" alt="Pub Quiz pass-around question on Ada's turn, with four numbered answer choices."></a><br><b><a href="apps/pubquiz/README.md">Pub Quiz</a></b><br>Play offline solo or pass-around trivia rounds.</td>
 <td width="33%" valign="top"><a href="apps/readlater/README.md"><img width="230" src="docs/media/site/apps/readlater.png" alt="Read Later's unread queue of synced Wallabag articles with reading times."></a><br><b><a href="apps/readlater/README.md">Read Later</a></b><br>Read your Wallabag articles anywhere. Needs an account.</td>
-<td width="33%" valign="top"><a href="apps/readeck/README.md"><img width="230" src="docs/media/site/apps/readeck/inbox.png" alt="Readeck inbox on a Kobo listing four public-domain essays with their reading times."></a><br><b><a href="apps/readeck/README.md">Readeck</a></b><br>Read and search your saved Readeck articles. Needs an account.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/readeck/README.md"><img width="230" src="docs/media/site/apps/readeck/inbox.png" alt="Readeck inbox on a Kobo listing four public-domain essays with their reading times."></a><br><b><a href="apps/readeck/README.md">Readeck</a></b><br>Read and search your saved Readeck articles. Needs an account.</td>
 <td width="33%" valign="top"><a href="examples/sidekick/README.md"><img width="230" src="docs/media/site/apps/sidekick.png" alt="Sidekick showing several coding-agent sessions and their pending approvals."></a><br><b><a href="examples/sidekick/README.md">Sidekick</a></b><br>Answer coding-agent permission prompts from your Kobo. Needs your computer.</td>
 <td width="33%" valign="top"><a href="apps/zotero-reader/README.md"><img width="230" src="docs/media/site/apps/zotero-reader.png" alt="The opening of Darwin's On the Origin of Species, read from a Zotero library's indexed text on a Kobo"></a><br><b><a href="apps/zotero-reader/README.md">Stacks</a></b><br>Browse Zotero collections, read metadata and indexed paper text, and keep papers available offline. Needs an account.</td>
-<td width="33%" valign="top"><a href="apps/sudoku/README.md"><img width="230" src="docs/media/site/apps/sudoku.png" alt="An original Sudoku puzzle with pencil notes, an answer entered in grey and the selected square's row, column and box shaded"></a><br><b><a href="apps/sudoku/README.md">Sudoku</a></b><br>Play 600 original Sudoku puzzles with pencil notes, undo and saved games.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="apps/sudoku/README.md"><img width="230" src="docs/media/site/apps/sudoku.png" alt="An original Sudoku puzzle with pencil notes, an answer entered in grey and the selected square's row, column and box shaded"></a><br><b><a href="apps/sudoku/README.md">Sudoku</a></b><br>Play 600 original Sudoku puzzles with pencil notes, undo and saved games.</td>
 <td width="33%" valign="top"><a href="apps/syncthing/README.md"><img width="230" src="docs/media/site/apps/syncthing.png" alt="Sync folders: notes for Vault, photos for Frame and books come from the computer, and out goes back to it."></a><br><b><a href="apps/syncthing/README.md">Sync</a></b><br>Sync folders between your computer and your Kobo with Syncthing. Needs your computer.</td>
 <td width="33%" valign="top"><a href="apps/tailscale/README.md"><img width="230" src="docs/media/site/apps/tailscale.png" alt="Tailscale connected on a Kobo, with the reader's tailnet name and address"></a><br><b><a href="apps/tailscale/README.md">Tailscale</a></b><br>Put your Kobo on your tailnet, so your computer reaches it from any network.</td>
-<td width="33%" valign="top"><a href="examples/tictactoe/README.md"><img width="230" src="docs/media/site/apps/tictactoe.png" alt="A completed game of tic-tac-toe on a Kobo"></a><br><b><a href="examples/tictactoe/README.md">Tic-tac-toe</a></b><br>Play tic-tac-toe together on one Kobo.</td>
 </tr>
 <tr>
+<td width="33%" valign="top"><a href="examples/tictactoe/README.md"><img width="230" src="docs/media/site/apps/tictactoe.png" alt="A completed game of tic-tac-toe on a Kobo"></a><br><b><a href="examples/tictactoe/README.md">Tic-tac-toe</a></b><br>Play tic-tac-toe together on one Kobo.</td>
 <td width="33%" valign="top"><a href="examples/todo/README.md"><img width="230" src="docs/media/site/apps/todo.png" alt="A to-do list with four open items and one done on a Kobo."></a><br><b><a href="examples/todo/README.md">Todo</a></b><br>Keep a simple to-do list that stays on your Kobo.</td>
 <td width="33%" valign="top"><a href="apps/vault/README.md"><img width="230" src="docs/media/site/apps/vault.png" alt="Vault home on a Kobo with eight notes and Browse, Tags, Recent and Search rows."></a><br><b><a href="apps/vault/README.md">Vault</a></b><br>Browse your notes by folder, tag, link, and backlink. Needs your computer.</td>
+</tr>
+<tr>
 <td width="33%" valign="top"><a href="apps/verses/README.md"><img width="230" src="docs/media/site/apps/verses.png" alt="William Blake's The Tiger in Verses, set in a spacious Kobo reading layout."></a><br><b><a href="apps/verses/README.md">Verses</a></b><br>Read a public-domain poem each day.</td>
+<td></td>
+<td></td>
 </tr>
 <tr>
 <td width="33%" valign="top"><a href="apps/webbites/README.md"><img width="230" src="docs/media/site/apps/store.png" alt="WebBites available from the signed Cobalt Apps Catalog"></a><br><b><a href="apps/webbites/README.md">WebBites</a></b><br>Read your WebBites RSS feeds and bookmarks. Sign in with a QR code.</td>
@@ -186,21 +192,33 @@ Want an app that is not here? Add it to the
 
 `kobo ui` opens Cobalt in a window on your computer. It sets up a reader,
 installs, updates and removes apps over the cable, and sends files and web
-articles to the reader over Wi-Fi. On a Mac the window is a native app, which
-the installer puts beside the `kobo` command; elsewhere it is a page in your
-browser.
+articles to the reader over Wi-Fi. On a Mac the window is a native app;
+elsewhere it is a page in your browser.
+
+The Mac app also has a panel for each app on the reader that takes
+something from a computer: photos for Frame from the Photos library, scores
+for Music Stand, an Obsidian vault or any notes folder for Vault, Anki decks
+for Flashcards, the Birds listener, and Sync's folders. Its Settings change
+the reader's sleep, sleep wallpaper, updates and time zone.
+
+To get the Mac app, run the installer in Terminal. It puts Cobalt in
+Applications and installs the `kobo` command beside it:
+
+```sh
+curl -fsSL https://bandarlabs.github.io/Cobalt/install.sh | sh
+```
 
 <p align="center">
-  <img src="docs/media/desktop/mac-apps.png" width="860" alt="The Cobalt Mac app on its Apps place, showing the apps on a Kobo Clara BW, each by a picture of its first screen">
+  <img src="docs/media/desktop/mac-store-lichess-1600w.webp" width="860" alt="The Cobalt Mac app on the Store page for Lichess, with three of its screens, what it does, what is new and its version and size">
 </p>
 
 <p align="center">
-  <img src="docs/media/desktop/mac-app-page.png" width="860" alt="The Cobalt Mac app on the page for Chess, with the app's first screen, what it does, its version and size, what it needs and an Install button">
+  <img src="docs/media/desktop/mac-store-1600w.webp" width="860" alt="The Cobalt Mac app on its Apps place: updates first, then the apps on the reader, then every Store app by group, each with a picture of its first screen">
 </p>
 
 <p align="center">
-  <img src="docs/media/desktop/mac-send.png" width="860" alt="The Cobalt Mac app on its Send place, sending a comic to the reader, with a field for a web article, and an article and two books waiting for the reader"><br>
-  <sub>The Mac app in Cobalt 0.3.39, with sample data.</sub>
+  <img src="docs/media/desktop/mac-send-1600w.webp" width="860" alt="The Cobalt Mac app on its Send place, handing a comic to the reader, with a field for a web article and an article and two books waiting for the reader"><br>
+  <sub>The Mac app in Cobalt 0.3.60, with sample data.</sub>
 </p>
 
 [docs/companion-cli.md](docs/companion-cli.md#the-companion-window) describes

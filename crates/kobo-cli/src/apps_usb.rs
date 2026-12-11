@@ -40,19 +40,23 @@ use serde_json::{json, Value};
 use crate::console::{self, Console};
 use crate::setup;
 
-/// What `kobo apps` says about the verbs that act on a plugged-in reader.
-pub const HELP: &str = "Apps on a reader connected by USB
+/// What `kobo apps` says about the verbs that act on a reader.
+pub const HELP: &str = "Apps on a reader, plugged in or on Wi-Fi
 
   kobo apps installed          List the apps on the reader
   kobo apps available          List the published apps the reader can install
   kobo apps install APP...     Install apps, or update ones already there
   kobo apps remove APP         Remove an app and keep its data
 
-Plug the reader in and tap Connect on its screen first. Cobalt must already
-be on it; kobo setup installs it.
+Cobalt must already be on the reader; kobo setup installs it. Plug the reader
+in and tap Connect on its screen, or leave it on Wi-Fi with Cobalt open. A
+reader on the cable is used first. With nothing plugged in, the reader
+kobo pair or kobo setup saved is asked over Wi-Fi.
 
+  --reader NAME   A saved reader, asked over Wi-Fi
+  --device IP     The reader at this address, asked over Wi-Fi
   --volume PATH   The mounted reader, when more than one is connected
-  --eject         Eject the reader when the command has finished
+  --eject         Eject the reader when the command has finished (cable only)
   --json          Print one JSON object instead of text
 
 APP is the app's id or its name as the Store shows it. Quote a name with a
@@ -60,7 +64,9 @@ space in it: kobo apps install \"music stand\".
 
 Apps come from the signed catalog for the channel the reader is on, and each
 download is checked against that catalog and the app's own signature before
-it is written, exactly as the reader's Store checks it.";
+it is written, exactly as the reader's Store checks it. Over Wi-Fi the reader
+does the fetching and the checking itself, with the Store it already has. A
+reader with a Cobalt too old to be asked says so, and still lists its apps.";
 
 /// Whether `verb` is one of the verbs this module answers.
 #[must_use]
@@ -486,7 +492,7 @@ fn begins_with(path: &Path, signature: [u8; 4]) -> bool {
 /// that module belongs to the device binary. Like the runtime, this ignores
 /// what it does not recognise and treats a missing choice as the default, so
 /// a file written by a newer Cobalt still reads.
-fn channel_in(preferences: &str) -> UpdateChannel {
+pub(crate) fn channel_in(preferences: &str) -> UpdateChannel {
     let mut channel = UpdateChannel::Stable;
     for line in preferences.lines() {
         match line.trim() {

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1a41a8">
+<title>Read arXiv papers and your Zotero library on a Kobo</title>
+<meta name="description" content="Use Preprints to browse and keep arXiv papers, and Stacks to read the papers in your Zotero collections, on a Kobo.">
+<link rel="canonical" href="https://bandarlabs.github.io/Cobalt/guides/arxiv-zotero-papers-on-kobo/">
+<link rel="icon" href="../../logo.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Cobalt">
+<meta property="og:title" content="Read arXiv papers and your Zotero library on a Kobo">
+<meta property="og:description" content="Use Preprints to browse and keep arXiv papers, and Stacks to read the papers in your Zotero collections, on a Kobo.">
+<meta property="og:url" content="https://bandarlabs.github.io/Cobalt/guides/arxiv-zotero-papers-on-kobo/">
+<meta property="og:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Read arXiv papers and your Zotero library on a Kobo">
+<meta name="twitter:description" content="Use Preprints to browse and keep arXiv papers, and Stacks to read the papers in your Zotero collections, on a Kobo.">
+<meta name="twitter:image" content="https://bandarlabs.github.io/Cobalt/media/site/og-card.jpg">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "TechArticle",
+  "headline": "Read arXiv papers and your Zotero library on a Kobo",
+  "description": "Use Preprints to browse and keep arXiv papers, and Stacks to read the papers in your Zotero collections, on a Kobo.",
+  "url": "https://bandarlabs.github.io/Cobalt/guides/arxiv-zotero-papers-on-kobo/",
+  "publisher": {
+    "@type": "Organization",
+    "name": "Cobalt"
+  }
+}
+</script>
+<link rel="stylesheet" href="../../site.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap">
+    <a class="brand" href="../../"><img src="../../logo.svg" alt="Cobalt" width="81" height="34"></a>
+    <nav class="top" aria-label="Main navigation">
+      <a href="../../#apps">Apps</a>
+      <a class="active" href="../../guides/">Guides</a>
+      <a href="../../install/">Install</a>
+      <a href="../../developers.html">Developers</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="page-head wrap">
+    <p class="crumb"><a href="../">Guides</a></p>
+    <h1>Read arXiv papers and your Zotero library on a Kobo</h1>
+    <p class="lede">Use Preprints to browse and keep arXiv papers, and Stacks to read the papers in your Zotero collections, on a Kobo.</p>
+  </div>
+  <div class="wrap guide-body">
+    <article class="guide prose">
+<p>Two apps cover research papers. Preprints reads arXiv. Stacks reads your Zotero library. Both are unofficial clients, not affiliated with arXiv or Zotero.</p>
+<p>If a paper is on arXiv and has an HTML version, Preprints shows its formulas, tables and figures. Stacks reads Zotero's indexed full text, which is plain text, so the PDF's layout, tables, figures and formulas are lost.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Kobo with Cobalt installed and on Wi-Fi.</li>
+  <li>Preprints and Stacks, from the Store on the reader.</li>
+  <li>For Stacks, a Zotero account. Setup is easiest from a computer with the <code>kobo</code> command.</li>
+</ul>
+
+<h2>Read arXiv with Preprints</h2>
+<ol>
+  <li>Open Preprints. Browse a subject under arXiv's own headings, such as Computer Science or Mathematics, or search the whole archive. Papers come newest first, 25 at a time.</li>
+  <li>Tap a paper to open its abstract. Tap <strong>Full text</strong> for arXiv's HTML version. Only papers submitted since December 2023 have one. Older papers say no full text is available.</li>
+  <li>Tap <strong>Keep for offline</strong> to put the paper and its figures in <strong>Library</strong>. It then opens without a connection. <strong>Remove from library</strong> undoes it.</li>
+</ol>
+<ul>
+  <li><strong>Maths</strong> is typeset at the size of the text. Very long papers type the first formulas and show the rest as text, so they still open quickly.</li>
+  <li><strong>Tables</strong> keep their columns. A table too wide for the screen is stacked row by row, with its headings.</li>
+  <li><strong>Saved</strong> holds shortcuts from <strong>Save this search</strong> and <strong>Follow this subject</strong>. Followed subjects also sit at the top of the first screen.</li>
+</ul>
+
+<div class="guide-shots">
+<figure><span class="panel-shot"><img src="../../media/site/apps/arxiv/listing.png" width="1072" height="1448" loading="lazy" alt="New Artificial Intelligence preprints"></span><figcaption>New Artificial Intelligence preprints</figcaption></figure>
+<figure><span class="panel-shot"><img src="../../media/site/apps/arxiv/formulas.png" width="1072" height="1448" loading="lazy" alt="A paper, with its formulas set"></span><figcaption>A paper, with its formulas set</figcaption></figure>
+</div>
+<h2>Read Zotero with Stacks</h2>
+<ol>
+  <li>Set up the reader once over USB, if you have not already: <code>kobo setup</code>.</li>
+  <li>In <a href="https://www.zotero.org/settings/keys">Zotero's API key settings</a>, create a key with read-only access to your personal library.</li>
+  <li>On your computer, run <code>kobo connect zotero-reader</code>. It checks the key with Zotero and fills in your numeric user ID, so you type nothing on the reader.</li>
+  <li>Open Stacks, or tap <strong>Check again</strong>, and choose a collection.</li>
+</ol>
+<p>Without a computer, you can enter the numeric user ID on the reader and add the key from the account screen. It counts the characters you type and has <strong>Show</strong>.</p>
+<p>Once a collection is open:</p>
+<ul>
+  <li><strong>Collections</strong> in the header switches between collections.</li>
+  <li>Each paper shows its details, abstract and Zotero's indexed full text.</li>
+  <li><strong>Keep offline</strong> saves a paper for reading without Wi-Fi. <strong>Search</strong> looks through the papers already on the reader.</li>
+  <li>Your reading position and annotations are kept.</li>
+</ul>
+
+<div class="guide-shots">
+<figure><span class="panel-shot"><img src="../../media/site/apps/zotero-reader.png" width="1072" height="1448" loading="lazy" alt="A book from a Zotero library"></span><figcaption>A book from a Zotero library</figcaption></figure>
+</div>
+<h2>Is my Zotero key safe?</h2>
+<p>The runtime keeps the key and sends it only to Zotero's read-only API routes. The app never sees it. Stacks is read-only and never changes your Zotero library.</p>
+
+<h2>What has not been tried yet</h2>
+<p>Both apps are checked in the simulator. Stacks' tests use made-up data with no real account, so reading a real Zotero library on a reader has not been recorded. If you try it, report it in the community.</p>
+    </article>
+    <dl class="guide-facts">
+      <div><dt>Apps</dt><dd><a href="../../apps/arxiv/">Preprints</a>, <a href="../../apps/zotero-reader/">Stacks</a></dd></div>
+      <div><dt>Tried on</dt><dd>Not yet tried on a reader. Checked in the simulator.</dd></div>
+    </dl>
+    <p class="after-index">Want another Kobo app? Request it, suggest a feature or report a bug in <a href="https://www.reddit.com/r/CobaltForKobo/">r/CobaltForKobo</a>.</p>
+  </div>
+</main>
+<footer>
+  <div class="wrap">
+    <div>
+      <p>Cobalt is an independent project, not affiliated with Rakuten Kobo. Bluetooth, Wi-Fi and Kobo are trademarks of their owners; see <a href="https://github.com/BandarLabs/Cobalt/blob/main/TRADEMARKS.md">trademarks</a>.</p>
+      <p>AGPL-3.0. Source at <a href="https://github.com/BandarLabs/Cobalt">BandarLabs/Cobalt</a>.</p>
+    </div>
+    <nav aria-label="Footer navigation">
+      <a href="../../">Home</a>
+      <a href="../../faq.html">FAQ</a>
+      <a href="https://www.reddit.com/r/CobaltForKobo/">Community</a>
+      <a href="https://github.com/BandarLabs/Cobalt">GitHub</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

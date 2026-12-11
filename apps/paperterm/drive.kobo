@@ -78,7 +78,12 @@ clean
 shot not-connected-yet
 
 # The Pairing menu names the computer and says nothing was saved yet, since
-# a pairing is kept only once the computer confirms it.
+# a pairing is kept only once the computer confirms it. With no session to
+# read, the top bar stays drawn over the terminal, and Pairing is behind its
+# dots, with the turn to sideways.
+expect Paperterm
+tap-id more
+expect Turn sideways
 tap Pairing
 wait-for Computer connection
 expect laptop:9332
@@ -97,6 +102,7 @@ clean
 shot host-not-answering
 # Change computer goes back to the address with the last one in it, and
 # the code with the last code.
+tap-id more
 tap Pairing
 wait-for Computer connection
 tap Change computer

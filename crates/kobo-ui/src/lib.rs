@@ -12,10 +12,14 @@
 //! A small retained UI tree and grayscale rasterizer for the Kobo display.
 
 mod board;
+mod loading;
 mod notice;
+pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
+pub use wallpaper::{draw_chosen, draw_sleeping, ChosenPicture, LogoPlace, SLEEPING};
 pub mod keyboard;
 mod pencil;
+mod wallpaper;
 pub use board::{BoardCell, BoardClue, BoardMark, BoardSurface};
 pub use pencil::{PencilBoard, PencilEdge, PencilMark, PencilMarkKind};
 
@@ -342,6 +346,17 @@ pub fn terminal_grid(width: i32, height: i32) -> (u16, u16) {
     (columns as u16, rows as u16)
 }
 
+/// The cell a terminal on the screen being laid out or drawn is set in.
+///
+/// A terminal's type follows the size its screen chose, the way a book's does,
+/// and not the size of the interface around it. An app that offers its own
+/// type size sets it on the screen, and the bar, the keys and the menus stay
+/// at the size the owner set for the whole reader. Without a size of its own
+/// the screen's terminal follows the interface, as it always has.
+fn terminal_cell() -> (i32, i32) {
+    with_text_scale(reading_scale(), || mono_cell(TERMINAL_SIZE))
+}
+
 fn terminal_row_prefix(row: &str, columns: usize) -> String {
     let mut used = 0_usize;
     let mut clipped = String::new();
@@ -360,6 +375,71 @@ fn terminal_row_prefix(row: &str, columns: usize) -> String {
         used = used.saturating_add(width);
     }
     clipped
+}
+
+/// The characters of `row` from column `start` for `length` columns, with a
+/// wide character cut at either end replaced by spaces.
+fn terminal_columns(row: &str, start: usize, length: usize) -> String {
+    let end = start.saturating_add(length);
+    let mut used = 0_usize;
+    let mut text = String::new();
+    for character in row.chars() {
+        let width = UnicodeWidthChar::width(character).unwrap_or(0);
+        if width == 0 {
+            if used > start && used <= end && !text.is_empty() {
+                text.push(character);
+            }
+            continue;
+        }
+        let next = used.saturating_add(width);
+        if used >= start && next <= end {
+            text.push(character);
+        } else if next > start && used < end {
+            for _ in used.max(start)..next.min(end) {
+                text.push(' ');
+            }
+        }
+        used = next;
+        if used >= end {
+            break;
+        }
+    }
+    text
+}
+
+/// `row` with the columns of `runs` that are drawn in a style of their own
+/// turned to spaces, so the grid leaves those cells to their runs.
+fn terminal_blank_runs(row: &str, runs: &[TerminalRun]) -> String {
+    let styled = |column: usize| {
+        runs.iter().any(|run| {
+            !run.style.is_plain()
+                && column >= usize::from(run.start)
+                && column < usize::from(run.start).saturating_add(usize::from(run.length))
+        })
+    };
+    if !runs.iter().any(|run| !run.style.is_plain()) {
+        return row.to_owned();
+    }
+    let mut used = 0_usize;
+    let mut text = String::new();
+    for character in row.chars() {
+        let width = UnicodeWidthChar::width(character).unwrap_or(0);
+        if width == 0 {
+            if !styled(used.saturating_sub(1)) {
+                text.push(character);
+            }
+            continue;
+        }
+        if (used..used.saturating_add(width)).any(styled) {
+            for _ in 0..width {
+                text.push(' ');
+            }
+        } else {
+            text.push(character);
+        }
+        used = used.saturating_add(width);
+    }
+    text
 }
 
 fn terminal_cell_at(row: &str, column: usize) -> (char, usize) {
@@ -927,10 +1007,14 @@ pub const MAX_ACTION_BAR_ACTIONS: usize = 3;
 
 mod colour;
 mod environment;
+mod terminal_cells;
 pub mod vector;
 
+pub use terminal_cells::{indexed_rgb, TerminalColour, TerminalRun, TerminalStyle};
+
 pub use colour::{
-    Accent, Appearance, Paint, Palette, ScreenAccent, Shades, LOW_BATTERY_PERCENT, PANEL_LEVEL,
+    Accent, Appearance, Paint, Palette, ScreenAccent, Shades, TerminalLook, LOW_BATTERY_PERCENT,
+    PANEL_LEVEL,
 };
 
 /// Grayscale values used by the built-in monochrome design system.
@@ -1709,16 +1793,34 @@ impl TopBar {
 /// because they are different things: a bar says where you are among places
 /// you could be, and this says there is one way off this screen. A bar of one
 /// is refused everywhere else in this layer for exactly that reason.
+///
+/// It can hold a second control beside the first, for a list whose two
+/// controls belong together, such as what a list covers and the order it is
+/// in. Two at most: the band is one row, and a third would leave none of them
+/// wide enough to read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BottomAction {
     pub id: NodeId,
     pub action: BarAction,
+    /// A second control, drawn to the right of the first at the same width.
+    pub beside: Option<BarAction>,
 }
 
 impl BottomAction {
     #[must_use]
     pub const fn new(id: NodeId, action: BarAction) -> Self {
-        Self { id, action }
+        Self {
+            id,
+            action,
+            beside: None,
+        }
+    }
+
+    /// The same band, with `action` beside the first control.
+    #[must_use]
+    pub fn with_beside(mut self, action: BarAction) -> Self {
+        self.beside = Some(action);
+        self
     }
 }
 
@@ -2800,10 +2902,19 @@ fn layout_overlay(
             } else {
                 measure_text(&overlay.title, FontSize::Title).0
             };
+            // A menu is measured in the face its rows are drawn in, which on a
+            // reading screen is the book's, at the page's size. Measured as
+            // the buttons it was given, "Turn the other way" over a terminal
+            // set large was sized in the interface's type and drawn in the
+            // larger serif, and ran out past the menu's right edge.
+            let menu = is_plain_menu(&overlay.nodes);
             overlay
                 .nodes
                 .iter()
-                .map(|node| intrinsic_width(node, widest - 2 * padding, metrics, prose))
+                .map(|node| match node {
+                    Node::Button { label, .. } if menu => menu_label_width(label, metrics, prose),
+                    _ => intrinsic_width(node, widest - 2 * padding, metrics, prose),
+                })
                 .chain(std::iter::once(title))
                 .max()
                 .unwrap_or(widest)
@@ -2890,10 +3001,17 @@ fn layout_overlay(
         });
         cursor = cursor.saturating_add(gap);
     }
-    let height = min(cursor - gap + padding, metrics.height - 2 * margin);
-    if matches!(overlay.kind, OverlayKind::Popover { .. }) {
-        set_as_menu(&overlay.nodes, &mut scratch, padding, inner, metrics);
-    }
+    // Set as a menu before the height is taken, because rows set in the book's
+    // face can be taller than the buttons they were laid out as.
+    let end = if matches!(overlay.kind, OverlayKind::Popover { .. }) {
+        set_as_menu(&overlay.nodes, &mut scratch, padding, inner, metrics, prose)
+    } else {
+        None
+    };
+    let height = min(
+        end.map_or(cursor - gap, |end| end) + padding,
+        metrics.height - 2 * margin,
+    );
 
     let caret = metrics.space(Space::Small);
     let (x, y, side) = match overlay.kind {
@@ -3073,43 +3191,67 @@ fn layout_overlay(
 /// the gap between them, so a popover is exactly as tall as an application at
 /// any protocol measured it. A popover with a filled or a disabled button
 /// keeps its buttons, because a row has no way to show either.
+///
+/// A row's words are drawn in the screen's prose face, so they are wrapped in
+/// it here too, and a row whose words came out taller than its button grows
+/// and moves the rows under it down. On a reading screen that face is the
+/// book's, at the page's size rather than the interface's: the rows were
+/// wrapped and sized as interface buttons and painted in the larger serif, so
+/// a long choice ran past the menu's edge and every row was crowded by the
+/// one under it. Everywhere else the face is the one the buttons were laid
+/// out in, and nothing moves. Returns where the last row ends, or `None` when
+/// the popover is not a menu and keeps its buttons.
 fn set_as_menu(
     nodes: &[Node],
     scratch: &mut Layout,
     left: i32,
     width: i32,
     metrics: &DisplayMetrics,
-) {
-    let plain = !nodes.is_empty()
-        && nodes.iter().all(|node| {
-            matches!(
-                node,
-                Node::Button {
-                    state: ControlState::Enabled,
-                    emphasis: Emphasis::Normal,
-                    ..
-                }
-            )
-        });
-    if !plain
+    prose: Face,
+) -> Option<i32> {
+    if !is_plain_menu(nodes)
         || !scratch
             .nodes
             .iter()
             .all(|node| matches!(node.kind, LayoutKind::Button(..)))
     {
-        return;
+        return None;
     }
     let rule = metrics.rule_thickness();
+    let finger = max(
+        metrics.touch_target_minimum(),
+        metrics.touch_target_default(),
+    );
+    let measure = menu_wrap_width(width, metrics);
+    let line_height = FontSize::Body.line_height_in(prose);
     let buttons = std::mem::take(&mut scratch.nodes);
     let mut previous_bottom = None;
+    let mut previous_measured_bottom = None;
+    let mut end = None;
     for button in buttons {
         let LayoutKind::Button(action, ..) = button.kind else {
             continue;
         };
+        let label = nodes.iter().find_map(|node| match node {
+            Node::Button { id, label, .. } if *id == button.id => Some(label.as_str()),
+            _ => None,
+        });
+        let text_lines = label.map_or(button.text_lines, |label| {
+            wrap_text_in(label, measure, FontSize::Body, prose)
+        });
+        let lines = i32::try_from(text_lines.len().max(1)).unwrap_or(1);
+        // The same gap the flow put between the two buttons, under wherever
+        // the row above now ends.
+        let y = match (previous_bottom, previous_measured_bottom) {
+            (Some(bottom), Some(measured)) => bottom + (button.rect.y - measured),
+            _ => button.rect.y,
+        };
+        previous_measured_bottom = Some(button.rect.y + button.rect.height);
         let rect = Rect {
             x: left,
+            y,
             width,
-            ..button.rect
+            height: max(finger, lines.saturating_mul(line_height)),
         };
         if let Some(bottom) = previous_bottom {
             scratch.nodes.push(LayoutNode {
@@ -3125,10 +3267,8 @@ fn set_as_menu(
             });
         }
         previous_bottom = Some(rect.y + rect.height);
-        let lines = button.text_lines.len().max(1);
-        let words = i32::try_from(lines)
-            .unwrap_or(1)
-            .saturating_mul(FontSize::Body.line_height());
+        end = previous_bottom;
+        let words = lines.saturating_mul(line_height);
         scratch.nodes.push(LayoutNode {
             id: button.id,
             rect,
@@ -3144,9 +3284,47 @@ fn set_as_menu(
                 height: words,
             },
             kind: LayoutKind::RowTitle,
-            text_lines: button.text_lines,
+            text_lines,
         });
     }
+    end
+}
+
+/// Whether a popover holding `nodes` is drawn as a menu of rows: nothing but
+/// enabled buttons without a fill. See [`set_as_menu`].
+fn is_plain_menu(nodes: &[Node]) -> bool {
+    !nodes.is_empty()
+        && nodes.iter().all(|node| {
+            matches!(
+                node,
+                Node::Button {
+                    state: ControlState::Enabled,
+                    emphasis: Emphasis::Normal,
+                    ..
+                }
+            )
+        })
+}
+
+/// How wide a menu row's words may run inside a popover `width` wide: what a
+/// button that wide leaves its label, so a menu in the interface's face wraps
+/// exactly where its buttons did.
+fn menu_wrap_width(width: i32, metrics: &DisplayMetrics) -> i32 {
+    if legacy_typography() {
+        width - 32
+    } else {
+        width.saturating_sub(2 * metrics.tenth_mm(BUTTON_HORIZONTAL_PADDING_TENTH_MM))
+    }
+}
+
+/// How wide a menu wants to be for one choice: the words in the face the row
+/// draws them in, and the padding a button of them would have. It is the
+/// button's own measure in [`intrinsic_width`] with the face put right, so a
+/// menu in the interface's face is exactly as wide as it always was.
+fn menu_label_width(label: &str, metrics: &DisplayMetrics, prose: Face) -> i32 {
+    measure_text_in(label, FontSize::Body, prose)
+        .0
+        .saturating_add(2 * metrics.tenth_mm(BUTTON_HORIZONTAL_PADDING_TENTH_MM))
 }
 
 /// Where a dialogue `height` tall and `width` wide at `x` goes, from
@@ -3557,46 +3735,96 @@ fn layout_bottom_action(bottom: &BottomAction, metrics: &DisplayMetrics, layout:
     let y = top
         .saturating_add(rule)
         .saturating_add((band - rule - height) / 2);
+    match &bottom.beside {
+        None => layout_band_button(
+            bottom.id,
+            &bottom.action,
+            (margin, y, width, height),
+            false,
+            metrics,
+            layout,
+        ),
+        Some(beside) => {
+            // Two controls share the row at the same width, the gap between
+            // them the one a row of buttons keeps everywhere else.
+            let gap = metrics.space(Space::Small);
+            let each = max(1, (width - gap) / 2);
+            layout_band_button(
+                bottom.id,
+                &bottom.action,
+                (margin, y, each, height),
+                true,
+                metrics,
+                layout,
+            );
+            let right = margin + each + gap;
+            layout_band_button(
+                bottom.id,
+                beside,
+                (right, y, margin + width - right, height),
+                true,
+                metrics,
+                layout,
+            );
+        }
+    }
+}
+
+/// One control in the bottom band, with its mark beside the word, in the
+/// `(x, y, width, height)` it is given. `paired` is a control sharing the band.
+fn layout_band_button(
+    id: NodeId,
+    action: &BarAction,
+    (x, y, width, height): (i32, i32, i32, i32),
+    paired: bool,
+    metrics: &DisplayMetrics,
+    layout: &mut Layout,
+) {
     let inset = if legacy_typography() {
         16
     } else {
         metrics.tenth_mm(BUTTON_HORIZONTAL_PADDING_TENTH_MM)
     };
+    let side = height * 2 / 5;
+    let gap = metrics.space(Space::Small);
+    // Sharing the band, a mark takes its own room out of the word's, so a
+    // half-width control never draws its word under its mark. Alone it has
+    // the width for both, and the band is laid out exactly as it always was.
+    let marked = if paired && action.glyph.is_some() {
+        side + gap
+    } else {
+        0
+    };
     let label_width = if legacy_typography() {
-        width - 32
+        width - 32 - marked
     } else {
         width
             .saturating_sub(inset.saturating_mul(2))
+            .saturating_sub(marked)
             .min(metrics.readable_width())
     };
-    let label = one_line(&bottom.action.label, label_width, FontSize::Body);
+    let label = one_line(&action.label, max(1, label_width), FontSize::Body);
     layout.nodes.push(LayoutNode {
-        id: bottom.id,
+        id,
         rect: Rect {
-            x: margin,
+            x,
             y,
             width,
             height,
         },
-        kind: LayoutKind::Button(
-            bottom.action.action,
-            ControlState::Enabled,
-            Emphasis::Normal,
-        ),
+        kind: LayoutKind::Button(action.action, ControlState::Enabled, Emphasis::Normal),
         text_lines: vec![label.clone()],
     });
     // The mark sits beside the centred word rather than replacing it. A bar
     // this wide has room for both, and the band is often the only way off a
     // screen, so it is the last place to make somebody guess.
-    if let Some(glyph) = bottom.action.glyph {
+    if let Some(glyph) = action.glyph {
         let (text_width, _) = measure_text(&label, FontSize::Body);
-        let side = height * 2 / 5;
-        let gap = metrics.space(Space::Small);
-        let text_left = margin + (width - text_width) / 2;
+        let text_left = x + (width - text_width) / 2;
         layout.nodes.push(LayoutNode {
-            id: bottom.id,
+            id,
             rect: Rect {
-                x: text_left.saturating_sub(gap + side).max(margin),
+                x: text_left.saturating_sub(gap + side).max(x),
                 y: y + (height - side) / 2,
                 width: side,
                 height: side,
@@ -4488,6 +4716,15 @@ pub enum Node {
         rows: Vec<String>,
         /// Where the block cursor sits, when it is showing.
         cursor: Option<Caret>,
+        /// What the grid is drawn on: paper, or a field the width of the
+        /// panel. See [`TerminalLook`].
+        look: TerminalLook,
+        /// The runs of each row drawn in a style of their own: colour, bold,
+        /// dim, underline, inverse. One list per row, in order; a row with
+        /// none, or no list at all, is plain. The renderer still owns the
+        /// face and the size, and turns the program's colours into ones the
+        /// panel can show.
+        styles: Vec<Vec<TerminalRun>>,
     },
     /// A setting that is either on or off, and says so with a switch.
     ///
@@ -6229,9 +6466,17 @@ pub enum LayoutKind {
     /// A grid of characters. `text_lines` holds one entry per row, already
     /// clipped to the grid.
     TerminalGrid,
+    /// The field under a terminal not drawn on paper, the width of the panel
+    /// and the height of its rows. Laid out just before the grid, so a repaint
+    /// of any row clears to paper and puts the field back before its text.
+    TerminalField(TerminalLook),
     /// One inverted cell. `text_lines` holds the single character underneath
     /// it, so the cursor can be repainted alone without the row it sits in.
     TerminalCursor,
+    /// Cells of one row drawn in a style of their own. `text_lines` holds
+    /// their characters. Laid out after the grid, which leaves those cells
+    /// blank, so the run's field and letters are the only thing in them.
+    TerminalRun(TerminalStyle),
     /// A toggle's tap target: the whole row. Draws nothing itself.
     Toggle(ActionId, ControlState),
     /// A toggle's name, muted when the setting cannot change.
@@ -7001,8 +7246,10 @@ fn intrinsic_width(node: &Node, available: i32, metrics: &DisplayMetrics, prose:
         Node::Rows { rows, .. } => rows
             .iter()
             .map(|row| {
+                // The title in the face it is wrapped and drawn in, which on
+                // a reading screen is the book's.
                 let mut text = max(
-                    measure_text(&row.title, FontSize::Body).0,
+                    measure_text_in(&row.title, FontSize::Body, prose).0,
                     measure_text(&row.summary, FontSize::Caption).0,
                 );
                 if let Some(trailing) = &row.trailing {
@@ -7302,8 +7549,26 @@ fn sets_true_italic(face: Face) -> bool {
         && with_typesetter(face, |typesetter| typesetter.has_italic(face)).unwrap_or(false)
 }
 
-/// The width of one run of a paragraph, in the cut its style is drawn in.
+/// The size a run of a paragraph set at `size` is drawn at: its own, or the
+/// small one a raised or lowered run is set in.
+const fn run_size(size: FontSize, styled: TextPresentation) -> FontSize {
+    if styled.superscript || styled.subscript {
+        FontSize::Caption
+    } else {
+        size
+    }
+}
+
+/// The width of one run of a paragraph, in the cut and at the size its
+/// style is drawn in.
+///
+/// A raised run is drawn small, and placed by the width it has small. It
+/// was placed by the width it would have had at the size of the text, which
+/// left a gap after every note's number wide enough to read as a space set
+/// twice. The line is still broken by the full width, which only ever asks
+/// for a little more room than the line then takes.
 fn measure_run_in(run: &str, size: FontSize, face: Face, styled: TextPresentation) -> i32 {
+    let size = run_size(size, styled);
     if styled.emphasis && sets_true_italic(face) {
         with_typesetter(face, |typesetter| {
             typesetter.measure_italic(run, size, face).0
@@ -9013,9 +9278,12 @@ fn layout_node(
                 // names its columns -- the reader repeats it at the top of
                 // every page a long table runs onto -- so each value below it
                 // can be written with the heading it sat under.
+                // A table that is only that row has no values to write its
+                // headings beside, and is drawn as the one row it is rather
+                // than as nothing.
                 let labels = rows
                     .first()
-                    .filter(|first| first.header)
+                    .filter(|first| first.header && rows.len() > 1)
                     .map_or(&[][..], |first| first.cells.as_slice());
                 let mut cursor = y;
                 for (index, row) in rows.iter().enumerate() {
@@ -10945,8 +11213,14 @@ fn layout_node(
             }
             cursor.saturating_sub(gap)
         }
-        Node::Terminal { id, rows, cursor } => {
-            let (cell_width, cell_height) = mono_cell(TERMINAL_SIZE);
+        Node::Terminal {
+            id,
+            rows,
+            cursor,
+            look,
+            styles,
+        } => {
+            let (cell_width, cell_height) = terminal_cell();
             let columns = (width / max(1, cell_width)).clamp(0, MAX_TERMINAL_COLUMNS as i32);
             let visible_rows = if legacy_typography() && !flow_height_bound() {
                 usize::MAX
@@ -10963,6 +11237,32 @@ fn layout_node(
                 .map(|row| terminal_row_prefix(row, columns as usize))
                 .collect();
             let height = lines.len() as i32 * cell_height;
+            if *look != TerminalLook::Paper && height > 0 {
+                // Edge to edge, not the grid's own width: a dark block inset
+                // by the page margins reads as a picture of a terminal on a
+                // sheet of paper rather than as the screen.
+                layout.nodes.push(LayoutNode {
+                    id: *id,
+                    rect: Rect {
+                        x: 0,
+                        y,
+                        width: metrics.width,
+                        height,
+                    },
+                    kind: LayoutKind::TerminalField(*look),
+                    text_lines: Vec::new(),
+                });
+            }
+            // Styled cells are left out of the grid and drawn by their runs,
+            // so a coloured letter is not laid over a plain one.
+            let plain: Vec<String> = lines
+                .iter()
+                .enumerate()
+                .map(|(row, line)| {
+                    let runs = styles.get(row).map_or(&[][..], Vec::as_slice);
+                    terminal_blank_runs(line, runs)
+                })
+                .collect();
             layout.nodes.push(LayoutNode {
                 id: *id,
                 rect: Rect {
@@ -10972,8 +11272,35 @@ fn layout_node(
                     height,
                 },
                 kind: LayoutKind::TerminalGrid,
-                text_lines: lines.clone(),
+                text_lines: plain,
             });
+            for (row, line) in lines.iter().enumerate() {
+                for run in styles.get(row).map_or(&[][..], Vec::as_slice) {
+                    if run.style.is_plain() || run.length == 0 {
+                        continue;
+                    }
+                    let start = i32::from(run.start);
+                    if start >= columns {
+                        continue;
+                    }
+                    let length = i32::from(run.length).min(columns - start);
+                    layout.nodes.push(LayoutNode {
+                        id: *id,
+                        rect: Rect {
+                            x: x.saturating_add(start * cell_width),
+                            y: y.saturating_add(row as i32 * cell_height),
+                            width: length * cell_width,
+                            height: cell_height,
+                        },
+                        kind: LayoutKind::TerminalRun(run.style),
+                        text_lines: vec![terminal_columns(
+                            line,
+                            usize::from(run.start),
+                            length as usize,
+                        )],
+                    });
+                }
+            }
             if let Some(caret) = cursor {
                 let row = i32::from(caret.row);
                 let column = i32::from(caret.column);
@@ -11813,7 +12140,30 @@ pub fn terminal_grid_for(screen: &Screen, metrics: &DisplayMetrics) -> (u16, u16
     // space bar went.
     // Back is asked for because a top bar with a control in it is never
     // shorter than one without, and only heights matter here.
-    let layout = screen.layout_with(metrics, &Chrome::measuring(true));
+    //
+    // A reading screen is drawn with no band, always: the band is withheld
+    // from it, and a reading screen that hides its top bar is laid out with
+    // the bar drawn over the page rather than above it. Measured with a band
+    // it never has, such a terminal is given rows short of the panel it is
+    // drawn on, and the space the hidden bar gave back sits empty under it.
+    //
+    // Its bar, when it hides one, is measured as out of sight. Called back,
+    // the bar is drawn over the top rows rather than pushing them down, so
+    // the grid is the same either way, and a bar laid out last over the
+    // page is not something under the terminal that ends it.
+    let layout = if screen.reading {
+        let mut bare;
+        let measured = if screen.auto_hide_top_bar {
+            bare = screen.clone();
+            bare.top_bar = None;
+            &bare
+        } else {
+            screen
+        };
+        measured.layout_with(metrics, &Chrome::with_back(true))
+    } else {
+        screen.layout_with(metrics, &Chrome::measuring(true))
+    };
     let content = layout.content;
     let Some(terminal) = layout
         .nodes
@@ -11836,7 +12186,9 @@ pub fn terminal_grid_for(screen: &Screen, metrics: &DisplayMetrics) -> (u16, u16
         .filter(|node| {
             !matches!(
                 node.kind,
-                LayoutKind::TerminalGrid | LayoutKind::TerminalCursor
+                LayoutKind::TerminalGrid
+                    | LayoutKind::TerminalField(_)
+                    | LayoutKind::TerminalCursor
             ) && node.rect.y >= terminal.rect.y.saturating_add(terminal.rect.height)
         })
         .map(|node| node.rect.y)
@@ -11849,7 +12201,11 @@ pub fn terminal_grid_for(screen: &Screen, metrics: &DisplayMetrics) -> (u16, u16
                 .saturating_sub(metrics.space(Space::Tight))
         },
     );
-    terminal_grid(terminal.rect.width, available)
+    // Counted in the cells the terminal is drawn in, which follow the
+    // screen's own size when it has one.
+    with_text_scale(screen.text_scale.unwrap_or(metrics.text_scale), || {
+        terminal_grid(terminal.rect.width, available)
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14467,6 +14823,15 @@ fn wrap_ranges_from(
                 .map(|(offset, character)| offset + character.len_utf8())
                 .collect()
         });
+    // One measure for every question asked of a line, in the face and the
+    // styles it is drawn in. A word too long for its line used to be cut
+    // by the width it has in the interface face, whatever face was being
+    // set: a narrower face than the reading one, so the piece cut off was
+    // wider than the line it was cut for, and an address in a book or a
+    // command in a table cell ran over the margin or into the next column.
+    let fits = |from: usize, to: usize| {
+        measure_rich_range(text, from, to, size, face, spans, formulae, line_height)
+    };
     let mut lines: Vec<(usize, usize)> = Vec::new();
     let mut start = from;
     while start < text.len() {
@@ -14486,17 +14851,7 @@ fn wrap_ranges_from(
             };
             let candidate = text[start..visible_end].trim_end_matches(char::is_whitespace);
             let candidate_end = start + candidate.len();
-            if measure_rich_range(
-                text,
-                start,
-                candidate_end,
-                size,
-                face,
-                spans,
-                formulae,
-                line_height,
-            ) <= max_width
-            {
+            if fits(start, candidate_end) <= max_width {
                 best = Some((end, candidate_end));
                 if opportunity == BreakOpportunity::Mandatory {
                     lines.push((start, candidate_end));
@@ -14512,7 +14867,7 @@ fn wrap_ranges_from(
                 start = best_end;
             } else {
                 let forced_end =
-                    force_grapheme_break(text, start, visible_end, max_width, size, &graphemes);
+                    force_grapheme_break(text, start, visible_end, max_width, &graphemes, &fits);
                 lines.push((start, start + text[start..forced_end].trim_end().len()));
                 start = forced_end;
             }
@@ -14522,7 +14877,7 @@ fn wrap_ranges_from(
 
         if !emitted {
             let forced_end =
-                force_grapheme_break(text, start, text.len(), max_width, size, &graphemes);
+                force_grapheme_break(text, start, text.len(), max_width, &graphemes, &fits);
             lines.push((start, start + text[start..forced_end].trim_end().len()));
             start = forced_end;
         }
@@ -14600,14 +14955,14 @@ fn force_grapheme_break(
     start: usize,
     limit: usize,
     max_width: i32,
-    size: FontSize,
     graphemes: &[usize],
+    measure: &dyn Fn(usize, usize) -> i32,
 ) -> usize {
     let mut first = None;
     let mut best = None;
     for &end in graphemes.iter().filter(|&&end| end > start && end <= limit) {
         first.get_or_insert(end);
-        if measure_text(&text[start..end], size).0 <= max_width {
+        if measure(start, end) <= max_width {
             best = Some(end);
         } else {
             break;
@@ -15572,6 +15927,9 @@ fn diagnose_layout(
     if let Some(bottom) = &screen.bottom_action {
         check_identifier(bottom.id, &mut identifiers, &mut issues);
         check_text_coverage(bottom.id, &bottom.action.label, Face::Text, &mut issues);
+        if let Some(beside) = &bottom.beside {
+            check_text_coverage(bottom.id, &beside.label, Face::Text, &mut issues);
+        }
     }
     for node in &nodes {
         check_identifier(node.id(), &mut identifiers, &mut issues);
@@ -16179,7 +16537,13 @@ fn validate_node(
                 ));
             }
             for row in rows {
-                check_text_coverage(id, row, Face::Mono, issues);
+                // Box, block and braille characters are drawn as shapes,
+                // not set from the face, so the face lacking them is no fault.
+                let lettered: String = row
+                    .chars()
+                    .filter(|character| !terminal_cells::is_shape(*character))
+                    .collect();
+                check_text_coverage(id, &lettered, Face::Mono, issues);
                 let columns = UnicodeWidthStr::width(row.as_str());
                 if columns > MAX_TERMINAL_COLUMNS {
                     issues.push(limit_issue(
@@ -16533,6 +16897,21 @@ fn validate_layout_nodes(layout: &Layout, metrics: &DisplayMetrics, issues: &mut
         }
         let style = match node.kind {
             LayoutKind::Quote(_, role) => Some((role.size(), role.face(layout.prose_face))),
+            // Held to the size and face a table's cells are wrapped and
+            // drawn in. Checked in the interface face, a cell that fitted
+            // its column in the book's face was reported as overflowing,
+            // and a page with a table on it was refused whole.
+            LayoutKind::TableCell | LayoutKind::TableHeaderCell => {
+                Some((FontSize::Body, layout.prose_face))
+            }
+            // A row's words, a menu's among them, are painted in the screen's
+            // prose face. Checked in the interface's, a menu on a reading page
+            // that ran past its own edge in the book's larger serif passed,
+            // because the words it was checked in were the smaller ones it
+            // had been measured in, not the ones on the panel.
+            LayoutKind::RowTitle | LayoutKind::RowTitleDone => {
+                Some((FontSize::Body, layout.prose_face))
+            }
             _ => layout_text_style(node),
         };
         let Some((size, face)) = style else {
@@ -16550,6 +16929,12 @@ fn validate_layout_nodes(layout: &Layout, metrics: &DisplayMetrics, issues: &mut
             board_label_style(node).1
         } else if node.kind == LayoutKind::FieldCount {
             field_count_style(node).1
+        } else if matches!(
+            node.kind,
+            LayoutKind::TerminalGrid | LayoutKind::TerminalCursor | LayoutKind::TerminalRun(_)
+        ) {
+            // Checked in the size the terminal is laid out and drawn in.
+            reading_scale()
         } else if matches!(
             node.kind,
             LayoutKind::CellLabel(false) | LayoutKind::ToneLabel(_, false)
@@ -16813,7 +17198,7 @@ fn layout_text_style(node: &LayoutNode) -> Option<(FontSize, Face)> {
         | LayoutKind::SelectionBar
         | LayoutKind::SelectionAction(_)
         | LayoutKind::OptionLabel => FontSize::Body,
-        LayoutKind::TerminalGrid | LayoutKind::TerminalCursor => {
+        LayoutKind::TerminalGrid | LayoutKind::TerminalCursor | LayoutKind::TerminalRun(_) => {
             return Some((TERMINAL_SIZE, Face::Mono));
         }
         _ => return None,
@@ -17404,6 +17789,27 @@ fn paint_layout(
                 && node.rect.y.saturating_add(node.rect.height) > top
         })
     });
+    // The terminal's characters take their tone from the field under them.
+    // Read from the whole layout rather than the grid node, so a repaint
+    // clipped to one row draws that row in the same tone as the rest.
+    let light_on_dark = layout.nodes.iter().any(|node| {
+        matches!(node.kind, LayoutKind::TerminalField(look) if palette.terminal_field_is_dark(look))
+    });
+    let (terminal_ink, terminal_paper, terminal_ink_under_cursor) = if light_on_dark {
+        (tone::PAPER, tone::PAPER, tone::INK)
+    } else {
+        (tone::INK, tone::INK, tone::PAPER)
+    };
+    // What a styled run's default colours stand for: the field it is drawn on
+    // and the ink of the plain text beside it.
+    let terminal_field = layout
+        .nodes
+        .iter()
+        .find_map(|node| match node.kind {
+            LayoutKind::TerminalField(look) => Some(palette.terminal_field(look)),
+            _ => None,
+        })
+        .unwrap_or(Paint::Grey(tone::PAPER));
     let mut quote_join = vec![None; layout.nodes.len()];
     let mut last_quote: Option<(i32, u8)> = None;
     for (index, node) in layout.nodes.iter().enumerate() {
@@ -17636,21 +18042,27 @@ fn paint_layout(
                 tone::INK,
                 clip,
             ),
-            LayoutKind::TableCell => draw_lines(
+            // In the face the layout wrapped the cells in. They were drawn
+            // in the interface face whatever the column was set in, so on a
+            // reading screen a cell fitted to its column in the book's face
+            // was drawn in a wider one and ran into the column beside it.
+            LayoutKind::TableCell => draw_lines_in(
                 surface,
                 &node.text_lines,
                 node.rect.x,
                 node.rect.y,
                 FontSize::Body,
+                prose,
                 tone::INK,
                 clip,
             ),
-            LayoutKind::TableHeaderCell => draw_lines(
+            LayoutKind::TableHeaderCell => draw_lines_in(
                 surface,
                 &node.text_lines,
                 node.rect.x,
                 node.rect.y,
                 FontSize::Body,
+                prose,
                 tone::MUTED,
                 clip,
             ),
@@ -19380,21 +19792,61 @@ fn paint_layout(
                 );
             }
             LayoutKind::Spacer => {}
+            LayoutKind::TerminalField(look) => {
+                fill_clipped(surface, node.rect, palette.terminal_field(look), clip);
+            }
             LayoutKind::TerminalGrid => {
-                let (_, cell_height) = mono_cell(TERMINAL_SIZE);
+                let (_, cell_height) = terminal_cell();
                 let mut line_y = node.rect.y;
                 for line in &node.text_lines {
-                    draw_text_in(
+                    draw_terminal_line(
                         surface,
                         line,
                         node.rect.x,
                         line_y,
-                        TERMINAL_SIZE,
-                        Face::Mono,
-                        tone::INK,
+                        Paint::Grey(terminal_ink),
+                        Paint::Grey(terminal_ink),
+                        false,
                         clip,
                     );
                     line_y = line_y.saturating_add(cell_height);
+                }
+            }
+            LayoutKind::TerminalRun(style) => {
+                let paint = terminal_cells::resolve(
+                    style,
+                    palette.colour(),
+                    Paint::Grey(terminal_ink),
+                    terminal_field,
+                );
+                if let Some(field) = paint.field {
+                    fill_clipped(surface, node.rect, field, clip);
+                }
+                if let Some(line) = node.text_lines.first() {
+                    draw_terminal_line(
+                        surface,
+                        line,
+                        node.rect.x,
+                        node.rect.y,
+                        paint.ink,
+                        paint.solid,
+                        style.has(TerminalStyle::BOLD),
+                        clip,
+                    );
+                }
+                if style.has(TerminalStyle::UNDERLINE) {
+                    let weight = (node.rect.height / 14).max(1);
+                    fill_clipped(
+                        surface,
+                        Rect {
+                            x: node.rect.x,
+                            y: node.rect.y + node.rect.height - weight * 3,
+                            width: node.rect.width,
+                            height: weight,
+                        },
+                        paint.ink,
+                        clip,
+                    );
                 }
             }
             LayoutKind::TerminalCursor => {
@@ -19402,16 +19854,18 @@ fn paint_layout(
                 // draw attention with, so the cursor has to be found by shape
                 // alone, and inversion is the only thing on this panel that is
                 // unmistakable at a glance.
-                fill_clipped(surface, node.rect, tone::INK, clip);
+                // On a dark field the block is paper, so it is still the one
+                // cell that is not like the others.
+                fill_clipped(surface, node.rect, terminal_paper, clip);
                 if let Some(under) = node.text_lines.first() {
-                    draw_text_in(
+                    draw_terminal_line(
                         surface,
                         under,
                         node.rect.x,
                         node.rect.y,
-                        TERMINAL_SIZE,
-                        Face::Mono,
-                        tone::PAPER,
+                        Paint::Grey(terminal_ink_under_cursor),
+                        Paint::Grey(terminal_ink_under_cursor),
+                        false,
                         clip,
                     );
                 }
@@ -20497,6 +20951,57 @@ fn blit_vector_crisp_in(
 /// keeps a byline shorter than a paragraph, which is the thing being claimed.
 fn byline_height(measured: i32, _metrics: &DisplayMetrics) -> i32 {
     measured + 2 * (measured / 6)
+}
+
+/// How tall a paragraph set as a byline is drawn, given how many lines it
+/// wraps to in `face`.
+///
+/// For something that packs a page before it is laid out and sets small
+/// print this way. It has to charge the page what the layout will spend, or
+/// the last line of the page is the one that pays.
+#[must_use]
+pub fn byline_block_height(lines: usize, face: Face, metrics: &DisplayMetrics) -> i32 {
+    let size = QuoteRole::Byline.size();
+    let measured = i32::try_from(lines)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(size.line_height_in(QuoteRole::Byline.face(face)));
+    byline_height(measured, metrics)
+}
+
+/// The lines a command is drawn as in a column `width` wide.
+///
+/// The panel's own inset is taken off here, as the layout takes it off, so
+/// the caller passes the column and not the room inside the panel.
+#[must_use]
+pub fn command_lines(text: &str, width: i32, metrics: &DisplayMetrics) -> Vec<String> {
+    let (_, full_width) = quote_offsets(metrics, width, 0);
+    let inset = command_inset(metrics).0;
+    wrap_command(
+        text,
+        max(1, full_width - 2 * inset),
+        QuoteRole::Command.size(),
+    )
+}
+
+/// The most lines of a command whose panel is no taller than `room`.
+#[must_use]
+pub fn command_lines_within(room: i32, metrics: &DisplayMetrics) -> usize {
+    let line = QuoteRole::Command.size().line_height_in(Face::Mono).max(1);
+    let (_, above) = command_inset(metrics);
+    if room < MIN_TEXT_HEIGHT {
+        return 0;
+    }
+    usize::try_from(room.saturating_sub(2 * above) / line).unwrap_or(0)
+}
+
+/// How tall a command's panel is drawn, given how many lines it holds.
+#[must_use]
+pub fn command_block_height(lines: usize, metrics: &DisplayMetrics) -> i32 {
+    let size = QuoteRole::Command.size();
+    let measured = i32::try_from(lines)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(size.line_height_in(Face::Mono));
+    command_height(measured, metrics)
 }
 
 /// The paper between a command's panel and its words: beside them, and
@@ -21646,6 +22151,128 @@ fn draw_figures(
     }
 }
 
+/// Sets one row of a terminal, cell by cell where it has to be.
+///
+/// A row of letters in plain ink is set in one pass, exactly as every row was
+/// before styles, so a terminal without them draws the frame it always did.
+/// Box, block and braille characters are drawn as shapes filling their cells,
+/// and a character the face lacks is set as the nearest it has.
+#[allow(clippy::too_many_arguments)]
+fn draw_terminal_line(
+    surface: &mut Surface,
+    line: &str,
+    x: i32,
+    y: i32,
+    paint: Paint,
+    solid: Paint,
+    bold: bool,
+    clip: Rect,
+) {
+    with_text_scale(reading_scale(), || {
+        draw_terminal_cells(surface, line, x, y, paint, solid, bold, clip);
+    });
+}
+
+/// [`draw_terminal_line`] with the terminal's own size already in force.
+#[allow(clippy::too_many_arguments)]
+fn draw_terminal_cells(
+    surface: &mut Surface,
+    line: &str,
+    x: i32,
+    y: i32,
+    paint: Paint,
+    solid: Paint,
+    bold: bool,
+    clip: Rect,
+) {
+    let (cell_width, cell_height) = mono_cell(TERMINAL_SIZE);
+    let drawable = |character: char| {
+        character.is_ascii()
+            || with_typesetter(Face::Mono, |typesetter| {
+                typesetter.has_glyph(character, Face::Mono)
+            })
+            .unwrap_or(true)
+    };
+    let simple = line
+        .chars()
+        .all(|character| !terminal_cells::is_shape(character) && drawable(character));
+    let set = |surface: &mut Surface, text: &str, at: i32| {
+        for offset in if bold { 0..2 } else { 0..1 } {
+            draw_text_paint(surface, text, at + offset, y, paint, clip);
+        }
+    };
+    if simple {
+        set(surface, line, x);
+        return;
+    }
+    let mut column = 0_i32;
+    let mut run = String::new();
+    let mut run_start = 0_i32;
+    for character in line.chars() {
+        let width = UnicodeWidthChar::width(character).unwrap_or(0) as i32;
+        if width == 0 {
+            run.push(character);
+            continue;
+        }
+        let character = if terminal_cells::is_shape(character) || drawable(character) {
+            character
+        } else {
+            terminal_cells::stand_in(character)
+        };
+        let cell = Rect {
+            x: x + column * cell_width,
+            y,
+            width: cell_width * width,
+            height: cell_height,
+        };
+        if terminal_cells::is_shape(character) {
+            if !run.is_empty() {
+                set(surface, &run, x + run_start * cell_width);
+                run.clear();
+            }
+            terminal_cells::draw_shape(surface, character, cell, solid, clip);
+        } else {
+            if run.is_empty() {
+                run_start = column;
+            }
+            run.push(character);
+        }
+        column += width;
+    }
+    if !run.is_empty() {
+        set(surface, &run, x + run_start * cell_width);
+    }
+}
+
+/// [`draw_text_in`] in a colour as well as a grey, at the terminal's size.
+fn draw_text_paint(surface: &mut Surface, text: &str, x: i32, y: i32, paint: Paint, clip: Rect) {
+    match paint {
+        Paint::Grey(value) => {
+            draw_text_in(surface, text, x, y, TERMINAL_SIZE, Face::Mono, value, clip);
+        }
+        Paint::Colour(rgb) => {
+            if with_typesetter(Face::Mono, |typesetter| {
+                typesetter.draw(
+                    text,
+                    x,
+                    y,
+                    TERMINAL_SIZE,
+                    Face::Mono,
+                    &mut |px, py, coverage| {
+                        if coverage > 0 && clip.contains(px, py) {
+                            surface.blend_colour(px, py, rgb, coverage);
+                        }
+                    },
+                );
+            })
+            .is_none()
+            {
+                draw_fallback_text(surface, text, x, y, TERMINAL_SIZE, luma(rgb), clip);
+            }
+        }
+    }
+}
+
 /// Draws one run of text in a chosen face.
 #[allow(clippy::too_many_arguments)]
 fn draw_text_in(
@@ -21697,10 +22324,18 @@ fn draw_rich_text(
     clip: Rect,
 ) {
     let line = FontSize::Body.line_height_in(face).max(1);
+    // A raised or lowered run is set small, inside the line it belongs to.
+    // It used to be drawn at the size of the text and moved a quarter of a
+    // line, which put the top of a note's number into the line above and
+    // made a paragraph with a citation in every sentence look as though its
+    // lines had been set at two different leadings. The layout places the
+    // run by the width it has at this size, so what follows it stands close.
+    let size = run_size(FontSize::Body, presentation);
     let vertical = if presentation.superscript {
-        -line / 4
+        -line / 16
     } else if presentation.subscript {
-        line / 5
+        line.saturating_sub(size.line_height_in(face))
+            .saturating_add(line / 12)
     } else {
         0
     };
@@ -21724,16 +22359,16 @@ fn draw_rich_text(
             }
         };
         if italic {
-            typesetter.draw_italic(text, rect.x, y, FontSize::Body, face, &mut plot);
+            typesetter.draw_italic(text, rect.x, y, size, face, &mut plot);
         } else {
-            typesetter.draw(text, rect.x, y, FontSize::Body, face, &mut plot);
+            typesetter.draw(text, rect.x, y, size, face, &mut plot);
         }
     })
     .is_none()
     {
-        draw_fallback_text(surface, text, rect.x, y, FontSize::Body, tone, clip);
+        draw_fallback_text(surface, text, rect.x, y, size, tone, clip);
         if presentation.strong {
-            draw_fallback_text(surface, text, rect.x + 1, y, FontSize::Body, tone, clip);
+            draw_fallback_text(surface, text, rect.x + 1, y, size, tone, clip);
         }
     }
     if presentation.underline {
@@ -21953,3 +22588,7 @@ mod colour_orientation_tests;
 
 #[cfg(test)]
 mod colour_tests;
+#[cfg(test)]
+mod terminal_cells_tests;
+#[cfg(test)]
+mod terminal_field_tests;

@@ -1199,3 +1199,63 @@ fn an_info_banner_gives_up_its_mark_rather_than_grow_a_line_taller() {
         LayoutKind::BannerWords(BannerLevel::Success, true)
     );
 }
+
+/// Two controls in the bottom band share its row at the same width, side by
+/// side, each with its own word, on every panel at every size held either way.
+#[test]
+fn two_controls_share_the_bottom_band_at_the_same_width() {
+    for (name, panel) in PANELS {
+        for text_scale in TextScale::STEPS {
+            for orientation in [Orientation::Portrait, Orientation::Landscape] {
+                let metrics = DisplayMetrics {
+                    text_scale,
+                    ..panel
+                }
+                .oriented(orientation);
+                let screen = screen(vec![]).with_bottom_action(
+                    BottomAction::new(
+                        NodeId(91),
+                        BarAction::new(ActionId(70), "Last 30 days").with_glyph(Glyph::Filter),
+                    )
+                    .with_beside(BarAction::new(ActionId(71), "Sort: Relevant")),
+                );
+                let diagnostics = screen.diagnostics(&metrics, &Chrome::measuring(true));
+                assert!(
+                    diagnostics.issues.is_empty(),
+                    "{name} {text_scale:?} {orientation:?}: {:?}",
+                    diagnostics.issues
+                );
+                let left = diagnostics
+                    .layout
+                    .rect_of_action(ActionId(70))
+                    .expect("first");
+                let right = diagnostics
+                    .layout
+                    .rect_of_action(ActionId(71))
+                    .expect("second");
+                assert_eq!(left.y, right.y, "{name}: not one row");
+                assert!(
+                    (left.width - right.width).abs() <= 1,
+                    "{name}: {left:?} {right:?}"
+                );
+                assert!(
+                    left.x + left.width < right.x,
+                    "{name}: {left:?} runs into {right:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A band of one is laid out exactly as before the band could hold two.
+#[test]
+fn a_band_of_one_still_takes_the_whole_row() {
+    let (_, metrics) = PANELS[0];
+    let screen = screen(vec![]).with_bottom_action(BottomAction::new(
+        NodeId(91),
+        BarAction::new(ActionId(70), "Done"),
+    ));
+    let layout = screen.layout_with(&metrics, &Chrome::default());
+    let done = layout.rect_of_action(ActionId(70)).expect("done");
+    assert_eq!(done.width, metrics.width - metrics.screen_margin() * 2);
+}

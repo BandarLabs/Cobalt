@@ -25,12 +25,35 @@ function makeMenus() {
   });
 }
 
-api.runtime.onInstalled.addListener(makeMenus);
-api.runtime.onStartup.addListener(makeMenus);
+// Says hello to Cobalt's kobo command and closes the connection when it
+// answers. Nothing is sent; the command only notes that the extension got
+// through, which is how Cobalt's window learns the extension was loaded and
+// stops saying there is a step left.
+function greet() {
+  let port;
+  try {
+    port = api.runtime.connectNative(HOST);
+  } catch {
+    return;
+  }
+  port.onMessage.addListener(() => port.disconnect());
+  // Read so the browser does not log a host that is not set up yet as an
+  // error nobody looked at.
+  port.onDisconnect.addListener(() => void api.runtime.lastError);
+  port.postMessage({ type: "hello" });
+}
+
+function started() {
+  makeMenus();
+  greet();
+}
+
+api.runtime.onInstalled.addListener(started);
+api.runtime.onStartup.addListener(started);
 
 // Runs inside the page. It must stand alone: the browser copies its source
 // into the tab, so nothing outside it is in reach.
-function capturePage(wantSelection) {
+function capturePage() {
   const HIDDEN = "data-send-to-kobo-hidden";
   const live = document.documentElement;
   const marked = [];
@@ -64,20 +87,10 @@ function capturePage(wantSelection) {
   for (const source of copy.querySelectorAll("picture source")) source.remove();
   for (const element of copy.querySelectorAll(`[${HIDDEN}], script, template`)) element.remove();
 
-  let selection = "";
-  const chosen = getSelection();
-  if (wantSelection && chosen && chosen.rangeCount > 0) {
-    const box = document.createElement("div");
-    for (let index = 0; index < chosen.rangeCount; index += 1) {
-      box.appendChild(chosen.getRangeAt(index).cloneContents());
-    }
-    selection = box.innerHTML;
-  }
   return {
     url: location.href,
     title: document.title,
-    html: "<!DOCTYPE html>\n" + copy.outerHTML,
-    selection
+    html: "<!DOCTYPE html>\n" + copy.outerHTML
   };
 }
 
@@ -94,34 +107,75 @@ function notify(id, title, message) {
   });
 }
 
+// The toolbar button carries the outcome too. Notifications are the
+// browser's to show, and a computer with them turned off for the browser
+// showed nothing at all: a click looked like it did nothing. The badge and
+// the button's tooltip need no permission and are always drawn.
+const BADGES = {
+  sending: { text: "\u2026", color: "#5f5f5f" },
+  landed: { text: "\u2713", color: "#2e6b3a" },
+  waiting: { text: "\u2713", color: "#5f5f5f" },
+  failed: { text: "!", color: "#b3261e" }
+};
+
+const DEFAULT_TITLE = "Send page to Kobo";
+
+// How long an outcome stays on the button before it goes back to plain.
+const BADGE_FOR_MS = 8000;
+
+let badgeTimer = null;
+
+function badge(state, sentence) {
+  const shown = BADGES[state];
+  clearTimeout(badgeTimer);
+  api.action.setBadgeBackgroundColor({ color: shown.color });
+  api.action.setBadgeText({ text: shown.text });
+  api.action.setTitle({ title: sentence });
+  if (state === "sending") return;
+  badgeTimer = setTimeout(() => {
+    api.action.setBadgeText({ text: "" });
+    api.action.setTitle({ title: DEFAULT_TITLE });
+  }, BADGE_FOR_MS);
+}
+
+// One outcome, said on the button and in a notification.
+function tell(id, state, title, message) {
+  badge(state, message ? `${title}: ${message}` : title);
+  notify(id, title, message);
+}
+
+function failed(message) {
+  tell(`send-to-kobo-${Date.now()}`, "failed", "Could not send to your Kobo", message);
+}
+
 const NOT_SET_UP =
   "Cobalt's kobo command is not set up for this browser. In a terminal, run kobo clip install.";
 
 function send(ask) {
   const id = `send-to-kobo-${Date.now()}`;
-  notify(id, "Sending to your Kobo", ask.title || ask.url);
+  tell(id, "sending", "Sending to your Kobo", ask.title || ask.url);
   let finished = false;
   let port;
   try {
     port = api.runtime.connectNative(HOST);
   } catch {
-    notify(id, "Could not send to your Kobo", NOT_SET_UP);
+    tell(id, "failed", "Could not send to your Kobo", NOT_SET_UP);
     return;
   }
   port.onMessage.addListener(reply => {
     if (reply.type !== "done") return;
     finished = true;
     if (reply.outcome === "landed") {
-      notify(id, "Landed on your Kobo", reply.title);
+      tell(id, "landed", "Landed on your Kobo", reply.title);
     } else if (reply.outcome === "waiting") {
-      notify(id, "Waiting for your Kobo", reply.message);
+      tell(id, "waiting", "Waiting for your Kobo", reply.message);
     } else {
-      notify(id, "Could not send to your Kobo", reply.message);
+      tell(id, "failed", "Could not send to your Kobo", reply.message);
     }
     port.disconnect();
   });
   port.onDisconnect.addListener(() => {
-    if (!finished) notify(id, "Could not send to your Kobo", NOT_SET_UP);
+    if (!finished) tell(id, "failed", "Could not send to your Kobo", NOT_SET_UP);
   });
   port.postMessage(ask);
 }
@@ -133,16 +187,15 @@ function isWebPage(url) {
 // Reads the page in `tab` as the owner sees it and sends it. The browser
 // lets the extension into a tab only for the moment the owner asks, by the
 // button, the shortcut or the menu, so this is called from nowhere else.
-function sendPage(tab, url, wantSelection) {
+function sendPage(tab, url) {
   if (!tab || !isWebPage(url)) {
-    notify(`send-to-kobo-${Date.now()}`, "Could not send to your Kobo", "Only web pages can be sent.");
+    failed("Only web pages can be sent.");
     return;
   }
   api.scripting
     .executeScript({
       target: { tabId: tab.id },
-      func: capturePage,
-      args: [wantSelection]
+      func: capturePage
     })
     .then(results => {
       const page = results && results[0] && results[0].result;
@@ -153,19 +206,111 @@ function sendPage(tab, url, wantSelection) {
     .catch(() => send({ url, title: tab.title || "" }));
 }
 
+// Runs inside the frame the owner selected in. It must stand alone, as
+// capturePage does. Returns the selection as HTML, or "" when nothing that
+// reads is selected.
+function captureSelection() {
+  const chosen = getSelection();
+  if (!chosen || chosen.rangeCount === 0) return "";
+  const box = document.createElement("div");
+  for (let index = 0; index < chosen.rangeCount; index += 1) {
+    box.appendChild(chosen.getRangeAt(index).cloneContents());
+  }
+  // Addresses are made whole here, where the frame's own address is known:
+  // the computer reads them against the page's, which a frame may not share.
+  const whole = address => {
+    try { return new URL(address, document.baseURI).href; } catch { return null; }
+  };
+  for (const [selector, attribute] of [["a[href]", "href"], ["img[src]", "src"], ["img[data-src]", "data-src"]]) {
+    for (const element of box.querySelectorAll(selector)) {
+      const made = whole(element.getAttribute(attribute));
+      if (made) element.setAttribute(attribute, made);
+      else element.removeAttribute(attribute);
+    }
+  }
+  // Candidate lists would be read against the page too, and could win over
+  // the image's own address, so they go: the image keeps the one made whole.
+  for (const image of box.querySelectorAll("img")) {
+    image.removeAttribute("srcset");
+    image.removeAttribute("data-srcset");
+  }
+  for (const source of box.querySelectorAll("picture source")) source.remove();
+  for (const element of box.querySelectorAll("script, template")) element.remove();
+  if (!box.textContent.trim() && !box.querySelector("img")) return "";
+  return box.innerHTML;
+}
+
+// The text the browser says was selected, as paragraphs of HTML. Used when
+// the frame cannot be read, so the owner still gets what they chose.
+function selectionTextAsHtml(text) {
+  return (text || "")
+    .split(/\n+/)
+    .map(line => line.trim())
+    .filter(line => line)
+    .map(line => {
+      const escaped = line
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+      return `<p>${escaped}</p>`;
+    })
+    .join("");
+}
+
+// Send selection to Kobo. Only ever the selection: a frame that cannot be
+// read falls back to the text the browser reports as selected, and with no
+// selection at all nothing is sent. Sending the page instead would put a
+// whole article on the reader when the owner chose two paragraphs.
+function sendSelection(info, tab) {
+  const url = info.pageUrl || (tab && tab.url);
+  if (!tab || !isWebPage(url)) {
+    failed("Only web pages can be sent.");
+    return;
+  }
+  const title = tab.title || "";
+  const sendText = () => {
+    const selection = selectionTextAsHtml(info.selectionText);
+    if (!selection) {
+      failed("Nothing was selected.");
+      return;
+    }
+    send({ kind: "selection", url, title, selection });
+  };
+  // The selection may be in a frame inside the page, and only that frame
+  // holds it.
+  const target = { tabId: tab.id };
+  if (typeof info.frameId === "number") target.frameIds = [info.frameId];
+  api.scripting
+    .executeScript({ target, func: captureSelection })
+    .then(results => {
+      const selection = results && results[0] && results[0].result;
+      if (selection) {
+        send({ kind: "selection", url, title, selection });
+      } else {
+        sendText();
+      }
+    })
+    .catch(sendText);
+}
+
 // One click on the toolbar button. The keyboard shortcut arrives here too:
 // the manifest binds it to the button, so there is one way in and the
 // browser's own shortcuts page is where the owner changes the keys.
-api.action.onClicked.addListener(tab => sendPage(tab, tab && tab.url, false));
+api.action.onClicked.addListener(tab => sendPage(tab, tab && tab.url));
 
 api.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "send-link") {
     if (!isWebPage(info.linkUrl)) {
-      notify(`send-to-kobo-${Date.now()}`, "Could not send to your Kobo", "Only links to web pages can be sent.");
+      failed("Only links to web pages can be sent.");
       return;
     }
     send({ url: info.linkUrl, title: info.linkText || info.selectionText || "" });
     return;
   }
-  sendPage(tab, info.pageUrl || (tab && tab.url), info.menuItemId === "send-selection");
+  if (info.menuItemId === "send-selection") {
+    sendSelection(info, tab);
+    return;
+  }
+  sendPage(tab, info.pageUrl || (tab && tab.url));
 });

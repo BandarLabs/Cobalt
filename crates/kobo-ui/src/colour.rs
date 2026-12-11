@@ -126,6 +126,73 @@ impl ScreenAccent {
     }
 }
 
+/// What a terminal is drawn on, as the owner chose it.
+///
+/// Closed, like [`Accent`], and for the same reason: an application names a
+/// look and the renderer owns its shades, so no terminal can ask for grey
+/// characters on a grey field. Every look has paper or ink characters on
+/// every panel; colour only ever goes on the field.
+///
+/// The wire value is the discriminant.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[repr(u8)]
+pub enum TerminalLook {
+    /// Ink on paper, like every other screen.
+    #[default]
+    Paper = 0,
+    /// Paper characters on ink, the way a computer draws a terminal. A deep
+    /// navy on a colour panel.
+    Dark = 1,
+    /// Ink on a warm sand, the light theme programmers know from their
+    /// editors. Worth offering only on a colour panel: a grey one draws it
+    /// as [`Self::Paper`].
+    Sand = 2,
+    /// Paper characters on a bottle green, after the green screens terminals
+    /// began on. Worth offering only on a colour panel: a grey one draws it
+    /// as [`Self::Dark`].
+    Green = 3,
+}
+
+impl TerminalLook {
+    /// Every look, in wire order.
+    pub const ALL: [Self; 4] = [Self::Paper, Self::Dark, Self::Sand, Self::Green];
+
+    /// The look a wire value names, or `None` for one this build does not
+    /// know.
+    #[must_use]
+    pub const fn from_wire(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Paper),
+            1 => Some(Self::Dark),
+            2 => Some(Self::Sand),
+            3 => Some(Self::Green),
+            _ => None,
+        }
+    }
+
+    /// Whether a greyscale panel draws this look as one of the others.
+    #[must_use]
+    pub const fn needs_colour(self) -> bool {
+        matches!(self, Self::Sand | Self::Green)
+    }
+}
+
+/// The navy under a dark terminal on a colour panel: so deep it keeps paper
+/// characters at the contrast they have on black, and still the dark blue of
+/// a desktop terminal.
+pub const TERMINAL_NAVY: [u8; 3] = [0x11, 0x22, 0x44];
+/// The sand under a sand terminal on a colour panel. Stronger than an
+/// editor's cream, which a reflective panel renders as paper; light enough
+/// that ink characters keep the contrast they have on paper.
+pub const TERMINAL_SAND: [u8; 3] = [0xEE, 0xDD, 0xAA];
+/// The bottle green under a green terminal on a colour panel.
+pub const TERMINAL_GREEN: [u8; 3] = [0x00, 0x44, 0x22];
+
+const _: () = assert!(
+    on_panel(TERMINAL_NAVY) && on_panel(TERMINAL_SAND) && on_panel(TERMINAL_GREEN),
+    "a terminal's field must be one of the panel's 4096 colours"
+);
+
 /// The two shades every accent is made of.
 ///
 /// Two and not one, because one colour cannot carry both ink and paper text at
@@ -302,7 +369,7 @@ impl Palette {
         Self::new(Appearance::Grey, None)
     }
 
-    const fn colour(self) -> bool {
+    pub(crate) const fn colour(self) -> bool {
         matches!(self.appearance, Appearance::Colour)
     }
 
@@ -342,6 +409,33 @@ impl Palette {
             Some(accent) if self.colour() => Some(Paint::Colour(accent.shades().strong)),
             _ => None,
         }
+    }
+
+    /// The field under a terminal drawn in `look`.
+    ///
+    /// A grey panel has two answers, ink for the dark looks and paper for the
+    /// light ones, so sand on a Clara BW is paper and bottle green is ink. A
+    /// colour panel draws each in its own shade rather than the accent: the
+    /// field covers most of the screen, and at that size an application's
+    /// colour would be a wash.
+    #[must_use]
+    pub const fn terminal_field(self, look: TerminalLook) -> Paint {
+        match (look, self.colour()) {
+            (TerminalLook::Paper, _) | (TerminalLook::Sand, false) => Paint::Grey(tone::PAPER),
+            (TerminalLook::Dark | TerminalLook::Green, false) => Paint::Grey(tone::INK),
+            (TerminalLook::Dark, true) => Paint::Colour(TERMINAL_NAVY),
+            (TerminalLook::Sand, true) => Paint::Colour(TERMINAL_SAND),
+            (TerminalLook::Green, true) => Paint::Colour(TERMINAL_GREEN),
+        }
+    }
+
+    /// Whether the characters on a terminal in `look` are paper rather than
+    /// ink. Every look is one or the other on every panel, so the grid is
+    /// never coloured text: colour on this panel is half the resolution of
+    /// grey, and a coloured glyph comes out fringed.
+    #[must_use]
+    pub const fn terminal_field_is_dark(self, look: TerminalLook) -> bool {
+        matches!(look, TerminalLook::Dark | TerminalLook::Green)
     }
 
     /// The one loud thing on the screen, and the marks that say "this one":

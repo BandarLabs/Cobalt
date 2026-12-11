@@ -1,0 +1,361 @@
+import AppKit
+import CobaltKit
+import SwiftUI
+
+/// The Settings window: what is chosen once for the app and not done to a
+/// reader.
+///
+/// Setting up a browser was a place in the sidebar beside Reader and Apps.
+/// It is done once per browser and then never looked at, which is what a
+/// settings window is for, and leaving it in the sidebar made a quarter of
+/// the window's places something nobody visits twice. Sending with the
+/// window closed moved here with it for the same reason.
+@MainActor
+enum SettingsWindow {
+    enum Tab: String, CaseIterable {
+        case general, browsers
+
+        var title: String {
+            switch self {
+            case .general: return "General"
+            case .browsers: return "Browsers"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .general: return "gearshape"
+            case .browsers: return "globe"
+            }
+        }
+    }
+
+    static let width: CGFloat = 540
+
+    /// Builds the window. The app shows the one it gets and the render mode
+    /// draws the one it gets to a file, as with the main window.
+    static func make(store: Companion, desk: Desk, opening tab: Tab) -> NSWindow {
+        let tabs = SettingsTabs()
+        tabs.tabStyle = .toolbar
+        for tab in Tab.allCases {
+            let host = NSHostingController(rootView: pane(tab, store: store, desk: desk) { [weak tabs] height in
+                tabs?.pane(tab.rawValue, isTall: height)
+            })
+            // The window is sized here, from the height each pane says it
+            // needs, and not by the hosting controller: left to it, a pane
+            // taller than the screen would be a window taller than the
+            // screen.
+            host.sizingOptions = []
+            // The tab controller names the window after the selected
+            // pane's own title, so each pane has one.
+            host.title = tab.title
+            let item = NSTabViewItem(viewController: host)
+            item.label = tab.title
+            item.identifier = tab.rawValue
+            item.image = NSImage(systemSymbolName: tab.symbol, accessibilityDescription: nil)
+            tabs.addTabViewItem(item)
+        }
+        tabs.selectedTabViewItemIndex = Tab.allCases.firstIndex(of: tab) ?? 0
+        let window = NSWindow(contentViewController: tabs)
+        window.setContentSize(NSSize(width: width, height: 200))
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.toolbarStyle = .preference
+        window.title = tab.title
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        return window
+    }
+
+    static func show(_ tab: Tab, in window: NSWindow) {
+        guard let tabs = window.contentViewController as? NSTabViewController else { return }
+        tabs.selectedTabViewItemIndex = Tab.allCases.firstIndex(of: tab) ?? 0
+        window.title = tab.title
+    }
+
+    private static func pane(_ tab: Tab, store: Companion, desk: Desk, tall: @escaping @MainActor (CGFloat) -> Void) -> AnyView {
+        let pane: AnyView
+        switch tab {
+        case .general: pane = AnyView(SettingsPane(tall: tall) { GeneralSettings() })
+        case .browsers: pane = AnyView(SettingsPane(tall: tall) { BrowserSettings() })
+        }
+        let placed = pane
+            .frame(width: width)
+            .environmentObject(store)
+            .environmentObject(desk)
+        return desk.rendering ? AnyView(placed.environment(\.controlActiveState, .key)) : AnyView(placed)
+    }
+}
+
+/// The window's tabs. The system's own controller does everything a
+/// settings window does but two things every settings window on the system
+/// does: name the window after the pane that is open, and be as tall as
+/// that pane.
+private final class SettingsTabs: NSTabViewController {
+    /// How tall each pane has said its content is.
+    private var heights: [String: CGFloat] = [:]
+
+    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        super.tabView(tabView, didSelect: tabViewItem)
+        if let label = tabViewItem?.label { view.window?.title = label }
+        fit()
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        // The window is made before it has a pane to name it after, and
+        // the controller would otherwise leave it Untitled.
+        if let label = tabView.selectedTabViewItem?.label { view.window?.title = label }
+        fit()
+    }
+
+    func pane(_ name: String, isTall height: CGFloat) {
+        guard heights[name] != height else { return }
+        heights[name] = height
+        fit()
+    }
+
+    /// Makes the window as tall as the open pane, from the top down so the
+    /// title bar stays where it is. A pane with more in it than the screen
+    /// has room for stops short of the screen's height and scrolls.
+    private func fit() {
+        guard let window = view.window,
+              let name = tabViewItems.indices.contains(selectedTabViewItemIndex) ? tabViewItems[selectedTabViewItemIndex].identifier as? String : nil,
+              let wanted = heights[name], wanted > 0 else { return }
+        let room = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
+        let height = min(wanted, max(240, room - 160))
+        let framed = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: SettingsWindow.width, height: height))
+        var frame = window.frame
+        guard abs(frame.height - framed.height) > 0.5 || abs(frame.width - framed.width) > 0.5 else { return }
+        frame.origin.y += frame.height - framed.height
+        frame.size = framed.size
+        window.setFrame(frame, display: true, animate: window.isVisible)
+    }
+}
+
+/// One pane of Settings: a grouped form that says how tall it is, in a
+/// scroll view for the day it is taller than the screen.
+private struct SettingsPane<Content: View>: View {
+    var tall: @MainActor (CGFloat) -> Void
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ScrollView {
+            Form {
+                content
+            }
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: PaneHeight.self, value: proxy.size.height)
+                }
+            }
+        }
+        .onPreferenceChange(PaneHeight.self) { height in
+            Task { @MainActor in tall(height) }
+        }
+    }
+}
+
+private struct PaneHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// What is chosen for the app as a whole: whether it goes on sending with
+/// its window closed, and which release of itself this computer has.
+struct GeneralSettings: View {
+    @EnvironmentObject private var store: Companion
+
+    var body: some View {
+        Group {
+            Section {
+                sending
+            } footer: {
+                if store.send.info?.background?.supported == true {
+                    Text("Books and articles that are waiting go to the reader when it is next on Wi-Fi.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            Section("This Computer") {
+                LabeledContent("Cobalt", value: version)
+                if let release = store.computer?.release {
+                    LabeledContent("Installs on readers", value: "Cobalt \(release)")
+                }
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("Update…") {
+                        NSApp.sendAction(#selector(AppDelegate.updateComputer(_:)), to: nil, from: nil)
+                    }
+                    .disabled(!canUpdate)
+                    .help(canUpdate ? "Bring the kobo command and this app up to date" : "This copy of Cobalt was not put here by the installer, so it has nothing to update")
+                }
+            }
+        }
+        // Settings can be opened before the kobo command has answered, and
+        // stays open while it is started again. A load asked for with no
+        // server behind the window comes back with nothing, so it is asked
+        // for again each time the window gets one.
+        .task(id: store.link == .connected) { await store.loadSend() }
+    }
+
+    @ViewBuilder
+    private var sending: some View {
+        if let background = store.send.info?.background, background.supported {
+            Toggle("Keep sending when Cobalt is closed", isOn: Binding(
+                get: { background.on },
+                set: { on in Task { await store.setBackgroundSending(on) } }
+            ))
+            .disabled(store.send.settingBackground)
+            if !store.send.backgroundProblem.isEmpty {
+                Notice(store.send.backgroundProblem, kind: .caution)
+            }
+        } else if store.send.info != nil {
+            // A kobo command from before sending could go on in the
+            // background. The switch would do nothing, so it is not drawn
+            // as one.
+            LabeledContent("Keep sending when Cobalt is closed", value: "Not available")
+        } else if let problem = store.send.infoProblem {
+            Notice(problem.sentence, kind: .caution)
+        } else {
+            LabeledContent("Keep sending when Cobalt is closed") {
+                ProgressView().controlSize(.small)
+            }
+        }
+    }
+
+    private var version: String {
+        guard let computer = store.computer else { return "Not running" }
+        return computer.update.map { "\(computer.kobo), \($0.channel) channel" } ?? computer.kobo
+    }
+
+    /// Offered only where an update has something to replace: a command the
+    /// installer put there, which is still the one that is selected.
+    private var canUpdate: Bool {
+        store.link == .connected && store.versionTrouble?.blocks != true
+            && store.computer?.update?.running == true && store.errand.job?.running != true
+    }
+}
+
+/// Send to Kobo in each browser found, and the one step each still needs.
+struct BrowserSettings: View {
+    @EnvironmentObject private var store: Companion
+
+    var body: some View {
+        Group {
+            if store.browser.problem != nil || store.browser.refusal != nil {
+                Section {
+                    if let problem = store.browser.problem {
+                        Notice(problem.sentence, kind: .caution) {
+                            Button("Try Again") { Task { await store.loadBrowsers() } }
+                        }
+                    }
+                    if let refusal = store.browser.refusal {
+                        Notice(refusal.sentence, kind: .caution)
+                    }
+                }
+            }
+            if let list = store.browser.list {
+                if list.isEmpty {
+                    Section {
+                        Text("Install Chrome, Edge, Brave, Chromium or Firefox to use Send to Kobo.")
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    ForEach(Array(list.enumerated()), id: \.element.id) { index, browser in
+                        BrowserSection(browser: browser, first: index == 0)
+                    }
+                }
+            } else if store.browser.problem == nil {
+                Section {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Looking for browsers.").foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        // Asked for again each time the window gets a server, for the
+        // reason given in the General pane.
+        .task(id: store.link == .connected) { await store.loadBrowsers() }
+    }
+}
+
+/// One browser: whether Send to Kobo is in it, the button that changes
+/// that, and whatever is left to do in the browser itself.
+private struct BrowserSection: View {
+    @EnvironmentObject private var store: Companion
+    var browser: Browser
+    /// The first browser's section is headed for all of them.
+    var first: Bool
+    @State private var copied = false
+
+    var body: some View {
+        let step = Advice.browserStep(browser.step, title: browser.title)
+        let said = store.browser.said[browser.id] ?? ""
+        Section {
+            LabeledContent {
+                if store.browser.busy == browser.id {
+                    ProgressView().controlSize(.small)
+                }
+                Button(browser.setUp ? "Remove" : "Set Up") {
+                    Task { await store.change(browser: browser, setUp: !browser.setUp) }
+                }
+                .disabled(store.browser.busy != nil)
+                // What is being set up is said here, where it is set up,
+                // and nowhere above the list.
+                .help(browser.setUp ? "Take Send to Kobo out of \(browser.title)" : "Add Send to Kobo to \(browser.title)’s right-click menu: send this page, this link or the selection to the reader")
+                .accessibilityLabel(browser.setUp ? "Remove Send to Kobo from \(browser.title)" : "Set up Send to Kobo in \(browser.title)")
+            } label: {
+                BrowserLabel(browser: browser)
+                Text(Chrome.browserState(browser))
+            }
+            if browser.setUp, !browser.contacted, !step.instruction.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Prose(step.paths.isEmpty ? step.instruction : "One step is left, in \(browser.title) itself. \(step.instruction)")
+                    ForEach(step.paths, id: \.self) { path in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            CodeLine(path)
+                            Spacer(minLength: 0)
+                            Button(copied ? "Copied" : "Copy") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(path, forType: .string)
+                                copied = true
+                                Task {
+                                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                    copied = false
+                                }
+                            }
+                            .controlSize(.small)
+                            .accessibilityLabel("Copy the folder’s path")
+                            // The folder is under a hidden one, so the
+                            // browser's picker does not list it. Finder
+                            // shows it once it is selected there.
+                            Button("Show in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                    ForEach(step.notes, id: \.self) { note in
+                        Text(note)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            if !said.isEmpty {
+                Text(said)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            if first {
+                Text("Send to Kobo")
+            }
+        }
+    }
+}

@@ -50,16 +50,18 @@ pub use kobo_ui::QuoteRole;
 /// words a size of their own with `Screen::with_text_scale`.
 pub use kobo_ui::TextScale;
 pub use kobo_ui::{
-    document_preview, stamp_format_badge, terminal_grid, terminal_grid_for, typographic_cover,
-    Accent, ActionId, BandAlign, BandSlot, BannerLevel, BarAction, BarStyle, BottomAction, Caret,
-    Cell, Chip, Chrome, ControlState, DiagnosticSeverity, DisplayMetrics, Emphasis, Fold,
-    FontHandle, Freeform, Glyph, InlineFormula, LayoutIssue, LayoutIssueKind, NavBar, Node, NodeId,
-    Orientation, Overlay, OverlayKind, ParagraphAlignment, ParagraphPresentation, Percent,
-    PictureFormat, PictureHandle, ProseArea, RichTextSpan, Row, RowLead, RowState, Screen,
-    ScreenAccent, SlotWidth, Space, TableRow, TextHit, TextPresentation, TextSelection, Tile,
-    TilePicture, TileShape, TileState, TopBar, TransferFailure, CLARA_BW_METRICS, MAX_BAND_SLOTS,
-    MAX_CELLS, MAX_CHIPS, MAX_CHOICE_OPTIONS, MAX_COLUMNS, MAX_INLINE_FORMULAE, MAX_QUOTE_DEPTH,
-    MAX_ROWS, MAX_TABS, MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, TILE_BADGE_LIMIT,
+    document_preview, draw_sleeping, stamp_format_badge, terminal_grid, terminal_grid_for,
+    typographic_cover, Accent, ActionId, BandAlign, BandSlot, BannerLevel, BarAction, BarStyle,
+    BottomAction, Caret, Cell, Chip, ChosenPicture, Chrome, ControlState, DiagnosticSeverity,
+    DisplayMetrics, Emphasis, Fold, FontHandle, Freeform, Glyph, InlineFormula, LandscapeTurn,
+    LayoutIssue, LayoutIssueKind, LogoPlace, NavBar, Node, NodeId, Orientation, Overlay,
+    OverlayKind, ParagraphAlignment, ParagraphPresentation, Percent, PictureFormat, PictureHandle,
+    ProseArea, RichTextSpan, Row, RowLead, RowState, Screen, ScreenAccent, SlotWidth, Space,
+    Surface, TableRow, TerminalColour, TerminalLook, TerminalRun, TerminalStyle, TextHit,
+    TextPresentation, TextSelection, Tile, TilePicture, TileShape, TileState, TopBar,
+    TransferFailure, CLARA_BW_METRICS, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHIPS, MAX_CHOICE_OPTIONS,
+    MAX_COLUMNS, MAX_INLINE_FORMULAE, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_TABS, MAX_TERMINAL_COLUMNS,
+    MAX_TERMINAL_ROWS, TILE_BADGE_LIMIT,
 };
 /// The runtime-drawn controls of protocol 16, and the limits that fix their
 /// footprints.
@@ -541,6 +543,8 @@ pub enum Command {
     ListenForKeys(bool),
     /// Asks to be told, or stops asking to be told, how the reader is held.
     WatchOrientation(bool),
+    /// Says which way a sideways page lies.
+    TurnSideways(LandscapeTurn),
     SuspendReady {
         generation: u64,
         ready: bool,
@@ -664,6 +668,21 @@ impl Context {
     /// applies as for [`Self::listen_for_keys`].
     pub fn watch_orientation(&mut self, watching: bool) {
         self.commands.push(Command::WatchOrientation(watching));
+    }
+
+    /// Says which way the page lies when it is sideways: a quarter turn
+    /// clockwise, which is where it lies until this is asked, or the other
+    /// way.
+    ///
+    /// For a reader that cannot tell which way it is held, whose owner's
+    /// stand or case holds it on one side rather than the other. A reader
+    /// that does report how it is held turns the page by that the next time
+    /// it is turned. Send it before [`Self::set_orientation`] so the page is
+    /// drawn once, the right way. A runtime from before it ends the session
+    /// of an application that sends it, so a Store application that calls
+    /// this names the first release carrying it as its minimum.
+    pub fn turn_sideways(&mut self, turn: LandscapeTurn) {
+        self.commands.push(Command::TurnSideways(turn));
     }
 
     /// The panel this application is drawing to.
@@ -3156,6 +3175,23 @@ impl Device<'_> {
         self.request(DeviceRequest::SetUpdateChannel { channel });
     }
 
+    /// Ends the whole Cobalt session and hands the reader back to Kobo, as
+    /// closing the launcher does. [`Context::exit`] only closes the calling
+    /// application, which lands the owner on the Apps tab; under a staged
+    /// update they have to leave Cobalt for it to take over, so the button
+    /// that says so has to actually leave.
+    ///
+    /// The runtime ends the session instead of replying. A reply means the
+    /// host refused or has no Kobo reader to go back to, and the caller is
+    /// expected to fall back to closing itself.
+    ///
+    /// Behind the `runtime-settings` switch, for the same reason as
+    /// [`Self::read_auto_update`].
+    #[cfg(feature = "runtime-settings")]
+    pub fn return_to_reader(&mut self) {
+        self.request(DeviceRequest::ReturnToReader);
+    }
+
     /// Asks which time zone the owner picked. The reply is
     /// [`DeviceResult::TimeZone`].
     #[cfg(feature = "runtime-settings")]
@@ -4131,6 +4167,7 @@ impl Client {
                 Command::SetOrientation(orientation) => Message::SetOrientation(orientation),
                 Command::ListenForKeys(listening) => Message::ListenForKeys { listening },
                 Command::WatchOrientation(watching) => Message::WatchOrientation { watching },
+                Command::TurnSideways(turn) => Message::TurnSideways { turn },
                 Command::SuspendReady { generation, ready } => {
                     Message::SuspendReady { generation, ready }
                 }

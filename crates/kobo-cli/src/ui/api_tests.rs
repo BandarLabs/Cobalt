@@ -703,6 +703,57 @@ fn an_install_says_where_it_has_got_to_and_other_jobs_say_nothing_of_the_kind() 
     assert!(removal.get("setup").is_none(), "{removal}");
 }
 
+/// The window asks where the saved readers are on Wi-Fi and is told each
+/// one's address now, the one it moved from, and its battery, or that it
+/// was not found, beside the saved list, and never a serial.
+#[test]
+fn saved_readers_are_looked_for_on_wifi_by_name() {
+    let (mut machine, desk) = make_desk("find-saved");
+    machine.locate = Box::new(|| {
+        vec![
+            crate::readers::Located {
+                nickname: "kobo".into(),
+                address: Some("192.168.1.23".into()),
+                moved_from: Some("192.168.1.11".into()),
+                battery: Some(crate::connect::Battery {
+                    percent: 64,
+                    charging: false,
+                }),
+            },
+            crate::readers::Located {
+                nickname: "kitchen".into(),
+                address: None,
+                moved_from: None,
+                battery: None,
+            },
+        ]
+    });
+    let running = Running::start(machine, Limits::default(), quick());
+    let page = running.open();
+    save(&desk, "N365410043013", "kobo");
+    save(&desk, "N418000000000", "kitchen");
+    let reply = page.post("/api/readers/find", "{}");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.json()["found"],
+        json!([
+            {
+                "name": "kobo", "address": "192.168.1.23", "moved_from": "192.168.1.11",
+                "battery": { "percent": 64, "charging": false },
+            },
+            { "name": "kitchen", "address": null, "moved_from": null, "battery": null },
+        ])
+    );
+    assert_eq!(
+        reply.json()["saved"],
+        json!([
+            { "name": "kobo", "volume": null },
+            { "name": "kitchen", "volume": null },
+        ])
+    );
+    assert!(!reply.body.contains("N365"), "{}", reply.body);
+}
+
 #[test]
 fn a_saved_reader_is_renamed_and_forgotten_by_the_name_it_has() {
     let (running, desk) = running("names");
@@ -1108,6 +1159,24 @@ fn each_browser_found_is_listed_with_the_one_step_it_still_needs() {
         .expect("Chrome")
         .clone();
     assert_eq!(chrome["set_up"], true);
+    assert_eq!(chrome["contacted"], false);
+
+    // The extension reaching the host is the step taken in the browser.
+    clip_install::record_contact(
+        &desk.root.join("config"),
+        &[format!("chrome-extension://{}/", clip_install::CHROMIUM_ID)],
+        Some(Browser::Chrome),
+    )
+    .expect("a mark");
+    let listed = page.get("/api/browsers").json();
+    let chrome = listed["browsers"]
+        .as_array()
+        .expect("browsers")
+        .iter()
+        .find(|browser| browser["id"] == "chrome")
+        .expect("Chrome")
+        .clone();
+    assert_eq!(chrome["contacted"], true);
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1355,6 +1424,37 @@ fn a_web_address_is_sent_with_clip_and_anything_that_is_not_one_is_refused() {
     let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
     assert_eq!(report["title"], "Sending what is waiting");
     assert_eq!(desk.commands().last().expect("a run"), "queue send");
+}
+
+/// The Send place shows what was sent and what could not be, newest first,
+/// with the page each came from, so a send from a browser that landed at once
+/// or never landed is still accounted for.
+#[test]
+fn the_send_place_shows_what_was_sent_and_what_failed() {
+    use crate::sent_history::{record, Entry, Outcome};
+    let (running, desk) = running("history");
+    let page = running.open();
+    assert_eq!(page.get("/api/send").json()["history"], json!([]));
+
+    let queue = desk.root.join("config/clip/queue");
+    let mut sent = Entry::now("Tides", "article", Outcome::Sent);
+    sent.url = Some("https://example.org/tides".into());
+    sent.site = Some("example.org".into());
+    record(&queue, &sent);
+    let mut failed = Entry::now("https://example.org/app", "article", Outcome::Failed);
+    failed.url = Some("https://example.org/app".into());
+    failed.note = Some("No article was found on this page.".into());
+    record(&queue, &failed);
+
+    let history = page.get("/api/send").json()["history"].clone();
+    assert_eq!(history.as_array().map(Vec::len), Some(2));
+    assert_eq!(history[0]["outcome"], "failed");
+    assert_eq!(history[0]["note"], "No article was found on this page.");
+    assert_eq!(history[1]["title"], "Tides");
+    assert_eq!(history[1]["url"], "https://example.org/tides");
+    assert_eq!(history[1]["outcome"], "sent");
+    // Nothing in the history is taken for something waiting.
+    assert_eq!(page.get("/api/send").json()["waiting"], json!([]));
 }
 
 #[test]
@@ -1616,6 +1716,140 @@ fn a_saved_reader_is_checked_by_its_name_and_a_computer_with_none_saved_checks_n
         "wait --reader study --timeout 20"
     );
     assert_eq!(desk.commands().len(), 2);
+}
+
+/// What `kobo session --status` prints about Wi-Fi always on, for the
+/// stand-in to print in its place.
+#[cfg(unix)]
+fn wifi_status(value: &str, supported: &str, pending: &str) -> String {
+    format!(
+        "wake_lock: \nForceWifiOn_supported: {supported}\nForceWifiOn: {value}\n\
+         ForceWifiOn_pending_restart: {pending}\nAutoSleepMinutes_supported: yes\n\
+         AutoSleepMinutes: unset\nAutoSleepMinutes_pending_restart: unknown\n"
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn the_wifi_question_is_what_the_session_status_says_and_unset_is_off() {
+    let (running, desk) = running("wifi-question");
+    let page = running.open();
+    // With no reader saved there is nothing to ask, and nothing is run.
+    let reply = page.get("/api/reader/wifi");
+    assert_eq!((reply.status, reply.kind().as_str()), (404, "not_found"));
+    assert!(desk.commands().is_empty());
+
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for (said, on, pending) in [
+        (wifi_status("true", "yes", "yes"), json!(true), json!(true)),
+        (
+            wifi_status("false", "yes", "no"),
+            json!(false),
+            json!(false),
+        ),
+        (
+            wifi_status("unset", "yes", "unknown"),
+            json!(false),
+            Value::Null,
+        ),
+        (String::new(), Value::Null, Value::Null),
+    ] {
+        std::fs::write(desk.root.join("kobo.stdout"), &said).expect("said");
+        let reply = page.get("/api/reader/wifi");
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let answer = reply.json();
+        assert_eq!(answer["on"], on, "{said}");
+        assert_eq!(answer["pending_restart"], pending, "{said}");
+        assert_eq!(answer["supported"], json!(!said.is_empty()), "{said}");
+    }
+    assert!(desk
+        .commands()
+        .iter()
+        .all(|line| line == "session --reader kobo --status"));
+
+    // A name that is not saved never reaches the command line.
+    let reply = page.get("/api/reader/wifi?reader=attic");
+    assert_eq!(reply.status, 404);
+    assert_eq!(desk.commands().len(), 4);
+}
+
+#[cfg(unix)]
+#[test]
+fn turning_wifi_always_on_runs_the_session_command_and_answers_what_the_reader_now_says() {
+    let (running, desk) = running("wifi-change");
+    let page = running.open();
+    let reply = page.post("/api/reader/wifi/set", &json!({ "on": true }).to_string());
+    assert_eq!((reply.status, reply.kind().as_str()), (409, "refused"));
+
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    save(&desk, "N365Z9Y8X7W6V", "study");
+    for refused in [
+        json!({ "on": true }),
+        json!({ "on": "yes", "reader": "kobo" }),
+        json!({ "reader": "kobo" }),
+        json!({ "on": true, "reader": "kobo; sync" }),
+    ] {
+        let reply = page.post("/api/reader/wifi/set", &refused.to_string());
+        assert_eq!(reply.status, 400, "{refused}");
+    }
+    assert!(desk.commands().is_empty());
+
+    std::fs::write(
+        desk.root.join("kobo.stdout"),
+        wifi_status("true", "yes", "yes"),
+    )
+    .expect("said");
+    let reply = page.post(
+        "/api/reader/wifi/set",
+        &json!({ "on": true, "reader": "study" }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        reply.json(),
+        json!({ "on": true, "supported": true, "pending_restart": true })
+    );
+    let reply = page.post(
+        "/api/reader/wifi/set",
+        &json!({ "on": false, "reader": "study" }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    // The change is the command itself, which deletes the record an older
+    // setup kept, and the answer is a fresh status. Nothing restarts.
+    assert_eq!(
+        desk.commands(),
+        [
+            "session --reader study --wifi-always-on on",
+            "session --reader study --status",
+            "session --reader study --wifi-always-on off",
+            "session --reader study --status",
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_that_does_not_answer_is_refused_as_unreachable_for_wifi() {
+    let (running, desk) = running("wifi-silent");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    std::fs::write(desk.root.join("kobo.status"), "3").expect("status");
+    let reply = page.get("/api/reader/wifi");
+    assert_eq!((reply.status, reply.kind().as_str()), (502, "unreachable"));
+    assert!(reply.error().starts_with("The reader did not answer."));
+    let reply = page.post("/api/reader/wifi/set", &json!({ "on": true }).to_string());
+    assert_eq!((reply.status, reply.kind().as_str()), (502, "unreachable"));
+    // A change that failed is not followed by a status that would look like
+    // an answer.
+    assert_eq!(desk.commands().len(), 2);
+
+    std::fs::write(desk.root.join("kobo.status"), "1").expect("status");
+    let reply = page.post("/api/reader/wifi/set", &json!({ "on": true }).to_string());
+    assert_eq!((reply.status, reply.kind().as_str()), (500, "failed"));
+    assert!(
+        reply.error().contains("said on the error stream"),
+        "{}",
+        reply.error()
+    );
 }
 
 #[test]
@@ -1903,4 +2137,177 @@ fn a_plan_wrapped_for_a_terminal_is_one_entry_per_change_again() {
         ]
     );
     assert!(joined("").is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_paperterm_panel_reads_the_stream_status_and_pairs_or_stops_with_the_stream_commands() {
+    let (running, desk) = running("paperterm");
+    let page = running.open();
+    let status = json!({"command": "stream status", "data": {"paired": true, "reaches": false}});
+    std::fs::write(desk.root.join("kobo.stdout"), format!("{status}\n")).expect("said");
+    let reply = page.get("/api/reader/read?what=paperterm");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json(), json!({"paired": true, "reaches": false}));
+    assert_eq!(
+        desk.commands().last().expect("a run"),
+        "stream status --json"
+    );
+
+    // Pairing goes to a reader, so it names a saved one and nothing else.
+    let pair = json!({"what": "paperterm", "action": "pair", "reader": "kobo"}).to_string();
+    assert_eq!(page.post("/api/helper", &pair).status, 400);
+    assert!(!desk
+        .commands()
+        .iter()
+        .any(|line| line.starts_with("stream init")));
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let reply = page.post("/api/helper", &pair);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Pairing Paperterm");
+    assert_eq!(
+        desk.commands().last().expect("a run"),
+        "stream init --reader kobo"
+    );
+
+    let stop = json!({"what": "paperterm", "action": "stop"}).to_string();
+    let reply = page.post("/api/helper", &stop);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Stopping the stream");
+    assert_eq!(desk.commands().last().expect("a run"), "stream stop");
+
+    let open = json!({"what": "paperterm", "action": "terminal"}).to_string();
+    assert_eq!(page.post("/api/helper", &open).status, 400);
+}
+
+/// What `kobo apps installed --json` prints for a reader on Wi-Fi whose
+/// Cobalt can be asked, with one app on it. Only the test that runs the
+/// kobo command through a shell reads it, so it is built where that test is.
+#[cfg(unix)]
+fn wifi_listing() -> String {
+    let entry = json!({
+        "id": "vault", "title": "Vault", "summary": "Keep notes.", "version": "1.2.0",
+        "installed_version": "1.1.0", "update_available": true, "bytes": 700_000, "fits": true,
+    });
+    json!({
+        "version": 1,
+        "command": "apps installed",
+        "data": {
+            "cobalt_version": "0.3.69",
+            "apps": ["vault"],
+            "reader": { "device": "192.168.1.23", "cobalt_version": "0.3.69", "channel": "beta" },
+            "entries": [entry],
+        },
+    })
+    .to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_apps_on_a_saved_reader_are_read_over_wifi_with_the_kobo_command() {
+    let (running, desk) = running("apps-wifi-installed");
+    let page = running.open();
+    // A name nothing is saved under never reaches a command line.
+    let reply = page.get("/api/apps?reader=kobo");
+    assert_eq!((reply.status, reply.kind().as_str()), (404, "not_found"));
+    assert!(desk.commands().is_empty());
+
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    std::fs::write(desk.root.join("kobo.stdout"), wifi_listing()).expect("said");
+    let reply = page.get("/api/apps?reader=kobo");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let answer = reply.json();
+    assert_eq!(answer["apps"][0]["id"], "vault");
+    assert_eq!(answer["apps"][0]["installed_version"], "1.1.0");
+    assert_eq!(answer["reader"]["channel"], "beta");
+    assert_eq!(desk.commands(), ["apps installed --json --reader kobo"]);
+
+    // A reader whose Cobalt only names its apps cannot be offered updates
+    // against, and says why.
+    let older = json!({
+        "version": 1, "command": "apps installed",
+        "data": { "cobalt_version": "0.3.60", "apps": ["vault"] },
+    });
+    std::fs::write(desk.root.join("kobo.stdout"), older.to_string()).expect("said");
+    let reply = page.get("/api/apps?reader=kobo");
+    assert_eq!((reply.status, reply.kind().as_str()), (409, "too_old"));
+    assert!(reply.error().contains("over Wi-Fi"), "{}", reply.error());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_catalog_and_a_removal_over_wifi_are_the_kobo_commands_answers() {
+    let (running, desk) = running("apps-wifi-change");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let catalog = json!({
+        "version": 1, "command": "apps available",
+        "data": { "reader": { "cobalt_version": "0.3.69" }, "apps": [{ "id": "atlas", "fits": false }] },
+    });
+    std::fs::write(desk.root.join("kobo.stdout"), catalog.to_string()).expect("said");
+    let reply = page.post(
+        "/api/apps/catalog",
+        &json!({ "reader": "kobo" }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["apps"][0]["fits"], json!(false));
+
+    let removed = json!({
+        "version": 1, "command": "apps remove",
+        "data": { "reader": {}, "removed": { "id": "vault", "title": "Vault" }, "apps": [] },
+    });
+    std::fs::write(desk.root.join("kobo.stdout"), removed.to_string()).expect("said");
+    let reply = page.post(
+        "/api/apps/remove",
+        &json!({ "reader": "kobo", "id": "vault" }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["removed"]["title"], "Vault");
+    assert_eq!(
+        desk.commands(),
+        [
+            "apps available --json --reader kobo",
+            "apps remove vault --json --reader kobo",
+        ]
+    );
+
+    // What the command said went wrong is the reason the window shows, not
+    // the command's name in front of it.
+    std::fs::write(desk.root.join("kobo.status"), "1").expect("status");
+    let reply = page.post(
+        "/api/apps/remove",
+        &json!({ "reader": "kobo", "id": "vault" }).to_string(),
+    );
+    assert_eq!((reply.status, reply.kind().as_str()), (500, "failed"));
+    assert_eq!(reply.error(), "said on the error stream");
+}
+
+#[cfg(unix)]
+#[test]
+fn installing_over_wifi_is_a_job_that_runs_the_install_command_for_the_saved_reader() {
+    let (running, desk) = running("apps-wifi-install");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    for refused in [
+        json!({ "reader": "attic", "ids": ["vault"] }),
+        json!({ "reader": "kobo", "ids": ["../vault"] }),
+        json!({ "reader": "kobo" }),
+    ] {
+        let reply = page.post("/api/apps/install", &refused.to_string());
+        assert_eq!(reply.status, 400, "{refused}");
+    }
+    assert!(desk.commands().is_empty());
+    let reply = page.post(
+        "/api/apps/install",
+        &json!({ "reader": "kobo", "ids": ["vault", "musicstand"] }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["ok"], json!(true), "{report}");
+    assert_eq!(
+        desk.commands(),
+        ["apps install vault musicstand --reader kobo"]
+    );
 }

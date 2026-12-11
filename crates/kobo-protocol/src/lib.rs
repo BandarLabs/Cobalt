@@ -7,10 +7,11 @@ use std::io::{self, Read, Write};
 
 use kobo_ui::{
     Accent, ActionId, BannerLevel, BarAction, BarStyle, BottomAction, Caret, Cell, ControlState,
-    FieldKind, FontHandle, Freeform, Glyph, NavBar, Node, NodeId, Orientation, PageTurns, Percent,
-    PictureFormat, PictureHandle, Row, RowLead, RowState, Screen, Space, TextScale, Tile,
-    TilePicture, TileShape, TileState, TopBar, TransferFailure, MAX_BAR_ACTIONS,
-    MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, MIN_NAV_DESTINATIONS,
+    FieldKind, FontHandle, Freeform, Glyph, LandscapeTurn, NavBar, Node, NodeId, Orientation,
+    PageTurns, Percent, PictureFormat, PictureHandle, Row, RowLead, RowState, Screen, Space,
+    TerminalColour, TerminalLook, TerminalRun, TerminalStyle, TextScale, Tile, TilePicture,
+    TileShape, TileState, TopBar, TransferFailure, MAX_BAR_ACTIONS, MAX_TERMINAL_COLUMNS,
+    MAX_TERMINAL_ROWS, MIN_NAV_DESTINATIONS,
 };
 use std::cmp::min;
 
@@ -238,6 +239,15 @@ pub const LIBRARY_RANGE_VERSION: u8 = 18;
 /// next start.
 pub const WARMTH_VERSION: u8 = 18;
 
+/// The protocol whose runtime ends the session when Settings asks it to,
+/// [`DeviceRequest::ReturnToReader`].
+///
+/// On a tag of its own, as warmth is, so the version did not move. Settings
+/// ships with the runtime and sends it only from the button under a staged
+/// update, and a staged update takes over at the next start, so the Settings
+/// sending it always runs under the runtime it was built with.
+pub const RETURN_TO_READER_VERSION: u8 = 18;
+
 /// The protocol whose frames may mark a checked answer wrong: a crossword
 /// square in [`kobo_ui::CellTone::Struck`] and a puzzle digit that is
 /// [`kobo_ui::PencilMarkKind::WrongDigit`].
@@ -278,6 +288,86 @@ pub const KEYBOARD_VERSION: u8 = 18;
 /// Store application that asks names the first release carrying them as its
 /// minimum.
 pub const HOLD_VERSION: u8 = 18;
+
+/// The protocol whose runtime turns a sideways page whichever way its
+/// application asks: [`Message::TurnSideways`].
+///
+/// On a tag of its own, so the version did not move. A runtime from before
+/// it ends the session of an application that sends it, so a Store
+/// application that sends it names the first release carrying it as its
+/// minimum.
+pub const SIDEWAYS_TURN_VERSION: u8 = 18;
+
+/// Version whose bottom band can hold a second control beside the first.
+///
+/// A flag value of its own, so the version did not move. A runtime from
+/// before it refuses the screen of an application that sends it, so a Store
+/// application that puts two controls in the band names the first release
+/// carrying it as its minimum.
+pub const BOTTOM_PAIR_VERSION: u8 = 18;
+
+/// Version whose terminal can be drawn in a look other than paper.
+///
+/// Carried in the terminal's cursor flag, as values of its own, so the version
+/// did not move. A runtime from before it refuses the screen of an application
+/// that sends one, so a Store application that offers it names the first
+/// release carrying it as its minimum. An older peer is sent paper.
+pub const TERMINAL_LOOK_VERSION: u8 = 18;
+
+/// Version whose terminal rows can carry styled runs: colours, bold, dim,
+/// underline and inverse.
+///
+/// Carried as a bit of the terminal's cursor flag, so the version did not
+/// move. A runtime from before it refuses the screen of an application that
+/// sends styles, so a Store application that does names the first release
+/// carrying them as its minimum. An older peer is sent plain rows.
+pub const TERMINAL_STYLE_VERSION: u8 = 18;
+
+/// The bit of the terminal's cursor flag that says styled runs follow.
+const TERMINAL_STYLED: u8 = 64;
+
+/// The most styled runs one terminal row is sent with: one per column.
+const MAX_TERMINAL_RUNS: usize = MAX_TERMINAL_COLUMNS;
+
+fn terminal_colour_len(colour: TerminalColour) -> usize {
+    match colour {
+        TerminalColour::Default => 1,
+        TerminalColour::Indexed(_) => 2,
+        TerminalColour::Rgb(_) => 4,
+    }
+}
+
+fn push_terminal_colour(output: &mut Vec<u8>, colour: TerminalColour) {
+    match colour {
+        TerminalColour::Default => output.push(0),
+        TerminalColour::Indexed(index) => {
+            output.push(1);
+            output.push(index);
+        }
+        TerminalColour::Rgb(rgb) => {
+            output.push(2);
+            output.extend_from_slice(&rgb);
+        }
+    }
+}
+
+fn read_terminal_colour(reader: &mut Reader<'_>) -> Result<TerminalColour, ProtocolError> {
+    match reader.u8()? {
+        0 => Ok(TerminalColour::Default),
+        1 => Ok(TerminalColour::Indexed(reader.u8()?)),
+        2 => Ok(TerminalColour::Rgb([
+            reader.u8()?,
+            reader.u8()?,
+            reader.u8()?,
+        ])),
+        _ => Err(ProtocolError::InvalidValue("terminal colour")),
+    }
+}
+
+/// Whether any row has a run worth sending.
+fn terminal_styled(styles: &[Vec<TerminalRun>]) -> bool {
+    styles.iter().any(|row| !row.is_empty())
+}
 
 /// The fewest settings a warmth control is reported with: two ends and
 /// nothing between.
@@ -1131,6 +1221,17 @@ pub enum Message {
     Held {
         orientation: Option<Orientation>,
     },
+    /// An application saying which way its page lies when it is sideways,
+    /// for a reader that cannot tell which way it is held.
+    ///
+    /// The page turns a quarter clockwise unless this says otherwise. An
+    /// owner whose stand or case holds the reader on its other side asks for
+    /// the other way, and a reader that does report how it is held turns the
+    /// page by that again the next time it is turned. Not answered. Requires
+    /// [`SIDEWAYS_TURN_VERSION`].
+    TurnSideways {
+        turn: LandscapeTurn,
+    },
     /// A key was pressed on a keyboard connected to the reader.
     ///
     /// Unsolicited, the same shape as [`Message::PageTurn`], and sent only to
@@ -1532,6 +1633,16 @@ pub enum DeviceRequest {
     /// Answered as [`DeviceRequest::ReadWarmth`] is, with where the lamp
     /// then stands. Requires [`WARMTH_VERSION`].
     SetWarmth { percent: u8 },
+    /// End the whole Cobalt session and hand the reader back to Kobo, as
+    /// closing the launcher does.
+    ///
+    /// An application's [`Message::Exit`] only closes that application and
+    /// returns to the launcher, which is right everywhere except under a
+    /// staged update: there the owner has to leave Cobalt for the update to
+    /// take over, and a button that lands on the Apps tab leaves them looking
+    /// for the way out. Settings only, and never answered: the session ends
+    /// instead. Requires [`RETURN_TO_READER_VERSION`].
+    ReturnToReader,
     /// Report whether the Bluetooth controller is available and powered.
     ReadBluetooth,
     /// Power the Bluetooth controller on or off.
@@ -2829,6 +2940,10 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
         // Zero for a reader that has not said, then the orientation's own
         // wire value plus one.
         Message::Held { orientation } => payload.push(orientation.map_or(0, |held| held as u8 + 1)),
+        Message::TurnSideways { turn } => payload.push(match turn {
+            LandscapeTurn::Clockwise => 0,
+            LandscapeTurn::CounterClockwise => 1,
+        }),
     }
     debug_assert_eq!(payload.len(), payload_len);
     let mut bytes = Vec::with_capacity(HEADER_LEN + payload.len());
@@ -3449,22 +3564,29 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         Message::Key(_)
         | Message::ListenForKeys { .. }
         | Message::WatchOrientation { .. }
-        | Message::Held { .. } => asked_for_layout(message, version),
+        | Message::Held { .. }
+        | Message::TurnSideways { .. } => asked_for_layout(message, version),
     }
 }
 
 /// The tag and length of the messages about a keyboard and about how the
-/// reader is held: what an application asks to be told, and the telling.
-/// They exist only from [`KEYBOARD_VERSION`] and [`HOLD_VERSION`], which are
-/// the same protocol.
+/// reader is held: what an application asks to be told, the telling, and
+/// which way a sideways page lies. They exist only from [`KEYBOARD_VERSION`],
+/// [`HOLD_VERSION`] and [`SIDEWAYS_TURN_VERSION`], which are the same
+/// protocol.
 fn asked_for_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
-    if version < KEYBOARD_VERSION.min(HOLD_VERSION) {
+    if version
+        < KEYBOARD_VERSION
+            .min(HOLD_VERSION)
+            .min(SIDEWAYS_TURN_VERSION)
+    {
         return Err(ProtocolError::UnsupportedVersion(version));
     }
     match message {
         Message::Key(press) => Ok((43, keys::encoded_len(press)?)),
         Message::ListenForKeys { .. } => Ok((44, 1)),
         Message::WatchOrientation { .. } => Ok((45, 1)),
+        Message::TurnSideways { .. } => Ok((47, 1)),
         _ => Ok((46, 1)),
     }
 }
@@ -3559,6 +3681,10 @@ fn encode_device_request(
             return Err(ProtocolError::UnsupportedVersion(version));
         }
         DeviceRequest::ReadWarmth => output.push(64),
+        DeviceRequest::ReturnToReader if version < RETURN_TO_READER_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceRequest::ReturnToReader => output.push(66),
         DeviceRequest::SetWarmth { percent } if *percent <= 100 => {
             output.extend_from_slice(&[65, *percent]);
         }
@@ -4254,6 +4380,7 @@ fn decode_device_request(
             }
             Ok(DeviceRequest::SetWarmth { percent })
         }
+        66 if version >= RETURN_TO_READER_VERSION => Ok(DeviceRequest::ReturnToReader),
         _ => Err(ProtocolError::InvalidValue("device request")),
     }
 }
@@ -5391,6 +5518,13 @@ fn encoded_screen_len(
         if screen.nav_bar.is_none() {
             add_encoded_len(&mut length, 4)?;
             add_encoded_len(&mut length, encoded_bar_action_len(&bottom.action)?)?;
+            if let Some(beside) = bottom
+                .beside
+                .as_ref()
+                .filter(|_| version >= BOTTOM_PAIR_VERSION)
+            {
+                add_encoded_len(&mut length, encoded_bar_action_len(beside)?)?;
+            }
         }
     }
     for node in &screen.nodes {
@@ -5849,11 +5983,29 @@ fn encoded_node_len(
             }
             length
         }
-        Node::Terminal { rows, cursor, .. } => {
+        Node::Terminal {
+            rows,
+            cursor,
+            styles,
+            ..
+        } => {
             if rows.len() > MAX_TERMINAL_ROWS {
                 return Err(ProtocolError::TooManyNodes);
             }
             let mut length = 6;
+            if version >= TERMINAL_STYLE_VERSION && terminal_styled(styles) {
+                for index in 0..rows.len() {
+                    let runs = styles.get(index).map_or(&[][..], Vec::as_slice);
+                    add_encoded_len(&mut length, 1)?;
+                    for run in runs.iter().take(MAX_TERMINAL_RUNS) {
+                        add_encoded_len(
+                            &mut length,
+                            5 + terminal_colour_len(run.style.foreground)
+                                + terminal_colour_len(run.style.background),
+                        )?;
+                    }
+                }
+            }
             for row in rows {
                 if row.chars().count() > MAX_TERMINAL_COLUMNS {
                     return Err(ProtocolError::FrameTooLarge);
@@ -6428,6 +6580,13 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                 ),
             },
         },
+        47 if version >= SIDEWAYS_TURN_VERSION => Message::TurnSideways {
+            turn: match reader.u8()? {
+                0 => LandscapeTurn::Clockwise,
+                1 => LandscapeTurn::CounterClockwise,
+                _ => return Err(ProtocolError::InvalidValue("sideways turn")),
+            },
+        },
         tag @ (37..=40) if version >= SUSPEND_VERSION => {
             let generation = reader.u64()?;
             if generation == 0 {
@@ -6596,9 +6755,16 @@ fn encode_screen(
     // reserved band was measured for.
     match &screen.bottom_action {
         Some(bottom) if screen.nav_bar.is_none() => {
-            output.push(1);
+            let beside = bottom
+                .beside
+                .as_ref()
+                .filter(|_| version >= BOTTOM_PAIR_VERSION);
+            output.push(if beside.is_some() { 2 } else { 1 });
             push_u32(output, bottom.id.0);
             encode_bar_action(output, &bottom.action, version)?;
+            if let Some(beside) = beside {
+                encode_bar_action(output, beside, version)?;
+            }
         }
         _ => output.push(0),
     }
@@ -7492,7 +7658,13 @@ fn encode_node(
                 }
             }
         }
-        Node::Terminal { id, rows, cursor } => {
+        Node::Terminal {
+            id,
+            rows,
+            cursor,
+            look,
+            styles,
+        } => {
             if rows.len() > MAX_TERMINAL_ROWS {
                 return Err(ProtocolError::TooManyNodes);
             }
@@ -7505,12 +7677,38 @@ fn encode_node(
                 }
                 push_string(output, row)?;
             }
+            // The low bit is whether a cursor follows; the rest is the look,
+            // so a paper terminal is written as it always was.
+            let look = if version >= TERMINAL_LOOK_VERSION {
+                *look as u8
+            } else {
+                0
+            };
+            let styled = version >= TERMINAL_STYLE_VERSION && terminal_styled(styles);
+            let marked = if styled { TERMINAL_STYLED } else { 0 };
             match cursor {
-                None => output.push(0),
+                None => output.push(marked | (look * 2)),
                 Some(caret) => {
-                    output.push(1);
+                    output.push(marked | (look * 2 + 1));
                     push_u16(output, caret.row);
                     push_u16(output, caret.column);
+                }
+            }
+            if styled {
+                // One count per row, then its runs, so a row is found by
+                // reading past the ones before it.
+                for index in 0..rows.len() {
+                    let runs = styles.get(index).map_or(&[][..], Vec::as_slice);
+                    let runs = &runs[..runs.len().min(MAX_TERMINAL_RUNS)];
+                    output
+                        .push(u8::try_from(runs.len()).map_err(|_| ProtocolError::FrameTooLarge)?);
+                    for run in runs {
+                        push_u16(output, run.start);
+                        push_u16(output, run.length);
+                        push_terminal_colour(output, run.style.foreground);
+                        push_terminal_colour(output, run.style.background);
+                        output.push(run.style.flags);
+                    }
                 }
             }
         }
@@ -8146,6 +8344,11 @@ fn decode_screen(
             NodeId(reader.u32()?),
             decode_bar_action(reader, version)?,
         )),
+        2 if version >= BOTTOM_PAIR_VERSION => {
+            let id = NodeId(reader.u32()?);
+            let first = decode_bar_action(reader, version)?;
+            Some(BottomAction::new(id, first).with_beside(decode_bar_action(reader, version)?))
+        }
         _ => return Err(ProtocolError::InvalidValue("bottom action flag")),
     };
     let page_turns = match reader.u8()? {
@@ -9076,12 +9279,61 @@ fn decode_node(
                 }
                 rows.push(row);
             }
-            let cursor = match reader.u8()? {
-                0 => None,
-                1 => Some(Caret::new(reader.u16()?, reader.u16()?)),
+            let flag = reader.u8()?;
+            let has_runs = version >= TERMINAL_STYLE_VERSION && flag & TERMINAL_STYLED != 0;
+            let flag = if has_runs {
+                flag & !TERMINAL_STYLED
+            } else {
+                flag
+            };
+            let look = match TerminalLook::from_wire(flag / 2) {
+                Some(TerminalLook::Paper) => TerminalLook::Paper,
+                Some(look) if version >= TERMINAL_LOOK_VERSION => look,
                 _ => return Err(ProtocolError::InvalidValue("terminal cursor flag")),
             };
-            Ok(Node::Terminal { id, rows, cursor })
+            let cursor = if flag % 2 == 1 {
+                Some(Caret::new(reader.u16()?, reader.u16()?))
+            } else {
+                None
+            };
+            let mut styles = Vec::new();
+            if has_runs {
+                styles.reserve(rows.len());
+                for _ in 0..rows.len() {
+                    let count = usize::from(reader.u8()?);
+                    if count > MAX_TERMINAL_RUNS {
+                        return Err(ProtocolError::InvalidValue("terminal runs"));
+                    }
+                    let mut runs = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let start = reader.u16()?;
+                        let length = reader.u16()?;
+                        let foreground = read_terminal_colour(reader)?;
+                        let background = read_terminal_colour(reader)?;
+                        let flags = reader.u8()?;
+                        if flags & !TerminalStyle::ALL_FLAGS != 0 {
+                            return Err(ProtocolError::InvalidValue("terminal style flags"));
+                        }
+                        runs.push(TerminalRun {
+                            start,
+                            length,
+                            style: TerminalStyle {
+                                foreground,
+                                background,
+                                flags,
+                            },
+                        });
+                    }
+                    styles.push(runs);
+                }
+            }
+            Ok(Node::Terminal {
+                id,
+                rows,
+                cursor,
+                look,
+                styles,
+            })
         }
         32 if version >= 14 => board::read(reader, id),
         34 if version >= 14 => pencil::read(reader, id, version),
@@ -9507,6 +9759,10 @@ mod library_range_tests;
 
 #[cfg(test)]
 mod accent_wire_tests;
+#[cfg(test)]
+mod bottom_pair_tests;
+#[cfg(test)]
+mod terminal_look_tests;
 
 #[cfg(test)]
 mod key_tests;

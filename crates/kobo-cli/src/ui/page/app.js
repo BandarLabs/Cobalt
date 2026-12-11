@@ -14,6 +14,7 @@ import {
   appFacts,
   appStanding,
   browserStep,
+  browserState,
   chosenReader,
   elapsed,
   fileSize,
@@ -497,7 +498,7 @@ function arrivalView(job) {
   const back = () => { local.job = null; local.error = ""; local.adding = false; drawReader(); refresh(); };
   const whole = job.text ? h("details", { class: "whole" }, h("summary", null, "Details"), said(job.text)) : null;
   const notes = (setup.notes ?? []).map(text => note(text));
-  const lookAgain = h("div", { class: "actions" }, primary("Look again", startFind), button("Not now", back));
+  const lookAgain = h("div", { class: "actions" }, primary("Scan again", startFind), button("Not now", back));
   const steps = advance(setup.stage ?? "writing");
 
   if (scene === "failed") {
@@ -569,8 +570,8 @@ function arrivalView(job) {
     ];
   }
   const what = scene === "several"
-    ? "Give it a minute to settle on one, then look again."
-    : "Join the Wi-Fi network the Kobo is on, then look again.";
+    ? "Give it a minute to settle on one, then scan again."
+    : "Join the Wi-Fi network the Kobo is on, then scan again.";
   return [h("h2", null, title), h("p", { class: "reading" }, what), note(local.error, true), lookAgain, whole];
 }
 
@@ -1015,8 +1016,8 @@ function drawBrowser() {
     const step = browserStep(browser.step, browser.title);
     const act = verb => setBrowser(browser, verb);
     return h("li", { class: browser.set_up ? "tall" : null },
-      h("div", null, h("span", { class: "name" }, browser.title), h("span", { class: "state" }, browser.set_up ? "Set up" : "Not set up")),
-      browser.set_up && h("div", { class: "wide step" },
+      h("div", null, h("span", { class: "name" }, browser.title), h("span", { class: "state" }, browserState(browser, step))),
+      browser.set_up && !browser.contacted && h("div", { class: "wide step" },
         h("p", null, step.paths.length > 0 ? `One step is left, in ${browser.title} itself. ${step.instruction}` : step.instruction),
         step.paths.map(path => h("p", { class: "row" }, h("span", { class: "path" }, pathText(path)), copyButton(path))),
         step.notes.map(text => h("p", { class: "quiet" }, text))),

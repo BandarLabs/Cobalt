@@ -74,8 +74,8 @@ resource limits, remaining release checks and the dependency assessment.
 ## Web article dependencies
 
 `kobo clip`, on the owner's computer, finds the article in a web page with
-`dom_smoothie` 0.19.0 (MIT), a reader-mode extractor, and the HTML parser and
-selector engine it is built on: `dom_query` 0.29.0 (MIT), `html5ever` and its
+`dom_smoothie` 0.20.0 (MIT), a reader-mode extractor, and the HTML parser and
+selector engine it is built on: `dom_query` 0.30.0 (MIT), `html5ever` and its
 `markup5ever`, `tendril`, `string_cache` and `web_atoms` crates (MIT or
 Apache-2.0), and `selectors`, `cssparser` and `dtoa-short` (MPL-2.0). The
 MPL-2.0 crates are used unmodified and their source is public, as with
@@ -201,6 +201,7 @@ The example applications talk to services this project does not own.
 | `arxiv` | arXiv API and HTML papers | Public, unauthenticated |
 | `zotero-reader` | Zotero web API | Owner's account, using a runtime-held API key |
 | `readeck` | Readeck API | Owner-supplied HTTPS service using a runtime-held token |
+| `linkwarden` | Linkwarden REST API | Owner-supplied HTTPS service (Linkwarden Cloud or self-hosted) using a runtime-held access token; Linkwarden is AGPL-3.0 and no Linkwarden code or artwork is included |
 | `rss` | Feedsearch | Public; the search screen carries the attribution its terms ask for |
 | `calibre-web` | calibre-web or calibre content-server OPDS | Owner-supplied HTTPS service; optional HTTP Basic credential |
 | `fanshelf` | Archive of Our Own public work pages | Public, unauthenticated lookups with an identifying user agent |
@@ -215,6 +216,20 @@ The example applications talk to services this project does not own.
 
 None of them is paid for or rate-limit-exempt. An application that hammers
 them is your responsibility, not theirs.
+
+## Optional Music Stand models
+
+`kobo musicstand models install` installs three Python packages from PyPI
+into a folder of its own, only when asked: basic-pitch 0.4.0 (Apache-2.0),
+which hears notes, and Verovio 6.4.1 (LGPL-3.0), which draws the pages.
+`--band` adds dettato 2.0.1, whose code and weights are Apache-2.0; it fetches
+its weights from Hugging Face the first time it runs. Some of the data
+dettato's band and drum models were trained on is licensed for non-commercial
+use only, and the Music Stand documentation says so where `--band` is
+described. None of these is stored in this repository or in Cobalt release
+artifacts. Verovio runs as its own program, so no LGPL code is linked into
+`kobo`. `kobo` links `resvg` 0.45.1 (Apache-2.0 or MIT, see above) to turn
+the drawn pages into pictures.
 
 ## Optional Tailscale runtime
 

@@ -58,8 +58,8 @@ jobs:
       - name: Require current generated app pages
         run: |
           node tools/generate-app-pages.mjs
-          git diff --exit-code -- docs/apps docs/sitemap.xml docs/index.html README.md
-          test -z "$(git status --porcelain --untracked-files=all -- docs/apps docs/sitemap.xml docs/index.html README.md)"
+          git diff --exit-code -- docs/apps docs/guides docs/sitemap.xml docs/index.html README.md
+          test -z "$(git status --porcelain --untracked-files=all -- docs/apps docs/guides docs/sitemap.xml docs/index.html README.md)"
       - run: cargo test --workspace --all-targets --all-features --locked
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -490,7 +490,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.85.1
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},armv7-unknown-linux-musleabihf
       - name: Install Linux host tools
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes musl-tools
@@ -499,6 +499,10 @@ jobs:
           CC_x86_64_unknown_linux_musl: ${{ matrix.cc }}
           CC_aarch64_unknown_linux_musl: ${{ matrix.cc }}
         run: |
+          # As the release does: kobo carries the reader doctor it uploads.
+          KOBO_BUNDLED_DOCTOR="$(tools/build-bundled-doctor.sh)"
+          test -f "$KOBO_BUNDLED_DOCTOR"
+          export KOBO_BUNDLED_DOCTOR
           cargo build --locked --release -p kobo-cli -p kobo-sidekickd \
             --target "${{ matrix.target }}"
           test -x "target/${{ matrix.target }}/release/kobo"

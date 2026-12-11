@@ -94,6 +94,54 @@ fn the_stream_authority_says_which_file_is_missing() {
 }
 
 #[test]
+fn a_mistyped_stream_verb_names_the_nearest_verb_and_keeps_the_reference_on_help() {
+    let error = super::stream_command(&["int".into()]).expect_err("not a verb");
+    assert!(
+        error.starts_with("Unknown stream command 'int'. Did you mean init?\n"),
+        "{error}"
+    );
+    assert!(error.contains("kobo stream --help"), "{error}");
+    assert!(!error.contains("certificate"), "{error}");
+    let error = super::stream_command(&["xyzzy".into()]).expect_err("not a verb");
+    assert!(
+        error.starts_with("Unknown stream command 'xyzzy'.\n"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_port_held_by_another_stream_is_one_sentence_naming_it_and_the_ways_out() {
+    let held = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("a free port");
+    let port = held.local_addr().expect("its address").port();
+    let error = super::bind_stream_port(port).expect_err("the port is held");
+    assert!(
+        error.contains(&format!("Port {port}")) || error.contains(&format!("port {port}")),
+        "{error}"
+    );
+    assert!(error.contains("--port"), "{error}");
+    assert!(!error.contains("os error"), "{error}");
+    assert_eq!(
+        super::port_in_use(9332, Some((4242, "kobo".to_owned()))),
+        "Another kobo stream is already sharing on port 9332 (pid 4242). \
+         Press Ctrl+] in its terminal or run kill 4242, or choose another port with --port."
+    );
+    assert!(
+        super::port_in_use(9332, Some((7, "nginx".to_owned()))).contains("in use by nginx (pid 7)")
+    );
+    assert!(super::port_in_use(9332, None).contains("most likely by another kobo stream"));
+}
+
+#[test]
+fn the_port_holder_is_read_from_the_first_process_in_the_listing() {
+    assert_eq!(
+        super::parse_port_holder("p4242\nckobo\nf5\n"),
+        Some((4242, "kobo".to_owned()))
+    );
+    assert_eq!(super::parse_port_holder(""), None);
+    assert_eq!(super::parse_port_holder("garbage"), None);
+}
+
+#[test]
 fn companion_help_exits_successfully() {
     super::parser_command(&["--help".into()]).expect("parser help");
     assert!(super::PARSER_USAGE.contains("parser inspect FILE"));
@@ -654,8 +702,12 @@ fn secret_remote_publish_preserves_old_value_on_failed_or_occupied_stage() {
     fs::remove_file(&partial).unwrap();
     let bin = directory.join("bin");
     fs::create_dir(&bin).unwrap();
-    fs::write(bin.join("cat"), "#!/bin/sh\nprintf partial\nexit 42\n").unwrap();
-    fs::set_permissions(bin.join("cat"), fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_programs::write(
+        &bin.join("cat"),
+        b"#!/bin/sh\nprintf partial\nexit 42\n",
+        0o700,
+    )
+    .unwrap();
     let failed = Command::new("sh")
         .arg("-c")
         .arg(&script)
@@ -762,6 +814,59 @@ fn secret_files_accept_raw_and_assignment_forms() {
         "exa-secret"
     );
     assert_eq!(normalise_secret_value("token=still=raw"), "token=still=raw");
+}
+
+// Runs the script under a shell, as the reader does, so it is for hosts that
+// have one.
+#[cfg(unix)]
+#[test]
+fn a_reader_with_no_trace_has_its_journal_read_instead() {
+    use std::fs;
+    let scratch = std::env::temp_dir().join(format!("kobo-log-script-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).expect("a scratch folder");
+    let trace = scratch.join("trace.log");
+    let journal = scratch.join("journal.log");
+    let script = super::log_script(2, false)
+        .replace(super::DEVICE_TRACE_LOG, &trace.to_string_lossy())
+        .replace(super::DEVICE_JOURNAL_LOG, &journal.to_string_lossy());
+    let run = || {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .output()
+            .expect("a shell to run the script")
+    };
+    // Neither: the refusal the caller reads as nothing to show.
+    assert_eq!(run().status.code(), Some(3));
+    // A journal alone is read, and only its last lines.
+    fs::write(&journal, "one\ntwo\nthree\n").expect("a journal");
+    let read = run();
+    assert_eq!(read.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&read.stdout), "two\nthree\n");
+    assert!(String::from_utf8_lossy(&read.stderr).contains("reading the journal"));
+    // An empty trace is no trace: clearing one must not hide the journal.
+    fs::write(&trace, "").expect("an empty trace");
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "two\nthree\n");
+    // A trace a session is writing is what a developer asked for, so it
+    // wins. The times are set by hand, since two files written in the same
+    // tick of the clock are neither of them the newer.
+    let now = std::time::SystemTime::now();
+    let stamp = |path: &std::path::Path, seconds: u64| {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(now + Duration::from_secs(seconds)))
+            .expect("a time on the file");
+    };
+    fs::write(&trace, "tap\n").expect("a trace");
+    stamp(&journal, 10);
+    stamp(&trace, 20);
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "tap\n");
+    // One left behind by an older session is not: the journal has moved on.
+    stamp(&journal, 30);
+    assert_eq!(String::from_utf8_lossy(&run().stdout), "two\nthree\n");
+    let _ = fs::remove_dir_all(&scratch);
 }
 
 #[test]
@@ -1330,20 +1435,18 @@ fn the_start_script_installs_the_staged_public_key_once() {
 #[cfg(unix)]
 #[test]
 fn the_start_script_begins_the_log_and_a_start_after_an_update_adds_to_it() {
-    use std::os::unix::fs::PermissionsExt as _;
     let scratch = std::env::temp_dir().join(format!("kobo-start-log-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
     let root = scratch.join("cobalt");
     fs::create_dir_all(root.join("bin")).expect("an installation");
     // A runtime that says what it was started with and whether it was told
     // an update had settled, which is all the log is asked to keep here.
-    fs::write(
-        root.join("bin/kobod"),
-        "#!/bin/sh\necho \"started $1 settled=${KOBOD_UPDATE_SETTLED:-no}\"\n",
+    crate::test_programs::write(
+        &root.join("bin/kobod"),
+        b"#!/bin/sh\necho \"started $1 settled=${KOBOD_UPDATE_SETTLED:-no}\"\n",
+        0o755,
     )
     .expect("a runtime");
-    fs::set_permissions(root.join("bin/kobod"), fs::Permissions::from_mode(0o755))
-        .expect("executable");
     let log = scratch.join("kobod.txt");
     // The script as shipped, pointed at the scratch installation and log.
     let script = super::START_SCRIPT
@@ -1736,6 +1839,31 @@ fn dev_session_parsing_is_exact_and_host_checked() {
     ];
     assert!(super::parse_dev_session(&hostile).is_err());
     assert!(super::parse_dev_session(&[]).is_err());
+}
+
+#[test]
+fn session_help_lists_and_explains_the_wifi_and_sleep_settings() {
+    let help = super::unanswered_help(&["session".to_owned(), "--help".to_owned()])
+        .expect("session answers --help from its own usage");
+    for flag in [
+        "--wifi-always-on on|off",
+        "--sleep-after MINUTES|default",
+        "--keep-awake on|off",
+        "--hold [MINUTES]",
+        "--restore-reader-config",
+        "--status",
+    ] {
+        assert!(help.contains(flag), "{flag} is not listed:\n{help}");
+    }
+    // Each setting says what it does and that it lasts, since setup no
+    // longer turns either on for anybody.
+    assert!(help.contains("Costs battery"), "{help}");
+    assert!(help.contains("--sleep-after default  Put the Kobo reader's own"));
+    assert!(
+        help.contains("kobo setup never changes them back"),
+        "{help}"
+    );
+    assert!(!help.contains('\u{2014}'), "no em dashes in help");
 }
 
 #[cfg(feature = "device-write")]
@@ -2314,18 +2442,16 @@ mod preparing {
     #[cfg(unix)]
     #[test]
     fn zig_cc_wrapper_filters_only_the_target_flag() {
-        use std::os::unix::fs::PermissionsExt;
         let volume = TempVolume::new("zigwrap-exec");
         let (cc, _) = write_zig_device_wrappers(&volume.path).expect("wrappers");
         let bin = volume.path.join("bin");
         std::fs::create_dir_all(&bin).expect("bin");
-        std::fs::write(
-            bin.join("zig"),
-            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n",
+        crate::test_programs::write(
+            &bin.join("zig"),
+            b"#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n",
+            0o755,
         )
         .expect("stub zig");
-        std::fs::set_permissions(bin.join("zig"), std::fs::Permissions::from_mode(0o755))
-            .expect("chmod stub");
         let output = std::process::Command::new("sh")
             .arg(&cc)
             .args([
@@ -2383,7 +2509,7 @@ mod preparing {
         )
         .expect("declined cleanly");
         assert!(!volume.path.join(setup::INSTALL_FOLDER).exists());
-        assert!(!volume.path.join(setup::SETTINGS).exists());
+        assert!(!volume.path.join(kobod::reader_settings::SETTINGS).exists());
     }
 
     #[test]
@@ -2622,9 +2748,26 @@ mod preparing {
         assert!(plan.contains("save it the way"), "{plan}");
         assert!(plan.contains("kobo pair does"), "{plan}");
         assert!(plan.contains("close password login for root"), "{plan}");
-        for (section, key, value) in setup::SETTINGS_APPLIED {
-            assert!(plan.contains(&format!("{section}/{key}={value}")), "{plan}");
+        assert!(!plan.contains("ForceWifiOn"), "{plan}");
+        assert!(!plan.contains("AutoSleepMinutes"), "{plan}");
+        assert!(!plan.contains("Wi-Fi and sleep"), "{plan}");
+    }
+
+    #[test]
+    fn a_dry_run_on_a_reader_set_up_before_says_its_own_settings_go_back() {
+        let (reader, volume) = fresh_reader();
+        let record = volume.path.join(kobod::reader_settings::SETUP_RECORD);
+        std::fs::create_dir_all(record.parent().expect("state folder")).expect("state");
+        std::fs::write(&record, "{}").expect("record");
+        for words in [&["--dry-run"][..], &["--dry-run", "--undo"][..]] {
+            let parsed = parse_setup(&arguments(words)).expect("parse");
+            let plan = dry_run_plan(&parsed, &reader);
+            assert!(
+                plan.contains("would put back the reader's own Wi-Fi and sleep settings"),
+                "{plan}"
+            );
         }
+        assert!(record.exists(), "a dry run changes nothing");
     }
 
     #[test]
@@ -2933,5 +3076,151 @@ fn a_large_upload_travels_in_slices_the_readers_shell_can_hold() {
             .max()
             .unwrap_or(0);
         assert!(longest <= slice.div_ceil(57) * 77, "{longest}");
+    }
+}
+
+/// A minimal static ARM hard-float executable: one load segment holding the
+/// entry point, which is all `verify_arm_elf_bytes` asks of a real one.
+fn leaked_arm_executable() -> &'static [u8] {
+    let mut binary = vec![0_u8; 84];
+    binary[..6].copy_from_slice(b"\x7fELF\x01\x01");
+    binary[16..18].copy_from_slice(&2_u16.to_le_bytes());
+    binary[18..20].copy_from_slice(&40_u16.to_le_bytes());
+    binary[24..28].copy_from_slice(&0x10_0040_u32.to_le_bytes());
+    binary[28..32].copy_from_slice(&52_u32.to_le_bytes());
+    binary[36..40].copy_from_slice(&0x400_u32.to_le_bytes());
+    binary[42..44].copy_from_slice(&32_u16.to_le_bytes());
+    binary[44..46].copy_from_slice(&1_u16.to_le_bytes());
+    binary[52..56].copy_from_slice(&1_u32.to_le_bytes());
+    binary[60..64].copy_from_slice(&0x10_0000_u32.to_le_bytes());
+    let size = u32::try_from(binary.len()).expect("fixture fits in u32");
+    binary[68..72].copy_from_slice(&size.to_le_bytes());
+    binary[72..76].copy_from_slice(&size.to_le_bytes());
+    binary[76..80].copy_from_slice(&5_u32.to_le_bytes());
+    Box::leak(binary.into_boxed_slice())
+}
+
+/// Where a released `kobo` finds itself: the workspace it was compiled in
+/// was a CI runner's, and that folder is not on this computer.
+fn absent_workspace_manifest() -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join(format!("kobo-cli-no-workspace-{}", std::process::id()))
+        .join("Cargo.toml")
+}
+
+fn capture_carrying(bundle: &'static [u8]) -> RemoteArtifact {
+    RemoteArtifact {
+        bundled: Some(bundle),
+        ..RemoteArtifact::capture()
+    }
+}
+
+#[test]
+fn every_reader_side_doctor_command_carries_the_release_copy() {
+    let json = RemoteArtifact {
+        program: super::RemoteProgram::DoctorJson,
+        ..RemoteArtifact::doctor()
+    };
+    for artifact in [
+        RemoteArtifact::doctor(),
+        json,
+        RemoteArtifact::capture(),
+        RemoteArtifact::record(10, 1),
+        RemoteArtifact::touch_probe(TOUCH_PROBE_DEFAULT_SECONDS),
+    ] {
+        assert_eq!(artifact.package, "kobo-doctor");
+        assert_eq!(artifact.bundled, Some(super::BUNDLED_DOCTOR));
+    }
+}
+
+/// The reported bug: `kobo shot --reader` from an installed release ran
+/// `cargo build` against the CI runner's workspace path.
+#[test]
+fn a_release_uploads_the_doctor_it_carries_when_there_is_no_workspace() {
+    let missing = absent_workspace_manifest();
+    assert!(!missing.exists());
+    let bundle = leaked_arm_executable();
+    let artifact = capture_carrying(bundle);
+    assert_eq!(
+        super::artifact_source(&artifact, &missing),
+        Ok(super::ArtifactSource::Bundled(bundle))
+    );
+    // The bytes come straight from the binary: nothing is built, so this
+    // passes on a machine with no Rust toolchain at all.
+    let bytes = super::artifact_bytes(&artifact, &missing).expect("bundled doctor");
+    assert_eq!(&*bytes, bundle);
+}
+
+#[test]
+fn a_carried_doctor_wins_over_a_workspace_that_happens_to_exist() {
+    let manifest = super::workspace_manifest();
+    assert!(manifest.is_file(), "tests run inside the workspace");
+    let bundle = leaked_arm_executable();
+    assert_eq!(
+        super::artifact_source(&capture_carrying(bundle), &manifest),
+        Ok(super::ArtifactSource::Bundled(bundle))
+    );
+}
+
+#[test]
+fn a_development_build_still_builds_the_doctor_from_its_workspace() {
+    assert_eq!(
+        super::artifact_source(&capture_carrying(&[]), &super::workspace_manifest()),
+        Ok(super::ArtifactSource::Workspace)
+    );
+}
+
+#[test]
+fn with_no_carried_doctor_and_no_workspace_the_error_says_so_plainly() {
+    let missing = absent_workspace_manifest();
+    let artifact = capture_carrying(&[]);
+    let error = super::artifact_source(&artifact, &missing).expect_err("nothing to upload");
+    assert!(error.contains("read-only screen capture"), "{error}");
+    assert!(error.contains("kobo-doctor"), "{error}");
+    assert!(error.contains("kobo update"), "{error}");
+    assert!(
+        error.contains(&missing.parent().expect("folder").display().to_string()),
+        "{error}"
+    );
+    // Never the cargo failure the bug report showed.
+    assert!(!error.contains("manifest path"), "{error}");
+    assert!(!error.contains("Cargo.toml"), "{error}");
+    // And it is reached before any build is attempted.
+    assert_eq!(
+        super::artifact_bytes(&artifact, &missing).err(),
+        Some(error)
+    );
+}
+
+#[test]
+fn a_carried_doctor_that_is_not_an_arm_executable_is_refused() {
+    let artifact = capture_carrying(b"#!/bin/sh\necho not the doctor\n");
+    let error = super::artifact_bytes(&artifact, &absent_workspace_manifest())
+        .expect_err("a script is not the doctor");
+    assert!(error.contains("not an ELF binary"), "{error}");
+    assert!(error.contains("reinstall kobo"), "{error}");
+}
+
+#[test]
+fn the_missing_workspace_is_named_without_dot_dot() {
+    assert_eq!(
+        super::normalise_lexically(std::path::Path::new("runner/Cobalt/crates/kobo-cli/../..")),
+        std::path::Path::new("runner/Cobalt")
+    );
+}
+
+#[cfg(feature = "device-write")]
+#[test]
+fn development_tools_no_release_carries_point_at_a_checkout() {
+    for artifact in [
+        RemoteArtifact::guard(),
+        RemoteArtifact::tap("1,1".to_owned(), 0),
+        RemoteArtifact::smoke(SmokeStage::DisplayOnly),
+    ] {
+        assert_eq!(artifact.bundled, None);
+        let error = super::artifact_source(&artifact, &absent_workspace_manifest())
+            .expect_err("nothing to upload");
+        assert!(error.contains("--features device-write"), "{error}");
+        assert!(!error.contains("kobo update"), "{error}");
     }
 }

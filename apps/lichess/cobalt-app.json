@@ -3,8 +3,8 @@
   "display_name": "Lichess",
   "short_label": "Lichess",
   "summary": "Play Lichess games, challenge players, solve puzzles, or play offline.",
-  "version": "1.0.27",
-  "release_notes": "The computer only accepts a draw when the game is level, and a wrong tap is answered without moving the board.",
+  "version": "1.0.28",
+  "release_notes": "The Store page now says this is an unofficial client, not affiliated with or endorsed by Lichess.",
   "glyph": "chess-white-knight",
   "capabilities": [
     "network",
@@ -36,5 +36,5 @@
       }
     ]
   },
-  "page_description": "An unofficial Lichess client for Kobo. Play rated or casual games at rapid and classical time controls, accept or send challenges, solve puzzles, or play the computer offline, with or without a clock."
+  "page_description": "An unofficial Lichess client for Kobo. Play rated or casual games at rapid and classical time controls, accept or send challenges, solve puzzles, or play the computer offline, with or without a clock. It is not affiliated with or endorsed by Lichess."
 }
