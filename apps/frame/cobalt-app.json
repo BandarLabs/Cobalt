@@ -4,8 +4,8 @@
   "short_label": "Frame",
   "summary": "Show photos from your computer as a slideshow, with the screen on or waking on a schedule. Needs your computer.",
   "page_description": "Turn a Kobo into a low-power black-and-white photo frame. Send albums from your computer, then choose a slideshow that keeps the screen on or wakes the reader every few hours.",
-  "version": "1.3.3",
-  "release_notes": "Taken now shows the day the camera took the photo, and date order uses it.",
+  "version": "1.4.0",
+  "release_notes": "Photos can change every 30 seconds, or every 1, 2, 3 or 5 minutes. Changes go straight from one photo to the next with no loading page, a photo that cannot be read is skipped quietly, and the reader stays awake when you come back to Frame.",
   "glyph": "photo",
   "capabilities": [
     "keep-awake",
