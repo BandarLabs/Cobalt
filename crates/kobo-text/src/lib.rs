@@ -1522,6 +1522,34 @@ mod tests {
         None
     }
 
+    /// A pinch or the A+ button changes the reading size, and the lines have
+    /// to open up with the type: line height in proportion to the em at every
+    /// step, never the default size's spacing under larger letters.
+    #[test]
+    fn the_reading_line_height_follows_the_text_size() {
+        let fonts = SystemFonts::discover(CLARA).expect("fonts");
+        let ratio = |scale: TextScale| {
+            kobo_ui::with_reading_scale(scale, || {
+                let em = fonts.em(FontSize::Body, Face::Reading);
+                let line = fonts.line_height(FontSize::Body, Face::Reading);
+                f64::from(line) / f64::from(em)
+            })
+        };
+        let standard = ratio(TextScale::Default);
+        for scale in TextScale::STEPS {
+            let at = ratio(scale);
+            assert!(
+                (at - standard).abs() < 0.06,
+                "{scale:?} sets its lines {at:.3} ems apart, not {standard:.3}"
+            );
+        }
+        let line = |scale| {
+            kobo_ui::with_reading_scale(scale, || fonts.line_height(FontSize::Body, Face::Reading))
+        };
+        assert!(line(TextScale::Smallest) < line(TextScale::Default));
+        assert!(line(TextScale::Default) < line(TextScale::Largest));
+    }
+
     #[test]
     fn latin_text_never_builds_the_grid_face_and_a_cyrillic_name_does() {
         let fonts = SystemFonts::discover(CLARA).expect("fonts");

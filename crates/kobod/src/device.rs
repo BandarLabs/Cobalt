@@ -3875,7 +3875,9 @@ fn host_applications(
     // Loaded on the first lookup, not here. Up to 64 MB of owner-installed TSV
     // used to be parsed before the launcher could start, on every launch,
     // whether or not anybody looked a word up in that session.
-    let mut dictionaries_loaded = false;
+    // The dictionary folder as last loaded, so a dictionary added or
+    // removed by any means is picked up at the next lookup.
+    let mut dictionaries_seen: Option<Vec<(String, u64)>> = None;
     let mut launch_reported = false;
     if let Some(light) = &frontlight {
         if let Some(percent) = light.percent() {
@@ -3935,6 +3937,13 @@ fn host_applications(
         // When and where the finger landed, for telling a tap from a hold.
         let gesture_started = Instant::now();
         let mut holds = kobo_hal::gesture::HoldTracker::default();
+        let mut strokes = kobo_hal::gesture::StrokeTracker::default();
+        // Two fingers setting a page's text size, from the first pinch report
+        // until the followed finger lifts. See [`kobod::pinch`].
+        let mut pinch: Option<kobod::pinch::Pinch> = None;
+        // A finger on the left edge of a page that lets it set the light.
+        // See [`kobod::edge`].
+        let mut edge: Option<kobod::edge::EdgeLight> = None;
         // Updates the background checker found, held until the panel has been
         // quiet long enough to apply them. A newer report replaces an older
         // one outright: the newer one was computed against newer facts.
@@ -5094,6 +5103,146 @@ fn host_applications(
                     let screen = screen.map(|screen| shown_screen(&apps[index], screen, &chrome));
                     let orientation = apps[index].orientation;
                     let landscape_turn = apps[index].landscape_turn;
+                    // Two fingers on a page that allows it set its text size.
+                    // Nothing of the gesture reaches the application until the
+                    // followed finger lifts, and then only the size chosen.
+                    if let TouchEvent::Pinch { span } = event {
+                        if let Some(pinch) = pinch.as_mut() {
+                            if pinch.spread(span) {
+                                paint_pinch(
+                                    &mut apps,
+                                    front,
+                                    display,
+                                    whole_screen,
+                                    &mut surface,
+                                    &mut panel,
+                                    &home,
+                                    &mut status,
+                                    *pinch,
+                                )?;
+                            }
+                            continue;
+                        }
+                        if let Some(from) = screen
+                            .as_ref()
+                            .and_then(|current| pinch_from(current, &chrome, orientation))
+                        {
+                            trace(&format!("pinch from {from:?}"));
+                            pinch = Some(kobod::pinch::Pinch::begin(span, from));
+                            if let Some((rect, metrics, _)) = pressed.take() {
+                                surface.invert_press(rect, &metrics);
+                                panel.paint_feedback(display, whole_screen, &surface, rect)?;
+                            }
+                            continue;
+                        }
+                    }
+                    if let Some(begun) = pinch {
+                        if matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel) {
+                            pinch = None;
+                            let elapsed = u64::try_from(gesture_started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX);
+                            holds.observe(event, elapsed);
+                            strokes.observe(event);
+                            trace(&format!("pinch {:?} -> {:?}", begun.from, begun.to));
+                            if begun.to != begun.from && matches!(event, TouchEvent::Up { .. }) {
+                                // The preview stays up until the page comes
+                                // back at the size, which is the next thing
+                                // the reader sees change.
+                                apps[index].send(Message::Action {
+                                    action: begun.to.action(),
+                                })?;
+                            } else if begun.to != begun.from {
+                                repaint(
+                                    &mut apps,
+                                    front,
+                                    display,
+                                    whole_screen,
+                                    &mut surface,
+                                    &mut panel,
+                                    &home,
+                                    &mut status,
+                                )?;
+                            }
+                        }
+                        continue;
+                    }
+                    // The left edge of a page that allows it sets the front
+                    // light, for an application allowed to move it. The light
+                    // follows the finger; the application hears where it
+                    // ended when the finger lifts.
+                    let logical = |x: u32, y: u32| {
+                        let physical = crate::device_metrics();
+                        kobo_ui::logical_point_with_turn(
+                            orientation,
+                            landscape_turn,
+                            physical.width,
+                            physical.height,
+                            i32::try_from(x).unwrap_or(i32::MAX),
+                            i32::try_from(y).unwrap_or(i32::MAX),
+                        )
+                    };
+                    if let TouchEvent::Down { x, y } = event {
+                        edge = None;
+                        if let (Some(light), Some(current)) = (frontlight, screen.as_ref()) {
+                            let lets = apps[index].declared.holds(Capability::FrontlightControl)
+                                && live_turns(current, &chrome, orientation)
+                                    .is_some_and(|turns| turns.edge_light);
+                            if lets {
+                                let metrics = metrics_for(current).oriented(orientation);
+                                let (x, y) = logical(x, y);
+                                edge = light.percent().and_then(|from| {
+                                    kobod::edge::EdgeLight::landed(
+                                        x,
+                                        y,
+                                        metrics.tenth_mm(EDGE_TENTH_MM),
+                                        from,
+                                    )
+                                });
+                            }
+                        }
+                    }
+                    if let (Some(stroke), TouchEvent::Move { x, y }, Some(current)) =
+                        (edge.as_mut(), event, screen.as_ref())
+                    {
+                        let metrics = metrics_for(current).oriented(orientation);
+                        let (x, y) = logical(x, y);
+                        let span = metrics.height * 3 / 5;
+                        if let (Some(level), Some(light)) = (
+                            stroke.moved(x, y, metrics.tenth_mm(EDGE_SLIP_TENTH_MM), span),
+                            frontlight,
+                        ) {
+                            match light.set(level) {
+                                Ok(percent) => {
+                                    services.observe_frontlight(percent);
+                                    stroke.level = percent;
+                                }
+                                Err(error) => trace(&format!("edge light refused: {error}")),
+                            }
+                        }
+                        if stroke.is_light() {
+                            if let Some((rect, metrics, _)) = pressed.take() {
+                                surface.invert_press(rect, &metrics);
+                                panel.paint_feedback(display, whole_screen, &surface, rect)?;
+                            }
+                            continue;
+                        }
+                    }
+                    if matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel) {
+                        if let Some(stroke) = edge.take().filter(kobod::edge::EdgeLight::is_light) {
+                            let elapsed = u64::try_from(gesture_started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX);
+                            holds.observe(event, elapsed);
+                            strokes.observe(event);
+                            trace(&format!("edge light -> {}", stroke.level));
+                            apps[index].send(Message::Action {
+                                action: kobo_ui::light_level_action(stroke.level),
+                            })?;
+                            continue;
+                        }
+                    }
+                    if matches!(event, TouchEvent::Pinch { .. }) {
+                        edge = None;
+                    }
                     // A control shows that it has been touched, before
                     // anything it does can be seen. Without this the panel is
                     // simply still for as long as the application takes to
@@ -5107,7 +5256,9 @@ fn host_applications(
                     let mut released = None;
                     if let Some(current) = screen.as_ref() {
                         match event {
-                            TouchEvent::Cancel => {
+                            // A second finger on a page that does not take a
+                            // pinch lets go of the control the first one is on.
+                            TouchEvent::Cancel | TouchEvent::Pinch { .. } => {
                                 if let Some((rect, metrics, _)) = pressed.take() {
                                     surface.invert_press(rect, &metrics);
                                     panel.paint_feedback(display, whole_screen, &surface, rect)?;
@@ -5211,6 +5362,7 @@ fn host_applications(
                         event,
                         u64::try_from(gesture_started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     );
+                    let stroke_from = strokes.observe(event);
                     let orientation = apps[index].orientation;
                     let protocol = apps[index].protocol;
                     let top_bar = apps[index].top_bar;
@@ -5238,6 +5390,7 @@ fn host_applications(
                             screen.as_ref(),
                             &chrome,
                             held,
+                            stroke_from,
                             orientation,
                             landscape_turn,
                             protocol,
@@ -5402,6 +5555,12 @@ fn host_applications(
                             // over would leave the bar up over art the reader
                             // had already dismissed it from.
                             apps[index].top_bar = kobo_ui::TopBarState::Hidden;
+                            // A page that asks for it cleans the panel as it
+                            // arrives: the reader's full refresh every so many
+                            // pages.
+                            if is_front && screen.page_turns.is_some_and(|turns| turns.clean) {
+                                panel.clean_next();
+                            }
                             apps[index].screen = Some(screen.clone());
                             // The launcher hears about notices once it is
                             // drawing, and again only when they change.
@@ -5879,8 +6038,10 @@ fn host_applications(
                                         )
                                     }
                                     kobo_protocol::DeviceRequest::LookupWord { .. } => {
-                                        if !dictionaries_loaded {
-                                            dictionaries_loaded = true;
+                                        let seen =
+                                            crate::dictionaries::listing(Path::new(DICTIONARIES));
+                                        if dictionaries_seen.as_ref() != Some(&seen) {
+                                            dictionaries_seen = Some(seen);
                                             let loaded =
                                                 services.load_dictionaries(Path::new(DICTIONARIES));
                                             trace(&format!(
@@ -5889,6 +6050,48 @@ fn host_applications(
                                             println!("offline dictionaries loaded: {loaded}");
                                         }
                                         services.handle(request.clone())
+                                    }
+                                    kobo_protocol::DeviceRequest::ReadDictionaries => {
+                                        kobo_protocol::DeviceResult::Dictionaries {
+                                            installed: crate::dictionaries::installed(Path::new(
+                                                DICTIONARIES,
+                                            )),
+                                        }
+                                    }
+                                    // A download and a conversion of minutes,
+                                    // blocking like an app install does: the
+                                    // application has said so on the panel.
+                                    kobo_protocol::DeviceRequest::InstallDictionary {
+                                        language,
+                                    } => {
+                                        let result = while_beating(watchdog, || {
+                                            crate::dictionaries::install(
+                                                Path::new(DICTIONARIES),
+                                                language,
+                                            )
+                                        });
+                                        dictionaries_seen = None;
+                                        match result {
+                                            Ok(()) => kobo_protocol::DeviceResult::Done,
+                                            Err(error) => {
+                                                trace(&format!(
+                                                    "dictionary {language} not installed: {error:?}"
+                                                ));
+                                                kobo_protocol::DeviceResult::Failed(error)
+                                            }
+                                        }
+                                    }
+                                    kobo_protocol::DeviceRequest::RemoveDictionary { file } => {
+                                        dictionaries_seen = None;
+                                        match crate::dictionaries::remove(
+                                            Path::new(DICTIONARIES),
+                                            file,
+                                        ) {
+                                            Ok(()) => kobo_protocol::DeviceResult::Done,
+                                            Err(error) => {
+                                                kobo_protocol::DeviceResult::Failed(error)
+                                            }
+                                        }
                                     }
                                     kobo_protocol::DeviceRequest::ReadWifi => wifi.as_ref().map_or(
                                         kobo_protocol::DeviceResult::Denied(
@@ -8202,6 +8405,79 @@ fn escape_route(
     kobod::switcher::escape(&shown, &layout, &chrome)
 }
 
+/// Paints the front page at the size a pinch has reached, with a card over
+/// it saying which. The page's words are laid out as they are drawn, so this
+/// is the page as it will be, give or take where it breaks.
+#[allow(clippy::too_many_arguments)]
+fn paint_pinch(
+    apps: &mut [Hosted],
+    id: u64,
+    display: &DisplaySession,
+    whole_screen: Rect,
+    surface: &mut Surface,
+    panel: &mut Painter,
+    home: &Path,
+    status: &mut StatusSource,
+    pinch: kobod::pinch::Pinch,
+) -> Result<(), String> {
+    let Some(index) = index_of(apps, id) else {
+        return Ok(());
+    };
+    let Some(mut screen) = visible(&apps[index]) else {
+        return Ok(());
+    };
+    screen.text_scale = Some(pinch.to);
+    let chrome = chrome_for(
+        &screen,
+        apps[index].path == home,
+        status,
+        appearance_of(display),
+    )
+    .with_notice(Some(pinch.card()));
+    let screen = shown_screen(&apps[index], screen, &chrome);
+    kobo_ui::render_oriented_with_turn(
+        &screen,
+        &metrics_for(&screen),
+        &chrome,
+        &apps[index].pictures,
+        surface,
+        None,
+        apps[index].orientation,
+        apps[index].landscape_turn,
+    );
+    panel.paint(display, whole_screen, surface)
+}
+
+/// The page turns `screen` declares, when nothing covers them.
+fn live_turns(
+    screen: &Screen,
+    chrome: &Chrome,
+    orientation: kobo_ui::Orientation,
+) -> Option<kobo_ui::PageTurns> {
+    let metrics = metrics_for(screen).oriented(orientation);
+    screen.layout_with(&metrics, chrome).page_turns.declared()
+}
+
+/// How wide the strip along the left edge is that sets the light: seven
+/// millimetres, a fingertip and a little.
+const EDGE_TENTH_MM: i32 = 70;
+/// How far a finger on that strip goes before it is setting the light.
+const EDGE_SLIP_TENTH_MM: i32 = 40;
+
+/// The size a pinch on `screen` starts from, when its page allows one.
+fn pinch_from(
+    screen: &Screen,
+    chrome: &Chrome,
+    orientation: kobo_ui::Orientation,
+) -> Option<kobo_ui::TextScale> {
+    live_turns(screen, chrome, orientation)
+        .filter(|turns| turns.pinch)
+        .map(|_| {
+            let metrics = metrics_for(screen);
+            screen.text_scale.unwrap_or(metrics.text_scale)
+        })
+}
+
 /// Sends the launcher the notices as they now stand. `open` asks it to show
 /// the list, because the owner tapped a card that stood for several.
 fn tell_launcher(
@@ -9285,7 +9561,11 @@ fn page_key_message(
 ) -> Option<kobo_protocol::Message> {
     match screen.layout_with(&metrics_for(screen), chrome).page_turns {
         kobo_ui::PagingState::Declared(turns) => Some(kobo_protocol::Message::Action {
-            action: if forward { turns.next } else { turns.previous },
+            action: if forward == turns.style.keys_swapped {
+                turns.previous
+            } else {
+                turns.next
+            },
         }),
         kobo_ui::PagingState::None => Some(kobo_protocol::Message::PageTurn { forward }),
         // Dropped, but not silently: a press that does nothing is
@@ -9752,6 +10032,7 @@ fn step_field(
 /// of ownership: the caller still leaves if no new screen follows.
 #[allow(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "touch delivery needs the negotiated protocol, retained screen, and physical pose"
 )]
 fn deliver_touch(
@@ -9760,6 +10041,7 @@ fn deliver_touch(
     current: Option<&Screen>,
     chrome: &Chrome,
     held: bool,
+    stroke_from: Option<(u32, u32)>,
     orientation: kobo_ui::Orientation,
     landscape_turn: kobo_ui::LandscapeTurn,
     protocol: u8,
@@ -9793,6 +10075,28 @@ fn deliver_touch(
             == Some(ActionId::NOTICE)
     {
         return Ok(Tap::Notice);
+    }
+    // A finger that travelled is a gesture, read before the bar and the taps
+    // so the place it happened to lift never acts as a tap.
+    if let (Some(screen), Some(from), TouchEvent::Up { x, y }) =
+        (current, stroke_from, logical_event)
+    {
+        if let Some(action) =
+            swipe_action(screen, chrome, orientation, landscape_turn, from, (x, y))
+        {
+            if let Some(action) = action {
+                kobo_protocol::write_to(
+                    stream,
+                    &Frame {
+                        version: protocol,
+                        request_id: 0,
+                        message: Message::Action { action },
+                    },
+                )
+                .map_err(|error| format!("deliver a swipe: {error}"))?;
+            }
+            return Ok(Tap::Handled);
+        }
     }
     // The band the bar occupies is the shell's before it is anybody's. Read
     // here, ahead of holds and taps, so an application cannot bind over the
@@ -9857,6 +10161,53 @@ fn deliver_touch(
     } else {
         Tap::Handled
     })
+}
+
+/// How far a finger has to travel before it is a swipe rather than a tap:
+/// eight millimetres, twice what a tap slips by.
+const SWIPE_TENTH_MM: i32 = 80;
+
+/// What a stroke means on a screen that pages, whichever side it was made
+/// on: towards the left is the next page, towards the right the previous one
+/// (a right-to-left comic swaps the two when it declares them), and down is
+/// the reading menu. `None` is not a swipe, or a screen that does not page;
+/// `Some(None)` is a swipe that asks for nothing and must not be a tap either.
+#[allow(clippy::option_option)]
+fn swipe_action(
+    screen: &Screen,
+    chrome: &Chrome,
+    orientation: kobo_ui::Orientation,
+    landscape_turn: kobo_ui::LandscapeTurn,
+    from: (u32, u32),
+    to: (u32, u32),
+) -> Option<Option<ActionId>> {
+    let metrics = metrics_for(screen).oriented(orientation);
+    let kobo_ui::PagingState::Declared(turns) = screen.layout_with(&metrics, chrome).page_turns
+    else {
+        return None;
+    };
+    let physical = crate::device_metrics();
+    let from = kobo_ui::logical_point_with_turn(
+        orientation,
+        landscape_turn,
+        physical.width,
+        physical.height,
+        i32::try_from(from.0).ok()?,
+        i32::try_from(from.1).ok()?,
+    );
+    let to = (i32::try_from(to.0).ok()?, i32::try_from(to.1).ok()?);
+    let swipe = kobo_hal::gesture::swipe(from, to, metrics.tenth_mm(SWIPE_TENTH_MM))?;
+    // A reader who turns by tapping alone still has the swipe down to the
+    // menu; a sideways one asks for nothing rather than landing as a tap.
+    let sideways = |action| turns.style.swipes().then_some(action);
+    let action = match swipe {
+        kobo_hal::gesture::Swipe::Left => sideways(turns.next),
+        kobo_hal::gesture::Swipe::Right => sideways(turns.previous),
+        kobo_hal::gesture::Swipe::Down => turns.menu,
+        kobo_hal::gesture::Swipe::Up => None,
+    };
+    trace(&format!("swipe {swipe:?} -> {action:?}"));
+    Some(action)
 }
 
 /// One short word for a task outcome, for the session log.

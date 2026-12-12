@@ -443,6 +443,7 @@ fn cancelled_touch_cannot_activate_an_app_control() {
         None,
         &kobo_ui::Chrome::default(),
         false,
+        None,
         kobo_ui::Orientation::Portrait,
         kobo_ui::LandscapeTurn::Clockwise,
         kobo_protocol::VERSION,
@@ -638,6 +639,7 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
             Some(&screen),
             &chrome,
             false,
+            None,
             kobo_ui::Orientation::Portrait,
             kobo_ui::LandscapeTurn::Clockwise,
             protocol,
@@ -663,6 +665,7 @@ fn runtime_keeps_protocol_on_tap_and_hold(protocol: u8) {
             Some(&words),
             &chrome,
             true,
+            None,
             kobo_ui::Orientation::Portrait,
             kobo_ui::LandscapeTurn::Clockwise,
             protocol,
@@ -1593,6 +1596,7 @@ fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
             Some(&screen),
             &chrome,
             false,
+            None,
             kobo_ui::Orientation::Portrait,
             kobo_ui::LandscapeTurn::Clockwise,
             kobo_protocol::VERSION,
@@ -1611,6 +1615,7 @@ fn a_screen_that_asked_for_back_is_given_it_and_one_that_did_not_is_left() {
             Some(&owning),
             &chrome,
             false,
+            None,
             kobo_ui::Orientation::Portrait,
             kobo_ui::LandscapeTurn::Clockwise,
             kobo_protocol::VERSION,
@@ -1666,6 +1671,7 @@ fn overlay_close_is_delivered_before_a_root_back_leaves() {
                 Some(screen),
                 &chrome,
                 false,
+                None,
                 kobo_ui::Orientation::Portrait,
                 kobo_ui::LandscapeTurn::Clockwise,
                 kobo_protocol::VERSION,
@@ -1861,6 +1867,7 @@ fn a_tap_on_each_protocol_16_control_reaches_the_application_as_its_action() {
                 Some(&screen),
                 &chrome,
                 false,
+                None,
                 kobo_ui::Orientation::Portrait,
                 kobo_ui::LandscapeTurn::Clockwise,
                 kobo_protocol::CONTROLS_VERSION,
@@ -2210,4 +2217,49 @@ fn how_long_a_reader_slept_is_said_in_plurals_as_a_sentence_says_it() {
     assert_eq!(said(3272), "54 minutes 32 seconds");
     assert_eq!(said(7200), "2 hours");
     assert_eq!(said(7505), "2 hours 5 minutes");
+}
+#[test]
+fn a_stroke_pages_whichever_side_it_is_made_on_and_is_never_a_tap() {
+    let chrome = kobo_ui::Chrome::default();
+    let mut screen = hello();
+    screen.page_turns = Some(
+        kobo_ui::PageTurns::new(kobo_ui::ActionId(90), kobo_ui::ActionId(91))
+            .with_menu(kobo_ui::ActionId(92)),
+    );
+    let metrics = crate::device_metrics();
+    let (w, h) = (
+        u32::try_from(metrics.width).expect("a width"),
+        u32::try_from(metrics.height).expect("a height"),
+    );
+    let (mut runtime, mut app) = kobo_protocol::channel::pair().expect("a pair of sockets");
+    for (from, to, wanted) in [
+        // On the back side of the page, towards the left: still the next page.
+        ((w / 4, h / 2), (w / 20, h / 2), 91),
+        // On the forward side, towards the right: the previous page.
+        ((3 * w / 4, h / 2), (19 * w / 20, h / 2), 90),
+        ((w / 2, h / 4), (w / 2, h / 2), 92),
+    ] {
+        assert_eq!(
+            deliver_touch(
+                &mut runtime,
+                TouchEvent::Up { x: to.0, y: to.1 },
+                Some(&screen),
+                &chrome,
+                false,
+                Some(from),
+                kobo_ui::Orientation::Portrait,
+                kobo_ui::LandscapeTurn::Clockwise,
+                kobo_protocol::VERSION,
+                kobo_ui::TopBarState::Hidden,
+            )
+            .expect("route the swipe"),
+            Tap::Handled
+        );
+        let frame = kobo_protocol::read_from(&mut app).expect("the application is told");
+        assert!(
+            matches!(frame.message, kobo_protocol::Message::Action { action } if action == kobo_ui::ActionId(wanted)),
+            "{from:?} to {to:?} sent {:?}",
+            frame.message
+        );
+    }
 }

@@ -39,6 +39,12 @@ pub enum TouchEvent {
         x: u32,
         y: u32,
     },
+    /// A second finger is down beside the followed one, and one of the two
+    /// moved: `span` is how far apart they are, in display pixels. Sent in
+    /// place of the followed finger's `Move` for as long as both are down.
+    Pinch {
+        span: u32,
+    },
 }
 
 const MAX_TOUCH_SLOTS: usize = 32;
@@ -450,6 +456,32 @@ impl TouchDecoder {
         slot.set(SLOT_CHANGED, true);
     }
 
+    /// How far the followed finger is from a second one that is down, when
+    /// either of the two moved in this report.
+    fn span(&mut self, moved: bool, pose: &PanelPose<'_>) -> Option<u32> {
+        let primary = self.primary_slot?;
+        let (x, y) = self.slots[primary].last_point?;
+        let (index, second) = self.slots.iter().enumerate().find(|(index, slot)| {
+            *index != primary
+                && slot.tracking_id.is_some()
+                && slot.has(SLOT_X_FRESH)
+                && slot.has(SLOT_Y_FRESH)
+        })?;
+        let changed = second.has(SLOT_CHANGED);
+        let (raw_x, raw_y) = (second.raw_x, second.raw_y);
+        self.slots[index].set(SLOT_CHANGED, false);
+        if !(moved || changed) {
+            return None;
+        }
+        let (other_x, other_y) = pose.touch_to_display(raw_x, raw_y)?;
+        let dx = f64::from(x.abs_diff(other_x));
+        let dy = f64::from(y.abs_diff(other_y));
+        // Truncation is the point: a span is whole pixels, and a panel is far
+        // narrower than u32 can count.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(dx.hypot(dy) as u32)
+    }
+
     fn finish_report(&mut self, pose: &PanelPose<'_>) -> Option<TouchEvent> {
         let mut output = None;
         if let Some(slot_index) = self.primary_slot {
@@ -499,6 +531,12 @@ impl TouchDecoder {
                 );
                 slot.last_point = None;
                 self.primary_slot = None;
+            }
+        }
+        if matches!(output, None | Some(TouchEvent::Move { .. })) {
+            let moved = output.is_some();
+            if let Some(span) = self.span(moved, pose) {
+                output = Some(TouchEvent::Pinch { span });
             }
         }
 
@@ -723,11 +761,16 @@ mod tests {
             Some(TouchEvent::Down { x: 871, y: 100 })
         );
 
+        // The second finger moving is a pinch, measured between the two
+        // fingers' own display positions: (871,100) and (471,700).
         assert_eq!(
             decoder.push(absolute(input::ABS_MT_POSITION_X, 700), &CLARA_BW_POSE),
             None
         );
-        assert_eq!(decoder.push(sync(), &CLARA_BW_POSE), None);
+        assert_eq!(
+            decoder.push(sync(), &CLARA_BW_POSE),
+            Some(TouchEvent::Pinch { span: 721 })
+        );
 
         let move_events = [
             absolute(input::ABS_MT_SLOT, 0),
@@ -739,7 +782,8 @@ mod tests {
             move_events
                 .into_iter()
                 .find_map(|event| decoder.push(event, &CLARA_BW_POSE)),
-            Some(TouchEvent::Move { x: 861, y: 110 })
+            Some(TouchEvent::Pinch { span: 707 }),
+            "the followed finger moving beside a second one is a pinch too"
         );
 
         let release_primary = [absolute(input::ABS_MT_TRACKING_ID, -1), sync()];

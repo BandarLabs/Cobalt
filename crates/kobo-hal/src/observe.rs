@@ -77,6 +77,7 @@ impl fmt::Display for TouchObservation {
             TouchEvent::Down { x, y } => ("down", x, y),
             TouchEvent::Move { x, y } => ("move", x, y),
             TouchEvent::Up { x, y } => ("up", x, y),
+            TouchEvent::Pinch { span } => return write!(formatter, "pinch span={span}"),
         };
         write!(
             formatter,

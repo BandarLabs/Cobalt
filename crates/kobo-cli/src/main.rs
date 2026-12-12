@@ -75,7 +75,6 @@ mod panel;
 mod setup;
 mod sha256;
 mod sidekick;
-mod stardict;
 mod steps;
 mod sync;
 mod tailnet;

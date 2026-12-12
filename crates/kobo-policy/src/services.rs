@@ -519,6 +519,10 @@ impl DeviceServices {
             | DeviceRequest::SetServerSecret { .. }
             | DeviceRequest::CheckSecrets { .. }
             | DeviceRequest::TypeText { .. }
+            // The device runtime keeps the dictionary folder; a host has none.
+            | DeviceRequest::ReadDictionaries
+            | DeviceRequest::InstallDictionary { .. }
+            | DeviceRequest::RemoveDictionary { .. }
             | DeviceRequest::ReadAppLink
             | DeviceRequest::BeginAppLink
             | DeviceRequest::PollAppLink
@@ -1112,15 +1116,20 @@ pub fn request_capability(request: &DeviceRequest) -> Option<Capability> {
         | DeviceRequest::SetAudioSpeed { .. } => Capability::BluetoothAudio,
         DeviceRequest::ListAudio => Capability::Audio,
         // An update is fetched from the network and applied to the
-        // installation the requester is already running from, so the network
-        // permission is the one that governs it.
-        DeviceRequest::Update { .. } => Capability::Network,
+        // installation the requester is already running from, and a
+        // dictionary is downloaded from reader.dict, so the network
+        // permission is the one that governs both.
+        DeviceRequest::Update { .. } | DeviceRequest::InstallDictionary { .. } => {
+            Capability::Network
+        }
         DeviceRequest::ListInstalledApps
         | DeviceRequest::ReadAppCatalog
         | DeviceRequest::RefreshAppCatalog
         | DeviceRequest::InstallApp { .. }
         | DeviceRequest::UninstallApp { .. }
         | DeviceRequest::LookupWord { .. }
+        | DeviceRequest::ReadDictionaries
+        | DeviceRequest::RemoveDictionary { .. }
         | DeviceRequest::ReadAppLink
         | DeviceRequest::BeginAppLink
         | DeviceRequest::PollAppLink

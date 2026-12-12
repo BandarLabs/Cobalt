@@ -11,11 +11,14 @@
 //! takes the reader's memory and, on a device with no swap and no fan, the
 //! reader with it.
 
+mod resample;
 pub mod sleep;
 
 use image::imageops::FilterType;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, RgbImage};
+use image::{
+    DynamicImage, ImageBuffer, ImageDecoder, ImageEncoder, ImageReader, Luma, Rgb, RgbImage,
+};
 use std::fmt;
 use std::io::Cursor;
 
@@ -372,6 +375,45 @@ impl Picture {
         self.scaled_to(width.min(ceiling_width), height.min(ceiling_height))
     }
 
+    /// [`Picture::fit_enlarging`] for a whole page, with a resampler that is
+    /// several times quicker and a little softer than Lanczos. A page is
+    /// megapixels, shrunk once for each turn of it; a cover is small and keeps
+    /// the better filter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImageError::EmptyBox`] when the box has no area.
+    pub fn fit_page(&self, width: u32, height: u32) -> Result<Self, ImageError> {
+        if width == 0 || height == 0 {
+            return Err(ImageError::EmptyBox);
+        }
+        let (to_width, to_height) = self.size_within(
+            width.min(self.width.saturating_mul(MAX_ENLARGEMENT)),
+            height.min(self.height.saturating_mul(MAX_ENLARGEMENT)),
+        );
+        if to_width == 0 || to_height == 0 {
+            return Err(ImageError::EmptyBox);
+        }
+        if (to_width, to_height) == (self.width, self.height) {
+            return Ok(self.clone());
+        }
+        checked_pixels(to_width, to_height)?;
+        let size = |w: u32, h: u32| (w as usize, h as usize);
+        let (from, to) = (size(self.width, self.height), size(to_width, to_height));
+        Ok(match &self.colour {
+            // The grey of a colour page is taken from the shrunk colour: one
+            // pass, as in `scaled_to`.
+            Some(colour) => {
+                Self::from_rgb(to_width, to_height, resample::resize(colour, from, to, 3))?
+            }
+            None => Self::from_grey(
+                to_width,
+                to_height,
+                resample::resize(&self.grey, from, to, 1),
+            )?,
+        })
+    }
+
     /// Prepares a picture with an explicit, discoverable fit policy.
     ///
     /// This is the preferred entry point for application code; the older
@@ -447,37 +489,61 @@ impl Picture {
             return Ok(self.clone());
         }
         checked_pixels(target_width, target_height)?;
-        let source = image::GrayImage::from_raw(self.width, self.height, self.grey.clone())
+        // The planes are read in place: a page is megabytes, and a copy of
+        // each just to hand it to the resampler is time a Kobo notices.
+        if let Some(colour) = &self.colour {
+            // The grey of a colour picture is taken from the resampled colour,
+            // which costs one pass instead of a second Lanczos over the page.
+            let source = ImageBuffer::<Rgb<u8>, &[u8]>::from_raw(self.width, self.height, colour)
+                .ok_or_else(|| {
+                ImageError::Undecodable("the colour is not its own size".to_owned())
+            })?;
+            let scaled =
+                image::imageops::resize(&source, target_width, target_height, FilterType::Lanczos3);
+            return Self::from_rgb(target_width, target_height, scaled.into_raw());
+        }
+        let source = ImageBuffer::<Luma<u8>, &[u8]>::from_raw(self.width, self.height, &self.grey)
             .ok_or_else(|| ImageError::Undecodable("the picture is not its own size".to_owned()))?;
         let scaled =
             image::imageops::resize(&source, target_width, target_height, FilterType::Lanczos3);
-        // The colour plane is resampled on its own with the same filter, so a
-        // grey picture pays nothing and a colour one keeps its two planes the
-        // same size.
-        let colour = match &self.colour {
-            Some(colour) => {
-                let source = RgbImage::from_raw(self.width, self.height, colour.clone())
-                    .ok_or_else(|| {
-                        ImageError::Undecodable("the colour is not its own size".to_owned())
-                    })?;
-                Some(
-                    image::imageops::resize(
-                        &source,
-                        target_width,
-                        target_height,
-                        FilterType::Lanczos3,
-                    )
-                    .into_raw(),
-                )
-            }
-            None => None,
-        };
         Ok(Self {
             width: target_width,
             height: target_height,
             grey: scaled.into_raw(),
-            colour,
+            colour: None,
         })
+    }
+
+    /// Takes out of the grey plane the fine diagonal detail that beats
+    /// against a colour panel's filter, and leaves the rest as sharp as it was.
+    ///
+    /// For a colour panel showing grey art: its colour filter runs in
+    /// diagonal stripes about three pixels apart, and a screentone or hatching
+    /// with detail near that pitch on the diagonal comes out as rainbow
+    /// fringes whatever the controller is told. A blur takes that out but
+    /// softens lettering with it. This is a notch instead: twice over, it
+    /// subtracts the part of the picture the 3 x 3 kernel `(-1 2 -1) / 4`
+    /// across and then down picks out, which is nothing at all for detail
+    /// that runs straight across or straight down (most strokes, panel
+    /// borders, hatching on the square) and most of it near a third of a
+    /// cycle per pixel on both diagonals. The two strengths put the notch's
+    /// two zeros either side of the filter's pitch, so it is wide enough for
+    /// tones a little off it. The colour plane, if any, is left alone.
+    // Every value stays well inside sixteen bits in sixteenths of a grey,
+    // and is clamped to a grey at the end.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn soften(&mut self) {
+        let (width, height) = (self.width as usize, self.height as usize);
+        if width < 3 || height < 3 {
+            return;
+        }
+        let mut plane: Vec<i16> = self.grey.iter().map(|&v| i16::from(v) * 16).collect();
+        for tenths in [14, 24] {
+            take_checker(&mut plane, width, height, tenths);
+        }
+        for (grey, &value) in self.grey.iter_mut().zip(&plane) {
+            *grey = ((i32::from(value) + 8) >> 4).clamp(0, 255) as u8;
+        }
     }
 
     /// Reduces the picture to `levels` evenly spaced greys, spreading what is
@@ -533,6 +599,35 @@ impl Picture {
     }
 }
 
+/// Whether red, green, blue pixels are grey to the eye: no sampled pixel
+/// strays from grey by more than JPEG's own colour noise, bar a handful.
+///
+/// Every fourth pixel is looked at, and a colour picture is usually answered
+/// within its first few rows.
+fn looks_grey(rgb: &[u8]) -> bool {
+    // JPEG leaves a grey page a few levels off grey in places; a coloured
+    // pixel is tens of levels off.
+    const NOISE: u8 = 24;
+    let samples = rgb.len() / 12;
+    // A stray coloured speck or two (a stamp, a logo) does not make a page
+    // worth sending in colour.
+    let allowed = samples / 1000;
+    let mut coloured = 0;
+    for pixel in rgb.chunks_exact(3).step_by(4) {
+        let (high, low) = (
+            pixel[0].max(pixel[1]).max(pixel[2]),
+            pixel[0].min(pixel[1]).min(pixel[2]),
+        );
+        if high - low > NOISE {
+            coloured += 1;
+            if coloured > allowed {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn div_ceil(numerator: u64, denominator: u32) -> u32 {
     let denominator = u64::from(denominator);
     u32::try_from(numerator.div_ceil(denominator)).unwrap_or(u32::MAX)
@@ -544,6 +639,39 @@ fn checked_pixels(width: u32, height: u32) -> Result<u64, ImageError> {
         return Err(ImageError::TooManyPixels { pixels });
     }
     Ok(pixels)
+}
+
+/// Takes `tenths` tenths of the checker part out of `plane`, in place: what
+/// `(-1 2 -1) / 4` across and then down picks out, the edges repeated. Three
+/// rows of the across pass are kept at a time, each made before the row it
+/// comes from is changed, so the result is that of the kernel on the plane
+/// as it was.
+#[allow(clippy::cast_possible_truncation)]
+fn take_checker(plane: &mut [i16], width: usize, height: usize, tenths: i32) {
+    let across = |row: &[i16], out: &mut [i32]| {
+        for x in 0..width {
+            let left = i32::from(row[x.saturating_sub(1)]);
+            let right = i32::from(row[(x + 1).min(width - 1)]);
+            out[x] = 2 * i32::from(row[x]) - left - right;
+        }
+    };
+    let mut above = vec![0_i32; width];
+    let mut here = vec![0_i32; width];
+    let mut below = vec![0_i32; width];
+    across(&plane[..width], &mut here);
+    above.copy_from_slice(&here);
+    for y in 0..height {
+        let next = (y + 1).min(height - 1);
+        across(&plane[next * width..(next + 1) * width], &mut below);
+        let row = &mut plane[y * width..(y + 1) * width];
+        for x in 0..width {
+            // Sixteen times the kernel's answer, so this is tenths / 10 of it.
+            let part = 2 * here[x] - above[x] - below[x];
+            row[x] = (i32::from(row[x]) - part * tenths / 160) as i16;
+        }
+        std::mem::swap(&mut above, &mut here);
+        std::mem::swap(&mut here, &mut below);
+    }
 }
 
 fn nearest_level(value: i32, levels: u32) -> i32 {
@@ -686,6 +814,11 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, ImageError> {
     // one, so compositing commutes with it) at half the peak memory. A source
     // at `MAX_PIXELS` is twenty-five megabytes as RGBA and twelve as grey with
     // alpha, on a device with no swap.
+    if !image.color().has_alpha() {
+        // Nothing to composite: the grey is the luminance as decoded.
+        let grey = image.into_luma8();
+        return Picture::from_grey(grey.width(), grey.height(), grey.into_raw());
+    }
     let luma = image.to_luma_alpha8();
     let mut grey = Vec::with_capacity(luma.width() as usize * luma.height() as usize);
     for pixel in luma.pixels() {
@@ -740,6 +873,28 @@ pub fn decode_colour(bytes: &[u8]) -> Result<Picture, ImageError> {
         .map_err(|error| ImageError::Undecodable(error.to_string()))?;
     image.apply_orientation(orientation);
 
+    if !image.color().has_alpha() {
+        if !image.color().has_color() {
+            // A grey page, as most manga are: there is no colour to keep, and
+            // carrying three copies of every pixel through the resize would
+            // cost three times as much for the same picture.
+            let grey = image.into_luma8();
+            return Picture::from_grey(grey.width(), grey.height(), grey.into_raw());
+        }
+        // A JPEG, or a PNG without transparency: nothing to composite, so the
+        // two planes come straight from the decode, with no RGBA copy.
+        let picture =
+            Picture::from_rgb(image.width(), image.height(), image.into_rgb8().into_raw())?;
+        // Most manga is grey art saved as a colour JPEG. Carried as colour it
+        // is three times the bytes to resize and to hand to the panel, which
+        // then draws it in grey anyway: on a comic page that was most of the
+        // wait between a tap and the page changing.
+        return Ok(if picture.colour().is_some_and(looks_grey) {
+            picture.into_grey_picture()
+        } else {
+            picture
+        });
+    }
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
     let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
@@ -887,9 +1042,102 @@ mod tests {
         );
         assert_eq!(colour.width(), 3);
 
+        // A grey JPEG has no colour to keep, so none is carried; a colour one does.
         let jpeg = decode_colour(&tiny_jpeg()).expect("jpeg");
-        assert_eq!(jpeg.colour().map(<[u8]>::len), Some(4 * 4 * 3));
+        assert!(jpeg.colour().is_none());
         assert_eq!(jpeg.grey(), decode(&tiny_jpeg()).expect("grey").grey());
+        let mut tinted = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut tinted)
+            .encode_image(&RgbImage::from_pixel(4, 4, image::Rgb([200, 40, 40])))
+            .expect("encode");
+        let tinted_in_colour = decode_colour(&tinted).expect("tinted");
+        assert_eq!(tinted_in_colour.colour().map(<[u8]>::len), Some(4 * 4 * 3));
+        assert_eq!(
+            tinted_in_colour.grey(),
+            decode(&tinted).expect("grey").grey()
+        );
+    }
+
+    /// A tone in diagonal stripes three pixels apart, the pitch of the
+    /// colour filter, beside strokes that run straight down.
+    fn tone_and_strokes() -> (usize, usize, Vec<u8>) {
+        let (width, height) = (96, 40);
+        let grey = (0..width * height)
+            .map(|i| {
+                let (x, y) = (i % width, i / width);
+                if x < 32 {
+                    if (x + y) % 3 == 0 {
+                        0
+                    } else {
+                        255
+                    }
+                } else if x >= 60 && x % 10 < 3 {
+                    0
+                } else {
+                    255
+                }
+            })
+            .collect();
+        (width, height, grey)
+    }
+
+    #[test]
+    fn softening_flattens_a_tone_at_the_filters_pitch() {
+        let (width, _height, grey) = tone_and_strokes();
+        let mut picture = Picture::from_grey(96, 40, grey.clone()).expect("grey");
+        picture.soften();
+        // Away from the edges of the picture and of the tone.
+        let (mut low, mut high) = (255, 0);
+        for y in 5..35 {
+            for x in 5..27 {
+                let value = picture.grey()[y * width + x];
+                low = low.min(value);
+                high = high.max(value);
+            }
+        }
+        assert!(high - low <= 40, "the tone is all but flat: {low}..{high}");
+    }
+
+    #[test]
+    fn softening_leaves_strokes_and_edges_that_run_straight_untouched() {
+        let (width, height, grey) = tone_and_strokes();
+        let mut picture = Picture::from_grey(96, 40, grey.clone()).expect("grey");
+        picture.soften();
+        for y in 0..height {
+            for x in 36..width {
+                let at = y * width + x;
+                assert_eq!(picture.grey()[at], grey[at], "the stroke at {x},{y}");
+            }
+        }
+        // Lines one pixel apart across the page, the finest there are, also
+        // stay: they do not beat against a filter that runs diagonally.
+        let lines: Vec<u8> = (0..16 * 16)
+            .map(|i| if (i / 16) % 2 == 0 { 0 } else { 255 })
+            .collect();
+        let mut picture = Picture::from_grey(16, 16, lines.clone()).expect("grey");
+        picture.soften();
+        assert_eq!(picture.grey(), &lines[..]);
+    }
+
+    #[test]
+    fn a_grey_page_saved_in_colour_comes_back_grey_and_a_coloured_one_stays_colour() {
+        let encode = |picture: RgbImage| {
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+                .encode_image(&picture)
+                .expect("encode");
+            bytes
+        };
+        let grey = RgbImage::from_fn(64, 64, |x, y| {
+            let v = u8::try_from((x * 4 + y) % 256).unwrap_or(0);
+            image::Rgb([v, v.saturating_add(3), v])
+        });
+        assert!(decode_colour(&encode(grey))
+            .expect("grey")
+            .colour()
+            .is_none());
+        let red = RgbImage::from_pixel(64, 64, image::Rgb([200, 30, 30]));
+        assert!(decode_colour(&encode(red)).expect("red").colour().is_some());
     }
 
     #[test]
@@ -914,9 +1162,12 @@ mod tests {
         assert_eq!(grey_only.grey(), fitted.grey());
         assert_eq!(fitted.into_colour().map(|c| c.len()), Some(48));
 
-        let png = encode_png_rgb(1, 1, &[1, 2, 3]).expect("png");
+        let png = encode_png_rgb(1, 1, &[200, 40, 10]).expect("png");
         let back = decode_colour(&png).expect("round trip");
-        assert_eq!(back.colour(), Some(&[1, 2, 3][..]));
+        assert_eq!(back.colour(), Some(&[200, 40, 10][..]));
+        // Near enough grey that the panel would draw it in grey: kept grey.
+        let near = encode_png_rgb(1, 1, &[1, 2, 3]).expect("png");
+        assert!(decode_colour(&near).expect("near grey").colour().is_none());
         assert!(encode_png_rgb(1, 1, &[1, 2]).is_err());
     }
 

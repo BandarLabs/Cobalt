@@ -1,8 +1,10 @@
 pub mod app_store;
 pub mod awake;
+pub mod edge;
 pub mod fonts;
 pub mod navigation;
 pub mod notices;
+pub mod pinch;
 pub mod power;
 pub mod reader_settings;
 pub mod ssh_hardening;

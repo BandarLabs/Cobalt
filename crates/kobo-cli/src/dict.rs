@@ -19,7 +19,8 @@ use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 
 use super::books::size_words;
-use super::{console, stardict};
+use super::console;
+use kobo_dict::stardict;
 use kobo_dict::{
     Dictionary, MAX_DEFINITION_BYTES, MAX_DICTIONARIES, MAX_DICTIONARY_BYTES, MAX_HEADWORD_BYTES,
     MAX_TOTAL_BYTES,
@@ -1218,7 +1219,7 @@ fn remove(name: &str, place: &Place) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stardict::fixtures::{dictionary, gzipped, Entry};
+    use kobo_dict::stardict::fixtures::{dictionary, gzipped, Entry};
 
     fn scratch(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("kobo-dict-{name}-{}", std::process::id()));

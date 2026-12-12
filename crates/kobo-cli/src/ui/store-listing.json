@@ -9,6 +9,7 @@
         "brief",
         "calibre-web",
         "fanshelf",
+        "grimmory",
         "gutenbird",
         "hn",
         "linkwarden",
@@ -429,6 +430,7 @@
         "height": 1448
       }
     ],
+    "grimmory": [],
     "grimoire": [
       {
         "name": "grimoire.png",
