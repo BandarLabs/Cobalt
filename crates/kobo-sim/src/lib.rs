@@ -5131,6 +5131,13 @@ fn simulated_audio_opener(app: &str) -> kobo_policy::services::AudioOpener {
                     }
                 }
             }
+            kobo_protocol::AudioSource::ShelfParts { title, names } => {
+                let paths = names
+                    .iter()
+                    .map(|name| shelf.join(name))
+                    .collect::<Vec<_>>();
+                kobo_audio::Book::open_parts(title, &paths)
+            }
             kobo_protocol::AudioSource::Stream(_) => return None,
         };
         Some(

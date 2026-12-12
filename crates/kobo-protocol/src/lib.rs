@@ -248,6 +248,19 @@ pub const WARMTH_VERSION: u8 = 18;
 /// sending it always runs under the runtime it was built with.
 pub const RETURN_TO_READER_VERSION: u8 = 18;
 
+/// The protocol whose runtime plays several of an application's own shelf
+/// blobs as one book, [`AudioSource::ShelfParts`].
+///
+/// On a tag of its own, so the version did not move. An application that
+/// plays a book in parts is one the Store floors at the first release
+/// carrying the tag, as it floors an application that declares `audio`.
+/// Between an update applied mid-session and the next start the two can
+/// disagree, and an older runtime ends the session of an application that
+/// sends one; that is the same window every audiobook message has, and the
+/// same answer: the app asks the runtime what it is before playing a book
+/// it can only play in parts.
+pub const SHELF_PARTS_VERSION: u8 = 18;
+
 /// The protocol whose frames may mark a checked answer wrong: a crossword
 /// square in [`kobo_ui::CellTone::Struck`] and a puzzle digit that is
 /// [`kobo_ui::PencilMarkKind::WrongDigit`].
@@ -2545,7 +2558,31 @@ pub enum AudioSource {
     /// An audiobook the runtime listed, by the identifier it gave it.
     /// Requires [`AUDIOBOOK_VERSION`].
     Library(String),
+    /// Several of the calling application's own shelf blobs, played as one
+    /// book: the parts of an audiobook that arrived as a folder of files,
+    /// which is how most of them arrive from a server.
+    ///
+    /// Each part is played from its own file, so a book of a thousand
+    /// megabytes is read from the card as it plays rather than held in
+    /// memory whole the way an archive is. The title is the book's, because
+    /// a set of part files has no name of its own. Requires
+    /// [`SHELF_PARTS_VERSION`].
+    ShelfParts {
+        title: String,
+        names: Vec<String>,
+    },
 }
+
+/// The most parts one book may be assembled from.
+///
+/// A folder of numbered files is a book with a part per file, and a long
+/// book has a few dozen. The ceiling is here so a frame cannot name an
+/// unbounded number of shelf reads, not because any real book approaches
+/// it.
+pub const MAX_SHELF_PARTS: usize = 64;
+
+/// The longest title a [`AudioSource::ShelfParts`] book may carry, in bytes.
+pub const MAX_SHELF_PARTS_TITLE: usize = 256;
 
 /// Observable state of the runtime-owned audio transport.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3748,7 +3785,24 @@ fn encode_device_request(
                 output.push(54);
                 push_string(output, id)?;
             }
-            AudioSource::Shelf(_) | AudioSource::Stream(_) | AudioSource::Library(_) => {
+            // A tag of its own again, for the same reason: a runtime from
+            // before parts existed refuses the frame rather than reading a
+            // list of names as one name.
+            AudioSource::ShelfParts { title, names } if valid_shelf_parts(title, names) => {
+                output.push(67);
+                push_string(output, title)?;
+                output.push(
+                    u8::try_from(names.len())
+                        .map_err(|_| ProtocolError::InvalidValue("audio source"))?,
+                );
+                for name in names {
+                    push_string(output, name)?;
+                }
+            }
+            AudioSource::Shelf(_)
+            | AudioSource::Stream(_)
+            | AudioSource::Library(_)
+            | AudioSource::ShelfParts { .. } => {
                 return Err(ProtocolError::InvalidValue("audio source"));
             }
         },
@@ -4381,6 +4435,20 @@ fn decode_device_request(
             Ok(DeviceRequest::SetWarmth { percent })
         }
         66 if version >= RETURN_TO_READER_VERSION => Ok(DeviceRequest::ReturnToReader),
+        67 if version >= SHELF_PARTS_VERSION => {
+            let title = reader.string()?;
+            let count = reader.u8()?;
+            let mut names = Vec::with_capacity(usize::from(count));
+            for _ in 0..count {
+                names.push(reader.string()?);
+            }
+            if !valid_shelf_parts(&title, &names) {
+                return Err(ProtocolError::InvalidValue("audio source"));
+            }
+            Ok(DeviceRequest::LoadAudio {
+                source: AudioSource::ShelfParts { title, names },
+            })
+        }
         _ => Err(ProtocolError::InvalidValue("device request")),
     }
 }
@@ -5046,6 +5114,20 @@ fn valid_library_id(id: &str) -> bool {
         && !id.starts_with('/')
         && !id.chars().any(char::is_control)
         && !id.split('/').any(|part| part == "..")
+}
+
+/// Whether a set of shelf names is one book the runtime may assemble.
+///
+/// Every name is a shelf key, so none of them can leave the application's
+/// own shelf, and the count is bounded so a frame cannot ask for an
+/// unbounded number of reads.
+fn valid_shelf_parts(title: &str, names: &[String]) -> bool {
+    !title.is_empty()
+        && title.len() <= MAX_SHELF_PARTS_TITLE
+        && !title.chars().any(char::is_control)
+        && !names.is_empty()
+        && names.len() <= MAX_SHELF_PARTS
+        && names.iter().all(|name| is_valid_key(name))
 }
 
 /// The kinds a shelf entry may name: EPUB, Markdown, HTML, text, PDF, Kepub.
