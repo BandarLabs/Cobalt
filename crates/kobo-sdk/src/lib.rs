@@ -3829,6 +3829,32 @@ impl<A: KoboApp> AppRunner<A> {
         })
     }
 
+    /// Delivers a store answer to the named load, leaving the other requests
+    /// where they are.
+    ///
+    /// The runtime answers in request order and the application cannot tell
+    /// the difference, so a harness that needs to refuse one read and answer
+    /// the rest in another order uses this. Nothing is answered when no load
+    /// of that key is waiting.
+    pub fn answer_load(&mut self, key: &str, result: StoreResult) -> Vec<Command> {
+        let Some(index) = self
+            .pending_stores
+            .iter()
+            .position(|target| matches!(target, StoreReplyTarget::Load(held) if held == key))
+        else {
+            return Vec::new();
+        };
+        let Some(StoreReplyTarget::Load(key)) = self.pending_stores.remove(index) else {
+            return Vec::new();
+        };
+        if matches!(result, StoreResult::Denied(_)) {
+            if let Some(barrier) = &mut self.suspend_barrier {
+                barrier.failed = true;
+            }
+        }
+        self.dispatch(|app, context| app.on_load(context, &key, result))
+    }
+
     /// Delivers one terminal event.
     pub fn shell_event(&mut self, event: ShellEvent) -> Vec<Command> {
         self.dispatch(|app, context| app.on_shell_event(context, event))
