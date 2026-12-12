@@ -1450,6 +1450,18 @@ fn escape(text: &str) -> String {
     out
 }
 
+/// The identifier a book from `source` was given before a caller could
+/// choose one, and is still given when it does not.
+///
+/// Every run of anything but letters and digits becomes one dash, so two
+/// addresses that differ only there, such as `/a/b` and `/a-b`, share it.
+/// A caller that replaces books by identifier says one of its own, and uses
+/// this only to recognise the books it sent before it did.
+#[must_use]
+pub fn source_identifier(source: &str) -> String {
+    format!("urn:cobalt:{}", slug(source))
+}
+
 /// A lowercase identifier safe to put in a URN.
 fn slug(title: &str) -> String {
     let mut out = String::new();
@@ -1486,9 +1498,13 @@ pub struct Publication {
     pub publisher: Option<String>,
     /// When it was published, as `YYYY`, `YYYY-MM-DD` or a full timestamp.
     pub date: Option<String>,
-    /// Where it came from, written as `dc:source` and used for the identifier
-    /// so that saving the same page twice gives the same book.
+    /// Where it came from, written as `dc:source`.
     pub source: Option<String>,
+    /// What the book is known by, so that saving the same page twice gives
+    /// the same book and anything else gives another. Left empty, it is made
+    /// from the source or the title as every book was before there was a
+    /// choice, by [`source_identifier`].
+    pub identifier: Option<String>,
     /// When the book was made, as `YYYY-MM-DDThh:mm:ssZ`. EPUB 3 requires it,
     /// and this crate has no clock, so the caller says.
     pub modified: String,
@@ -1534,10 +1550,10 @@ pub struct Resource {
 /// resource name would escape the package or collide with the book's own
 /// files.
 pub fn write_publication(book: &Publication) -> Result<Vec<u8>, zip::Fault> {
-    let identifier = format!(
-        "urn:cobalt:{}",
-        slug(book.source.as_deref().unwrap_or(&book.title))
-    );
+    let identifier = book
+        .identifier
+        .clone()
+        .unwrap_or_else(|| source_identifier(book.source.as_deref().unwrap_or(&book.title)));
     let language = if book.language.trim().is_empty() {
         "en"
     } else {
@@ -2776,6 +2792,25 @@ mod tests {
         assert_eq!(slug(""), "book");
     }
 
+    #[test]
+    fn a_book_is_known_by_the_identifier_its_maker_chose_and_otherwise_by_its_source() {
+        let opf = |book: &Publication| {
+            let bytes = write_publication(book).expect("a small book fits a zip");
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let chosen = Publication {
+            identifier: Some("urn:cobalt:article-0a1b".to_owned()),
+            ..publication()
+        };
+        assert!(opf(&chosen).contains(">urn:cobalt:article-0a1b<"));
+        assert!(opf(&publication()).contains(">urn:cobalt:https-example-org-tides<"));
+        assert_eq!(
+            source_identifier("https://example.org/a/b"),
+            source_identifier("https://example.org/a-b"),
+            "the identifier made from an address alone is why a maker chooses one"
+        );
+    }
+
     fn publication() -> Publication {
         Publication {
             title: "Tides & Moons".to_owned(),
@@ -2784,6 +2819,7 @@ mod tests {
             publisher: Some("Example News".to_owned()),
             date: Some("2024-05-01".to_owned()),
             source: Some("https://example.org/tides".to_owned()),
+            identifier: None,
             modified: "2026-11-08T12:00:00Z".to_owned(),
             stylesheet: Some("figcaption { font-style: italic; }".to_owned()),
             pages: vec![

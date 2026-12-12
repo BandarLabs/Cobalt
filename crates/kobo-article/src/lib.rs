@@ -1056,6 +1056,62 @@ pub fn clip(
     fetch: &dyn Fetch,
     options: &Options,
 ) -> Result<Clipping, Refusal> {
+    clip_as(html, page, fetch, options, None)
+}
+
+/// Makes a book of `html`, a passage the owner chose on `page` and made
+/// into a page of its own.
+///
+/// The book says it came from `page`, as it did, but it is known by the
+/// passage as well as the address. Known by the address alone, it would be
+/// taken on the reader for the whole article from that page, and either
+/// would replace the other.
+///
+/// # Errors
+///
+/// The refusals of [`clip`].
+pub fn clip_selection(
+    html: &str,
+    page: &str,
+    fetch: &dyn Fetch,
+    options: &Options,
+) -> Result<Clipping, Refusal> {
+    clip_as(html, page, fetch, options, Some(html))
+}
+
+/// What a book from `source` is known by, and a book of `passage` from it
+/// when it holds only a passage.
+///
+/// A digest of the whole address rather than the address with its
+/// punctuation flattened, which two different pages could share, and one
+/// that differs for every passage, so that an article and the passages
+/// taken from it never stand for one another. The kind is said in words,
+/// so a person looking at a book can tell which it is.
+#[must_use]
+pub fn identifier(source: &str, passage: Option<&str>) -> String {
+    match passage {
+        None => format!(
+            "urn:cobalt:article-{}",
+            kobo_net::sha256::hex_digest(source.as_bytes())
+        ),
+        Some(passage) => {
+            // An address never holds a zero byte, so the two cannot run
+            // into each other.
+            let mut both = source.as_bytes().to_vec();
+            both.push(0);
+            both.extend_from_slice(passage.as_bytes());
+            format!("urn:cobalt:excerpt-{}", kobo_net::sha256::hex_digest(&both))
+        }
+    }
+}
+
+fn clip_as(
+    html: &str,
+    page: &str,
+    fetch: &dyn Fetch,
+    options: &Options,
+    passage: Option<&str>,
+) -> Result<Clipping, Refusal> {
     check_page(html, page)?;
     let article = extract::extract(html, page)?;
     let title = if article.title.is_empty() {
@@ -1143,6 +1199,7 @@ pub fn clip(
             publisher: site.clone(),
             date: article.published.clone(),
             source: Some(source.to_owned()),
+            identifier: Some(identifier(source, passage)),
             modified: modified_time(options),
             stylesheet: Some(book::STYLESHEET.to_owned()),
             pages: vec![Page {
