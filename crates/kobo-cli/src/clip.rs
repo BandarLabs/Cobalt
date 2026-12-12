@@ -274,7 +274,7 @@ pub(crate) fn make(
             kobo_article::clip(&html, url, &fetch, options)
         }
         Source::Html { html, url } => kobo_article::clip_rendered(html, url, &fetch, options),
-        Source::Selection { html, url } => kobo_article::clip(html, url, &fetch, options),
+        Source::Selection { html, url } => kobo_article::clip_selection(html, url, &fetch, options),
         Source::Address(address) => {
             eprintln!("Fetching {address}");
             // Read against wherever the address redirected to, so the page's

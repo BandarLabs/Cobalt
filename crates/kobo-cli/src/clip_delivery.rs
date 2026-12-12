@@ -253,7 +253,7 @@ pub(crate) fn deliver_to_folders(
     if let Some(mark) = identity_of(&article.epub) {
         // In name order, the order the reader's shell lists them in, so the
         // simulator replaces the same copy the reader would.
-        let mut held: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(&folder)
+        let mut books: Vec<(PathBuf, Vec<u8>)> = fs::read_dir(&folder)
             .into_iter()
             .flatten()
             .flatten()
@@ -264,10 +264,14 @@ pub(crate) fn deliver_to_folders(
             })
             .filter_map(|path| {
                 let bytes = fs::read(&path).ok()?;
-                contains(&bytes, mark.as_bytes()).then_some((path, bytes))
+                Some((path, bytes))
             })
             .collect();
-        held.sort_by(|one, other| one.0.cmp(&other.0));
+        books.sort_by(|one, other| one.0.cmp(&other.0));
+        let mut held: Vec<&(PathBuf, Vec<u8>)> = books
+            .iter()
+            .filter(|(_, bytes)| contains(bytes, mark.as_bytes()))
+            .collect();
         let name_of = |path: &Path| {
             path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -275,6 +279,14 @@ pub(crate) fn deliver_to_folders(
         };
         if let Some((same, _)) = held.iter().find(|(_, bytes)| *bytes == article.epub) {
             return Ok(Saved::Already(name_of(same)));
+        }
+        if held.is_empty() {
+            if let Some(former) = former_identity(&article.epub) {
+                held = books
+                    .iter()
+                    .filter(|(_, bytes)| former.iter().all(|mark| contains(bytes, mark.as_bytes())))
+                    .collect();
+            }
         }
         if let Some((older, _)) = held.first() {
             replace(older, &article.epub, "article")?;
@@ -368,7 +380,8 @@ pub(crate) fn announce(inbox: &Path, tag: &str, record: &str, what: &str) -> Res
 /// What a clipped book is known by, as its package writes it.
 ///
 /// Every clip of one article carries the same identifier, made from the
-/// address it lives at, and the book is stored uncompressed, so the
+/// address it lives at, and every clip of one passage from it another, made
+/// from the address and the passage. The book is stored uncompressed, so the
 /// identifier can be looked for in the bytes of the books already on a
 /// reader without opening any of them. Returned with the brackets either
 /// side, so one identifier is never found inside a longer one. `None` for a
@@ -389,6 +402,45 @@ fn identity_of(epub: &[u8]) -> Option<String> {
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     });
     plain.then(|| format!(">{identifier}<"))
+}
+
+/// What an article sent before books were known by their whole address is
+/// recognised by: the identifier it was given then, and the address it says
+/// it came from, which must both be in it.
+///
+/// The old identifier alone is shared by addresses that differ only in
+/// their punctuation, so a book for `/a/b` must not be taken for the one for
+/// `/a-b`. The address is looked for as the package writes it, inside its
+/// element, so a longer address is never taken for a shorter one.
+///
+/// Only a whole article has a former self. A passage was known by its page's
+/// address too, and cannot be told from the article that way, so an article
+/// sent again may replace a passage an older version sent, once. A passage
+/// sent now has no former self, and never replaces anything but its own copy.
+fn former_identity(epub: &[u8]) -> Option<[String; 2]> {
+    const OPENING: &[u8] = b"<dc:source>";
+    identity_of(epub)?.strip_prefix(">urn:cobalt:article-")?;
+    let start = epub
+        .windows(OPENING.len())
+        .position(|window| window == OPENING)?
+        + OPENING.len();
+    let rest = epub.get(start..)?;
+    let end = rest.iter().take(4096).position(|byte| *byte == b'<')?;
+    let written = std::str::from_utf8(&rest[..end]).ok()?;
+    // A line break would make several patterns of one for the reader's grep.
+    if written.is_empty() || written.contains(['\n', '\r']) {
+        return None;
+    }
+    let source = written
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    Some([
+        format!(">{}<", kobo_doc::epub::source_identifier(&source)),
+        format!("<dc:source>{written}</dc:source>"),
+    ])
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -454,12 +506,17 @@ pub(crate) fn taken(
 /// nothing to write. Otherwise the first copy in name order is replaced in
 /// place and keeps its name, and any older duplicates beside it are left
 /// alone, because they are the owner's files and not this script's to take.
+/// When no copy carries the identifier, one an older version sent is looked
+/// for by what it was known by then, as [`former_identity`] says.
 pub(crate) fn device_script(article: &Article) -> String {
     let mark = super::base64_encode(identity_of(&article.epub).unwrap_or_default().as_bytes());
+    let [former, whence] = former_identity(&article.epub).unwrap_or_default();
     let (before, after) = notice_halves(article);
     format!(
         "{opening}\
          mark=$(printf '%s' '{mark}' | base64 -d)\n\
+         former=$(printf '%s' '{former}' | base64 -d)\n\
+         whence=$(printf '%s' '{whence}' | base64 -d)\n\
          digest='{digest}'\n\
          older=''\n\
          if [ -n \"$mark\" ]; then\n\
@@ -468,6 +525,12 @@ pub(crate) fn device_script(article: &Article) -> String {
          set -- $(sha256sum < \"$held\")\n\
          if [ \"$1\" = \"$digest\" ]; then printf 'already=%s\\n' \"${{held##*/}}\"; exit 0; fi\n\
          [ -n \"$older\" ] || older=\"$held\"\n\
+         done\n\
+         fi\n\
+         if [ -z \"$older\" ] && [ -n \"$former\" ]; then\n\
+         for held in \"$dir\"/*.epub; do\n\
+         [ -f \"$held\" ] && grep -qF -- \"$former\" \"$held\" && grep -qF -- \"$whence\" \"$held\" || continue\n\
+         older=\"$held\"; break\n\
          done\n\
          fi\n\
          partial=\"$dir/.clip-$$.writing\"\n\
@@ -481,6 +544,8 @@ pub(crate) fn device_script(article: &Article) -> String {
          fi\n\
          {announcing}",
         opening = opening_script(DEVICE_ARTICLES, stem_of(&article.file_name)),
+        former = super::base64_encode(former.as_bytes()),
+        whence = super::base64_encode(whence.as_bytes()),
         digest = crate::sha256::hex_digest(&article.epub),
         epub = super::base64_encode(&article.epub),
         replacing = REPLACING_SCRIPT,
@@ -2296,6 +2361,200 @@ mod tests {
             String::from_utf8_lossy(&output.stderr).contains("would not take the name Tides.epub"),
             "{output:?}"
         );
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    /// A page with an article on it, as a browser would hand it over.
+    fn page(title: &str, subject: &str) -> String {
+        let paragraph = format!(
+            "<p>{subject} is the matter of this whole page, and the page goes on about \
+             {subject} at length, sentence after sentence, so that any reader would take \
+             it for an article and keep every word of it.</p>"
+        );
+        format!(
+            "<!DOCTYPE html><html><head><title>{title}</title></head><body><article>\
+             <h1>{title}</h1>{}</article></body></html>",
+            paragraph.repeat(8)
+        )
+    }
+
+    /// A book made as one sent from the browser is made, with nothing
+    /// fetched and the same bytes for the same ask every time.
+    fn from_the_browser(url: &str, title: &str, html: &str, selection: Option<&str>) -> Article {
+        let mut ask = kobo_json::ObjectBuilder::new()
+            .set("url", url)
+            .set("title", title)
+            .set("html", html);
+        if let Some(selection) = selection {
+            ask = ask.set("kind", "selection").set("selection", selection);
+        }
+        let asked = crate::clip_host::asked(ask.build().to_json().as_bytes()).expect("an ask");
+        let source = crate::clip_host::source_of(&asked);
+        let options = kobo_article::Options {
+            pictures: false,
+            modified: Some("2026-12-12T09:00:00Z".to_owned()),
+            ..kobo_article::Options::default()
+        };
+        let clipping = crate::clip::make(&source, &options).expect("a book");
+        crate::clip::article_of(&clipping, Some(source.page()))
+    }
+
+    /// A whole page, a passage of it, and a page whose address differs only
+    /// in a slash, sent in the order that once left one book of the three.
+    fn three_sends() -> [Article; 3] {
+        let tides = page("Tides", "The pull of the moon");
+        [
+            from_the_browser("https://site.example/a-b", "Tides", &tides, None),
+            from_the_browser(
+                "https://site.example/a-b",
+                "Tides",
+                &tides,
+                Some("<p>The pull of the moon raises the sea twice a day.</p>"),
+            ),
+            from_the_browser(
+                "https://site.example/a/b",
+                "Currents",
+                &page("Currents", "The run of the current"),
+                None,
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_passage_and_a_page_at_an_address_that_reads_alike_each_land_as_books_of_their_own() {
+        let card = scratch("distinct-card");
+        let inbox = card.join("inbox");
+        let sends = three_sends();
+        let landed: Vec<Result<Saved, String>> = sends
+            .iter()
+            .map(|article| deliver_to_folders(&card, &inbox, article))
+            .collect();
+        assert_eq!(
+            landed,
+            [
+                Ok(Saved::New("Tides.epub".to_owned())),
+                Ok(Saved::New("Tides (2).epub".to_owned())),
+                Ok(Saved::New("Currents.epub".to_owned())),
+            ]
+        );
+        // Each is still known for itself when it is sent again.
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &sends[0]),
+            Ok(Saved::Already("Tides.epub".to_owned()))
+        );
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &sends[1]),
+            Ok(Saved::Already("Tides (2).epub".to_owned()))
+        );
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    /// Runs the script that saves `article` on a reader against `card`, a
+    /// folder standing in for the reader's, and says what it said.
+    #[cfg(unix)]
+    fn saved_by_script(card: &Path, article: &Article) -> String {
+        let script = device_script(article)
+            .replace(DEVICE_ARTICLES, &card.join("Articles").to_string_lossy())
+            .replace(DEVICE_INBOX, &card.join("inbox").to_string_lossy());
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .expect("sh runs");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_reader_script_keeps_a_passage_and_a_page_at_an_address_that_reads_alike_apart() {
+        let card = scratch("distinct-script-card");
+        let run = |article: &Article| saved_by_script(&card, article);
+        let sends = three_sends();
+        let said: Vec<String> = sends.iter().map(run).collect();
+        assert_eq!(
+            said,
+            [
+                "saved=Tides.epub",
+                "saved=Tides (2).epub",
+                "saved=Currents.epub"
+            ]
+        );
+        assert_eq!(run(&sends[1]), "already=Tides (2).epub");
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    /// An article as an older version made it, known by its address with
+    /// the punctuation flattened.
+    fn sent_before(url: &str, title: &str) -> Vec<u8> {
+        kobo_doc::epub::write_publication(&kobo_doc::epub::Publication {
+            title: title.to_owned(),
+            author: None,
+            language: "en".to_owned(),
+            publisher: None,
+            date: None,
+            source: Some(url.to_owned()),
+            identifier: None,
+            modified: "2026-12-01T09:00:00Z".to_owned(),
+            stylesheet: None,
+            pages: vec![kobo_doc::epub::Page {
+                title: title.to_owned(),
+                body: "<p>As it read a week ago.</p>".to_owned(),
+            }],
+            resources: Vec::new(),
+        })
+        .expect("a small book fits a zip")
+    }
+
+    /// A card holding what an older version sent from `/a/b` and `/a-b`,
+    /// the first in name order being the one from the other address.
+    fn card_from_before(name: &str) -> PathBuf {
+        let card = scratch(name);
+        let folder = card.join(ARTICLES);
+        fs::create_dir_all(&folder).expect("an articles folder");
+        let currents = sent_before("https://site.example/a/b", "Currents");
+        fs::write(folder.join("Currents.epub"), currents).expect("an older book");
+        let tides = sent_before("https://site.example/a-b", "Tides");
+        fs::write(folder.join("Tides.epub"), tides).expect("an older book");
+        card
+    }
+
+    #[test]
+    fn an_article_an_older_version_sent_is_updated_and_one_from_an_address_that_reads_alike_is_not()
+    {
+        let card = card_from_before("former-card");
+        let inbox = card.join("inbox");
+        let currents = fs::read(card.join(ARTICLES).join("Currents.epub")).expect("a book");
+        let [tides, passage, _] = three_sends();
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &tides),
+            Ok(Saved::Updated("Tides.epub".to_owned()))
+        );
+        assert_eq!(
+            fs::read(card.join(ARTICLES).join("Currents.epub")).expect("a book"),
+            currents,
+            "the book from the other address was left as it was"
+        );
+        assert_eq!(
+            deliver_to_folders(&card, &inbox, &passage),
+            Ok(Saved::New("Tides (2).epub".to_owned())),
+            "a passage never stands in for the article it came from"
+        );
+        let _ = fs::remove_dir_all(&card);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_reader_script_updates_an_article_an_older_version_sent_and_only_that_one() {
+        let card = card_from_before("former-script-card");
+        let currents = fs::read(card.join(ARTICLES).join("Currents.epub")).expect("a book");
+        let [tides, passage, _] = three_sends();
+        assert_eq!(saved_by_script(&card, &tides), "updated=Tides.epub");
+        assert_eq!(
+            fs::read(card.join(ARTICLES).join("Currents.epub")).expect("a book"),
+            currents
+        );
+        assert_eq!(saved_by_script(&card, &passage), "saved=Tides (2).epub");
         let _ = fs::remove_dir_all(&card);
     }
 
