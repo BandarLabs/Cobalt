@@ -1359,16 +1359,51 @@ impl Addressed<'_> {
 pub const UNCONFIRMED: &str =
     "Books sent to a particular reader wait for it, and this one could not be asked which reader it is.";
 
+/// Whether a sync given `patience`, with `time_left` of it, leaves `entry`
+/// for a sync with more time.
+///
+/// A book that could not finish in the time left at the slowest speed worth
+/// waiting for is not started. Cut off half way it would have spent the
+/// reader's radio and the rest of this sync on nothing, and a sync with the
+/// time for it is the one that should carry it.
+///
+/// Files for an app that could not finish that way even in the longest sync
+/// there is would never be started at all, and the queue took them. Their
+/// app shapes them before they go, as Frame makes a photo the size of the
+/// screen, so they often need far less, and a sync with that longest time
+/// tries them with all it has.
+fn leaves_for_later(entry: &Waiting, patience: Duration, time_left: Duration) -> bool {
+    if beyond_any_sync(entry) {
+        patience < LONGEST_SYNC
+    } else {
+        entry.held != Held::Article && crate::books::copy_time(entry.bytes) > time_left
+    }
+}
+
+/// Whether `entry` is files for an app too large to finish in the longest
+/// sync at the slowest speed worth waiting for.
+fn beyond_any_sync(entry: &Waiting) -> bool {
+    entry.held == Held::App && crate::books::copy_time(entry.bytes) > LONGEST_SYNC
+}
+
+/// What files for an app that did not finish in the longest sync are kept
+/// with, for the owner to read.
+const TOO_MANY_AT_ONCE: &str = "They did not finish going over in the two hours a sync \
+     may take. Remove them with kobo queue remove and send fewer at a time.";
+
 /// Sends one app's files with the app's own command, and says whether they
 /// went (`Some(true)`), were refused and stay for the owner (`Some(false)`),
 /// or found the reader gone, which ends the sync (`None`).
 ///
 /// Files refused before are tried again only when `again` says the owner
-/// asked, with `kobo queue send`.
+/// asked, with `kobo queue send`. Files beyond any sync that run out of
+/// time are kept the same way, with [`TOO_MANY_AT_ONCE`]: tried again at
+/// every look, they would hold the reader's radio for two hours at a time
+/// and never arrive.
 fn sync_app(
     queue: &Path,
     entry: &Waiting,
-    (time_left, again): (Duration, bool),
+    (time_left, again, beyond_any_sync): (Duration, bool, bool),
     send: &mut impl FnMut(&Parcel, Duration) -> Result<Saved, Missed>,
     report: &mut Report,
 ) -> Option<bool> {
@@ -1391,6 +1426,12 @@ fn sync_app(
             report.delivered.push(entry.title.clone());
             report.apps.push(entry.title.clone());
             Some(true)
+        }
+        Err(Missed::Away(reason)) if beyond_any_sync && reason == crate::app_sends::RAN_OUT => {
+            note_refused(queue, entry, TOO_MANY_AT_ONCE);
+            report.problem = Some(format!("Your Kobo did not get {}.", entry.title));
+            report.detail = Some(TOO_MANY_AT_ONCE.to_owned());
+            Some(false)
         }
         Err(Missed::Away(reason)) => {
             report.problem = Some(AWAY.to_owned());
@@ -1513,15 +1554,11 @@ pub(crate) fn sync_only(
         if time_left < LEAST_COPY {
             break;
         }
-        // A book that could not finish in the time left at the slowest speed
-        // worth waiting for is not started. Cut off half way it would have
-        // spent the reader's radio and the rest of this sync on nothing, and
-        // a sync with the time for it is the one that should carry it.
-        if entry.held != Held::Article && crate::books::copy_time(entry.bytes) > time_left {
+        if leaves_for_later(entry, patience, time_left) {
             continue;
         }
         if entry.held == Held::App {
-            let timing = (time_left, addressed.again);
+            let timing = (time_left, addressed.again, beyond_any_sync(entry));
             let Some(went) = sync_app(queue, entry, timing, &mut send, &mut report) else {
                 break;
             };
@@ -3175,6 +3212,98 @@ mod tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].id, kept.id);
         assert!(!novel.file(&queue).exists());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    /// Photos kept for the reader with serial `N111`, which come to `bytes`
+    /// before Frame makes each the size of the screen. The file is given its
+    /// length without being written, so a gigabyte takes no room on the disk.
+    fn photos_for_frame(queue: &Path, bytes: u64) -> Waiting {
+        enqueue_app(
+            queue,
+            &KeptForApp {
+                title: "900 photos for Frame",
+                send: AppSend {
+                    app: "frame".to_owned(),
+                    verb: "push".to_owned(),
+                    options: Vec::new(),
+                    names: Vec::new(),
+                    path: None,
+                    whole: false,
+                    refused: None,
+                },
+                bytes,
+                reader: "N111",
+                fill: &|into: &Path| {
+                    fs::File::create(into.join("harbour.png"))
+                        .and_then(|file| file.set_len(bytes))
+                        .map_err(|error| error.to_string())
+                },
+            },
+        )
+        .expect("kept")
+    }
+
+    const TO_N111: Addressed<'static> = Addressed {
+        serial: Some("N111"),
+        unnamed: false,
+        again: false,
+    };
+
+    #[test]
+    fn photos_too_large_for_the_slowest_copy_in_any_sync_are_still_tried_by_a_sync_with_the_most_time(
+    ) {
+        let queue = scratch("photo-batch");
+        photos_for_frame(&queue, 1 << 30);
+        assert!(
+            crate::books::copy_time(1 << 30) > LONGEST_SYNC,
+            "a gigabyte of photos, as the outside review sent"
+        );
+        let given = std::cell::RefCell::new(Vec::new());
+        let send = |_: &Parcel, left: Duration| {
+            given.borrow_mut().push(left);
+            Ok(Saved::New(String::new()))
+        };
+        sync_only(&queue, SEND_PATIENCE, TO_N111, send);
+        assert!(
+            given.borrow().is_empty(),
+            "a clip's minute was spent on photos it could not finish"
+        );
+        let report = sync_only(&queue, patience_for_all(&waiting(&queue)), TO_N111, send);
+        let given = given.into_inner();
+        let [left] = given.as_slice() else {
+            panic!("tried {} times", given.len());
+        };
+        assert!(*left > LONGEST_SYNC - Duration::from_secs(60), "{left:?}");
+        assert_eq!(report.delivered, ["900 photos for Frame"]);
+        assert!(waiting(&queue).is_empty());
+        let _ = fs::remove_dir_all(&queue);
+    }
+
+    #[test]
+    fn photos_that_did_not_finish_in_the_longest_sync_wait_for_the_owner_to_send_fewer() {
+        let queue = scratch("photo-batch-ran-out");
+        photos_for_frame(&queue, 1 << 30);
+        let report = sync_only(
+            &queue,
+            patience_for_all(&waiting(&queue)),
+            TO_N111,
+            |_, _| Err(Missed::Away(crate::app_sends::RAN_OUT.to_owned())),
+        );
+        assert_eq!(
+            report.problem.as_deref(),
+            Some("Your Kobo did not get 900 photos for Frame.")
+        );
+        let detail = report.detail.unwrap_or_default();
+        assert!(detail.contains("send fewer at a time"), "{detail}");
+        let [kept] = waiting(&queue).try_into().expect("still waiting");
+        assert!(kept.was_refused(), "the watcher would try it every look");
+        let mut asked = 0;
+        sync_only(&queue, LONGEST_SYNC, TO_N111, |_, _| {
+            asked += 1;
+            Ok(Saved::New(String::new()))
+        });
+        assert_eq!(asked, 0, "the watcher tried it again");
         let _ = fs::remove_dir_all(&queue);
     }
 

@@ -635,6 +635,11 @@ pub(crate) enum Ran {
     Unstarted(String),
 }
 
+/// What a kept command that was stopped when its time ran out is missed
+/// with, so a sync can tell it from a reader that stopped answering.
+pub(crate) const RAN_OUT: &str =
+    "The send was still going when its time ran out, and is tried again.";
+
 /// What a kept command's end means for what was kept.
 ///
 /// A reader that went back to sleep half way is the ordinary end of a look,
@@ -648,9 +653,7 @@ pub(crate) fn judged(
 ) -> Result<Saved, Missed> {
     match ran {
         Ran::Ended { code: Some(0), .. } => Ok(Saved::New(parcel.title.clone())),
-        Ran::TimedOut => Err(Missed::Away(
-            "The send was still going when its time ran out, and is tried again.".to_owned(),
-        )),
+        Ran::TimedOut => Err(Missed::Away(RAN_OUT.to_owned())),
         Ran::Unstarted(why) => Err(Missed::Refused(why)),
         Ran::Ended { code, said } => {
             let why = reason(&said);
