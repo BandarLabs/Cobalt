@@ -454,6 +454,9 @@ enum View {
     Card,
 }
 
+/// Each of these flags is a different record in the store, read back by a
+/// different answer, so one of them says nothing about the others.
+#[allow(clippy::struct_excessive_bools)]
 struct Books {
     view: View,
     /// Where Back from a book, or from a note about one, returns to.
@@ -523,6 +526,12 @@ struct Books {
     replaced: bool,
     /// What has been read on this reader, by day.
     log: Log,
+    /// Whether the record of recently read books has been read back.
+    ///
+    /// The record holds every book's place, so it is not written until the
+    /// store has said what it holds: a save made before that would leave only
+    /// the book being read.
+    recent_loaded: bool,
     /// The stretch of time the open book has been read for, if one is open.
     sitting: Option<Sitting>,
     /// What the last sitting added, or something that went wrong, said once
@@ -624,6 +633,7 @@ impl Books {
             fetching: None,
             replaced: false,
             log: Log::default(),
+            recent_loaded: false,
             sitting: None,
             note: None,
             card: None,
@@ -1515,6 +1525,15 @@ impl Books {
     }
 
     fn save_articles(&mut self, context: &mut Context) {
+        // The kept articles are the record's, not this session's: a save made
+        // before the parts chain has answered would write only the article
+        // that arrived in the meantime. The record is asked for again instead,
+        // and the save stays owed until it has been read.
+        if !self.articles.loaded {
+            self.articles.changed = true;
+            context.store().load(articles::part_key(0));
+            return;
+        }
         // A record too large to keep stays marked as changed, so the next
         // save tries again, rather than being dropped.
         let Some(parts) = articles::encode(&self.articles.kept, MAX_STORE_VALUE) else {
@@ -2079,6 +2098,44 @@ impl Books {
         self.recent.retain(|recent| recent.id != place.id);
         self.recent.insert(0, place);
         self.recent.truncate(RECENT_LIMIT);
+        self.save_recent(context);
+    }
+
+    /// The record of recently read books, which arrives once.
+    fn recent_loaded(&mut self, result: StoreResult) {
+        if let StoreResult::Loaded { value, .. } = result {
+            let stored = value
+                .as_deref()
+                .map(covers::decode_recent)
+                .unwrap_or_default();
+            // A book opened before the answer arrived is newer than anything
+            // the store held and its page is the one read last, so it comes
+            // first; the store's other books keep their places behind it.
+            let opened = std::mem::take(&mut self.recent);
+            let mut merged = opened;
+            for recent in stored {
+                if !merged.iter().any(|held| held.id == recent.id) {
+                    merged.push(recent);
+                }
+            }
+            merged.truncate(RECENT_LIMIT);
+            self.recent = merged;
+            self.recent_loaded = true;
+        }
+    }
+
+    /// Writes the recently read books down, once the store has said what it
+    /// holds.
+    ///
+    /// A save made before the answer would leave the record holding only the
+    /// book being read, and the other books' places with it. The read is asked
+    /// for again instead, and what arrives is added to the books opened in the
+    /// meantime rather than replacing them.
+    fn save_recent(&mut self, context: &mut Context) {
+        if !self.recent_loaded {
+            context.store().load(RECENT);
+            return;
+        }
         context
             .store()
             .save(RECENT, covers::encode_recent(&self.recent));
@@ -2863,9 +2920,7 @@ impl Books {
             self.recent.retain(|recent| recent.id != id);
             self.articles.kept.remove(id);
             self.save_articles(context);
-            context
-                .store()
-                .save(RECENT, covers::encode_recent(&self.recent));
+            self.save_recent(context);
             self.articles.delete_failed = false;
         } else {
             self.articles.delete_failed = true;
@@ -3077,12 +3132,7 @@ impl KoboApp for Books {
                 }
             }
             RECENT => {
-                if let StoreResult::Loaded {
-                    value: Some(bytes), ..
-                } = result
-                {
-                    self.recent = covers::decode_recent(&bytes);
-                }
+                self.recent_loaded(result);
                 if matches!(self.view, View::Home | View::Shelf(_)) {
                     self.show(context);
                 }
@@ -5096,6 +5146,98 @@ mod tests {
         let mut runner = started_with(record, Some(recent));
         runner.action(action_id(CONTINUE));
         assert_eq!(runner.app().view, View::Reading);
+    }
+
+    #[test]
+    fn a_recent_record_that_did_not_load_is_not_written_over_by_a_page_turn() {
+        let mut books = Books::empty();
+        books.take_documents(vec![long_book()]);
+        let mut runner = AppRunner::new(books);
+        runner.start();
+        // Everything but the record of recently read books answers, so the one
+        // that matters is the one left unknown.
+        for key in [
+            READING,
+            reading::RECORD,
+            DESCRIBED,
+            articles::RECORD,
+            articles::HOSTS,
+            articles::PAIRING,
+            super::ORDER,
+        ] {
+            runner.answer_load(
+                key,
+                StoreResult::Loaded {
+                    key: key.to_owned(),
+                    value: None,
+                },
+            );
+        }
+        runner.answer_load(RECENT, StoreResult::Denied(StoreError::TooFull));
+        runner.action(action_id("book-0"));
+        let commands = runner.page_turn(true);
+        assert!(
+            saved(&commands, RECENT).is_none(),
+            "a page turn wrote a record it had not read, which leaves only the book being read"
+        );
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                Command::Store(StoreRequest::Load { key }) if key == RECENT
+            )),
+            "the refused record was not asked for again"
+        );
+        // The store answers on the second ask. The book read while the record
+        // was unknown keeps the page it was turned to, and the book the store
+        // held keeps the place it had.
+        let stored = covers::encode_recent(&[covers::Recent {
+            id: "0/another.epub".to_owned(),
+            page: 7,
+            pages: 20,
+        }]);
+        runner.answer_load(
+            RECENT,
+            StoreResult::Loaded {
+                key: RECENT.to_owned(),
+                value: Some(stored),
+            },
+        );
+        let commands = runner.page_turn(true);
+        let record = saved(&commands, RECENT).expect("the record is written once it is known");
+        let recent = covers::decode_recent(&record);
+        assert!(
+            recent
+                .iter()
+                .any(|book| book.id == "0/another.epub" && book.page == 7),
+            "the book the store held went: {recent:?}"
+        );
+        assert!(
+            recent.len() > 1,
+            "only the book being read was written: {recent:?}"
+        );
+    }
+
+    #[test]
+    fn a_kept_article_record_that_has_not_loaded_is_not_written_over() {
+        let mut books = Books::empty();
+        books.articles.kept.insert(
+            "1/articles/a-story.md".to_owned(),
+            articles::Kept {
+                bytes: 0,
+                ..articles::Kept::default()
+            },
+        );
+        let mut context = kobo_sdk::Context::default();
+        books.save_articles(&mut context);
+        let commands = context.take_commands();
+        assert!(
+            saved(&commands, &articles::part_key(0)).is_none(),
+            "the record was written before it had been read"
+        );
+        assert!(
+            books.articles.changed,
+            "the save was given up instead of staying owed"
+        );
     }
 
     #[test]
