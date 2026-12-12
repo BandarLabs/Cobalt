@@ -61,6 +61,9 @@ pub(crate) struct Kind {
     /// What it acts on is named, by the ids the app gave, rather than
     /// being files on this computer.
     named: bool,
+    /// The files an input needs beside it, which are kept beside its copy,
+    /// as a pattern's charts are.
+    beside: Option<fn(&Path) -> Vec<PathBuf>>,
 }
 
 /// Every send that can wait.
@@ -82,6 +85,7 @@ const KINDS: &[Kind] = &[
         flags: &[],
         notes: false,
         named: true,
+        beside: None,
     },
     Kind {
         app: "frame",
@@ -93,6 +97,7 @@ const KINDS: &[Kind] = &[
         flags: &["--replace", "--delete"],
         notes: false,
         named: false,
+        beside: None,
     },
     Kind {
         app: "musicstand",
@@ -104,6 +109,7 @@ const KINDS: &[Kind] = &[
         flags: &["--replace"],
         notes: false,
         named: false,
+        beside: None,
     },
     Kind {
         app: "vault",
@@ -115,6 +121,7 @@ const KINDS: &[Kind] = &[
         flags: &["--replace"],
         notes: true,
         named: false,
+        beside: None,
     },
     Kind {
         app: "wallpaper",
@@ -126,6 +133,7 @@ const KINDS: &[Kind] = &[
         flags: &[],
         notes: false,
         named: false,
+        beside: None,
     },
     Kind {
         app: "panels",
@@ -137,6 +145,7 @@ const KINDS: &[Kind] = &[
         flags: &["--replace"],
         notes: false,
         named: false,
+        beside: None,
     },
     Kind {
         app: "feeds",
@@ -148,6 +157,7 @@ const KINDS: &[Kind] = &[
         flags: &[],
         notes: false,
         named: false,
+        beside: None,
     },
     Kind {
         app: "needles",
@@ -159,6 +169,7 @@ const KINDS: &[Kind] = &[
         flags: &["--replace"],
         notes: false,
         named: false,
+        beside: Some(super::needles::charts_beside),
     },
     Kind {
         app: "parser",
@@ -170,6 +181,7 @@ const KINDS: &[Kind] = &[
         flags: &["--replace"],
         notes: false,
         named: false,
+        beside: None,
     },
 ];
 
@@ -368,12 +380,21 @@ pub(crate) fn keep(
         ),
         _ => None,
     };
+    let mut besides: Vec<PathBuf> = Vec::new();
+    if let (None, Some(beside)) = (&folder, kind.beside) {
+        for needed in parsed.inputs.iter().flat_map(|input| beside(input)) {
+            if !besides.contains(&needed) && !parsed.inputs.contains(&needed) {
+                besides.push(needed);
+            }
+        }
+    }
     let bytes = if folder.is_some() || kind.named {
         0
     } else {
         parsed
             .inputs
             .iter()
+            .chain(&besides)
             .map(|input| {
                 if input.is_dir() {
                     delivery::folder_bytes(input)
@@ -403,6 +424,16 @@ pub(crate) fn keep(
         }
         for input in &inputs {
             copy_into(input, into)?;
+        }
+        // Under their own names, where the app looks for them beside the
+        // copy. Two inputs from different folders may need files of the
+        // same name, and the first one's is kept.
+        for needed in &besides {
+            if let Some(name) = needed.file_name() {
+                if !into.join(name).exists() {
+                    copy_tree(needed, &into.join(name))?;
+                }
+            }
         }
         Ok(())
     };
@@ -572,6 +603,12 @@ pub(crate) fn parcel(queue: &Path, entry: &delivery::Waiting) -> Result<Parcel, 
                 .map(|entry| entry.path())
                 .collect();
             found.sort();
+            // What was kept only to sit beside an input goes with it, and is
+            // not an input of its own.
+            if let Some(beside) = kind.beside {
+                let needed: Vec<PathBuf> = found.iter().flat_map(|input| beside(input)).collect();
+                found.retain(|path| !needed.contains(path));
+            }
             if found.is_empty() {
                 return Err("The files kept for the reader are gone from this computer.".to_owned());
             }
@@ -931,6 +968,44 @@ mod tests {
         assert!(waiting(&queue).is_empty());
         assert!(!kept.file(&queue).exists(), "the kept copies stayed behind");
         let _ = fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn a_pattern_kept_for_a_reader_takes_its_charts_and_lays_them_after_its_folder_is_gone() {
+        let here = scratch("needles-charts");
+        let queue = scratch("needles-charts-queue");
+        let pattern = here.join("kept-mittens.md");
+        fs::write(
+            &pattern,
+            "# Kept mittens\n\n## Cuff\n\n![Cuff chart](chart-kept-mittens.png)\n\nRows.\n",
+        )
+        .expect("pattern");
+        fs::write(here.join("chart-kept-mittens.png"), b"png-bytes").expect("chart");
+        let parsed = Parsed {
+            kind: "needles",
+            verb: "push",
+            inputs: vec![pattern],
+            names: Vec::new(),
+            options: Vec::new(),
+            reader: None,
+        };
+        let kept = keep(&queue, &parsed, "N111").expect("kept");
+        fs::remove_dir_all(&here).expect("the pattern's folder is gone");
+
+        let mut line = parcel(&queue, &kept).expect("a parcel").line;
+        assert_eq!(
+            line.len(),
+            3,
+            "the chart is not a pattern of its own: {line:?}"
+        );
+        line.push("--sim".to_owned());
+        crate::needles::command(&line[1..]).expect("sent to the simulator");
+        let root = kobo_sim::simulated_data_root("needles");
+        let chart = fs::read(root.join("chart-kept-mittens.png"));
+        let _ = fs::remove_file(root.join("chart-kept-mittens.png"));
+        let _ = fs::remove_file(root.join("pattern-kept-mittens.md"));
+        let _ = fs::remove_dir_all(&queue);
+        assert_eq!(chart.expect("the chart reached the shelf"), b"png-bytes");
     }
 
     #[test]
