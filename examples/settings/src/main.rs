@@ -3342,7 +3342,8 @@ impl KoboApp for Settings {
             | DeviceResult::Secrets { .. }
             // Answered above, before anything else looks at it.
             | DeviceResult::TimeZone { .. }
-            | DeviceResult::Text(_) => {}
+            | DeviceResult::Text(_)
+            | DeviceResult::System(_) => {}
         }
         self.show(context);
     }
