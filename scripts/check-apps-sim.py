@@ -356,6 +356,22 @@ def without(label, route, address):
                 reason=f'{address} is not answering')
 
 
+def painted(address):
+    """Whether the app has put its first screen on the simulated panel.
+
+    Asked of the simulator's layout rather than of the words on screen: a
+    screen that is all picture, as Birds is once its art has loaded, has no
+    text at all, and waiting for some timed out whenever the art arrived
+    before the first look.
+    """
+    try:
+        with urllib.request.urlopen(f'http://{address}/layout', timeout=10) as answer:
+            layout = json.loads(answer.read())
+    except (OSError, ValueError):
+        return False
+    return layout.get('paints', 0) > 0 and bool(layout.get('nodes'))
+
+
 def run_routes(app, kobo, out, environment, timeout):
     """The main route, then every `drive-*.kobo` beside it as it asks."""
     directory = app_directory(app)
@@ -469,9 +485,7 @@ def run_app(app, kobo, out, environment, timeout, bare=False, route_override=Non
                 ready = re.search(r'Kobo app simulator: http://(127\.0\.0\.1:\d+)', log_path.read_text())
                 if ready:
                     address = ready.group(1)
-                    probe = subprocess.run([str(kobo), 'drive', '--address', address, '--step', 'dump'],
-                                           env=env, capture_output=True, text=True, timeout=10)
-                    if probe.returncode == 0 and '["' in probe.stdout:
+                    if painted(address):
                         result['launched'] = True
                         break
                 time.sleep(0.2)
