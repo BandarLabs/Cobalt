@@ -331,11 +331,12 @@ fn the_session_limit_counts_again_from_when_the_battery_ends_the_hold() {
         now += Duration::from_secs(2);
     }
     assert_eq!(ceiling, last_held, "nothing moved it after the hold ended");
-    assert!(
-        ceiling <= ended + limit,
-        "two hours from the end of the hold"
-    );
-    assert!(ceiling + Duration::from_secs(2) > ended + limit);
+    // Set by the last turn that held, one turn before the battery ended it.
+    let last_turn = ended
+        .checked_sub(Duration::from_secs(2))
+        .expect("after the reader started");
+    assert_eq!(ceiling, last_turn + limit);
+    assert!(now >= ceiling, "the session limit is reached two hours on");
     let _ = std::fs::remove_dir_all(root);
 }
 

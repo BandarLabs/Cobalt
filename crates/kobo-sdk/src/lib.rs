@@ -2840,6 +2840,13 @@ impl Device<'_> {
     }
 
     /// Asks to stay out of suspend for at most `duration`.
+    ///
+    /// A granted hold does not outlast the battery. Below the low battery
+    /// floor and not charging it stops counting, and the next ask is answered
+    /// [`DenyReason::WithheldForBattery`]. On a charger, or a few points back
+    /// above the floor, the next ask is granted again without the owner being
+    /// asked twice. Ask again with each use, as a frame does with every
+    /// photo, to learn which.
     pub fn keep_awake(&mut self, duration: Duration) {
         self.request(DeviceRequest::KeepAwake {
             seconds: whole_seconds(duration),
