@@ -39,8 +39,10 @@ public struct PanelsDesk: Equatable, Sendable {
     /// sharing on Paperterm's port: a second one would find the port taken.
     public var streamInTheWay = false
     /// A terminal is to open once the pairing or the stopping that is
-    /// running now has worked.
-    var terminalOwed = false
+    /// running now has worked: the helper action that was started, so a
+    /// stop can be followed by a pairing and a pairing is not repeated.
+    var terminalOwedAfter: String?
+    var terminalOwed: Bool { terminalOwedAfter != nil }
     public var scoreModels = Reading<ScoreModels>()
     /// The score being made from a recording, until it is sent or put away.
     public var draft: ScoreDraft?
@@ -154,6 +156,16 @@ extension Companion {
         return PanelApp.shown(for: ids)
     }
 
+    /// The app panel the window shows in front of the place, when it shows
+    /// one. A panel stays open only while the reader it is for has the
+    /// app: choosing another reader can take it away. While one is shown
+    /// the place behind it is out of sight, and what the menus would do to
+    /// that place waits until the owner goes back to it.
+    public var shownPanel: PanelApp? {
+        guard let panel, link == .connected, panelApps.contains(panel) else { return nil }
+        return panel
+    }
+
     /// Points the panels at the panel reader, bringing back what was known
     /// of its apps. Called whenever the state is read.
     public func settlePanels() {
@@ -182,6 +194,26 @@ extension Companion {
         if let answer, panels.reader == name {
             PanelMemory.remember(answer.apps, of: name, at: clock)
         }
+    }
+
+    /// Brings the sidebar's panels into line with apps just read off the
+    /// reader the Apps place is about, when it is also the panel reader.
+    ///
+    /// The panels keep their own list, asked over Wi-Fi and remembered per
+    /// reader. An install or a removal from the Apps place does not touch
+    /// that list, so without this a removed app kept its panel and a new
+    /// one had none until the panels next asked.
+    func panelAppsRead(_ installed: [AppEntry], on target: AppsTarget) {
+        settlePanels()
+        let name: String?
+        switch target {
+        case .wifi(let saved): name = saved
+        case .cable(let reader): name = reader.savedAs ?? saved.first { $0.volume == reader.volume }?.name
+        }
+        guard let name, !name.isEmpty, name == panels.reader else { return }
+        let ids = installed.map(\.id)
+        panels.installed = Reading(value: ids, at: clock)
+        PanelMemory.remember(ids, of: name, at: clock)
     }
 
     public func loadScoreModels() async {
@@ -304,14 +336,35 @@ extension Companion {
         panels.streamInTheWay = false
         await loadPaperterm()
         guard let state = panels.paperterm.value else { return }
-        if state.running != nil {
-            panels.streamInTheWay = true
-        } else if let other = state.listener {
-            panels.problem = Self.portTaken(other, port: state.port)
-        } else if !state.reaches {
-            await owe(.paperterm, "pair")
-        } else {
-            openTerminal(state)
+        await goTowardsTerminal(state, justPaired: false)
+    }
+
+    /// What comes next on the way to a terminal, from what Paperterm's
+    /// status says now.
+    enum PapertermStep: Equatable {
+        case streamInTheWay
+        case portTaken(String)
+        case pair
+        case open
+    }
+
+    /// Decides the next step the same way whether the owner has just asked
+    /// or a stream has just been stopped for them. A pairing that has just
+    /// worked is not made again: the reader was reached a moment ago, and
+    /// asking twice would go round for as long as the status lags.
+    static func papertermStep(_ state: PapertermState, justPaired: Bool) -> PapertermStep {
+        if state.running != nil { return .streamInTheWay }
+        if let other = state.listener { return .portTaken(portTaken(other, port: state.port)) }
+        if !state.reaches, !justPaired { return .pair }
+        return .open
+    }
+
+    private func goTowardsTerminal(_ state: PapertermState, justPaired: Bool) async {
+        switch Self.papertermStep(state, justPaired: justPaired) {
+        case .streamInTheWay: panels.streamInTheWay = true
+        case .portTaken(let sentence): panels.problem = sentence
+        case .pair: await owe(.paperterm, "pair")
+        case .open: openTerminal(state)
         }
     }
 
@@ -329,30 +382,32 @@ extension Companion {
 
     /// Starts a Paperterm job with a terminal owed at its end.
     private func owe(_ app: PanelApp, _ action: String) async {
-        panels.terminalOwed = true
+        panels.terminalOwedAfter = action
         await helper(app, action)
         if panels.job?.running != true || panels.jobFor != app {
-            panels.terminalOwed = false
+            panels.terminalOwedAfter = nil
         }
     }
 
-    /// Opens the terminal a finished Paperterm job was owed, when it worked.
+    /// Goes on towards the terminal a finished Paperterm job was owed,
+    /// when it worked.
+    ///
+    /// Stopping a stream says nothing about whether the reader can reach
+    /// this Mac, so the status is read again and the same steps are taken
+    /// as when the owner first asked: a pairing that has gone stale is made
+    /// again before the window opens.
     ///
     /// The job's own last words tell the owner to run the command the
     /// window is about to run for them, so the job is put away rather than
     /// left saying so.
     private func papertermJobFinished() async {
-        let owed = panels.terminalOwed
-        panels.terminalOwed = false
+        let owed = panels.terminalOwedAfter
+        panels.terminalOwedAfter = nil
         await loadPaperterm()
-        guard owed, panels.job?.ok == true, let state = panels.paperterm.value else { return }
+        guard let owed, panels.job?.ok == true, let state = panels.paperterm.value else { return }
         panels.job = nil
         panels.jobFor = nil
-        if state.running != nil {
-            panels.streamInTheWay = true
-        } else {
-            openTerminal(state)
-        }
+        await goTowardsTerminal(state, justPaired: owed == "pair")
     }
 
     private func openTerminal(_ state: PapertermState) {

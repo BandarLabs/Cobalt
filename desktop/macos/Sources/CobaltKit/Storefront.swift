@@ -34,6 +34,40 @@ public enum AppsTarget: Equatable, Sendable {
         case .wifi(let name): return "wifi \(name)"
         }
     }
+
+    /// Which reader this is, as nearly as the window can tell, for a
+    /// question that has to be carried out on the reader it was asked
+    /// about.
+    public var pin: AppsPin {
+        switch self {
+        case .cable(let reader):
+            return AppsPin(reader: .cable(reader.volume), model: reader.model, modelCode: reader.modelCode, savedAs: reader.savedAs, cobalt: reader.cobalt?.cobaltVersion)
+        case .wifi(let name):
+            return AppsPin(reader: .wifi(name))
+        }
+    }
+}
+
+/// A reader held on to while the owner is asked about it.
+///
+/// Every Kobo mounts its card under the same name unless the owner renamed
+/// it, so the volume alone cannot tell one reader on the cable from the
+/// next. The model, the name it was saved under and its Cobalt go with it,
+/// and a reader that differs in any of them is taken for another one.
+public struct AppsPin: Equatable, Sendable {
+    public var reader: AppsReader
+    public var model: String?
+    public var modelCode: String?
+    public var savedAs: String?
+    public var cobalt: String?
+
+    public init(reader: AppsReader, model: String? = nil, modelCode: String? = nil, savedAs: String? = nil, cobalt: String? = nil) {
+        self.reader = reader
+        self.model = model
+        self.modelCode = modelCode
+        self.savedAs = savedAs
+        self.cobalt = cobalt
+    }
 }
 
 /// An app as the store shows it: what the store says it is, laid over with
