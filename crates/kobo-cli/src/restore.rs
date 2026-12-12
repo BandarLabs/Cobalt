@@ -73,7 +73,7 @@ const STAGE: &str = ".restore-new";
 /// Where a restore keeps what it swapped out until every file reads back.
 /// Found on the reader, it means a restore stopped partway, and what is in
 /// it may be the only copy of something, so nothing ever deletes it unasked.
-const ASIDE: &str = ".restore-old";
+pub(crate) const ASIDE: &str = ".restore-old";
 
 /// A backup read back against its manifest and found whole.
 pub(crate) struct Held {

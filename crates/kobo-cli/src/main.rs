@@ -7487,6 +7487,9 @@ fn describe_unmenu(removed: menu::Removed) -> String {
 
 /// Puts a reader back to how it shipped.
 fn undo_setup(reader: &setup::Mounted, eject: bool) -> Result<(), String> {
+    // Asked before the settings go back, so a refusal leaves the whole
+    // reader as it was rather than half undone.
+    setup::refuse_stopped_restore(&reader.volume)?;
     let settings = setup::restore_settings(&reader.volume)?;
     let removal = setup::remove_payload(&reader.volume)?;
     let ssh = setup::disable_ssh(&reader.volume)?;
