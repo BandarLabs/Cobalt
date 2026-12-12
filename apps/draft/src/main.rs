@@ -539,10 +539,18 @@ impl Draft {
         // A piece that is missing, refused or not text is a draft with a
         // hole in it. It is left exactly as it is, and nothing is written
         // over it.
-        let text = match result {
-            StoreResult::Loaded {
-                value: Some(bytes), ..
-            } => String::from_utf8(bytes).ok(),
+        //
+        // Words the store has not taken yet are kept by the saver, and are
+        // newer than anything it can send back. A piece written for the
+        // first time and refused is not in the store at all.
+        let text = match (self.saver.unsaved(key), result) {
+            (Some(held), _) => String::from_utf8(held.to_vec()).ok(),
+            (
+                None,
+                StoreResult::Loaded {
+                    value: Some(bytes), ..
+                },
+            ) => String::from_utf8(bytes).ok(),
             _ => None,
         };
         let Some(text) = text else {
