@@ -95,13 +95,34 @@ impl Log {
         if let StoreResult::Loaded { value, .. } = result {
             let bytes = value.unwrap_or_default();
             let read = decode(&bytes);
+            // Days counted before the store answered are the reader's own, and
+            // the store's are the history it kept, so the two are added
+            // together rather than one replacing the other: a save may never
+            // throw away a day that was read.
+            let counted = std::mem::take(&mut self.days);
+            let finished = std::mem::take(&mut self.finished);
             self.days = read.days;
             self.finished = read.finished;
+            for (day, read) in counted {
+                self.add(day, read.seconds, read.pages);
+            }
+            for book in finished {
+                self.finish(book.day, &book.id);
+            }
             self.loaded = true;
         }
         // A refused or failed read leaves the record empty and unloaded, so
         // the first sitting still counts in memory and the next read fills in
         // what the store has.
+        self.loaded
+    }
+
+    /// Whether the store has said what it already holds.
+    ///
+    /// Nothing may be written back before it has: the answer is the history a
+    /// save made on an empty record would replace.
+    #[must_use]
+    pub fn is_loaded(&self) -> bool {
         self.loaded
     }
 
@@ -474,6 +495,47 @@ mod tests {
             }
         );
         assert_eq!(read.finished_count(), 1);
+    }
+
+    #[test]
+    fn a_save_waits_for_a_load_and_the_days_counted_meanwhile_are_kept() {
+        let mut record = Log::default();
+        assert!(!record.is_loaded(), "a fresh record is not loaded");
+        // A refused read leaves the record unloaded, so nothing may be saved.
+        assert!(!record.load(StoreResult::Denied(kobo_sdk::StoreError::Unwritable)));
+        assert!(!record.is_loaded());
+        // The sitting counted in the meantime stands in memory.
+        record.add(DAY, 600, 5);
+        assert_eq!(record.day(DAY).seconds, 600);
+        // The store answers on the second ask, and the day read before it
+        // answered is added to what it held rather than replacing it.
+        let kept = log(&[(DAY - 1, 900, 9)]).encode();
+        assert!(record.load(StoreResult::Loaded {
+            key: super::RECORD.to_owned(),
+            value: Some(kept),
+        }));
+        assert!(record.is_loaded());
+        assert_eq!(
+            record.day(DAY).seconds,
+            600,
+            "the day counted in memory went"
+        );
+        assert_eq!(record.day(DAY - 1).seconds, 900, "the store's day went");
+        assert_eq!(record.days_read(), 2);
+    }
+
+    #[test]
+    fn a_book_finished_before_the_load_answers_is_kept_too() {
+        let mut record = Log::default();
+        record.finish(DAY, "1/books/river.epub");
+        let kept = log(&[(DAY - 1, 900, 9)]).encode();
+        assert!(record.load(StoreResult::Loaded {
+            key: super::RECORD.to_owned(),
+            value: Some(kept),
+        }));
+        assert_eq!(record.finished_count(), 1);
+        assert_eq!(record.finished_on(DAY), 1);
+        assert_eq!(record.day(DAY - 1).seconds, 900);
     }
 
     #[test]

@@ -809,7 +809,10 @@ impl Books {
             if let Some(today) = today() {
                 screen = screen.section("Reading").section_link(
                     STATS,
-                    format!("{} this week", spent(self.log.week(today).seconds)),
+                    format!(
+                        "{} in the last seven days",
+                        spent(self.log.week(today).seconds)
+                    ),
                 );
             }
         }
@@ -2367,7 +2370,7 @@ impl Books {
             return None;
         }
         self.log.add(sitting.day, seconds, sitting.turned);
-        context.store().save(reading::RECORD, self.log.encode());
+        self.save_log(context);
         Some(Day {
             seconds,
             pages: sitting.turned,
@@ -2388,8 +2391,22 @@ impl Books {
         let before = self.log.finished_count();
         self.log.finish(day, &id);
         if self.log.finished_count() != before {
-            context.store().save(reading::RECORD, self.log.encode());
+            self.save_log(context);
         }
+    }
+
+    /// Writes the record down, once the store has said what it holds.
+    ///
+    /// A save made before the store has answered would replace the reader's
+    /// history with the days this session counted, so nothing is written until
+    /// a load has succeeded. The read is asked for again instead, and what it
+    /// answers is added to the days counted in the meantime.
+    fn save_log(&mut self, context: &mut Context) {
+        if !self.log.is_loaded() {
+            context.store().load(reading::RECORD);
+            return;
+        }
+        context.store().save(reading::RECORD, self.log.encode());
     }
 
     /// The record of what has been read here, which arrives once.
@@ -2483,8 +2500,10 @@ impl Books {
     /// The numbers an avid reader quotes, set as a page rather than as a
     /// photograph of one: a month's hours at the head, then the run of days,
     /// the books finished and the week that led here. `note` is for the panel
-    /// only, because the picture that is shared is the card and nothing else.
-    fn share_card(&self, today: u64, note: Option<&str>) -> Screen {
+    /// only, because the picture that is shared is the card and nothing else,
+    /// and so is `title`: the book an owner is in the middle of is theirs, and
+    /// a card that goes to a social network does not name it.
+    fn share_card(&self, today: u64, note: Option<&str>, title: bool) -> Screen {
         let month = self.log.month(today);
         let streak = self.log.streak(today);
         let finished = self.log.finished_count();
@@ -2540,9 +2559,11 @@ impl Books {
                 ],
             )
             .fill();
-        if let Some(open) = self.current() {
-            if let Some(document) = self.documents.get(open) {
-                screen = screen.secondary(format!("Reading {}", document.title));
+        if title {
+            if let Some(open) = self.current() {
+                if let Some(document) = self.documents.get(open) {
+                    screen = screen.secondary(format!("Reading {}", document.title));
+                }
             }
         }
         if let Some(note) = note {
@@ -2562,6 +2583,7 @@ impl Books {
             _ => self.share_card(
                 today,
                 Some("Saved for your computer. Open Cobalt there to receive it."),
+                true,
             ),
         }
     }
@@ -2583,7 +2605,7 @@ impl Books {
         ) else {
             return;
         };
-        let card = self.share_card(today, None);
+        let card = self.share_card(today, None, false);
         let mut surface = kobo_ui::Surface::new(width, height);
         kobo_ui::render(&card, &mut surface, None);
         let (panel_width, panel_height) = (
@@ -3167,6 +3189,7 @@ impl KoboApp for Books {
     /// Lists the card again when the shelf comes back into view, so a book
     /// copied on while Books was in the background is there without a
     /// restart.
+    ///
     fn on_foreground(&mut self, context: &mut Context) {
         if matches!(self.view, View::Home | View::Shelf(_)) {
             context.device().list_library();
@@ -3188,6 +3211,13 @@ impl KoboApp for Books {
         if due {
             self.articles.checked_at = None;
         }
+    }
+
+    /// A wake arrives as a resume rather than as a foreground, so it is the
+    /// same place: a reader who wakes on the page they were on is still
+    /// reading, and sleep ended the sitting that counted them.
+    fn on_resume(&mut self, context: &mut Context) {
+        self.on_foreground(context);
     }
 
     /// Keeps the place before the panel goes elsewhere, because an
@@ -3472,10 +3502,12 @@ fn today() -> Option<u64> {
 /// A length of time as an owner says it: "42 min", "3h 20m", "12h".
 ///
 /// A day nothing was read on has no length, and saying "0 min" of it would
-/// read as a measurement rather than as a day off.
+/// read as a measurement rather than as a day off, so it says what the day
+/// was instead. A dash was that once, and a dash in every unread row read as
+/// a column of missing values rather than a week with days off in it.
 fn spent(seconds: u32) -> String {
     match seconds {
-        0 => "—".to_owned(),
+        0 => "no reading".to_owned(),
         seconds if seconds < 60 => "under a minute".to_owned(),
         seconds if seconds < 3600 => format!("{} min", seconds / 60),
         _ => {
@@ -4208,6 +4240,26 @@ mod tests {
             "the EPUB tap left the shelf on the panel"
         );
         assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
+    }
+
+    #[test]
+    fn a_wake_starts_the_sitting_again() {
+        let mut runner = AppRunner::new(Books::seeded());
+        runner.start();
+        open(&mut runner, Kind::Epub);
+        let mut context = Context::default();
+        // Sleep ends the sitting, and the pages turned after the reader wakes
+        // are only counted if coming back starts a new one.
+        runner.app_mut().on_suspend(&mut context);
+        assert!(
+            runner.app().sitting.is_none(),
+            "sleep left a sitting running"
+        );
+        runner.app_mut().on_resume(&mut context);
+        assert!(
+            runner.app().sitting.is_some(),
+            "the wake left no sitting, so reading after sleep is not counted"
+        );
     }
 
     #[test]
@@ -5616,13 +5668,17 @@ mod tests {
         runner.app_mut().log.finish(today, "0/a.epub");
         let mut context = Context::default();
         let home = runner.app_mut().home(&mut context);
-        assert!(words(&home).contains("this week"), "{}", words(&home));
+        assert!(
+            words(&home).contains("in the last seven days"),
+            "{}",
+            words(&home)
+        );
         let stats = shown(runner.action(action_id(super::STATS)));
         let said = words(&stats);
         for wanted in ["Reading", "25 min", "Today", "1 day", "Share card"] {
             assert!(said.contains(wanted), "{wanted} in: {said}");
         }
-        let card = runner.app().share_card(today, None);
+        let card = runner.app().share_card(today, None, false);
         let printed = words(&card);
         for wanted in ["25 min", "book finished", "Books on Cobalt"] {
             assert!(printed.contains(wanted), "{wanted} in: {printed}");
