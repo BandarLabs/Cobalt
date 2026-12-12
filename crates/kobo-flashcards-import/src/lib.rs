@@ -2262,6 +2262,7 @@ fn merge_existing(
     let mut merged = existing.manifest().clone();
     let mut said = MergeNotes::default();
     let source_offset = merged.sources.len();
+    let day_shift = review_day_shift(&merged.sources, &incoming.sources);
 
     let options_added = merge_deck_configurations(
         &mut merged.deck_configurations,
@@ -2280,6 +2281,7 @@ fn merge_existing(
         incoming.cards,
         &note_fates,
         &deck_ids,
+        day_shift.map_or(0, |shift| shift.days),
         &mut said,
     )?;
     merge_queue(
@@ -2333,9 +2335,65 @@ fn merge_existing(
         || graves_added
         || media_added
     {
-        merged.sources.extend(incoming.sources);
+        let mut sources = incoming.sources;
+        if let Some(shift) = day_shift {
+            for source in &mut sources {
+                source.collection_created = shift.counted_from;
+            }
+        }
+        merged.sources.extend(sources);
     }
     Ok((merged, media, said.diagnostics()))
+}
+
+/// How far an incoming collection's review due days move so that they count
+/// from the reader's collection's creation day instead of their own.
+#[derive(Clone, Copy, Debug)]
+struct DayShift {
+    /// The creation time of the reader's first source, which the moved days
+    /// count from.
+    counted_from: i64,
+    days: i64,
+}
+
+/// Anki stores a review card's due date as a number of days since its
+/// collection was made, and the reader counts every card of a deck from one
+/// creation day. Two collections made on different days that share a deck
+/// would otherwise put one of them out by the difference in their ages, and
+/// which one would depend on the order they were sent in. So the incoming
+/// days are restated from the reader's first source. Anki sets a creation
+/// time at the start of its day, so two are whole days apart give or take a
+/// daylight saving hour, which rounding takes out. Nothing moves when either
+/// side has no creation time, since then there is no day to count from.
+fn review_day_shift(existing: &[Source], incoming: &[Source]) -> Option<DayShift> {
+    let counted_from = existing.first()?.collection_created;
+    let own = incoming.first()?.collection_created;
+    if counted_from <= 0 || own <= 0 {
+        return None;
+    }
+    let seconds = own.checked_sub(counted_from)?;
+    Some(DayShift {
+        counted_from,
+        days: seconds.saturating_add(43_200).div_euclid(86_400),
+    })
+}
+
+/// Moves a card's due day numbers by `days`, leaving the fields that hold
+/// something else. A review or day-learning card outside a filtered deck has
+/// its due day in `due`, and so does a suspended or buried review card. In a
+/// filtered deck `due` is the card's place in that deck and the day it is due
+/// in its own deck is kept in `original_due`, for a review card.
+fn shift_review_days(card: &mut Card, days: i64) {
+    if days == 0 {
+        return;
+    }
+    if card.original_deck_id == 0 {
+        if matches!(card.queue, 2 | 3) || card.card_type == 2 {
+            card.due = card.due.saturating_add(days);
+        }
+    } else if card.card_type == 2 && card.original_due != 0 {
+        card.original_due = card.original_due.saturating_add(days);
+    }
 }
 
 /// What one merge left as the reader had it, or had to give a new id, by
@@ -2642,7 +2700,9 @@ fn decks_in_use(decks: &[Deck], cards: &[Card]) -> BTreeSet<i64> {
 /// A note type with the reader's id is the same note type when its fields
 /// and card templates have the same names in the same order, and then the
 /// reader's copy stays. Otherwise its notes could not be read against the
-/// reader's fields, so the incoming one gets a new id and its notes follow.
+/// reader's fields, so the incoming one gets a new id and its notes follow,
+/// unless the reader already has it under another id, as it does once the
+/// same deck has been sent before.
 fn merge_notetypes(
     existing: &mut Vec<NoteType>,
     incoming: Vec<NoteType>,
@@ -2656,10 +2716,15 @@ fn merge_notetypes(
         let new = match existing.iter().find(|prior| prior.id == notetype.id) {
             Some(prior) if same_notetype(prior, &notetype) => false,
             Some(_) => {
-                notetype.id = fresh.take("note type")?;
-                notetype.original_json = json_with_id(&notetype.original_json, notetype.id)?;
-                said.new_notetype_ids += 1;
-                true
+                if let Some(id) = notetype_elsewhere(existing, &notetype)? {
+                    notetype.id = id;
+                    false
+                } else {
+                    notetype.id = fresh.take("note type")?;
+                    notetype.original_json = json_with_id(&notetype.original_json, notetype.id)?;
+                    said.new_notetype_ids += 1;
+                    true
+                }
             }
             None => true,
         };
@@ -2672,6 +2737,33 @@ fn merge_notetypes(
     existing.extend(added);
     existing.sort_by_key(|notetype| notetype.id);
     Ok((ids, any))
+}
+
+/// The id under which the reader already has an incoming note type whose own
+/// id is taken by another. A deck sent before had its note type added under
+/// a new id; giving it yet another each time it is sent again would make its
+/// unchanged notes look changed, so they would be left out, and add a copy of
+/// the note type that nothing uses. The copy the earlier merge made is the
+/// incoming one with that id written in, and is preferred. Failing that, a
+/// note type of the same name and the same fields and templates is the same
+/// one, as when its styling was edited before the deck was sent again.
+fn notetype_elsewhere(
+    existing: &[NoteType],
+    incoming: &NoteType,
+) -> Result<Option<i64>, ImportError> {
+    let mut alike = None;
+    for prior in existing
+        .iter()
+        .filter(|prior| prior.id != incoming.id && prior.name == incoming.name)
+    {
+        if prior.original_json == json_with_id(&incoming.original_json, prior.id)? {
+            return Ok(Some(prior.id));
+        }
+        if alike.is_none() && same_notetype(prior, incoming) {
+            alike = Some(prior.id);
+        }
+    }
+    Ok(alike)
 }
 
 fn same_notetype(left: &NoteType, right: &NoteType) -> bool {
@@ -2798,11 +2890,14 @@ struct CardFates {
 /// again adds nothing twice. Cards of a note whose reader version was kept
 /// are left out, since they were drawn from text the reader does not have. A
 /// card that uses an id the reader has for some other card gets a new one.
+/// An added card's due days move by `day_shift`, so that they count from the
+/// day the reader's do; see [`review_day_shift`].
 fn merge_cards(
     existing: &mut Vec<Card>,
     incoming: Vec<Card>,
     note_fates: &BTreeMap<i64, NoteFate>,
     deck_ids: &BTreeMap<i64, i64>,
+    day_shift: i64,
     said: &mut MergeNotes,
 ) -> Result<CardFates, ImportError> {
     let by_note_template = existing
@@ -2853,6 +2948,7 @@ fn merge_cards(
             card.id = fresh.take("card")?;
             said.new_card_ids += 1;
         }
+        shift_review_days(&mut card, day_shift);
         fates.ids.insert(original, Some(card.id));
         fates.added.insert(card.id);
         added.push(card);
@@ -4359,27 +4455,7 @@ mod tests {
     fn a_note_type_that_reuses_an_id_with_other_templates_is_kept_beside_the_readers() {
         let root = unique("notetype-merge");
         fs::create_dir_all(&root).expect("merge root");
-        let (first_package, second_package) = independent_packages(&root, |second| {
-            let basic = basic_notetype_id(&second.with_file_name("first.anki2"));
-            let own = basic_notetype_id(second);
-            edit_collection_json(second, "models", |models| {
-                let mut notetype = models
-                    .as_object_mut()
-                    .expect("models")
-                    .remove(&own.to_string())
-                    .expect("own basic notetype");
-                notetype["id"] = Value::from(basic);
-                notetype["tmpls"][0]["name"] = Value::String("Forward".to_owned());
-                models[basic.to_string()] = notetype;
-            });
-            Connection::open(second)
-                .expect("second collection")
-                .execute(
-                    "UPDATE notes SET mid = ?1 WHERE mid = ?2",
-                    params![basic, own],
-                )
-                .expect("move notes to the clashing id");
-        });
+        let (first_package, second_package) = clashing_notetype_packages(&root);
         let basic = basic_notetype_id(&root.join("first.anki2"));
         let first_bundle = root.join("first.cobfc");
         import(&first_package, &first_bundle, &ImportOptions::apkg()).expect("first import");
@@ -4416,6 +4492,70 @@ mod tests {
             .cards
             .iter()
             .any(|card| card.template_name == "Forward"));
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_deck_whose_note_type_got_a_new_id_sent_again_leaves_the_bundle_as_it_was() {
+        let root = unique("notetype-resend");
+        fs::create_dir_all(&root).expect("merge root");
+        let (first_package, second_package) = clashing_notetype_packages(&root);
+        let first_bundle = root.join("first.cobfc");
+        import(&first_package, &first_bundle, &ImportOptions::apkg()).expect("first import");
+        let merged_bundle = root.join("merged.cobfc");
+        let first_report =
+            merge_into(&second_package, &first_bundle, &merged_bundle).expect("both kept");
+        let again = root.join("again.cobfc");
+        let report = merge_into(&second_package, &merged_bundle, &again).expect("sent again");
+        // The two fixture collections number their one review alike, so the
+        // second's is left out on every send, the first included.
+        let review_clash =
+            "merge-reviews-left-out: 1 review record clashed with the reader's and was left out";
+        assert!(said(&first_report).iter().any(|line| line == review_clash));
+        assert_eq!(
+            said(&report),
+            [
+                "merge-cards-already-there: 3 cards were already on the reader and left as they were",
+                review_clash,
+            ]
+        );
+        assert_eq!(
+            fs::read(&again).expect("again"),
+            fs::read(&merged_bundle).expect("merged")
+        );
+        let _ignored = fs::remove_dir_all(root);
+    }
+
+    /// Two collections made 1,100 and 100 days ago, each with a Default deck
+    /// holding one review card that is overdue, one that comes due a few days
+    /// from now and so is not in the package's due queue, and a new card.
+    /// The day numbers in each are counted from its own creation day.
+    #[test]
+    fn a_deck_merged_in_either_order_keeps_every_cards_due_date() {
+        let root = unique("due-date-merge");
+        fs::create_dir_all(&root).expect("merge root");
+        let older = dated_package(&root, "older", 1_100, [1_000, 1_106]);
+        let younger = dated_package(&root, "younger", 100, [90, 110]);
+        let alone = |package: &Path, name: &str| {
+            let bundle = root.join(format!("{name}-alone.cobfc"));
+            import(package, &bundle, &ImportOptions::apkg()).expect("import alone");
+            reader_due_days(&manifest_of(&bundle))
+        };
+        let mut expected = alone(&older, "older");
+        expected.extend(alone(&younger, "younger"));
+        assert_eq!(expected.len(), 4);
+        let merged = |first: &Path, second: &Path, name: &str| {
+            let first_bundle = root.join(format!("{name}-first.cobfc"));
+            import(first, &first_bundle, &ImportOptions::apkg()).expect("first import");
+            let merged_bundle = root.join(format!("{name}-merged.cobfc"));
+            merge_into(second, &first_bundle, &merged_bundle).expect("merged");
+            let manifest = manifest_of(&merged_bundle);
+            assert_eq!(manifest.review_queue.decks.len(), 2);
+            assert!(manifest.cards.iter().all(|card| card.deck_id == 1));
+            reader_due_days(&manifest)
+        };
+        assert_eq!(merged(&younger, &older, "younger-then-older"), expected);
+        assert_eq!(merged(&older, &younger, "older-then-younger"), expected);
         let _ignored = fs::remove_dir_all(root);
     }
 
@@ -4492,6 +4632,134 @@ mod tests {
             fs::read(&first_bundle).expect("first")
         );
         let _ignored = fs::remove_dir_all(root);
+    }
+
+    /// A package like the second of [`independent_packages`] whose Basic and
+    /// reversed note type reuses the first collection's id for itself with
+    /// another template name.
+    fn clashing_notetype_packages(root: &Path) -> (PathBuf, PathBuf) {
+        independent_packages(root, |second| {
+            let basic = basic_notetype_id(&second.with_file_name("first.anki2"));
+            let own = basic_notetype_id(second);
+            edit_collection_json(second, "models", |models| {
+                let mut notetype = models
+                    .as_object_mut()
+                    .expect("models")
+                    .remove(&own.to_string())
+                    .expect("own basic notetype");
+                notetype["id"] = Value::from(basic);
+                notetype["tmpls"][0]["name"] = Value::String("Forward".to_owned());
+                models[basic.to_string()] = notetype;
+            });
+            Connection::open(second)
+                .expect("second collection")
+                .execute(
+                    "UPDATE notes SET mid = ?1 WHERE mid = ?2",
+                    params![basic, own],
+                )
+                .expect("move notes to the clashing id");
+        })
+    }
+
+    /// A fixture package whose collection was made `days_ago` days before
+    /// now, with the two cards of its Basic and reversed note turned into
+    /// review cards due on the given days, counted from that creation day.
+    fn dated_package(root: &Path, name: &str, days_ago: i64, due: [i64; 2]) -> PathBuf {
+        let collection = root.join(format!("{name}.anki2"));
+        create_fixture_collection(&collection);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let now = i64::try_from(now).expect("seconds fit");
+        let database = Connection::open(&collection).expect("collection");
+        database
+            .execute("UPDATE col SET crt = ?", [now - days_ago * 86_400])
+            .expect("creation day");
+        let reviews = database
+            .prepare("SELECT id FROM cards WHERE nid = (SELECT MIN(nid) FROM cards) ORDER BY ord")
+            .expect("review cards")
+            .query_map([], |row| row.get::<_, i64>(0))
+            .expect("review rows")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("review ids");
+        assert_eq!(reviews.len(), 2);
+        for (id, day) in reviews.into_iter().zip(due) {
+            database
+                .execute(
+                    "UPDATE cards SET type = 2, queue = 2, due = ?1, ivl = 10, factor = 2500, \
+                     reps = 3 WHERE id = ?2",
+                    [day, id],
+                )
+                .expect("review card");
+        }
+        drop(database);
+        let package = root.join(format!("{name}.apkg"));
+        write_fixture_media_package(&package, &collection, "collection.anki2");
+        package
+    }
+
+    /// The day the reader puts each dated review card on, by note guid and
+    /// template, at UTC. It follows the reader's rule: a top-level deck
+    /// counts from the creation day of the source its first due queue came
+    /// from, and a deck without one from the creation day every source
+    /// shares, if they share one.
+    fn reader_due_days(manifest: &BundleManifest) -> BTreeMap<(String, i32), i64> {
+        let created = |index: usize| {
+            manifest
+                .sources
+                .get(index)
+                .map(|source| source.collection_created.div_euclid(86_400))
+                .filter(|day| *day > 0)
+        };
+        let shared = (0..manifest.sources.len())
+            .map(created)
+            .reduce(|left, right| if left == right { left } else { None })
+            .flatten();
+        let mut zero_of_root = BTreeMap::new();
+        for queue in &manifest.review_queue.decks {
+            zero_of_root
+                .entry(queue.root_deck_id)
+                .or_insert_with(|| created(queue.source_index));
+        }
+        let by_name = manifest
+            .decks
+            .iter()
+            .map(|deck| (deck.name.as_str(), deck.id))
+            .collect::<BTreeMap<_, _>>();
+        let root_of = |deck_id: i64| {
+            manifest
+                .decks
+                .iter()
+                .find(|deck| deck.id == deck_id)
+                .and_then(|deck| by_name.get(deck.name.split("::").next()?).copied())
+                .unwrap_or(deck_id)
+        };
+        let guid_of = manifest
+            .notes
+            .iter()
+            .map(|note| (note.id, note.guid.clone()))
+            .collect::<BTreeMap<_, _>>();
+        manifest
+            .cards
+            .iter()
+            .filter(|card| matches!(card.queue, 2 | 3))
+            .filter_map(|card| {
+                let home = if card.original_deck_id == 0 {
+                    card.deck_id
+                } else {
+                    card.original_deck_id
+                };
+                let zero = zero_of_root
+                    .get(&root_of(home))
+                    .copied()
+                    .unwrap_or(shared)?;
+                Some((
+                    (guid_of[&card.note_id].clone(), card.ordinal),
+                    zero + card.due,
+                ))
+            })
+            .collect()
     }
 
     fn merge_into(

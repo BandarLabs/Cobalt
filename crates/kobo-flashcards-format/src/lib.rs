@@ -171,6 +171,10 @@ pub struct Source {
     pub collection_schema: i64,
     pub normalized_schema: i64,
     pub collection_id: i64,
+    /// The time the source's review due days count from: its collection's
+    /// creation, or for a collection merged into one already on the reader,
+    /// that collection's, since the merge restates the added due days from
+    /// there so that a deck the two share has one calendar.
     pub collection_created: i64,
     pub collection_modified: i64,
     pub schema_modified: i64,
