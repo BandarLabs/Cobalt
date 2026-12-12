@@ -34,6 +34,15 @@ public struct FollowedJob: Equatable, Identifiable, Sendable {
     /// Why it failed, in the window's own words, when the server has them.
     public var reason: String?
 
+    /// Whether the reader this job was writing to over a cable has gone.
+    /// A job sent to a reader on Wi-Fi has no volume, and the reader not
+    /// being plugged in is how that job was meant to run, so it is never
+    /// reported as pulled out.
+    public func readerPulled(in state: ServerState?) -> Bool {
+        guard let volume, let state else { return false }
+        return !state.readers.contains { $0.volume == volume }
+    }
+
     /// What to tell the owner about a failure. For the failures it knows,
     /// the server says it with no file or command in it. For the rest it is
     /// the sentence the command stopped on, and failing that, that it said
@@ -260,7 +269,7 @@ public struct JobScene: Equatable, Sendable {
         // for it on Wi-Fi, so a reader that has gone is only news when the
         // job had not got that far.
         if job.volume != nil, state != nil, reader == nil, report.isEmpty, !job.text.contains("ejected") {
-            scene.pulled = "The reader was disconnected while this was running. Wait for the command to stop; it says how far it got."
+            scene.pulled = "The reader was unplugged. This stops on its own and says how far it got."
         }
         return scene
     }

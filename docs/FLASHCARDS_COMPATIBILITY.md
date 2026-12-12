@@ -238,14 +238,36 @@ cannot detach or silently remove displayed content.
 
 ## Merge, replacement, and review records
 
-An APKG merge keeps both source records and merges notes, notetypes, decks,
-deck configurations, revlog, graves, diagnostics, queues, and media.
-Identifier-equal metadata/revlog/grave records are deduplicated only when their
-entire normalized content is equal. A differing identifier/content pair is
-rejected. Card identifiers are never overwritten or deduplicated: any card-ID
-collision rejects the merge. Equal same-named media is deduplicated by bytes;
-differing bytes reject the merge. These rules are deterministic and do not
-invent replacement IDs or filenames.
+An APKG merge adds the package to the collection already on the reader. What
+the reader has always stays as it is, with its scheduling, and only what is new
+is added:
+
+- Decks are known by full name, ignoring case. An incoming deck goes into the
+  reader's deck of that name whatever its id. A deck with a new name keeps its
+  id unless the reader uses it for another deck, and then gets a new one.
+  Decks that hold none of the package's cards and are not above one that does,
+  such as the empty Default deck most packages carry, are not added.
+- Deck options presets that share an id with one of the reader's keep the
+  reader's settings, and incoming decks that use that id study with them.
+- Note types that share an id are the same when their fields and card
+  templates have the same names in the same order. Otherwise the incoming note
+  type gets a new id and its notes follow it.
+- Notes are known by guid. An unchanged note adds nothing. A note that differs
+  from the reader's copy keeps the reader's copy, and its incoming cards are
+  left out. A different note that uses an id the reader has gets a new id.
+- Cards are known by note and template. A card the reader already has stays as
+  it is, so a deck sent twice adds nothing. A different card that uses an id
+  the reader has gets a new id, and its review history follows it.
+- Review history and deletion records with an id the reader has are left out
+  unless they are equal.
+- Media is known by name. Equal bytes are the same file. Differing bytes keep
+  the reader's file when no added card shows it, and refuse the merge when one
+  does, since files are not renamed.
+
+New ids are one past the largest in use, so the same inputs always give the
+same bundle, and a package that adds nothing leaves the bundle byte for byte as
+it was. The importer prints one `merged:` line naming each kind of record it
+left out or renumbered, which `kobo send` repeats.
 
 A COLPKG replacement atomically replaces the Flashcards collection bundle and
 does not merge the previous Anki metadata. The separately named, owner-local

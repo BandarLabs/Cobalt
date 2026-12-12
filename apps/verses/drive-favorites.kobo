@@ -34,6 +34,17 @@ shot tiger-favourite
 tap Back
 wait-idle
 tap Back
+# Back returns to the page of the shelf The Tiger was chosen from, a few
+# pages in among Blake's poems. The new favourite is filed at the top and
+# moves every row down one, so The Tiger itself may now sit on the next
+# page; the route turns back to the first page, where a turn back stays put.
+wait-for William Blake
+page back
+page back
+page back
+page back
+page back
+page back
 wait-for Favorites
 expect The Tiger
 clean
