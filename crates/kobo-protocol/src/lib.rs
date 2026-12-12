@@ -1085,6 +1085,18 @@ pub enum Message {
     ScheduledWake {
         occurrence: u64,
     },
+
+    /// The screen just drawn is the one to keep while the reader sleeps.
+    ///
+    /// Sent after the application has drawn it, during the preparation the
+    /// runtime asked for, by an application that declared the `sleep-screen`
+    /// capability. The runtime paints nothing over that screen, so a reader
+    /// that sleeps in place holds it on the panel until the owner comes back.
+    /// A runtime that does not know the capability refuses the application's
+    /// manifest, so this frame never reaches one that would misread it.
+    SleepScreen {
+        generation: u64,
+    },
     /// The runtime's answer to exactly one store request.
     StoreResult(StoreResult),
     /// An application driving a terminal the runtime owns.
@@ -1749,6 +1761,14 @@ pub enum DeviceRequest {
         server: String,
         value: SecretValue,
     },
+    /// Report the book the owner is in the middle of: its title, its author
+    /// and how far through it they are.
+    ///
+    /// One book, not a history. The stock reader already knows which book was
+    /// open last and how far into it the owner is, and that is the whole of
+    /// what a panel that says what somebody is reading needs. Declared as the
+    /// `reading-now` capability.
+    ReadNow,
     /// List documents already on the card and in the stock reader's library.
     ///
     /// The application never names a path. What comes back is an opaque id
@@ -2258,6 +2278,8 @@ pub enum DeviceResult {
         zone: Option<String>,
         offset_minutes: i16,
     },
+    /// The book the owner is in the middle of. See [`ReadingNow`].
+    ReadingNow(ReadingNow),
     /// Documents already on this device. See [`LibraryEntry`].
     Library {
         entries: Vec<LibraryEntry>,
@@ -2360,6 +2382,22 @@ pub const MAX_LIBRARY_RANGE_BYTES: usize = MAX_SHELF_CHUNK;
 /// that may take minutes, whether the book being sent will open when it
 /// lands, and two copies of one number would one day disagree.
 pub const MAX_LIBRARY_OPENABLE_BYTES: usize = 32 * 1024 * 1024;
+
+/// The one book the owner is in the middle of, for a panel that says what
+/// they are reading.
+///
+/// Three facts and nothing else: the book's name, who wrote it, and how far
+/// through it the owner is. When it was last opened is deliberately not here,
+/// because a panel only needs to know this is the book, and a timestamp is the
+/// beginning of a reading history.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReadingNow {
+    pub title: String,
+    /// Empty when the reader knows no author for the book.
+    pub author: String,
+    /// How far through the book the owner is, 0 to 100.
+    pub percent: u8,
+}
 
 /// One document the owner already has, as far as a shelf is concerned.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2918,7 +2956,9 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
         Message::DropFont { handle } => push_u32(&mut payload, handle.0),
         Message::Notices(list) => notices::push_list(&mut payload, list, frame.version)?,
         Message::OpenDocument { id } => push_string(&mut payload, id)?,
-        Message::PrepareSuspend { generation } => push_u64(&mut payload, *generation),
+        Message::PrepareSuspend { generation } | Message::SleepScreen { generation } => {
+            push_u64(&mut payload, *generation);
+        }
         Message::ScheduledWake { occurrence } => push_u64(&mut payload, *occurrence),
         Message::Resume { generation, reason } => {
             push_u64(&mut payload, *generation);
@@ -3466,14 +3506,18 @@ fn begin_picture_layout(
     Ok((begin_picture_tag(format), 12))
 }
 
+/// The tag and length of a screen, which is measured rather than counted, so
+/// the measurement carries the limit it is checking against.
+fn set_screen_layout(screen: &Screen, version: u8) -> Result<(u8, usize), ProtocolError> {
+    let mut count = 0;
+    Ok((3, encoded_screen_len(screen, 0, &mut count, version)?))
+}
+
 fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
     match message {
         Message::Hello { name } => Ok((1, encoded_string_len(name)?)),
         Message::Welcome { .. } => Ok((2, if version >= ACCENT_VERSION { 8 } else { 7 })),
-        Message::SetScreen(screen) => {
-            let mut count = 0;
-            Ok((3, encoded_screen_len(screen, 0, &mut count, version)?))
-        }
+        Message::SetScreen(screen) => set_screen_layout(screen, version),
         Message::SetOrientation(_) => orientation_layout(version),
         Message::Action { .. } => Ok((4, 4)),
         Message::TextHold { start, end, .. } => {
@@ -3510,6 +3554,7 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         Message::SuspendReady { generation, .. } => suspend_layout(38, 9, *generation, version),
         Message::Resume { generation, .. } => suspend_layout(39, 9, *generation, version),
         Message::ScheduledWake { occurrence } => suspend_layout(40, 8, *occurrence, version),
+        Message::SleepScreen { generation } => suspend_layout(48, 8, *generation, version),
         Message::ShellRequest(request) => Ok((16, shell_request_len(request)?)),
         Message::ShellEvent(event) => Ok((17, shell_event_len(event)?)),
         Message::PutPicture {
@@ -3681,6 +3726,7 @@ fn encode_device_request(
             return Err(ProtocolError::UnsupportedVersion(version));
         }
         DeviceRequest::ReadWarmth => output.push(64),
+        DeviceRequest::ReadNow => output.push(67),
         DeviceRequest::ReturnToReader if version < RETURN_TO_READER_VERSION => {
             return Err(ProtocolError::UnsupportedVersion(version));
         }
@@ -4173,6 +4219,7 @@ fn decode_device_request(
             Ok(DeviceRequest::SetFrontlight { percent })
         }
         9 => fixed_argument(reader, 0).map(|()| DeviceRequest::ReadFrontlight),
+        67 => Ok(DeviceRequest::ReadNow),
         10 => Ok(DeviceRequest::ReadBluetooth),
         11 => Ok(DeviceRequest::SetBluetooth {
             enabled: read_boolean(reader, "Bluetooth enabled")?,
@@ -4626,6 +4673,21 @@ fn encode_device_result(
             output.extend_from_slice(&[17, radio_flags(*cobalt, *apps)]);
         }
         DeviceResult::UpdateChannel(channel) => output.extend_from_slice(&[18, channel.wire()]),
+        DeviceResult::ReadingNow(reading) => {
+            if reading.title.is_empty() || reading.title.len() > MAX_LIBRARY_TITLE_LEN {
+                return Err(ProtocolError::InvalidValue("reading title"));
+            }
+            if reading.author.len() > MAX_LIBRARY_TITLE_LEN {
+                return Err(ProtocolError::InvalidValue("reading author"));
+            }
+            if reading.percent > 100 {
+                return Err(ProtocolError::InvalidValue("reading percent"));
+            }
+            output.push(40);
+            push_string(output, &reading.title)?;
+            push_string(output, &reading.author)?;
+            output.push(reading.percent);
+        }
         DeviceResult::TimeZone {
             zone,
             offset_minutes,
@@ -4910,6 +4972,28 @@ fn valid_cobalt_version(version: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// The one book the owner is in the middle of: a title, who wrote it, and how
+/// far through they are.
+fn decode_reading_now(reader: &mut Reader<'_>) -> Result<DeviceResult, ProtocolError> {
+    let title = reader.string()?;
+    if title.is_empty() || title.len() > MAX_LIBRARY_TITLE_LEN {
+        return Err(ProtocolError::InvalidValue("reading title"));
+    }
+    let author = reader.string()?;
+    if author.len() > MAX_LIBRARY_TITLE_LEN {
+        return Err(ProtocolError::InvalidValue("reading author"));
+    }
+    let percent = reader.u8()?;
+    if percent > 100 {
+        return Err(ProtocolError::InvalidValue("reading percent"));
+    }
+    Ok(DeviceResult::ReadingNow(ReadingNow {
+        title,
+        author,
+        percent,
+    }))
+}
+
 fn decode_device_result(
     reader: &mut Reader<'_>,
     version: u8,
@@ -4989,6 +5073,7 @@ fn decode_device_result(
             }
             Ok(DeviceResult::Secrets { present })
         }
+        40 => decode_reading_now(reader),
         19 => decode_library_result(reader),
         20 => decode_library_document(reader),
         23 if version >= AUDIOBOOK_VERSION => decode_audio_library(reader),
@@ -6587,6 +6672,13 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                 _ => return Err(ProtocolError::InvalidValue("sideways turn")),
             },
         },
+        48 if version >= SUSPEND_VERSION => {
+            let generation = reader.u64()?;
+            if generation == 0 {
+                return Err(ProtocolError::InvalidValue("suspend generation"));
+            }
+            Message::SleepScreen { generation }
+        }
         tag @ (37..=40) if version >= SUSPEND_VERSION => {
             let generation = reader.u64()?;
             if generation == 0 {

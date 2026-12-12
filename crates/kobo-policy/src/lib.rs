@@ -77,6 +77,15 @@ pub enum Capability {
     /// It does not grant the filesystem. The roots are fixed in the runtime,
     /// an application never names a path, and nothing here can write.
     Library,
+    /// See the one book the owner is in the middle of, and how far through
+    /// it they are.
+    ///
+    /// Narrower than [`Capability::Library`] on purpose. A shelf lists what
+    /// somebody owns; this is a single fact about what they are reading now,
+    /// which is what a panel on a desk says out loud in a room other people
+    /// walk through. An application that wants the whole shelf asks for the
+    /// shelf.
+    ReadingNow,
     /// Watch the hall sensor behind the bezel: whether a magnet is near it,
     /// and when that changes.
     ///
@@ -119,6 +128,7 @@ impl Capability {
             Self::Notifications => "notifications",
             Self::SharedFiles => "shared-files",
             Self::Library => "library",
+            Self::ReadingNow => "reading-now",
             Self::CoverSensor => "cover-sensor",
             Self::Shell => "shell",
         }
@@ -153,6 +163,7 @@ impl Capability {
             Self::Notifications => "Can show notifications",
             Self::SharedFiles => "Can read and write files in a shared folder",
             Self::Library => "Can read the books already on this reader",
+            Self::ReadingNow => "Can see the book you are reading, and how far through it you are",
             Self::CoverSensor => "Can tell when the cover opens or closes",
             Self::Shell => "Can run any command on this reader, and changes can survive a restart",
         }
@@ -169,7 +180,7 @@ impl Capability {
     }
 
     /// Every capability, in declaration order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Network,
         Self::BackgroundNetwork,
         Self::HoldWifi,
@@ -185,6 +196,7 @@ impl Capability {
         Self::Notifications,
         Self::SharedFiles,
         Self::Library,
+        Self::ReadingNow,
         Self::CoverSensor,
         Self::Shell,
     ];

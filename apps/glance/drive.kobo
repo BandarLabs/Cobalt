@@ -1,0 +1,47 @@
+# Glance opens on today as a month page with the day marked. What the weather
+# says depends on whether the network answered, so this route reads the screen
+# rather than the forecast.
+expect Glance
+expect Thursday
+clean
+shot panel
+# Add offers the places already watched and a new list item. A place is added
+# by name, the way Apple Weather adds one.
+tap Add
+wait-for Places
+expect Add an item
+clean
+shot add-menu
+tap Places
+wait-for Add a place
+clean
+shot places
+tap Add a place
+wait-for Search for a city
+type Springfield
+tap Search
+wait-for Which place?
+clean
+shot place-results
+tap Springfield, Illinois
+wait-for Weather
+wait-for now
+wait 600
+wait-idle
+clean
+shot weather
+# The list is typed on the panel and ticked on the panel.
+tap Add
+wait-for Add an item
+tap Add an item
+wait-for What is it?
+type Post the Cobalt pull request
+tap Add
+wait-for 1 left
+clean
+shot list
+tap post the cobalt pull request
+wait-idle
+expect 0 left
+clean
+shot ticked

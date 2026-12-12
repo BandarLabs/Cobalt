@@ -3,7 +3,7 @@ use crate::{AppRunner, Command, KoboApp};
 
 #[derive(Debug)]
 pub(super) struct Barrier {
-    generation: u64,
+    pub(super) generation: u64,
     replied: bool,
     pub failed: bool,
 }
@@ -133,6 +133,47 @@ mod tests {
         assert!(runner.prepare_suspend(1).is_empty());
         assert_eq!(runner.prepare_suspend(2).len(), 1);
         assert_eq!(runner.app().saves, 2);
+    }
+
+    #[derive(Default)]
+    struct Panelled;
+    impl KoboApp for Panelled {
+        fn on_start(&mut self, context: &mut Context) {
+            // Outside a suspend attempt there is no generation to name, so a
+            // mark here goes nowhere rather than to the wrong attempt.
+            context.sleep_screen();
+        }
+        fn on_action(&mut self, _: &mut Context, _: ActionId) {}
+        fn on_suspend(&mut self, context: &mut Context) {
+            context.sleep_screen();
+        }
+    }
+
+    #[test]
+    fn a_sleep_screen_is_named_for_the_attempt_it_was_drawn_in() {
+        let mut runner = AppRunner::new(Panelled);
+        let started = runner.start();
+        assert!(
+            !started
+                .iter()
+                .any(|command| matches!(command, Command::SleepScreen { .. })),
+            "a mark outside a suspend attempt named one"
+        );
+        assert_eq!(
+            runner.prepare_suspend(3),
+            [
+                Command::SleepScreen { generation: 3 },
+                Command::SuspendReady {
+                    generation: 3,
+                    ready: true,
+                },
+            ],
+            "the marked screen is sent ahead of the readiness that follows it"
+        );
+        assert!(
+            runner.prepare_suspend(3).is_empty(),
+            "one attempt was marked twice"
+        );
     }
 
     #[test]

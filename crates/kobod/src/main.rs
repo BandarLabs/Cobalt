@@ -1020,7 +1020,12 @@ fn serve_application(
             // keyboard of the reader's to listen to. A sideways turn is
             // accepted too: the preview draws the logical page, which lies
             // the same whichever way the reader would turn it.
-            Message::ListenForKeys { .. } | Message::TurnSideways { .. } => {}
+            // A host socket owns no panel to keep through a sleep, so the
+            // mark is accepted and dropped rather than refused: the
+            // application did nothing wrong.
+            Message::ListenForKeys { .. }
+            | Message::TurnSideways { .. }
+            | Message::SleepScreen { .. } => {}
             // Answered as a reader with no sensor answers: nothing here
             // can say which way up a host socket is being held.
             Message::WatchOrientation { watching } => {

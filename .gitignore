@@ -8,6 +8,7 @@
 /crates/kobod/target/
 /crates/kobo-cli/target/
 /crates/kobo-flashcards-import/target/
+/apps/glance/target/
 /.pass
 
 # Credentials. `kobo secret` reads keys off this machine and writes them

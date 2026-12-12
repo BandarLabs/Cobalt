@@ -3340,6 +3340,10 @@ impl KoboApp for Settings {
             | DeviceResult::AudioLibrary { .. }
             | DeviceResult::AudioDetail(_)
             | DeviceResult::Secrets { .. }
+            // Settings never asks what the owner is reading, so this answer
+            // cannot arrive here. Named rather than wildcarded so a result
+            // added later still has to be considered.
+            | DeviceResult::ReadingNow(_)
             // Answered above, before anything else looks at it.
             | DeviceResult::TimeZone { .. }
             | DeviceResult::Text(_) => {}
