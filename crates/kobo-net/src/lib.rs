@@ -102,6 +102,21 @@ pub struct RequestOptions {
     /// Keep a successful POST open until its task is cancelled, discarding
     /// blank keepalives. This is for APIs whose open request is the resource.
     pub wait_until_cancelled: bool,
+    /// Return the beginning of a body that does not fit, rather than refusing
+    /// it as too large.
+    ///
+    /// A feed is written newest first and read from the front: the first half
+    /// megabyte of a nine megabyte newsletter feed is the part the reader
+    /// wants, and the rest is last month. `Range` would fetch exactly that
+    /// frontier from a server that honors it, but the publishers whose feeds
+    /// are this large are also the ones whose servers ignore ranges, so
+    /// asking in pieces is not enough on its own.
+    ///
+    /// Set only on a fetch that starts at offset zero. The body comes back
+    /// cut to `max_bytes` (or sooner, if the wire ended first); a caller that
+    /// needs a whole document must not ask for this, because a prefix of JSON
+    /// or of an EPUB is not a shorter document.
+    pub partial: bool,
 }
 
 /// Where Linux lists the routes it holds, and so whether there is a network.
@@ -285,6 +300,21 @@ fn rate_limit(response: &[u8]) -> Result<RateLimit, TaskError> {
 /// HTTP, [`TaskError::NotFound`] for a 4xx status, and
 /// [`TaskError::Unreachable`] for a 5xx one.
 pub fn split_response(response: &[u8], max_bytes: u32) -> Result<Response<'_>, TaskError> {
+    split_response_with(response, max_bytes, false)
+}
+
+/// [`split_response`], told whether a body may arrive cut short.
+///
+/// A partial read accepts the prefix of a body that has not finished, which is
+/// what a fetch cut at its declared ceiling looks like. Both the framing and
+/// the content coding are read as far as they go, and the caller is handed
+/// whatever text that produced. Nothing that needs the whole document passes
+/// `true`.
+fn split_response_with(
+    response: &[u8],
+    max_bytes: u32,
+    partial: bool,
+) -> Result<Response<'_>, TaskError> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_RESPONSE_HEADERS];
     let mut parsed = httparse::Response::new(&mut headers);
     let head_end = match parsed.parse(response) {
@@ -309,9 +339,16 @@ pub fn split_response(response: &[u8], max_bytes: u32) -> Result<Response<'_>, T
                 return Err(TaskError::Unreachable);
             }
             let framed = if chunked {
-                Cow::Owned(decode_chunked(body)?)
+                Cow::Owned(if partial {
+                    decode_chunked_prefix(body)?
+                } else {
+                    decode_chunked(body)?
+                })
             } else if let Some(length) = length {
-                if body.len() != length {
+                // A cut body is short of the length its header promised. That
+                // is the point of a partial read; any other disagreement is a
+                // reply this cannot make sense of.
+                if body.len() > length || (body.len() != length && !partial) {
                     return Err(TaskError::Unreachable);
                 }
                 Cow::Borrowed(body)
@@ -322,7 +359,20 @@ pub fn split_response(response: &[u8], max_bytes: u32) -> Result<Response<'_>, T
             // separate wrappers in a fixed order, and every large CDN sends
             // exactly that: the chunks are how the body was sent, the gzip is
             // what the body is.
-            Ok(Response::Body(expanded(headers, framed, max_bytes)?))
+            let body = expanded_with(headers, framed, max_bytes, partial)?;
+            let limit = max_bytes as usize;
+            let body = if partial && body.len() > limit {
+                match body {
+                    Cow::Borrowed(bytes) => Cow::Borrowed(&bytes[..limit]),
+                    Cow::Owned(mut bytes) => {
+                        bytes.truncate(limit);
+                        Cow::Owned(bytes)
+                    }
+                }
+            } else {
+                body
+            };
+            Ok(Response::Body(body))
         }
         // The range started past the end of the document, which is what asking
         // for the next piece of a book that has just ended looks like. An
@@ -381,6 +431,20 @@ fn expanded<'a>(
     body: Cow<'a, [u8]>,
     max_bytes: u32,
 ) -> Result<Cow<'a, [u8]>, TaskError> {
+    expanded_with(headers, body, max_bytes, false)
+}
+
+/// [`expanded`], told whether a stream that runs past the ceiling may be cut.
+///
+/// A prefix of a deflate stream is a prefix of the text it carries, which is
+/// exactly what a feed reader needs and exactly what a JSON or archive reader
+/// must not be given. Only a partial read takes the prefix.
+fn expanded_with<'a>(
+    headers: &[httparse::Header<'_>],
+    body: Cow<'a, [u8]>,
+    max_bytes: u32,
+    partial: bool,
+) -> Result<Cow<'a, [u8]>, TaskError> {
     let Some(encoding) = header(headers, "content-encoding") else {
         return Ok(body);
     };
@@ -390,7 +454,11 @@ fn expanded<'a>(
     if !gzip::is_gzip(encoding) {
         return Err(TaskError::Unreachable);
     }
-    gzip::expand(&body, max_bytes).map(Cow::Owned)
+    if partial {
+        gzip::expand_prefix(&body, max_bytes).map(Cow::Owned)
+    } else {
+        gzip::expand(&body, max_bytes).map(Cow::Owned)
+    }
 }
 
 /// Reads one ASCII header value, matching the name case insensitively.
@@ -529,6 +597,40 @@ fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, TaskError> {
         out.extend_from_slice(&body[..size]);
         if &body[size..size + 2] != b"\r\n" {
             return Err(TaskError::Unreachable);
+        }
+        body = &body[framed..];
+    }
+}
+
+/// [`decode_chunked`], stopping at the first chunk that has not fully arrived.
+///
+/// A partial read cuts the wire response at a byte ceiling, which can land
+/// anywhere: in a size line, in the middle of a chunk, or in the trailer. What
+/// arrived before that point is still the beginning of the body, so it is
+/// returned rather than reported as an unreadable reply. Any terminator bytes
+/// that did arrive must still match the framing.
+fn decode_chunked_prefix(mut body: &[u8]) -> Result<Vec<u8>, TaskError> {
+    let mut out = Vec::with_capacity(body.len());
+    loop {
+        let (line_end, size) = match httparse::parse_chunk_size(body) {
+            Ok(httparse::Status::Complete(parsed)) => parsed,
+            Ok(httparse::Status::Partial) => return Ok(out),
+            Err(_) => return Err(TaskError::Unreachable),
+        };
+        let size = usize::try_from(size).map_err(|_| TaskError::Unreachable)?;
+        body = &body[line_end..];
+        if size == 0 {
+            return Ok(out);
+        }
+        let framed = size.checked_add(2).ok_or(TaskError::Unreachable)?;
+        let payload = body.len().min(size);
+        let terminator = &body[payload..body.len().min(framed)];
+        if !b"\r\n".starts_with(terminator) {
+            return Err(TaskError::Unreachable);
+        }
+        out.extend_from_slice(&body[..payload]);
+        if body.len() < framed {
+            return Ok(out);
         }
         body = &body[framed..];
     }
@@ -747,6 +849,18 @@ fn get(
 ) -> Result<Fetched, TaskError> {
     let mut target = url.to_string();
     let mut forwarded = headers;
+    // A partial fetch is a read of the document from its start, so it is only
+    // meaningful at offset zero. Its piece arrives gzipped: asking for identity
+    // would put the whole nine megabyte body on the wire before the cut could
+    // be made, and a range into a gzip stream is not a window into the text.
+    let offset = if options.partial {
+        if offset.is_some_and(|offset| offset != 0) {
+            return Err(TaskError::Denied);
+        }
+        None
+    } else {
+        offset
+    };
     for _ in 0..=MAX_REDIRECTS {
         let address = parse(&target)?;
         let response = request(
@@ -758,6 +872,7 @@ fn get(
                 streaming: false,
             },
             max_bytes,
+            options.partial,
             cancel,
         )?;
         if refusals {
@@ -778,13 +893,13 @@ fn get(
                 });
             }
         }
-        match split_response(&response, max_bytes)? {
+        match split_response_with(&response, max_bytes, options.partial)? {
             Response::Body(body) => {
                 return if body.len() > max_bytes as usize {
                     Err(TaskError::TooLarge)
                 } else {
                     Ok(Fetched {
-                        body: body.to_vec(),
+                        body: body.into_owned(),
                         address: target,
                     })
                 };
@@ -1091,6 +1206,7 @@ fn write_checked(
             headers,
         },
         max_bytes,
+        false,
         cancel,
     )?;
     if refusals {
@@ -1642,6 +1758,7 @@ fn request(
     address: &Address,
     method: &Method<'_>,
     max_bytes: u32,
+    partial: bool,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, TaskError> {
     // Only a GET is replayed. A body request that failed after leaving this machine
@@ -1651,7 +1768,7 @@ fn request(
     let reusable = matches!(method, Method::Get { .. });
     if reusable {
         if let Some(mut held) = take_idle(address) {
-            match exchange(&mut held, address, method, max_bytes, cancel) {
+            match exchange(&mut held, address, method, max_bytes, partial, cancel) {
                 Ok((response, again)) => {
                     if again {
                         keep_idle(address, held);
@@ -1665,7 +1782,7 @@ fn request(
     }
     let cancelled = || cancel.load(Ordering::SeqCst);
     let mut held = connect(address, &cancelled)?;
-    match exchange(&mut held, address, method, max_bytes, cancel) {
+    match exchange(&mut held, address, method, max_bytes, partial, cancel) {
         Ok((response, again)) => {
             if reusable && again {
                 keep_idle(address, held);
@@ -1930,6 +2047,7 @@ fn exchange(
     address: &Address,
     method: &Method<'_>,
     max_bytes: u32,
+    partial: bool,
     cancel: &AtomicBool,
 ) -> Result<(Vec<u8>, bool), Failed> {
     let mut tls = rustls::Stream::new(&mut held.connection, &mut held.socket);
@@ -1982,6 +2100,13 @@ fn exchange(
             Ok(None) => {}
             Err(error) => return Err(Failed::Real(error)),
         }
+        // A partial read has taken all it asked for. Cutting the wire here
+        // leaves the last chunk or deflate block unfinished, which the partial
+        // decoders below know how to read as a prefix.
+        if partial && response.len() >= ceiling {
+            response.truncate(ceiling);
+            return Ok((response, false));
+        }
         match tls.read(&mut buffer) {
             // The far end hung up. If it had already sent a whole response
             // the loop above would have returned, so this is either a
@@ -1997,6 +2122,10 @@ fn exchange(
                 response.extend_from_slice(&buffer[..read]);
                 last_progress = Instant::now();
                 if response.len() > ceiling {
+                    if partial {
+                        response.truncate(ceiling);
+                        return Ok((response, false));
+                    }
                     return Err(Failed::Real(TaskError::TooLarge));
                 }
             }
@@ -2567,8 +2696,8 @@ mod tests {
     }
 
     use super::{
-        fetch, head, message_end, parse, post, resolve_redirect, split_response, stays_open,
-        Address, Cow, Method, Response,
+        fetch, head, message_end, parse, post, resolve_redirect, split_response,
+        split_response_with, stays_open, Address, Cow, Method, Response,
     };
     use kobo_protocol::TaskError;
 
@@ -3123,6 +3252,65 @@ mod tests {
             split_response(response, CEILING),
             Err(TaskError::Unreachable)
         );
+    }
+
+    #[test]
+    fn a_partial_read_keeps_payload_even_when_the_last_chunk_is_cut() {
+        let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+            5\r\nfirst\r\n6\r\nsecond\r\n10\r\nshort";
+        assert_eq!(
+            split_response_with(response, CEILING, true),
+            Ok(Response::Body(Cow::Owned(b"firstsecondshort".to_vec())))
+        );
+    }
+
+    #[test]
+    fn a_partial_read_checks_the_terminator_bytes_that_arrived() {
+        let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst";
+        assert_eq!(
+            split_response_with(&[response.as_slice(), b"\r"].concat(), CEILING, true),
+            Ok(Response::Body(Cow::Owned(b"first".to_vec())))
+        );
+        assert_eq!(
+            split_response_with(&[response.as_slice(), b"X"].concat(), CEILING, true),
+            Err(TaskError::Unreachable)
+        );
+    }
+
+    #[test]
+    fn a_partial_read_accepts_a_body_short_of_its_content_length() {
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n<rss><channel>";
+        assert_eq!(
+            split_response_with(response, CEILING, true),
+            Ok(Response::Body(Cow::Borrowed(b"<rss><channel>")))
+        );
+        // Without the partial request that same body is still a broken reply.
+        assert_eq!(
+            split_response(response, CEILING),
+            Err(TaskError::Unreachable)
+        );
+    }
+
+    #[test]
+    fn a_partial_read_stops_a_compressed_body_at_the_ceiling_instead_of_refusing_it() {
+        use miniz_oxide::deflate::compress_to_vec;
+        let text = "<item>the opening</item>".repeat(20_000);
+        let mut body = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+        body.extend_from_slice(&compress_to_vec(text.as_bytes(), 6));
+        body.extend_from_slice(&[0; 8]);
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(&body);
+        let Response::Body(prefix) =
+            split_response_with(&response, 4096, true).expect("the opening of a compressed body")
+        else {
+            panic!("a body");
+        };
+        assert_eq!(prefix.len(), 4096);
+        assert!(text.as_bytes().starts_with(&prefix));
     }
 
     #[test]

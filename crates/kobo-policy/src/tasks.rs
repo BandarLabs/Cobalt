@@ -167,6 +167,15 @@ const RESERVED_HEADERS: &[&str] = &[
 const LINE_STREAM_HEADER: &str = "x-cobalt-line-stream";
 const WAIT_HEADER: &str = "x-cobalt-wait-until-cancelled";
 const RATE_LIMIT_HEADER: &str = "x-cobalt-rate-limit";
+/// Ask for the beginning of a document that is larger than the ceiling.
+///
+/// A feed is the one document an application reads whole but needs only from
+/// the front: it is written newest first, and the reader shows the newest
+/// items. Without this, a nine megabyte newsletter feed is refused before the
+/// application can cut it, because the transport will not hand back the eighth
+/// of it that would have been read. The value is `1`; any other value is a
+/// refusal rather than a coerced request.
+const PARTIAL_HEADER: &str = "x-cobalt-partial";
 
 /// Whether an application may set this header itself.
 #[must_use]
@@ -261,6 +270,7 @@ struct Controls {
     stream: Option<LineStreamAction>,
     wait_until_cancelled: bool,
     report_rate_limit: bool,
+    partial: bool,
 }
 
 struct PreparedHeaders<'a> {
@@ -303,6 +313,12 @@ fn own_headers(headers: &[kobo_protocol::Header]) -> Result<PreparedHeaders<'_>,
                     return Err(TaskError::Denied);
                 }
                 controls.report_rate_limit = true;
+            }
+            PARTIAL_HEADER => {
+                if controls.partial || header.value != "1" {
+                    return Err(TaskError::Denied);
+                }
+                controls.partial = true;
             }
             _ if name.starts_with("x-cobalt-")
                 || !header_is_the_applications_to_set(&header.name) =>
@@ -1073,6 +1089,12 @@ fn run_fetch(
     if controls.wait_until_cancelled {
         return TaskOutcome::Failed(TaskError::Denied);
     }
+    // A partial read is the opening of a document. It is not a window into the
+    // middle and it is not a stream, so both are refused rather than quietly
+    // answered with something the caller did not ask for.
+    if controls.partial && (offset != 0 || controls.stream.is_some()) {
+        return TaskOutcome::Failed(TaskError::Denied);
+    }
     if let Some(action) = controls.stream {
         if offset != 0 || wanted.is_none() {
             return TaskOutcome::Failed(TaskError::Denied);
@@ -1099,6 +1121,7 @@ fn run_fetch(
                     RequestOptions {
                         report_rate_limit: controls.report_rate_limit,
                         wait_until_cancelled: false,
+                        partial: false,
                     },
                     cancel,
                 ) {
@@ -1147,6 +1170,7 @@ fn run_fetch(
             RequestOptions {
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: false,
+                partial: false,
             },
             cancel,
         ) {
@@ -1183,6 +1207,7 @@ fn run_fetch(
         RequestOptions {
             report_rate_limit: controls.report_rate_limit,
             wait_until_cancelled: false,
+            partial: controls.partial,
         },
         cancel,
     ) {
@@ -1217,6 +1242,7 @@ fn run_body(
     };
     let (extra, controls) = (prepared.forwarded, prepared.controls);
     if controls.stream.is_some()
+        || controls.partial
         || (controls.wait_until_cancelled && (wanted.is_none() || method != WriteMethod::Post))
     {
         return TaskOutcome::Failed(TaskError::Denied);
@@ -1253,6 +1279,7 @@ fn run_body(
             RequestOptions {
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: controls.wait_until_cancelled,
+                partial: false,
             },
             cancel,
         )
@@ -1270,6 +1297,7 @@ fn run_body(
             RequestOptions {
                 report_rate_limit: controls.report_rate_limit,
                 wait_until_cancelled: controls.wait_until_cancelled,
+                partial: false,
             },
             cancel,
         )
@@ -2217,6 +2245,15 @@ mod tests {
                 Header::new("Accept", "application/x-ndjson"),
                 Header::new("X-Cobalt-Line-Stream", "open"),
             ],
+            vec![Header::new("X-Cobalt-Partial", "0")],
+            vec![
+                Header::new("X-Cobalt-Partial", "1"),
+                Header::new("X-Cobalt-Partial", "1"),
+            ],
+            vec![
+                Header::new("X-Cobalt-Partial", "1"),
+                Header::new("X-Cobalt-Line-Stream", "open"),
+            ],
         ] {
             let mut runner = TaskRunner::simulated(temp_root("bad-controls"))
                 .with_capabilities([Capability::Network])
@@ -2240,6 +2277,61 @@ mod tests {
                 TaskOutcome::Failed(TaskError::Denied)
             );
         }
+    }
+
+    #[test]
+    fn a_partial_fetch_asks_the_transport_for_the_opening_and_keeps_the_control_off_the_wire() {
+        let mut runner = TaskRunner::simulated(temp_root("partial-fetch"))
+            .with_capabilities([Capability::Network])
+            .with_fetch(Arc::new(|_, offset, _, _, headers, options, _| {
+                assert!(headers.is_empty(), "runtime controls leaked upstream");
+                assert_eq!(offset, 0, "a partial read must start at the beginning");
+                assert!(options.partial, "the transport was not told to cut");
+                Ok(b"<rss>".to_vec())
+            }));
+        runner
+            .submit(
+                TaskId(1),
+                Task::Fetch {
+                    url: "https://example.test/feed".into(),
+                    offset: 0,
+                    max_bytes: 128,
+                    credential: None,
+                    headers: vec![Header::new("X-Cobalt-Partial", "1")],
+                },
+            )
+            .expect("submitted");
+        assert_eq!(
+            collect(&mut runner, 1)[0].outcome,
+            TaskOutcome::Completed(b"<rss>".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_partial_read_of_a_later_offset_is_refused_rather_than_answered_from_the_front() {
+        // A caller that asked for the middle would otherwise be handed the
+        // opening labelled as the middle.
+        let mut runner = TaskRunner::simulated(temp_root("partial-offset"))
+            .with_capabilities([Capability::Network])
+            .with_fetch(Arc::new(|_, _, _, _, _, _, _| {
+                panic!("a partial read past the front must not reach the network")
+            }));
+        runner
+            .submit(
+                TaskId(1),
+                Task::Fetch {
+                    url: "https://example.test/feed".into(),
+                    offset: 100,
+                    max_bytes: 128,
+                    credential: None,
+                    headers: vec![Header::new("X-Cobalt-Partial", "1")],
+                },
+            )
+            .expect("submitted");
+        assert_eq!(
+            collect(&mut runner, 1)[0].outcome,
+            TaskOutcome::Failed(TaskError::Denied)
+        );
     }
 
     #[test]

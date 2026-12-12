@@ -33,8 +33,8 @@ mod whole;
 use kobo_bookview::offline::{Heard, Keeper};
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
-    action_id, ActionId, BannerLevel, BannerShape, Context, Failure, Glyph, KoboApp, LogLevel,
-    RowEdge, RowState, Screen, ScreenBuilder, StoreResult, Task, TaskId, TaskOutcome,
+    action_id, ActionId, BannerLevel, BannerShape, Context, Failure, Glyph, Header, KoboApp,
+    LogLevel, RowEdge, RowState, Screen, ScreenBuilder, StoreResult, Task, TaskId, TaskOutcome,
 };
 use std::collections::VecDeque;
 use std::process::ExitCode;
@@ -117,7 +117,29 @@ const FEED_BYTES: u32 = 512 * 1024;
 /// whole, and those measured between half a megabyte and two and a half. So
 /// the request allows the most the runtime will carry, and the cut to
 /// [`FEED_BYTES`] is made here, before anything is parsed.
+///
+/// That ceiling is still not always enough: one feed measured nine megabytes.
+/// [`feed_headers`] therefore asks the transport for the opening instead of
+/// the whole document, so a feed larger than the ceiling arrives cut rather
+/// than refused, and the part that would have been discarded is the part
+/// never read.
 const FEED_FETCH_BYTES: u32 = 4 * 1024 * 1024;
+
+/// Asks the runtime for the opening of a feed, not all of it.
+///
+/// The largest newsletters publish their last twenty issues whole, and one of
+/// those measured nine megabytes — larger than a task reply, so it was refused
+/// before [`feed::within`] could cut it. A feed is written newest first, so the
+/// opening is the part this application keeps anyway. Substack ignores `Range`,
+/// so asking in pieces does not help; this asks the transport to stop at the
+/// ceiling instead of refusing the answer, which is the same bytes minus the
+/// last few thousand that would never have been read.
+const PARTIAL_HEADER: &str = "X-Cobalt-Partial";
+
+/// The headers every feed request carries: the opening, not the whole.
+fn feed_headers() -> Vec<Header> {
+    vec![Header::new(PARTIAL_HEADER, "1")]
+}
 
 /// Whether an answer arrived at its budget, and so was probably cut short.
 ///
@@ -474,7 +496,7 @@ impl Feeds {
             offset: 0,
             max_bytes: FEED_FETCH_BYTES,
             credential: None,
-            headers: Vec::new(),
+            headers: feed_headers(),
         }) {
             Some(task) => self.task = Some((task, Awaiting::Probe)),
             None => self.problem = Some("The device is busy. Try again.".to_owned()),
@@ -643,7 +665,7 @@ impl Feeds {
             offset: 0,
             max_bytes: FEED_FETCH_BYTES,
             credential: None,
-            headers: Vec::new(),
+            headers: feed_headers(),
         }) {
             Some(task) => self.task = Some((task, Awaiting::Feed)),
             None => self.problem = Some("The device is busy. Try that again.".to_owned()),
@@ -881,7 +903,7 @@ impl Feeds {
             offset: 0,
             max_bytes: FEED_FETCH_BYTES,
             credential: None,
-            headers: Vec::new(),
+            headers: feed_headers(),
         }) {
             Some(task) => self.refreshing = Some((task, url)),
             // No lane free. It goes back to the front and the next task to
@@ -6196,17 +6218,22 @@ mod tests {
         assert_eq!(runner.app().matching_items(), vec![0]);
     }
     #[test]
-    fn a_feed_larger_than_is_kept_is_asked_for_whole_and_cut_to_its_newest_issues() {
+    fn a_feed_cut_by_the_transport_keeps_its_newest_complete_issues() {
+        let metadata = "x".repeat(200_000);
         let issue = |number: usize| {
             format!(
-                "<item><title>Issue {number}</title><description>{}</description></item>",
+                r#"<item><title>Issue {number}</title><content:encoded><![CDATA[<img src="/picture.jpg" data-attrs="{metadata}"><p>{}End of issue {number}.</p>]]></content:encoded></item>"#,
                 "Words of the issue. ".repeat(4000)
             )
         };
         let issues: String = (0..12).rev().map(issue).collect::<Vec<_>>().concat();
-        let letter =
-            format!("<rss><channel><title>The Tide Letter</title>{issues}</channel></rss>");
-        assert!(letter.len() > FEED_BYTES as usize);
+        let opening = format!(
+            "<rss><channel><title>The Tide Letter</title>{issues}<item><title>Cut here</title><description>"
+        );
+        let letter = format!(
+            "{opening}{}</description></item></channel></rss>",
+            "The rest of the issue. ".repeat(50_000)
+        );
         let mut runner = AppRunner::new(Feeds {
             loaded: true,
             view: View::Items,
@@ -6218,24 +6245,33 @@ mod tests {
         let asked = commands.iter().find_map(|command| match command {
             Command::Spawn {
                 task,
-                work: kobo_sdk::Task::Fetch { max_bytes, .. },
-            } => Some((*task, *max_bytes)),
+                work:
+                    kobo_sdk::Task::Fetch {
+                        max_bytes, headers, ..
+                    },
+            } => Some((*task, *max_bytes, headers.clone())),
             _ => None,
         });
-        let (task, ceiling) = asked.expect("the feed was asked for");
+        let (task, ceiling, headers) = asked.expect("the feed was asked for");
         assert_eq!(ceiling, super::FEED_FETCH_BYTES);
-        let commands = runner.task_outcome(task, TaskOutcome::Completed(letter.into_bytes()));
+        assert!(
+            headers
+                .iter()
+                .any(|header| header.name == super::PARTIAL_HEADER && header.value == "1"),
+            "a feed is asked for as an opening, not refused for being long"
+        );
+        assert!(opening.len() < ceiling as usize && letter.len() > ceiling as usize);
+        let mut prefix = letter.into_bytes();
+        prefix.truncate(ceiling as usize);
+        let commands = runner.task_outcome(task, TaskOutcome::Completed(prefix));
         let app = runner.app();
         assert_eq!(app.items[0].title, "Issue 11");
-        assert!(
-            (1..12).contains(&app.items.len()),
-            "{} issues were kept",
-            app.items.len()
-        );
-        assert!(
-            crate::whole::words(&app.items.last().unwrap().body) > 1000,
-            "the last issue kept is half of one"
-        );
+        assert_eq!(app.items.len(), 6);
+        let last = app.items.last().unwrap();
+        assert_eq!(last.title, "Issue 6");
+        assert!(last.html.ends_with("End of issue 6.</p>"));
+        assert!(last.html.contains(r#"src="/picture.jpg""#));
+        assert!(!last.html.contains("data-attrs"));
         assert!(!format!("{:?}", screen_of(&commands)).contains("larger than this can read"));
     }
 }

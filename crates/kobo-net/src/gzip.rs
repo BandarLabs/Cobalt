@@ -102,6 +102,69 @@ pub fn expand(body: &[u8], limit: u32) -> Result<Vec<u8>, TaskError> {
     })
 }
 
+/// Expands as much of one gzip member as fits in `limit` bytes.
+///
+/// This is [`expand`] for a caller that asked for the beginning of a document
+/// and never wanted the end of it. A feed, unlike a JSON reply or an archive,
+/// is written newest first and read from the front; its first half megabyte is
+/// the part a reader opens, and the remaining eight are last month.
+///
+/// The decompressor is asked for at most `limit` bytes and is allowed to stop
+/// mid-stream. Both the buffer-full status and the truncated-input status carry
+/// the bytes decoded before the stop, and that prefix is the answer. A stream
+/// that is genuinely malformed is still an error: a prefix made of nonsense is
+/// not a shorter article.
+///
+/// # Errors
+///
+/// [`TaskError::Unreachable`] when the bytes are not a gzip member this can
+/// begin to read.
+pub fn expand_prefix(body: &[u8], limit: u32) -> Result<Vec<u8>, TaskError> {
+    use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
+    let deflate = body
+        .get(header_length(body)?..)
+        .ok_or(TaskError::Unreachable)?;
+    let limit = limit as usize;
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut out = vec![0_u8; limit];
+    let mut decompressor = DecompressorOxide::new();
+    let mut at = 0_usize;
+    let mut written = 0_usize;
+    loop {
+        if written >= limit {
+            out.truncate(written);
+            return Ok(out);
+        }
+        let (status, consumed, produced) = decompress(
+            &mut decompressor,
+            &deflate[at..],
+            &mut out,
+            written,
+            inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+        );
+        at += consumed;
+        written += produced;
+        match status {
+            TINFLStatus::Done
+            | TINFLStatus::NeedsMoreInput
+            | TINFLStatus::FailedCannotMakeProgress => {
+                // The stream ended, the wire was cut before it did, or the
+                // decoder needs input that is not coming. Each is an opening.
+                out.truncate(written);
+                return Ok(out);
+            }
+            TINFLStatus::HasMoreOutput => {}
+            _ => return Err(TaskError::Unreachable),
+        }
+        if consumed == 0 && produced == 0 {
+            out.truncate(written);
+            return Ok(out);
+        }
+    }
+}
+
 /// How many bytes of `body` are header, and so where the deflate stream starts.
 ///
 /// Every length below comes off the wire, so every step is checked against the
@@ -198,6 +261,26 @@ mod prose_tests {
             expand(&member(&content, 0, &[]), 1024),
             Err(TaskError::TooLarge)
         );
+    }
+
+    #[test]
+    fn a_partial_read_gets_the_beginning_of_a_body_that_expands_past_the_ceiling() {
+        let content = b"<rss><channel><item>the opening the reader wanted".repeat(4000);
+        let prefix =
+            super::expand_prefix(&member(&content, 0, &[]), 4096).expect("a prefix of a gzip body");
+        assert_eq!(prefix.len(), 4096);
+        assert!(content.starts_with(&prefix));
+    }
+
+    #[test]
+    fn a_partial_read_gets_what_a_cut_gzip_stream_has_already_said() {
+        let content = b"<rss><channel><item>a whole first item</item>".repeat(200);
+        let whole = member(&content, 0, &[]);
+        // Cut inside the deflate stream, the way a transport ceiling does.
+        let cut = &whole[..whole.len() / 2];
+        let prefix = super::expand_prefix(cut, 64 * 1024).expect("a prefix of a cut stream");
+        assert!(!prefix.is_empty());
+        assert!(content.starts_with(&prefix));
     }
 
     #[test]
