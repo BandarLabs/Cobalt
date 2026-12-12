@@ -154,10 +154,18 @@ pub struct Picker {
 impl Picker {
     /// Asks for everything the page shows. Called each time it opens, so
     /// pictures sent since are there.
+    ///
+    /// The thumbnails are read again too. A computer can send a picture
+    /// under a name already on the shelf, and a thumbnail kept from before
+    /// showed the old picture while choosing it prepared the new one. Only
+    /// Cobalt's own is kept, since it is drawn here and nothing can replace
+    /// it.
     pub fn open(&mut self, context: &mut Context) {
         self.page = 0;
         self.listed = None;
         self.trouble = None;
+        self.thumbnails.retain(|name, _| name == COBALT);
+        self.unreadable.clear();
         // The choices first: answers come back in order, so the fit is
         // known before the first thumbnail is drawn for it.
         context.store().load(CHOICE);
@@ -541,6 +549,10 @@ impl Picker {
             context.store().save(CHOICE, COBALT);
             self.chosen = Some(COBALT.to_owned());
             self.turn_to_chosen();
+            // The fit and logo choices leave the page with it, so a page
+            // holds twice the tiles, and the ones that came into view need
+            // their pictures.
+            self.pump(context);
             return;
         }
         // A thumbnail on its way is dropped; it is read again afterwards.
@@ -945,5 +957,96 @@ mod tests {
         assert!(commands.contains("ShelfRemove"), "{commands}");
         assert!(commands.contains("sleep-picture-choice"), "{commands}");
         assert_eq!(picker.summary(), "Cobalt");
+    }
+
+    /// The names of the blobs the picker has asked the shelf to read.
+    fn reads(context: &mut Context) -> Vec<String> {
+        context
+            .take_commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfRead { name, .. }) => {
+                    Some(name)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Answers every read the picker asks for with `bytes`, until it asks
+    /// for nothing more, and gives back the names it read.
+    fn answer_reads(picker: &mut Picker, context: &mut Context, bytes: &[u8]) -> Vec<String> {
+        let mut read = Vec::new();
+        while let Some(name) = reads(context).pop() {
+            let size = u32::try_from(bytes.len()).unwrap();
+            picker.on_shelf(
+                context,
+                &StoreResult::ShelfRead {
+                    name: name.clone(),
+                    offset: 0,
+                    bytes: bytes.to_vec(),
+                    size,
+                },
+            );
+            read.push(name);
+        }
+        read
+    }
+
+    #[test]
+    fn a_picture_replaced_under_the_same_name_is_drawn_again_when_the_page_opens_again() {
+        let shelf = StoreResult::Shelf(vec![("picture-tree.png".to_owned(), 10)]);
+        let mut picker = Picker {
+            chosen: Some(COBALT.to_owned()),
+            ..Picker::default()
+        };
+        let mut context = Context::default();
+        picker.on_shelf(&mut context, &shelf);
+        assert_eq!(
+            answer_reads(&mut picker, &mut context, &png(40, 60, 0)),
+            ["picture-tree.png"]
+        );
+        let before = picker.thumbnails.get("picture-tree.png").copied();
+        assert!(before.is_some());
+        // A computer sends a new picture under the same name while Settings
+        // is open, and the owner comes back to the page to choose it. The
+        // old thumbnail would show a picture that is no longer there.
+        picker.open(&mut context);
+        let _ = context.take_commands();
+        picker.on_shelf(&mut context, &shelf);
+        assert_eq!(
+            answer_reads(&mut picker, &mut context, &png(40, 60, 255)),
+            ["picture-tree.png"]
+        );
+        let after = picker.thumbnails.get("picture-tree.png").copied();
+        assert!(after.is_some() && after != before);
+    }
+
+    #[test]
+    fn choosing_cobalt_asks_for_the_tiles_its_longer_first_page_brings_into_view() {
+        let mut picker = Picker {
+            chosen: Some("picture-a.png".to_owned()),
+            ..Picker::default()
+        };
+        let mut context = Context::default();
+        picker.on_shelf(
+            &mut context,
+            &StoreResult::Shelf(
+                ["a", "b", "c", "d"]
+                    .map(|name| (format!("picture-{name}.png"), 10))
+                    .to_vec(),
+            ),
+        );
+        // Under the fit and logo choices the first page holds three tiles.
+        assert_eq!(
+            answer_reads(&mut picker, &mut context, &png(40, 60, 0)),
+            ["picture-a.png", "picture-b.png"]
+        );
+        // Without them it holds six, and the three new ones need pictures.
+        assert!(picker.on_action(&mut context, action_id(&tile_action(COBALT))));
+        assert_eq!(
+            answer_reads(&mut picker, &mut context, &png(40, 60, 0)),
+            ["picture-c.png", "picture-d.png"]
+        );
     }
 }

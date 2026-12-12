@@ -783,6 +783,11 @@ struct Arxiv {
     /// The papers a subject's newest mailing announced, read from its "new"
     /// page. Their details are fetched from the API a batch at a time.
     announced: Vec<String>,
+    /// How many times the details of the announcement's first batch have
+    /// been asked for since the reader last asked. Zero while the
+    /// announcement itself is being fetched, which is how an empty answer
+    /// from the API is told apart from the announcement arriving.
+    first_details_asked: u8,
     /// The first paper of a batch that has just been added, so the listing
     /// opens on the page where the new papers start.
     reveal: Option<usize>,
@@ -1090,6 +1095,15 @@ const SAVED_NEXT: &str = "saved-next";
 const RETRY_KEPT: &str = "retry-kept";
 const RETRY_LISTING: &str = "retry-listing";
 
+/// What a listing that never arrived says, whether the network failed or
+/// arXiv kept answering with nothing.
+const UNREACHABLE: &str = "arXiv could not be reached. Check the connection and try again.";
+
+/// How many times the details of an announcement's first batch are asked
+/// for before the listing gives up and offers Try again. Each one is a
+/// request to arXiv's API, which asks its clients to keep them few.
+const FIRST_DETAILS_TRIES: u8 = 3;
+
 impl Arxiv {
     fn paper(&self) -> Option<&Paper> {
         self.open.and_then(|index| self.papers.get(index))
@@ -1111,6 +1125,7 @@ impl Arxiv {
             self.mailing_back = 0;
             self.listing_at = seconds();
             self.announced.clear();
+            self.first_details_asked = 0;
         }
         self.fetch_listing(context, query, offset);
     }
@@ -1149,6 +1164,9 @@ impl Arxiv {
                 )
             }
             _ if self.reads_announcement(&query) => {
+                if offset == 0 {
+                    self.first_details_asked = self.first_details_asked.saturating_add(1);
+                }
                 let batch: Vec<&str> = self
                     .announced
                     .iter()
@@ -2001,7 +2019,19 @@ impl Arxiv {
             .as_ref()
             .is_some_and(|query| self.reads_announcement(query));
         if announcing && !self.announced.is_empty() && self.papers.is_empty() && self.asked == 0 {
-            // The announcement is in hand; now the details of its first batch.
+            if self.trouble.is_some() {
+                return;
+            }
+            // The API can answer identifiers it has not indexed yet with
+            // nothing at all, so an empty first batch is asked for again, a
+            // few times and no more: asked without a bound, it was asked
+            // for as long as the listing stayed open.
+            if self.first_details_asked >= FIRST_DETAILS_TRIES {
+                self.trouble = Some(UNREACHABLE.to_owned());
+                return;
+            }
+            // The announcement is in hand, or its first batch came back
+            // empty; either way, the details of that batch.
             if let Some(query) = self.query.clone() {
                 self.fetch_listing(context, query, 0);
             }
@@ -2795,6 +2825,7 @@ impl KoboApp for Arxiv {
         if action == action_id(RETRY_LISTING) {
             if let Some(query) = self.query.clone() {
                 self.listing_page = 0;
+                self.first_details_asked = 0;
                 self.fetch_listing(context, query, self.asked);
             }
             self.show(context);
@@ -3310,7 +3341,7 @@ fn explain(error: TaskError, awaiting: Awaiting) -> String {
         // No network at all is the reader's to fix, not arXiv's, and the SDK
         // says so in the words every other application uses.
         (TaskError::Offline, _) => kobo_sdk::Failure::of(error).advice.to_owned(),
-        _ => "arXiv could not be reached. Check the connection and try again.".to_owned(),
+        _ => UNREACHABLE.to_owned(),
     }
 }
 
@@ -5451,6 +5482,48 @@ mod tests {
             "not in the announcement's order"
         );
         assert_eq!(runner.app().total, 3, "the total is the announcement's");
+    }
+
+    /// The API can answer a list of announced identifiers with nothing,
+    /// while its index catches up. Asking again is worth a try or two, but
+    /// not forever: each empty answer used to ask the same question again.
+    #[test]
+    fn announced_papers_whose_details_keep_coming_back_empty_end_in_the_error_state() {
+        let mut runner = AppRunner::new(Arxiv {
+            window: Window::Mailing,
+            ..Arxiv::default()
+        });
+        runner.start();
+        let _ = runner.action(action_id("subject-0"));
+        let html = "<h3>New submissions (showing 1 of 1 entries)</h3>\
+            <a href =\"/abs/2612.00001\">arXiv:2612.00001</a>";
+        let ids = runner.app().task.expect("no announcement in flight").0;
+        let mut commands =
+            runner.task_outcome(ids, TaskOutcome::Completed(html.as_bytes().to_vec()));
+        let mut asked = 0;
+        while let Some(url) = fetched_url(&commands) {
+            assert!(url.contains("id_list=2612.00001&"), "{url}");
+            asked += 1;
+            assert!(asked <= 10, "the details were asked for without end");
+            let details = runner.app().task.expect("no details in flight").0;
+            commands = runner.task_outcome(details, TaskOutcome::Completed(atom_batch(0, 0, 0)));
+        }
+        assert!(asked > 1, "an empty answer was not asked again");
+        assert!(runner.app().task.is_none());
+        let context = runner.context();
+        let rendered = format!("{:?}", runner.app().listing(&context));
+        assert!(rendered.contains("Try again"), "{rendered}");
+        assert!(!rendered.contains("No papers found"), "{rendered}");
+        // Try again starts a fresh round of asking.
+        let commands = runner.action(action_id(super::RETRY_LISTING));
+        let url = fetched_url(&commands).expect("Try again asked for nothing");
+        assert!(url.contains("id_list=2612.00001&"), "{url}");
+        let details = runner.app().task.expect("no details in flight").0;
+        let commands = runner.task_outcome(details, TaskOutcome::Completed(atom_batch(0, 0, 0)));
+        assert!(
+            fetched_url(&commands).is_some(),
+            "Try again had no tries of its own"
+        );
     }
 
     /// A search has no announcement page, so its latest mailing is a
