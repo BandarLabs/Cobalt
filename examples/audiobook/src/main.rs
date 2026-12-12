@@ -3,14 +3,16 @@
 //! is kept; and the studio that makes a new one from a topic.
 
 mod pipeline;
+mod server;
 
 use kobo_sdk::audio::{span, AudioMetadata, AudioPlayer};
+use kobo_sdk::credentials::{CredentialEvent, CredentialSetup};
 use kobo_sdk::keyboard::{TextEntry, Typing};
 use kobo_sdk::{
     action_id, typographic_cover, AudioEntry, BannerLevel, Context, DeviceError, DeviceRequest,
-    DeviceResult, Failure, Glyph, Heartbeat, KoboApp, LogLevel, PictureHandle, RowLead, Screen,
-    ScreenBuilder, ShelfDownload, ShelfProgress, ShelfUpload, StandardState, StoreResult, TaskId,
-    TaskOutcome,
+    DeviceResult, Failure, FieldKind, Glyph, Heartbeat, KoboApp, LogLevel, PictureHandle, RowLead,
+    Screen, ScreenBuilder, ShelfDownload, ShelfProgress, ShelfUpload, StandardState, StoreResult,
+    TaskId, TaskOutcome,
 };
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -36,6 +38,31 @@ const LIBRARY_BACK: &str = "library-back";
 const LIBRARY_NEXT: &str = "library-next";
 /// The row at the head of the library that returns to the book playing.
 const NOW_PLAYING: &str = "now-playing";
+/// The row at the head of the library that opens the server's shelf.
+const SERVER_SHELF: &str = "server-shelf";
+/// Where the computer writes the Audiobookshelf address, as the app reads it.
+const SERVER: &str = "server";
+/// Where the server's books that are on the reader are listed.
+const SAVED_KEY: &str = "server-books";
+/// Asks the server for its shelf again.
+const REFRESH: &str = "server-refresh";
+/// Opens the server address field.
+const SERVER_ADDRESS: &str = "server-address";
+/// Asks the computer for a server address once more.
+const CHECK_AGAIN: &str = "check-again";
+/// Keeps the key that is already on the reader.
+const USE_SAVED_KEY: &str = "saved-key";
+/// Writes the address the owner typed.
+/// Stops the book being copied off the server.
+const CANCEL_DOWNLOAD: &str = "cancel-download";
+/// Opens the account flow from a shelf that would not answer.
+const SIGN_IN: &str = "sign-in";
+/// The fix for every account problem, said where the owner will read it.
+const ACCOUNT_FIX: &str = "Run kobo connect audiobook on your computer.";
+/// What the connect screen says when the computer has written no server.
+const NO_SERVER_YET: &str = "No server has arrived from the computer yet.";
+/// The two steps of connecting, named on the screen that asks for each.
+const SERVER_STEPS: [&str; 2] = ["Address", "Key"];
 /// What the library says when the listing stopped short.
 const TRUNCATED: &str = "Only the first two thousand audiobooks are listed.";
 /// Opens a book that would not play once more, after it has been copied
@@ -149,6 +176,10 @@ enum Stage {
     /// the composer, because a book is worth more than the next one.
     #[default]
     Library,
+    /// The books on an Audiobookshelf server, and the way to connect one.
+    Server,
+    /// A book being copied off the server.
+    Download,
     Compose,
     /// Account setup is checked before the first paid request, so a
     /// missing key is reported before anything is spent.
@@ -178,6 +209,36 @@ enum Keeping {
     /// The shelf refused a part. The book still finishes from memory; only
     /// a restart in the middle of it would pay for those parts again.
     Refused,
+}
+
+/// What the last look for a server address written by the computer found.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum ServerCheck {
+    /// No look yet, or a fresh one under way.
+    #[default]
+    Unchecked,
+    /// A look found no address; the banner says so and carries Check again.
+    FoundNothing,
+}
+
+/// A book being copied off the server, a piece at a time.
+///
+/// The detail of the book is read first, because it is what says which files
+/// the book is made of and how large they are; without that a download has
+/// no end to look for. `written` is how far into the current part the card
+/// has been written, `done` how much of the book in all, and `asked` how
+/// large the piece in flight was, so a short answer is recognised as the end
+/// of a part even when the server over-reported its size.
+struct Download {
+    book: server::Book,
+    index: usize,
+    written: u32,
+    done: u64,
+    total: u64,
+    asked: u32,
+    task: Option<TaskId>,
+    /// Reading the book's detail, before any of its audio.
+    detail: bool,
 }
 
 #[derive(Default)]
@@ -259,6 +320,41 @@ struct Audiobook {
     /// The player is put away for it: play, skip and volume can do nothing
     /// for a file that will not decode.
     unplayable: Option<DeviceError>,
+    /// Where the Audiobookshelf server is, as the computer wrote it.
+    server: Option<String>,
+    /// The library to read on that server, found from its libraries.
+    remote_library: Option<String>,
+    /// The server's books, once a page of them has arrived.
+    remote: Option<Vec<server::Book>>,
+    /// How many books the server's library holds in all.
+    remote_total: u64,
+    /// The server's shelf, laid out in pages like the library.
+    remote_pages: Vec<Vec<usize>>,
+    remote_page: usize,
+    /// The request for the server's libraries, while it is out.
+    libraries_task: Option<TaskId>,
+    /// The request for a page of the server's shelf, while it is out.
+    remote_task: Option<TaskId>,
+    /// Why the server's shelf could not be read, said over what is on it.
+    remote_problem: Option<String>,
+    /// Whether that problem is the account rather than the network, which is
+    /// the one an owner can fix by running one command.
+    account_problem: bool,
+    /// The book being copied off the server.
+    download: Option<Download>,
+    /// Which of the server's books are already on the reader.
+    saved_books: Vec<server::Saved>,
+    /// The server address and key, while the owner is setting them up here.
+    account: Option<CredentialSetup>,
+    /// The address being typed on the runtime's keyboard.
+    address: TextEntry,
+    /// The address shown in the field, kept between tries so a typing slip is
+    /// mended rather than typed again.
+    draft: String,
+    /// Why the address in the field was refused, said under the field.
+    address_error: Option<String>,
+    /// What the last look for a server written by the computer found.
+    server_check: ServerCheck,
 }
 
 impl Audiobook {
@@ -321,6 +417,8 @@ impl Audiobook {
                     .primary_button(CREATE, "Create")
                     .build()
             }
+            Stage::Server => self.server_screen(),
+            Stage::Download => self.download_screen(),
             Stage::Player if self.unplayable.is_some() => self.unplayable_screen(),
             Stage::Player => self.player.as_ref().map_or_else(
                 || {
@@ -526,7 +624,10 @@ impl Audiobook {
             };
             return screen
                 .primary_button(NEW, "Create an audiobook")
-                .button(SAMPLE, "Play the sample")
+                .buttons([
+                    (SAMPLE, "Play the sample"),
+                    (SERVER_SHELF, "From Audiobookshelf"),
+                ])
                 .build();
         }
         // The bottom of the panel is spent on page turns, so the way to the
@@ -580,8 +681,8 @@ impl Audiobook {
     }
 
     /// Everything the library shows above its rows: a note when the listing
-    /// stopped short, and the book playing, which is one tap from wherever
-    /// the listener wandered to.
+    /// stopped short, the book playing, which is one tap from wherever the
+    /// listener wandered to, and the server's shelf.
     fn library_head(&self, screen: ScreenBuilder) -> ScreenBuilder {
         let mut screen = screen;
         if self.truncated {
@@ -593,7 +694,28 @@ impl Audiobook {
         if self.playing_shown().is_none() {
             screen = self.now_playing(screen);
         }
-        screen
+        self.server_row(screen)
+    }
+
+    /// The way to the server's shelf, with what is behind it.
+    ///
+    /// It is a row of its own rather than a second action in the top bar,
+    /// because the top bar already spends its one action on Create, and a
+    /// shelf of its own is what the server is: books that are not on this
+    /// reader until they are copied onto it.
+    fn server_row(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        let state = match (&self.server, self.saved_books.len()) {
+            (None, _) => "Not connected yet".to_owned(),
+            (Some(_), 0) => "Download books onto this reader".to_owned(),
+            (Some(_), 1) => "1 book on this reader".to_owned(),
+            (Some(_), count) => format!("{count} books on this reader"),
+        };
+        screen.section("Audiobookshelf").rows([(
+            SERVER_SHELF,
+            "Your server".to_owned(),
+            state,
+            RowLead::from(Glyph::Globe),
+        )])
     }
 
     /// The book playing, as a row of its own under its own heading.
@@ -799,7 +921,7 @@ impl Audiobook {
         if self.truncated {
             placed = placed.banner(BannerLevel::Info, TRUNCATED);
         }
-        let placed = self.now_playing(placed).build();
+        let placed = self.server_row(self.now_playing(placed)).build();
         let pages =
             context.paginate_rows_under(&measured, false, kobo_sdk::Position::AtTheFoot, &placed);
         self.pages = pages
@@ -1171,9 +1293,24 @@ impl Audiobook {
                     u8::try_from(percent).unwrap_or(85),
                 )
             }
+            Stage::Download => {
+                let Some(download) = &self.download else {
+                    return ("Copying from your server".to_owned(), 0);
+                };
+                let parts = download.book.parts.len().max(1);
+                let percent = download.done.saturating_mul(100) / download.total.max(1);
+                (
+                    format!(
+                        "Copying part {} of {parts}",
+                        (download.index + 1).min(parts)
+                    ),
+                    u8::try_from(percent.min(99)).unwrap_or(99),
+                )
+            }
             Stage::Package => ("Packaging Kobo audiobook".to_owned(), 88),
             Stage::Save => ("Saving audiobook".to_owned(), 94),
             Stage::Library
+            | Stage::Server
             | Stage::Compose
             | Stage::Keys
             | Stage::Confirm
@@ -1359,6 +1496,10 @@ impl Audiobook {
         if action == action_id(NEW) {
             self.stage = Stage::Compose;
             self.show(context);
+            return;
+        }
+        if action == action_id(SERVER_SHELF) {
+            self.open_server(context);
             return;
         }
         if action == action_id(LIBRARY_BACK) {
@@ -1577,6 +1718,726 @@ impl Audiobook {
         self.retryable = false;
         self.trouble = Some((state, error.into()));
     }
+
+    // ---- The server's shelf ----
+
+    /// The shelf on an Audiobookshelf server, or the way to connect one.
+    ///
+    /// Reached from the library's first row. The server is read over the
+    /// runtime's own network with the account key it keeps, so nothing here
+    /// holds a token, and a book is copied onto the reader before it plays.
+    fn server_screen(&self) -> Screen {
+        if let Some(account) = &self.account {
+            if account.is_open() {
+                return account.screen("Audiobooks");
+            }
+        }
+        if self.address.is_open() {
+            return ScreenBuilder::new("audiobook-server")
+                .top_bar("Connect Audiobookshelf")
+                .owns_back(true)
+                .text_entry(&self.address, "Audiobookshelf server address", "Next")
+                .build();
+        }
+        if self.server.is_none() {
+            return self.connect_screen();
+        }
+        self.shelf_screen()
+    }
+
+    /// Where the server is, and the command that connects it from a computer.
+    ///
+    /// The same shape as every other account app's first step: the command
+    /// first, then Check again directly under it, then the field for an
+    /// owner who would rather type the address on the reader.
+    fn connect_screen(&self) -> Screen {
+        let mut screen = ScreenBuilder::new("audiobook-server").top_bar("Connect Audiobookshelf");
+        if self.server_check == ServerCheck::FoundNothing {
+            // Nothing has gone wrong: the computer simply has not run the
+            // command yet, so this is said plainly rather than as a fault.
+            screen = screen
+                .banner(BannerLevel::Info, NO_SERVER_YET)
+                .banner_action(CHECK_AGAIN, "Check again");
+        }
+        screen = screen
+            .steps(0, 2, SERVER_STEPS)
+            .secondary("Run this on your computer, or type your server below.")
+            .command("kobo connect audiobook");
+        if self.server_check == ServerCheck::Unchecked {
+            screen = screen.primary_button(CHECK_AGAIN, "Check again");
+        }
+        screen = screen
+            .field(SERVER_ADDRESS, &self.draft, "https://audiobooks.example")
+            .field_label("Server address")
+            .field_kind(FieldKind::Address);
+        if let Some(error) = &self.address_error {
+            screen = screen.field_error(error);
+        } else {
+            screen =
+                screen.field_hint("The address you open Audiobookshelf at, starting with https://");
+        }
+        screen
+            .button(USE_SAVED_KEY, "Use saved key")
+            .owns_back(true)
+            .build()
+    }
+
+    /// The books on the server, one page of them at a time.
+    fn shelf_screen(&self) -> Screen {
+        let mut screen = ScreenBuilder::new("audiobook-server-shelf")
+            .top_bar("Audiobookshelf")
+            .top_bar_action(REFRESH, "Refresh")
+            .owns_back(true);
+        if let Some(problem) = &self.remote_problem {
+            screen = screen.banner(BannerLevel::Attention, problem);
+            if self.account_problem {
+                return screen.button(SIGN_IN, "Sign in again").build();
+            }
+        }
+        let Some(books) = self.remote.as_ref() else {
+            // A book copied onto the reader is on the reader: with the radio
+            // off, or with the server out of reach, the shelf still lists
+            // what was copied and still plays it.
+            if !self.saved_books.is_empty() {
+                let rows = self
+                    .saved_books
+                    .iter()
+                    .map(|saved| {
+                        (
+                            saved_action(&saved.id),
+                            saved.title.clone(),
+                            if saved.author.is_empty() {
+                                "On this reader".to_owned()
+                            } else {
+                                format!("{} · On this reader", saved.author)
+                            },
+                            RowLead::from(Glyph::Check),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                return screen.rows(rows).build();
+            }
+            return screen.activity("Opening your shelf", None).build();
+        };
+        if books.is_empty() {
+            return screen
+                .empty_state(if self.remote_problem.is_some() {
+                    "Refresh to look again."
+                } else {
+                    "The Audiobookshelf library has no audiobooks in it yet."
+                })
+                .build();
+        }
+        let showing = self
+            .remote_pages
+            .get(self.remote_page)
+            .map_or(&[][..], Vec::as_slice);
+        let rows = showing
+            .iter()
+            .filter_map(|index| books.get(*index).map(|book| (*index, book)))
+            .map(|(index, book)| {
+                let saved = self.saved_of(&book.id).is_some();
+                (
+                    remote_action(index),
+                    book.title.clone(),
+                    self.remote_status(book),
+                    RowLead::from(if saved { Glyph::Check } else { Glyph::Download }),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut turning = screen.rows(rows).page_turns(LIBRARY_BACK, LIBRARY_NEXT);
+        if self.remote_pages.len() > 1 {
+            turning = turning.page_position(
+                u16::try_from(self.remote_page + 1).unwrap_or(u16::MAX),
+                u16::try_from(self.remote_pages.len()).unwrap_or(u16::MAX),
+            );
+        }
+        turning.build()
+    }
+
+    /// A book being copied off the server, and how much of it is on the card.
+    fn download_screen(&self) -> Screen {
+        let Some(download) = &self.download else {
+            return ScreenBuilder::new("audiobook-download-missing")
+                .top_bar("Audiobookshelf")
+                .error_state("The download was lost.")
+                .build();
+        };
+        let percent = if download.total == 0 {
+            0
+        } else {
+            u8::try_from(download.done.saturating_mul(100) / download.total).unwrap_or(99)
+        };
+        let parts = download.book.parts.len().max(1);
+        ScreenBuilder::new("audiobook-download")
+            .top_bar("Copying from Audiobookshelf")
+            .heading(&download.book.title)
+            .activity(
+                format!("Part {} of {parts}", (download.index + 1).min(parts)),
+                Some(percent),
+            )
+            .transfer("Saved to this reader", download.done, Some(download.total))
+            .cancellable(CANCEL_DOWNLOAD, "Cancel")
+            .owns_back(true)
+            .build()
+    }
+
+    /// What a server book's row says under its title.
+    fn remote_status(&self, book: &server::Book) -> String {
+        let place = self.place_of(&remote_place_id(&book.id));
+        let state = match place {
+            Some(place) if place.finished => "Finished".to_owned(),
+            Some(place) if place.position_ms > 0 && place.duration_ms > 0 => format!(
+                "{} left",
+                span(place.duration_ms.saturating_sub(place.position_ms))
+            ),
+            _ if self.saved_of(&book.id).is_some() => {
+                let length = book.length();
+                if length.is_empty() {
+                    "On this reader".to_owned()
+                } else {
+                    format!("On this reader · {length}")
+                }
+            }
+            _ => {
+                let length = book.length();
+                if length.is_empty() {
+                    "Download".to_owned()
+                } else {
+                    format!("{length} · Download")
+                }
+            }
+        };
+        if book.author.is_empty() {
+            state
+        } else {
+            format!("{} · {state}", book.author)
+        }
+    }
+
+    fn saved_of(&self, id: &str) -> Option<&server::Saved> {
+        self.saved_books.iter().find(|book| book.id == id)
+    }
+
+    /// Opens the server's shelf from the library.
+    fn open_server(&mut self, context: &mut Context) {
+        self.stage = Stage::Server;
+        self.address_error = None;
+        self.remote_problem = None;
+        self.account_problem = false;
+        if self.server.is_none() {
+            self.server_check = ServerCheck::Unchecked;
+            context.store().load(SERVER);
+        } else if self.remote.is_none() && self.libraries_task.is_none() {
+            self.fetch_libraries(context);
+        }
+        self.show(context);
+    }
+
+    /// Asks the server which libraries the account can see, which is also the
+    /// first request that proves the key.
+    fn fetch_libraries(&mut self, context: &mut Context) {
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        self.remote_problem = None;
+        self.account_problem = false;
+        self.libraries_task = context.spawn_retrying(server::get(
+            format!("{server}/api/libraries"),
+            0,
+            server::MAX_JSON,
+        ));
+        if self.libraries_task.is_none() {
+            self.remote_problem = Some("The reader is busy. Try Refresh again.".to_owned());
+        }
+    }
+
+    /// Asks for the first page of the library found.
+    fn fetch_page(&mut self, context: &mut Context) {
+        let (Some(server), Some(library)) = (self.server.clone(), self.remote_library.clone())
+        else {
+            return;
+        };
+        self.remote_problem = None;
+        self.account_problem = false;
+        self.remote_task = context.spawn_retrying(server::get(
+            server::items_url(&server, &library),
+            0,
+            server::MAX_JSON,
+        ));
+        if self.remote_task.is_none() {
+            self.remote_problem = Some("The reader is busy. Try Refresh again.".to_owned());
+        }
+    }
+
+    /// Why the server would not answer, in the words of whatever failed.
+    fn remote_failure(&mut self, error: kobo_sdk::TaskError) {
+        self.account_problem = matches!(
+            error,
+            kobo_sdk::TaskError::NoCredential | kobo_sdk::TaskError::Unauthorized
+        );
+        self.remote_problem = Some(if self.account_problem {
+            format!("The server would not accept the key on this reader. {ACCOUNT_FIX}")
+        } else {
+            match error {
+                kobo_sdk::TaskError::Offline => "This reader is not on Wi-Fi.".to_owned(),
+                kobo_sdk::TaskError::Unreachable => {
+                    "The server did not answer. Check that it is running and that this reader \
+                     can reach it."
+                        .to_owned()
+                }
+                kobo_sdk::TaskError::TimedOut => "The server took too long to answer.".to_owned(),
+                _ => "The shelf could not be read.".to_owned(),
+            }
+        });
+    }
+
+    /// Lays the server's shelf out in pages, as the library is laid out.
+    fn repage_remote(&mut self, context: &Context) {
+        let rows = self.remote.as_ref().map_or_else(Vec::new, |books| {
+            books
+                .iter()
+                .map(|book| (book.title.clone(), self.remote_status(book)))
+                .collect::<Vec<_>>()
+        });
+        let measured = rows
+            .iter()
+            .map(|(title, status)| (title.as_str(), status.as_str()))
+            .collect::<Vec<_>>();
+        self.remote_pages = context.paginate_rows(&measured, false);
+        self.remote_page = self
+            .remote_page
+            .min(self.remote_pages.len().saturating_sub(1));
+    }
+
+    /// A tap on a book on the server: play what is already here, or copy it.
+    fn open_remote(&mut self, context: &mut Context, index: usize) {
+        let Some(book) = self
+            .remote
+            .as_ref()
+            .and_then(|books| books.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if self.saved_of(&book.id).is_some() {
+            self.play_saved(context, &book.id);
+            return;
+        }
+        self.start_download(context, book);
+    }
+
+    /// Begins copying a book: first its detail, which says which files it is
+    /// made of and how large each is.
+    fn start_download(&mut self, context: &mut Context, book: server::Book) {
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        let task = context.spawn_retrying(server::get(
+            server::item_url(&server, &book.id),
+            0,
+            server::MAX_JSON,
+        ));
+        let Some(task) = task else {
+            self.remote_problem = Some("The reader is busy. Try again.".to_owned());
+            self.show(context);
+            return;
+        };
+        self.download = Some(Download {
+            book,
+            index: 0,
+            written: 0,
+            done: 0,
+            total: 0,
+            asked: 0,
+            task: Some(task),
+            detail: true,
+        });
+        self.stage = Stage::Download;
+        self.show(context);
+    }
+
+    /// Asks for the next piece of the part being copied.
+    fn ask_chunk(&mut self, context: &mut Context) {
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        let Some(download) = self.download.as_mut() else {
+            return;
+        };
+        let Some(part) = download.book.parts.get(download.index).cloned() else {
+            return;
+        };
+        let offset = download.written;
+        let remaining = part.bytes.saturating_sub(u64::from(offset));
+        let asked = u32::try_from(remaining.min(u64::from(server::CHUNK))).unwrap_or(server::CHUNK);
+        download.asked = asked;
+        download.task = context.spawn_retrying(server::get(
+            server::file_url(&server, &download.book.id, &part.ino),
+            offset,
+            asked,
+        ));
+    }
+
+    /// Feeds one answer from the server to the download in flight.
+    fn download_answer(&mut self, context: &mut Context, outcome: TaskOutcome) {
+        let Some(download) = self.download.as_mut() else {
+            return;
+        };
+        download.task = None;
+        match outcome {
+            TaskOutcome::Completed(bytes) => {
+                if download.detail {
+                    let text = String::from_utf8_lossy(&bytes);
+                    let Some(book) = server::parse_item(&text) else {
+                        self.fail_download(
+                            context,
+                            "The server did not describe this book in a way this reader could read.",
+                        );
+                        return;
+                    };
+                    if book.parts.iter().any(|part| part.bytes == 0) {
+                        self.fail_download(
+                            context,
+                            "The server did not say how large this book is, so the reader \
+                             cannot tell when it has all of it.",
+                        );
+                        return;
+                    }
+                    let total = book.weight();
+                    let detail = self.download.as_mut().expect("the download in flight");
+                    detail.book = book;
+                    detail.detail = false;
+                    detail.total = total;
+                    self.ask_chunk(context);
+                    self.show(context);
+                    return;
+                }
+                let (Some(part), asked) = (
+                    download.book.parts.get(download.index).cloned(),
+                    download.asked,
+                ) else {
+                    return;
+                };
+                let offset = download.written;
+                let length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+                // A short answer is the end of a part even when the server
+                // over-reported its size; the sizes it gives are what the
+                // progress line counts, not what decides the last write.
+                let last = length < asked
+                    || u64::from(offset).saturating_add(u64::from(length)) >= part.bytes;
+                if bytes.is_empty() && offset > 0 {
+                    self.fail_download(context, "The server sent no more of this book.");
+                    return;
+                }
+                if let Some(download) = self.download.as_mut() {
+                    download.asked = length;
+                }
+                context
+                    .shelf()
+                    .write(part.name.clone(), offset, bytes, last);
+                self.show(context);
+            }
+            TaskOutcome::Failed(error) => {
+                let message = match error {
+                    kobo_sdk::TaskError::NoCredential | kobo_sdk::TaskError::Unauthorized => {
+                        format!("The server would not accept the key on this reader. {ACCOUNT_FIX}")
+                    }
+                    kobo_sdk::TaskError::Offline => "This reader is not on Wi-Fi.".to_owned(),
+                    kobo_sdk::TaskError::TooLarge => {
+                        "The server answered with more than this reader asked for.".to_owned()
+                    }
+                    kobo_sdk::TaskError::NotFound => {
+                        "A file of this book is no longer on the server.".to_owned()
+                    }
+                    _ => "The server stopped answering part way through.".to_owned(),
+                };
+                self.fail_download(context, &message);
+            }
+            TaskOutcome::Cancelled => self.cancel_download(context),
+        }
+    }
+
+    /// Feeds one store answer to the download in flight. Returns whether the
+    /// answer was the download's.
+    fn download_store(&mut self, context: &mut Context, result: &StoreResult) -> bool {
+        let Some(mut download) = self.download.take() else {
+            return false;
+        };
+        match result {
+            StoreResult::ShelfWritten { name, size } => {
+                let Some(part) = download.book.parts.get(download.index).cloned() else {
+                    self.download = Some(download);
+                    return false;
+                };
+                if name != &part.name {
+                    self.download = Some(download);
+                    return false;
+                }
+                download.done += u64::from(size.saturating_sub(download.written));
+                download.written = *size;
+                if u64::from(*size) >= part.bytes {
+                    download.index += 1;
+                    download.written = 0;
+                }
+                if download.index >= download.book.parts.len() {
+                    self.finish_download(context, &download);
+                    return true;
+                }
+                self.download = Some(download);
+                self.ask_chunk(context);
+                self.show(context);
+                true
+            }
+            StoreResult::Denied(error) => {
+                self.download = Some(download);
+                self.fail_download(context, &store_words(*error));
+                true
+            }
+            _ => {
+                self.download = Some(download);
+                false
+            }
+        }
+    }
+
+    /// The book is on the card: it is remembered, and it plays.
+    fn finish_download(&mut self, context: &mut Context, download: &Download) {
+        let names = download
+            .book
+            .parts
+            .iter()
+            .map(|part| part.name.clone())
+            .collect::<Vec<_>>();
+        self.saved_books.retain(|book| book.id != download.book.id);
+        self.saved_books.push(server::Saved {
+            id: download.book.id.clone(),
+            title: download.book.title.clone(),
+            author: download.book.author.clone(),
+            names,
+        });
+        context
+            .store()
+            .save(SAVED_KEY, server::write_saved(&self.saved_books));
+        self.stage = Stage::Server;
+        self.remote_problem = None;
+        self.play_saved(context, &download.book.id);
+    }
+
+    /// Plays a book that is on the reader, part after part.
+    fn play_saved(&mut self, context: &mut Context, id: &str) {
+        let Some(saved) = self.saved_of(id).cloned() else {
+            return;
+        };
+        let place_id = remote_place_id(&saved.id);
+        let place = self.place_of(&place_id).cloned().unwrap_or_default();
+        let mut player = AudioPlayer::shelf_parts(saved.title.clone(), saved.names.clone())
+            .metadata(AudioMetadata::new(&saved.title).author(saved.author.clone()))
+            .owns_back(true)
+            .keep_title();
+        if place.speed_percent > 0 {
+            player = player.speed(place.speed_percent);
+        }
+        if !place.finished && place.position_ms > 0 {
+            let since = now_secs().saturating_sub(place.last_played);
+            player = player.resuming_at(Duration::from_millis(u64::from(resume_from(
+                place.position_ms,
+                Duration::from_secs(since),
+            ))));
+        }
+        let author = (!saved.author.is_empty()).then_some(saved.author.as_str());
+        player.set_cover(context.put_picture(
+            PictureHandle(1),
+            COVER_WIDTH,
+            COVER_HEIGHT,
+            typographic_cover(&saved.title, author, COVER_WIDTH, COVER_HEIGHT),
+        ));
+        self.open_player(context, player, place_id);
+        self.show(context);
+    }
+
+    /// Stops a download. The part written so far is unpublished, so nothing
+    /// half a book can be opened, and beginning again at zero discards it.
+    fn cancel_download(&mut self, context: &mut Context) {
+        if let Some(download) = self.download.take() {
+            if let Some(task) = download.task {
+                context.cancel(task);
+            }
+        }
+        self.stage = Stage::Server;
+        self.remote_problem = Some(
+            "The download was stopped. Nothing half-copied can be opened, so tap the book \
+             again to start over."
+                .to_owned(),
+        );
+        self.account_problem = false;
+        self.show(context);
+    }
+
+    fn fail_download(&mut self, context: &mut Context, message: &str) {
+        if let Some(download) = self.download.take() {
+            if let Some(task) = download.task {
+                context.cancel(task);
+            }
+        }
+        self.stage = Stage::Server;
+        self.account_problem = false;
+        self.remote_problem = Some(message.to_owned());
+        self.show(context);
+    }
+
+    /// The server address as it is saved, or why it cannot be.
+    fn typed_address(&self) -> Result<String, String> {
+        let typed = self.draft.trim().trim_end_matches('/');
+        if typed.is_empty() {
+            return Err("Type the address you open Audiobookshelf at.".to_owned());
+        }
+        let server = if typed.contains("://") {
+            typed.to_owned()
+        } else {
+            format!("https://{typed}")
+        };
+        if !server.starts_with("https://") || !valid_server(&server) {
+            return Err(
+                "Check the address. It should look like https://audiobooks.example.".to_owned(),
+            );
+        }
+        Ok(server)
+    }
+
+    /// Keeps the address and moves to the key, which the runtime collects.
+    fn submit_address(&mut self, context: &mut Context) {
+        let server = match self.typed_address() {
+            Ok(server) => server,
+            Err(problem) => {
+                self.address_error = Some(problem);
+                self.show(context);
+                return;
+            }
+        };
+        self.address_error = None;
+        self.address.close();
+        self.draft.clone_from(&server);
+        self.server = Some(server.clone());
+        context.store().save(SERVER, server.into_bytes());
+        self.start_account(context);
+    }
+
+    /// Opens the account flow: the address is bound, and the runtime asks for
+    /// the key on its own keyboard so the app never sees it.
+    fn start_account(&mut self, context: &mut Context) {
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        let mut account = account();
+        if account.bind_server(&server).is_err() {
+            self.address_error = Some(
+                "Check the address. It should look like https://audiobooks.example.".to_owned(),
+            );
+            self.show(context);
+            return;
+        }
+        account.open();
+        self.account = Some(account);
+        self.show(context);
+    }
+
+    /// What the server screen does with a tap. Returns whether it was the
+    /// server screen's.
+    fn server_actions(&mut self, context: &mut Context, action: kobo_sdk::ActionId) -> bool {
+        if self.stage == Stage::Download {
+            if action == action_id(CANCEL_DOWNLOAD) || action == kobo_sdk::ActionId::BACK {
+                self.cancel_download(context);
+            }
+            return true;
+        }
+        if self.stage != Stage::Server {
+            return false;
+        }
+        // A book already copied onto the reader opens from the copy, which is
+        // the only way it can open with the server out of reach.
+        let mut copied = None;
+        for saved in &self.saved_books {
+            if action == action_id(&saved_action(&saved.id)) {
+                copied = Some(saved.id.clone());
+                break;
+            }
+        }
+        if let Some(id) = copied {
+            self.play_saved(context, &id);
+            return true;
+        }
+        if self.address.is_open() {
+            if let Some(typing) = self.address.handle(action) {
+                if let Typing::Submitted(address) = typing {
+                    self.draft = address;
+                    self.submit_address(context);
+                } else {
+                    self.show(context);
+                }
+                return true;
+            }
+            if action == kobo_sdk::ActionId::BACK {
+                self.address.close();
+                self.show(context);
+                return true;
+            }
+        }
+        if action == kobo_sdk::ActionId::BACK || action == action_id(SHELF) {
+            self.open_library(context);
+            return true;
+        }
+        if action == action_id(SERVER_ADDRESS) {
+            // An empty field opens with the scheme in it, so the owner types
+            // only what is theirs.
+            self.address.open_with(&self.draft);
+            self.show(context);
+            return true;
+        }
+        if action == action_id(CHECK_AGAIN) {
+            self.server_check = ServerCheck::Unchecked;
+            context.store().load(SERVER);
+            self.show(context);
+            return true;
+        }
+        if action == action_id(USE_SAVED_KEY) {
+            self.submit_address(context);
+            return true;
+        }
+        if action == action_id(SIGN_IN) {
+            self.start_account(context);
+            return true;
+        }
+        if action == action_id(REFRESH) {
+            self.remote = None;
+            self.fetch_libraries(context);
+            self.show(context);
+            return true;
+        }
+        if action == action_id(LIBRARY_BACK) {
+            self.remote_page = self.remote_page.saturating_sub(1);
+            self.show(context);
+            return true;
+        }
+        if action == action_id(LIBRARY_NEXT) {
+            self.remote_page =
+                (self.remote_page + 1).min(self.remote_pages.len().saturating_sub(1));
+            self.show(context);
+            return true;
+        }
+        for index in self
+            .remote_pages
+            .get(self.remote_page)
+            .cloned()
+            .unwrap_or_default()
+        {
+            if action == action_id(&remote_action(index)) {
+                self.open_remote(context, index);
+                return true;
+            }
+        }
+        true
+    }
 }
 
 impl KoboApp for Audiobook {
@@ -1584,10 +2445,25 @@ impl KoboApp for Audiobook {
         context.store().load(LIBRARY_KEY);
         context.store().load(PLACES_KEY);
         context.store().load(CHECKPOINT_KEY);
+        context.store().load(SAVED_KEY);
+        context.store().load(SERVER);
         context.device().list_audio();
         self.show(context);
     }
 
+    /// Coming back to the front is when a server written by the computer
+    /// arrives, so the address is read again and the key re-checked.
+    fn on_resume(&mut self, context: &mut Context) {
+        if let Some(account) = self.account.as_mut() {
+            account.recheck(context);
+        }
+        context.store().load(SERVER);
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one event, answered in the order the screens need it"
+    )]
     fn on_action(&mut self, context: &mut Context, action: kobo_sdk::ActionId) {
         if self.stage == Stage::Compose && self.entry.is_open() {
             // Back from the keyboard puts it away and keeps the composer.
@@ -1611,6 +2487,9 @@ impl KoboApp for Audiobook {
         {
             // Navigation does not discard an unsubmitted topic or language.
             self.open_library(context);
+            return;
+        }
+        if self.server_actions(context, action) {
             return;
         }
         if self.play_again(context, action) {
@@ -1700,6 +2579,16 @@ impl KoboApp for Audiobook {
     }
 
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
+        if self.stage == Stage::Server {
+            let last = self.remote_pages.len().saturating_sub(1);
+            self.remote_page = if forward {
+                (self.remote_page + 1).min(last)
+            } else {
+                self.remote_page.saturating_sub(1)
+            };
+            self.show(context);
+            return;
+        }
         if self.stage == Stage::Player {
             if let Some(player) = self.player.as_mut() {
                 player.skip(context, forward);
@@ -1716,6 +2605,10 @@ impl KoboApp for Audiobook {
         self.note_place(context, true);
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one event, answered in the order the screens need it"
+    )]
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
         // First, and returning immediately: a tick is not an answer, and
         // matching it against the task this application is waiting for would
@@ -1742,6 +2635,64 @@ impl KoboApp for Audiobook {
             if matches!(self.stage, Stage::Player | Stage::Library) {
                 self.show(context);
             }
+            return;
+        }
+        if self.libraries_task == Some(task) {
+            self.libraries_task = None;
+            match outcome {
+                TaskOutcome::Completed(bytes) => {
+                    let answer = String::from_utf8_lossy(&bytes);
+                    if let Some(library) = server::parse_library(&answer) {
+                        self.remote_library = Some(library);
+                        self.fetch_page(context);
+                    } else {
+                        self.remote_problem = Some(
+                            "This server has no audiobook library this reader can read.".to_owned(),
+                        );
+                        self.account_problem = false;
+                    }
+                }
+                TaskOutcome::Failed(error) => self.remote_failure(error),
+                TaskOutcome::Cancelled => {}
+            }
+            if self.stage == Stage::Server {
+                self.show(context);
+            }
+            return;
+        }
+        if self.remote_task == Some(task) {
+            self.remote_task = None;
+            match outcome {
+                TaskOutcome::Completed(bytes) => {
+                    let answer = String::from_utf8_lossy(&bytes);
+                    if let Some((books, total)) = server::parse_items(&answer) {
+                        self.remote = Some(books);
+                        self.remote_total = total;
+                        self.remote_page = 0;
+                        self.repage_remote(context);
+                    } else {
+                        self.remote = Some(Vec::new());
+                        self.remote_problem = Some(
+                            "The server's answer was not a shelf this reader could read."
+                                .to_owned(),
+                        );
+                        self.account_problem = false;
+                    }
+                }
+                TaskOutcome::Failed(error) => self.remote_failure(error),
+                TaskOutcome::Cancelled => {}
+            }
+            if self.stage == Stage::Server {
+                self.show(context);
+            }
+            return;
+        }
+        if self
+            .download
+            .as_ref()
+            .is_some_and(|download| download.task == Some(task))
+        {
+            self.download_answer(context, outcome);
             return;
         }
         if self.task != Some(task) {
@@ -1794,7 +2745,14 @@ impl KoboApp for Audiobook {
         self.show(context);
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one event, answered in the order the screens need it"
+    )]
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {
+        if self.download_store(context, &result) {
+            return;
+        }
         if self.part_transfer(context, &result) {
             return;
         }
@@ -1852,6 +2810,45 @@ impl KoboApp for Audiobook {
                     self.show(context);
                 }
             }
+            StoreResult::Loaded { key, value } if key == SERVER => {
+                let loaded = value
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .map(|server| server.trim().to_owned())
+                    .filter(|server| !server.is_empty());
+                match loaded {
+                    Some(server) => {
+                        let changed = self.server.as_deref() != Some(server.as_str());
+                        self.server = Some(server);
+                        self.server_check = ServerCheck::Unchecked;
+                        if changed {
+                            self.remote = None;
+                            self.library = None;
+                            self.remote_problem = None;
+                            self.account_problem = false;
+                        }
+                        if self.stage == Stage::Server {
+                            if self.remote.is_none() && self.libraries_task.is_none() {
+                                self.fetch_libraries(context);
+                            }
+                            self.show(context);
+                        }
+                    }
+                    None => {
+                        // No address yet, which is the state a fresh reader is
+                        // in rather than a failure.
+                        if self.stage == Stage::Server {
+                            self.server_check = ServerCheck::FoundNothing;
+                            self.show(context);
+                        }
+                    }
+                }
+            }
+            StoreResult::Loaded { key, value } if key == SAVED_KEY => {
+                self.saved_books = server::parse_saved(value.as_deref().unwrap_or_default());
+                if matches!(self.stage, Stage::Library | Stage::Server) {
+                    self.show(context);
+                }
+            }
             StoreResult::Loaded { key, value } if key == CHECKPOINT_KEY => {
                 self.checkpoint = value.as_deref().and_then(read_checkpoint);
                 if self.stage == Stage::Compose {
@@ -1895,6 +2892,26 @@ impl KoboApp for Audiobook {
         request: DeviceRequest,
         result: DeviceResult,
     ) {
+        if let Some(account) = self.account.as_mut() {
+            match account.on_device_result(&request, &result) {
+                // The runtime saved the key it was given. The address is
+                // already in the store, so the shelf is asked again.
+                Some(CredentialEvent::Saved | CredentialEvent::TryAccount) => {
+                    self.account = None;
+                    self.remote = None;
+                    self.library = None;
+                    self.fetch_libraries(context);
+                    self.show(context);
+                    return;
+                }
+                Some(CredentialEvent::Cancelled) => {
+                    self.account = None;
+                    self.show(context);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if let kobo_sdk::DeviceRequest::CheckSecrets { .. } = request {
             match result {
                 DeviceResult::Secrets { present } => self.checked_secrets(context, &present),
@@ -2032,6 +3049,75 @@ fn service_name(secret: &str) -> &'static str {
 }
 
 /// The name of the row that plays the `index`th audiobook.
+/// The action a book on the server's shelf answers to.
+fn remote_action(index: usize) -> String {
+    format!("server-book-{index}")
+}
+
+/// Where a server book's place is kept: by its identifier on the server, so a
+/// book downloaded again carries on where it was left.
+/// The action for a book already copied onto the reader, which opens it from
+/// the copy rather than from the server.
+fn saved_action(id: &str) -> String {
+    format!("saved:{id}")
+}
+
+fn remote_place_id(id: &str) -> String {
+    format!("server:{id}")
+}
+
+/// The account a server is read with: an address and an API key.
+fn account() -> CredentialSetup {
+    CredentialSetup::new("audiobookshelf", "Audiobookshelf API key")
+        .with_computer_command("kobo connect audiobook")
+        .with_guidance(
+            "Your Audiobookshelf API key. Make one on your server under Settings, API Keys.",
+        )
+        .with_key_page(
+            "/config/api-keys",
+            "Opens the API key page on your Audiobookshelf server.",
+        )
+        .with_steps(1, SERVER_STEPS)
+}
+
+/// Whether an address is one the runtime will keep a key for.
+///
+/// The same rule the other account apps apply: HTTPS, no credentials in the
+/// address, no query and no fragment, and a port that parses, because the
+/// network parser quietly defaults an unreadable one to 443 and a key would
+/// then be bound to an address the owner did not type.
+fn valid_server(server: &str) -> bool {
+    let authority = server
+        .strip_prefix("https://")
+        .unwrap_or("")
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let valid_port = authority.ends_with(']')
+        || authority
+            .rsplit_once(':')
+            .is_none_or(|(_, port)| port.parse::<u16>().is_ok());
+    valid_port
+        && kobo_protocol::valid_secret_server(server)
+        && kobo_net::parse(server).is_ok()
+        && !server.contains('%')
+        && !server.contains('\\')
+        && !server.split('/').any(|part| matches!(part, "." | ".."))
+}
+
+/// Why a piece of a book could not be written, in words.
+fn store_words(error: kobo_sdk::StoreError) -> String {
+    match error {
+        kobo_sdk::StoreError::NoRoom => {
+            "There is not enough room on this reader for the rest of this book.".to_owned()
+        }
+        kobo_sdk::StoreError::TooFull => {
+            "This app has as much stored on the reader as it is allowed.".to_owned()
+        }
+        _ => "The reader could not write this book to the card.".to_owned(),
+    }
+}
+
 fn play_action(index: usize) -> String {
     format!("play-{index}")
 }

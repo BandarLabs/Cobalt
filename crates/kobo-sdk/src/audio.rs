@@ -344,6 +344,21 @@ impl AudioPlayer {
         Self::new(AudioSource::Library(id.into()), AudioMetadata::new(title))
     }
 
+    /// A player for a book assembled from several of this application's own
+    /// shelf blobs, in the order given: the parts of a book that arrived as
+    /// a folder of files, one file a part.
+    #[must_use]
+    pub fn shelf_parts(title: impl Into<String>, names: Vec<String>) -> Self {
+        let title = title.into();
+        Self::new(
+            AudioSource::ShelfParts {
+                title: title.clone(),
+                names,
+            },
+            AudioMetadata::new(title),
+        )
+    }
+
     #[must_use]
     pub fn metadata(mut self, metadata: AudioMetadata) -> Self {
         self.metadata = metadata;
