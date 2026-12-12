@@ -71,6 +71,14 @@ pub const MAGIC: [u8; 4] = *b"KOBO";
 /// already carried; see [`ACCENT_VERSION`]. Version 16 remains readable and is
 /// written exactly as it was. Version 17 is also the quiet type and spacing,
 /// and the command role of a quoted paragraph; see [`QUIET_TYPE_VERSION`].
+/// Version 18 adds the tags named at 18 below, none of which changed the shape
+/// of an existing frame. Version 19 adds a screen an application keeps through
+/// a sleep and the one book the owner is reading, on tags of their own; see
+/// [`SLEEP_SCREEN_VERSION`], [`READ_NOW_VERSION`] and
+/// [`READING_NOW_VERSION`]. It moved because a runtime from before it would
+/// have ended the session of an application that sent one of those tags, and
+/// because the manifest check that keeps such an application off such a
+/// runtime is written in releases, not in tags.
 ///
 /// A colour picture travels the same way: a grey picture still uses the tags it
 /// always did, byte for byte, and a colour one uses tags of its own that an
@@ -378,7 +386,36 @@ pub const MIN_WARMTH_STEPS: u8 = 2;
 /// of them.
 pub const MAX_WARMTH_STEPS: u8 = 101;
 
-pub const VERSION: u8 = 18;
+/// The protocol whose runtime keeps a screen an application drew through a
+/// sleep: [`Message::SleepScreen`].
+///
+/// A tag of its own, and the version moved for it rather than staying put. A
+/// runtime from before it has no reading for tag 48, and the frame it cannot
+/// read is sent during a suspend the runtime itself asked for, so the session
+/// would end mid-sleep rather than at the asking. The manifest check is what
+/// keeps such an application off such a runtime, and it reads this constant:
+/// the release that carries it is named in `tools/protocol-minimums.json`.
+pub const SLEEP_SCREEN_VERSION: u8 = 19;
+
+/// The protocol whose runtime answers [`DeviceRequest::ReadNow`].
+///
+/// A tag of its own, in the same release as [`SLEEP_SCREEN_VERSION`], and
+/// named separately for the reason every tag here has its own name: an
+/// application asks by sending it, and a runtime from before it ends the
+/// session of one that does.
+pub const READ_NOW_VERSION: u8 = 19;
+
+/// The protocol whose reading answer, [`DeviceResult::ReadingNow`], may be
+/// sent.
+///
+/// The answer travels on a tag of its own, so the application that asked is
+/// the only side that reads it, and it refuses one it has no reading for
+/// rather than drawing a book it cannot name. Same release as
+/// [`READ_NOW_VERSION`]; the two are named apart because the sides that have
+/// to gate on them are different sides.
+pub const READING_NOW_VERSION: u8 = 19;
+
+pub const VERSION: u8 = 19;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -430,7 +467,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 9] = [
+pub const ACCEPTED_VERSIONS: [u8; 10] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -441,6 +478,9 @@ pub const ACCEPTED_VERSIONS: [u8; 9] = [
     PICTURE_BLEED_VERSION,
     CONTROLS_VERSION,
     QUIET_TYPE_VERSION,
+    // Eighteen, named by one of the tags it added now that it is no longer
+    // the newest.
+    RETURN_TO_READER_VERSION,
     VERSION,
 ];
 
@@ -1084,6 +1124,21 @@ pub enum Message {
     /// A due scheduled wake, delivered only to the application that requested it.
     ScheduledWake {
         occurrence: u64,
+    },
+
+    /// The screen just drawn is the one to keep while the reader sleeps.
+    ///
+    /// Sent after the application has drawn it, during the preparation the
+    /// runtime asked for, by an application that declared the `sleep-screen`
+    /// capability. The runtime paints nothing of its own over that screen
+    /// beyond one line it may add along the foot of it, for something the owner
+    /// has to know before the reader sleeps, so a reader that sleeps in place
+    /// holds that screen on the panel until the owner comes back.
+    /// A runtime that does not know the capability refuses the application's
+    /// manifest, and one from before [`SLEEP_SCREEN_VERSION`] refuses the
+    /// frame, so it reaches only a runtime that keeps it.
+    SleepScreen {
+        generation: u64,
     },
     /// The runtime's answer to exactly one store request.
     StoreResult(StoreResult),
@@ -1749,6 +1804,14 @@ pub enum DeviceRequest {
         server: String,
         value: SecretValue,
     },
+    /// Report the book the owner is in the middle of: its title, its author
+    /// and how far through it they are.
+    ///
+    /// One book, not a history. The stock reader already knows which book was
+    /// open last and how far into it the owner is, and that is the whole of
+    /// what a panel that says what somebody is reading needs. Declared as the
+    /// `reading-now` capability, and requires [`READ_NOW_VERSION`].
+    ReadNow,
     /// List documents already on the card and in the stock reader's library.
     ///
     /// The application never names a path. What comes back is an opaque id
@@ -2258,6 +2321,9 @@ pub enum DeviceResult {
         zone: Option<String>,
         offset_minutes: i16,
     },
+    /// The book the owner is in the middle of. See [`ReadingNow`], and
+    /// [`READING_NOW_VERSION`] for the protocol it may be sent at.
+    ReadingNow(ReadingNow),
     /// Documents already on this device. See [`LibraryEntry`].
     Library {
         entries: Vec<LibraryEntry>,
@@ -2360,6 +2426,22 @@ pub const MAX_LIBRARY_RANGE_BYTES: usize = MAX_SHELF_CHUNK;
 /// that may take minutes, whether the book being sent will open when it
 /// lands, and two copies of one number would one day disagree.
 pub const MAX_LIBRARY_OPENABLE_BYTES: usize = 32 * 1024 * 1024;
+
+/// The one book the owner is in the middle of, for a panel that says what
+/// they are reading.
+///
+/// Three facts and nothing else: the book's name, who wrote it, and how far
+/// through it the owner is. When it was last opened is deliberately not here,
+/// because a panel only needs to know this is the book, and a timestamp is the
+/// beginning of a reading history.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReadingNow {
+    pub title: String,
+    /// Empty when the reader knows no author for the book.
+    pub author: String,
+    /// How far through the book the owner is, 0 to 100.
+    pub percent: u8,
+}
 
 /// One document the owner already has, as far as a shelf is concerned.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2918,7 +3000,9 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
         Message::DropFont { handle } => push_u32(&mut payload, handle.0),
         Message::Notices(list) => notices::push_list(&mut payload, list, frame.version)?,
         Message::OpenDocument { id } => push_string(&mut payload, id)?,
-        Message::PrepareSuspend { generation } => push_u64(&mut payload, *generation),
+        Message::PrepareSuspend { generation } | Message::SleepScreen { generation } => {
+            push_u64(&mut payload, *generation);
+        }
         Message::ScheduledWake { occurrence } => push_u64(&mut payload, *occurrence),
         Message::Resume { generation, reason } => {
             push_u64(&mut payload, *generation);
@@ -3466,14 +3550,28 @@ fn begin_picture_layout(
     Ok((begin_picture_tag(format), 12))
 }
 
+/// The tag and length of a screen, which is measured rather than counted, so
+/// the measurement carries the limit it is checking against.
+fn set_screen_layout(screen: &Screen, version: u8) -> Result<(u8, usize), ProtocolError> {
+    let mut count = 0;
+    Ok((3, encoded_screen_len(screen, 0, &mut count, version)?))
+}
+
+/// The layout of the screen an application keeps through a sleep: the tag the
+/// suspend conversation already uses, refused below the protocol that has a
+/// reading for it.
+fn sleep_screen_layout(generation: u64, version: u8) -> Result<(u8, usize), ProtocolError> {
+    if version < SLEEP_SCREEN_VERSION {
+        return Err(ProtocolError::UnsupportedVersion(version));
+    }
+    suspend_layout(48, 8, generation, version)
+}
+
 fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize), ProtocolError> {
     match message {
         Message::Hello { name } => Ok((1, encoded_string_len(name)?)),
         Message::Welcome { .. } => Ok((2, if version >= ACCENT_VERSION { 8 } else { 7 })),
-        Message::SetScreen(screen) => {
-            let mut count = 0;
-            Ok((3, encoded_screen_len(screen, 0, &mut count, version)?))
-        }
+        Message::SetScreen(screen) => set_screen_layout(screen, version),
         Message::SetOrientation(_) => orientation_layout(version),
         Message::Action { .. } => Ok((4, 4)),
         Message::TextHold { start, end, .. } => {
@@ -3510,6 +3608,7 @@ fn encoded_message_layout(message: &Message, version: u8) -> Result<(u8, usize),
         Message::SuspendReady { generation, .. } => suspend_layout(38, 9, *generation, version),
         Message::Resume { generation, .. } => suspend_layout(39, 9, *generation, version),
         Message::ScheduledWake { occurrence } => suspend_layout(40, 8, *occurrence, version),
+        Message::SleepScreen { generation } => sleep_screen_layout(*generation, version),
         Message::ShellRequest(request) => Ok((16, shell_request_len(request)?)),
         Message::ShellEvent(event) => Ok((17, shell_event_len(event)?)),
         Message::PutPicture {
@@ -3681,6 +3780,10 @@ fn encode_device_request(
             return Err(ProtocolError::UnsupportedVersion(version));
         }
         DeviceRequest::ReadWarmth => output.push(64),
+        DeviceRequest::ReadNow if version < READ_NOW_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceRequest::ReadNow => output.push(67),
         DeviceRequest::ReturnToReader if version < RETURN_TO_READER_VERSION => {
             return Err(ProtocolError::UnsupportedVersion(version));
         }
@@ -4173,6 +4276,7 @@ fn decode_device_request(
             Ok(DeviceRequest::SetFrontlight { percent })
         }
         9 => fixed_argument(reader, 0).map(|()| DeviceRequest::ReadFrontlight),
+        67 if version >= READ_NOW_VERSION => Ok(DeviceRequest::ReadNow),
         10 => Ok(DeviceRequest::ReadBluetooth),
         11 => Ok(DeviceRequest::SetBluetooth {
             enabled: read_boolean(reader, "Bluetooth enabled")?,
@@ -4626,6 +4730,24 @@ fn encode_device_result(
             output.extend_from_slice(&[17, radio_flags(*cobalt, *apps)]);
         }
         DeviceResult::UpdateChannel(channel) => output.extend_from_slice(&[18, channel.wire()]),
+        DeviceResult::ReadingNow(reading) => {
+            if version < READING_NOW_VERSION {
+                return Err(ProtocolError::UnsupportedVersion(version));
+            }
+            if reading.title.is_empty() || reading.title.len() > MAX_LIBRARY_TITLE_LEN {
+                return Err(ProtocolError::InvalidValue("reading title"));
+            }
+            if reading.author.len() > MAX_LIBRARY_TITLE_LEN {
+                return Err(ProtocolError::InvalidValue("reading author"));
+            }
+            if reading.percent > 100 {
+                return Err(ProtocolError::InvalidValue("reading percent"));
+            }
+            output.push(40);
+            push_string(output, &reading.title)?;
+            push_string(output, &reading.author)?;
+            output.push(reading.percent);
+        }
         DeviceResult::TimeZone {
             zone,
             offset_minutes,
@@ -4910,6 +5032,28 @@ fn valid_cobalt_version(version: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// The one book the owner is in the middle of: a title, who wrote it, and how
+/// far through they are.
+fn decode_reading_now(reader: &mut Reader<'_>) -> Result<DeviceResult, ProtocolError> {
+    let title = reader.string()?;
+    if title.is_empty() || title.len() > MAX_LIBRARY_TITLE_LEN {
+        return Err(ProtocolError::InvalidValue("reading title"));
+    }
+    let author = reader.string()?;
+    if author.len() > MAX_LIBRARY_TITLE_LEN {
+        return Err(ProtocolError::InvalidValue("reading author"));
+    }
+    let percent = reader.u8()?;
+    if percent > 100 {
+        return Err(ProtocolError::InvalidValue("reading percent"));
+    }
+    Ok(DeviceResult::ReadingNow(ReadingNow {
+        title,
+        author,
+        percent,
+    }))
+}
+
 fn decode_device_result(
     reader: &mut Reader<'_>,
     version: u8,
@@ -4989,6 +5133,7 @@ fn decode_device_result(
             }
             Ok(DeviceResult::Secrets { present })
         }
+        40 if version >= READING_NOW_VERSION => decode_reading_now(reader),
         19 => decode_library_result(reader),
         20 => decode_library_document(reader),
         23 if version >= AUDIOBOOK_VERSION => decode_audio_library(reader),
@@ -6587,6 +6732,13 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, ProtocolError> {
                 _ => return Err(ProtocolError::InvalidValue("sideways turn")),
             },
         },
+        48 if version >= SLEEP_SCREEN_VERSION => {
+            let generation = reader.u64()?;
+            if generation == 0 {
+                return Err(ProtocolError::InvalidValue("suspend generation"));
+            }
+            Message::SleepScreen { generation }
+        }
         tag @ (37..=40) if version >= SUSPEND_VERSION => {
             let generation = reader.u64()?;
             if generation == 0 {

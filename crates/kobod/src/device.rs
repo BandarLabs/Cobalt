@@ -4200,6 +4200,10 @@ fn host_applications(
         // then, so it is asked again until it can or the cover is opened.
         let mut cover_asks_sleep: Option<Instant> = None;
         let mut power = kobod::power::Power::default();
+        // The suspend attempt whose sleep screen the application on the
+        // panel has drawn, if it has drawn one. Cleared once the reader has
+        // slept or the attempt has ended.
+        let mut sleep_screen: Option<u64> = None;
         let mut power_button = kobod::power::Button::default();
         // Set to drop the rest of a gesture, through the finger lifting:
         // one that woke the panel and was spent doing so, or one that was
@@ -5710,6 +5714,22 @@ fn host_applications(
                                 last_activity = Instant::now();
                             }
                         }
+                        Message::SleepScreen { generation } => {
+                            // Only the application on the panel can say what
+                            // the panel keeps while the reader sleeps, and
+                            // only one that declared the capability. A stale
+                            // generation is a frame from an attempt that has
+                            // already ended, and is dropped.
+                            if id == front
+                                && apps[index]
+                                    .declared
+                                    .holds(kobo_policy::Capability::SleepScreen)
+                                && power.state() == kobod::power::State::Preparing
+                                && generation == power.generation()
+                            {
+                                sleep_screen = Some(generation);
+                            }
+                        }
                         Message::SetScreen(mut screen) => {
                             if let Some(local) = screen.reading_font {
                                 screen.reading_font = apps[index].fonts.resolve(local);
@@ -6926,7 +6946,31 @@ fn host_applications(
                             last: None,
                         };
                         let mut failures = 0;
-                        let mut picture_up = false;
+                        // The application on the panel may have drawn what the
+                        // reader should keep while it sleeps. When it has,
+                        // nothing is painted over it: on a reader that sleeps
+                        // in place the panel holds that screen until the owner
+                        // comes back.
+                        //
+                        // The owner's own sleeping picture wins over the mark,
+                        // which is what the SDK promises an application. The
+                        // choice is read here rather than when the mark arrived,
+                        // because it can be made in between.
+                        let mut picture_up = keeps_its_own_screen(
+                            sleep_screen,
+                            generation,
+                            sleeping_picture_chosen(),
+                        );
+                        sleep_screen = None;
+                        if picture_up {
+                            // A reader that runs flat while it sleeps shows
+                            // whatever the panel was last given, and an
+                            // application's screen says nothing about the
+                            // battery. The runtime's own line goes over it, so
+                            // a reader that will not wake does not look like one
+                            // that is only asleep.
+                            show_battery_over(display, whole_screen, &surface);
+                        }
                         let mut rest = if apps.iter().any(|app| app.shells.is_open()) {
                             Some(None)
                         } else if free_to_sleep() {
@@ -7533,10 +7577,14 @@ fn sleep_here(
     cover: &mut CoverWatch<'_>,
 ) -> Slept {
     watchdog.beat();
+    // Whether a picture is already up says nothing about whether the reader can
+    // sleep here. A reader behind an application's own screen that cannot sleep
+    // at all is handed back as it was, rather than left lying awake behind that
+    // screen for the retries first. Only the picture is conditional.
+    if let Some(why) = cannot_sleep_here(kernel, bluetooth) {
+        return Slept::Cannot(why);
+    }
     if !picture_up {
-        if let Some(why) = cannot_sleep_here(kernel, bluetooth) {
-            return Slept::Cannot(why);
-        }
         show_sleeping(display, whole_screen);
     }
     watchdog.beat();
@@ -7890,6 +7938,59 @@ fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
         return;
     }
     let _ = display.finish_pending();
+}
+
+/// Draws the battery's line over the screen an application left on the panel,
+/// when the battery has a line to draw.
+///
+/// The sleeping picture the runtime draws carries the same line. This is that
+/// fact on a screen the runtime did not draw: the application's picture stays,
+/// and the band is the only part of the panel refreshed, because the rest of it
+/// is already on the panel.
+fn show_battery_over(display: &DisplaySession, whole_screen: Rect, screen: &Surface) {
+    let Some((noted, damage)) = noted_screen(screen, kobo_hal::battery::read()) else {
+        return;
+    };
+    if let Err(why) = Painter::new(noted.width, noted.height).paint_feedback(
+        display,
+        whole_screen,
+        &noted,
+        damage,
+    ) {
+        trace(&format!(
+            "the battery's line was not drawn over the kept screen: {why}"
+        ));
+        return;
+    }
+    let _ = display.finish_pending();
+}
+
+/// `screen` with the battery's line along its foot, and the part of the panel
+/// that has to be refreshed for it, when the battery has a line to draw.
+///
+/// `None` when it has nothing to say, which is the ordinary case: the screen is
+/// already on the panel and is left exactly as the application drew it.
+fn noted_screen(
+    screen: &Surface,
+    battery: Option<kobo_hal::battery::Battery>,
+) -> Option<(Surface, kobo_ui::Rect)> {
+    let note = battery
+        .and_then(|battery| kobod::battery::sleep_note(battery.percent, battery.charging))?;
+    let mut noted = screen.clone();
+    let damage = kobo_ui::draw_note_band(&mut noted, &note);
+    Some((noted, damage))
+}
+
+/// Whether the screen the application on the panel drew is the one the panel
+/// keeps through this sleep.
+///
+/// The mark has to name the attempt being slept, so a frame from an attempt
+/// that has ended says nothing, and the owner must not have chosen a sleeping
+/// picture of their own: that picture is the one they asked for, and it wins
+/// over any application's. Read at the sleep rather than when the mark
+/// arrived, because the choice can be made in between.
+fn keeps_its_own_screen(marked: Option<u64>, generation: u64, owner_chose: bool) -> bool {
+    marked == Some(generation) && !owner_chose
 }
 
 /// The sleeping picture for a panel of `whole_screen`, with the battery's

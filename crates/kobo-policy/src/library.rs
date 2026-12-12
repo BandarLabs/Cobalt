@@ -782,11 +782,66 @@ pub fn read_in(roots: &[PathBuf], id: &str) -> Option<Vec<u8>> {
     whole(&resolve_in(roots, id)?)
 }
 
+/// The book the owner is in the middle of, from the stock reader's own
+/// database.
+#[must_use]
+pub fn reading_now() -> Option<kobo_protocol::ReadingNow> {
+    nickel::reading_now(Path::new(nickel::DATABASE))
+}
+
+/// The same, read from a database at `database`: a copy of a reader's card
+/// is what a test has, and it is how this is checked without a reader.
+#[must_use]
+pub fn reading_now_in(database: &Path) -> Option<kobo_protocol::ReadingNow> {
+    nickel::reading_now(database)
+}
+
 mod nickel {
     use super::{clip_title, Entry, Kind, Listing, MAX_ENTRIES, ROOTS};
     use std::path::{Path, PathBuf};
 
-    const DATABASE: &str = "/mnt/onboard/.kobo/KoboReader.sqlite";
+    pub(super) const DATABASE: &str = "/mnt/onboard/.kobo/KoboReader.sqlite";
+    /// The book the owner is in the middle of: the one the stock reader last
+    /// had open, and how far through it they are.
+    ///
+    /// `DateLastRead` is the reader's own record of when a book was last
+    /// opened. A row without one has never been opened, which is a book on
+    /// the shelf rather than one being read, so it is not an answer.
+    pub fn reading_now(database: &Path) -> Option<kobo_protocol::ReadingNow> {
+        let connection = rusqlite::Connection::open_with_flags(
+            database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT Title, Attribution, ___PercentRead
+                 FROM content
+                 WHERE ContentType = '6' AND Title IS NOT NULL AND Title != ''
+                   AND DateLastRead IS NOT NULL AND DateLastRead != ''
+                 ORDER BY DateLastRead DESC
+                 LIMIT 1",
+            )
+            .ok()?;
+        let (title, author, percent) = statement
+            .query_row([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                ))
+            })
+            .ok()?;
+        let title = clip_title(&title);
+        if title.is_empty() {
+            return None;
+        }
+        Some(kobo_protocol::ReadingNow {
+            title,
+            author: clip_title(author.trim()),
+            percent: u8::try_from(percent.clamp(0, 100)).unwrap_or(0),
+        })
+    }
 
     /// Where the reader mounts its card, and so where the database's paths
     /// begin.

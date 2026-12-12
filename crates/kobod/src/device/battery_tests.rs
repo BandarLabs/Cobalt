@@ -5,8 +5,8 @@
 
 use super::text_field_tests::hosted;
 use super::{
-    chrome_for, end_for_battery, power_off_for_battery, sleeping_picture, Event, PowerSteps,
-    StatusSource, BATTERY_SAVE_GRACE, POWER_OFF_GRACE,
+    chrome_for, end_for_battery, keeps_its_own_screen, noted_screen, power_off_for_battery,
+    sleeping_picture, Event, PowerSteps, StatusSource, BATTERY_SAVE_GRACE, POWER_OFF_GRACE,
 };
 use kobo_hal::Rect;
 use kobo_protocol::{Frame, Message, StoreRequest, StoreResult};
@@ -397,4 +397,63 @@ fn an_application_that_never_answers_holds_the_power_off_only_until_the_deadline
     );
     let _ = std::fs::remove_dir_all(draft_root);
     let _ = std::fs::remove_dir_all(silent_root);
+}
+
+#[test]
+fn the_battery_line_goes_over_a_screen_the_application_kept_only_when_it_has_one() {
+    let battery = |percent, charging| Some(kobo_hal::battery::Battery { percent, charging });
+    let kept = kobo_ui::Surface::new(
+        usize::try_from(CLARA.width).unwrap_or(0),
+        usize::try_from(CLARA.height).unwrap_or(0),
+    );
+    assert!(
+        noted_screen(&kept, battery(50, false)).is_none(),
+        "a full battery drew over an application's screen"
+    );
+    assert!(
+        noted_screen(&kept, battery(8, true)).is_none(),
+        "a reader on the charger was told to charge"
+    );
+    assert!(noted_screen(&kept, None).is_none());
+    let (noted, damage) = noted_screen(&kept, battery(8, false)).expect("the line at 8%");
+    assert_eq!(
+        damage,
+        kobo_ui::Rect {
+            x: 0,
+            y: damage.y,
+            width: i32::try_from(CLARA.width).unwrap_or(0),
+            height: damage.height,
+        },
+        "the line is not a band across the panel"
+    );
+    assert!(damage.y > 0 && damage.y + damage.height == i32::try_from(CLARA.height).unwrap_or(0));
+    // Only the band is refreshed: everything above it is the application's own
+    // picture, which is already on the panel and is not written again.
+    let above = usize::try_from(damage.y)
+        .unwrap_or(0)
+        .saturating_mul(kept.width);
+    assert_eq!(
+        noted.pixels[..above],
+        kept.pixels[..above],
+        "the screen above the band was redrawn"
+    );
+    assert_ne!(
+        noted.pixels[above..],
+        kept.pixels[above..],
+        "the band was not drawn"
+    );
+}
+
+#[test]
+fn an_application_keeps_its_screen_only_in_the_attempt_it_marked_and_never_over_the_owners() {
+    assert!(keeps_its_own_screen(Some(4), 4, false));
+    assert!(
+        !keeps_its_own_screen(Some(3), 4, false),
+        "a frame from an attempt that has ended kept the screen"
+    );
+    assert!(!keeps_its_own_screen(None, 4, false));
+    assert!(
+        !keeps_its_own_screen(Some(4), 4, true),
+        "the application's screen won over the picture the owner chose"
+    );
 }

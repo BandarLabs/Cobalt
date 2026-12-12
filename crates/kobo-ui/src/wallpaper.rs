@@ -189,6 +189,54 @@ pub fn draw_sleeping_noted(surface: &mut Surface, colour: bool, note: Option<&st
     draw_caption(surface, note);
 }
 
+/// Draws `note` as a band along the foot of `surface`, and returns the part of
+/// the panel it covers.
+///
+/// For a screen the runtime did not draw, which it cannot put its own picture
+/// over without taking the application's away: the application's screen stays,
+/// and the one thing the runtime has to say on it, a battery running low while
+/// the reader sleeps, is set on a band of its own. The band is dark and the
+/// word light, so it reads over a page of text as well as over a picture.
+///
+/// The whole band is filled rather than only the word, because what is under it
+/// is the application's own drawing and cannot be relied on to be blank.
+pub fn draw_note_band(surface: &mut Surface, note: &str) -> Rect {
+    let width = i32::try_from(surface.width).unwrap_or(i32::MAX);
+    let height = i32::try_from(surface.height).unwrap_or(i32::MAX);
+    let (across, tall) = measure_text_in(note, FontSize::Body, Face::Text);
+    let pad = tall / 2;
+    let band = tall + pad * 2;
+    let top = height - band;
+    if top < 0 || width <= 0 {
+        return Rect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+    }
+    let first = usize::try_from(top).unwrap_or(0) * surface.width;
+    let end = surface.pixels.len();
+    if let Some(chroma) = surface.chroma.as_mut() {
+        // The band is a grey on a colour panel too, so both planes are written:
+        // leaving the colour plane alone would show the application's colours
+        // through it.
+        for index in first..end {
+            chroma[index * 3..index * 3 + 3].copy_from_slice(&[SHADOW; 3]);
+        }
+    }
+    for pixel in &mut surface.pixels[first..end] {
+        *pixel = SHADOW;
+    }
+    draw_word(surface, note, ((width - across) / 2, top + pad), CAPTION);
+    Rect {
+        x: 0,
+        y: top,
+        width,
+        height: band,
+    }
+}
+
 /// The first bytes of a chosen sleeping picture, and its version.
 const CHOSEN_MAGIC: [u8; 4] = *b"CSP1";
 
