@@ -809,6 +809,9 @@ struct StatusSource {
     /// because the two are the runtime's own words on every screen, and every
     /// place that draws or hit-tests a screen already asks this for chrome.
     notice: Option<kobo_ui::NoticeCard>,
+    /// Whether the card up is the battery's warning, which stands where news
+    /// would not. See [`kobod::notices::room_for`].
+    battery_card: bool,
     /// The list of open applications, from the shortcut that opened it until
     /// it is put away. See [`kobod::switcher`]. Kept here for the notice
     /// card's reason: while it is drawn it is what is on the panel, and every
@@ -827,6 +830,7 @@ impl StatusSource {
             reading: Reading::default(),
             link: None,
             notice: None,
+            battery_card: false,
             switcher: None,
         }
     }
@@ -989,10 +993,15 @@ fn chrome_for(
     // A card is drawn only where it may stand, so a screen that turns into a
     // page or a question under a card that is up never shows it, even for the
     // moment before the loop takes it away.
-    let notice = status
-        .notice
-        .clone()
-        .filter(|_| kobod::notices::room_on(Some(screen), false) == kobod::notices::Room::Show);
+    let opens = if status.battery_card {
+        kobod::notices::Opens::Battery
+    } else {
+        kobod::notices::Opens::List
+    };
+    let notice = status.notice.clone().filter(|_| {
+        kobod::notices::room_for(&opens, kobod::notices::room_on(Some(screen), false))
+            == kobod::notices::Room::Show
+    });
     Chrome::for_screen(screen, at_home, Some(status.get().clone()))
         .with_appearance(appearance)
         .with_notice(notice)
@@ -1988,6 +1997,41 @@ pub fn present(
     } else {
         None
     };
+    // A session ended by an empty battery does not go back to the stock
+    // reader. It powers off on a screen that says why, which E Ink keeps with
+    // the power gone. Starting the stock reader here would spend the last of
+    // the battery on its start, and a restart, which is how the Clara BW
+    // hands back, would come up into a battery that may not last the boot.
+    if BATTERY_EMPTY.load(AtomicOrdering::Acquire) {
+        if let Err(error) = show_battery_empty(&display, whole_screen) {
+            trace(&format!("could not show the empty battery screen: {error}"));
+        }
+        let _ignored = touch.release();
+        drop(touch);
+        drop(display);
+        watchdog.disarm();
+        drop(teardown);
+        let _ignored = fs::remove_dir_all(&state);
+        let summary = outcome.unwrap_or_else(|error| format!("application ended: {error}"));
+        return match power_off_for_battery(&SystemPower) {
+            Ok(()) => Ok(format!(
+                "{summary}; typeface {typeface}; the battery was empty, so the reader was powered off"
+            )),
+            // The stock reader has its own empty battery screen and its own
+            // shutdown, so a reader that would not power off from here is
+            // given to it the way the Clara BW's always is.
+            Err(error) => {
+                trace(&format!(
+                    "the reader would not power off ({error}); requesting a clean reboot"
+                ));
+                request_clean_reboot(menu.as_ref()).map(|()| {
+                    format!(
+                        "{summary}; typeface {typeface}; the battery was empty and the reader would not power off ({error}), so a clean reboot was requested"
+                    )
+                })
+            }
+        };
+    }
     let rebooting = reboot_reason.is_some();
     let mut announced = false;
     if rebooting {
@@ -2605,6 +2649,119 @@ fn announce_reboot(
         .finish_pending()
         .map(|_| ())
         .map_err(|error| format!("finish drawing the restart notice: {error}"))
+}
+
+/// Draws the screen a reader powers off on when its battery is empty, the
+/// same way the restart notice is drawn: a fresh planner, so the whole panel
+/// is painted, and waited for, because the panel is given up next and the
+/// screen has to be on it whole by then. It stays after the power has gone.
+fn show_battery_empty(display: &DisplaySession, whole_screen: Rect) -> Result<(), String> {
+    let screen = kobod::battery::empty_screen();
+    let mut surface = Surface::new(
+        usize::try_from(whole_screen.width).unwrap_or(0),
+        usize::try_from(whole_screen.height).unwrap_or(0),
+    );
+    kobo_ui::render_oriented(
+        &screen,
+        &metrics_for(&screen),
+        &Chrome::with_back(false).with_appearance(appearance_of(display)),
+        &(),
+        &mut surface,
+        None,
+        kobo_ui::Orientation::Portrait,
+    );
+    Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)?;
+    display
+        .finish_pending()
+        .map(|_| ())
+        .map_err(|error| format!("finish drawing the empty battery screen: {error}"))
+}
+
+/// The steps of a power off, apart so the order they are taken in can be
+/// tried without powering anything off.
+trait PowerSteps {
+    /// Writes everything cached out to storage.
+    fn sync(&self) -> Result<(), String>;
+    /// Clears any wake alarm left in the clock, so a reader powered off for
+    /// an empty battery is not started again by an alarm set earlier.
+    fn clear_wake_alarm(&self);
+    /// Asks for a power off, through the system's own shutdown when
+    /// `forced` is false and straight to the hardware when it is true.
+    fn power_off(&self, forced: bool) -> Result<(), String>;
+    /// Waits, for a shutdown that has been asked for to take the process.
+    fn wait(&self, span: Duration);
+}
+
+/// How long an asked-for shutdown is given to take this process before the
+/// power off is forced. The system's own shutdown unmounts the storage and
+/// stops every process first, which takes seconds; if this process is still
+/// running after this long, nothing is going to stop it.
+const POWER_OFF_GRACE: Duration = Duration::from_secs(20);
+
+/// Powers the reader off for an empty battery, and returns only if it did
+/// not happen.
+///
+/// Through the system's own shutdown first, which is how every reader's
+/// stock software and the other projects that replace it power off a
+/// `MediaTek` reader, and which unmounts the storage on the way. A shutdown
+/// that does not take this process within [`POWER_OFF_GRACE`], or that cannot
+/// be asked for at all, is forced, after a second sync, because an i.MX
+/// reader is powered off that way by everything else that runs on one, and a
+/// forced power off after a sync loses nothing.
+fn power_off_for_battery(steps: &impl PowerSteps) -> Result<(), String> {
+    steps.clear_wake_alarm();
+    steps.sync()?;
+    let asked = steps.power_off(false);
+    if asked.is_ok() {
+        steps.wait(POWER_OFF_GRACE);
+    }
+    steps.sync()?;
+    steps.power_off(true)?;
+    steps.wait(POWER_OFF_GRACE);
+    Err(match asked {
+        Ok(()) => "the reader was still running after a forced power off".to_owned(),
+        Err(error) => format!("{error}, and a forced power off did not take"),
+    })
+}
+
+/// The real steps, on the reader.
+struct SystemPower;
+
+impl PowerSteps for SystemPower {
+    fn sync(&self) -> Result<(), String> {
+        let sync = Command::new("sync")
+            .status()
+            .map_err(|error| format!("start sync before powering off: {error}"))?;
+        sync.success()
+            .then_some(())
+            .ok_or_else(|| "sync failed before powering off".to_owned())
+    }
+
+    fn clear_wake_alarm(&self) {
+        let _ignored = fs::write("/sys/class/rtc/rtc0/wakealarm", "0");
+    }
+
+    fn power_off(&self, forced: bool) -> Result<(), String> {
+        let tool = ["/sbin/poweroff", "/bin/poweroff", "/usr/sbin/poweroff"]
+            .into_iter()
+            .find(|tool| Path::new(tool).is_file())
+            .ok_or_else(|| "the firmware has no poweroff command".to_owned())?;
+        let mut command = Command::new(tool);
+        if forced {
+            command.arg("-f");
+        }
+        let status = command
+            .status()
+            .map_err(|error| format!("request power off with {tool}: {error}"))?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| format!("{tool} refused the power off"))
+    }
+
+    fn wait(&self, span: Duration) {
+        thread::sleep(span);
+    }
 }
 
 /// The two answers the consent notice offers.
@@ -3916,6 +4073,10 @@ fn host_applications(
         // Applications the owner let keep the reader awake.
         let mut awake_holds = kobod::awake::Holds::default();
         let mut was_held = false;
+        // The battery's warnings and its end. See [`kobod::battery`]. A
+        // warning waits here for a panel it may stand on.
+        let mut battery_watch = kobod::battery::Watch::default();
+        let mut battery_card: Option<kobo_ui::NoticeCard> = None;
         // Set when Back has been handed to an application that asked for it,
         // and cleared by the next screen that application draws. The reader's
         // way out is never left waiting on an application: if this is still
@@ -4091,6 +4252,35 @@ fn host_applications(
             // checked only when it was asked for outlived the battery: a
             // frame granted at 23 percent was still awake at 13.
             if let Some((percent, charging)) = status.battery() {
+                match battery_watch.observe(percent, charging, now) {
+                    Some(kobod::battery::Call::Warn(percent)) => {
+                        trace(&format!(
+                            "battery {percent}% and not charging; warning the owner"
+                        ));
+                        battery_card = Some(kobod::battery::card(percent));
+                    }
+                    Some(kobod::battery::Call::Empty) => {
+                        say(&format!(
+                            "battery {percent}% and not charging; ending the session to power off"
+                        ));
+                        BATTERY_EMPTY.store(true, AtomicOrdering::Release);
+                        return Ok(end_for_battery(
+                            &mut apps,
+                            &mut awake_holds,
+                            &visited,
+                            percent,
+                        ));
+                    }
+                    None => {}
+                }
+                // A charger answers the warning, so one still waiting is not
+                // shown and one that is up goes at the next pass.
+                if charging {
+                    battery_card = None;
+                    if let Some((until, kobod::notices::Opens::Battery)) = notice_up.as_mut() {
+                        *until = now;
+                    }
+                }
                 if let Some(turn) = awake_holds.observe_battery(percent, charging) {
                     if awake_holds.any_agreed() {
                         trace(&match turn {
@@ -4135,13 +4325,17 @@ fn host_applications(
                 } else {
                     kobod::notices::Room::Hold
                 };
-            if notice_up.is_some()
-                && (notice_room != kobod::notices::Room::Show
-                    || notice_up.as_ref().is_some_and(|(until, _)| now >= *until))
-            {
+            let battery_room =
+                kobod::notices::room_for(&kobod::notices::Opens::Battery, notice_room);
+            let battery_up = matches!(notice_up, Some((_, kobod::notices::Opens::Battery)));
+            if notice_up.as_ref().is_some_and(|(until, opens)| {
+                kobod::notices::room_for(opens, notice_room) != kobod::notices::Room::Show
+                    || now >= *until
+            }) {
                 notice_up = None;
                 notices.card_gone();
                 status.notice = None;
+                status.battery_card = false;
                 panel.clean_next();
                 repaint(
                     &mut apps,
@@ -4153,7 +4347,29 @@ fn host_applications(
                     &home,
                     &mut status,
                 )?;
-            } else if notices.waiting() {
+            } else if battery_card.is_some() && battery_room == kobod::notices::Room::Show {
+                // Over news, if a card of news is up: the battery is the more
+                // pressing, and the news stays in the list.
+                notices.card_gone();
+                status.notice = battery_card.take();
+                status.battery_card = true;
+                notice_up = Some((
+                    now + Duration::from_millis(kobod::notices::SHOWN_FOR_MS),
+                    kobod::notices::Opens::Battery,
+                ));
+                pressed = None;
+                release_due = None;
+                repaint(
+                    &mut apps,
+                    front,
+                    display,
+                    whole_screen,
+                    &mut surface,
+                    &mut panel,
+                    &home,
+                    &mut status,
+                )?;
+            } else if notices.waiting() && !battery_up {
                 match notice_room {
                     kobod::notices::Room::Quiet => notices.keep_quiet(),
                     kobod::notices::Room::Hold => {}
@@ -4161,6 +4377,7 @@ fn host_applications(
                         if let Some(shown) = notices.announce(slept, notice_mark) {
                             slept = false;
                             status.notice = Some(shown.card);
+                            status.battery_card = false;
                             notice_up = Some((
                                 now + Duration::from_millis(kobod::notices::SHOWN_FOR_MS),
                                 shown.opens,
@@ -5252,6 +5469,7 @@ fn host_applications(
                             let opens = notice_up.take().map(|(_, opens)| opens);
                             notices.card_gone();
                             status.notice = None;
+                            status.battery_card = false;
                             panel.clean_next();
                             repaint(
                                 &mut apps,
@@ -5263,47 +5481,51 @@ fn host_applications(
                                 &home,
                                 &mut status,
                             )?;
-                            let target = match opens {
-                                Some(kobod::notices::Opens::One(id)) => {
-                                    notices.target(id, Path::new(LIBRARY))
-                                }
-                                _ => None,
-                            };
-                            let wanted = match &target {
-                                Some((app, _)) => open_application(
-                                    &mut apps,
-                                    &mut next_id,
-                                    &catalogue,
-                                    app,
-                                    whole_screen,
-                                    &sender,
-                                    front,
-                                ),
-                                None => id_of_path(&apps, &home)
-                                    .ok_or_else(|| "the launcher is gone".to_owned()),
-                            };
-                            match wanted {
-                                Ok(wanted) => {
-                                    front = switch_to(
-                                        &mut apps,
-                                        front,
-                                        wanted,
-                                        display,
-                                        whole_screen,
-                                        &mut surface,
-                                        &mut panel,
-                                        &home,
-                                        &mut status,
-                                    )?;
-                                    if let Some((_, document)) = target {
-                                        open_document(&mut apps, wanted, document)?;
-                                    } else {
-                                        tell_launcher(&mut apps, &home, &notices, true)?;
+                            // The battery's warning opens nothing: a tap only
+                            // takes it away, onto the screen it was over.
+                            if opens != Some(kobod::notices::Opens::Battery) {
+                                let target = match opens {
+                                    Some(kobod::notices::Opens::One(id)) => {
+                                        notices.target(id, Path::new(LIBRARY))
                                     }
-                                }
-                                Err(error) => {
-                                    println!("notice open refused: {error}");
-                                    visited.push(error);
+                                    _ => None,
+                                };
+                                let wanted = match &target {
+                                    Some((app, _)) => open_application(
+                                        &mut apps,
+                                        &mut next_id,
+                                        &catalogue,
+                                        app,
+                                        whole_screen,
+                                        &sender,
+                                        front,
+                                    ),
+                                    None => id_of_path(&apps, &home)
+                                        .ok_or_else(|| "the launcher is gone".to_owned()),
+                                };
+                                match wanted {
+                                    Ok(wanted) => {
+                                        front = switch_to(
+                                            &mut apps,
+                                            front,
+                                            wanted,
+                                            display,
+                                            whole_screen,
+                                            &mut surface,
+                                            &mut panel,
+                                            &home,
+                                            &mut status,
+                                        )?;
+                                        if let Some((_, document)) = target {
+                                            open_document(&mut apps, wanted, document)?;
+                                        } else {
+                                            tell_launcher(&mut apps, &home, &notices, true)?;
+                                        }
+                                    }
+                                    Err(error) => {
+                                        println!("notice open refused: {error}");
+                                        visited.push(error);
+                                    }
                                 }
                             }
                         }
@@ -6868,6 +7090,12 @@ static RESTORING: Mutex<()> = Mutex::new(());
 /// what it left undone is owed to the next wake.
 static SLEEP_WAITING: AtomicBool = AtomicBool::new(false);
 
+/// Set when the session ended because the battery was empty, so the hand-back
+/// after it powers the reader off instead of starting the stock reader. The
+/// session's result is a summary for the log, and this is the one ending that
+/// has to change what the hand-back does.
+static BATTERY_EMPTY: AtomicBool = AtomicBool::new(false);
+
 /// What a wake could not put back, or was stopped before putting back, and
 /// the next bringing back still owes the owner.
 ///
@@ -7485,6 +7713,16 @@ fn rest_here(
             if free.is_some_and(|after| started.elapsed() >= after) && free_to_sleep() {
                 break Rested::Free;
             }
+            // A rest on the battery, kept up for a terminal or for the owner
+            // keeping the reader reachable, would otherwise lie on its
+            // picture until the battery gave out under it. Awake again, the
+            // session sees the empty battery and powers the reader off.
+            if kobo_hal::battery::read().is_some_and(|battery| {
+                !battery.charging && battery.percent <= kobod::battery::EMPTY
+            }) {
+                say("the battery ran down while the reader rested; waking to power off");
+                break Rested::Woke(started.elapsed());
+            }
         }
     };
     for event in kept {
@@ -7508,11 +7746,37 @@ fn rest_here(
 /// rather than diffed against the session's last frame. A paint that fails
 /// is only logged: the reader still sleeps, showing what it showed before.
 fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
+    let surface = sleeping_picture(
+        whole_screen,
+        display.colour().is_some(),
+        kobo_hal::battery::read(),
+    );
+    if let Err(why) =
+        Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)
+    {
+        trace(&format!("the sleeping picture was not shown: {why}"));
+        return;
+    }
+    let _ = display.finish_pending();
+}
+
+/// The sleeping picture for a panel of `whole_screen`, with the battery's
+/// line under its word when `battery` is low and not charging.
+///
+/// The battery is read as the picture goes up, because it is the last word
+/// the reader says before it sleeps, and a reader that runs out asleep says
+/// it for good. Without the line, a reader that would not wake showed the
+/// picture of one that was only asleep.
+fn sleeping_picture(
+    whole_screen: Rect,
+    colour: bool,
+    battery: Option<kobo_hal::battery::Battery>,
+) -> Surface {
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    let colour = display.colour().is_some();
+    let note = battery.and_then(|battery| kobod::battery::sleep_note(battery.percent, battery.charging));
     let chosen = chosen_sleeping_picture(&app_data_root("settings")).or_else(|| {
         default_sleeping_picture(
             &app_data_root("settings"),
@@ -7527,17 +7791,11 @@ fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
                 .ok()
                 .as_deref(),
         );
-        kobo_ui::draw_chosen(&mut surface, picture, colour, place)
+        kobo_ui::draw_chosen_noted(&mut surface, picture, colour, place, note.as_deref())
     }) {
-        kobo_ui::draw_sleeping(&mut surface, colour);
+        kobo_ui::draw_sleeping_noted(&mut surface, colour, note.as_deref());
     }
-    if let Err(why) =
-        Painter::new(surface.width, surface.height).paint(display, whole_screen, &surface)
-    {
-        trace(&format!("the sleeping picture was not shown: {why}"));
-        return;
-    }
-    let _ = display.finish_pending();
+    surface
 }
 
 /// Switches off what `switched` found on, and proves it off.
@@ -7796,6 +8054,33 @@ fn reply(app: &mut Hosted, request_id: u32, message: Message) -> Result<(), Stri
 }
 
 /// One line describing how the session ended and what ran during it.
+/// Ends the session because the battery is empty, and says so for the log.
+///
+/// Every application is closed the way any close of the session closes it,
+/// so each saves what it holds as it does when the owner leaves, and every
+/// hold on sleep is let go with it: nothing an application asked for outlasts
+/// a battery that cannot pay for it. The power off itself comes after, in the
+/// hand-back, once the radios are let go, because that is where the panel is
+/// given up and the reader's last screen is drawn.
+fn end_for_battery(
+    apps: &mut Vec<Hosted>,
+    holds: &mut kobod::awake::Holds,
+    visited: &[String],
+    percent: u8,
+) -> String {
+    let mut visited = visited.to_vec();
+    for app in apps.drain(..) {
+        holds.forget(&app.name);
+        visited.push(format!("{} closed after {} screens", app.name, app.painted));
+        stop_hosted(app);
+    }
+    finish(
+        &[],
+        &visited,
+        &format!("the battery was at {percent}% and not charging"),
+    )
+}
+
 fn finish(apps: &[Hosted], visited: &[String], why: &str) -> String {
     let mut parts: Vec<String> = visited.to_vec();
     for app in apps {
@@ -10275,3 +10560,6 @@ mod touch_trace_tests;
 
 #[cfg(test)]
 mod sleep_tests;
+
+#[cfg(test)]
+mod battery_tests;

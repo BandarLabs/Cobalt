@@ -144,6 +144,18 @@ const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 
 /// the logo's blue and so are the band and the symbol; on a grey panel they
 /// are grey, the band dark and the symbol ink.
 pub fn draw_sleeping(surface: &mut Surface, colour: bool) {
+    draw_sleeping_noted(surface, colour, None);
+}
+
+/// The same, with `note` on a line of its own under the word, in the word's
+/// own lettering. The two are raised together so the note sits where the
+/// word would have, on the dark at the foot, rather than pushed to the edge.
+///
+/// For something the owner should know while the reader sleeps, which today
+/// is only a battery running low: a picture left up while the battery runs
+/// out is what the reader shows once it has, and with nothing on it a dead
+/// reader looked like a sleeping one.
+pub fn draw_sleeping_noted(surface: &mut Surface, colour: bool, note: Option<&str>) {
     let (width, height) = (surface.width, surface.height);
     if width == 0 || height == 0 {
         return;
@@ -168,7 +180,7 @@ pub fn draw_sleeping(surface: &mut Surface, colour: bool) {
     }
     surface.chroma = chroma;
     draw_logo(surface, colour);
-    draw_caption(surface);
+    draw_caption(surface, note);
 }
 
 /// The first bytes of a chosen sleeping picture, and its version.
@@ -304,6 +316,20 @@ pub fn draw_chosen(
     colour: bool,
     place: LogoPlace,
 ) -> bool {
+    draw_chosen_noted(surface, picture, colour, place, None)
+}
+
+/// The same, with `note` on a line of its own under the word, drawn the way
+/// the word is, inside the same thin dark line. At the bottom the logo rises
+/// by the note's line, so the note stands as far from the edge as the word
+/// did.
+pub fn draw_chosen_noted(
+    surface: &mut Surface,
+    picture: &ChosenPicture,
+    colour: bool,
+    place: LogoPlace,
+    note: Option<&str>,
+) -> bool {
     if picture.width != surface.width
         || picture.height != surface.height
         || picture.grey.len() != surface.pixels.len()
@@ -320,11 +346,12 @@ pub fn draw_chosen(
     let gap = tall * 2 / 3;
     let line = whole(width * CHOSEN_OUTLINE_SHARE).max(2);
     let edge = whole(height * CHOSEN_EDGE_SHARE);
+    let noted = if note.is_some() { gap + tall } else { 0 };
     let top = match place {
         LogoPlace::Top => edge,
         LogoPlace::Bottom => surface
             .height
-            .saturating_sub(edge + logo_height + gap + tall),
+            .saturating_sub(edge + logo_height + gap + tall + noted),
     };
     let left = surface.width.saturating_sub(logo_width) / 2;
     fill(
@@ -334,22 +361,32 @@ pub fn draw_chosen(
         [SHADOW; 3],
     );
     draw_logo_at(surface, (left, top), scale, colour, 0);
-    let word = (
-        (i32::try_from(surface.width).unwrap_or(i32::MAX) - across) / 2,
-        i32::try_from(top + logo_height + gap).unwrap_or(i32::MAX),
-    );
-    // The dark line around the word is the word drawn dark at every offset
-    // within the line's reach, under the word itself.
+    let word_top = top + logo_height + gap;
     let reach = i32::try_from(line).unwrap_or(2);
+    outlined(surface, SLEEPING, across, word_top, reach);
+    if let Some(note) = note {
+        let (across, _) = measure_text_in(note, FontSize::Body, Face::Text);
+        outlined(surface, note, across, word_top + tall + gap, reach);
+    }
+    true
+}
+
+/// Writes `text`, `across` wide, centred with its top at `top`, inside a dark
+/// line `reach` thick. The line is the text drawn dark at every offset within
+/// its reach, under the text itself.
+fn outlined(surface: &mut Surface, text: &str, across: i32, top: usize, reach: i32) {
+    let at = (
+        (i32::try_from(surface.width).unwrap_or(i32::MAX) - across) / 2,
+        i32::try_from(top).unwrap_or(i32::MAX),
+    );
     for dy in -reach..=reach {
         for dx in -reach..=reach {
             if (dx, dy) != (0, 0) && dx * dx + dy * dy <= reach * reach {
-                draw_word(surface, (word.0 + dx, word.1 + dy), SHADOW);
+                draw_word(surface, text, (at.0 + dx, at.1 + dy), SHADOW);
             }
         }
     }
-    draw_word(surface, word, CAPTION);
-    true
+    draw_word(surface, text, at, CAPTION);
 }
 
 /// A length in whole pixels.
@@ -564,19 +601,28 @@ fn fill(
     }
 }
 
-fn draw_caption(surface: &mut Surface) {
+fn draw_caption(surface: &mut Surface, note: Option<&str>) {
     let width = i32::try_from(surface.width).unwrap_or(i32::MAX);
     let height = i32::try_from(surface.height).unwrap_or(i32::MAX);
-    let (across, _) = measure_text_in(SLEEPING, FontSize::Body, Face::Text);
+    let (across, tall) = measure_text_in(SLEEPING, FontSize::Body, Face::Text);
+    let foot = height - height * 9 / 100;
+    let Some(note) = note else {
+        draw_word(surface, SLEEPING, ((width - across) / 2, foot), CAPTION);
+        return;
+    };
+    let step = tall + tall * 2 / 3;
     draw_word(
         surface,
-        ((width - across) / 2, height - height * 9 / 100),
+        SLEEPING,
+        ((width - across) / 2, foot - step),
         CAPTION,
     );
+    let (across, _) = measure_text_in(note, FontSize::Body, Face::Text);
+    draw_word(surface, note, ((width - across) / 2, foot), CAPTION);
 }
 
-/// Writes the word with its top left at `(x, y)`.
-fn draw_word(surface: &mut Surface, (x, y): (i32, i32), grey: u8) {
+/// Writes `text` with its top left at `(x, y)`.
+fn draw_word(surface: &mut Surface, text: &str, (x, y): (i32, i32), grey: u8) {
     let panel = Rect {
         x: 0,
         y: 0,
@@ -585,7 +631,7 @@ fn draw_word(surface: &mut Surface, (x, y): (i32, i32), grey: u8) {
     };
     draw_text_in(
         surface,
-        SLEEPING,
+        text,
         x,
         y,
         FontSize::Body,
@@ -704,6 +750,50 @@ mod tests {
             "no word under the logo"
         );
         assert!(foot.contains(&SHADOW), "the word has no dark line");
+    }
+
+    #[test]
+    fn a_note_on_the_owners_picture_rises_with_the_logo_and_ends_where_the_word_did() {
+        let mut plain = Surface::new(CLARA.0, CLARA.1);
+        assert!(draw_chosen(&mut plain, &chosen(false), false, LogoPlace::Bottom));
+        let mut noted = Surface::new(CLARA.0, CLARA.1);
+        assert!(draw_chosen_noted(
+            &mut noted,
+            &chosen(false),
+            false,
+            LogoPlace::Bottom,
+            Some("Battery 9%. Charge your Kobo soon.")
+        ));
+        let (plain_top, plain_bottom) = marked_rows(&plain);
+        let (noted_top, noted_bottom) = marked_rows(&noted);
+        assert!(noted_top < plain_top, "the logo did not make room");
+        assert!(
+            noted_bottom.abs_diff(plain_bottom) < 16,
+            "the note does not stand where the word stood"
+        );
+    }
+
+    #[test]
+    fn a_note_on_the_drawn_picture_goes_under_the_word_in_the_same_lettering() {
+        let plain = drawn(false);
+        let mut noted = Surface::new(CLARA.0, CLARA.1);
+        draw_sleeping_noted(
+            &mut noted,
+            false,
+            Some("Battery 9%. Charge your Kobo soon."),
+        );
+        let lit = |surface: &Surface, y: usize| {
+            surface.pixels[y * CLARA.0..(y + 1) * CLARA.0]
+                .iter()
+                .filter(|grey| **grey == CAPTION)
+                .count()
+        };
+        let foot = CLARA.1 - CLARA.1 * 9 / 100;
+        let below: usize = (foot..CLARA.1).map(|y| lit(&noted, y)).sum();
+        let plain_below: usize = (foot..CLARA.1).map(|y| lit(&plain, y)).sum();
+        assert!(below > plain_below * 2, "the note is not at the foot");
+        let above: usize = (foot - 120..foot).map(|y| lit(&noted, y)).sum();
+        assert!(above > 0, "the word did not rise above the note");
     }
 
     #[test]
