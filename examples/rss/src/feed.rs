@@ -252,6 +252,13 @@ pub fn parse(bytes: &[u8]) -> Option<Feed> {
 /// the last one kept is a whole article instead of half of one presented as
 /// if it were finished.
 ///
+/// Before cutting, the dead weight of the markup is dropped: attribute values
+/// nothing on this reader reads ([`lighten`]). One newsletter was measured at
+/// nine megabytes for twenty issues, and five sixths of that was a blob of
+/// presenter metadata repeated on every picture. Without this a single issue
+/// of such a feed was larger than the whole ceiling, and the cut fell inside
+/// the first item, which then arrived too mangled to read.
+///
 /// Nothing comes back for a JSON feed past the limit. Half a JSON document
 /// is not a JSON document, and there is no prefix of one to recover.
 #[must_use]
@@ -261,6 +268,12 @@ pub fn within(mut bytes: Vec<u8>, limit: usize) -> Option<Vec<u8>> {
     }
     if bytes.trim_ascii_start().starts_with(b"{") {
         return None;
+    }
+    let length = lighten(&mut bytes);
+    bytes.truncate(length);
+    if bytes.len() <= limit {
+        bytes.shrink_to_fit();
+        return Some(bytes);
     }
     let kept = &bytes[..limit];
     let end = [b"</item>".as_slice(), b"</entry>".as_slice()]
@@ -277,6 +290,93 @@ pub fn within(mut bytes: Vec<u8>, limit: usize) -> Option<Vec<u8>> {
     bytes.truncate(end);
     bytes.shrink_to_fit();
     Some(bytes)
+}
+
+/// Drops the attribute values nothing here reads, in place.
+///
+/// `data-*` attributes carry a publisher's private notes about every element —
+/// Substack hangs a json blob of image metadata on each picture under
+/// `data-attrs` — and `srcset` lists other sizes of a picture whose `src` is
+/// the one used. Both survive untouched in the article on the web; here they
+/// are bytes on a reader that cannot spend them. Text is never touched: the
+/// scan only ever runs inside a tag, where quotes are framing rather than
+/// prose.
+fn lighten(bytes: &mut [u8]) -> usize {
+    let mut read = 0;
+    let mut write = 0;
+    let mut in_tag = false;
+    while read < bytes.len() {
+        let byte = bytes[read];
+        if !in_tag {
+            if let Some(comment) = bytes[read..].strip_prefix(b"<!--") {
+                let length = comment
+                    .windows(3)
+                    .position(|window| window == b"-->")
+                    .map_or(bytes.len() - read, |end| end + 7);
+                bytes.copy_within(read..read + length, write);
+                read += length;
+                write += length;
+            } else {
+                in_tag = byte == b'<' && bytes.get(read + 1).is_some_and(u8::is_ascii_alphabetic);
+                bytes[write] = byte;
+                write += 1;
+                read += 1;
+            }
+            continue;
+        }
+        if byte == b'>' {
+            in_tag = false;
+            bytes[write] = byte;
+            write += 1;
+            read += 1;
+            continue;
+        }
+        if !byte.is_ascii_whitespace() {
+            bytes[write] = byte;
+            write += 1;
+            read += 1;
+            continue;
+        }
+        let name_start = bytes.len() - bytes[read..].trim_ascii_start().len();
+        let mut name_end = name_start;
+        while bytes.get(name_end).is_some_and(|byte| {
+            !byte.is_ascii_whitespace() && !matches!(byte, b'=' | b'/' | b'>' | b'"' | b'\'' | b'<')
+        }) {
+            name_end += 1;
+        }
+        let after_name = bytes[name_end..].trim_ascii_start();
+        if name_end > name_start && after_name.first() == Some(&b'=') {
+            // Read the value even on retained attributes. Whitespace, `>`,
+            // and names resembling attributes can all be inside the quotes.
+            let value = after_name[1..].trim_ascii_start();
+            let value_len = match value {
+                [quote @ (b'"' | b'\''), rest @ ..] => rest
+                    .iter()
+                    .position(|byte| byte == quote)
+                    .map_or(value.len(), |end| end + 2),
+                _ => value
+                    .iter()
+                    .position(|byte| byte.is_ascii_whitespace() || *byte == b'>')
+                    .unwrap_or(value.len()),
+            };
+            let end = bytes.len() - value.len() + value_len;
+            let name = &bytes[name_start..name_end];
+            let discard = name.eq_ignore_ascii_case(b"srcset")
+                || name
+                    .get(..5)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"data-"));
+            if !discard {
+                bytes.copy_within(read..end, write);
+                write += end - read;
+            }
+            read = end;
+        } else {
+            bytes.copy_within(read..name_end, write);
+            write += name_end - read;
+            read = name_end;
+        }
+    }
+    write
 }
 
 /// Which of the names this module reads an element is, if any.
@@ -1115,5 +1215,49 @@ mod tests {
         let cut = within(feed.into_bytes(), 600).unwrap();
         assert_eq!(cut.len(), 600);
         assert_eq!(parse(&cut).unwrap().items[0].title, "The only issue");
+    }
+
+    #[test]
+    fn the_dead_weight_of_an_item_is_dropped_before_the_cut_rather_than_after_it() {
+        // One picture in every Substack issue carries a json blob of presenter
+        // metadata under `data-attrs`, and together those blobs were five
+        // sixths of a nine megabyte feed. A cut that ran before the lightening
+        // fell inside the first item, and the reader was handed a mangled
+        // fragment instead of an article.
+        let feed_with_picture = |picture: &str| {
+            let issue = format!("<item><title>Issue</title><content:encoded><![CDATA[{picture}]]></content:encoded></item>");
+            format!(
+                "<rss><channel><title>Heavy</title>{}</channel></rss>",
+                issue.repeat(3)
+            )
+        };
+        let picture = format!(
+            r#"<img src="/photo.jpg" data-attrs="{}" data-testid="x" srcset="/photo.jpg 2x"/>"#,
+            "{&quot;huge&quot;:1}".repeat(64)
+        );
+        let feed = feed_with_picture(&picture);
+        let expected = feed_with_picture(r#"<img src="/photo.jpg"/>"#);
+        let limit = expected.len();
+        let cut = within(feed.into_bytes(), limit).expect("a feed of three heavy issues");
+        assert_eq!(cut, expected.as_bytes());
+        let parsed = parse(&cut).expect("the cut still parses");
+        assert_eq!(parsed.items.len(), 3);
+    }
+
+    #[test]
+    fn lightening_preserves_text_comments_and_retained_attribute_values() {
+        let keeps =
+            r#"<img src="/p.jpg" alt = "A data-label='example' > B" title='Try srcset="x" here'"#;
+        let prose = r#"<p>Write <code>&lt;img data-attrs="x"&gt;</code> in prose.</p><!-- <img data-attrs="comment"> -->"#;
+        let feed = format!(
+            r#"<rss><channel><item><title>T</title><content:encoded><![CDATA[<p>A picture: {keeps} data-attrs = "blob" SRCSET='/p.jpg 2x'></p>{prose}]]></content:encoded></item></channel></rss>"#
+        );
+        // A limit one byte short of the feed, so the lightening runs.
+        let cut = within(feed.as_bytes().to_vec(), feed.len() - 1).unwrap();
+        let parsed = parse(&cut).unwrap();
+        assert_eq!(
+            parsed.items[0].html,
+            format!("<p>A picture: {keeps}></p>{prose}")
+        );
     }
 }
