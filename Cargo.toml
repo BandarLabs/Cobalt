@@ -80,6 +80,7 @@ members = [
     "apps/kitchencard",
     "apps/lichess",
     "apps/logicpack",
+    "apps/monitor",
     "apps/morse",
     "apps/musicstand",
     "apps/needles",

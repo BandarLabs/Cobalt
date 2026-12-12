@@ -1692,6 +1692,7 @@ clamps even that:
 | `shared-files` | Use a user-visible folder |
 | `library` | List and read the books already on the device, read-only (Books alone may delete a delivered article) |
 | `cover-sensor` | Watch the hall sensor a sleep cover closes against |
+| `system-monitor` | Read the running processes, per-core processor use, load and memory, read-only |
 | `shell` | Run a terminal, hosted by the runtime |
 
 Unknown names are rejected rather than ignored, dependencies are enforced

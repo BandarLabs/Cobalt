@@ -248,6 +248,25 @@ pub const WARMTH_VERSION: u8 = 18;
 /// sending it always runs under the runtime it was built with.
 pub const RETURN_TO_READER_VERSION: u8 = 18;
 
+/// The protocol whose runtime answers [`DeviceRequest::ReadSystem`] with a
+/// [`DeviceResult::System`]: uptime, load, memory, per-core use and the
+/// running processes.
+///
+/// On tags of their own, as warmth is, so the version did not move. Only an
+/// application that declares `system-monitor` asks, and the runtime refuses
+/// the request as unsupported under any older protocol.
+pub const SYSTEM_MONITOR_VERSION: u8 = 18;
+
+/// The most processes one [`SystemSnapshot`] carries. A reader runs a few
+/// dozen, so this is room to spare rather than a limit anybody meets.
+pub const MAX_SYSTEM_PROCESSES: usize = 256;
+
+/// The most cores one [`SystemSnapshot`] reports.
+pub const MAX_SYSTEM_CORES: usize = 16;
+
+/// The longest process name carried. The kernel keeps fifteen characters.
+pub const MAX_PROCESS_NAME_LEN: usize = 32;
+
 /// The protocol whose frames may mark a checked answer wrong: a crossword
 /// square in [`kobo_ui::CellTone::Struck`] and a puzzle digit that is
 /// [`kobo_ui::PencilMarkKind::WrongDigit`].
@@ -1628,6 +1647,14 @@ pub enum DeviceRequest {
     /// [`DeviceResult::Warmth`], or refused as unsupported on a reader whose
     /// warmth this runtime cannot set. Requires [`WARMTH_VERSION`].
     ReadWarmth,
+    /// A reading of the whole reader's load: uptime, memory, use of each core
+    /// and the running processes, answered as [`DeviceResult::System`].
+    ///
+    /// The runtime keeps the previous reading and reports use over the time
+    /// since, so the first answer to a session has no interval to measure and
+    /// reports zero. Read-only: nothing here can signal or change a process.
+    /// Requires [`SYSTEM_MONITOR_VERSION`].
+    ReadSystem,
     /// Set the warmth of the front light to the setting nearest `percent`,
     /// where 0 is the coolest light the reader makes and 100 the warmest.
     /// Answered as [`DeviceRequest::ReadWarmth`] is, with where the lamp
@@ -2169,6 +2196,172 @@ fn validate_identity(identity: &DeviceIdentity) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+/// One running process, as the runtime saw it at the moment of a reading.
+///
+/// Carries what an Activity Monitor shows and nothing else: no command line,
+/// no environment, no user, no path. A command line can hold a token.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProcessEntry {
+    /// The process id.
+    pub pid: u32,
+    /// The kernel's name for the program, at most [`MAX_PROCESS_NAME_LEN`]
+    /// bytes.
+    pub name: String,
+    /// The state letter the kernel reports: `R` running, `S` sleeping, `D`
+    /// waiting on a device, `Z` finished and not yet collected, `T` stopped.
+    pub state: u8,
+    /// How many threads the process has.
+    pub threads: u16,
+    /// Use of the processor since the previous reading, in thousandths of one
+    /// core. A process using two whole cores reports 2000.
+    pub cpu_permille: u16,
+    /// Resident memory in kibibytes.
+    pub rss_kib: u32,
+}
+
+/// The state of the reader as a whole, at the moment of a reading.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SystemSnapshot {
+    /// Seconds since the reader started.
+    pub uptime_seconds: u32,
+    /// Use of each core since the previous reading, in thousandths of that
+    /// core. The length is the core count, between one and
+    /// [`MAX_SYSTEM_CORES`].
+    pub core_permille: Vec<u16>,
+    /// The one, five and fifteen minute load averages, in hundredths.
+    pub load_centi: [u16; 3],
+    /// Memory the kernel manages, in kibibytes.
+    pub mem_total_kib: u32,
+    /// Memory that can be given to a program without swapping.
+    pub mem_available_kib: u32,
+    /// Swap space, in kibibytes. Zero on a reader with none.
+    pub swap_total_kib: u32,
+    /// Swap space not in use.
+    pub swap_free_kib: u32,
+    /// How many processes there are. More than `processes.len()` when the
+    /// list was cut at [`MAX_SYSTEM_PROCESSES`].
+    pub process_total: u16,
+    /// The busiest processes first, then by resident memory.
+    pub processes: Vec<ProcessEntry>,
+}
+
+impl SystemSnapshot {
+    /// Use of the whole processor, the mean of its cores, in thousandths.
+    #[must_use]
+    pub fn total_permille(&self) -> u16 {
+        if self.core_permille.is_empty() {
+            return 0;
+        }
+        let sum: u32 = self
+            .core_permille
+            .iter()
+            .map(|value| u32::from(*value))
+            .sum();
+        u16::try_from(sum / u32::try_from(self.core_permille.len()).unwrap_or(u32::MAX))
+            .unwrap_or(u16::MAX)
+    }
+}
+
+fn validate_system(snapshot: &SystemSnapshot) -> Result<(), ProtocolError> {
+    if snapshot.core_permille.is_empty()
+        || snapshot.core_permille.len() > MAX_SYSTEM_CORES
+        || snapshot.core_permille.iter().any(|value| *value > 1000)
+        || snapshot.mem_available_kib > snapshot.mem_total_kib
+        || snapshot.swap_free_kib > snapshot.swap_total_kib
+        || snapshot.processes.len() > MAX_SYSTEM_PROCESSES
+        || usize::from(snapshot.process_total) < snapshot.processes.len()
+    {
+        return Err(ProtocolError::InvalidValue("system snapshot"));
+    }
+    for process in &snapshot.processes {
+        if process.name.len() > MAX_PROCESS_NAME_LEN
+            || process.name.chars().any(char::is_control)
+            || !process.state.is_ascii_uppercase()
+        {
+            return Err(ProtocolError::InvalidValue("process entry"));
+        }
+    }
+    Ok(())
+}
+
+fn push_system(output: &mut Vec<u8>, snapshot: &SystemSnapshot) -> Result<(), ProtocolError> {
+    validate_system(snapshot)?;
+    push_u32(output, snapshot.uptime_seconds);
+    output.push(
+        u8::try_from(snapshot.core_permille.len()).map_err(|_| ProtocolError::FrameTooLarge)?,
+    );
+    for value in &snapshot.core_permille {
+        push_u16(output, *value);
+    }
+    for value in snapshot.load_centi {
+        push_u16(output, value);
+    }
+    push_u32(output, snapshot.mem_total_kib);
+    push_u32(output, snapshot.mem_available_kib);
+    push_u32(output, snapshot.swap_total_kib);
+    push_u32(output, snapshot.swap_free_kib);
+    push_u16(output, snapshot.process_total);
+    push_u16(
+        output,
+        u16::try_from(snapshot.processes.len()).map_err(|_| ProtocolError::FrameTooLarge)?,
+    );
+    for process in &snapshot.processes {
+        push_u32(output, process.pid);
+        push_string(output, &process.name)?;
+        output.push(process.state);
+        push_u16(output, process.threads);
+        push_u16(output, process.cpu_permille);
+        push_u32(output, process.rss_kib);
+    }
+    Ok(())
+}
+
+fn decode_system(reader: &mut Reader<'_>) -> Result<DeviceResult, ProtocolError> {
+    let uptime_seconds = reader.u32()?;
+    let cores = usize::from(reader.u8()?);
+    if cores == 0 || cores > MAX_SYSTEM_CORES {
+        return Err(ProtocolError::InvalidValue("system snapshot"));
+    }
+    let mut core_permille = Vec::with_capacity(cores);
+    for _ in 0..cores {
+        core_permille.push(reader.u16()?);
+    }
+    let load_centi = [reader.u16()?, reader.u16()?, reader.u16()?];
+    let mem_total_kib = reader.u32()?;
+    let mem_available_kib = reader.u32()?;
+    let swap_total_kib = reader.u32()?;
+    let swap_free_kib = reader.u32()?;
+    let process_total = reader.u16()?;
+    let count = usize::from(reader.u16()?);
+    if count > MAX_SYSTEM_PROCESSES {
+        return Err(ProtocolError::InvalidValue("system snapshot"));
+    }
+    let mut processes = Vec::with_capacity(count);
+    for _ in 0..count {
+        processes.push(ProcessEntry {
+            pid: reader.u32()?,
+            name: reader.string()?,
+            state: reader.u8()?,
+            threads: reader.u16()?,
+            cpu_permille: reader.u16()?,
+            rss_kib: reader.u32()?,
+        });
+    }
+    let snapshot = SystemSnapshot {
+        uptime_seconds,
+        core_permille,
+        load_centi,
+        mem_total_kib,
+        mem_available_kib,
+        swap_total_kib,
+        swap_free_kib,
+        process_total,
+        processes,
+    };
+    validate_system(&snapshot)?;
+    Ok(DeviceResult::System(snapshot))
+}
+
 /// The runtime's answer to a device request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DeviceResult {
@@ -2199,6 +2392,9 @@ pub enum DeviceResult {
     /// it, and each request then moves the lamp exactly once. Requires
     /// [`WARMTH_VERSION`].
     Warmth { percent: u8, steps: u8 },
+    /// The reader's load and running processes. See [`SystemSnapshot`].
+    /// Requires [`SYSTEM_MONITOR_VERSION`].
+    System(SystemSnapshot),
     /// Bluetooth controller state and the bounded set currently known.
     Bluetooth {
         available: bool,
@@ -3681,6 +3877,10 @@ fn encode_device_request(
             return Err(ProtocolError::UnsupportedVersion(version));
         }
         DeviceRequest::ReadWarmth => output.push(64),
+        DeviceRequest::ReadSystem if version < SYSTEM_MONITOR_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceRequest::ReadSystem => output.push(67),
         DeviceRequest::ReturnToReader if version < RETURN_TO_READER_VERSION => {
             return Err(ProtocolError::UnsupportedVersion(version));
         }
@@ -4381,6 +4581,7 @@ fn decode_device_request(
             Ok(DeviceRequest::SetWarmth { percent })
         }
         66 if version >= RETURN_TO_READER_VERSION => Ok(DeviceRequest::ReturnToReader),
+        67 if version >= SYSTEM_MONITOR_VERSION => Ok(DeviceRequest::ReadSystem),
         _ => Err(ProtocolError::InvalidValue("device request")),
     }
 }
@@ -4501,6 +4702,13 @@ fn encode_device_result(
         }
         DeviceResult::Warmth { .. } if version < WARMTH_VERSION => {
             return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceResult::System(_) if version < SYSTEM_MONITOR_VERSION => {
+            return Err(ProtocolError::UnsupportedVersion(version));
+        }
+        DeviceResult::System(snapshot) => {
+            output.push(28);
+            push_system(output, snapshot)?;
         }
         DeviceResult::Warmth { percent, steps } => {
             if !valid_warmth(*percent, *steps) {
@@ -5008,6 +5216,7 @@ fn decode_device_result(
         }
         26 if version >= LIBRARY_RANGE_VERSION => decode_library_range(reader),
         27 if version >= WARMTH_VERSION => decode_warmth(reader),
+        28 if version >= SYSTEM_MONITOR_VERSION => decode_system(reader),
         _ => Err(ProtocolError::InvalidValue("device result")),
     }
 }

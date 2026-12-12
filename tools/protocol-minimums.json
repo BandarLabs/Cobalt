@@ -12,6 +12,7 @@
     "18": "0.3.34"
   },
   "capabilities": {
-    "audio": "0.3.33"
+    "audio": "0.3.33",
+    "system-monitor": "0.3.64"
   }
 }

@@ -1477,6 +1477,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-monitor"
+version = "0.3.63"
+dependencies = [
+ "kobo-sdk",
+ "kobo-ui",
+]
+
+[[package]]
 name = "kobo-morse"
 version = "0.3.71"
 dependencies = [

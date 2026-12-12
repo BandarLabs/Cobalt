@@ -29,14 +29,15 @@ pub use kobo_protocol::{
     is_valid_key, AppInfo, AppLinkState, AudioChapter, AudioDetail, AudioEntry, AudioPlaybackState,
     AudioSource, BatteryDetail, BluetoothDevice, BluetoothDeviceKind, Credential, DenyReason,
     DeviceError, DeviceIdentity, DeviceRequest, DeviceResult, DictionaryEntry, Frame, Header,
-    LibraryEntry, Lifecycle, LogLevel, Message, RemoteInstallOutcome, SecretHeader, ShellError,
-    ShellEvent, ShellRequest, StoreError, StoreRequest, StoreResult, StreamError, Task, TaskError,
-    TaskId, TaskOutcome, UpdateChannel, UpdateMethod, WifiNetwork, CACHE_PREFIX, MAX_CACHE_KEYS,
-    MAX_FONT_BYTES, MAX_HEADERS, MAX_HEADER_NAME, MAX_HEADER_VALUE, MAX_INLINE_PICTURE_BYTES,
-    MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_OPENABLE_BYTES, MAX_LIBRARY_RANGE_BYTES,
-    MAX_LOOKUP_WORD_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_CHUNK_BYTES, MAX_RADIO_DEVICES,
-    MAX_RADIO_NAME, MAX_SHELF_CHUNK, MAX_SHELL_CHUNK, MAX_STORE_KEYS, MAX_STORE_VALUE,
-    MAX_TASK_BYTES, MAX_URL_LEN,
+    LibraryEntry, Lifecycle, LogLevel, Message, ProcessEntry, RemoteInstallOutcome, SecretHeader,
+    ShellError, ShellEvent, ShellRequest, StoreError, StoreRequest, StoreResult, StreamError,
+    SystemSnapshot, Task, TaskError, TaskId, TaskOutcome, UpdateChannel, UpdateMethod, WifiNetwork,
+    CACHE_PREFIX, MAX_CACHE_KEYS, MAX_FONT_BYTES, MAX_HEADERS, MAX_HEADER_NAME, MAX_HEADER_VALUE,
+    MAX_INLINE_PICTURE_BYTES, MAX_LIBRARY_DOCUMENT_BYTES, MAX_LIBRARY_OPENABLE_BYTES,
+    MAX_LIBRARY_RANGE_BYTES, MAX_LOOKUP_WORD_BYTES, MAX_PICTURE_BYTES, MAX_PICTURE_CHUNK_BYTES,
+    MAX_PROCESS_NAME_LEN, MAX_RADIO_DEVICES, MAX_RADIO_NAME, MAX_SHELF_CHUNK, MAX_SHELL_CHUNK,
+    MAX_STORE_KEYS, MAX_STORE_VALUE, MAX_SYSTEM_CORES, MAX_SYSTEM_PROCESSES, MAX_TASK_BYTES,
+    MAX_URL_LEN,
 };
 /// A key pressed on a connected keyboard, as [`KoboApp::on_key`] hears it.
 pub use kobo_protocol::{Key, KeyModifiers, KeyPress, HOLD_VERSION, KEYBOARD_VERSION};
@@ -2821,6 +2822,18 @@ impl Device<'_> {
     /// is for the screen that has just opened and has no state to change from.
     pub fn read_cover(&mut self) {
         self.request(DeviceRequest::ReadCover);
+    }
+
+    /// Asks how busy the reader is: uptime, load, memory, the use of each
+    /// core and the running processes.
+    ///
+    /// Needs `system-monitor`. The answer arrives as
+    /// [`DeviceResult::System`]. The runtime measures use over the time since
+    /// the previous reading, so the first answer to a session reports none
+    /// and each later one reports the interval between two asks. Read-only:
+    /// there is no way to signal or change a process through this.
+    pub fn read_system(&mut self) {
+        self.request(DeviceRequest::ReadSystem);
     }
 
     /// Asks to keep Wi-Fi associated for at most `duration`.

@@ -1,0 +1,13 @@
+{
+  "id": "monitor",
+  "display_name": "Monitor",
+  "short_label": "Monitor",
+  "summary": "See what the reader is doing: running programs, processor use by core, and memory.",
+  "version": "1.0.0",
+  "glyph": "power",
+  "capabilities": [
+    "system-monitor"
+  ],
+  "release_notes": "Initial release: a running process list you can sort, use of each processor core, memory and load, refreshed every second.",
+  "page_description": "An activity monitor for the reader. It lists the running programs with their processor use and memory, sorted the way you choose, and shows each core's use, the load and the memory in use, updated once a second."
+}
