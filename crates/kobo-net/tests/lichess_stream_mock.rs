@@ -256,6 +256,7 @@ fn local_https_ndjson_mock_streams_game_start_without_exposing_controls() {
             RequestOptions {
                 report_rate_limit: true,
                 wait_until_cancelled: false,
+                partial: false,
             },
             &cancel,
         ),
@@ -372,6 +373,7 @@ fn long_lived_seek_cancels_promptly_and_is_sent_exactly_once() {
             RequestOptions {
                 report_rate_limit: true,
                 wait_until_cancelled: true,
+                partial: false,
             },
             &worker_cancel,
         )
@@ -426,6 +428,7 @@ fn accepted_seek_clean_close_completes_without_a_retryable_failure_or_replay() {
             RequestOptions {
                 report_rate_limit: true,
                 wait_until_cancelled: true,
+                partial: false,
             },
             &AtomicBool::new(false),
         ),
@@ -590,6 +593,7 @@ fn local_https_mock_preserves_auth_and_retry_after_errors() {
                 RequestOptions {
                     report_rate_limit: true,
                     wait_until_cancelled: false,
+                    partial: false,
                 },
                 &cancel,
             ),
@@ -612,6 +616,7 @@ fn local_https_mock_preserves_auth_and_retry_after_errors() {
             RequestOptions {
                 report_rate_limit: true,
                 wait_until_cancelled: false,
+                partial: false,
             },
             &cancel,
         )
