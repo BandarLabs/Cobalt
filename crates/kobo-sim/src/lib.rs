@@ -2006,7 +2006,7 @@ impl AppState {
             Some(kobod::battery::Call::Empty) => {
                 self.notice_chores.powered_off = true;
                 self.notice = None;
-                let screen = kobod::battery::empty_screen();
+                let screen = kobod::battery::empty_screen(&profile_metrics());
                 let mut surface = Surface::new(PROFILE.width as usize, PROFILE.height as usize);
                 kobo_ui::render_oriented(
                     &screen,

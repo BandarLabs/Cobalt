@@ -12,7 +12,7 @@
 //! Shared by the device runtime and the simulator, so a route that sets the
 //! simulator's battery sees exactly what the panel would.
 
-use kobo_ui::{Glyph, Node, NodeId, NoticeCard, Screen};
+use kobo_ui::{Chrome, DisplayMetrics, Glyph, LayoutKind, Node, NodeId, NoticeCard, Screen};
 use std::time::{Duration, Instant};
 
 /// The first warning, on battery alone. Ten percent is where the stock
@@ -135,22 +135,45 @@ pub const EMPTY_TITLE: &str = "Battery empty";
 /// The line under it, which is what to do: the reader does not come back by
 /// itself once charged, and an owner who sees a still screen on a charger
 /// will otherwise wait for it to.
-pub const EMPTY_LINE: &str = "Charge your Kobo, then press the power button.";
+pub const EMPTY_LINE: &str = "Charge your Kobo, then turn it on.";
 
-/// The screen a reader powers off on when its battery is empty.
+/// The same line set as two, broken after the comma, for a panel and a text
+/// size where it does not fit on one. Left to wrap where it ran out of room,
+/// it stranded a word or two on a line of their own under the rest.
+pub const EMPTY_LINES: &str = "Charge your Kobo,\nthen turn it on.";
+
+/// The screen a reader powers off on when its battery is empty, laid out for
+/// `metrics`.
 ///
 /// The same kind of screen as the notice before a restart, a mark, a title
 /// and one line, because it is the same kind of moment: the last thing the
-/// runtime draws, left on the panel after the runtime has gone.
+/// runtime draws, left on the panel after the runtime has gone. The line is
+/// one line where it fits, which it does at the usual text sizes on every
+/// supported panel, and two even halves where it does not. Whether it fits
+/// is asked of the layout itself, so the answer is the one the panel draws.
 #[must_use]
-pub fn empty_screen() -> Screen {
+pub fn empty_screen(metrics: &DisplayMetrics) -> Screen {
+    let one = splash(EMPTY_LINE);
+    let wraps = one
+        .layout_with(metrics, &Chrome::with_back(false))
+        .nodes
+        .iter()
+        .any(|node| node.kind == LayoutKind::SplashText && node.text_lines.len() > 1);
+    if wraps {
+        splash(EMPTY_LINES)
+    } else {
+        one
+    }
+}
+
+fn splash(line: &str) -> Screen {
     Screen::new(
         0,
         vec![Node::Splash {
             id: NodeId(1),
             glyph: Some(Glyph::Battery),
             title: EMPTY_TITLE.to_owned(),
-            summary: EMPTY_LINE.to_owned(),
+            summary: line.to_owned(),
         }],
     )
 }
@@ -268,9 +291,9 @@ mod tests {
 
     #[test]
     fn the_empty_screen_says_what_happened_and_what_to_do() {
-        let drawn = format!("{:?}", empty_screen());
+        let drawn = format!("{:?}", empty_screen(&kobo_ui::CLARA_BW_METRICS));
         assert!(drawn.contains("Battery empty"));
-        assert!(drawn.contains("Charge your Kobo, then press the power button."));
+        assert!(drawn.contains("Charge your Kobo"));
         assert!(drawn.contains("Battery"));
     }
 }

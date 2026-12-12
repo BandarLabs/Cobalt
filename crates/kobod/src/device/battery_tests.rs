@@ -5,8 +5,8 @@
 
 use super::text_field_tests::hosted;
 use super::{
-    chrome_for, end_for_battery, metrics_for, power_off_for_battery, sleeping_picture, PowerSteps,
-    StatusSource, POWER_OFF_GRACE,
+    chrome_for, end_for_battery, power_off_for_battery, sleeping_picture, PowerSteps, StatusSource,
+    POWER_OFF_GRACE,
 };
 use kobo_hal::Rect;
 use kobo_ui::{Chrome, Screen};
@@ -104,16 +104,61 @@ fn an_empty_battery_closes_every_application_and_ends_the_hold_that_kept_it_awak
     let _ = std::fs::remove_dir_all(launcher_root);
 }
 
+/// The line under the title as the panel lays it out at `scale`.
+fn empty_line_at(metrics: kobo_ui::DisplayMetrics, scale: kobo_ui::TextScale) -> Vec<String> {
+    kobo_ui::with_text_scale(scale, || {
+        let metrics = kobo_ui::DisplayMetrics {
+            text_scale: scale,
+            ..metrics
+        };
+        let screen = kobod::battery::empty_screen(&metrics);
+        assert!(format!("{screen:?}").contains("Battery"), "no battery mark");
+        let layout = screen.layout_with(&metrics, &Chrome::with_back(false));
+        let title = layout
+            .nodes
+            .iter()
+            .find(|node| node.kind == kobo_ui::LayoutKind::SplashTitle)
+            .expect("a title");
+        assert_eq!(title.text_lines.join(" "), "Battery empty");
+        layout
+            .nodes
+            .iter()
+            .find(|node| node.kind == kobo_ui::LayoutKind::SplashText)
+            .expect("a line under the title")
+            .text_lines
+            .clone()
+    })
+}
+
 #[test]
-fn the_empty_battery_screen_shows_the_battery_the_title_and_what_to_do() {
-    let screen = kobod::battery::empty_screen();
-    let layout = screen.layout_with(&metrics_for(&screen), &Chrome::with_back(false));
-    let drawn = format!("{layout:?}");
-    assert!(drawn.contains("Battery empty"));
-    // Laid out on as many lines as the panel needs, the whole of it.
-    assert!(drawn.contains("Charge your Kobo, then press the power"));
-    assert!(format!("{screen:?}").contains("Charge your Kobo, then press the power button."));
-    assert!(format!("{screen:?}").contains("Battery"));
+fn the_empty_battery_screen_says_what_to_do_on_one_line_at_the_usual_size() {
+    let _ = kobo_text::install(kobo_ui::CLARA_BW_METRICS);
+    assert_eq!(
+        empty_line_at(kobo_ui::CLARA_BW_METRICS, kobo_ui::TextScale::Default),
+        ["Charge your Kobo, then turn it on."]
+    );
+}
+
+#[test]
+fn the_empty_battery_line_never_leaves_a_word_alone_at_any_text_size_or_panel() {
+    let _ = kobo_text::install(kobo_ui::CLARA_BW_METRICS);
+    let panels = [(1072, 1448, 300), (758, 1024, 212), (1264, 1680, 300)];
+    for (width, height, pixels_per_inch) in panels {
+        let metrics = kobo_ui::DisplayMetrics::for_panel(
+            width,
+            height,
+            pixels_per_inch,
+            kobo_ui::TextScale::Default,
+        );
+        for scale in kobo_ui::TextScale::STEPS {
+            let lines = empty_line_at(metrics, scale);
+            assert!(
+                lines == ["Charge your Kobo, then turn it on."]
+                    || lines == ["Charge your Kobo,", "then turn it on."],
+                "{width}x{height} at {scale:?}: {lines:?}"
+            );
+        }
+    }
 }
 
 /// Records the steps of a power off instead of taking them.

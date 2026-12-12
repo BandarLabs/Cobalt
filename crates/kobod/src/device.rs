@@ -2656,14 +2656,17 @@ fn announce_reboot(
 /// is painted, and waited for, because nothing draws after it and it has to
 /// be on the panel whole before the power goes. It stays after that.
 fn show_battery_empty(display: &DisplaySession, whole_screen: Rect) -> Result<(), String> {
-    let screen = kobod::battery::empty_screen();
+    // Metrics first, which sets the type to the owner's size, so the layout
+    // that decides between one line and two measures what will be drawn.
+    let metrics = metrics_for(&Screen::new(0, Vec::new()));
+    let screen = kobod::battery::empty_screen(&metrics);
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
     kobo_ui::render_oriented(
         &screen,
-        &metrics_for(&screen),
+        &metrics,
         &Chrome::with_back(false).with_appearance(appearance_of(display)),
         &(),
         &mut surface,
