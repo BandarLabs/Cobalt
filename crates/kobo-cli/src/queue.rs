@@ -542,16 +542,40 @@ pub(crate) struct Net<'a> {
 /// What the watcher remembers between looks.
 #[derive(Debug, Default)]
 pub(crate) struct Memory {
-    /// Machines that answered and were not the reader, and when.
-    strangers: HashMap<String, Instant>,
+    /// Machines that answered and were not the reader being looked for,
+    /// the serial each gave when it was a Kobo, and when.
+    ///
+    /// What a machine said is kept, and not only that it was a stranger,
+    /// because one look goes after every reader with something waiting. A
+    /// Kobo met while looking for another is the one the next search is for,
+    /// and taking it for a stranger to all of them left a sleeping reader
+    /// keeping the awake one's books from it.
+    strangers: HashMap<String, (Option<String>, Instant)>,
     swept: Option<Instant>,
 }
 
 impl Memory {
-    fn is_stranger(&self, address: &str, now: Instant) -> bool {
-        self.strangers
-            .get(address)
-            .is_some_and(|met| now.duration_since(*met) < STRANGER_FOR)
+    /// Whether `address` answered lately as something other than the reader
+    /// with `serial`.
+    fn is_stranger(&self, address: &str, serial: &str, now: Instant) -> bool {
+        self.strangers.get(address).is_some_and(|(said, met)| {
+            now.duration_since(*met) < STRANGER_FOR && said.as_deref() != Some(serial)
+        })
+    }
+
+    /// The addresses that answered lately as the reader with `serial` while
+    /// another reader was looked for, in address order.
+    fn met_as(&self, serial: &str, now: Instant) -> Vec<String> {
+        let mut met: Vec<String> = self
+            .strangers
+            .iter()
+            .filter(|(_, (said, met))| {
+                now.duration_since(*met) < STRANGER_FOR && said.as_deref() == Some(serial)
+            })
+            .map(|(address, _)| address.clone())
+            .collect();
+        met.sort();
+        met
     }
 }
 
@@ -564,6 +588,10 @@ impl Memory {
 /// there. Nothing is ever taken for the reader on its address alone: an
 /// address is a lease, and a book for one reader delivered to the Kobo that
 /// inherited its address is a mistake nobody would find.
+///
+/// Between the two, an address that said it was this reader while another
+/// was looked for is asked again, so a reader met on another's old address
+/// is found in the same look without waiting for the next sweep.
 pub(crate) fn find(
     reader: &SavedReader,
     memory: &mut Memory,
@@ -571,18 +599,24 @@ pub(crate) fn find(
     now: Instant,
 ) -> Option<String> {
     let is_reader = |address: &str, memory: &mut Memory| {
-        if memory.is_stranger(address, now) || !(net.knock)(address) {
+        if memory.is_stranger(address, &reader.serial, now) || !(net.knock)(address) {
             return false;
         }
-        if (net.serial)(address).as_deref() == Some(reader.serial.as_str()) {
+        let said = (net.serial)(address);
+        if said.as_deref() == Some(reader.serial.as_str()) {
             return true;
         }
-        memory.strangers.insert(address.to_owned(), now);
+        memory.strangers.insert(address.to_owned(), (said, now));
         false
     };
     for address in &reader.addresses {
         if is_reader(address, memory) {
             return Some(address.clone());
+        }
+    }
+    for address in memory.met_as(&reader.serial, now) {
+        if !reader.addresses.contains(&address) && is_reader(&address, memory) {
+            return Some(address);
         }
     }
     let subnet = (net.subnet)()?;
@@ -1487,6 +1521,33 @@ mod tests {
             *world.logins.borrow(),
             ["192.168.1.20"],
             "a machine that was not the reader is asked who it is once, not at every look"
+        );
+    }
+
+    #[test]
+    fn a_reader_met_while_another_was_looked_for_is_still_found_in_the_same_look() {
+        // The study's Kobo sleeps, and the one in the hall has taken the
+        // address it was last seen at.
+        let world = World::new(&[("192.168.1.20", "N222")], Some("192.168.1"));
+        let study = reader("study", "N111", &["192.168.1.20"]);
+        let hall = reader("hall", "N222", &["192.168.1.30"]);
+        let mut memory = Memory::default();
+        let now = Instant::now();
+        assert_eq!(world.find(&study, &mut memory, now), None);
+        assert_eq!(
+            world.find(&hall, &mut memory, now).as_deref(),
+            Some("192.168.1.20"),
+            "the hall's Kobo said who it was, and was passed over for not being the study's"
+        );
+        assert_eq!(
+            world.find(&study, &mut memory, now + LOOK_EVERY),
+            None,
+            "it is still not the study's"
+        );
+        assert_eq!(
+            *world.logins.borrow(),
+            ["192.168.1.20", "192.168.1.20"],
+            "asked once for each reader it might have been, and not again for the study's"
         );
     }
 
