@@ -73,6 +73,7 @@ members = [
     "apps/fieldbook",
     "apps/flashcards",
     "apps/frame",
+    "apps/glance",
     "apps/grimoire",
     "apps/habits",
     "apps/homepanel",
