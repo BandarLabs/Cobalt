@@ -214,10 +214,14 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
         }
         // A link's target was written relative to this file too, and its
         // fragment is the whole point: a footnote marker points at a place
-        // inside a chapter, not at the chapter.
+        // inside a chapter, not at the chapter. One that names only the
+        // fragment, as a note marker usually does, means this same file:
+        // joined to the folder like a file name, it named the folder and
+        // went nowhere.
         for mut link in part.links {
             link.block += start;
             link.target = match fragment_of(&link.target) {
+                Some(fragment) if link.target.starts_with('#') => format!("{name}#{fragment}"),
                 Some(fragment) => format!("{}#{fragment}", resolve(&inside, &link.target)),
                 None => resolve(&inside, &link.target),
             };
@@ -2286,6 +2290,40 @@ mod tests {
         // What the book cannot reach is still not somewhere to go.
         assert_eq!(lands_on("A file the book does not hold"), None);
         assert_eq!(lands_on("The publisher"), None);
+    }
+
+    #[test]
+    fn a_link_that_names_only_a_place_goes_to_that_place_in_its_own_file() {
+        // A note marker is usually written as `#note`, with no file before
+        // the fragment, because the note is further down the same chapter.
+        // Joined to the chapter's folder as though it were a file name, it
+        // named the folder and went nowhere.
+        let package = opf(
+            r#"<itemref idref="one"/><itemref idref="two"/>"#,
+            r#"<item id="one" href="text/p1.xhtml" media-type="application/xhtml+xml"/>
+               <item id="two" href="text/p2.xhtml" media-type="application/xhtml+xml"/>"#,
+        );
+        let one = br##"<h1>One</h1><p>A claim.<a href="#note">1</a></p><p id="note">The note in one.</p>"##;
+        let two = br##"<h1>Two</h1><p>Another.<a href="#note">2</a></p><p id="note">The note in two.</p>"##;
+        let bytes = archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf", package.as_bytes()),
+            ("OEBPS/text/p1.xhtml", one),
+            ("OEBPS/text/p2.xhtml", two),
+        ]);
+        let document = parse(&bytes).expect("a readable book");
+        let lands_on = |words: &str| {
+            let link = document
+                .links
+                .iter()
+                .find(|link| link.text == words)
+                .unwrap_or_else(|| panic!("no link reads {words:?}"));
+            document
+                .destination(link)
+                .and_then(|block| document.blocks[block].text())
+        };
+        assert_eq!(lands_on("1"), Some("The note in one."));
+        assert_eq!(lands_on("2"), Some("The note in two."));
     }
 
     #[test]
