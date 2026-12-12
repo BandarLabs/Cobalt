@@ -8,7 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.71
-Flashcards: a deck sent from the Mac joins your collection, and sending it again changes nothing.
-Frame: on battery below 15%, the reader goes back to sleeping as usual until it is charged.
-Verses: 556 poems by 113 poets to read offline, and a Poets view to browse them.
+0.3.72
+Flashcards: decks merged from another collection keep each card's review date.
+Battery: at 3%, apps save what you typed before the reader turns off.
+Restore: a restore cut off partway changes nothing, and undo keeps your old copy.
+Sending: a sent passage arrives as its own book instead of replacing the article.
