@@ -3,12 +3,14 @@
 
 use super::text_field_tests::hosted;
 use super::{
-    answer_awake, ask_to_keep_awake, shown_screen, visible, Hosted, Tap, AWAKE_CANCEL, AWAKE_OK,
+    answer_awake, answer_keep_awake, ask_to_keep_awake, session_ceiling, shown_screen, visible,
+    Hosted, Tap, AWAKE_CANCEL, AWAKE_OK,
 };
 use kobo_hal::touch::TouchEvent;
-use kobo_protocol::{DenyReason, DeviceResult, Message};
+use kobo_policy::{Backends, Capability, Declared, DeviceServices, PowerPolicy};
+use kobo_protocol::{DenyReason, DeviceRequest, DeviceResult, Message};
 use kobo_ui::{ActionId, Chrome};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Taps the centre of what sends `action` on the question as the panel
 /// shows it, bar and all, or the top left corner of the panel when `action`
@@ -193,5 +195,198 @@ fn cancel_is_remembered_so_the_next_renewal_does_not_ask_again() {
         holds.ask("birds", 60, Instant::now()),
         kobod::awake::Ask::Refused
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// The services as the runtime builds them on a reader. They are never told
+/// the battery here, as on a reader where no application reads it, so what
+/// the battery does to a hold comes from the holds alone.
+fn services() -> DeviceServices {
+    DeviceServices::new(
+        Declared::all(),
+        PowerPolicy::DEFAULT,
+        Backends::with([Capability::KeepAwake]),
+    )
+}
+
+/// Frame asks, as it does with every photo, and is answered at once.
+fn renew(
+    app: &mut Hosted,
+    client: &mut std::os::unix::net::UnixStream,
+    holds: &mut kobod::awake::Holds,
+    request_id: u32,
+    now: Instant,
+) -> DeviceResult {
+    let result = answer_keep_awake(
+        app,
+        request_id,
+        &DeviceRequest::KeepAwake { seconds: 960 },
+        &services(),
+        holds,
+        now,
+    )
+    .expect("a renewal is answered without the owner");
+    app.answer(request_id, result);
+    answer(client, request_id)
+}
+
+/// Frame opened at 23 percent and the owner said yes.
+fn frame_held_at_23_percent() -> (
+    Hosted,
+    std::os::unix::net::UnixStream,
+    std::path::PathBuf,
+    kobod::awake::Holds,
+) {
+    let (mut app, mut client, root) = hosted("frame");
+    let mut holds = kobod::awake::Holds::default();
+    assert_eq!(holds.observe_battery(23, false), None);
+    assert_eq!(
+        answer_keep_awake(
+            &mut app,
+            1,
+            &DeviceRequest::KeepAwake { seconds: 960 },
+            &services(),
+            &mut holds,
+            Instant::now(),
+        ),
+        None,
+        "the owner is asked first"
+    );
+    assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_OK)), Tap::Redraw);
+    assert_eq!(
+        answer(&mut client, 1),
+        DeviceResult::Granted { seconds: 960 }
+    );
+    (app, client, root, holds)
+}
+
+#[test]
+fn a_hold_granted_at_23_percent_ends_at_the_floor_on_battery_and_the_app_is_told_at_its_next_ask() {
+    let (mut app, mut client, root, mut holds) = frame_held_at_23_percent();
+    let now = Instant::now();
+    assert_eq!(holds.observe_battery(15, false), None);
+    assert!(holds.holds("frame", now), "15 percent is still allowed");
+    assert_eq!(
+        holds.observe_battery(14, false),
+        Some(kobod::awake::Turn::Ended)
+    );
+    assert!(!holds.holds("frame", now), "auto-sleep counts again");
+    assert_eq!(
+        renew(&mut app, &mut client, &mut holds, 2, now),
+        DeviceResult::Denied(DenyReason::WithheldForBattery),
+        "told as a request refused for the battery is, which is what Frame's low battery line reads"
+    );
+    assert!(app.asking_awake.is_none(), "the owner is not asked again");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_hold_ended_for_the_battery_comes_back_when_charging_starts_and_the_app_is_told_without_a_question(
+) {
+    let (mut app, mut client, root, mut holds) = frame_held_at_23_percent();
+    let now = Instant::now();
+    let _ = holds.observe_battery(14, false);
+    assert_eq!(
+        renew(&mut app, &mut client, &mut holds, 2, now),
+        DeviceResult::Denied(DenyReason::WithheldForBattery)
+    );
+    assert_eq!(
+        holds.observe_battery(13, true),
+        Some(kobod::awake::Turn::Restored)
+    );
+    assert!(holds.holds("frame", now));
+    assert_eq!(
+        renew(&mut app, &mut client, &mut holds, 3, now),
+        DeviceResult::Granted { seconds: 960 }
+    );
+    assert!(app.asking_awake.is_none(), "no second question");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_session_limit_counts_again_from_when_the_battery_ends_the_hold() {
+    let (_app, _client, root, mut holds) = frame_held_at_23_percent();
+    let limit = Duration::from_secs(2 * 60 * 60);
+    let opened = Instant::now();
+    let mut ceiling = opened + limit;
+    let mut now = opened;
+    // Three hours of a frame renewing its hold with every photo, the loop
+    // turning every two seconds, and nobody touching the reader.
+    let ended = opened + Duration::from_secs(3 * 60 * 60);
+    while now < ended {
+        assert!(matches!(
+            holds.ask("frame", 960, now),
+            kobod::awake::Ask::Granted(_)
+        ));
+        ceiling = session_ceiling(ceiling, now, holds.holds("frame", now), limit);
+        assert!(now < ceiling, "the hold keeps the session open");
+        now += Duration::from_secs(2);
+    }
+    let _ = holds.observe_battery(14, false);
+    // The loop goes on turning, and Frame goes on asking.
+    let last_held = ceiling;
+    while now < ended + limit {
+        let _ = holds.ask("frame", 960, now);
+        ceiling = session_ceiling(ceiling, now, holds.holds("frame", now), limit);
+        now += Duration::from_secs(2);
+    }
+    assert_eq!(ceiling, last_held, "nothing moved it after the hold ended");
+    // Set by the last turn that held, one turn before the battery ended it.
+    let last_turn = ended
+        .checked_sub(Duration::from_secs(2))
+        .expect("after the reader started");
+    assert_eq!(ceiling, last_turn + limit);
+    assert!(now >= ceiling, "the session limit is reached two hours on");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn letting_go_on_a_low_battery_is_honoured_so_a_charger_does_not_bring_the_hold_back() {
+    let (mut app, mut client, root, mut holds) = frame_held_at_23_percent();
+    let now = Instant::now();
+    let _ = holds.observe_battery(14, false);
+    let result = answer_keep_awake(
+        &mut app,
+        2,
+        &DeviceRequest::AllowSleep,
+        &services(),
+        &mut holds,
+        now,
+    )
+    .expect("answered at once");
+    app.answer(2, result);
+    assert_eq!(answer(&mut client, 2), DeviceResult::Done);
+    let _ = holds.observe_battery(14, true);
+    assert!(!holds.holds("frame", now));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_first_ask_below_the_floor_is_refused_for_the_battery_without_asking_the_owner() {
+    let (mut app, mut client, root) = hosted("frame");
+    let mut holds = kobod::awake::Holds::default();
+    let _ = holds.observe_battery(13, false);
+    assert_eq!(
+        renew(&mut app, &mut client, &mut holds, 1, Instant::now()),
+        DeviceResult::Denied(DenyReason::WithheldForBattery)
+    );
+    assert!(app.asking_awake.is_none());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_yes_tapped_after_the_battery_fell_is_answered_as_a_low_battery_and_kept_for_the_charger() {
+    let (mut app, mut client, root) = hosted("frame");
+    let mut holds = kobod::awake::Holds::default();
+    let _ = holds.observe_battery(16, false);
+    ask_to_keep_awake(&mut app, 1, 960);
+    let _ = holds.observe_battery(14, false);
+    assert_eq!(tap(&mut app, &mut holds, Some(AWAKE_OK)), Tap::Redraw);
+    assert_eq!(
+        answer(&mut client, 1),
+        DeviceResult::Denied(DenyReason::WithheldForBattery)
+    );
+    let _ = holds.observe_battery(14, true);
+    assert!(holds.holds("frame", Instant::now()));
     let _ = std::fs::remove_dir_all(root);
 }

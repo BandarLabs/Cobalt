@@ -915,6 +915,14 @@ impl StatusSource {
         &self.last
     }
 
+    /// The battery as last read for the band, and whether it is charging,
+    /// or `None` on a reader with no gauge.
+    fn battery(&self) -> Option<(u8, bool)> {
+        self.reading
+            .battery
+            .map(|percent| (percent.get(), self.reading.charging))
+    }
+
     /// Whether the last reading found a routed connection.
     fn online(&self) -> bool {
         self.link == Some(kobo_hal::network::LinkState::Online)
@@ -3235,6 +3243,72 @@ fn ask_to_keep_awake(app: &mut Hosted, request_id: u32, seconds: u32) {
     });
 }
 
+/// What an application's keep-awake ask or let-go is answered now, or
+/// `None` while the owner is asked.
+///
+/// Apart from the loop so the battery's part in the answer can be tried
+/// without a panel. The battery is judged by `holds`, which the loop keeps
+/// fed with the band's reading, as well as by `services`: the services are
+/// told the battery only when an application reads it, and no application
+/// that keeps the reader awake does, so on their own they saw a full battery
+/// for the whole session.
+fn answer_keep_awake(
+    app: &mut Hosted,
+    request_id: u32,
+    request: &kobo_protocol::DeviceRequest,
+    services: &DeviceServices,
+    holds: &mut kobod::awake::Holds,
+    now: Instant,
+) -> Option<kobo_protocol::DeviceResult> {
+    use kobo_protocol::{DenyReason, DeviceRequest, DeviceResult};
+    if !app.declared.holds(Capability::KeepAwake) {
+        return Some(DeviceResult::Denied(DenyReason::NotDeclared));
+    }
+    // Letting go costs no battery, so the battery never refuses it. Refused
+    // on a low battery, a yes the application had given up came back with
+    // the charger and held the reader awake for something no longer asking.
+    if matches!(request, DeviceRequest::AllowSleep) {
+        holds.release(&app.name);
+        return Some(DeviceResult::Done);
+    }
+    if let Some(reason) = services.refusal_for(request) {
+        return Some(DeviceResult::Denied(reason));
+    }
+    let DeviceRequest::KeepAwake { seconds } = *request else {
+        return None;
+    };
+    if seconds == 0 {
+        return Some(DeviceResult::Denied(DenyReason::PolicyRejected));
+    }
+    match holds.ask(&app.name, seconds, now) {
+        kobod::awake::Ask::Granted(held) => Some(DeviceResult::Granted {
+            seconds: u32::try_from(held.as_secs()).unwrap_or(u32::MAX),
+        }),
+        kobod::awake::Ask::Refused => Some(DeviceResult::Denied(DenyReason::PolicyRejected)),
+        // Told the way a request refused for the battery always was, so an
+        // application already showing its low battery line needs nothing new.
+        kobod::awake::Ask::LowBattery => Some(DeviceResult::Denied(DenyReason::WithheldForBattery)),
+        kobod::awake::Ask::Confirm => {
+            ask_to_keep_awake(app, request_id, seconds);
+            None
+        }
+    }
+}
+
+/// Where the session limit stands after one turn of the loop.
+///
+/// An application the owner let keep the reader awake moves it on while it
+/// holds. Once the hold ends, for the battery or because the application let
+/// go, it is left where the last held turn put it, so the limit counts again
+/// from the end of the hold rather than from the last touch hours before.
+fn session_ceiling(ceiling: Instant, now: Instant, holding: bool, limit: Duration) -> Instant {
+    if holding {
+        now + limit
+    } else {
+        ceiling
+    }
+}
+
 /// Routes one touch on the keep-awake question. A tap anywhere but its two
 /// buttons does nothing: the question is answered or it stays.
 ///
@@ -3276,10 +3350,17 @@ fn answer_awake(
         .hit_test(x, y);
     let result = match action {
         Some(AWAKE_OK) => {
-            let held = holds.confirm(&app.name, question.seconds, Instant::now());
             trace(&format!("{} may keep the reader awake", app.name));
-            kobo_protocol::DeviceResult::Granted {
-                seconds: u32::try_from(held.as_secs()).unwrap_or(u32::MAX),
+            // The battery can fall below the floor while the question is up.
+            // The yes is kept for when it allows, and the application is told
+            // what it would be told had it asked a moment later.
+            match holds.confirm(&app.name, question.seconds, Instant::now()) {
+                Some(held) => kobo_protocol::DeviceResult::Granted {
+                    seconds: u32::try_from(held.as_secs()).unwrap_or(u32::MAX),
+                },
+                None => kobo_protocol::DeviceResult::Denied(
+                    kobo_protocol::DenyReason::WithheldForBattery,
+                ),
             }
         }
         Some(AWAKE_CANCEL | ActionId::BACK) => {
@@ -4005,6 +4086,25 @@ fn host_applications(
                     &mut status,
                 )?;
             }
+            // The keep-awake holds follow the battery the band shows, read
+            // at the band's cadence and so at no cost of its own. A hold
+            // checked only when it was asked for outlived the battery: a
+            // frame granted at 23 percent was still awake at 13.
+            if let Some((percent, charging)) = status.battery() {
+                if let Some(turn) = awake_holds.observe_battery(percent, charging) {
+                    if awake_holds.any_agreed() {
+                        trace(&match turn {
+                            kobod::awake::Turn::Ended => {
+                                format!("keep-awake holds end: battery {percent}% and not charging")
+                            }
+                            kobod::awake::Turn::Restored => format!(
+                                "keep-awake holds back: battery {percent}%{}",
+                                if charging { " and charging" } else { "" }
+                            ),
+                        });
+                    }
+                }
+            }
             sync_windows.tend(status.online());
             tailscale.tend(status.online());
             if power.state() != kobod::power::State::Awake {
@@ -4202,9 +4302,7 @@ fn host_applications(
             // itself awake with nobody's consent; this one has it, renewed at
             // least hourly, and the hold lapses within the hour once the
             // application stops asking, after which both limits count again.
-            if app_holds {
-                ceiling = now + limits.ceiling;
-            }
+            ceiling = session_ceiling(ceiling, now, app_holds, limits.ceiling);
             if now >= ceiling {
                 return Ok(finish(
                     &apps,
@@ -5517,50 +5615,14 @@ fn host_applications(
                             request @ (kobo_protocol::DeviceRequest::KeepAwake { .. }
                             | kobo_protocol::DeviceRequest::AllowSleep),
                         ) => {
-                            let refusal = if apps[index].declared.holds(Capability::KeepAwake) {
-                                services.refusal_for(&request)
-                            } else {
-                                Some(kobo_protocol::DenyReason::NotDeclared)
-                            };
-                            let name = apps[index].name.clone();
-                            let answer = match (refusal, request) {
-                                (Some(reason), _) => {
-                                    Some(kobo_protocol::DeviceResult::Denied(reason))
-                                }
-                                (None, kobo_protocol::DeviceRequest::AllowSleep) => {
-                                    awake_holds.release(&name);
-                                    Some(kobo_protocol::DeviceResult::Done)
-                                }
-                                (None, kobo_protocol::DeviceRequest::KeepAwake { seconds: 0 }) => {
-                                    Some(kobo_protocol::DeviceResult::Denied(
-                                        kobo_protocol::DenyReason::PolicyRejected,
-                                    ))
-                                }
-                                (None, kobo_protocol::DeviceRequest::KeepAwake { seconds }) => {
-                                    match awake_holds.ask(&name, seconds, Instant::now()) {
-                                        kobod::awake::Ask::Granted(held) => {
-                                            Some(kobo_protocol::DeviceResult::Granted {
-                                                seconds: u32::try_from(held.as_secs())
-                                                    .unwrap_or(u32::MAX),
-                                            })
-                                        }
-                                        kobod::awake::Ask::Refused => {
-                                            Some(kobo_protocol::DeviceResult::Denied(
-                                                kobo_protocol::DenyReason::PolicyRejected,
-                                            ))
-                                        }
-                                        kobod::awake::Ask::Confirm => {
-                                            ask_to_keep_awake(
-                                                &mut apps[index],
-                                                frame.request_id,
-                                                seconds,
-                                            );
-                                            None
-                                        }
-                                    }
-                                }
-                                (None, _) => None,
-                            };
+                            let answer = answer_keep_awake(
+                                &mut apps[index],
+                                frame.request_id,
+                                &request,
+                                &services,
+                                &mut awake_holds,
+                                Instant::now(),
+                            );
                             match answer {
                                 Some(result) => apps[index].answer(frame.request_id, result),
                                 None if id == front => {
