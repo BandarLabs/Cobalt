@@ -107,11 +107,14 @@ enum Questions {
     }
 
     static func askToRemove(id: String, title: String, store: Companion) {
+        // The reader is taken now, while the owner can see which one the
+        // Apps place is about, and not when they answer.
+        guard let pin = store.appsPin else { return }
         let alert = removal(of: title)
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         alert.beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn else { return }
-            Task { await store.removeApp(id: id, title: title) }
+            Task { await store.removeApp(id: id, title: title, on: pin) }
         }
     }
 
@@ -457,8 +460,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     /// The app whose page is open, which is the one the Apps menu acts on.
+    /// A page hidden behind an app panel is not acted on.
     private var openApp: StoreEntry? {
-        guard store.place == .apps, let id = store.store.open else { return nil }
+        guard store.place == .apps, store.shownPanel == nil, let id = store.store.open else { return nil }
         return store.storefront(unfiltered: id)
     }
 
@@ -568,7 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let appsTarget = store.appsBusy || store.appsTarget?.plugged?.writable == false ? nil : store.appsTarget
         switch item.action {
         case #selector(showPlace(_:)):
-            item.state = (item.representedObject as? String) == store.place.rawValue ? .on : .off
+            item.state = store.shownPanel == nil && (item.representedObject as? String) == store.place.rawValue ? .on : .off
             return true
         case #selector(sendFile(_:)), #selector(sendWebAddress(_:)):
             return working && store.send.job?.running != true
@@ -597,11 +601,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if case .one(_, let among) = store.chosen { return working && !among.isEmpty && !readerBusy }
             return false
         case #selector(showScope(_:)):
-            let chosen = store.place == .apps && store.store.open == nil && (item.representedObject as? String) == desk.scope.rawValue
+            let chosen = store.place == .apps && store.shownPanel == nil && store.store.open == nil && (item.representedObject as? String) == desk.scope.rawValue
             item.state = chosen ? .on : .off
             return working
         case #selector(goBack(_:)):
-            return store.place == .apps && store.store.open != nil
+            return store.place == .apps && store.shownPanel == nil && store.store.open != nil
         case #selector(sendWaiting(_:)):
             return working && store.send.info?.waiting.isEmpty == false && store.send.job?.running != true
         case #selector(updateAllApps(_:)):
