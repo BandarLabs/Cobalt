@@ -44,7 +44,7 @@ pub const EMPTY: u8 = 3;
 /// had before the sleep, and one passing reading is not worth powering a
 /// reader off for. Long enough for the band's reading to be taken again a
 /// few times, short enough to cost nothing at the bottom of the battery.
-pub const EMPTY_STANDS_FOR: Duration = Duration::from_secs(10);
+pub const EMPTY_STANDS_FOR: Duration = Duration::from_secs(6);
 
 /// What a battery reading calls for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(watch.observe(4, false, now), Some(Call::Warn(4)));
         assert_eq!(watch.observe(3, false, now), None);
         assert_eq!(
-            watch.observe(3, false, now + EMPTY_STANDS_FOR - Duration::from_secs(1)),
+            watch.observe(3, false, now + (EMPTY_STANDS_FOR - Duration::from_secs(1))),
             None
         );
         assert_eq!(

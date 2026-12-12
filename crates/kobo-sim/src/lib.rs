@@ -1298,6 +1298,15 @@ struct NoticeChores {
     told: bool,
     /// Whether the reader has slept since the last card.
     slept: bool,
+    /// The battery's warnings and its end, by the device's rules. See
+    /// [`kobod::battery`].
+    battery: kobod::battery::Watch,
+    /// A battery warning waiting for a panel it may stand on.
+    battery_card: Option<kobo_ui::NoticeCard>,
+    /// Whether the battery ran out. The session has ended and the reader
+    /// is off, so the panel keeps the empty battery screen and nothing is
+    /// drawn over it.
+    powered_off: bool,
     /// Lists to send once the answer that changed them has gone.
     to_tell: Vec<Message>,
 }
@@ -1814,12 +1823,14 @@ impl AppState {
         let notice = self
             .notice
             .as_ref()
-            .map(|(_, _, card)| card.clone())
-            .filter(|_| {
+            .filter(|(_, opens, _)| {
                 !listing
-                    && kobod::notices::room_on(Some(&base), self.typing.is_some())
-                        == kobod::notices::Room::Show
-            });
+                    && kobod::notices::room_for(
+                        opens,
+                        kobod::notices::room_on(Some(&base), self.typing.is_some()),
+                    ) == kobod::notices::Room::Show
+            })
+            .map(|(_, _, card)| card.clone());
         self.chrome = kobo_ui::Chrome::for_screen(
             &base,
             listing || self.app_name == "launcher",
@@ -1923,17 +1934,37 @@ impl AppState {
         } else {
             kobod::notices::Room::Hold
         };
-        let expired = self
-            .notice
-            .as_ref()
-            .is_some_and(|(until, _, _)| now >= *until);
-        if self.notice.is_some() && (expired || room != kobod::notices::Room::Show) {
+        if self.tend_battery(now) {
+            return told;
+        }
+        let notices = self
+            .notices
+            .get_or_insert_with(|| kobod::notices::Notices::open(&simulated_notices_folder()));
+        let battery_up = matches!(self.notice, Some((_, kobod::notices::Opens::Battery, _)));
+        if self.notice.as_ref().is_some_and(|(until, opens, _)| {
+            now >= *until || kobod::notices::room_for(opens, room) != kobod::notices::Room::Show
+        }) {
             self.notice = None;
             notices.card_gone();
             self.record("notice: gone".into());
             self.panel.clean_next();
             self.repaint_field();
-        } else if notices.waiting() {
+        } else if self.notice_chores.battery_card.is_some()
+            && kobod::notices::room_for(&kobod::notices::Opens::Battery, room)
+                == kobod::notices::Room::Show
+        {
+            notices.card_gone();
+            let card = self.notice_chores.battery_card.take();
+            self.notice = card.map(|card| {
+                (
+                    now + Duration::from_millis(kobod::notices::SHOWN_FOR_MS),
+                    kobod::notices::Opens::Battery,
+                    card,
+                )
+            });
+            self.record("notice: battery warning shown".into());
+            self.repaint_field();
+        } else if notices.waiting() && !battery_up {
             match room {
                 kobod::notices::Room::Quiet => notices.keep_quiet(),
                 kobod::notices::Room::Hold => {}
@@ -1954,6 +1985,57 @@ impl AppState {
             }
         }
         told
+    }
+
+    /// Reads the modelled battery as the device's loop reads its gauge, and
+    /// returns whether it ran out, which ends the session as the device does:
+    /// the empty battery screen goes up and stays, and the reader is off.
+    fn tend_battery(&mut self, now: Instant) -> bool {
+        if self.notice_chores.powered_off {
+            return true;
+        }
+        let observed = self.effective_hardware();
+        match self
+            .notice_chores
+            .battery
+            .observe(observed.battery_percent, observed.charging, now)
+        {
+            Some(kobod::battery::Call::Warn(percent)) => {
+                self.notice_chores.battery_card = Some(kobod::battery::card(percent));
+            }
+            Some(kobod::battery::Call::Empty) => {
+                self.notice_chores.powered_off = true;
+                self.notice = None;
+                let screen = kobod::battery::empty_screen();
+                let mut surface = Surface::new(PROFILE.width as usize, PROFILE.height as usize);
+                kobo_ui::render_oriented(
+                    &screen,
+                    &profile_metrics(),
+                    &kobo_ui::Chrome::with_back(false).with_appearance(profile_appearance()),
+                    &(),
+                    &mut surface,
+                    None,
+                    kobo_ui::Orientation::Portrait,
+                );
+                // Drawn whole, as the device draws it with a fresh planner,
+                // because it is the last screen and stays for good.
+                self.panel.clean_next();
+                self.panel.update(&surface);
+                self.record(format!(
+                    "battery: {}% and not charging; the session ended and the reader powered off",
+                    observed.battery_percent
+                ));
+                return true;
+            }
+            None => {}
+        }
+        if observed.charging {
+            self.notice_chores.battery_card = None;
+            if let Some((until, kobod::notices::Opens::Battery, _)) = self.notice.as_mut() {
+                *until = now;
+            }
+        }
+        false
     }
 
     /// Answers one of the launcher's notice requests, as the device does.
@@ -2001,6 +2083,10 @@ impl AppState {
         }
         self.panel.clean_next();
         self.repaint_field();
+        if opens == kobod::notices::Opens::Battery {
+            self.record("notice: battery warning put away".into());
+            return Vec::new();
+        }
         let library = simulated_library_root();
         let Some(notices) = self.notices.as_ref() else {
             return Vec::new();
@@ -2070,6 +2156,7 @@ impl AppState {
 
     fn commit_frame(&mut self) {
         if self.power_state == kobod::power::State::Suspended
+            || self.notice_chores.powered_off
             || (self.runtime_navigation && self.lifecycle == Lifecycle::Background)
         {
             return;
@@ -7438,3 +7525,6 @@ mod key_tests;
 
 #[cfg(test)]
 mod switcher_tests;
+
+#[cfg(test)]
+mod battery_tests;

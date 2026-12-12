@@ -346,7 +346,9 @@ pub fn draw_chosen_noted(
     let gap = tall * 2 / 3;
     let line = whole(width * CHOSEN_OUTLINE_SHARE).max(2);
     let edge = whole(height * CHOSEN_EDGE_SHARE);
-    let noted = if note.is_some() { gap + tall } else { 0 };
+    // One line's height, the lettering's own spacing, so the two read as one
+    // caption rather than as a word and a separate message.
+    let noted = if note.is_some() { tall } else { 0 };
     let top = match place {
         LogoPlace::Top => edge,
         LogoPlace::Bottom => surface
@@ -366,7 +368,7 @@ pub fn draw_chosen_noted(
     outlined(surface, SLEEPING, across, word_top, reach);
     if let Some(note) = note {
         let (across, _) = measure_text_in(note, FontSize::Body, Face::Text);
-        outlined(surface, note, across, word_top + tall + gap, reach);
+        outlined(surface, note, across, word_top + tall, reach);
     }
     true
 }
@@ -610,7 +612,7 @@ fn draw_caption(surface: &mut Surface, note: Option<&str>) {
         draw_word(surface, SLEEPING, ((width - across) / 2, foot), CAPTION);
         return;
     };
-    let step = tall + tall * 2 / 3;
+    let step = tall;
     draw_word(
         surface,
         SLEEPING,
@@ -629,16 +631,7 @@ fn draw_word(surface: &mut Surface, text: &str, (x, y): (i32, i32), grey: u8) {
         width: i32::try_from(surface.width).unwrap_or(i32::MAX),
         height: i32::try_from(surface.height).unwrap_or(i32::MAX),
     };
-    draw_text_in(
-        surface,
-        text,
-        x,
-        y,
-        FontSize::Body,
-        Face::Text,
-        grey,
-        panel,
-    );
+    draw_text_in(surface, text, x, y, FontSize::Body, Face::Text, grey, panel);
 }
 
 #[cfg(test)]
@@ -755,7 +748,12 @@ mod tests {
     #[test]
     fn a_note_on_the_owners_picture_rises_with_the_logo_and_ends_where_the_word_did() {
         let mut plain = Surface::new(CLARA.0, CLARA.1);
-        assert!(draw_chosen(&mut plain, &chosen(false), false, LogoPlace::Bottom));
+        assert!(draw_chosen(
+            &mut plain,
+            &chosen(false),
+            false,
+            LogoPlace::Bottom
+        ));
         let mut noted = Surface::new(CLARA.0, CLARA.1);
         assert!(draw_chosen_noted(
             &mut noted,
@@ -785,8 +783,8 @@ mod tests {
         let lit = |surface: &Surface, y: usize| {
             surface.pixels[y * CLARA.0..(y + 1) * CLARA.0]
                 .iter()
-                .filter(|grey| **grey == CAPTION)
-                .count()
+                .map(|grey| usize::from(*grey == CAPTION))
+                .sum::<usize>()
         };
         let foot = CLARA.1 - CLARA.1 * 9 / 100;
         let below: usize = (foot..CLARA.1).map(|y| lit(&noted, y)).sum();

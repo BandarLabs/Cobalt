@@ -27,19 +27,24 @@ fn cards_on_the_way_down(readings: &[(u8, bool)]) -> Vec<String> {
     let now = Instant::now();
     readings
         .iter()
-        .filter_map(|(percent, charging)| match watch.observe(*percent, *charging, now) {
-            Some(kobod::battery::Call::Warn(percent)) => {
-                let card = kobod::battery::card(percent);
-                Some(format!("{}: {}", card.heading, card.line))
-            }
-            _ => None,
-        })
+        .filter_map(
+            |(percent, charging)| match watch.observe(*percent, *charging, now) {
+                Some(kobod::battery::Call::Warn(percent)) => {
+                    let card = kobod::battery::card(percent);
+                    Some(format!("{}: {}", card.heading, card.line))
+                }
+                _ => None,
+            },
+        )
         .collect()
 }
 
 #[test]
 fn the_ten_percent_card_shows_once_in_a_session_and_again_at_five_percent() {
-    let readings: Vec<(u8, bool)> = (4..=12).rev().flat_map(|percent| [(percent, false); 3]).collect();
+    let readings: Vec<(u8, bool)> = (4..=12)
+        .rev()
+        .flat_map(|percent| [(percent, false); 3])
+        .collect();
     assert_eq!(
         cards_on_the_way_down(&readings),
         [
@@ -80,7 +85,10 @@ fn an_empty_battery_closes_every_application_and_ends_the_hold_that_kept_it_awak
     let mut apps = vec![launcher, frame];
     let mut holds = kobod::awake::Holds::default();
     let now = Instant::now();
-    assert_eq!(holds.confirm("frame", 960, now), Some(Duration::from_secs(960)));
+    assert_eq!(
+        holds.confirm("frame", 960, now),
+        Some(Duration::from_secs(960))
+    );
     let summary = end_for_battery(&mut apps, &mut holds, &[], 3);
     assert!(apps.is_empty(), "an application was left running");
     assert!(!holds.holds("frame", now));
@@ -126,9 +134,14 @@ impl PowerSteps for Recorded {
     }
 
     fn power_off(&self, forced: bool) -> Result<(), String> {
-        self.steps
-            .borrow_mut()
-            .push(if forced { "power off, forced" } else { "power off" }.into());
+        self.steps.borrow_mut().push(
+            if forced {
+                "power off, forced"
+            } else {
+                "power off"
+            }
+            .into(),
+        );
         if self.refuse_shutdown && !forced {
             Err("no poweroff command".into())
         } else {
@@ -145,7 +158,10 @@ impl PowerSteps for Recorded {
 #[test]
 fn powering_off_syncs_first_asks_the_system_and_forces_it_only_if_the_reader_is_still_up() {
     let steps = Recorded::default();
-    assert!(power_off_for_battery(&steps).is_err(), "a reader that stayed up said it was off");
+    assert!(
+        power_off_for_battery(&steps).is_err(),
+        "a reader that stayed up said it was off"
+    );
     assert_eq!(
         *steps.steps.borrow(),
         [
@@ -189,12 +205,18 @@ fn the_sleeping_picture_gets_the_battery_line_only_when_low_and_off_the_charger(
     let charging = sleeping_picture(CLARA, false, battery(8, true));
     let no_gauge = sleeping_picture(CLARA, false, None);
     assert_ne!(plain.pixels, low.pixels, "the low line was not drawn");
-    assert_eq!(plain.pixels, charging.pixels, "a charging reader was told to charge");
+    assert_eq!(
+        plain.pixels, charging.pixels,
+        "a charging reader was told to charge"
+    );
     assert_eq!(plain.pixels, no_gauge.pixels);
     assert_ne!(
         sleeping_picture(CLARA, false, battery(10, false)).pixels,
         plain.pixels,
         "the line is missing at the threshold itself"
     );
-    assert_eq!(sleeping_picture(CLARA, false, battery(11, false)).pixels, plain.pixels);
+    assert_eq!(
+        sleeping_picture(CLARA, false, battery(11, false)).pixels,
+        plain.pixels
+    );
 }

@@ -7776,7 +7776,8 @@ fn sleeping_picture(
         usize::try_from(whole_screen.width).unwrap_or(0),
         usize::try_from(whole_screen.height).unwrap_or(0),
     );
-    let note = battery.and_then(|battery| kobod::battery::sleep_note(battery.percent, battery.charging));
+    let note =
+        battery.and_then(|battery| kobod::battery::sleep_note(battery.percent, battery.charging));
     let chosen = chosen_sleeping_picture(&app_data_root("settings")).or_else(|| {
         default_sleeping_picture(
             &app_data_root("settings"),
