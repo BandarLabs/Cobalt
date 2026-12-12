@@ -931,11 +931,13 @@ struct AppsPlaceTests {
         let kept = PanelMemory.defaults
         PanelMemory.defaults = defaults
         defer { PanelMemory.defaults = kept }
-        let saved = #""saved": [{"name": "clara", "volume": null}]"#
+        // A reader name no other test uses: the memory is one global store,
+        // and other Apps tests running alongside record their own reader's apps.
+        let saved = #""saved": [{"name": "clara-panels", "volume": null}]"#
         let frame = #"{"apps": [{"id": "frame", "title": "Frame", "summary": "Shows photos.", "version": "1.0.0", "installed_version": "1.0.0"}]}"#
         let board = Board([
             "GET /api/state": .json(200, stateJSON(more: saved)),
-            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null}], "saved": [{"name": "clara", "volume": null}]}"#),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara-panels", "address": "192.168.1.23", "moved_from": null}], "saved": [{"name": "clara-panels", "volume": null}]}"#),
             "GET /api/apps": .json(200, frame),
             "POST /api/apps/catalog": .json(200, catalog),
             "POST /api/apps/remove": .json(200, #"{"apps": [], "removed": {"id": "frame", "title": "Frame"}}"#),
@@ -948,7 +950,7 @@ struct AppsPlaceTests {
         await store.start()
         await store.lookForSavedReaders()
         await store.loadApps()
-        #expect(store.panels.reader == "clara")
+        #expect(store.panels.reader == "clara-panels")
         #expect(store.panelApps == [.frame])
         store.panel = .frame
         #expect(store.shownPanel == .frame)
@@ -959,12 +961,12 @@ struct AppsPlaceTests {
         #expect(store.shownPanel == nil)
         // What the sidebar shows for a reader asleep later is the list as
         // it stands after the removal.
-        #expect(PanelMemory.apps(of: "clara")?.apps == [])
+        #expect(PanelMemory.apps(of: "clara-panels")?.apps == [])
 
         board["GET /api/apps"] = .json(200, frame)
         await store.installApps(["frame"])
         #expect(store.panelApps == [.frame])
-        #expect(PanelMemory.apps(of: "clara")?.apps == ["frame"])
+        #expect(PanelMemory.apps(of: "clara-panels")?.apps == ["frame"])
     }
 }
 
