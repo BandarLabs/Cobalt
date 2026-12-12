@@ -1,127 +1,86 @@
 mod cache;
+mod entry;
+mod linkwarden;
+mod provider;
+mod readeck;
+mod readwise;
 mod session;
 mod wallabag;
 
-use kobo_sdk::snapshot::{Snapshot, SnapshotEvent};
+use entry::{Entry, Highlight, Tab};
+use provider::{OutboxKind, Provider};
 
+use kobo_sdk::credentials::{CredentialEvent, CredentialSetup};
 use kobo_sdk::keyboard::{TextEntry, Typing};
+use kobo_sdk::snapshot::{Snapshot, SnapshotEvent};
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, Context, Credential, DeviceRequest, DeviceResult, FieldKind,
-    Glyph, KoboApp, ScreenBuilder, StoreResult, Task, TaskError, TaskId, TaskOutcome, UpdateMethod,
+    Glyph, KoboApp, ScreenBuilder, StoreResult, Task, TaskError, TaskId, TaskOutcome,
 };
 use std::process::ExitCode;
-use wallabag::Entry;
 
 const CONFIG: &str = "config";
 const ACTIONS: &str = "actions";
-/// The one credential name this application is policy-authorized to use.
-const CREDENTIAL: &str = "wallabag";
 const CACHE_ERROR: &str = "Articles could not be saved or opened. Retry saving before closing.";
+/// What Check again says when the computer has sent nothing for Wallabag.
+const NO_SIGN_IN_YET: &str = "No sign-in has arrived yet.";
+/// What a check of the runtime's store says when no key is installed yet.
+const NO_KEY_YET: &str = "No account key is on this reader yet.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum View {
     Queue,
     Article,
     Settings,
+    /// The services this application can read, offered on first run and
+    /// again whenever the owner changes their mind.
+    Services,
+    /// The highlights Readwise reports, for the one service that has them.
+    Highlights,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Setting {
     Server,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum PendingTask {
     /// The response is authoritative only for the tab that was requested.
     Queue(Tab),
     /// Stable entry identity; replaying a fetch never carries navigation.
-    Article(u64),
+    Article(String),
     /// The outbox entry at index zero is in flight.
     Outbox,
     /// A token refresh; `resume` holds what to replay when it lands.
     Refresh,
+    /// The highlights Readwise reports.
+    Highlights,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum Tab {
-    #[default]
-    Unread,
-    Starred,
-    Archive,
-}
-
-impl Tab {
-    fn params(self) -> (bool, bool) {
-        match self {
-            Tab::Unread => (false, false),
-            Tab::Starred => (true, false),
-            Tab::Archive => (false, true),
-        }
-    }
-
-    fn shows(self, entry: &Entry) -> bool {
-        match self {
-            Tab::Unread => !entry.archived,
-            Tab::Starred => entry.starred && !entry.archived,
-            Tab::Archive => entry.archived,
-        }
-    }
-
-    fn index(self) -> usize {
-        match self {
-            Tab::Unread => 0,
-            Tab::Starred => 1,
-            Tab::Archive => 2,
-        }
-    }
-}
-
-/// One local change waiting for the server: archive, or star either way.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// One local change waiting for the service: archive, or star either way.
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct OutboxAction {
-    id: u64,
+    id: String,
     kind: OutboxKind,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum OutboxKind {
-    Archive,
-    Star,
-    Unstar,
-}
-
 impl OutboxAction {
-    fn encode(self) -> String {
-        let tag = match self.kind {
-            OutboxKind::Archive => "a",
-            OutboxKind::Star => "s",
-            OutboxKind::Unstar => "u",
-        };
-        format!("{tag}:{}", self.id)
+    fn encode(&self) -> String {
+        format!("{}:{}", self.kind.encode(), self.id)
     }
 
     fn decode(token: &str) -> Option<Self> {
         let (tag, id) = match token.split_once(':') {
             Some((tag, id)) => (tag, id),
-            // The pre-outbox format stored bare ids, all archives.
+            // The pre-provider format stored bare ids, all archives.
             None => ("a", token),
         };
-        let kind = match tag {
-            "a" => OutboxKind::Archive,
-            "s" => OutboxKind::Star,
-            "u" => OutboxKind::Unstar,
-            _ => return None,
-        };
-        Some(Self {
-            id: id.parse().ok()?,
-            kind,
-        })
-    }
-
-    fn body(self) -> String {
-        match self.kind {
-            OutboxKind::Archive => wallabag::archive_body(true),
-            OutboxKind::Star => wallabag::star_body(true),
-            OutboxKind::Unstar => wallabag::star_body(false),
+        if id.is_empty() {
+            return None;
         }
+        Some(Self {
+            id: id.to_owned(),
+            kind: OutboxKind::decode(tag)?,
+        })
     }
 }
 
@@ -133,8 +92,16 @@ impl OutboxAction {
 struct ReadLater {
     snapshot: Option<Snapshot>,
     cache_dirty: bool,
+    /// The service this queue reads. Nothing is offered until one is chosen.
+    provider: Option<Provider>,
+    /// The address typed for an owner-hosted service.
     server: String,
+    /// The Wallabag session installed by `kobo connect readlater`.
     session: Option<session::Session>,
+    /// Account entry for the services whose key is typed on the reader.
+    account: CredentialSetup,
+    /// Whether the runtime holds this service's key.
+    signed_in: bool,
     depth: u16,
     tab: Tab,
     queue_page: usize,
@@ -142,7 +109,7 @@ struct ReadLater {
     entries_origin: Option<String>,
     task_origin: Option<String>,
     // Article identity survives queue reordering and cache replacement.
-    open: Option<u64>,
+    open: Option<String>,
     view: Option<View>,
     pending: Vec<OutboxAction>,
     task: Option<(TaskId, PendingTask)>,
@@ -152,12 +119,9 @@ struct ReadLater {
     /// refresh-refused-refresh loop at a single renewal.
     refresh_attempts: u8,
     /// The last thing the app has to say, at the level its meaning asks
-    /// for: a finished sync or sign-in is a success, an unsaved write or a
-    /// refused sign-in an error, a server out of reach something to attend to.
+    /// for.
     notice: Option<(BannerLevel, String)>,
-    /// The failure the notice was made from, while it is the notice, so the
-    /// banner can carry its fix: Join Wi-Fi offline, Try again where asking
-    /// again can help. The banner used to say "Join Wi-Fi" with no way to.
+    /// The failure the notice was made from, while it is the notice.
     failure: Option<kobo_sdk::failure::Problem>,
     /// The server address, typed on the runtime's keyboard.
     address: TextEntry,
@@ -167,15 +131,10 @@ struct ReadLater {
     /// The owner tapped Check again and is owed an answer even when no
     /// sign-in has arrived.
     checking: bool,
+    /// The highlights last read from Readwise, and the page they are on.
+    highlights: Vec<Highlight>,
+    highlights_page: usize,
 }
-
-/// The fix for every account problem, said where the owner reads it.
-const ACCOUNT_FIX: &str = "Run kobo connect readlater on your computer.";
-
-/// What Check again says when the computer has sent nothing. The banner that
-/// says it carries Check again itself, so the sentence need not tell the
-/// owner to check again.
-const NO_SIGN_IN_YET: &str = "No sign-in has arrived yet.";
 
 /// How much of the first-run screen the panel has room for, most first.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -185,17 +144,34 @@ enum Shape {
     Compact,
 }
 
-/// Where a Wallabag server makes API clients, under the owner's own address.
-/// `kobo connect readlater` asks for a client's ID and secret, and this is the
-/// page that makes one.
-const CLIENTS_PAGE: &str = "/developer";
+/// The header a service's key travels under.
+///
+/// Readwise sends a token as `Authorization: Token …`, which the runtime has
+/// no scheme for, so the owner enters the whole header value and the header
+/// name is fixed here.
+fn credential_for(provider: Provider) -> Credential {
+    if provider == Provider::Readwise {
+        Credential::in_header(provider.credential(), "Authorization")
+    } else {
+        Credential::bearer(provider.credential())
+    }
+}
 
 impl ReadLater {
+    /// The service this queue reads: the one chosen, or the Wallabag install
+    /// an upgraded reader already had.
+    fn chosen_provider(&self) -> Option<Provider> {
+        self.provider.or_else(|| {
+            (self.session.is_some() || !self.server.is_empty()).then_some(Provider::Wallabag)
+        })
+    }
+
+    /// The service this queue reads, once one has been chosen.
+    fn provider(&self) -> Provider {
+        self.chosen_provider().unwrap_or_default()
+    }
+
     /// Looks for a sign-in delivered from the computer.
-    ///
-    /// `kobo connect readlater` drops the session beside the app's other
-    /// files while the app may be open, so it is looked for whenever the app
-    /// comes back to the front and whenever the owner asks, not only at start.
     fn look_for_session(context: &mut Context) {
         context.shelf().read(
             session::SHELF_FILE,
@@ -204,9 +180,23 @@ impl ReadLater {
         );
     }
 
+    /// Asks the runtime whether the key for the chosen service is installed.
+    ///
+    /// Wallabag keeps a session of its own, so this is the answer for the
+    /// services whose token the runtime holds.
+    fn check_key(&mut self, context: &mut Context) {
+        let provider = self.provider();
+        if provider == Provider::Wallabag {
+            return;
+        }
+        let name = provider.credential();
+        context.secrets().check(&[name]);
+    }
+
     fn problem(&self, error: TaskError) -> kobo_sdk::failure::Problem {
         let server = self.server();
-        let service = kobo_sdk::failure::Service::new("Wallabag").fixed_by(ACCOUNT_FIX);
+        let service = kobo_sdk::failure::Service::new(self.provider().name())
+            .fixed_by(self.provider().account_fix());
         let service = if server.is_empty() {
             service
         } else {
@@ -229,21 +219,32 @@ impl ReadLater {
             .is_some_and(|(_, notice)| notice == text)
     }
 
-    /// The API clients page on the address typed in settings, while there is
-    /// one a phone can read off the panel and no session has arrived.
-    fn clients_page(&self) -> Option<String> {
-        let server = self.server.trim().trim_end_matches('/');
-        (self.session.is_none() && server.starts_with("https://") && server.len() > 8)
-            .then(|| format!("{server}{CLIENTS_PAGE}"))
-            .filter(|page| page.len() <= kobo_sdk::MAX_CODE_BYTES)
+    /// The page where a phone makes the key, while there is an address a
+    /// phone can read off the panel.
+    fn key_page(&self) -> Option<String> {
+        let provider = self.provider();
+        let (page, _) = provider.key_page();
+        let address = if page.starts_with('/') {
+            if !self.server.starts_with("https://") {
+                return None;
+            }
+            format!("{}{page}", self.server.trim_end_matches('/'))
+        } else {
+            page.to_owned()
+        };
+        (!address.is_empty() && address.len() <= kobo_sdk::MAX_CODE_BYTES).then_some(address)
     }
 
     fn open_cache(&mut self, context: &mut Context) {
         if !self.ready() {
             return;
         }
-        let snapshot = Snapshot::new(&format!("readlater-v1:{}\n{CREDENTIAL}", self.server()))
-            .at_most(cache::LIMIT);
+        let snapshot = Snapshot::new(&format!(
+            "readlater-v3:{}\n{}",
+            self.server(),
+            self.provider().credential()
+        ))
+        .at_most(cache::LIMIT);
         snapshot.start(context);
         self.snapshot = Some(snapshot);
         self.cache_dirty = false;
@@ -319,22 +320,40 @@ impl ReadLater {
         self.show(context);
     }
 
+    /// Whether this service is signed in enough to read a list.
     fn ready(&self) -> bool {
-        self.session.is_some() || self.server.starts_with("https://")
+        match self.provider() {
+            // A Wallabag install is ready with its session, or with the
+            // server an upgraded reader already typed and the token the
+            // runtime still holds for it.
+            Provider::Wallabag => self.session.is_some() || self.server.starts_with("https://"),
+            provider => {
+                self.signed_in && (!provider.needs_server() || self.server.starts_with("https://"))
+            }
+        }
     }
 
-    /// The server every request and cache is scoped to: the signed-in account's
-    /// own, or the address typed in settings when no session is installed.
+    /// The server every request and cache is scoped to: the signed-in
+    /// account's own, or the address typed in settings.
     fn server(&self) -> String {
-        self.session
-            .as_ref()
-            .map_or_else(|| self.server.clone(), |session| session.server.clone())
+        match (&self.session, self.provider()) {
+            (Some(session), Provider::Wallabag) => session.server.clone(),
+            _ => self.server.clone(),
+        }
     }
+
     fn show(&self, context: &mut Context) {
-        let view = self.view.unwrap_or(View::Queue);
+        if self.account.is_open() {
+            context.set_screen(self.account.screen("Read Later"));
+            return;
+        }
+        if self.chosen_provider().is_none() || self.view == Some(View::Services) {
+            context.set_screen(self.services_screen(context));
+            return;
+        }
         if let Some(setting) = self.editing {
             let prompt = match setting {
-                Setting::Server => "Wallabag HTTPS server",
+                Setting::Server => "Server address",
             };
             context.set_screen(
                 ScreenBuilder::new("readlater")
@@ -345,90 +364,275 @@ impl ReadLater {
             );
             return;
         }
-        if let Some(page) = self.clients_page().filter(|_| self.phone) {
+        if let Some(page) = self.key_page().filter(|_| self.phone) {
             context.set_screen(
                 ScreenBuilder::new("readlater")
                     .top_bar("Read Later settings")
-                    .code(
-                        page,
-                        "Opens your Wallabag's API clients page, to make the client the command asks for.",
-                    )
+                    .code(page, "Open this page on a phone to make the account key.")
                     .owns_back(true)
                     .build(),
             );
             return;
         }
-        let screen = match view {
+        let screen = match self.view.unwrap_or(View::Queue) {
+            View::Services => self.services_screen(context),
+            View::Highlights => self.highlights_screen(context),
             View::Queue => self.queue_screen(context),
             View::Article => {
-                let entry = self
-                    .open
-                    .and_then(|id| self.entries.iter().find(|entry| entry.id == id));
+                let entry = self.open_entry();
                 let loading = entry.is_some_and(|entry| {
-                    matches!(self.task, Some((_, PendingTask::Article(id))) if id == entry.id)
-                        || (self.refreshing && self.resume == Some(PendingTask::Article(entry.id)))
+                    matches!(&self.task, Some((_, PendingTask::Article(id))) if *id == entry.id)
+                        || (self.refreshing
+                            && self.resume.as_ref()
+                                == Some(&PendingTask::Article(entry.id.clone())))
                 });
                 match entry {
-                    Some(e) if !e.content.is_empty() => article_screen(context, e),
-                    Some(e) if loading => ScreenBuilder::new("readlater").top_bar("Read Later").heading(&e.title).secondary(&e.site).activity("Loading article", None).build(),
-                    Some(e) => ScreenBuilder::new("readlater").top_bar("Read Later").heading(&e.title).text("Wallabag couldn't extract this one. Open the original URL in Wallabag.").bottom_action("archive", "Archive").build(),
-                    None => ScreenBuilder::new("readlater").top_bar("Read Later").splash(Some(Glyph::Bookmark), "Choose an article", "Open one from your reading list.").build(),
+                    Some(e) if !e.content.is_empty() => self.article_screen(context, e),
+                    Some(e) if loading => ScreenBuilder::new("readlater")
+                        .top_bar("Read Later")
+                        .heading(&e.title)
+                        .secondary(&e.site)
+                        .activity("Loading article", None)
+                        .build(),
+                    Some(e) => ScreenBuilder::new("readlater")
+                        .top_bar("Read Later")
+                        .heading(&e.title)
+                        .text(format!(
+                            "{} couldn't extract this one. Open the original URL in {}.",
+                            self.provider().name(),
+                            self.provider().name()
+                        ))
+                        .bottom_action("archive", "Archive")
+                        .build(),
+                    None => ScreenBuilder::new("readlater")
+                        .top_bar("Read Later")
+                        .splash(
+                            Some(Glyph::Bookmark),
+                            "Choose an article",
+                            "Open one from your reading list.",
+                        )
+                        .build(),
                 }
             }
-            View::Settings => {
-                let page = ScreenBuilder::new("readlater").top_bar("Read Later settings");
-                let page = if let Some(session) = &self.session {
-                    page.secondary(format!(
-                        "Signed in to {}. Run kobo connect readlater on your computer to switch accounts.",
-                        session.server
-                    ))
-                } else {
-                    let page = page
-                        .field("server", &self.server, "https://wallabag.example")
-                        .field_label("Server address")
-                        .field_kind(FieldKind::Address)
-                        .secondary("Finish Wallabag setup on your computer.");
-                    if self.clients_page().is_some() {
-                        page.button("phone", "Use phone")
-                    } else {
-                        page
-                    }
-                };
-                page.choose(
-                    "Articles to keep",
-                    [
-                        ("depth-20", "20 newest"),
-                        ("depth-50", "50 newest"),
-                        ("depth-100", "100 newest"),
-                    ],
-                )
-                .chosen(match self.depth {
-                    100 => 2,
-                    50 => 1,
-                    _ => 0,
-                })
-                .build()
-            }
+            View::Settings => self.settings_screen(),
         };
-        context.set_screen(screen.with_own_back(view != View::Queue));
+        let owned = !matches!(self.view.unwrap_or(View::Queue), View::Queue);
+        context.set_screen(screen.with_own_back(owned));
+    }
+
+    /// The services this application can read, offered as one choice.
+    fn services_screen(&self, _context: &Context) -> kobo_sdk::Screen {
+        let chosen = self.chosen_provider();
+        let mut page = ScreenBuilder::new("readlater")
+            .top_bar("Read Later")
+            .section("Read saved articles from");
+        for provider in Provider::ALL {
+            page = page.button(
+                format!("service-{}", provider.key()),
+                if chosen == Some(provider) {
+                    format!("{} · chosen", provider.name())
+                } else {
+                    provider.name().to_owned()
+                },
+            );
+        }
+        page.secondary("Each service keeps its own list and its own sign-in.")
+            .build()
+    }
+
+    fn settings_screen(&self) -> kobo_sdk::Screen {
+        let provider = self.provider();
+        let mut page = ScreenBuilder::new("readlater")
+            .top_bar("Read Later settings")
+            .secondary(format!("Reading from {}.", provider.name()));
+        if provider == Provider::Wallabag {
+            page = if let Some(session) = &self.session {
+                page.secondary(format!(
+                    "Signed in to {}. Run kobo connect readlater on your computer to switch accounts.",
+                    session.server
+                ))
+            } else {
+                let page = page
+                    .field("server", &self.server, "https://wallabag.example")
+                    .field_label("Server address")
+                    .field_kind(FieldKind::Address)
+                    .secondary("Finish Wallabag setup on your computer.");
+                if self.key_page().is_some() {
+                    page.button("phone", "Use phone")
+                } else {
+                    page
+                }
+            };
+        } else {
+            if provider.needs_server() {
+                page = page
+                    .field("server", &self.server, provider.server_hint())
+                    .field_label("Server address")
+                    .field_kind(FieldKind::Address);
+            }
+            page = if self.signed_in {
+                page.secondary(format!("Signed in to {}.", provider.name()))
+            } else {
+                page.button("account", "Add account key")
+                    .secondary(provider.token_guidance())
+            };
+        }
+        let page = page
+            .choose(
+                "Articles to keep",
+                [
+                    ("depth-20", "20 newest"),
+                    ("depth-50", "50 newest"),
+                    ("depth-100", "100 newest"),
+                ],
+            )
+            .chosen(match self.depth {
+                100 => 2,
+                50 => 1,
+                _ => 0,
+            });
+        // Readwise is the one service here that reports highlights, and its
+        // screen is one tap from the queue through this button.
+        let page = if provider.has_highlights() {
+            page.button("highlights", "Highlights")
+        } else {
+            page
+        };
+        page.button("services", "Change service").build()
+    }
+
+    /// The first-run screen for a service whose key arrives from a computer.
+    fn connect_screen(&self, context: &Context) -> kobo_sdk::Screen {
+        const TEXT: &str = "Sign in from a computer. It asks for your server, a Wallabag API client and your password.";
+        let checked = self.says(NO_SIGN_IN_YET);
+        let build = |shape: Shape| {
+            let mut page = ScreenBuilder::new("readlater").top_bar("Read Later");
+            if let Some((level, note)) = &self.notice {
+                page = page.banner(*level, note);
+                if checked {
+                    page = page.banner_action("check-again", "Check again");
+                }
+            }
+            page = match shape {
+                Shape::Marked => page.splash(Some(Glyph::Bookmark), "Connect Wallabag", TEXT),
+                Shape::Plain => page.splash(None, "Connect Wallabag", TEXT),
+                Shape::Compact => page.section("Connect Wallabag").secondary(TEXT),
+            }
+            .command(
+                self.provider()
+                    .computer_command()
+                    .unwrap_or("kobo connect readlater"),
+            );
+            if !checked {
+                page = page.primary_button("check-again", "Check again");
+            }
+            page.button("services", "Change service").build()
+        };
+        let metrics = context.metrics();
+        [Shape::Marked, Shape::Plain]
+            .into_iter()
+            .map(build)
+            .find(|screen| {
+                !screen
+                    .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
+                    .has_errors()
+            })
+            .unwrap_or_else(|| build(Shape::Compact))
+    }
+
+    fn queue_screen(&self, context: &Context) -> kobo_sdk::Screen {
+        if !self.ready() {
+            return match self.provider() {
+                Provider::Wallabag => self.connect_screen(context),
+                provider => self.settings_screen_with(
+                    &format!("Sign in to {}.", provider.name()),
+                    provider.token_guidance(),
+                ),
+            };
+        }
+        let mut page = self.queue_prefix();
+        let rows = self.queue_rows(context);
+        if rows.is_empty() {
+            let provider = self.provider();
+            return page
+                .splash(
+                    Some(Glyph::Bookmark),
+                    match self.tab {
+                        Tab::Unread => "No saved articles",
+                        Tab::Later => "No articles saved for later",
+                        Tab::Starred => "No starred articles",
+                        Tab::Archive => "No archived articles",
+                    },
+                    format!("Sync {} to add some.", provider.name()),
+                )
+                .build();
+        }
+        let pages = self.queue_pages(context, &rows);
+        let current = self.queue_page.min(pages.len().saturating_sub(1));
+        page = page.rows(pages.get(current).into_iter().flatten().map(|&row| {
+            let (index, title, summary) = &rows[row];
+            (
+                format!("entry-{index}"),
+                title.clone(),
+                summary.clone(),
+                if self.entries[*index].starred {
+                    Glyph::Heart
+                } else {
+                    Glyph::Bookmark
+                },
+            )
+        }));
+        if pages.len() > 1 {
+            page = page
+                .page_turns("queue-previous", "queue-next")
+                .page_position(
+                    u16::try_from(current + 1).unwrap_or(u16::MAX),
+                    u16::try_from(pages.len()).unwrap_or(u16::MAX),
+                );
+        }
+        page.build()
+    }
+
+    /// Settings, with a line saying why it is being shown.
+    fn settings_screen_with(&self, why: &str, guidance: &str) -> kobo_sdk::Screen {
+        let provider = self.provider();
+        let mut page = ScreenBuilder::new("readlater")
+            .top_bar("Read Later")
+            .splash(
+                Some(Glyph::Bookmark),
+                format!("Connect {}", provider.name()),
+                why,
+            );
+        if provider.needs_server() {
+            page = page
+                .field("server", &self.server, provider.server_hint())
+                .field_label("Server address")
+                .field_kind(FieldKind::Address);
+        }
+        page.button("account", "Add account key")
+            .secondary(guidance)
+            .button("services", "Change service")
+            .build()
     }
 
     fn queue_prefix(&self) -> ScreenBuilder {
+        let provider = self.provider();
+        let tabs = provider.tabs();
+        // The bar holds two controls, and Sync and Settings are the two the
+        // queue needs on every service. Highlights, which only Readwise
+        // reports, sits one tap in on the settings screen rather than being
+        // asked for here and dropped.
         let mut page = ScreenBuilder::new("readlater")
             .top_bar("Read Later")
             .top_bar_action("sync", "Sync")
-            .top_bar_glyph("settings", "Settings", Glyph::Settings)
-            .tabs(
-                self.tab.index(),
-                [
-                    ("unread", "Unread"),
-                    ("starred", "Starred"),
-                    ("archive-tab", "Archive"),
-                ],
-            );
+            .top_bar_glyph("settings", "Settings", Glyph::Settings);
+        let selected = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
+        page = page.tabs(
+            selected,
+            tabs.iter()
+                .map(|tab| (tab.action(), provider.tab_label(*tab))),
+        );
         let retry = self.snapshot.as_ref().is_some_and(Snapshot::retryable) || self.cache_dirty;
-        // Retry saving is the fix for what the banner says, so it is the
-        // banner's own action whenever there is a banner to carry it.
         let failure = self.failure.as_ref().filter(|problem| {
             self.notice
                 .as_ref()
@@ -463,14 +667,13 @@ impl ReadLater {
         self.entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| self.tab.shows(entry))
+            .filter(|(_, entry)| entry.list == self.tab)
             .map(|(index, entry)| {
                 let pending = self.pending.iter().any(|action| action.id == entry.id);
                 let summary = format!(
-                    "{}{} · {} min",
+                    "{}{}",
                     if pending { "Waiting to sync · " } else { "" },
-                    entry.site,
-                    entry.reading_time
+                    entry.summary()
                 );
                 (
                     index,
@@ -494,100 +697,6 @@ impl ReadLater {
         )
     }
 
-    /// The first-run screen: the one computer command and Check again.
-    ///
-    /// The login asks for nothing once it starts: the server, the API client
-    /// and the account all go on its command line, and the password comes
-    /// from the environment. A shorter command here read better and failed
-    /// with a usage line, and the whole of it wraps past the foot of the
-    /// panel at the larger text sizes, so this sends the reader to the guide
-    /// that prints it complete, beside what each value is.
-    ///
-    /// Once a check has found nothing, Check again is the action of the
-    /// banner that says so, and the button under the command goes, so it is
-    /// offered once. Where the panel still has no room, held sideways at the
-    /// larger text sizes, the bookmark mark goes first and then the heading
-    /// is set as a section over the full width; the words and the control
-    /// stay at every size.
-    fn connect_screen(&self, context: &Context) -> kobo_sdk::Screen {
-        const TEXT: &str = "Sign in from a computer. It asks for your server, a Wallabag API client and your password.";
-        let checked = self.says(NO_SIGN_IN_YET);
-        let build = |shape: Shape| {
-            let mut page = ScreenBuilder::new("readlater").top_bar("Read Later");
-            if let Some((level, note)) = &self.notice {
-                page = page.banner(*level, note);
-                if checked {
-                    page = page.banner_action("check-again", "Check again");
-                }
-            }
-            page = match shape {
-                Shape::Marked => page.splash(Some(Glyph::Bookmark), "Connect Wallabag", TEXT),
-                Shape::Plain => page.splash(None, "Connect Wallabag", TEXT),
-                Shape::Compact => page.section("Connect Wallabag").secondary(TEXT),
-            }
-            .command("kobo connect readlater");
-            if !checked {
-                page = page.primary_button("check-again", "Check again");
-            }
-            page.build()
-        };
-        let metrics = context.metrics();
-        [Shape::Marked, Shape::Plain]
-            .into_iter()
-            .map(build)
-            .find(|screen| {
-                !screen
-                    .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
-                    .has_errors()
-            })
-            .unwrap_or_else(|| build(Shape::Compact))
-    }
-
-    fn queue_screen(&self, context: &Context) -> kobo_sdk::Screen {
-        if !self.ready() {
-            return self.connect_screen(context);
-        }
-        let mut page = self.queue_prefix();
-        let rows = self.queue_rows(context);
-        if rows.is_empty() {
-            return page
-                .splash(
-                    Some(Glyph::Bookmark),
-                    match self.tab {
-                        Tab::Unread => "No saved articles",
-                        Tab::Starred => "No starred articles",
-                        Tab::Archive => "No archived articles",
-                    },
-                    "Sync Wallabag to add some.",
-                )
-                .build();
-        }
-        let pages = self.queue_pages(context, &rows);
-        let current = self.queue_page.min(pages.len().saturating_sub(1));
-        page = page.rows(pages.get(current).into_iter().flatten().map(|&row| {
-            let (index, title, summary) = &rows[row];
-            (
-                format!("entry-{index}"),
-                title.clone(),
-                summary.clone(),
-                if self.entries[*index].starred {
-                    Glyph::Heart
-                } else {
-                    Glyph::Bookmark
-                },
-            )
-        }));
-        if pages.len() > 1 {
-            page = page
-                .page_turns("queue-previous", "queue-next")
-                .page_position(
-                    u16::try_from(current + 1).unwrap_or(u16::MAX),
-                    u16::try_from(pages.len()).unwrap_or(u16::MAX),
-                );
-        }
-        page.build()
-    }
-
     fn sync(&mut self, context: &mut Context) {
         if !self.ready() {
             self.view = Some(View::Settings);
@@ -596,7 +705,7 @@ impl ReadLater {
         if self.task.is_some() || self.refreshing {
             return;
         }
-        // Local changes reach Wallabag before the list is read back, so an
+        // Local changes reach the service before the list is read back, so an
         // archived article is gone from the fresh list rather than reappearing.
         if !self.pending.is_empty() {
             self.post_outbox(context);
@@ -617,13 +726,16 @@ impl ReadLater {
     }
 
     fn fetch_queue(&mut self, context: &mut Context, tab: Tab) {
-        self.notice = Some((BannerLevel::Info, "Syncing articles…".to_owned()));
-        let (starred, archived) = tab.params();
+        self.notice = Some((
+            BannerLevel::Info,
+            format!("Syncing {}…", self.provider().name()),
+        ));
+        let provider = self.provider();
         if let Some(id) = context.spawn_retrying(Task::Fetch {
-            url: wallabag::queue_url(&self.server(), self.depth.max(20), starred, archived),
+            url: provider.queue_url(&self.server(), self.depth.max(20), tab),
             offset: 0,
-            max_bytes: 512 * 1024,
-            credential: Some(Credential::bearer(CREDENTIAL)),
+            max_bytes: provider::MAX_REPLY,
+            credential: Some(credential_for(provider)),
             headers: Vec::new(),
         }) {
             self.task = Some((id, PendingTask::Queue(tab)));
@@ -631,10 +743,12 @@ impl ReadLater {
         }
     }
 
-    /// The server list is the truth for its requested tab; bodies and reading
-    /// places carry over only within one library, never across servers by id.
+    /// The service list is the truth for its requested tab; bodies and
+    /// reading places carry over only within one library, never across
+    /// servers by id.
     fn queue_completed(&mut self, context: &mut Context, origin: &str, tab: Tab, bytes: &[u8]) {
-        let Some(mut entries) = wallabag::parse_entries(bytes) else {
+        let provider = self.provider();
+        let Some(mut entries) = provider.parse_queue(tab, bytes) else {
             self.notice = Some((
                 BannerLevel::Error,
                 "Couldn't load the reading list. Current articles are unchanged.".into(),
@@ -652,7 +766,7 @@ impl ReadLater {
             }
         }
         self.entries
-            .retain(|entry| !tab.shows(entry) || entries.iter().any(|e| e.id == entry.id));
+            .retain(|entry| entry.list != tab || entries.iter().any(|e| e.id == entry.id));
         for entry in entries {
             if let Some(slot) = self.entries.iter_mut().find(|old| old.id == entry.id) {
                 *slot = entry;
@@ -667,14 +781,20 @@ impl ReadLater {
     }
 
     fn open_entry_mut(&mut self) -> Option<&mut Entry> {
-        let id = self.open?;
+        let id = self.open.clone()?;
         self.entries.iter_mut().find(|entry| entry.id == id)
+    }
+
+    fn open_entry(&self) -> Option<&Entry> {
+        let id = self.open.as_ref()?;
+        self.entries.iter().find(|entry| &entry.id == id)
     }
 
     fn reconcile_open(&mut self) {
         if self
             .open
-            .is_some_and(|id| !self.entries.iter().any(|entry| entry.id == id))
+            .as_ref()
+            .is_some_and(|id| !self.entries.iter().any(|entry| &entry.id == id))
         {
             self.open = None;
             if self.view == Some(View::Article) {
@@ -684,7 +804,7 @@ impl ReadLater {
     }
 
     fn post_outbox(&mut self, context: &mut Context) {
-        let Some(action) = self.pending.first().copied() else {
+        let Some(action) = self.pending.first().cloned() else {
             return;
         };
         self.notice = Some((
@@ -695,35 +815,44 @@ impl ReadLater {
                 if self.pending.len() == 1 { "" } else { "s" }
             ),
         ));
-        // Wallabag applies entry flags by PATCH; POST is refused there. The
-        // answer echoes the whole entry, body included, so the ceiling is the
-        // fetch ceiling rather than a flag's size.
-        if let Some(id) = context.spawn_retrying(Task::Update {
-            method: UpdateMethod::Patch,
-            url: wallabag::entry_url(&self.server(), action.id),
-            body: action.body(),
-            content_type: "application/json".to_owned(),
-            credential: Some(Credential::bearer(CREDENTIAL)),
-            headers: Vec::new(),
-            max_bytes: 512 * 1024,
-        }) {
+        // Every service here applies a change by PATCH; the runtime allows
+        // each route and each body shape the service was reviewed for.
+        let provider = self.provider();
+        let Some(task) = provider.write(&self.server(), &action.id, action.kind) else {
+            // A service with nothing to write drops the change rather than
+            // holding the queue behind it.
+            self.pending.remove(0);
+            self.persist_actions(context);
+            self.sync(context);
+            return;
+        };
+        if let Some(id) = context.spawn_retrying(task) {
             self.task = Some((id, PendingTask::Outbox));
             self.task_origin = Some(self.server());
         }
     }
 
-    /// Archive is optimistic: the article leaves the list now and the server
+    /// Archive is optimistic: the article leaves the list now and the service
     /// hears about it from the outbox on the next sync.
     fn archive_open(&mut self, context: &mut Context) {
+        let provider = self.provider();
         let Some(entry) = self.open_entry_mut() else {
             return;
         };
+        if entry.archived {
+            return;
+        }
         entry.archived = true;
-        let id = entry.id;
-        self.pending.push(OutboxAction {
-            id,
+        entry.list = if provider.tabs().contains(&Tab::Archive) {
+            Tab::Archive
+        } else {
+            entry.list
+        };
+        let action = OutboxAction {
+            id: entry.id.clone(),
             kind: OutboxKind::Archive,
-        });
+        };
+        self.pending.push(action);
         self.persist_actions(context);
         self.keep_articles(context);
         self.notice = Some((
@@ -734,24 +863,33 @@ impl ReadLater {
     }
 
     fn star_open(&mut self, context: &mut Context) {
+        let provider = self.provider();
         let Some(entry) = self.open_entry_mut() else {
             return;
         };
         entry.starred = !entry.starred;
+        entry.list = if entry.starred {
+            Tab::Starred
+        } else if provider == Provider::Readwise {
+            Tab::Later
+        } else {
+            Tab::Unread
+        };
         let action = OutboxAction {
-            id: entry.id,
+            id: entry.id.clone(),
             kind: if entry.starred {
                 OutboxKind::Star
             } else {
                 OutboxKind::Unstar
             },
         };
+        let starred = entry.starred;
         self.pending.push(action);
         self.persist_actions(context);
         self.keep_articles(context);
         self.notice = Some((
             BannerLevel::Success,
-            if action.kind == OutboxKind::Star {
+            if starred {
                 "Starred; sending on the next sync.".to_owned()
             } else {
                 "Unstarred; sending on the next sync.".to_owned()
@@ -760,8 +898,13 @@ impl ReadLater {
     }
 
     /// An expired token is not the end of a sync: refresh once, install the
-    /// replacement through the runtime, and replay what was refused.
+    /// replacement through the runtime, and replay what was refused. Only
+    /// Wallabag's session is renewed this way; a token the owner typed is
+    /// replaced by the owner.
     fn refresh(&mut self, context: &mut Context, resume: PendingTask) {
+        if self.provider() != Provider::Wallabag {
+            return;
+        }
         let Some(session) = &self.session else {
             return;
         };
@@ -787,55 +930,222 @@ impl ReadLater {
             self.task_origin = None;
         }
     }
+
     fn open_article(&mut self, context: &mut Context, index: usize) {
-        self.open = self.entries.get(index).map(|entry| entry.id);
+        let Some(entry) = self.entries.get(index) else {
+            return;
+        };
+        let id = entry.id.clone();
+        let fetched = !entry.content.is_empty() || !self.provider().fetches_article();
+        self.open = Some(id.clone());
         self.view = Some(View::Article);
-        if let Some(entry) = self.entries.get(index) {
-            if self.refreshing && entry.content.is_empty() {
-                // The newest reading request may replace a refused request,
-                // but must not overwrite the renewal or race token installation.
-                self.resume = Some(PendingTask::Article(entry.id));
-            } else {
-                self.fetch_article(context, entry.id);
-            }
+        if self.refreshing && !fetched {
+            // The newest reading request may replace a refused request, but
+            // must not overwrite the renewal or race token installation.
+            self.resume = Some(PendingTask::Article(id));
+        } else if !fetched {
+            self.fetch_article(context, &id);
         }
     }
 
     /// Fetch/cache an article without choosing a view. A token renewal may
     /// replay this after Back, another article, or Settings has been opened.
-    fn fetch_article(&mut self, context: &mut Context, entry_id: u64) {
+    fn fetch_article(&mut self, context: &mut Context, entry_id: &str) {
+        let provider = self.provider();
         let Some(entry) = self.entries.iter().find(|entry| entry.id == entry_id) else {
             return;
         };
-        if !entry.content.is_empty() || !self.ready() {
+        if !entry.content.is_empty() || !self.ready() || !provider.fetches_article() {
             return;
         }
+        let Some(url) = provider.article_url(&self.server(), entry_id) else {
+            return;
+        };
         if let Some(id) = context.spawn_retrying(Task::Fetch {
-            url: wallabag::entry_url(&self.server(), entry_id),
+            url,
             offset: 0,
-            max_bytes: 512 * 1024,
-            credential: Some(Credential::bearer(CREDENTIAL)),
+            max_bytes: provider::MAX_REPLY,
+            credential: Some(credential_for(provider)),
             headers: Vec::new(),
         }) {
-            self.task = Some((id, PendingTask::Article(entry_id)));
+            self.task = Some((id, PendingTask::Article(entry_id.to_owned())));
             self.task_origin = Some(self.server());
         }
     }
+
+    fn fetch_highlights(&mut self, context: &mut Context) {
+        let provider = self.provider();
+        let Some(url) = provider.highlights_url() else {
+            return;
+        };
+        self.notice = Some((BannerLevel::Info, "Reading highlights…".to_owned()));
+        if let Some(id) = context.spawn_retrying(Task::Fetch {
+            url,
+            offset: 0,
+            max_bytes: provider::MAX_REPLY,
+            credential: Some(credential_for(provider)),
+            headers: Vec::new(),
+        }) {
+            self.task = Some((id, PendingTask::Highlights));
+            self.task_origin = Some(self.server());
+        }
+    }
+
+    /// The highlights Readwise reports, one row each: the words, then where
+    /// and when they were made.
+    fn highlights_prefix(&self) -> ScreenBuilder {
+        let mut page = ScreenBuilder::new("readlater")
+            .top_bar("Highlights")
+            .top_bar_action("refresh-highlights", "Refresh");
+        if let Some((level, note)) = &self.notice {
+            page = page.banner(*level, note);
+        }
+        page
+    }
+
+    fn highlights_screen(&self, context: &Context) -> kobo_sdk::Screen {
+        let page = self.highlights_prefix();
+        if self.highlights.is_empty() {
+            return page
+                .splash(
+                    Some(Glyph::Heart),
+                    "No highlights yet",
+                    "Highlights made in Readwise appear here.",
+                )
+                .build();
+        }
+        let rows: Vec<(String, String)> = self
+            .highlights
+            .iter()
+            .map(|highlight| {
+                let summary = if highlight.note.is_empty() {
+                    format!("{} · {}", highlight.source, highlight.when)
+                } else {
+                    format!(
+                        "{} · {} · {}",
+                        highlight.source, highlight.when, highlight.note
+                    )
+                };
+                (
+                    context.clamped_row(&highlight.text, 2, false),
+                    context.one_line_row(&summary, false),
+                )
+            })
+            .collect();
+        let borrowed: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|(text, summary)| (text.as_str(), summary.as_str()))
+            .collect();
+        let prefix = self.highlights_prefix().build();
+        let pages =
+            context.paginate_rows_under(&borrowed, false, kobo_sdk::Position::AtTheFoot, &prefix);
+        let current = self.highlights_page.min(pages.len().saturating_sub(1));
+        let mut page = self
+            .highlights_prefix()
+            .rows(pages.get(current).into_iter().flatten().map(|&row| {
+                (
+                    format!("highlight-{row}"),
+                    rows[row].0.clone(),
+                    rows[row].1.clone(),
+                    Glyph::Heart,
+                )
+            }));
+        if pages.len() > 1 {
+            page = page
+                .page_turns("highlights-previous", "highlights-next")
+                .page_position(
+                    u16::try_from(current + 1).unwrap_or(u16::MAX),
+                    u16::try_from(pages.len()).unwrap_or(u16::MAX),
+                );
+        }
+        page.build()
+    }
+
+    fn article_screen(&self, context: &mut Context, entry: &Entry) -> kobo_sdk::Screen {
+        let provider = self.provider();
+        let pages = context.paginate_reading(&entry.content, true);
+        let index = article_page(&pages, entry.position);
+        let mut page = ScreenBuilder::new("readlater")
+            .top_bar(&entry.title)
+            .reading(true)
+            .page_turns("previous-page", "next-page")
+            .page_position(
+                u16::try_from(index + 1).unwrap_or(u16::MAX),
+                u16::try_from(pages.len()).unwrap_or(u16::MAX),
+            );
+        if provider.can_archive() {
+            page = page.top_bar_action(
+                "archive",
+                if entry.archived {
+                    "Archived"
+                } else {
+                    "Archive"
+                },
+            );
+        }
+        if provider.can_star() {
+            page = page.top_bar_glyph(
+                "star",
+                if entry.starred { "Starred" } else { "Star" },
+                Glyph::Heart,
+            );
+        }
+        if let Some(paragraphs) = pages.get(index) {
+            for paragraph in paragraphs {
+                page = page.text(paragraph);
+            }
+        }
+        page.build()
+    }
+
     fn persist_actions(&self, context: &mut Context) {
         context.store().save(
             ACTIONS,
             self.pending
                 .iter()
-                .map(|action| action.encode())
+                .map(OutboxAction::encode)
                 .collect::<Vec<_>>()
                 .join(","),
         );
     }
+
     fn persist_config(&self, context: &mut Context) {
         context.store().save(
             CONFIG,
-            format!("{}\n{CREDENTIAL}\n{}", self.server, self.depth),
+            format!("{}\n{}\n{}", self.provider().key(), self.server, self.depth),
         );
+    }
+
+    /// Takes the service the owner chose, and starts its sign-in.
+    fn choose_provider(&mut self, context: &mut Context, provider: Provider) {
+        if self.provider == Some(provider) && self.view != Some(View::Services) {
+            self.view = Some(View::Queue);
+            self.show(context);
+            return;
+        }
+        self.provider = Some(provider);
+        self.tab = Tab::Unread;
+        self.queue_page = 0;
+        self.open = None;
+        self.view = Some(View::Queue);
+        self.entries.clear();
+        self.entries_origin = None;
+        self.pending.clear();
+        self.persist_actions(context);
+        self.notice = None;
+        self.signed_in = false;
+        self.session = None;
+        if provider.needs_server() && !self.server.starts_with("https://") {
+            self.server = String::new();
+        }
+        self.persist_config(context);
+        self.open_cache(context);
+        if provider == Provider::Wallabag {
+            Self::look_for_session(context);
+        } else {
+            self.check_key(context);
+        }
+        self.show(context);
     }
 }
 
@@ -848,12 +1158,22 @@ impl KoboApp for ReadLater {
         Self::look_for_session(context);
         self.show(context);
     }
+
     fn on_foreground(&mut self, context: &mut Context) {
-        Self::look_for_session(context);
+        if self.provider() == Provider::Wallabag {
+            Self::look_for_session(context);
+        } else if !self.signed_in {
+            self.check_key(context);
+        }
+        self.account.recheck(context);
     }
+
     fn on_resume(&mut self, context: &mut Context) {
-        Self::look_for_session(context);
+        if self.provider() == Provider::Wallabag {
+            Self::look_for_session(context);
+        }
     }
+
     fn on_load(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         if let Some(snapshot) = self
             .snapshot
@@ -887,11 +1207,16 @@ impl KoboApp for ReadLater {
                         let server = import.session.server.clone();
                         let access = import.access_token.clone();
                         self.session = Some(import.session);
+                        self.provider = Some(Provider::Wallabag);
                         context.store().save(
                             session::STORE_KEY,
                             session::encode(self.session.as_ref().unwrap()),
                         );
-                        context.secrets().set_server(CREDENTIAL, &server, access);
+                        context.secrets().set_server(
+                            Provider::Wallabag.credential(),
+                            &server,
+                            access,
+                        );
                         context.shelf().remove(session::SHELF_FILE);
                         self.entries_origin = None;
                         self.open_cache(context);
@@ -906,7 +1231,11 @@ impl KoboApp for ReadLater {
             }
             // A missing file is the usual answer before the computer step,
             // and the owner who asked is told so rather than shown nothing.
-            if checking && self.session.is_none() && self.notice.is_none() {
+            if checking
+                && self.provider() == Provider::Wallabag
+                && self.session.is_none()
+                && self.notice.is_none()
+            {
                 self.notice = Some((BannerLevel::Attention, NO_SIGN_IN_YET.into()));
             }
         } else if let Some(snapshot) = self
@@ -925,15 +1254,26 @@ impl KoboApp for ReadLater {
             if key == CONFIG {
                 if let Some(value) = &value {
                     let text = String::from_utf8_lossy(value);
-                    // The second line named a credential; the one authorized
-                    // name is fixed now, so only the server is read back.
-                    self.server
-                        .clone_from(&text.lines().next().unwrap_or_default().to_owned());
-                    // The third line is how many articles to keep. It used
-                    // to live only in memory, so every start went back to 50.
-                    if let Some(depth) = text
-                        .lines()
-                        .nth(2)
+                    let mut lines = text.lines();
+                    let first = lines.next().unwrap_or_default();
+                    // The first line used to be the server alone; a line that
+                    // names a service is the shape this version writes.
+                    if let Some(provider) = Provider::parse(first) {
+                        self.provider = Some(provider);
+                        self.server
+                            .clone_from(&lines.next().unwrap_or_default().to_owned());
+                    } else {
+                        self.server.clone_from(&first.to_owned());
+                        if !self.server.is_empty() {
+                            self.provider = Some(Provider::Wallabag);
+                        }
+                        // The old second line named a credential; the
+                        // service's own key is the only one used now.
+                        let _ = lines.next();
+                    }
+                    // The third line is how many articles to keep.
+                    if let Some(depth) = lines
+                        .next()
                         .and_then(|line| line.trim().parse::<u16>().ok())
                         .filter(|depth| [20, 50, 100].contains(depth))
                     {
@@ -953,6 +1293,13 @@ impl KoboApp for ReadLater {
             }
             if key == CONFIG {
                 self.open_cache(context);
+                if let Some(provider) = self.provider {
+                    if provider == Provider::Wallabag {
+                        Self::look_for_session(context);
+                    } else {
+                        self.check_key(context);
+                    }
+                }
             }
             if key == ACTIONS {
                 self.pending = value
@@ -969,11 +1316,27 @@ impl KoboApp for ReadLater {
             self.show(context);
         }
     }
+
     #[allow(
         clippy::too_many_lines,
         reason = "one flat dispatch where each arm answers one control"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if self.account.is_open() {
+            match self.account.on_action(context, action) {
+                Some(CredentialEvent::Saved) => {
+                    if !self.account.is_open() {
+                        self.signed_in = true;
+                        self.notice = None;
+                        self.sync(context);
+                    }
+                }
+                Some(CredentialEvent::TryAccount) => self.sync(context),
+                _ => {}
+            }
+            self.show(context);
+            return;
+        }
         if let Some(setting) = self.editing {
             match self.address.handle(action) {
                 Some(Typing::Submitted(value)) => {
@@ -995,7 +1358,9 @@ impl KoboApp for ReadLater {
                         self.persist_config(context);
                         self.entries.clear();
                         self.entries_origin = None;
+                        self.signed_in = false;
                         self.open_cache(context);
+                        self.check_key(context);
                     }
                     self.editing = None;
                 }
@@ -1010,9 +1375,27 @@ impl KoboApp for ReadLater {
             }
         } else if action == action_id("settings") {
             self.view = Some(View::Settings);
+        } else if action == action_id("services") {
+            self.view = Some(View::Services);
+        } else if let Some(provider) = Provider::ALL
+            .into_iter()
+            .find(|provider| action == action_id(&format!("service-{}", provider.key())))
+        {
+            self.choose_provider(context, provider);
+            return;
+        } else if action == action_id("account") {
+            let provider = self.provider();
+            let mut account = CredentialSetup::new(provider.credential(), provider.name());
+            let (page, caption) = provider.key_page();
+            account = account.with_key_page(page, caption);
+            if provider.needs_server() && !self.server.is_empty() {
+                let _ = account.bind_server(&self.server);
+            }
+            account.open();
+            self.account = account;
         } else if self.phone && action == ActionId::BACK {
             self.phone = false;
-        } else if action == action_id("phone") && self.clients_page().is_some() {
+        } else if action == action_id("phone") && self.key_page().is_some() {
             self.phone = true;
         } else if action == action_id("server") {
             self.address = TextEntry::new().address();
@@ -1025,7 +1408,11 @@ impl KoboApp for ReadLater {
         } else if action == action_id("check-again") {
             self.notice = None;
             self.checking = true;
-            Self::look_for_session(context);
+            if self.provider() == Provider::Wallabag {
+                Self::look_for_session(context);
+            } else {
+                self.check_key(context);
+            }
         } else if action == action_id("retry-save") {
             if let Some(snapshot) = &mut self.snapshot {
                 snapshot.retry(context);
@@ -1033,12 +1420,30 @@ impl KoboApp for ReadLater {
             self.flush_cache(context);
         } else if action == action_id("sync") {
             self.sync(context);
-        } else if action == action_id("unread") {
-            self.switch_tab(context, Tab::Unread);
-        } else if action == action_id("starred") {
-            self.switch_tab(context, Tab::Starred);
-        } else if action == action_id("archive-tab") {
-            self.switch_tab(context, Tab::Archive);
+        } else if action == action_id("highlights") {
+            self.view = Some(View::Highlights);
+            self.highlights_page = 0;
+            if self.highlights.is_empty() {
+                self.fetch_highlights(context);
+            }
+        } else if action == action_id("refresh-highlights") {
+            self.fetch_highlights(context);
+        } else if action == action_id("highlights-previous")
+            || action == action_id("highlights-next")
+        {
+            let last = self.highlights.len().saturating_sub(1);
+            self.highlights_page = if action == action_id("highlights-next") {
+                self.highlights_page.saturating_add(1).min(last)
+            } else {
+                self.highlights_page.saturating_sub(1)
+            };
+        } else if let Some(tab) = [Tab::Unread, Tab::Later, Tab::Starred, Tab::Archive]
+            .into_iter()
+            .find(|tab| action == action_id(tab.action()))
+        {
+            if self.provider().tabs().contains(&tab) {
+                self.switch_tab(context, tab);
+            }
         } else if action == action_id("back") || action == ActionId::BACK {
             self.view = Some(View::Queue);
         } else if self.view.unwrap_or(View::Queue) == View::Queue
@@ -1061,6 +1466,7 @@ impl KoboApp for ReadLater {
         } else if self.view == Some(View::Article)
             && (action == action_id("previous-page") || action == action_id("next-page"))
         {
+            let mut moved = false;
             if let Some(entry) = self.open_entry_mut() {
                 let pages = context.paginate_reading(&entry.content, true);
                 let current = article_page(&pages, entry.position);
@@ -1071,8 +1477,11 @@ impl KoboApp for ReadLater {
                 };
                 if next != current {
                     entry.position = pages.iter().take(next).map(|page| page_words(page)).sum();
-                    self.keep_articles(context);
+                    moved = true;
                 }
+            }
+            if moved {
+                self.keep_articles(context);
             }
         } else if action == action_id("archive") {
             self.archive_open(context);
@@ -1085,14 +1494,19 @@ impl KoboApp for ReadLater {
         }
         self.show(context);
     }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one flat answer per task, in the order the queue asked"
+    )]
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
-        let Some((id, kind)) = self.task else {
+        let Some((id, kind)) = self.task.take() else {
             return;
         };
         if id != task {
+            self.task = Some((id, kind));
             return;
         }
-        self.task = None;
         let origin = self.server();
         if kind == PendingTask::Refresh {
             self.task_origin = None;
@@ -1112,17 +1526,28 @@ impl KoboApp for ReadLater {
             (PendingTask::Article(entry_id), TaskOutcome::Completed(bytes)) => {
                 self.refreshing = false;
                 self.refresh_attempts = 0;
-                if let Some(entry) = wallabag::parse_entry_document(&bytes) {
-                    if let Some(slot) = self.entries.iter_mut().find(|slot| slot.id == entry_id) {
-                        if slot.id == entry.id {
-                            let position = slot.position;
-                            let (starred, archived) = (slot.starred, slot.archived);
-                            *slot = entry;
-                            slot.position = position;
-                            slot.starred = starred;
-                            slot.archived = archived;
-                            self.keep_articles(context);
+                let provider = self.provider();
+                if provider == Provider::Wallabag {
+                    if let Some(entry) = wallabag::parse_entry_document(&bytes) {
+                        if let Some(slot) = self.entries.iter_mut().find(|slot| slot.id == entry_id)
+                        {
+                            if slot.id == entry.id {
+                                let position = slot.position;
+                                let (starred, archived, list) =
+                                    (slot.starred, slot.archived, slot.list);
+                                *slot = entry;
+                                slot.position = position;
+                                slot.starred = starred;
+                                slot.archived = archived;
+                                slot.list = list;
+                                self.keep_articles(context);
+                            }
                         }
+                    }
+                } else if let Some(text) = provider.parse_article(&bytes) {
+                    if let Some(slot) = self.entries.iter_mut().find(|slot| slot.id == entry_id) {
+                        slot.content = text;
+                        self.keep_articles(context);
                     }
                 }
             }
@@ -1136,6 +1561,22 @@ impl KoboApp for ReadLater {
                 // The rest of the outbox goes first; a fresh list follows it.
                 self.sync(context);
             }
+            (PendingTask::Highlights, TaskOutcome::Completed(bytes)) => {
+                let provider = self.provider();
+                match provider.parse_highlights(&bytes) {
+                    Some(highlights) => {
+                        self.highlights = highlights;
+                        self.highlights_page = 0;
+                        self.notice = None;
+                    }
+                    None => {
+                        self.notice = Some((
+                            BannerLevel::Error,
+                            "Highlights could not be read. Try again later.".into(),
+                        ));
+                    }
+                }
+            }
             (PendingTask::Refresh, TaskOutcome::Completed(bytes)) => {
                 if let Some((access, rolled)) = session::parse_token(&bytes) {
                     let server = self.server();
@@ -1146,7 +1587,9 @@ impl KoboApp for ReadLater {
                         let stored = session::encode(session);
                         context.store().save(session::STORE_KEY, stored);
                     }
-                    context.secrets().set_server(CREDENTIAL, server, access);
+                    context
+                        .secrets()
+                        .set_server(Provider::Wallabag.credential(), server, access);
                     // The refused request replays when the runtime
                     // acknowledges the replacement token.
                 } else {
@@ -1172,8 +1615,6 @@ impl KoboApp for ReadLater {
                 }
             }
             // The real cause, over the cached list that is still readable.
-            // "Off the air" for every failure sent owners with a working
-            // network looking for a Wi-Fi problem they did not have.
             (_, TaskOutcome::Failed(error)) => self.fail(error),
             (_, TaskOutcome::Cancelled) => {
                 self.notice = Some((BannerLevel::Info, "Sync cancelled.".to_owned()));
@@ -1190,7 +1631,7 @@ impl KoboApp for ReadLater {
     ) {
         if matches!(
             request,
-            DeviceRequest::SetServerSecret { ref name, .. } if name == CREDENTIAL
+            DeviceRequest::SetServerSecret { ref name, .. } if name == Provider::Wallabag.credential()
         ) {
             if result == DeviceResult::Done {
                 self.refreshing = false;
@@ -1198,9 +1639,9 @@ impl KoboApp for ReadLater {
                     self.notice = Some((BannerLevel::Success, "Wallabag sign-in renewed.".into()));
                     match resume {
                         PendingTask::Queue(tab) => self.fetch_queue(context, tab),
-                        PendingTask::Article(entry_id) => self.fetch_article(context, entry_id),
+                        PendingTask::Article(entry_id) => self.fetch_article(context, &entry_id),
                         PendingTask::Outbox => self.post_outbox(context),
-                        PendingTask::Refresh => {}
+                        PendingTask::Refresh | PendingTask::Highlights => {}
                     }
                 }
             } else {
@@ -1212,50 +1653,49 @@ impl KoboApp for ReadLater {
                 ));
             }
             self.show(context);
+            return;
         }
-    }
-}
-
-/// One page of an article, with the place it was left on.
-///
-/// The whole article used to be handed to the renderer as a single block, so
-/// anything longer than the panel ran off the bottom of it and the rest was
-/// unreachable. It is paginated against the panel it is drawn on, and the page
-/// count in the bar is what tells a reader there is more.
-fn article_screen(context: &mut Context, entry: &Entry) -> kobo_sdk::Screen {
-    let pages = context.paginate_reading(&entry.content, true);
-    let index = article_page(&pages, entry.position);
-    let mut page = ScreenBuilder::new("readlater")
-        .top_bar(&entry.title)
-        .top_bar_action(
-            "archive",
-            if entry.archived {
-                "Archived"
-            } else {
-                "Archive"
-            },
-        )
-        .top_bar_glyph(
-            "star",
-            if entry.starred { "Starred" } else { "Star" },
-            Glyph::Heart,
-        )
-        .reading(true)
-        // The page turns the pages were measured for. A bar of three buttons
-        // stood in for them: it was taller than the pages allowed, so each
-        // ended a few lines short, it hid the page count, and its Next stayed
-        // live on the last page. Back in the top bar is the reading list.
-        .page_turns("previous-page", "next-page")
-        .page_position(
-            u16::try_from(index + 1).unwrap_or(u16::MAX),
-            u16::try_from(pages.len()).unwrap_or(u16::MAX),
+        let DeviceRequest::CheckSecrets { names } = request else {
+            return;
+        };
+        // Account entry runs a presence check of its own; it hears the answer
+        // first, and only then does the queue hear it.
+        if self.account.is_open() {
+            self.account.on_device_result(
+                &DeviceRequest::CheckSecrets {
+                    names: names.clone(),
+                },
+                &result,
+            );
+            self.show(context);
+            return;
+        }
+        let provider = self.provider();
+        if provider == Provider::Wallabag || !names.contains(&provider.credential().to_owned()) {
+            return;
+        }
+        let present = matches!(
+            &result,
+            DeviceResult::Secrets { present } if present.contains(&provider.credential().to_owned())
         );
-    if let Some(paragraphs) = pages.get(index) {
-        for paragraph in paragraphs {
-            page = page.text(paragraph);
+        self.signed_in = present;
+        if present {
+            if self
+                .notice
+                .as_ref()
+                .is_some_and(|(_, note)| note == NO_KEY_YET)
+            {
+                self.notice = None;
+            }
+            self.open_cache(context);
+            if self.entries.is_empty() {
+                self.sync(context);
+            }
+        } else if self.checking {
+            self.notice = Some((BannerLevel::Attention, NO_KEY_YET.into()));
         }
+        self.show(context);
     }
-    page.build()
 }
 
 fn page_words(page: &[String]) -> usize {
@@ -1292,11 +1732,12 @@ mod tests {
     use kobo_ui::{Chrome, Orientation, CLARA_BW_METRICS};
     fn reading_list(count: usize) -> ReadLater {
         ReadLater {
+            provider: Some(Provider::Wallabag),
             server: "https://bag.example".into(),
             depth: 100,
             entries: (0..count)
                 .map(|index| Entry {
-                    id: u64::try_from(index + 1).unwrap(),
+                    id: (index + 1).to_string(),
                     title: format!("Article {}: A walk beside the river", index + 1),
                     site: "example.org".into(),
                     reading_time: 8,
@@ -1304,6 +1745,7 @@ mod tests {
                     content: "The first light reaches the bridge before the town wakes.".into(),
                     starred: false,
                     archived: false,
+                    list: Tab::Unread,
                 })
                 .collect(),
             ..ReadLater::default()
@@ -1326,6 +1768,7 @@ mod tests {
     #[test]
     fn settings_offer_the_api_clients_page_as_a_code_once_the_server_is_known() {
         let mut app = ReadLater {
+            provider: Some(Provider::Wallabag),
             view: Some(View::Settings),
             ..ReadLater::default()
         };
@@ -1338,7 +1781,7 @@ mod tests {
         app.server = "https://bag.example/".into();
         app.on_action(&mut context, action_id("phone"));
         let phone = sent(&context);
-        assert!(phone.owns_back);
+        assert!(phone.owns_back, "PHONE {phone:?}");
         assert!(
             phone.nodes.iter().any(|node| matches!(
                 node,
@@ -1354,6 +1797,7 @@ mod tests {
     #[test]
     fn the_server_is_typed_on_the_runtime_on_the_address_keys() {
         let mut runner = kobo_sdk::AppRunner::new(ReadLater {
+            provider: Some(Provider::Wallabag),
             view: Some(View::Settings),
             ..ReadLater::default()
         });
@@ -1362,7 +1806,7 @@ mod tests {
             command,
             kobo_sdk::Command::Device(DeviceRequest::TypeText { kind: FieldKind::Address, initial, .. })
                 if initial == "https://"
-        )));
+        )), "CMDS {commands:?}");
         runner.type_text("https://bag.example");
         assert_eq!(runner.app().server, "https://bag.example");
         assert!(runner.app().editing.is_none());
@@ -1431,7 +1875,7 @@ mod tests {
                 app.cache_dirty = trouble;
                 app.pending = if trouble {
                     vec![OutboxAction {
-                        id: 1,
+                        id: "1".into(),
                         kind: OutboxKind::Star,
                     }]
                 } else {
@@ -1506,7 +1950,7 @@ mod tests {
         let pages = app.queue_pages(&context, &rows);
         let opened = rows[pages[1][0]].0;
         app.on_action(&mut context, action_id(&format!("entry-{opened}")));
-        assert_eq!(app.open, Some(app.entries[opened].id));
+        assert_eq!(app.open, Some(app.entries[opened].id.clone()));
         assert!(last_screen(&context).owns_back);
         app.on_action(&mut context, ActionId::BACK);
         assert_eq!(app.view, Some(View::Queue));
@@ -1546,10 +1990,11 @@ mod tests {
             let mut context = AppRunner::with_metrics(ReadLater::default(), metrics).context();
             let article = (0..60).map(|n| format!("Paragraph {n}. Walking beside the river, we watched the light change on the water. A narrow path followed the bank beneath the trees.")).collect::<Vec<_>>().join("\n\n");
             let mut app = ReadLater {
+                provider: Some(Provider::Wallabag),
                 view: Some(View::Article),
-                open: Some(7),
+                open: Some("7".into()),
                 entries: vec![Entry {
-                    id: 7,
+                    id: "7".into(),
                     title: "Walking beside the river".into(),
                     site: "example.org".into(),
                     reading_time: 8,
@@ -1557,6 +2002,7 @@ mod tests {
                     position: 0,
                     starred: false,
                     archived: false,
+                    list: Tab::Unread,
                 }],
                 ..ReadLater::default()
             };
@@ -1608,6 +2054,7 @@ mod tests {
     fn acknowledged_article_snapshot_restores_in_a_fresh_app() {
         use kobo_sdk::{Command, StoreRequest};
         let mut app = ReadLater {
+            provider: Some(Provider::Wallabag),
             server: "https://bag.example".into(),
             ..ReadLater::default()
         };
@@ -1624,7 +2071,7 @@ mod tests {
         );
         let _ = context.take_commands();
         app.entries = vec![Entry {
-            id: 7,
+            id: "7".into(),
             title: "An article".into(),
             site: "example.org".into(),
             reading_time: 2,
@@ -1632,6 +2079,7 @@ mod tests {
             content: "First paragraph.\n\nUse <section> literally.".into(),
             starred: false,
             archived: false,
+            list: Tab::Unread,
         }];
         app.keep_articles(&mut context);
         let (name, bytes) = context
@@ -1668,6 +2116,7 @@ mod tests {
         app.on_save(&mut context, &key, StoreResult::Saved { key: key.clone() });
         assert!(app.snapshot.as_ref().unwrap().bytes.is_some());
         let mut reopened = ReadLater {
+            provider: Some(Provider::Wallabag),
             server: app.server.clone(),
             ..ReadLater::default()
         };
@@ -1759,7 +2208,7 @@ mod tests {
     #[test]
     fn late_snapshot_fills_bodies_without_overwriting_fresh_metadata() {
         let saved = Entry {
-            id: 7,
+            id: "7".into(),
             title: "Old title".into(),
             site: "example.org".into(),
             reading_time: 2,
@@ -1767,8 +2216,10 @@ mod tests {
             content: "Saved full body".into(),
             starred: false,
             archived: false,
+            list: Tab::Unread,
         };
         let mut app = ReadLater {
+            provider: Some(Provider::Wallabag),
             server: "https://bag.example".into(),
             ..ReadLater::default()
         };
@@ -1776,7 +2227,7 @@ mod tests {
         app.open_cache(&mut context);
         app.snapshot.as_mut().unwrap().bytes = cache::encode(&[saved]);
         app.entries = vec![Entry {
-            id: 7,
+            id: "7".into(),
             title: "New title".into(),
             site: "example.org".into(),
             reading_time: 3,
@@ -1784,6 +2235,7 @@ mod tests {
             content: String::new(),
             starred: false,
             archived: false,
+            list: Tab::Unread,
         }];
         app.cache_dirty = true;
         app.cache_event(&mut context, Some(SnapshotEvent::Loaded));
@@ -1796,10 +2248,11 @@ mod tests {
     fn refresh_keeps_fetched_bodies_and_rejects_invalid_lists() {
         let origin = "https://bag.example".to_owned();
         let mut app = ReadLater {
+            provider: Some(Provider::Wallabag),
             server: origin.clone(),
             entries_origin: Some(origin.clone()),
             entries: vec![Entry {
-                id: 7,
+                id: "7".into(),
                 title: "Old title".into(),
                 site: "example.org".into(),
                 reading_time: 2,
@@ -1807,6 +2260,7 @@ mod tests {
                 content: "An original saved article body.".into(),
                 starred: false,
                 archived: false,
+                list: Tab::Unread,
             }],
             ..ReadLater::default()
         };
@@ -1865,6 +2319,7 @@ mod tests {
     #[test]
     fn refused_token_refreshes_once_and_replays() {
         let mut app = ReadLater {
+            provider: Some(Provider::Wallabag),
             session: Some(session::Session {
                 server: "https://bag.example".into(),
                 client_id: "1_abc".into(),
@@ -1934,11 +2389,137 @@ mod tests {
         std::fs::write(std::path::Path::new(&directory).join(name), png).unwrap();
     }
 
+    /// The four screens the README shows, written when a capture directory is
+    /// set and skipped otherwise, like every other quality capture.
+    #[test]
+    fn readme_screenshots() {
+        capture_queue(&ReadLater::default(), "readlater-services.png");
+        capture_queue(&wallabag_queue(), "readlater-queue.png");
+        capture_queue(&readwise_later(), "readlater-later.png");
+        capture_queue(&readwise_highlights(), "readlater-highlights.png");
+    }
+
+    fn capture_entry(id: &str, title: &str, site: &str, minutes: u64, list: Tab) -> Entry {
+        Entry {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            site: site.to_owned(),
+            reading_time: minutes,
+            position: 0,
+            content: String::new(),
+            starred: list == Tab::Starred,
+            archived: list == Tab::Archive,
+            list,
+        }
+    }
+
+    fn wallabag_queue() -> ReadLater {
+        ReadLater {
+            provider: Some(Provider::Wallabag),
+            server: "https://bag.example".into(),
+            depth: 50,
+            entries: vec![
+                capture_entry(
+                    "41",
+                    "The quiet economics of a village bakery",
+                    "theparisreview.org",
+                    14,
+                    Tab::Unread,
+                ),
+                capture_entry(
+                    "40",
+                    "What the tide leaves behind",
+                    "granta.com",
+                    9,
+                    Tab::Unread,
+                ),
+                capture_entry(
+                    "39",
+                    "A short history of the pencil",
+                    "laphamsquarterly.org",
+                    6,
+                    Tab::Unread,
+                ),
+                capture_entry(
+                    "38",
+                    "Notes on walking in winter",
+                    "thecleaverquarterly.com",
+                    11,
+                    Tab::Unread,
+                ),
+            ],
+            ..ReadLater::default()
+        }
+    }
+
+    fn readwise_later() -> ReadLater {
+        ReadLater {
+            provider: Some(Provider::Readwise),
+            signed_in: true,
+            depth: 50,
+            tab: Tab::Later,
+            entries: vec![
+                capture_entry(
+                    "01a1b2c3d4e56f708192a3b4c5d6e7f8",
+                    "The case for reading slowly",
+                    "The New Yorker",
+                    17,
+                    Tab::Later,
+                ),
+                capture_entry(
+                    "01a1b2c3d4e56f708192a3b4c5d6e7f9",
+                    "How maps lie, politely",
+                    "Aeon",
+                    12,
+                    Tab::Later,
+                ),
+                capture_entry(
+                    "01a1b2c3d4e56f708192a3b4c5d6e7fa",
+                    "The last lighthouse keeper",
+                    "The Atlantic",
+                    21,
+                    Tab::Later,
+                ),
+            ],
+            ..ReadLater::default()
+        }
+    }
+
+    fn readwise_highlights() -> ReadLater {
+        ReadLater {
+            provider: Some(Provider::Readwise),
+            signed_in: true,
+            view: Some(View::Highlights),
+            highlights: vec![
+                Highlight {
+                    text: "A map is an argument about what matters, drawn quietly enough to look like a fact.".into(),
+                    note: String::new(),
+                    source: "How maps lie, politely".into(),
+                    when: "2026-12-08".into(),
+                },
+                Highlight {
+                    text: "The keeper's job was never the light. It was the walking up the stairs to check it.".into(),
+                    note: "For Dad.".into(),
+                    source: "The last lighthouse keeper".into(),
+                    when: "2026-12-06".into(),
+                },
+                Highlight {
+                    text: "Slowness is not a virtue in itself, but it is the only way to notice what a fast reading leaves out.".into(),
+                    note: String::new(),
+                    source: "The case for reading slowly".into(),
+                    when: "2026-12-03".into(),
+                },
+            ],
+            ..ReadLater::default()
+        }
+    }
+
     #[test]
     fn setup_and_queue_fit_the_clara_panel() {
         for app in [
             ReadLater::default(),
             ReadLater {
+                provider: Some(Provider::Wallabag),
                 server: "https://bag.example".into(),
                 depth: 50,
                 ..ReadLater::default()
@@ -1967,6 +2548,7 @@ mod tests {
                 let runner = kobo_sdk::AppRunner::with_metrics(ReadLater::default(), metrics);
                 for checked in [false, true] {
                     let app = ReadLater {
+                        provider: Some(Provider::Wallabag),
                         notice: checked
                             .then(|| (BannerLevel::Attention, NO_SIGN_IN_YET.to_owned())),
                         ..ReadLater::default()
@@ -2002,7 +2584,11 @@ mod tests {
                 }
             }
         }
-        let mut runner = kobo_sdk::AppRunner::new(ReadLater::default());
+        // A fresh reader offers the services first; this one is on Wallabag.
+        let mut runner = kobo_sdk::AppRunner::new(ReadLater {
+            provider: Some(Provider::Wallabag),
+            ..ReadLater::default()
+        });
         runner.start();
         for key in [CONFIG, ACTIONS, session::STORE_KEY] {
             runner.store_result(StoreResult::Loaded {
@@ -2017,7 +2603,7 @@ mod tests {
         );
         let commands = runner.action(action_id("check-again"));
         assert!(commands.iter().any(|command| matches!(command,
-            kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfRead { name, .. }) if name == session::SHELF_FILE)));
+            kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfRead { name, .. }) if name == session::SHELF_FILE)), "CHECK {commands:?}");
         let commands = runner.store_result(StoreResult::Denied(kobo_sdk::StoreError::Missing));
         assert!(
             format!("{commands:?}").contains("No sign-in has arrived"),
@@ -2118,8 +2704,9 @@ mod tests {
     #[test]
     fn archive_is_queued_without_a_secret() {
         let mut app = ReadLater {
+            provider: Some(Provider::Wallabag),
             entries: vec![Entry {
-                id: 1,
+                id: "1".into(),
                 title: "T".into(),
                 site: "S".into(),
                 reading_time: 1,
@@ -2127,27 +2714,28 @@ mod tests {
                 content: String::new(),
                 starred: false,
                 archived: false,
+                list: Tab::Unread,
             }],
-            open: Some(1),
+            open: Some("1".into()),
             ..ReadLater::default()
         };
         app.pending.push(OutboxAction {
-            id: app.entries[0].id,
+            id: app.entries[0].id.clone(),
             kind: OutboxKind::Archive,
         });
         assert_eq!(
             app.pending,
             [OutboxAction {
-                id: 1,
+                id: "1".into(),
                 kind: OutboxKind::Archive
             }]
         );
-        assert_eq!(OutboxAction::decode("a:1"), Some(app.pending[0]));
-        assert_eq!(OutboxAction::decode("1"), Some(app.pending[0]));
+        assert_eq!(OutboxAction::decode("a:1"), Some(app.pending[0].clone()));
+        assert_eq!(OutboxAction::decode("1"), Some(app.pending[0].clone()));
         assert_eq!(
             OutboxAction::decode("s:9"),
             Some(OutboxAction {
-                id: 9,
+                id: "9".into(),
                 kind: OutboxKind::Star
             })
         );
@@ -2192,12 +2780,13 @@ mod independent_review {
 
     fn fixture() -> ReadLater {
         ReadLater {
+            provider: Some(Provider::Wallabag),
             server: "https://bag.example".into(),
             depth: 50,
             entries_origin: Some("https://bag.example".into()),
             entries: (0..30)
                 .map(|i| Entry {
-                    id: i + 1,
+                    id: (i + 1).to_string(),
                     title: format!("Article {i}"),
                     site: "example.org".into(),
                     reading_time: 3,
@@ -2209,6 +2798,7 @@ mod independent_review {
                     },
                     starred: false,
                     archived: false,
+                    list: Tab::Unread,
                 })
                 .collect(),
             ..ReadLater::default()
@@ -2287,8 +2877,8 @@ mod independent_review {
         let mut runner = AppRunner::new(app);
         let task = fetch(&runner.action(action_id("entry-0")));
         runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unauthorized));
-        let refresh = runner.app().task.unwrap().0;
-        assert_eq!(runner.app().resume, Some(PendingTask::Article(1)));
+        let refresh = runner.app().task.as_ref().unwrap().0;
+        assert_eq!(runner.app().resume, Some(PendingTask::Article("1".into())));
         runner.action(ActionId::BACK);
         runner.action(action_id("queue-next"));
         assert_eq!(runner.app().view, Some(View::Queue));
@@ -2310,11 +2900,12 @@ mod independent_review {
     fn review_inflight_queue_response_keeps_new_tab_entries() {
         let mut app = fixture();
         app.entries[1].archived = true;
+        app.entries[1].list = Tab::Archive;
         let mut runner = AppRunner::new(app);
         let task = fetch(&runner.action(action_id("sync")));
         runner.action(action_id("archive-tab"));
         assert_eq!(runner.app().tab, Tab::Archive);
-        assert!(runner.app().entries.iter().any(|e| e.id == 2));
+        assert!(runner.app().entries.iter().any(|e| e.id == "2"));
         runner.task_outcome(
             task,
             TaskOutcome::Completed(
@@ -2322,7 +2913,7 @@ mod independent_review {
             ),
         );
         assert!(
-            runner.app().entries.iter().any(|e| e.id == 2),
+            runner.app().entries.iter().any(|e| e.id == "2"),
             "old Unread response must not erase cached Archive entries"
         );
     }
@@ -2407,7 +2998,10 @@ mod independent_review {
                         .hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2)
                         .unwrap();
                     let opened = runner.action(action);
-                    assert_eq!(runner.app().open, Some(runner.app().entries[index].id));
+                    assert_eq!(
+                        runner.app().open,
+                        Some(runner.app().entries[index].id.clone())
+                    );
                     assert_eq!(runner.app().view, Some(View::Article));
                     assert!(latest(&opened).owns_back);
                     runner.action(ActionId::BACK);
@@ -2435,7 +3029,7 @@ mod independent_review {
                 let mut runner = AppRunner::new(app);
                 let task = fetch(&runner.action(action_id("entry-0")));
                 runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unauthorized));
-                let refresh = runner.app().task.unwrap().0;
+                let refresh = runner.app().task.as_ref().unwrap().0;
                 let token =
                     || TaskOutcome::Completed(br#"{"access_token":"replacement"}"#.to_vec());
                 if dismiss_after_token {
@@ -2453,7 +3047,7 @@ mod independent_review {
                     }
                     _ => {}
                 }
-                let navigation = (runner.app().view, runner.app().open);
+                let navigation = (runner.app().view, runner.app().open.clone());
                 if !dismiss_after_token {
                     runner.task_outcome(refresh, token());
                 }
@@ -2463,7 +3057,7 @@ mod independent_review {
                     runner.app().notice.as_ref().map(|(_, text)| text.as_str()),
                     Some("Wallabag sign-in renewed.")
                 );
-                assert_eq!((runner.app().view, runner.app().open), navigation);
+                assert_eq!((runner.app().view, runner.app().open.clone()), navigation);
                 assert_eq!(runner.app().queue_page, page);
                 let mut context = runner.context();
                 runner.app().show(&mut context);
@@ -2471,7 +3065,7 @@ mod independent_review {
                 runner.task_outcome(retried, TaskOutcome::Completed(
                     br#"{"id":1,"title":"Finished in the background","content":"<p>Fetched body.</p>"}"#.to_vec(),
                 ));
-                assert_eq!((runner.app().view, runner.app().open), navigation);
+                assert_eq!((runner.app().view, runner.app().open.clone()), navigation);
                 assert_eq!(runner.app().queue_page, page);
                 assert!(runner.app().entries[0].content.contains("Fetched body"));
                 let mut context = runner.context();
@@ -2501,7 +3095,7 @@ mod independent_review {
                     let expected = app
                         .entries
                         .iter()
-                        .filter(|entry| !requested.shows(entry))
+                        .filter(|entry| entry.list != requested)
                         .cloned()
                         .collect::<Vec<_>>();
                     app.tab = requested;
@@ -2527,27 +3121,24 @@ mod independent_review {
                     if renew {
                         runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unauthorized));
                     }
-                    let action = match current {
-                        Tab::Unread => "unread",
-                        Tab::Starred => "starred",
-                        Tab::Archive => "archive-tab",
-                    };
-                    runner.action(action_id(action));
+                    runner.action(action_id(current.action()));
                     if renew {
-                        let refresh = runner.app().task.unwrap().0;
+                        let refresh = runner.app().task.as_ref().unwrap().0;
                         runner.task_outcome(
                             refresh,
                             TaskOutcome::Completed(br#"{"access_token":"replacement"}"#.to_vec()),
                         );
                         let commands = runner.device_result(DeviceResult::Done);
                         task = fetch(&commands);
-                        let (starred, archived) = requested.params();
                         let expected_url =
-                            wallabag::queue_url("https://bag.example", 50, starred, archived);
+                            wallabag::queue_url("https://bag.example", 50, requested);
                         assert!(commands.iter().any(|command| matches!(command,
                             Command::Spawn {work: Task::Fetch {url, ..}, ..} if url == &expected_url)));
                     }
-                    assert_eq!(runner.app().task.unwrap().1, PendingTask::Queue(requested));
+                    assert_eq!(
+                        runner.app().task.as_ref().unwrap().1,
+                        PendingTask::Queue(requested)
+                    );
                     let commands = runner
                         .task_outcome(task, TaskOutcome::Completed(br#"{"items":[]}"#.to_vec()));
                     assert_eq!(runner.app().tab, current);
@@ -2598,7 +3189,7 @@ mod independent_review {
         let mut runner = AppRunner::new(app);
         let task = fetch(&runner.action(action_id("entry-0")));
         runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unauthorized));
-        let refresh = runner.app().task.unwrap().0;
+        let refresh = runner.app().task.as_ref().unwrap().0;
         runner.action(ActionId::BACK);
         // A cache reload may move entries while a request is still pending.
         runner.app_mut().entries.rotate_left(1);
@@ -2608,7 +3199,10 @@ mod independent_review {
         );
         let commands = runner.device_result(DeviceResult::Done);
         let retried = fetch(&commands);
-        assert_eq!(runner.app().task.unwrap().1, PendingTask::Article(1));
+        assert_eq!(
+            runner.app().task.as_ref().unwrap().1,
+            PendingTask::Article("1".into())
+        );
         assert!(commands.iter().any(|command| matches!(command,
             Command::Spawn {work: Task::Fetch {url, ..}, ..} if url.ends_with("/entries/1.json"))));
         runner.task_outcome(
@@ -2618,7 +3212,7 @@ mod independent_review {
             ),
         );
         assert_eq!(runner.app().view, Some(View::Queue));
-        assert_eq!(runner.app().entries[0].id, 2);
+        assert_eq!(runner.app().entries[0].id, "2");
         assert_eq!(runner.app().entries[0].content, "Cached reading body.");
         assert!(runner
             .app()
@@ -2644,7 +3238,7 @@ mod independent_review {
                 let mut runner = AppRunner::new(app);
                 let task = fetch(&runner.action(action_id(initial)));
                 runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unauthorized));
-                let refresh = runner.app().task.unwrap().0;
+                let refresh = runner.app().task.as_ref().unwrap().0;
                 let token =
                     || TaskOutcome::Completed(br#"{"access_token":"replacement"}"#.to_vec());
                 if open_after_token {
@@ -2656,7 +3250,7 @@ mod independent_review {
                 runner.action(action_id("sync"));
                 runner.action(action_id("sync"));
                 runner.action(action_id("entry-1"));
-                assert_eq!(runner.app().resume, Some(PendingTask::Article(2)));
+                assert_eq!(runner.app().resume, Some(PendingTask::Article("2".into())));
                 let mut context = runner.context();
                 runner.app().show(&mut context);
                 assert!(latest(context.commands())
@@ -2664,14 +3258,20 @@ mod independent_review {
                     .rect_of_action(action_id("archive")).is_none(),
                     "a request awaiting credentials must remain loading, not show extraction failure");
                 if !open_after_token {
-                    assert_eq!(runner.app().task.unwrap(), (refresh, PendingTask::Refresh));
+                    assert_eq!(
+                        runner.app().task.as_ref().unwrap(),
+                        &(refresh, PendingTask::Refresh)
+                    );
                     runner.task_outcome(refresh, token());
                 }
                 assert_eq!(runner.outstanding_requests(), 1);
                 let commands = runner.device_result(DeviceResult::Done);
                 let retried = fetch(&commands);
-                assert_eq!(runner.app().task.unwrap().1, PendingTask::Article(2));
-                assert_eq!(runner.app().open, Some(2));
+                assert_eq!(
+                    runner.app().task.as_ref().unwrap().1,
+                    PendingTask::Article("2".into())
+                );
+                assert_eq!(runner.app().open, Some("2".to_string()));
                 assert_eq!(runner.app().view, Some(View::Article));
                 runner.task_outcome(
                     retried,
@@ -2681,7 +3281,7 @@ mod independent_review {
                     ),
                 );
                 assert!(runner.app().entries[1].content.contains("Newer body"));
-                assert_eq!(runner.app().open, Some(2));
+                assert_eq!(runner.app().open, Some("2".to_string()));
                 assert!(!runner.app().refreshing);
             }
         }
@@ -2704,7 +3304,7 @@ mod independent_review {
             let mut runner = AppRunner::new(app);
             let task = fetch(&runner.action(action_id("entry-0")));
             runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unauthorized));
-            let refresh = runner.app().task.unwrap().0;
+            let refresh = runner.app().task.as_ref().unwrap().0;
             runner.action(ActionId::BACK);
             runner.task_outcome(refresh, outcome);
             assert!(!runner.app().refreshing);
@@ -2724,11 +3324,12 @@ mod identity_regression_tests {
     fn refreshed_queue_never_retargets_open_article_actions() {
         for action in ["archive", "star"] {
             let app = ReadLater {
+                provider: Some(Provider::Wallabag),
                 server: "https://bag.example".into(),
                 entries_origin: Some("https://bag.example".into()),
                 entries: (1..=3)
                     .map(|id| Entry {
-                        id,
+                        id: id.to_string(),
                         title: format!("Article {id}"),
                         site: "example.org".into(),
                         reading_time: 1,
@@ -2736,6 +3337,7 @@ mod identity_regression_tests {
                         content: format!("Body {id}"),
                         starred: false,
                         archived: false,
+                        list: Tab::Unread,
                     })
                     .collect(),
                 ..ReadLater::default()
@@ -2761,7 +3363,7 @@ mod identity_regression_tests {
                 ),
             );
             runner.action(action_id(action));
-            assert_eq!(runner.app().pending.last().unwrap().id, 2);
+            assert_eq!(runner.app().pending.last().unwrap().id, "2");
         }
     }
 
@@ -2770,9 +3372,10 @@ mod identity_regression_tests {
         for selected_survives in [false, true] {
             for from_cache in [false, true] {
                 let mut app = ReadLater {
+                    provider: Some(Provider::Wallabag),
                     server: "https://bag.example".into(),
                     entries_origin: Some("https://bag.example".into()),
-                    open: Some(2),
+                    open: Some("2".into()),
                     view: Some(View::Article),
                     ..ReadLater::default()
                 };
@@ -2780,7 +3383,7 @@ mod identity_regression_tests {
                 let mut context = Context::default();
                 let entries: Vec<_> = (1..=3)
                     .map(|id| Entry {
-                        id,
+                        id: id.to_string(),
                         title: format!("Article {id}"),
                         site: "example.org".into(),
                         reading_time: 1,
@@ -2788,13 +3391,14 @@ mod identity_regression_tests {
                         content: format!("Body {id}"),
                         starred: false,
                         archived: false,
+                        list: Tab::Unread,
                     })
                     .collect();
                 app.entries = entries.clone();
                 let replacement: Vec<_> = entries
                     .into_iter()
                     .rev()
-                    .filter(|entry| entry.id != if selected_survives { 1 } else { 2 })
+                    .filter(|entry| entry.id != if selected_survives { "1" } else { "2" })
                     .collect();
                 if from_cache {
                     app.open_cache(&mut context);
@@ -2808,14 +3412,14 @@ mod identity_regression_tests {
                     };
                     app.queue_completed(&mut context, "https://bag.example", Tab::Unread, bytes);
                 }
-                assert_eq!(app.open, selected_survives.then_some(2));
+                assert_eq!(app.open, selected_survives.then_some("2".to_string()));
                 if !selected_survives {
                     assert_eq!(app.view, Some(View::Queue));
                 }
                 app.star_open(&mut context);
                 app.archive_open(&mut context);
                 assert_eq!(app.pending.len(), if selected_survives { 2 } else { 0 });
-                assert!(app.pending.iter().all(|action| action.id == 2));
+                assert!(app.pending.iter().all(|action| action.id == "2"));
             }
         }
     }

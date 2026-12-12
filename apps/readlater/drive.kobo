@@ -1,5 +1,11 @@
-# First run: the guided sign-in is named, and the only control looks for the
-# sign-in instead of taking an address that cannot sign in by itself.
+# First run: the reader offers the services it can read, and asks nothing of
+# the owner until one is chosen.
+expect Read saved articles from
+expect Readwise Reader
+expect-missing Add address
+clean
+shot readlater-services
+tap Wallabag
 expect Connect Wallabag
 expect kobo connect readlater
 expect-missing Add address

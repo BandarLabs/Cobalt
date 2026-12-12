@@ -12,6 +12,8 @@ pub fn may_set(app: &str, name: &str) -> bool {
         || (app == "readlater" && name == "wallabag")
         || (app == "readeck" && name == "readeck")
         || (app == "linkwarden" && name == "linkwarden")
+        // The one read-later queue carries all three owner-hosted services.
+        || (app == "readlater" && matches!(name, "readeck" | "linkwarden"))
         || (app == "post" && name == "hermes-post")
 }
 
@@ -143,6 +145,8 @@ mod tests {
             ("readlater", "wallabag"),
             ("readeck", "readeck"),
             ("linkwarden", "linkwarden"),
+            ("readlater", "readeck"),
+            ("readlater", "linkwarden"),
         ] {
             assert!(may_set(app, name), "{app}/{name}");
             assert!(!may_set(app, "other"), "{app} set an undeclared name");

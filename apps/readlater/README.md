@@ -1,36 +1,45 @@
 # Read Later
 
-Read your [Wallabag](https://wallabag.org/) articles on your Kobo, online or
-off.
+Read your saved articles on your Kobo, online or off, from
+[Wallabag](https://wallabag.org/), [Linkwarden](https://linkwarden.app/),
+[Readeck](https://readeck.org/) or [Readwise Reader](https://readwise.io/read).
 
 <table>
 <tr>
+<td width="50%" valign="top"><img width="300" src="screenshots/readlater-services.png" alt="Choosing the service on first run"><br>Choosing the service on first run</td>
 <td width="50%" valign="top"><img width="300" src="screenshots/readlater-queue.png" alt="The unread list after a sync, with reading times"><br>The unread list after a sync, with reading times</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/readlater-article.png" alt="An essay open for reading, with star and archive controls"><br>An essay open for reading, with star and archive controls</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img width="300" src="screenshots/readlater-starred.png" alt="The Starred tab"><br>The Starred tab</td>
-<td width="50%" valign="top"><img width="300" src="screenshots/readlater-setup.png" alt="Connecting Wallabag from a computer"><br>Connecting Wallabag from a computer</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/readlater-later.png" alt="Readwise Reader's Later place"><br>Readwise Reader's Later place</td>
+<td width="50%" valign="top"><img width="300" src="screenshots/readlater-highlights.png" alt="Highlights from Readwise Reader, with where each came from"><br>Highlights from Readwise Reader</td>
 </tr>
 </table>
 
 ## Features
 
-- Unread, Starred and Archive tabs.
+- One queue for four read-later services. Choose the service on first run, and
+  change it later from **Change service**; each keeps its own list and its own
+  sign-in.
+- Unread, Starred and Archive tabs. Readwise Reader keeps its inbox and its
+  Later place apart, and calls Starred the Shortlist.
+- Highlights from Readwise Reader, newest first, each with where it came from
+  and the day it was made.
 - Articles are saved on the reader for offline reading, with Unicode and
   paragraph breaks intact. The collection is capped at 8 MiB.
 - Star and archive articles offline. The changes sync to Wallabag next time.
 - A failed refresh keeps the current list and offers **Sync** to retry. A
   failed save keeps the previous copy and offers **Retry saving**.
 
-Save links with Wallabag's own browser or phone tools, then sync them here.
+Save links with whichever service's browser or phone tools you use, then sync
+them here.
 
 ## Setup
 
 1. Set up the reader once over USB, if you have not already: `kobo setup`.
-2. On your Wallabag server, create an API client (on wallabag.it: **Settings,
-   API clients**).
-3. Sign in from your computer:
+2. Open Read Later and choose the service to read from.
+3. For Wallabag, create an API client on your server (on wallabag.it:
+   **Settings, API clients**).
+4. Sign in from your computer:
 
    ```sh
    kobo connect readlater
@@ -56,6 +65,13 @@ the session. Run it again only if you revoke access.
 
 When something fails, the list stays readable and a banner says why: a
 refused sign-in, a server that did not answer, or no Wi-Fi.
+
+Linkwarden, Readeck and Readwise Reader take a key instead of a computer
+sign-in. Open Read Later, choose the service, and tap **Add account key**: the
+field says where on your own server to make the token. Readwise Reader wants
+the value it shows you, which starts with the word `Token`, because that is
+the whole header Readwise reads. A key can only be sent to the service it was
+made for.
 
 ## Permissions
 

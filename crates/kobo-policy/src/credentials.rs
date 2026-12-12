@@ -20,6 +20,8 @@ mod miniflux;
 mod post;
 #[path = "readeck_credentials.rs"]
 mod readeck;
+#[path = "readwise_credentials.rs"]
+mod readwise;
 #[path = "credential_servers.rs"]
 pub mod servers;
 use std::path::{Path, PathBuf};
@@ -271,6 +273,9 @@ pub fn may_set(app: &str, name: &str) -> bool {
         "chat" => matches!(name, "openai" | "anthropic" | "gemini"),
         "lichess" => name == "lichess",
         "zotero-reader" => name == "zotero",
+        // The read-later queue's own key, for the one service whose token is
+        // made on its public site rather than on an owner-hosted server.
+        "readlater" => name == "readwise",
         _ => false,
     }
 }
@@ -339,6 +344,11 @@ pub fn allowed_request(
     }
     if app == "rss-miniflux" {
         return miniflux::allowed_unbound(credential, url, usage, body, content_type);
+    }
+    // The read-later queue's one public-origin key, decided with the body and
+    // content type its single write needs.
+    if app == "readlater" && credential.secret == "readwise" {
+        return readwise::allowed(credential, url, usage, body, content_type);
     }
     if let Some(allowed) = store_app_credential_allowed(app, credential, url, usage, body) {
         return allowed;
@@ -646,6 +656,14 @@ fn readlater_server_allowed(
     usage: CredentialUse,
     body: Option<&str>,
 ) -> bool {
+    // One queue reads three owner-hosted services; each keeps the reviewed
+    // routes its own app already had.
+    if credential.secret == "readeck" {
+        return readeck::allowed(credential, server, url, usage, body, None);
+    }
+    if credential.secret == "linkwarden" {
+        return linkwarden::allowed(credential, server, url, usage, body, None);
+    }
     credential.secret == "wallabag"
         && credential.header == SecretHeader::Bearer
         && servers::contains(server, url)
