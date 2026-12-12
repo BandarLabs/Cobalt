@@ -43,7 +43,7 @@ shot readlater-settings
 tap 20 newest
 wait-idle
 # The choice is the eleventh node under the status band and the bar.
-expect-state /layout#/nodes/10/kind "ChoiceOption(ActionId(532720383), true)"
+expect-state /layout#/nodes/11/kind "ChoiceOption(ActionId(532720383), true)"
 tap-id 4294967295
 wait-for No saved articles
 # The sign-in outlives the app, and the shelf file it came in is gone.
@@ -56,4 +56,4 @@ tap Settings
 wait-for Read Later settings
 shot readlater-settings-after-restart
 expect 20 newest
-expect-state /layout#/nodes/10/kind "ChoiceOption(ActionId(532720383), true)"
+expect-state /layout#/nodes/11/kind "ChoiceOption(ActionId(532720383), true)"
