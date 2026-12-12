@@ -160,8 +160,10 @@ continues from the memory Anki left: the FSRS state in the card's data, or
 its SM-2 ease and interval converted by FSRS. Again puts the card back at the
 end of the same day's queue; Hard, Good and Easy set a due day at least one
 day out. Cards Anki had scheduled after import day come due on their own day,
-counted from the collection's creation date (a merged bundle can only place
-them for decks that had cards due on import day). Each grade is a
+counted from the collection's creation date. A merge restates the added
+collection's due days from the reader's collection's creation date, so every
+deck counts from one day; in a bundle merged before the importer did so, such
+cards are only placed for decks that had cards due on import day. Each grade is a
 review-log record with the reader's calendar day (format 3; format 2 records
 from earlier versions are still read). A grade counts for a card while the
 card still carries the due date and repetition count it was graded against,
@@ -251,13 +253,16 @@ is added:
   reader's settings, and incoming decks that use that id study with them.
 - Note types that share an id are the same when their fields and card
   templates have the same names in the same order. Otherwise the incoming note
-  type gets a new id and its notes follow it.
+  type gets a new id and its notes follow it, unless the reader already has it
+  under another id from an earlier send, and then that one is used.
 - Notes are known by guid. An unchanged note adds nothing. A note that differs
   from the reader's copy keeps the reader's copy, and its incoming cards are
   left out. A different note that uses an id the reader has gets a new id.
 - Cards are known by note and template. A card the reader already has stays as
   it is, so a deck sent twice adds nothing. A different card that uses an id
-  the reader has gets a new id, and its review history follows it.
+  the reader has gets a new id, and its review history follows it. An added
+  card's due day is moved by the days between the two collections' creation
+  dates, so it falls on the same calendar day as it did in Anki.
 - Review history and deletion records with an id the reader has are left out
   unless they are equal.
 - Media is known by name. Equal bytes are the same file. Differing bytes keep
