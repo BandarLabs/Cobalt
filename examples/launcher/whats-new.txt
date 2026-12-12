@@ -8,8 +8,7 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.70
-Frame: stays on while open, changes photos as often as every 30 seconds, with nothing in between.
-Mac app: Frame shows the photos on your Kobo as pictures, and you choose which to delete.
-Sending: files for any app wait until your Kobo is back, and only go to the Kobo you chose.
-Sync: the Mac keeps Sync answering and only talks to the Kobo it paired with.
+0.3.71
+Flashcards: a deck sent from the Mac joins your collection, and sending it again changes nothing.
+Frame: on battery below 15%, the reader goes back to sleeping as usual until it is charged.
+Verses: 556 poems by 113 poets to read offline, and a Poets view to browse them.
