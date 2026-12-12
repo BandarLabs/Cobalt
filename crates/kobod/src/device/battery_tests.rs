@@ -1,16 +1,18 @@
 //! The battery running out under a session: the warning over the panel, the
-//! line on the sleeping picture, and the end, where the session closes its
-//! applications, lets go of every hold on sleep, and powers the reader off on
-//! a screen that says why.
+//! line on the sleeping picture, and the end, where the session asks its
+//! applications to save, closes them, lets go of every hold on sleep, and
+//! powers the reader off on a screen that says why.
 
 use super::text_field_tests::hosted;
 use super::{
-    chrome_for, end_for_battery, power_off_for_battery, sleeping_picture, PowerSteps, StatusSource,
-    POWER_OFF_GRACE,
+    chrome_for, end_for_battery, power_off_for_battery, sleeping_picture, Event, PowerSteps,
+    StatusSource, BATTERY_SAVE_GRACE, POWER_OFF_GRACE,
 };
 use kobo_hal::Rect;
+use kobo_protocol::{Frame, Message, StoreRequest, StoreResult};
 use kobo_ui::{Chrome, Screen};
 use std::cell::RefCell;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const CLARA: Rect = Rect {
@@ -89,7 +91,10 @@ fn an_empty_battery_closes_every_application_and_ends_the_hold_that_kept_it_awak
         holds.confirm("frame", 960, now),
         Some(Duration::from_secs(960))
     );
-    let summary = end_for_battery(&mut apps, &mut holds, &[], 3);
+    // Nothing can answer on a channel whose sending end is already gone, so
+    // the question to save is asked and the closing follows at once.
+    let (_, events) = mpsc::channel::<Event>();
+    let summary = end_for_battery(&mut apps, &mut holds, &events, 4, &[], 3);
     assert!(apps.is_empty(), "an application was left running");
     assert!(!holds.holds("frame", now));
     assert_eq!(
@@ -264,4 +269,132 @@ fn the_sleeping_picture_gets_the_battery_line_only_when_low_and_off_the_charger(
         sleeping_picture(CLARA, false, battery(11, false)).pixels,
         plain.pixels
     );
+}
+
+/// Plays an application that keeps its words in memory and writes them only
+/// when it is asked to save, the way Draft holds the half of a word it has
+/// not finished. Its frames reach the session the way a real one's do, on
+/// the channel the session reads, and its answer comes only once the store
+/// has said the write landed.
+fn saves_only_when_asked(
+    mut client: std::os::unix::net::UnixStream,
+    id: u64,
+    events: mpsc::Sender<Event>,
+    words: &'static str,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let send = |request_id, message| {
+            let frame = Frame {
+                version: kobo_protocol::TEXT_ENTRY_VERSION,
+                request_id,
+                message,
+            };
+            let _ = events.send(Event::App(id, Box::new(frame)));
+        };
+        let Ok(asked) = kobo_protocol::read_from(&mut client) else {
+            return;
+        };
+        let Message::PrepareSuspend { generation } = asked.message else {
+            return;
+        };
+        send(
+            7,
+            Message::StoreRequest(StoreRequest::Save {
+                key: "page".into(),
+                value: words.as_bytes().to_vec(),
+            }),
+        );
+        let Ok(stored) = kobo_protocol::read_from(&mut client) else {
+            return;
+        };
+        if matches!(
+            stored.message,
+            Message::StoreResult(StoreResult::Saved { .. })
+        ) {
+            send(
+                0,
+                Message::SuspendReady {
+                    generation,
+                    ready: true,
+                },
+            );
+        }
+    })
+}
+
+/// What the application's own store holds under `page`, read from the disk
+/// after the session has let it go.
+fn stored_page(root: &std::path::Path) -> Option<Vec<u8>> {
+    let store = kobo_policy::store::Store::new(root.join("state"));
+    match store.handle(&StoreRequest::Load { key: "page".into() }) {
+        StoreResult::Loaded { value, .. } => value,
+        other => panic!("the store did not answer a load: {other:?}"),
+    }
+}
+
+#[test]
+fn an_application_that_saves_only_when_asked_has_its_words_on_disk_before_the_power_off() {
+    let (draft, client, root) = hosted("draft");
+    let (sender, events) = mpsc::channel();
+    let application = saves_only_when_asked(client, draft.id, sender, "Yesterday afternoon");
+    let mut apps = vec![draft];
+    let mut holds = kobod::awake::Holds::default();
+    let started = Instant::now();
+    let summary = end_for_battery(&mut apps, &mut holds, &events, 4, &[], 3);
+    let took = started.elapsed();
+    application.join().expect("the application stand-in");
+    assert!(apps.is_empty(), "an application was left running");
+    assert_eq!(
+        stored_page(&root).as_deref(),
+        Some(&b"Yesterday afternoon"[..]),
+        "the words held in memory were lost"
+    );
+    assert!(
+        took < BATTERY_SAVE_GRACE,
+        "the session waited out the deadline for an application that had answered: {took:?}"
+    );
+    assert!(!summary.contains("deadline"), "{summary}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_application_that_never_answers_holds_the_power_off_only_until_the_deadline() {
+    let (draft, draft_client, draft_root) = hosted("draft");
+    let (mut silent, _silent_client, silent_root) = hosted("frame");
+    silent.id = 2;
+    // The session holds a sender of its own for as long as it runs, so the
+    // channel stays open after the application that answered has gone.
+    let (sender, events) = mpsc::channel();
+    let application = saves_only_when_asked(
+        draft_client,
+        draft.id,
+        sender.clone(),
+        "Yesterday afternoon",
+    );
+    let mut apps = vec![draft, silent];
+    let mut holds = kobod::awake::Holds::default();
+    let started = Instant::now();
+    let summary = end_for_battery(&mut apps, &mut holds, &events, 4, &[], 3);
+    let took = started.elapsed();
+    application.join().expect("the application stand-in");
+    assert!(apps.is_empty(), "an application was left running");
+    assert!(
+        took >= BATTERY_SAVE_GRACE,
+        "the silent application was not given the whole interval: {took:?}"
+    );
+    assert!(
+        took < BATTERY_SAVE_GRACE + Duration::from_secs(2),
+        "the silent application held the power off past the deadline: {took:?}"
+    );
+    assert_eq!(
+        stored_page(&draft_root).as_deref(),
+        Some(&b"Yesterday afternoon"[..]),
+        "the application that answered lost its words to the one that did not"
+    );
+    assert!(
+        summary.contains("frame had not saved by the deadline"),
+        "{summary}"
+    );
+    let _ = std::fs::remove_dir_all(draft_root);
+    let _ = std::fs::remove_dir_all(silent_root);
 }

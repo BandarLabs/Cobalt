@@ -4267,7 +4267,22 @@ fn host_applications(
                             "battery {percent}% and not charging; ending the session to power off"
                         ));
                         BATTERY_EMPTY.store(true, AtomicOrdering::Release);
-                        let ended = end_for_battery(&mut apps, &mut awake_holds, &visited, percent);
+                        // A sleep already being prepared is called off
+                        // first. An application answers each question to
+                        // save once, and may have answered that one before
+                        // more was typed, so the save is asked afresh under
+                        // a generation of its own.
+                        if let Some(effect) = power.abort(kobod::power::Refusal::Busy) {
+                            apply_power_effect(&mut apps, effect)?;
+                        }
+                        let ended = end_for_battery(
+                            &mut apps,
+                            &mut awake_holds,
+                            &events,
+                            power.generation().saturating_add(1),
+                            &visited,
+                            percent,
+                        );
                         if let Err(error) = show_battery_empty(display, whole_screen) {
                             trace(&format!("could not show the empty battery screen: {error}"));
                         }
@@ -8056,22 +8071,42 @@ fn reply(app: &mut Hosted, request_id: u32, message: Message) -> Result<(), Stri
     Ok(())
 }
 
-/// One line describing how the session ended and what ran during it.
+/// How long an empty battery gives the applications to save before the
+/// session ends whether or not they have.
+///
+/// A save is a small write to the reader's own storage, and three seconds
+/// leaves room for one on a single-core reader that is drawing at the same
+/// time, so an application that is going to answer at all answers inside
+/// it. It is
+/// short because the battery is at three percent, where the reading falls
+/// fastest, and every second spent here is paid for out of the charge the
+/// power off still needs. An application that is stuck, or that is waiting
+/// on the network before it says it is done, is not waited for past it.
+const BATTERY_SAVE_GRACE: Duration = Duration::from_secs(3);
+
 /// Ends the session because the battery is empty, and says so for the log.
 ///
-/// Every application is closed the way any close of the session closes it,
-/// so each saves what it holds as it does when the owner leaves, and every
-/// hold on sleep is let go with it: nothing an application asked for outlasts
-/// a battery that cannot pay for it. The power off itself comes after, in the
-/// hand-back, once the radios are let go, because the stock reader's network
-/// daemons are stopped there and a power off should not cut them mid-write.
+/// Every application is first asked to save, the way a sleep asks, and
+/// given [`BATTERY_SAVE_GRACE`] to do it. Closing an application does not
+/// save anything by itself: it is stopped by a signal, and whatever it held
+/// in memory goes with it. Draft lost the end of a sentence that way, since
+/// it writes at the end of each word and when it is asked to save, and
+/// before this it was never asked. Every hold on sleep is let go as well:
+/// nothing an application asked for outlasts a battery that cannot pay for
+/// it. The power off itself comes after, in the hand-back, once the radios
+/// are let go, because the stock reader's network daemons are stopped there
+/// and a power off should not cut them mid-write.
 fn end_for_battery(
     apps: &mut Vec<Hosted>,
     holds: &mut kobod::awake::Holds,
+    events: &mpsc::Receiver<Event>,
+    generation: u64,
     visited: &[String],
     percent: u8,
 ) -> String {
     let mut visited = visited.to_vec();
+    let deadline = Instant::now() + BATTERY_SAVE_GRACE;
+    visited.extend(save_for_battery(apps, events, generation, deadline));
     for app in apps.drain(..) {
         holds.forget(&app.name);
         visited.push(format!("{} closed after {} screens", app.name, app.painted));
@@ -8084,6 +8119,87 @@ fn end_for_battery(
     )
 }
 
+/// Asks every application to save, and serves what they ask of their own
+/// storage until each has said it is done or `deadline` has passed.
+///
+/// The question is the one a sleep asks, under a new `generation`, which an
+/// application answers once its callbacks and its writes have settled; an
+/// answer is therefore proof that what it wrote is on the disk. Nothing else
+/// an application sends is acted on here, since the session is ending and
+/// the panel is about to say so. Its tasks are paused first, as for a sleep,
+/// so no new work starts that the power off would cut short.
+///
+/// An application built before that question existed cannot be asked it,
+/// and is told instead that it has gone to the background, its own moment
+/// to save. It has no way to say when it is done, so while one is running
+/// the whole interval is given. Returns a note for the log for each
+/// application that did not answer, or answered that it could not save.
+fn save_for_battery(
+    apps: &mut [Hosted],
+    events: &mpsc::Receiver<Event>,
+    generation: u64,
+    deadline: Instant,
+) -> Vec<String> {
+    let mut waiting = Vec::new();
+    let mut unaskable = false;
+    for app in apps.iter_mut() {
+        app.tasks.pause();
+        if app.protocol >= kobod::power::MIN_APP_PROTOCOL {
+            let _ = app.send(Message::PrepareSuspend { generation });
+            waiting.push(app.id);
+        } else {
+            let _ = app.send(Message::Lifecycle(Lifecycle::Background));
+            unaskable = true;
+        }
+    }
+    let mut notes = Vec::new();
+    while !waiting.is_empty() || unaskable {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let (id, frame) = match events.recv_timeout(left) {
+            Ok(Event::App(id, frame)) => (id, frame),
+            Ok(Event::AppGone(id)) => {
+                waiting.retain(|waiting| *waiting != id);
+                continue;
+            }
+            Ok(_) => continue,
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+        };
+        let Some(index) = index_of(apps, id) else {
+            continue;
+        };
+        match frame.message {
+            Message::StoreRequest(request) => {
+                let app = &mut apps[index];
+                let result = app
+                    .shelf
+                    .handle(&request)
+                    .unwrap_or_else(|| app.store.handle(&request));
+                let _ = reply(app, frame.request_id, Message::StoreResult(result));
+            }
+            Message::SuspendReady {
+                generation: answered,
+                ready,
+            } if answered == generation && waiting.contains(&id) => {
+                waiting.retain(|waiting| *waiting != id);
+                if !ready {
+                    notes.push(format!("{} said it could not save", apps[index].name));
+                }
+            }
+            _ => {}
+        }
+    }
+    notes.extend(
+        apps.iter()
+            .filter(|app| waiting.contains(&app.id))
+            .map(|app| format!("{} had not saved by the deadline", app.name)),
+    );
+    notes
+}
+
+/// One line describing how the session ended and what ran during it.
 fn finish(apps: &[Hosted], visited: &[String], why: &str) -> String {
     let mut parts: Vec<String> = visited.to_vec();
     for app in apps {
