@@ -2002,10 +2002,10 @@ pub fn present(
     // the power gone. Starting the stock reader here would spend the last of
     // the battery on its start, and a restart, which is how the Clara BW
     // hands back, would come up into a battery that may not last the boot.
+    // The empty battery screen is already up: the session drew it as it
+    // ended, so the owner saw why the moment the applications closed rather
+    // than after the radios were let go.
     if BATTERY_EMPTY.load(AtomicOrdering::Acquire) {
-        if let Err(error) = show_battery_empty(&display, whole_screen) {
-            trace(&format!("could not show the empty battery screen: {error}"));
-        }
         let _ignored = touch.release();
         drop(touch);
         drop(display);
@@ -2653,8 +2653,8 @@ fn announce_reboot(
 
 /// Draws the screen a reader powers off on when its battery is empty, the
 /// same way the restart notice is drawn: a fresh planner, so the whole panel
-/// is painted, and waited for, because the panel is given up next and the
-/// screen has to be on it whole by then. It stays after the power has gone.
+/// is painted, and waited for, because nothing draws after it and it has to
+/// be on the panel whole before the power goes. It stays after that.
 fn show_battery_empty(display: &DisplaySession, whole_screen: Rect) -> Result<(), String> {
     let screen = kobod::battery::empty_screen();
     let mut surface = Surface::new(
@@ -2701,9 +2701,9 @@ const POWER_OFF_GRACE: Duration = Duration::from_secs(20);
 /// Powers the reader off for an empty battery, and returns only if it did
 /// not happen.
 ///
-/// Through the system's own shutdown first, which is how every reader's
-/// stock software and the other projects that replace it power off a
-/// `MediaTek` reader, and which unmounts the storage on the way. A shutdown
+/// Through the system's own shutdown first, which is how a `MediaTek` reader
+/// is powered off by its own software, and which unmounts the storage on the
+/// way. A shutdown
 /// that does not take this process within [`POWER_OFF_GRACE`], or that cannot
 /// be asked for at all, is forced, after a second sync, because an i.MX
 /// reader is powered off that way by everything else that runs on one, and a
@@ -4264,12 +4264,11 @@ fn host_applications(
                             "battery {percent}% and not charging; ending the session to power off"
                         ));
                         BATTERY_EMPTY.store(true, AtomicOrdering::Release);
-                        return Ok(end_for_battery(
-                            &mut apps,
-                            &mut awake_holds,
-                            &visited,
-                            percent,
-                        ));
+                        let ended = end_for_battery(&mut apps, &mut awake_holds, &visited, percent);
+                        if let Err(error) = show_battery_empty(display, whole_screen) {
+                            trace(&format!("could not show the empty battery screen: {error}"));
+                        }
+                        return Ok(ended);
                     }
                     None => {}
                 }
@@ -8061,8 +8060,8 @@ fn reply(app: &mut Hosted, request_id: u32, message: Message) -> Result<(), Stri
 /// so each saves what it holds as it does when the owner leaves, and every
 /// hold on sleep is let go with it: nothing an application asked for outlasts
 /// a battery that cannot pay for it. The power off itself comes after, in the
-/// hand-back, once the radios are let go, because that is where the panel is
-/// given up and the reader's last screen is drawn.
+/// hand-back, once the radios are let go, because the stock reader's network
+/// daemons are stopped there and a power off should not cut them mid-write.
 fn end_for_battery(
     apps: &mut Vec<Hosted>,
     holds: &mut kobod::awake::Holds,
