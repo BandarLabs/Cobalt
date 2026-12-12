@@ -1,0 +1,26 @@
+{
+  "id": "webbites",
+  "display_name": "WebBites",
+  "short_label": "WebBites",
+  "summary": "Read your WebBites RSS feeds and bookmarks. Sign in with a QR code.",
+  "page_description": "Sign in to WebBites by scanning a QR code with your phone, then read your RSS feeds and browse your bookmarks on your Kobo. It is the official WebBites app for Kobo.",
+  "version": "0.1.0",
+  "release_notes": "First release. Sign in with a QR code, read your RSS feeds, Read later shelf, bookmarks and boards, and keep the latest articles and chosen feeds for reading without Wi-Fi.",
+  "glyph": "tag",
+  "capabilities": [
+    "network"
+  ],
+  "setup": {
+    "steps": [
+      {
+        "text": "Open WebBites on your Kobo. It shows a QR code and a short code such as BCDF-GHJK."
+      },
+      {
+        "text": "Scan the QR code with your phone, check that the code matches, and sign in to WebBites if asked."
+      },
+      {
+        "text": "Approve the sign-in on your phone. The Kobo notices within a few seconds and loads your feeds."
+      }
+    ]
+  }
+}

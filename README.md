@@ -174,7 +174,7 @@ Screenshots are from a Kobo Clara BW or its simulator.
 </tr>
 <tr>
 <td width="33%" valign="top"><a href="apps/verses/README.md"><img width="230" src="docs/media/site/apps/verses.png" alt="William Blake's The Tiger in Verses, set in a spacious Kobo reading layout."></a><br><b><a href="apps/verses/README.md">Verses</a></b><br>Read a public-domain poem each day.</td>
-<td></td>
+<td width="33%" valign="top"><a href="apps/webbites/README.md"><img width="230" src="docs/media/site/apps/webbites/unread.png" alt="Unread WebBites articles on a Kobo, each with its picture, feed and date."></a><br><b><a href="apps/webbites/README.md">WebBites</a></b><br>Read your WebBites RSS feeds and bookmarks. Sign in with a QR code.</td>
 <td></td>
 </tr>
 </table>

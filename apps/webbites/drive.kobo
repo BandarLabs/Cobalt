@@ -1,0 +1,9 @@
+# sweep: needs https://api.webbites.io/
+# First run, no key: the app asks the service for a sign-in code and shows it
+# as a QR code with the short code beside it. drive-no-network.kobo covers the
+# same screen with no network.
+wait-for Check that this code matches
+expect Scan this code with your phone
+expect Get a new code
+clean
+shot webbites-sign-in
