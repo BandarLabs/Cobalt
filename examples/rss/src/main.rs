@@ -128,9 +128,9 @@ const FEED_FETCH_BYTES: u32 = 4 * 1024 * 1024;
 /// Asks the runtime for the opening of a feed, not all of it.
 ///
 /// The largest newsletters publish their last twenty issues whole, and one of
-/// those measured nine megabytes — larger than a task reply, so it was refused
+/// those measured nine megabytes, larger than a task reply, so it was refused
 /// before [`feed::within`] could cut it. A feed is written newest first, so the
-/// opening is the part this application keeps anyway. Substack ignores `Range`,
+/// opening is the part this application keeps anyway. The publisher ignores `Range`,
 /// so asking in pieces does not help; this asks the transport to stop at the
 /// ceiling instead of refusing the answer, which is the same bytes minus the
 /// last few thousand that would never have been read.
@@ -3339,7 +3339,11 @@ impl Feeds {
                         // Cut as a feed is before it is parsed. A page being
                         // read for the feed it names says so in its head,
                         // which the cut keeps.
-                        let cut = feed::within(bytes, FEED_BYTES as usize);
+                        let cut = feed::within(
+                            bytes.clone(),
+                            FEED_BYTES as usize,
+                            truncated(&bytes, FEED_FETCH_BYTES),
+                        );
                         let too_large = cut.is_none();
                         let bytes = cut.unwrap_or_default();
                         if let Some(parsed) = feed::parse(&bytes) {
@@ -3465,7 +3469,8 @@ fn refused_address(address: &str) -> Option<&'static str> {
 /// different address, which will not help.
 fn kept_feed(bytes: Vec<u8>) -> Result<(Vec<u8>, feed::Feed), &'static str> {
     const TOO_LARGE: &str = "That feed is larger than this can read.";
-    let bytes = feed::within(bytes, FEED_BYTES as usize).ok_or(TOO_LARGE)?;
+    let cut = truncated(&bytes, FEED_FETCH_BYTES);
+    let bytes = feed::within(bytes, FEED_BYTES as usize, cut).ok_or(TOO_LARGE)?;
     match feed::parse(&bytes) {
         Some(parsed) => Ok((bytes, parsed)),
         None if truncated(&bytes, FEED_BYTES) => Err(TOO_LARGE),

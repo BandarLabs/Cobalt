@@ -102,7 +102,23 @@ pub fn expand(body: &[u8], limit: u32) -> Result<Vec<u8>, TaskError> {
     })
 }
 
-/// Expands as much of one gzip member as fits in `limit` bytes.
+/// The crc gzip lays over what it carries, checked when a member arrived whole.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = 0_u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// The eight bytes after the stream: a crc, then the length of the original.
+const TRAILER: usize = 8;
+
+/// How many of one gzip member fit in `limit` bytes, checked to its end.
 ///
 /// This is [`expand`] for a caller that asked for the beginning of a document
 /// and never wanted the end of it. A feed, unlike a JSON reply or an archive,
@@ -111,14 +127,16 @@ pub fn expand(body: &[u8], limit: u32) -> Result<Vec<u8>, TaskError> {
 ///
 /// The decompressor is asked for at most `limit` bytes and is allowed to stop
 /// mid-stream. Both the buffer-full status and the truncated-input status carry
-/// the bytes decoded before the stop, and that prefix is the answer. A stream
-/// that is genuinely malformed is still an error: a prefix made of nonsense is
-/// not a shorter article.
+/// the bytes decoded before the stop, and that prefix is the answer. A member
+/// that arrived whole is read to its trailer and checked like [`expand`] would;
+/// one cut between the stream and its trailer is treated as the cut it is. A
+/// stream that is genuinely malformed is still an error: a prefix made of
+/// nonsense is not a shorter article.
 ///
 /// # Errors
 ///
 /// [`TaskError::Unreachable`] when the bytes are not a gzip member this can
-/// begin to read.
+/// begin to read, or one whose own check values do not hold.
 pub fn expand_prefix(body: &[u8], limit: u32) -> Result<Vec<u8>, TaskError> {
     use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
     let deflate = body
@@ -147,15 +165,33 @@ pub fn expand_prefix(body: &[u8], limit: u32) -> Result<Vec<u8>, TaskError> {
         at += consumed;
         written += produced;
         match status {
-            TINFLStatus::Done
-            | TINFLStatus::NeedsMoreInput
-            | TINFLStatus::FailedCannotMakeProgress => {
-                // The stream ended, the wire was cut before it did, or the
-                // decoder needs input that is not coming. Each is an opening.
+            TINFLStatus::Done => {
                 out.truncate(written);
+                // The stream said all it had. When its trailer arrived too,
+                // it can be read; when it did not, the wire was cut between
+                // the last byte of the stream and the check values, which is
+                // a cut and not a lie.
+                let trailer = deflate.get(at..at + TRAILER);
+                if written < limit {
+                    if let Some(trailer) = trailer {
+                        let checksum =
+                            u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
+                        let length =
+                            u32::from_le_bytes([trailer[4], trailer[5], trailer[6], trailer[7]]);
+                        // `written` is at most `limit`, which arrived as a
+                        // `u32`, so the length of the original either names
+                        // what the stream said or lies.
+                        let said = u32::try_from(written).is_ok_and(|said| length != said);
+                        if checksum != crc32(&out) || said {
+                            return Err(TaskError::Unreachable);
+                        }
+                    }
+                }
                 return Ok(out);
             }
-            TINFLStatus::HasMoreOutput => {}
+            TINFLStatus::NeedsMoreInput
+            | TINFLStatus::FailedCannotMakeProgress
+            | TINFLStatus::HasMoreOutput => {}
             _ => return Err(TaskError::Unreachable),
         }
         if consumed == 0 && produced == 0 {
@@ -221,12 +257,14 @@ mod prose_tests {
     use kobo_protocol::TaskError;
     use miniz_oxide::deflate::compress_to_vec;
 
-    /// A gzip member carrying `content`, with the given optional fields.
+    /// A gzip member carrying `content`, with the given optional fields. The
+    /// trailer is the real one: a crc and the length of the original.
     fn member(content: &[u8], flags: u8, optional: &[u8]) -> Vec<u8> {
         let mut out = vec![MAGIC[0], MAGIC[1], DEFLATE, flags, 0, 0, 0, 0, 0, 0xff];
         out.extend_from_slice(optional);
         out.extend_from_slice(&compress_to_vec(content, 6));
-        out.extend_from_slice(&[0; 8]);
+        out.extend_from_slice(&super::crc32(content).to_le_bytes());
+        out.extend_from_slice(&u32::try_from(content.len()).unwrap().to_le_bytes());
         out
     }
 
@@ -270,6 +308,41 @@ mod prose_tests {
             super::expand_prefix(&member(&content, 0, &[]), 4096).expect("a prefix of a gzip body");
         assert_eq!(prefix.len(), 4096);
         assert!(content.starts_with(&prefix));
+    }
+
+    #[test]
+    fn a_member_that_arrived_whole_is_checked_to_its_trailer() {
+        let content = b"<rss><channel>whole</channel></rss>";
+        let whole = member(content, 0, &[]);
+        let prefix = super::expand_prefix(&whole, 4096).expect("a whole member");
+        assert_eq!(prefix, content);
+        // The same member with one byte of its crc flipped is refused, the
+        // way `expand` refuses it.
+        let mut lie = whole.clone();
+        let at = lie.len() - super::TRAILER;
+        lie[at] ^= 0xff;
+        assert_eq!(
+            super::expand_prefix(&lie, 4096),
+            Err(TaskError::Unreachable)
+        );
+        // A length that does not name what the stream said is refused too.
+        let mut lie = whole;
+        let at = lie.len() - 4;
+        lie[at] = lie[at].wrapping_add(1);
+        assert_eq!(
+            super::expand_prefix(&lie, 4096),
+            Err(TaskError::Unreachable)
+        );
+    }
+
+    #[test]
+    fn a_member_cut_before_its_trailer_is_still_a_prefix_rather_than_a_lie() {
+        let content = b"<rss><channel><item>an item whole in every part</item>".repeat(200);
+        let whole = member(&content, 0, &[]);
+        // Cut between the last byte of the stream and the check values.
+        let cut = &whole[..whole.len() - 4];
+        let prefix = super::expand_prefix(cut, 64 * 1024).expect("a member without its trailer");
+        assert_eq!(prefix, content);
     }
 
     #[test]
