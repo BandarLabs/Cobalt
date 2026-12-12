@@ -595,6 +595,7 @@ fn valid_roots(source: &Path) -> Vec<(String, String)> {
 pub fn write_payload(members: &[crate::package::Member], volume: &Path) -> Result<usize, String> {
     crate::package::check(members)?;
     refuse_managed_owner_folders(members)?;
+    refuse_stopped_restore(volume)?;
     recover_payload_transaction(volume)?;
     let adds = volume.join(".adds");
     fs::create_dir_all(&adds).map_err(|error| format!("{}: {error}", adds.display()))?;
@@ -625,6 +626,41 @@ pub fn write_payload(members: &[crate::package::Member], volume: &Path) -> Resul
         .iter()
         .filter(|member| !crate::package::is_launch_bootstrap(member))
         .count())
+}
+
+/// Stops when a restore that stopped partway left what it set aside in any
+/// of the folders setup replaces or removes.
+///
+/// That folder sits beside the owner folders rather than among them, so the
+/// moves that keep owner data through an install or an undo pass over it,
+/// and the folder it is in is then deleted. What is in it can be the only
+/// copy of what the reader held before the restore, so the owner decides
+/// what happens to it, as `kobo restore` already asks them to.
+///
+/// # Errors
+///
+/// When such a folder is there, or cannot be looked for.
+pub fn refuse_stopped_restore(volume: &Path) -> Result<(), String> {
+    for tree in [
+        INSTALL_FOLDER,
+        STAGING_FOLDER,
+        PREVIOUS_FOLDER,
+        OWNER_HOLD_FOLDER,
+    ] {
+        let relative = format!("{tree}/{}", crate::restore::ASIDE);
+        match fs::symlink_metadata(volume.join(&relative)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(format!(
+                    "A restore stopped partway on this reader, and what it set aside is still \
+                     in {relative}. It may be the only copy of some of your data, so nothing \
+                     was changed. Copy that folder somewhere safe and remove it from the \
+                     reader, then try again."
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 fn refuse_managed_owner_folders(members: &[crate::package::Member]) -> Result<(), String> {
@@ -1039,8 +1075,10 @@ pub fn write_sample(volume: &Path) -> Result<PathBuf, String> {
 ///
 /// # Errors
 ///
-/// When the folder exists but cannot be removed.
+/// When the folder exists but cannot be removed, or holds what a restore
+/// that stopped partway set aside, in which case nothing is removed.
 pub fn remove_payload(volume: &Path) -> Result<Removal, String> {
+    refuse_stopped_restore(volume)?;
     let adds = volume.join(".adds");
     let folders = [
         volume.join(INSTALL_FOLDER),
@@ -2740,6 +2778,64 @@ mod tests {
                 .expect("quarantine"),
             "quarantined"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A reader whose last restore stopped partway, so the only copy of
+    /// what its data folder held before is in the folder the restore set it
+    /// aside in.
+    fn stopped_restore(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "kobo-setup-stopped-restore-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let installation = root.join(INSTALL_FOLDER);
+        let aside = installation.join(crate::restore::ASIDE).join("data/notes");
+        std::fs::create_dir_all(&aside).expect("aside");
+        std::fs::write(aside.join("only-copy.txt"), b"before the restore").expect("aside file");
+        std::fs::write(
+            installation.join(crate::restore::ASIDE).join(".swapped"),
+            b"data\n",
+        )
+        .expect("journal");
+        std::fs::write(installation.join("VERSION"), b"0.3.70\n").expect("version");
+        root
+    }
+
+    fn only_copy(root: &Path) -> Vec<u8> {
+        std::fs::read(
+            root.join(INSTALL_FOLDER)
+                .join(crate::restore::ASIDE)
+                .join("data/notes/only-copy.txt"),
+        )
+        .expect("the copy set aside is still there")
+    }
+
+    #[test]
+    fn undo_stops_on_a_restore_that_stopped_partway_and_keeps_what_it_set_aside() {
+        let root = stopped_restore("undo");
+        let error = super::remove_payload(&root).expect_err("undo stops");
+        assert!(error.contains(crate::restore::ASIDE), "{error}");
+        assert_eq!(only_copy(&root), b"before the restore");
+        assert!(root.join(INSTALL_FOLDER).join("VERSION").is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reinstalling_stops_on_a_restore_that_stopped_partway_and_keeps_what_it_set_aside() {
+        use crate::package::{Member, INSTALL_ROOT};
+
+        let root = stopped_restore("reinstall");
+        let members = vec![Member {
+            path: format!("{INSTALL_ROOT}/bin/kobod"),
+            bytes: b"a whole binary".to_vec(),
+            program: true,
+        }];
+        let error = super::write_payload(&members, &root).expect_err("reinstall stops");
+        assert!(error.contains(crate::restore::ASIDE), "{error}");
+        assert_eq!(only_copy(&root), b"before the restore");
+        assert!(!root.join(super::PREVIOUS_FOLDER).exists());
         let _ = std::fs::remove_dir_all(root);
     }
 

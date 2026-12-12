@@ -105,7 +105,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.3.70"
+version = "0.3.72"
 edition = "2021"
 rust-version = "1.85.1"
 license = "AGPL-3.0-only"
@@ -117,6 +117,19 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = "warn"
 pedantic = "warn"
+
+# Tests lay out screens by the thousand to check that every page fits at
+# every text size, and nearly all of that time is spent measuring text.
+# Unoptimised, the text crates made those checks take minutes; at opt-level 1
+# they take seconds, and debug assertions and overflow checks stay on.
+[profile.dev.package.kobo-ui]
+opt-level = 1
+
+[profile.dev.package.kobo-text]
+opt-level = 1
+
+[profile.dev.package.fontdue]
+opt-level = 1
 
 [profile.release]
 codegen-units = 1

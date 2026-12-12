@@ -367,7 +367,7 @@ fn add(arguments: &[String]) -> Result<(), String> {
     fs::create_dir_all(&work).map_err(|error| format!("create {}: {error}", work.display()))?;
     let added = add_through(deck, file, package, &target, &work);
     let _ = fs::remove_dir_all(&work);
-    let (size, grades) = added?;
+    let (size, grades, merged) = added?;
     println!(
         "On the reader: one collection of {}, and {} kept in its review log.",
         megabytes(size),
@@ -376,6 +376,9 @@ fn add(arguments: &[String]) -> Result<(), String> {
             count => format!("{count} grades"),
         }
     );
+    if let Some(merged) = merged {
+        println!("{merged}");
+    }
     println!("Flashcards opens it the next time it starts or the reader wakes.");
     Ok(())
 }
@@ -386,7 +389,7 @@ fn add_through(
     package: Package,
     target: &Target,
     work: &Path,
-) -> Result<(u64, usize), String> {
+) -> Result<(u64, usize, Option<String>), String> {
     let existing = match package {
         Package::Deck => match target {
             Target::Sim => read_local(&kobo_sim::simulated_data_root("flashcards").join(BUNDLE))?,
@@ -405,12 +408,13 @@ fn add_through(
     };
     let made = work.join(BUNDLE);
     let arguments = import_arguments(deck, package, &made, existing.as_deref());
-    run_import(&helper(), &arguments, file)?;
+    let merged = run_import(&helper(), &arguments, file)?;
     let bytes = read_collection(&made)?;
-    match target {
-        Target::Sim => push_local(&kobo_sim::simulated_data_root("flashcards"), &bytes),
-        Target::Device(host) => push_remote(host, &bytes),
-    }
+    let (size, grades) = match target {
+        Target::Sim => push_local(&kobo_sim::simulated_data_root("flashcards"), &bytes)?,
+        Target::Device(host) => push_remote(host, &bytes)?,
+    };
+    Ok((size, grades, merged))
 }
 
 /// The importer's arguments: a deck merged into the reader's collection
@@ -438,8 +442,9 @@ fn import_arguments(
 }
 
 /// Runs the importer with its words kept, so that what it refused is said
-/// as the owner would put it rather than as the importer's own report.
-fn run_import(path: &Path, arguments: &[String], file: &str) -> Result<(), String> {
+/// as the owner would put it rather than as the importer's own report, and
+/// what a merge left as the reader had it can be said once the deck is sent.
+fn run_import(path: &Path, arguments: &[String], file: &str) -> Result<Option<String>, String> {
     let output = Command::new(path).args(arguments).output().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             "The Flashcards importer is not installed or is missing from this host installation. Run 'kobo update' to restore the signed helper. Nothing was sent.".to_owned()
@@ -448,7 +453,7 @@ fn run_import(path: &Path, arguments: &[String], file: &str) -> Result<(), Strin
         }
     })?;
     if output.status.success() {
-        return Ok(());
+        return Ok(merge_said(&String::from_utf8_lossy(&output.stdout)));
     }
     Err(import_refusal(
         file,
@@ -470,6 +475,18 @@ fn import_refusal(file: &str, stderr: &str, stdout: &str) -> String {
         .rfind(|line| !line.is_empty())
         .unwrap_or("it stopped without saying why");
     format!("{file} could not be added to Flashcards: {said}. Nothing was sent.")
+}
+
+/// The importer's one line on what a merge left as the reader had it or
+/// renumbered, as a sentence. Cards already on the reader are the common
+/// case, and without it a deck sent twice would look like it went missing.
+fn merge_said(stdout: &str) -> Option<String> {
+    let said = stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("merged: "))?;
+    let mut letters = said.chars();
+    let first = letters.next()?;
+    Some(first.to_uppercase().chain(letters).collect())
 }
 
 /// The collection the simulator holds, when it holds one.
@@ -732,7 +749,7 @@ mod tests {
         fs::write(
             &importer,
             format!(
-                "#!/bin/sh\necho \"$@\" > '{}'\nprintf 'CBFLASH\\0merged' > \"$4\"\n",
+                "#!/bin/sh\necho \"$@\" > '{}'\nprintf 'CBFLASH\\0merged' > \"$4\"\necho 'merged: 3 cards were already on the reader and left as they were.'\n",
                 asked.display()
             ),
         )
@@ -745,12 +762,16 @@ mod tests {
         let on_reader = work.join("on-the-reader.cobfc");
         fs::write(&on_reader, existing).unwrap();
         let made = work.join(BUNDLE);
-        run_import(
+        let merged = run_import(
             &importer,
             &import_arguments(&deck, Package::Deck, &made, Some(&on_reader)),
             "Art.apkg",
         )
         .unwrap();
+        assert_eq!(
+            merged.as_deref(),
+            Some("3 cards were already on the reader and left as they were.")
+        );
         let (_, grades) = push_local(&reader, &read_collection(&made).unwrap()).unwrap();
 
         let asked = fs::read_to_string(asked).unwrap();
@@ -759,6 +780,19 @@ mod tests {
         assert_eq!(grades, 2);
         assert!(read_local(&root.join("nothing-here")).unwrap().is_none());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn what_a_merge_left_as_the_reader_had_it_is_one_sentence_and_absent_when_it_left_nothing() {
+        let stdout = "imported apkg: 3 notes\nbundle sha256: abc\nmerged: the reader's settings were kept for 1 deck options preset that shares an id with the reader's.\n";
+        assert_eq!(
+            merge_said(stdout).as_deref(),
+            Some("The reader's settings were kept for 1 deck options preset that shares an id with the reader's.")
+        );
+        assert_eq!(
+            merge_said("imported apkg: 3 notes\nbundle sha256: abc\n"),
+            None
+        );
     }
 
     #[test]

@@ -168,6 +168,9 @@ fn run(arguments: &[String]) -> Result<(), String> {
         report.sound_bearing_notes,
     );
     println!("bundle sha256: {}", report.bundle_sha256);
+    if let Some(line) = merged_line(&report.merge_diagnostics) {
+        println!("{line}");
+    }
     if !report.diagnostics.is_empty() {
         println!(
             "{} rendering diagnostic(s) retained in the bundle",
@@ -175,6 +178,20 @@ fn run(arguments: &[String]) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// kobo reads this line back and says it to the person who sent the deck,
+/// so everything a merge left out or renumbered is one line of plain clauses.
+fn merged_line(diagnostics: &[kobo_flashcards_format::Diagnostic]) -> Option<String> {
+    if diagnostics.is_empty() {
+        return None;
+    }
+    let said = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(format!("merged: {said}."))
 }
 
 fn verify_command(bundle: &str) -> Result<(), String> {
@@ -257,6 +274,25 @@ mod tests {
         run(&["--formats".to_owned()]).expect("formats");
         assert!(FORMATS.contains("schemas 12 and 13"));
         assert!(FORMATS.contains("does not update Anki scheduling"));
+    }
+
+    #[test]
+    fn everything_a_merge_left_out_is_said_in_one_line_and_nothing_when_it_left_nothing() {
+        assert_eq!(merged_line(&[]), None);
+        let said = [
+            kobo_flashcards_format::Diagnostic {
+                code: "merge-cards-already-there".to_owned(),
+                message: "3 cards were already on the reader and left as they were".to_owned(),
+            },
+            kobo_flashcards_format::Diagnostic {
+                code: "merge-new-ids".to_owned(),
+                message: "1 deck shared ids with the reader's and got new ones".to_owned(),
+            },
+        ];
+        assert_eq!(
+            merged_line(&said).as_deref(),
+            Some("merged: 3 cards were already on the reader and left as they were; 1 deck shared ids with the reader's and got new ones.")
+        );
     }
 
     #[test]

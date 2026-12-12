@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.70
-Frame: stays on while open, changes photos as often as every 30 seconds, with nothing in between.
-Mac app: Frame shows the photos on your Kobo as pictures, and you choose which to delete.
-Sending: files for any app wait until your Kobo is back, and only go to the Kobo you chose.
-Sync: the Mac keeps Sync answering and only talks to the Kobo it paired with.
+0.3.72
+Flashcards: decks merged from another collection keep each card's review date.
+Battery: at 3%, apps save what you typed before the reader turns off.
+Restore: a restore cut off partway changes nothing, and undo keeps your old copy.
+Sending: a sent passage arrives as its own book instead of replacing the article.

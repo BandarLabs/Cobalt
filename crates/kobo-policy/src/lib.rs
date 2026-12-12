@@ -217,6 +217,14 @@ pub struct PowerPolicy {
     pub maximum_foreground_awake: Duration,
     pub maximum_wifi_hold: Duration,
     pub low_battery_percent: u8,
+    /// How many points above `low_battery_percent` a reader on its battery
+    /// has to read before a hold that ended for the battery comes back.
+    ///
+    /// The gauge reports whole percent and moves back up a point or two when
+    /// the load drops, so a hold that ended at 14 would otherwise come back
+    /// at 15 and end again at 14, waking a reader that should be resting each
+    /// time. A charger brings it back at any level.
+    pub low_battery_margin: u8,
 }
 
 impl PowerPolicy {
@@ -226,6 +234,7 @@ impl PowerPolicy {
         maximum_foreground_awake: Duration::from_secs(60 * 60),
         maximum_wifi_hold: Duration::from_secs(10 * 60),
         low_battery_percent: 15,
+        low_battery_margin: 3,
     };
 
     /// Returns the wake interval actually granted for a request.
@@ -261,6 +270,32 @@ impl PowerPolicy {
                 | Capability::Audio
                 | Capability::WifiControl
         )
+    }
+
+    /// Returns whether a hold granted earlier may stand at the current
+    /// battery level, given whether it stands now.
+    ///
+    /// The check on a request alone let a hold granted at 23 percent run a
+    /// reader flat: nothing asked again as the battery fell. So a standing
+    /// hold is checked against the same floor a new request meets, and ends
+    /// there. One that ended for the battery comes back on a charger, or on
+    /// the battery only once it reads `low_battery_margin` points above the
+    /// floor, so a gauge wobbling across the floor does not end and restore
+    /// it over and over.
+    #[must_use]
+    pub fn hold_stands_at_battery(
+        &self,
+        capability: Capability,
+        standing: bool,
+        percent: u8,
+        charging: bool,
+    ) -> bool {
+        let percent = if standing || charging {
+            percent
+        } else {
+            percent.saturating_sub(self.low_battery_margin)
+        };
+        self.allowed_at_battery(capability, percent, charging)
     }
 }
 
@@ -494,6 +529,43 @@ mod tests {
             policy.clamp_wifi_hold(Duration::from_secs(30)),
             Duration::from_secs(30)
         );
+    }
+
+    #[test]
+    fn a_keep_awake_hold_granted_at_23_percent_ends_when_the_battery_falls_below_15_on_battery() {
+        let policy = PowerPolicy::DEFAULT;
+        let holds = |standing, percent| {
+            policy.hold_stands_at_battery(Capability::KeepAwake, standing, percent, false)
+        };
+        assert!(holds(true, 23));
+        // The floor itself is still allowed, as it is for a new request.
+        assert!(holds(true, 15));
+        assert!(!holds(true, 14));
+        assert!(!policy.allowed_at_battery(Capability::KeepAwake, 14, false));
+    }
+
+    #[test]
+    fn a_hold_ended_for_the_battery_comes_back_on_a_charger_at_any_level() {
+        let policy = PowerPolicy::DEFAULT;
+        assert!(policy.hold_stands_at_battery(Capability::KeepAwake, false, 3, true));
+        assert!(policy.hold_stands_at_battery(Capability::KeepAwake, false, 14, true));
+    }
+
+    #[test]
+    fn a_hold_ended_for_the_battery_comes_back_on_the_battery_only_three_points_above_the_floor() {
+        let policy = PowerPolicy::DEFAULT;
+        let restored =
+            |percent| policy.hold_stands_at_battery(Capability::KeepAwake, false, percent, false);
+        assert!(!restored(15));
+        assert!(!restored(17));
+        assert!(restored(18));
+    }
+
+    #[test]
+    fn a_cheap_capability_stands_at_any_battery_level() {
+        let policy = PowerPolicy::DEFAULT;
+        assert!(policy.hold_stands_at_battery(Capability::BatteryRead, true, 2, false));
+        assert!(policy.hold_stands_at_battery(Capability::BatteryRead, false, 2, false));
     }
 
     #[test]

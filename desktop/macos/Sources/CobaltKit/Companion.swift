@@ -166,7 +166,13 @@ public final class Companion: ObservableObject {
 
     @Published public private(set) var link: Link = .starting
     @Published public private(set) var state: ServerState?
-    @Published public var place: Place
+    /// The place open in the window. Going to a place puts away the app
+    /// panel open over it: the window shows a panel in preference to a
+    /// place, and a menu command or a shortcut that goes somewhere would
+    /// otherwise change a page the owner cannot see.
+    @Published public var place: Place {
+        didSet { panel = nil }
+    }
     @Published public private(set) var chosenVolume: String?
     @Published public private(set) var reader = ReaderDesk()
     @Published public private(set) var apps = AppsDesk()
@@ -268,6 +274,9 @@ public final class Companion: ObservableObject {
         guard let target = storeTarget, target.hasCobalt else { return nil }
         return target
     }
+
+    /// The reader a question about its apps is pinned to as it opens.
+    public var appsPin: AppsPin? { appsTarget?.pin }
 
     public var shelf: Shelf {
         Shelf.arrange(installed: apps.installed, catalog: apps.catalog, query: apps.query)
@@ -693,6 +702,7 @@ public final class Companion: ObservableObject {
             let here = try await client.apps(on: AppsReader(target))
             guard apps.key == key else { return }
             apps.installed = here
+            panelAppsRead(here, on: target)
             let published = try await client.catalog(on: AppsReader(target))
             guard apps.key == key else { return }
             apps.catalog = published
@@ -723,13 +733,32 @@ public final class Companion: ObservableObject {
         }
     }
 
-    public func removeApp(id: String, title: String) async {
-        guard let client, let target = appsTarget, apps.removing == nil else { return }
+    /// Removes an app from the reader `pin` names, which is the one the
+    /// owner was asked about.
+    ///
+    /// The question stays open for as long as the owner likes, and a
+    /// reader can be plugged in, unplugged or found on Wi-Fi meanwhile.
+    /// The question does not name its reader, so a removal whose reader is
+    /// no longer the one the Apps place is about is not carried out on
+    /// whichever reader took its place.
+    public func removeApp(id: String, title: String, on pin: AppsPin) async {
+        guard let client, apps.removing == nil else { return }
         apps.refusal = nil
         apps.said = ""
+        guard let target = appsTarget, target.pin == pin else {
+            apps.refusal = .refused(kind: .gone, sentence: "Nothing was removed: the reader changed while the question was open.", status: 0)
+            return
+        }
+        let key = apps.key
         apps.removing = id
         do {
             let left = try await client.removeApp(on: AppsReader(target), id: id)
+            // The sidebar is about the reader by name, so it follows the
+            // removal even if the Apps place has moved on to another one.
+            panelAppsRead(left.apps, on: target)
+            // Another reader may have taken its place while the request
+            // was out, and the lists on show are now that reader's.
+            guard apps.key == key else { return }
             apps.removing = nil
             apps.installed = left.apps
             apps.said = "\(title) is removed. Its data is kept."
@@ -738,8 +767,10 @@ public final class Companion: ObservableObject {
             apps.changed = target.plugged != nil
             await loadApps()
         } catch {
+            let failure = heard(error)
+            guard apps.key == key else { return }
             apps.removing = nil
-            apps.refusal = heard(error)
+            apps.refusal = failure
         }
     }
 

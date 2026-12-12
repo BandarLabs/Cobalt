@@ -16,7 +16,10 @@ mod loading;
 mod notice;
 pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
-pub use wallpaper::{draw_chosen, draw_sleeping, ChosenPicture, LogoPlace, SLEEPING};
+pub use wallpaper::{
+    draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, ChosenPicture, LogoPlace,
+    SLEEPING,
+};
 pub mod keyboard;
 mod pencil;
 mod wallpaper;

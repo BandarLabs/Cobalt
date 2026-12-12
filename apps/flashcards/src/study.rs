@@ -96,10 +96,13 @@ impl Study {
             roots.get(&home).copied().unwrap_or(home)
         };
         // Decks with nothing due on import day follow the imported ones, in
-        // name order. Their review dates can only be placed when the bundle
-        // came from one collection, because a merged bundle does not say
-        // which collection such a deck came from.
-        let only_source = (manifest.sources.len() == 1).then_some(0);
+        // name order. A bundle does not say which collection such a deck came
+        // from, so its review dates can only be placed when every source
+        // counts from the same day: always for one collection, and for one
+        // the computer merged, which restates each added collection's dates
+        // from the first one's day. Bundles merged before it did so may mix
+        // days, and those decks wait for a grade.
+        let shared_day = one_day((0..manifest.sources.len()).map(created));
         let mut later: Vec<i64> = manifest
             .cards
             .iter()
@@ -114,7 +117,7 @@ impl Study {
             groups.push(Group {
                 root_deck_id: root,
                 name: name_of(root),
-                day_zero: only_source.and_then(created),
+                day_zero: shared_day,
             });
         }
         let card_groups = manifest
@@ -339,6 +342,13 @@ fn root_decks(manifest: &BundleManifest) -> BTreeMap<i64, i64> {
         .collect()
 }
 
+/// The day every one of `days` is, if they all name the same one. A source
+/// without a creation day, or none at all, leaves nothing to count from.
+fn one_day(mut days: impl Iterator<Item = Option<i64>>) -> Option<i64> {
+    let first = days.next()??;
+    days.all(|day| day == Some(first)).then_some(first)
+}
+
 /// Days since 1970 on the reader's calendar for a Unix time in seconds.
 fn local_day(seconds: i64, offset_minutes: i16) -> Option<i64> {
     (seconds > 0).then(|| {
@@ -492,6 +502,26 @@ mod tests {
         assert_eq!(study.next_due_day(&manifest, Some(1)), Some(DAY + 2));
         study.set_today(&manifest, DAY + 5);
         assert_eq!(study.due(&manifest, Some(1)), vec![4, 5]);
+    }
+
+    #[test]
+    fn a_merged_deck_without_a_due_queue_is_dated_when_every_source_counts_from_one_day() {
+        let mut manifest = manifest(19_000);
+        manifest.sources.push(source(19_000));
+        let mut study = Study::new(&manifest, DAY, 0);
+        assert_eq!(study.next_due_day(&manifest, Some(1)), Some(DAY + 2));
+        study.set_today(&manifest, DAY + 5);
+        assert_eq!(study.due(&manifest, Some(1)), vec![4, 5]);
+    }
+
+    #[test]
+    fn a_merged_deck_without_a_due_queue_waits_when_its_sources_count_from_different_days() {
+        let mut manifest = manifest(19_000);
+        manifest.sources.push(source(18_000));
+        let mut study = Study::new(&manifest, DAY, 0);
+        assert_eq!(study.next_due_day(&manifest, Some(1)), None);
+        study.set_today(&manifest, DAY + 400);
+        assert!(study.due(&manifest, Some(1)).is_empty());
     }
 
     #[test]

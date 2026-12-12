@@ -10,6 +10,9 @@ const MENU_FILE = "cobalt";
 const PAYLOAD_ENTRIES = ["bin", "licenses", "start.sh", "README.txt", "LICENSE", "THIRD-PARTY.md", "VERSION"];
 const OWNER_ENTRIES = ["secrets", "trust", "state", "data", "apps", "store", "dictionaries", "sync"];
 const STALE_FOLDERS = ["cobalt.prev", "cobalt.next", "cobalt.previous"];
+// Where a restore keeps what it swapped out until every file reads back. Left
+// behind, it may be the only copy of what the reader held before the restore.
+const RESTORE_ASIDE = ".restore-old";
 
 const pickButton = document.querySelector("#remove-pick");
 const goButton = document.querySelector("#remove-go");
@@ -143,13 +146,30 @@ async function chooseDrive() {
   goButton.disabled = false;
 }
 
-async function holdsOwnerData(adds, folder) {
-  let copy;
-  try { copy = await adds.getDirectoryHandle(folder); } catch { return false; }
-  for (const entry of OWNER_ENTRIES) {
-    try { await copy.getDirectoryHandle(entry); return true; } catch { /* absent */ }
+// Whether a folder is there: "here", "absent", or "unknown". Only a missing
+// entry proves absence. A read error or a refusal says nothing about what is
+// inside, and the copy being asked about may be the owner's only one.
+async function lookFor(folder, name) {
+  try {
+    return { state: "here", handle: await folder.getDirectoryHandle(name) };
+  } catch (error) {
+    return { state: error && error.name === "NotFoundError" ? "absent" : "unknown" };
   }
-  return false;
+}
+
+// Whether an older copy holds the owner's folders, or what a restore that
+// stopped partway set aside, which can be the only copy of what the reader
+// had before it.
+async function ownerDataIn(adds, folder) {
+  const copy = await lookFor(adds, folder);
+  if (copy.state !== "here") return copy.state;
+  let unknown = false;
+  for (const entry of [...OWNER_ENTRIES, RESTORE_ASIDE]) {
+    const found = (await lookFor(copy.handle, entry)).state;
+    if (found === "here") return "here";
+    if (found === "unknown") unknown = true;
+  }
+  return unknown ? "unknown" : "absent";
 }
 
 async function removeCobalt() {
@@ -169,8 +189,12 @@ async function removeCobalt() {
     // An update cut short can leave the owner's folders in an older copy. A
     // browser cannot move a folder, so a copy that still holds one stays where
     // it is: a few megabytes left on the reader cost less than the owner's data.
+    // A copy that could not be checked stays for the same reason.
+    const unchecked = [];
     for (const folder of STALE_FOLDERS) {
-      if (await holdsOwnerData(adds, folder)) continue;
+      const held = await ownerDataIn(adds, folder);
+      if (held === "unknown") unchecked.push(`${ADDS_FOLDER}/${folder}`);
+      if (held !== "absent") continue;
       await removeIfPresent(adds, folder, { recursive: true });
     }
     // Ours by name, which is the reason it has one of its own. A menu somebody
@@ -192,7 +216,11 @@ async function removeCobalt() {
     if (await installedVersion(adds)) {
       throw new Error("Cobalt is still on the reader: its files could not all be removed. Nothing of yours was touched.");
     }
-    result.innerHTML = '<span class="ok">Cobalt is off the reader and your data is still there.</span>';
+    result.innerHTML = unchecked.length > 0
+      ? `<span class="ok">Cobalt is off the reader. ${escapeText(unchecked.join(" and "))} could ` +
+        `not be read to check for your data, so ${unchecked.length > 1 ? "they were" : "it was"} ` +
+        "left on the reader.</span>"
+      : '<span class="ok">Cobalt is off the reader and your data is still there.</span>';
     stepGo.dataset.state = "done";
     enable(stepDone, true);
   } catch (error) {

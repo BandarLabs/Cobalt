@@ -607,7 +607,6 @@ fn the_reader_probe_reads_its_release_its_channel_and_whether_it_has_data() {
 /// Runs the reader's restore script with `/bin/sh` against `installation`.
 #[cfg(unix)]
 fn run_script(installation: &Path, writes: &Writes) -> std::process::Output {
-    use std::process::{Command, Stdio};
     let mut script = Vec::new();
     feed_script(
         &mut script,
@@ -616,6 +615,14 @@ fn run_script(installation: &Path, writes: &Writes) -> std::process::Output {
         1,
     )
     .expect("script");
+    run_fed(&script)
+}
+
+/// Runs `script` with `/bin/sh` the way the reader's shell receives it: on
+/// its input, ending wherever the bytes end.
+#[cfg(unix)]
+fn run_fed(script: &[u8]) -> std::process::Output {
+    use std::process::{Command, Stdio};
     let mut shell = Command::new("/bin/sh")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -626,7 +633,7 @@ fn run_script(installation: &Path, writes: &Writes) -> std::process::Output {
         .stdin
         .take()
         .expect("stdin")
-        .write_all(&script)
+        .write_all(script)
         .expect("fed");
     shell.wait_with_output().expect("ran")
 }
@@ -755,6 +762,105 @@ fn a_file_that_arrives_damaged_stops_the_reader_script_before_anything_changes()
         b"what the reader has now",
         "nothing on the reader changed"
     );
+    assert!(!installation.join(STAGE).exists());
+    let _ = fs::remove_dir_all(base);
+}
+
+/// Every file under `installation` but the stage, with its bytes, so a test
+/// can say the reader is exactly as it was.
+#[cfg(unix)]
+fn every_file(installation: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![installation.to_owned()];
+    while let Some(folder) = pending.pop() {
+        for item in fs::read_dir(&folder).expect("listing").flatten() {
+            let path = item.path();
+            let relative = backup::slashed(path.strip_prefix(installation).expect("inside"));
+            if under(&relative, STAGE) {
+                continue;
+            }
+            if item.file_type().expect("kind").is_dir() {
+                found.insert(format!("{relative}/"), Vec::new());
+                pending.push(path);
+            } else {
+                found.insert(relative, fs::read(&path).expect("file"));
+            }
+        }
+    }
+    found
+}
+
+/// The connection to the reader can end after any line once the files are
+/// on it: after one swap, after the last, or halfway through reading them
+/// back. Each of those has to leave the reader as it was, and the run after
+/// it has to restore it whole.
+#[cfg(unix)]
+#[test]
+fn a_connection_cut_anywhere_after_the_files_arrive_changes_nothing_and_the_next_run_finishes() {
+    if !has_sha256sum() {
+        return;
+    }
+    let base = scratch("cutoff");
+    let (volume, installation) = reader(&base);
+    let published = Published::offering(&[("feeds", "1.2.0")]);
+    lived_in(&installation, &published);
+    let folder = base.join("backup");
+    backup::from_volume_using(&volume, &folder, &key()).expect("backup");
+    put(&installation, "state/feeds/new.json", b"arrived since");
+    put(&installation, "data/feeds/articles/two.html", b"<p>two</p>");
+    put(&installation, "sync/Books/Later.epub", b"a later book");
+
+    let held = hold(&folder).expect("held");
+    let staged = stage(
+        &held,
+        "0.3.54",
+        UpdateChannel::Stable,
+        &key(),
+        |url, most| published.fetch(url, most),
+        &base.join("staging"),
+        &BTreeMap::new(),
+    )
+    .expect("staged");
+    let writes = writes(&held, &staged, &BTreeMap::new()).expect("writes");
+    assert!(writes.swaps.len() >= 6, "{:?}", writes.swaps);
+    let mut script = Vec::new();
+    feed_script(
+        &mut script,
+        &backup::shell_word(&installation.to_string_lossy()),
+        &writes,
+        1,
+    )
+    .expect("script");
+    let lines: Vec<&[u8]> = script.split_inclusive(|byte| *byte == b'\n').collect();
+    let arrived = lines
+        .iter()
+        .rposition(|line| line.starts_with(b"check "))
+        .expect("the last file's check")
+        + 1;
+    let before = every_file(&installation);
+    for cut in arrived..lines.len() {
+        let output = run_fed(&lines[..cut].concat());
+        let last = String::from_utf8_lossy(lines[cut - 1]).into_owned();
+        assert!(
+            !installation.join(ASIDE).exists(),
+            "cut after {last:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            every_file(&installation) == before,
+            "cut after {last:?} changed the reader"
+        );
+    }
+
+    let output = run_script(&installation, &writes);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!installation.join("state/feeds/new.json").exists());
+    assert!(!installation.join("sync/Books/Later.epub").exists());
+    assert!(!installation.join(ASIDE).exists());
     assert!(!installation.join(STAGE).exists());
     let _ = fs::remove_dir_all(base);
 }

@@ -151,6 +151,14 @@ function failed(message) {
 const NOT_SET_UP =
   "Cobalt's kobo command is not set up for this browser. In a terminal, run kobo clip install.";
 
+// What kobo says an article that landed did. A copy sent again replaces
+// the one on the reader, and saying it landed hid that from the owner. A
+// kobo too old to say is read as it always was.
+const LANDINGS = {
+  updated: "Updated on your Kobo",
+  already: "Already on your Kobo"
+};
+
 function send(ask) {
   const id = `send-to-kobo-${Date.now()}`;
   tell(id, "sending", "Sending to your Kobo", ask.title || ask.url);
@@ -166,7 +174,7 @@ function send(ask) {
     if (reply.type !== "done") return;
     finished = true;
     if (reply.outcome === "landed") {
-      tell(id, "landed", "Landed on your Kobo", reply.title);
+      tell(id, "landed", LANDINGS[reply.landing] || "Landed on your Kobo", reply.title);
     } else if (reply.outcome === "waiting") {
       tell(id, "waiting", "Waiting for your Kobo", reply.message);
     } else {

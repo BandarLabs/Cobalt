@@ -27,9 +27,7 @@ struct RootView: View {
             ))
                 .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 280)
         } detail: {
-            // A panel stays open only while the reader it is for has the
-            // app: choosing another reader can take it away.
-            if let app = store.panel, store.link == .connected, store.panelApps.contains(app) {
+            if let app = store.shownPanel {
                 AppPanel(app: app)
                     .navigationSubtitle(store.panelReader ?? "")
             } else {

@@ -495,7 +495,7 @@ struct ReaderPlaceTests {
         await store.refresh()
         let pulled = JobScene.scene(for: store.reader.job!, state: store.state, now: clock.now)
         #expect(pulled.phase == .running)
-        #expect(pulled.pulled.hasPrefix("The reader was disconnected while this was running."))
+        #expect(pulled.pulled.hasPrefix("The reader was unplugged."))
 
         await store.tick()
         let ejected = JobScene.scene(for: store.reader.job!, state: store.state, now: clock.now)
@@ -711,7 +711,7 @@ struct AppsPlaceTests {
         #expect(body["ids"] as? [String] == ["almanac"])
         #expect(store.apps.changed == false)
 
-        await store.removeApp(id: "rss", title: "Feeds")
+        await store.removeApp(id: "rss", title: "Feeds", on: try #require(store.appsPin))
         #expect(store.apps.said == "Feeds is removed. Its data is kept.")
         #expect(store.apps.changed == false)
     }
@@ -793,7 +793,7 @@ struct AppsPlaceTests {
     }
 
     @Test("Removing an app says its data is kept, and removing one that is no longer there says that")
-    func removes() async {
+    func removes() async throws {
         let board = Board([
             "GET /api/state": .json(200, withCobalt),
             "GET /api/apps": .json(200, installed),
@@ -806,17 +806,80 @@ struct AppsPlaceTests {
         await store.start()
         await store.loadApps()
         let feeds = store.shelf.installed[0].app
+        let pin = try #require(store.appsPin)
         board["GET /api/apps"] = .json(200, #"{"apps": []}"#)
-        await store.removeApp(id: feeds.id, title: feeds.title)
+        await store.removeApp(id: feeds.id, title: feeds.title, on: pin)
         #expect(store.apps.said == "Feeds is removed. Its data is kept.")
         #expect(store.apps.changed)
         #expect(store.shelf.installed.isEmpty)
         #expect(store.apps.removing == nil)
 
         board["POST /api/apps/remove"] = .json(404, refusal("not_found", "Feeds is not installed on this reader."))
-        await store.removeApp(id: feeds.id, title: feeds.title)
+        await store.removeApp(id: feeds.id, title: feeds.title, on: pin)
         #expect(store.apps.refusal?.kind == .notFound)
         #expect(store.apps.refusal?.sentence == "Feeds is not installed on this reader.")
+    }
+
+    @Test("A removal asked about a reader on Wi-Fi is not sent to a reader plugged in while the question was open")
+    func removalStaysWithItsReader() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}]"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null}], "saved": [{"name": "clara", "volume": null}]}"#),
+            "GET /api/apps": .json(200, installed),
+            "POST /api/apps/catalog": .json(200, catalog),
+            "POST /api/apps/remove": .json(200, #"{"apps": [], "removed": {"id": "rss", "title": "Feeds"}}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage, place: .apps)
+        await store.start()
+        await store.lookForSavedReaders()
+        await store.loadApps()
+        // The question opens about the reader on Wi-Fi.
+        let pin = try #require(store.appsPin)
+        #expect(pin.reader == .wifi("clara"))
+        // Another reader is plugged in before the owner answers.
+        board["GET /api/state"] = .json(200, stateJSON(readers: readerJSON(volume: "/Volumes/ReaderB", standing: "current", cobalt: "0.3.37"), more: saved))
+        await store.refresh()
+        #expect(store.appsTarget?.plugged?.volume == "/Volumes/ReaderB")
+        await store.removeApp(id: "rss", title: "Feeds", on: pin)
+        #expect(!stage.asked.contains { $0.path == "/api/apps/remove" })
+        #expect(store.apps.refusal?.sentence == "Nothing was removed: the reader changed while the question was open.")
+        #expect(store.apps.removing == nil)
+        #expect(store.apps.said.isEmpty)
+    }
+
+    @Test("A removal asked about one reader on the cable is not carried out on another that took its volume")
+    func removalRefusesAnotherReaderOnTheSameVolume() async throws {
+        let board = Board([
+            "GET /api/state": .json(200, withCobalt),
+            "GET /api/apps": .json(200, installed),
+            "POST /api/apps/catalog": .json(200, catalog),
+            "POST /api/apps/remove": .json(200, #"{"apps": [], "removed": {"id": "rss", "title": "Feeds"}}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage, place: .apps)
+        await store.start()
+        await store.loadApps()
+        let pin = try #require(store.appsPin)
+        // The first reader is unplugged and a different model mounts under
+        // the same name, as every Kobo does by default.
+        board["GET /api/state"] = .json(200, stateJSON(readers: readerJSON(model: "Kobo Libra 2", standing: "current", cobalt: "0.3.37")))
+        await store.refresh()
+        #expect(store.appsTarget?.plugged?.volume == "/Volumes/KOBOeReader")
+        await store.removeApp(id: "rss", title: "Feeds", on: pin)
+        #expect(!stage.asked.contains { $0.path == "/api/apps/remove" })
+        #expect(store.apps.refusal?.kind == .gone)
+
+        // The first reader plugged back in is the one the question was
+        // about, and the removal goes to it.
+        board["GET /api/state"] = .json(200, withCobalt)
+        await store.refresh()
+        await store.removeApp(id: "rss", title: "Feeds", on: pin)
+        let asked = try #require(stage.asked.first { $0.path == "/api/apps/remove" })
+        #expect(try JSONSerialization.jsonObject(with: asked.body) as? [String: String] == ["volume": "/Volumes/KOBOeReader", "id": "rss"])
     }
 
     @Test("The lists belong to one reader and one Cobalt, and are dropped when either changes")
@@ -840,6 +903,70 @@ struct AppsPlaceTests {
         #expect(store.apps.key == "")
         // What was typed in the search field is the owner's and is kept.
         #expect(store.apps.query == "feed")
+    }
+
+    @Test("Going to a place from a menu or a shortcut puts away the app panel that was open over it")
+    func placePutsThePanelAway() async {
+        let stage = StandIn.stage(StandIn.routes(["GET /api/state": .json(200, withCobalt)]))
+        defer { stage.close() }
+        let store = companion(stage, place: .apps)
+        await store.start()
+        store.panel = .frame
+        store.place = .send
+        #expect(store.panel == nil)
+        // Going to the place already behind the panel puts it away too,
+        // since that place is the one the command is about to change.
+        store.panel = .frame
+        store.place = .send
+        #expect(store.panel == nil)
+        store.panel = .frame
+        store.open(errand: .update)
+        #expect(store.panel == nil)
+        #expect(store.place == .reader)
+    }
+
+    @Test("Installing and removing an app over Wi-Fi keeps the sidebar's panels in step with the reader")
+    func panelsFollowAppChanges() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "AppsPlaceTests.\(UUID().uuidString)"))
+        let kept = PanelMemory.defaults
+        PanelMemory.defaults = defaults
+        defer { PanelMemory.defaults = kept }
+        // A reader name no other test uses: the memory is one global store,
+        // and other Apps tests running alongside record their own reader's apps.
+        let saved = #""saved": [{"name": "clara-panels", "volume": null}]"#
+        let frame = #"{"apps": [{"id": "frame", "title": "Frame", "summary": "Shows photos.", "version": "1.0.0", "installed_version": "1.0.0"}]}"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara-panels", "address": "192.168.1.23", "moved_from": null}], "saved": [{"name": "clara-panels", "volume": null}]}"#),
+            "GET /api/apps": .json(200, frame),
+            "POST /api/apps/catalog": .json(200, catalog),
+            "POST /api/apps/remove": .json(200, #"{"apps": [], "removed": {"id": "frame", "title": "Frame"}}"#),
+            "POST /api/apps/install": .json(200, #"{"job": 12}"#),
+            "GET /api/job": .json(200, jobJSON(id: 12, title: "Installing an app", running: false, ok: "true", text: "Installed Frame 1.0.0.\n", next: 24, volume: nil)),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage, place: .apps)
+        await store.start()
+        await store.lookForSavedReaders()
+        await store.loadApps()
+        #expect(store.panels.reader == "clara-panels")
+        #expect(store.panelApps == [.frame])
+        store.panel = .frame
+        #expect(store.shownPanel == .frame)
+
+        board["GET /api/apps"] = .json(200, #"{"apps": []}"#)
+        await store.removeApp(id: "frame", title: "Frame", on: try #require(store.appsPin))
+        #expect(store.panelApps.isEmpty)
+        #expect(store.shownPanel == nil)
+        // What the sidebar shows for a reader asleep later is the list as
+        // it stands after the removal.
+        #expect(PanelMemory.apps(of: "clara-panels")?.apps == [])
+
+        board["GET /api/apps"] = .json(200, frame)
+        await store.installApps(["frame"])
+        #expect(store.panelApps == [.frame])
+        #expect(PanelMemory.apps(of: "clara-panels")?.apps == ["frame"])
     }
 }
 
@@ -1574,4 +1701,18 @@ struct FirstRunTests {
         #expect(FirstRun.onTheReader(menuCorner: "top left")[2] == "Open the menu at the top left of its screen and choose Cobalt.")
         #expect(FirstRun.onTheReader(menuCorner: nil)[2].contains("bottom right"))
     }
+}
+
+@Test("An app install sent over Wi-Fi never says the reader was unplugged, and one over a cable does once its reader is gone")
+func wifiInstallIsNeverUnplugged() throws {
+    let decode = { (json: String) in try JSONDecoder().decode(ServerState.self, from: Data(json.utf8)) }
+    let nothingPlugged = try decode(stateJSON())
+    let plugged = try decode(stateJSON(readers: readerJSON()))
+    let overWifi = FollowedJob(id: 1, kind: .reader, title: "Installing an app", volume: nil, began: Date())
+    let overCable = FollowedJob(id: 2, kind: .reader, title: "Installing an app", volume: "/Volumes/KOBOeReader", began: Date())
+    #expect(!overWifi.readerPulled(in: nothingPlugged))
+    #expect(!overWifi.readerPulled(in: plugged))
+    #expect(!overCable.readerPulled(in: plugged))
+    #expect(overCable.readerPulled(in: nothingPlugged))
+    #expect(!overCable.readerPulled(in: nil))
 }

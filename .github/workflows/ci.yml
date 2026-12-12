@@ -5,11 +5,20 @@ name: CI
 # simulator shards and release builds for one answer. A push runs this only
 # on the two channel branches and on tags, where there is no pull request to
 # run it; everything else is checked through its pull request.
+#
+# There are two depths of run. A merge group, a push and a tag check
+# everything. A pull request checks only what its changes can affect, and
+# only while something else checks everything before it reaches beta: a
+# merge queue on beta, whose merge_group run is the full check every change
+# meets before it merges. While beta has no merge queue, its pull requests
+# are checked in full as before. scripts/ci-plan.py decides, and writes what
+# it chose and why into the plan job's summary.
 on:
   push:
     branches: [main, beta]
     tags: ["**"]
   pull_request:
+  merge_group:
 
 # A newer push to a pull request makes the run on the older commit an answer
 # nobody is waiting for, so it is stopped. A channel branch keeps every run:
@@ -18,7 +27,8 @@ on:
 # that share a group are not only cancelled while running: a run still
 # waiting is dropped when a newer one joins, whatever cancel-in-progress
 # says. So a push gets a group of its own, and only a pull request's runs
-# share one.
+# share one. A merge group gets its own too: the queue cancels a group it
+# no longer needs by itself.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -27,9 +37,144 @@ permissions:
   contents: read
   actions: read
 
+env:
+  # The screen and golden tests render whole app screens, and unoptimised
+  # code spent most of the hour this workflow took doing it: one app's
+  # tests ran in 91 s at opt-level 0 and in 6 s at opt-level 1, and the
+  # whole workspace's in under three minutes instead of thirty-seven. The
+  # dependencies are optimised too: leaving them at opt-level 0 made the
+  # tests slower than the compile time it saved. Optimising only the text
+  # crates in the workspace profile was measured as well: the test build was
+  # three times quicker but the tests took six to eleven minutes, and the
+  # test job as a whole was slower. Debug assertions and
+  # overflow checks are separate settings from the optimisation level and
+  # are kept on by name, so every assertion a test relies on still runs.
+  # The release profile is untouched.
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+  CARGO_PROFILE_DEV_DEBUG_ASSERTIONS: "true"
+  CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
+  CARGO_PROFILE_DEV_OVERFLOW_CHECKS: "true"
+  CARGO_PROFILE_TEST_OVERFLOW_CHECKS: "true"
+  # No debug information: it made the test build two minutes slower and the
+  # build cache larger, and a failing assertion still names its file and
+  # line, which the panic message carries without it.
+  CARGO_PROFILE_DEV_DEBUG: "false"
+  CARGO_PROFILE_TEST_DEBUG: "false"
+  # Every CI build starts from a fresh checkout, so incremental state is
+  # only extra bytes to write and to cache.
+  CARGO_INCREMENTAL: "0"
+
 jobs:
-  host:
+  plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      rust: ${{ steps.plan.outputs.rust }}
+      test_args: ${{ steps.plan.outputs.test_args }}
+      device_check: ${{ steps.plan.outputs.device_check }}
+      runtime_link: ${{ steps.plan.outputs.runtime_link }}
+      device_emulated: ${{ steps.plan.outputs.device_emulated }}
+      app_check: ${{ steps.plan.outputs.app_check }}
+      simulator: ${{ steps.plan.outputs.simulator }}
+      importer: ${{ steps.plan.outputs.importer }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      # A pull request is checked out as the merge of its head into the base,
+      # so the merge's first parent is the base as it is now and the
+      # difference between the two is exactly what merging would change.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.85.1
+      - name: Test the plan
+        run: python3 -B -m unittest discover -s scripts -p 'test_ci_plan.py'
+      # The plan narrows a pull request into beta only when beta's rules
+      # include a merge queue. An answer that cannot be read counts as no
+      # queue, which plans the pull request in full.
+      - name: Ask whether beta has a merge queue
+        id: queue
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          state=unknown
+          if types="$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/${BASE_REF}" --jq '.[].type')"; then
+            state=off
+            if printf '%s\n' "$types" | grep -qx merge_queue; then
+              state=on
+            fi
+          fi
+          echo "Merge queue on ${BASE_REF}: $state"
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      - name: Plan this run
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          QUEUE: ${{ steps.queue.outputs.state || 'unknown' }}
+        run: |
+          base=""
+          if [ "$EVENT" = pull_request ]; then
+            base="$(git rev-parse HEAD^1)"
+          fi
+          python3 -B scripts/ci-plan.py --event "$EVENT" --base-ref "$BASE_REF" \
+            --base-sha "$base" --merge-queue "$QUEUE"
+
+  # The host check is three jobs, so the tests and the lints run beside each
+  # other, and `host` is the one that says whether they all passed: it is
+  # the name branch protection requires.
+  host-checks:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: 1.85.1
+          components: clippy, rustfmt
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - run: cargo fmt --all -- --check
+      - name: Test the POSIX host installer
+        run: |
+          sh -n install.sh docs/install.sh tools/installer-test.sh tools/build-host-release.sh tools/build-macos-shell.sh
+          tools/installer-test.sh
+      - run: node --test tools/*.test.mjs
+      - name: Require current generated app pages
+        run: |
+          node tools/generate-app-pages.mjs
+          git diff --exit-code -- docs/apps docs/guides docs/sitemap.xml docs/index.html README.md
+          test -z "$(git status --porcelain --untracked-files=all -- docs/apps docs/guides docs/sitemap.xml docs/index.html README.md)"
+      # Only a push to a channel branch writes the build cache, so the cache
+      # holds one copy per job instead of one per pull request, and stays
+      # inside the repository's limit. Pull requests and merge groups read it.
+      # It holds compiled dependencies only, never this workspace's own
+      # crates, so what a run tests is always built from its own checkout.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: needs.plan.outputs.rust == 'true'
+        with:
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+      - name: Lint
+        if: needs.plan.outputs.rust == 'true'
+        env:
+          TEST_ARGS: ${{ needs.plan.outputs.test_args }}
+        run: |
+          # The list is one word per package or app, split on purpose.
+          # shellcheck disable=SC2086
+          cargo clippy --locked $TEST_ARGS --all-targets --all-features -- -D warnings
+
+  host-tests:
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,44 +188,95 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.85.1
-          components: clippy, rustfmt
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .node-version
+      # Every package install here retries a mirror that drops the
+      # connection and gives up after ten minutes, a few times what one
+      # takes, rather than holding the job until GitHub's six-hour limit.
       - name: Install the ARM cross-compiler the packaging tests look for
-        run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
-      - run: cargo fmt --all -- --check
-      - name: Test the POSIX host installer
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes gcc-arm-linux-gnueabihf
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+      # Still cargo test, one binary after another. Running each test in a
+      # process of its own made two tests fail that pass when the tests
+      # around them have run first in the same process, and at opt-level 1
+      # the whole run takes under three minutes either way.
+      - name: Test
+        env:
+          TEST_ARGS: ${{ needs.plan.outputs.test_args }}
         run: |
-          sh -n install.sh docs/install.sh tools/installer-test.sh tools/build-host-release.sh tools/build-macos-shell.sh
-          tools/installer-test.sh
-      - run: node --test tools/*.test.mjs
-      - name: Require current generated app pages
+          # The list is one word per package, split on purpose.
+          # shellcheck disable=SC2086
+          cargo test --locked $TEST_ARGS --all-targets --all-features
+
+  host:
+    needs: [plan, host-checks, host-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the plan, the lints and every test share to have passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        # A job the plan left out reports as skipped, which is a pass. One
+        # that failed or was cancelled is not, and nothing is a pass when the
+        # plan itself did not succeed, since then nothing was run.
         run: |
-          node tools/generate-app-pages.mjs
-          git diff --exit-code -- docs/apps docs/guides docs/sitemap.xml docs/index.html README.md
-          test -z "$(git status --porcelain --untracked-files=all -- docs/apps docs/guides docs/sitemap.xml docs/index.html README.md)"
-      - run: cargo test --workspace --all-targets --all-features --locked
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+          printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          printf '%s' "$NEEDS" | jq -e 'to_entries
+            | all(.value.result == "success" or (.value.result == "skipped" and .key != "plan"))' >/dev/null
 
   simulator:
+    needs: plan
+    if: needs.plan.outputs.simulator != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Every route of every app is more than one runner can drive in half an
-    # hour, so the sweep is split three ways and the slices run at once.
+    # hour, so a full run splits the sweep, balanced by how long each app's
+    # routes took (scripts/ci-sim-seconds.json), and the slices run at once.
+    # A pull request drives only the apps its changes reach, or every app
+    # when it changes the simulator or the companion that drives it.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        apps: ${{ fromJSON(needs.plan.outputs.simulator) }}
+    name: simulator (${{ strategy.job-index }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.85.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
       - name: Test simulator runner failure and cleanup behavior
         run: python3 -B -m unittest discover -s scripts -p 'test_check_apps_sim.py'
-      - name: Launch every catalog app and run every committed route
-        run: python3 scripts/check-apps-sim.py --all-routes --shard ${{ matrix.shard }}/3 --out target/sim-check
+      # `kobo dev` builds an app before it shows a first screen, and the
+      # sweep allows five minutes for that screen. The first app in a slice
+      # also builds the workspace crates every app shares, which on a busy
+      # runner took longer than that and failed an app that was fine. The
+      # same build, run from the app's directory as `kobo dev` runs it,
+      # happens here first, so the sweep times the app and not the compiler.
+      - name: Build the apps before the sweep times them
+        env:
+          APPS: ${{ matrix.apps }}
+        run: |
+          set -eu
+          for app in $APPS; do
+            directory="apps/$app"
+            [ -d "$directory" ] || directory="examples/$app"
+            (cd "$directory" && cargo build --locked)
+          done
+      - name: Launch the apps and run every committed route
+        env:
+          APPS: ${{ matrix.apps }}
+        run: |
+          # The list is one word per package or app, split on purpose.
+          # shellcheck disable=SC2086
+          python3 scripts/check-apps-sim.py --all-routes --out target/sim-check $APPS
       - name: Record simulator results
         if: always()
         run: |
@@ -107,12 +303,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: simulator-${{ github.sha }}-${{ matrix.shard }}
+          name: simulator-${{ github.sha }}-${{ strategy.job-index }}
           path: target/sim-check
           retention-days: 7
           if-no-files-found: warn
 
   flashcards-importer:
+    needs: plan
+    if: needs.plan.outputs.importer == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # rust-toolchain.toml at the root names the device compiler; the importer
@@ -125,7 +323,8 @@ jobs:
         with:
           toolchain: 1.88.0
       - name: Install importer build prerequisites
-        run: sudo apt-get update && sudo apt-get install --yes protobuf-compiler libclang-dev pkg-config
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes protobuf-compiler libclang-dev pkg-config
       - name: Test the standalone importer with its own lockfile
         run: cargo test --locked --manifest-path crates/kobo-flashcards-import/Cargo.toml
 
@@ -138,6 +337,8 @@ jobs:
     # the matrix lives in docs/WINDOWS.md. Any test that cannot run under
     # emulation gets an explicit named cfg skip with its reason, never a
     # silent drop.
+    needs: plan
+    if: needs.plan.outputs.device_emulated == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -147,72 +348,15 @@ jobs:
           toolchain: 1.85.1
           targets: armv7-unknown-linux-musleabihf
       - name: Install qemu-arm user-mode emulation
-        run: sudo apt-get update && sudo apt-get install --yes qemu-user
-      # A run that fetched the pinned Zig archive leaves it in the Actions
-      # cache, so a later run does not depend on the mirrors answering. All
-      # three timed out together twice on 2026-11-24 and failed beta. The
-      # restored copy is held to the same digest as a download.
-      - name: Restore the pinned Zig archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes qemu-user
+      # The same pinned Zig musl cross-compiler device-check uses; see the
+      # action for why the device C cannot come from the armhf glibc
+      # toolchain.
+      - uses: ./.github/actions/device-cc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: /tmp/zig.tar.xz
-          key: zig-x86_64-linux-0.16.0-70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
-      # The same pinned Zig musl cross-compiler device-build uses; see that
-      # job for why the device C cannot come from the armhf glibc toolchain.
-      - name: Install the musl cross-compiler the device C needs
-        run: |
-          set -eu
-          zig_downloaded=false
-          if [ -f /tmp/zig.tar.xz ] \
-            && echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" \
-              | sha256sum -c -; then
-            zig_downloaded=true
-          fi
-          for zig_url in \
-            'https://pkg.hexops.org/zig/zig-x86_64-linux-0.16.0.tar.xz?source=cobalt-ci' \
-            'https://ziglang.freetls.fastly.net/zig-x86_64-linux-0.16.0.tar.xz?source=cobalt-ci' \
-            'https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz'; do
-            if [ "$zig_downloaded" = true ]; then
-              break
-            fi
-            if curl -fL --connect-timeout 15 --max-time 120 \
-              --speed-limit 1024 --speed-time 20 -o /tmp/zig.tar.xz "$zig_url" \
-              && echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" \
-                | sha256sum -c -; then
-              zig_downloaded=true
-              break
-            fi
-            echo "::warning::Could not obtain the pinned Zig archive from $zig_url"
-          done
-          if [ "$zig_downloaded" != true ]; then
-            echo "No source supplied the pinned Zig archive" >&2
-            exit 1
-          fi
-          sudo tar -xJf /tmp/zig.tar.xz -C /opt
-          sudo tee /usr/local/bin/armv7-musl-cc >/dev/null <<'CC'
-          #!/bin/sh
-          # cc-rs passes --target=armv7-unknown-linux-musleabihf. Zig spells the
-          # same machine arm-linux-musleabihf and refuses "armv7", so the triple
-          # comes from here and the one we are handed is dropped.
-          zig=/opt/zig-x86_64-linux-0.16.0/zig
-          count=$#
-          index=0
-          while [ "$index" -lt "$count" ]; do
-            argument="$1"
-            shift
-            case "$argument" in
-              --target=*) ;;
-              *) set -- "$@" "$argument" ;;
-            esac
-            index=$((index + 1))
-          done
-          # Zig instruments with UBSan by default and does not link its runtime,
-          # so sqlite3.c ends up referencing __ubsan_handle_* that nothing
-          # defines. The device build is not a sanitiser run.
-          exec "$zig" cc -target arm-linux-musleabihf -fno-sanitize=undefined "$@"
-          CC
-          sudo chmod +x /usr/local/bin/armv7-musl-cc
-          armv7-musl-cc --version
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
       - name: Test the device-side suites under qemu-arm
         run: >-
           cargo test --locked --target armv7-unknown-linux-musleabihf
@@ -258,8 +402,20 @@ jobs:
         env:
           CC_armv7_unknown_linux_musleabihf: armv7-musl-cc
 
-  device-build:
+  # The device check is split the same way as the host one: the compile and
+  # link checks and the version gate in one job, the Store apps' release
+  # builds in another, sharded in a full run, and `device-build` saying
+  # whether they all passed.
+  device-check:
+    needs: plan
+    if: needs.plan.outputs.device_check == 'true' || needs.plan.outputs.app_check != '[]'
+    # This job runs no tests: it checks, links and builds for the device in
+    # release, and runs the companion only to drive those builds. Its debug
+    # builds gain nothing from optimisation and would only compile slower.
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -272,90 +428,27 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Install the ring C cross-compiler
-        run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
-      # A run that fetched the pinned Zig archive leaves it in the Actions
-      # cache, so a later run does not depend on the mirrors answering. All
-      # three timed out together twice on 2026-11-24 and failed beta. The
-      # restored copy is held to the same digest as a download.
-      - name: Restore the pinned Zig archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes gcc-arm-linux-gnueabihf
+      - uses: ./.github/actions/device-cc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: /tmp/zig.tar.xz
-          key: zig-x86_64-linux-0.16.0-70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
-      # The device target is musl, but the C in the dependency tree was being
-      # compiled by the glibc armhf cross-compiler. Ubuntu's armhf toolchain
-      # now defaults to 64-bit time_t, so SQLite's calls to stat, fcntl and
-      # nanosleep emit glibc's __stat64_time64 and friends, which musl has
-      # never defined. Nothing noticed while only ring compiled C, because it
-      # calls none of them. Zig ships musl headers for every target it emits,
-      # so it is the cross-compiler for the device rather than a fourth apt
-      # package pretending musl and glibc are interchangeable.
-      - name: Install the musl cross-compiler the device C needs
-        run: |
-          set -eu
-          # Community mirrors listed at https://ziglang.org/download/community-mirrors.txt.
-          # Every source must match the same reviewed digest before extraction.
-          # Bound each attempt: ziglang.org has stalled indefinitely on CI runners.
-          zig_downloaded=false
-          if [ -f /tmp/zig.tar.xz ] \
-            && echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" \
-              | sha256sum -c -; then
-            zig_downloaded=true
-          fi
-          for zig_url in \
-            'https://pkg.hexops.org/zig/zig-x86_64-linux-0.16.0.tar.xz?source=cobalt-ci' \
-            'https://ziglang.freetls.fastly.net/zig-x86_64-linux-0.16.0.tar.xz?source=cobalt-ci' \
-            'https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz'; do
-            if [ "$zig_downloaded" = true ]; then
-              break
-            fi
-            if curl -fL --connect-timeout 15 --max-time 120 \
-              --speed-limit 1024 --speed-time 20 -o /tmp/zig.tar.xz "$zig_url" \
-              && echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" \
-                | sha256sum -c -; then
-              zig_downloaded=true
-              break
-            fi
-            echo "::warning::Could not obtain the pinned Zig archive from $zig_url"
-          done
-          if [ "$zig_downloaded" != true ]; then
-            echo "No source supplied the pinned Zig archive" >&2
-            exit 1
-          fi
-          sudo tar -xJf /tmp/zig.tar.xz -C /opt
-          sudo tee /usr/local/bin/armv7-musl-cc >/dev/null <<'CC'
-          #!/bin/sh
-          # cc-rs passes --target=armv7-unknown-linux-musleabihf. Zig spells the
-          # same machine arm-linux-musleabihf and refuses "armv7", so the triple
-          # comes from here and the one we are handed is dropped.
-          zig=/opt/zig-x86_64-linux-0.16.0/zig
-          count=$#
-          index=0
-          while [ "$index" -lt "$count" ]; do
-            argument="$1"
-            shift
-            case "$argument" in
-              --target=*) ;;
-              *) set -- "$@" "$argument" ;;
-            esac
-            index=$((index + 1))
-          done
-          # Zig instruments with UBSan by default and does not link its runtime,
-          # so sqlite3.c ends up referencing __ubsan_handle_* that nothing
-          # defines. The device build is not a sanitiser run.
-          exec "$zig" cc -target arm-linux-musleabihf -fno-sanitize=undefined "$@"
-          CC
-          sudo chmod +x /usr/local/bin/armv7-musl-cc
-          armv7-musl-cc --version
-
-      - run: cargo check --workspace --all-features --target armv7-unknown-linux-musleabihf
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+      - name: Check the workspace for the device
+        if: needs.plan.outputs.device_check == 'true'
         env:
           CC_armv7_unknown_linux_musleabihf: armv7-musl-cc
+          TEST_ARGS: ${{ needs.plan.outputs.test_args }}
+        run: |
+          # The list is one word per package or app, split on purpose.
+          # shellcheck disable=SC2086
+          cargo check $TEST_ARGS --all-features --target armv7-unknown-linux-musleabihf
       # A check never links, so an undefined symbol in a C dependency reaches
       # the release job unopposed. That is how bundled SQLite's glibc time64
       # aliases got as far as cutting a tag. The runtime is the binary that
       # links the most C, so it is the one worth building here.
       - name: Link the runtime for the device
+        if: needs.plan.outputs.runtime_link == 'true'
         run: cargo build --locked -p kobod --target armv7-unknown-linux-musleabihf
         env:
           CC_armv7_unknown_linux_musleabihf: armv7-musl-cc
@@ -363,10 +456,6 @@ jobs:
       # registry has to be collected before anything can check it. Reading
       # apps/catalog.json directly would check the empty base and pass.
       - run: node tools/collect-app-registry.mjs --out generated-app-registry.json
-      - run: cargo run --locked -p kobo-cli -- app-check --registry generated-app-registry.json
-        env:
-          CC_armv7_unknown_linux_musleabihf: armv7-musl-cc
-          CFLAGS_armv7_unknown_linux_musleabihf: -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
       - name: Require versions for changed app packages
         # This workflow runs on every push, tags included, and a tag belongs to
         # no app catalog channel. The gate is about what a merge will publish,
@@ -463,38 +552,99 @@ jobs:
             --published-catalog "published-state/$catalog_name" \
             --base "$published_sha"
 
-  host-release-build:
+  app-check:
+    needs: plan
+    if: needs.plan.outputs.app_check != '[]'
+    # This job runs no tests: it checks, links and builds for the device in
+    # release, and runs the companion only to drive those builds. Its debug
+    # builds gain nothing from optimisation and would only compile slower.
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Each Store app is built for the device on its own, as it is published,
+    # so one app's dependencies cannot lend another a feature it forgot to
+    # ask for. That is about ten seconds of single-threaded release linking
+    # per app, so a full run spreads the apps over several runners.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: macos-x86_64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
-            cc: ""
-          - platform: macos-arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-            cc: ""
-          - platform: linux-x86_64
-            runner: ubuntu-22.04
-            target: x86_64-unknown-linux-musl
-            cc: musl-gcc
-          - platform: linux-arm64
-            runner: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-musl
-            cc: musl-gcc
-    runs-on: ${{ matrix.runner }}
+        packages: ${{ fromJSON(needs.plan.outputs.app_check) }}
+    name: app-check (${{ strategy.job-index }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.85.1
+          targets: armv7-unknown-linux-musleabihf
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Install the ring C cross-compiler
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes gcc-arm-linux-gnueabihf
+      - uses: ./.github/actions/device-cc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
+      - run: node tools/collect-app-registry.mjs --out generated-app-registry.json
+      - name: Build each app as it is published
+        env:
+          CC_armv7_unknown_linux_musleabihf: armv7-musl-cc
+          CFLAGS_armv7_unknown_linux_musleabihf: -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          set -eu
+          cargo build --locked -p kobo-cli
+          for package in $PACKAGES; do
+            target/debug/kobo app-check --registry generated-app-registry.json --package "$package"
+          done
+
+  device-build:
+    needs: [plan, device-check, app-check]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the plan, the device checks and every app build to have passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        # As in the host job: skipped by the plan passes, anything else does not.
+        run: |
+          printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          printf '%s' "$NEEDS" | jq -e 'to_entries
+            | all(.value.result == "success" or (.value.result == "skipped" and .key != "plan"))' >/dev/null
+
+  host-release-build:
+    needs: plan
+    if: needs.plan.outputs.release != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.release) }}
+    name: host-release-build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    # The slowest leg, the Intel Mac, has taken up to sixteen minutes. Without
+    # a limit a stuck runner holds the run for six hours.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        if: matrix.cargo
+        with:
+          toolchain: 1.85.1
           targets: ${{ matrix.target }},armv7-unknown-linux-musleabihf
       - name: Install Linux host tools
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+        if: matrix.cargo && runner.os == 'Linux'
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes musl-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.cargo
+        with:
+          key: ${{ matrix.platform }}
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/main') }}
       - name: Build release host binary
+        if: matrix.cargo
         env:
           CC_x86_64_unknown_linux_musl: ${{ matrix.cc }}
           CC_aarch64_unknown_linux_musl: ${{ matrix.cc }}
@@ -509,15 +659,45 @@ jobs:
           test -x "target/${{ matrix.target }}/release/kobo-sidekickd"
           echo "built ${{ matrix.platform }}"
       # The Mac app is a Swift package that nothing else compiles or tests,
-      # so both happen here on both Mac runners or it would only be found
-      # broken by whoever next built a release.
+      # so both happen here on both Mac runners in a full run, and on one
+      # when a pull request changes it, or it would only be found broken by
+      # whoever next built a release.
       - name: Build the Cobalt app and run its tests
-        if: runner.os == 'macOS'
+        if: matrix.mac_app
         run: |
           swift test --package-path desktop/macos
           tools/build-macos-shell.sh
           test -x target/macos-shell/Cobalt.app/Contents/MacOS/Cobalt
           codesign --verify --strict target/macos-shell/Cobalt.app
+
+  # The one name that covers every job in this workflow, for a branch rule
+  # or merge queue that should wait on all of it, as the beta release does.
+  ci-passed:
+    needs:
+      - plan
+      - host
+      - host-checks
+      - host-tests
+      - simulator
+      - flashcards-importer
+      - device-emulated
+      - device-check
+      - app-check
+      - device-build
+      - host-release-build
+      - advisories
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job in this run to have passed or been left out by the plan
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        # As in the host job: skipped by the plan passes, anything else does not.
+        run: |
+          printf '%s' "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          printf '%s' "$NEEDS" | jq -e 'to_entries
+            | all(.value.result == "success" or (.value.result == "skipped" and .key != "plan"))' >/dev/null
 
   advisories:
     runs-on: ubuntu-latest
@@ -539,7 +719,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
           toolchain: 1.88.0
+      # Building cargo-audit took most of this job's three minutes, and every
+      # run built the same version with the same compiler. The binary is kept
+      # in the Actions cache under both, so a change to either builds it again.
+      - name: Restore cargo-audit
+        id: cargo-audit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.22.2-rust-1.88.0-${{ runner.os }}-${{ runner.arch }}
       - name: Install cargo-audit
+        if: steps.cargo-audit.outputs.cache-hit != 'true'
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Audit dependencies
         run: |
