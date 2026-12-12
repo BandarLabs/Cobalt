@@ -22,6 +22,8 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    # The wait for CI below gives up after 45 minutes on its own.
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
       publish: ${{ steps.release.outputs.publish }}
@@ -230,6 +232,9 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    # Six to nine minutes when it works; see the host job for why every job
+    # here has a limit.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
@@ -237,7 +242,8 @@ jobs:
           toolchain: 1.85.1
           targets: armv7-unknown-linux-musleabihf
       - name: Install the ARM cross-compiler
-        run: sudo apt-get update && sudo apt-get install --yes gcc-arm-linux-gnueabihf
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes gcc-arm-linux-gnueabihf
       # A run that fetched the pinned Zig archive leaves it in the Actions
       # cache, so a later run does not depend on the mirrors answering. All
       # three timed out together twice on 2026-11-24 and failed beta. The
@@ -378,6 +384,10 @@ jobs:
             exe: ".exe"
             importer: "no"
     runs-on: ${{ matrix.runner }}
+    # The slowest leg, the Intel Mac, takes about twenty minutes. With no
+    # limit, the 0.3.70 publication sat 65 minutes in one install step and
+    # could have held the release for GitHub's six hours.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The ARM target is for the reader doctor the host command carries.
@@ -391,7 +401,8 @@ jobs:
           targets: ${{ matrix.helper-target }}
       - name: Install Linux host build tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes musl-tools libclang-dev pkg-config
+        timeout-minutes: 10
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install --yes musl-tools libclang-dev pkg-config
       # The Macs used to install Homebrew's LLVM here for its libclang, which
       # nothing in the importer's lockfile reads: it has no bindgen or
       # clang-sys. Homebrew stopped publishing Intel Mac bottles, so on the
@@ -531,6 +542,7 @@ jobs:
     needs: [prepare, device, host]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
       # To ask for the site build below. A release made with the workflow
