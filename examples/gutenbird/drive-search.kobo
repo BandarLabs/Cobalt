@@ -1,4 +1,8 @@
-# sweep: needs https://www.gutenberg.org/ebooks.opds/
+# sweep: skip needs https://www.gutenberg.org/ebooks.opds/
+# Paused in December 2026: Gutenberg's search now answers with a link to
+# each book rather than the book, and a search of every catalog keeps only
+# books, so Gutenberg adds nothing to it. Take `skip` off again with the
+# change that lets that search show those links.
 # Live like the main route: searching every catalog, the recent searches,
 # and connecting a catalog of your own.
 tap Back

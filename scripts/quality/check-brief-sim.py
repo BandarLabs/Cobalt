@@ -224,7 +224,7 @@ def main():
 
                 drive('tap-id refresh')
                 fetched = capture('02-fetched')
-                assert 'as of today, 18:30' in words(fetched), words(fetched)
+                assert 'as of 2026-11-01 18:30' in words(fetched), words(fetched)
                 assert 'UTC' not in words(fetched), words(fetched)
                 assert 'Top stories' in words(fetched), words(fetched)
                 assert requests.count('/v0/topstories.json') == 1, requests
@@ -257,7 +257,7 @@ def main():
                 address = start(offline=True)
                 drive('wait-for-id refresh')
                 offline = capture('05-offline-brief')
-                assert 'as of today, 18:30' in words(offline), words(offline)
+                assert 'as of 2026-11-01 18:30' in words(offline), words(offline)
                 drive('tap Story 2')
                 saved = capture('06-offline-story', picture=True)
                 assert 'the bridge before the town wakes' in words(saved), words(saved)
@@ -279,10 +279,10 @@ def main():
                 # enough to fetch a new one.
                 stop()
                 address = start(later=SEVEN_HOURS)
-                drive('wait-for-id refresh', 'wait-for as of today, 01:30')
+                drive('wait-for-id refresh', 'wait-for as of 2026-11-02 01:30')
                 stale = capture('08-refreshed-when-stale')
                 assert requests.count('/v0/topstories.json') == 2, requests
-                assert 'as of today, 01:30' in words(stale), words(stale)
+                assert 'as of 2026-11-02 01:30' in words(stale), words(stale)
                 checks.append('a brief more than six hours old refreshes itself when opened')
 
                 # The morning wake the brief asked for refreshes it with nobody

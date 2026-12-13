@@ -385,11 +385,6 @@ impl App {
         if self.address.is_empty() {
             return "Not paired with a computer yet.".to_owned();
         }
-        // A past confirmation is still on disk when a computer rejects a
-        // rotated code. Keep the address visible without claiming success.
-        if self.trouble == Some(Trouble::Refused) {
-            return format!("Computer: {}", self.address);
-        }
         if !self.confirmed {
             return format!("Pairing with {} · Not confirmed yet", self.address);
         }
@@ -1796,18 +1791,6 @@ mod tests {
         }
         // A pairing problem is never blamed on the network or the address.
         assert!(!seen[0].contains("Wi-Fi") && !seen[0].contains("not answering"));
-    }
-
-    #[test]
-    fn a_rejected_code_no_longer_shows_paired_on_a_previously_confirmed_deck() {
-        let (mut runner, _) = paired();
-        runner.action(action_id("retry"));
-        let task = in_flight(&runner).unwrap();
-        runner.task_outcome(task, TaskOutcome::Failed(TaskError::Unauthorized));
-        let drawn = format!("{:?}", runner.app().screen(&kobo_sdk::Context::default()));
-        assert!(drawn.contains("Computer: 192.168.1.5:8080"), "{drawn}");
-        assert!(drawn.contains("pairing code"), "{drawn}");
-        assert!(!drawn.contains("Paired with"), "{drawn}");
     }
 
     #[test]

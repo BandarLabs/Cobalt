@@ -55,9 +55,7 @@ reader, or `--sim` to try a command on the simulator.
   replaces the old copy. `--replace` makes the library exactly what you sent
   and removes every other score.
 - Each PDF in a folder becomes its own score. Page images directly in a folder
-  become one score named after the folder. If a page cannot be read, the
-  whole score is skipped. Other scores still import on a normal push.
-  With `--replace`, any import failure leaves the library unchanged.
+  become one score named after the folder.
 - A push ends by listing every score now on the reader.
 
 Only send scores you have the right to use.

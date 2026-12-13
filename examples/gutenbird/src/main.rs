@@ -367,8 +367,6 @@ struct StackEntry {
     /// that answers a search run against every catalog at once, so each row
     /// can say where it came from.
     sources: Vec<String>,
-    /// Catalog to follow for each link on a multi-catalog search shelf.
-    navigation_sources: Vec<usize>,
     /// Decoded covers for `feed.publications`, parallel to that list.
     /// Nothing is fetched for a page the reader has not turned to yet.
     covers: Vec<Option<TilePicture>>,
@@ -395,22 +393,6 @@ struct StackEntry {
 }
 
 impl StackEntry {
-    // A regular mixed feed uses navigation for browsing categories. On
-    // search shelves the links are themselves results, often one per book.
-    fn navigation_pages(&self) -> usize {
-        if self.feed.publications.is_empty() || !self.navigation_sources.is_empty() {
-            self.feed.navigation.len().div_ceil(SHELF_PAGE)
-        } else {
-            0
-        }
-    }
-
-    fn first_book(&self) -> Option<usize> {
-        self.page
-            .checked_sub(self.navigation_pages())
-            .map(|page| page * SHELF_PAGE)
-    }
-
     fn fresh(feed: Feed, url: String) -> Self {
         let next = feed
             .next()
@@ -424,7 +406,6 @@ impl StackEntry {
             next,
             page: 0,
             sources: Vec::new(),
-            navigation_sources: Vec::new(),
             covers,
             nav_covers: vec![None; navigation],
             examined: BTreeSet::new(),
@@ -1800,10 +1781,6 @@ impl Gutenbird {
     ) {
         let Ok(mut feed) = kobo_opds::parse(bytes, &base) else {
             context.log(LogLevel::Warn, format!("unreadable answer from {base}"));
-            if matches!(purpose, FeedPurpose::Federated { .. }) {
-                self.advance_federated(context);
-                return;
-            }
             self.problem = Some("That catalog's answer could not be read.".to_owned());
             self.view = View::Shelf;
             return;
@@ -1882,19 +1859,7 @@ impl Gutenbird {
             FeedPurpose::Federated { catalog } => {
                 let name = self.catalogs[catalog].name.clone();
                 if let Some(entry) = self.stack.last_mut() {
-                    let room = MAX_PUBLICATIONS.saturating_sub(
-                        entry.feed.publications.len() + entry.feed.navigation.len(),
-                    );
-                    let links = feed.navigation.len().min(room);
-                    entry
-                        .navigation_sources
-                        .extend(std::iter::repeat_n(catalog, links));
-                    entry
-                        .feed
-                        .navigation
-                        .extend(feed.navigation.into_iter().take(links));
-                    entry.nav_covers.resize(entry.feed.navigation.len(), None);
-                    let room = room - links;
+                    let room = MAX_PUBLICATIONS.saturating_sub(entry.feed.publications.len());
                     let taken: Vec<Publication> =
                         feed.publications.into_iter().take(room).collect();
                     entry.sources.extend(std::iter::repeat_n(name, taken.len()));
@@ -2167,8 +2132,6 @@ impl Gutenbird {
         }
         let Some(catalog) = self.all_queue.pop_front() else {
             self.federating = false;
-            self.want_covers(context);
-            self.hydrate_visible(context);
             self.show(context);
             return;
         };
@@ -2256,10 +2219,10 @@ impl Gutenbird {
         // is still a shelf of things to open, and drawing it as a list while
         // a second list of books sat underneath gave the page two paginations
         // and left the books past the first screenful unreachable.
-        let shown_screen = if let Some(first) = entry.first_book() {
-            self.publication_grid(first, entry, screen)
-        } else {
+        let shown_screen = if entry.feed.publications.is_empty() {
             Self::navigation_grid(entry, &self.nav_letters, screen)
+        } else {
+            self.publication_grid(context, entry, screen)
         };
         Self::paginated(entry, shown_screen)
     }
@@ -2332,10 +2295,11 @@ impl Gutenbird {
 
     fn publication_grid(
         &self,
-        first: usize,
+        _context: &Context,
         entry: &StackEntry,
         screen: ScreenBuilder,
     ) -> ScreenBuilder {
+        let first = entry.page * SHELF_PAGE;
         let tiles = entry
             .feed
             .publications
@@ -3098,9 +3062,7 @@ impl Gutenbird {
         let Some(entry) = self.stack.last() else {
             return;
         };
-        let Some(first) = entry.first_book() else {
-            return;
-        };
+        let first = entry.page * SHELF_PAGE;
         let (cell_width, cell_height) = context.metrics().tile_body(TileShape::Portrait);
         let Ok(cell_width) = u32::try_from(cell_width) else {
             return;
@@ -3918,7 +3880,12 @@ fn outcome_name(outcome: &TaskOutcome) -> String {
 }
 
 fn shelf_pages(entry: &StackEntry) -> usize {
-    (entry.navigation_pages() + entry.feed.publications.len().div_ceil(SHELF_PAGE)).max(1)
+    let shown = if entry.feed.publications.is_empty() {
+        entry.feed.navigation.len()
+    } else {
+        entry.feed.publications.len()
+    };
+    shown.div_ceil(SHELF_PAGE).max(1)
 }
 
 /// The blob name a book is kept under, and the key its reading place is kept
@@ -4976,11 +4943,7 @@ impl KoboApp for Gutenbird {
             for (index, navigation) in entry.feed.navigation.iter().enumerate() {
                 if action == action_id(&format!("nav-{index}")) {
                     let href = navigation.href.clone();
-                    if let Some(&catalog) = entry.navigation_sources.get(index) {
-                        self.spawn_feed(context, href, FeedPurpose::Push { catalog });
-                    } else {
-                        self.follow(context, href);
-                    }
+                    self.follow(context, href);
                     return;
                 }
             }
@@ -6937,39 +6900,6 @@ Please read this before you distribute or use this work.\n";
             entry.next.is_none(),
             "paging followed a host the reader never asked for"
         );
-    }
-
-    #[test]
-    fn every_catalog_keeps_links_and_direct_books_on_reachable_pages() {
-        let mut app = app_with_stack(Feed::default());
-        let mut context = Context::default();
-        for (catalog, answer) in [
-            (
-                0,
-                r#"{"publications":[{"metadata":{"title":"Emma"},"links":[{"rel":"http://opds-spec.org/acquisition/open-access","href":"https://a.example/1.epub","type":"application/epub+zip"}]}]}"#,
-            ),
-            (
-                1,
-                r#"{"navigation":[{"title":"Jane Austen","href":"https://b.example/2"}]}"#,
-            ),
-        ] {
-            app.took_feed(
-                &mut context,
-                answer.as_bytes(),
-                super::FeedPurpose::Federated { catalog },
-                BASE.to_owned(),
-            );
-        }
-        let shelf = app.stack.last().unwrap();
-        assert_eq!(super::shelf_pages(shelf), 2);
-        assert_eq!(shelf.navigation_sources, [1]);
-        assert!(screen_text(&app.shelf_screen(&context))
-            .join(" ")
-            .contains("Jane Austen"));
-        app.stack.last_mut().unwrap().page = 1;
-        assert!(screen_text(&app.shelf_screen(&context))
-            .join(" ")
-            .contains("Emma"));
     }
 
     #[test]

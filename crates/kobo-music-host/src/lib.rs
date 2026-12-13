@@ -333,7 +333,6 @@ pub fn plan(
         .collect();
     let mut scores = Vec::new();
     let mut pages = Vec::new();
-    let mut sent_digests = BTreeSet::new();
     for mut offer in incoming {
         if offer.pages.is_empty() {
             failures.push(ImportFailure {
@@ -347,10 +346,6 @@ pub fn plan(
                 input: offer.title,
                 reason: format!("more than {MAX_PAGES_PER_SCORE} pages"),
             });
-            continue;
-        }
-        // A folder and a named file inside it can refer to the same score.
-        if !sent_digests.insert(offer.digest.clone()) {
             continue;
         }
         if let Some(old) = old_by_digest.get(offer.digest.as_str()) {
@@ -391,14 +386,6 @@ pub fn plan(
         if scores.len() > MAX_SCORES {
             return Err(format!("Music Stand holds at most {MAX_SCORES} scores"));
         }
-    }
-    if replace && !failures.is_empty() {
-        let failed = failures
-            .iter()
-            .map(|failure| format!("{}: {}", failure.input, failure.reason))
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Err(format!("Could not replace the library. No scores changed. Fix these inputs and try again.\n{failed}"));
     }
     if !replace {
         let sent: BTreeSet<&str> = scores.iter().map(|score| score.title.as_str()).collect();
@@ -654,33 +641,6 @@ mod tests {
         assert_eq!(push.removed.len(), 1);
         assert_eq!(push.removed[0].id, "score-a");
         assert!(push.manifest.scores.iter().any(|s| s.title == "Gigue"));
-    }
-
-    #[test]
-    fn replacement_requires_every_score_and_repeat_inputs_only_count_once() {
-        let existing = Manifest {
-            scores: vec![score("score-a", "Prelude", "aaaa-digest-padded")],
-            failures: Vec::new(),
-        };
-        let good = || IncomingScore {
-            title: "Prelude".to_owned(),
-            digest: "aaaa-digest-padded".to_owned(),
-            added: 1,
-            pages: vec![grey_page(10, 10, 1)],
-        };
-        let bad = || ImportFailure {
-            input: "Gigue.pdf".to_owned(),
-            reason: "unreadable".to_owned(),
-        };
-        let error = plan(&existing, vec![good()], vec![bad()], true)
-            .err()
-            .unwrap();
-        assert!(error.contains("Gigue.pdf"));
-        let push = plan(&existing, vec![good(), good()], vec![bad()], false).unwrap();
-        assert_eq!(push.manifest.scores, existing.scores);
-        assert_eq!(push.manifest.failures, [bad()]);
-        assert!(push.pages.is_empty());
-        assert!(push.removed.is_empty());
     }
 
     #[test]

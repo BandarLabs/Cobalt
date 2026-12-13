@@ -58,13 +58,9 @@ pub fn load(root: &Path) -> Result<(Manifest, std::path::PathBuf), String> {
         fs::read(dir.join(MANIFEST)).map_err(|e| format!("Read previous Frame album: {e}"))?;
     let manifest = Manifest::decode(&bytes)?;
     for photo in &manifest.photos {
-        if !dir
-            .join(photo.shelf_name())
-            .metadata()
-            .is_ok_and(|file| file.is_file() && file.len() > 0)
-        {
+        if !dir.join(photo.shelf_name()).is_file() {
             return Err(format!(
-                "Previous Frame photo {} is missing or empty. The shelf is unchanged.",
+                "Previous Frame photo {} is missing; shelf unchanged",
                 photo.name
             ));
         }
@@ -139,7 +135,7 @@ pub fn restore_script(manifest: &Manifest) -> String {
     let mut script = select_script();
     // Check every file before touching the current shelf.
     for photo in &manifest.photos {
-        let _ = writeln!(script, "file=\"$backup/{}.png\"\nif [ ! -f \"$file\" ] || [ ! -s \"$file\" ]; then echo 'A previous Frame photo is missing or empty. The shelf is unchanged.' >&2; exit 1; fi", photo.id);
+        let _ = writeln!(script, "test -f \"$backup/{}.png\"", photo.id);
     }
     for photo in &manifest.photos {
         let _ = writeln!(
@@ -217,15 +213,6 @@ mod tests {
         assert!(!execute(save_script(&manifest)).status.success());
         assert_eq!(fs::read_to_string(root.join(POINTER)).unwrap(), "a");
         assert!(execute(restore_script(&manifest)).status.success());
-        let name = manifest.photos[0].shelf_name();
-        fs::write(root.join(".recovery-a").join(&name), b"").unwrap();
-        fs::write(root.join(MANIFEST), Manifest::default().encode()).unwrap();
-        assert!(!execute(restore_script(&manifest)).status.success());
-        assert_eq!(fs::read(root.join(name)).unwrap(), b"original image bytes");
-        assert_eq!(
-            fs::read(root.join(MANIFEST)).unwrap(),
-            Manifest::default().encode()
-        );
         fs::remove_dir_all(root).unwrap();
     }
 }

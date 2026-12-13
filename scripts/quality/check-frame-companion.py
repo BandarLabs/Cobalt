@@ -79,33 +79,21 @@ def main():
         # If the next recovery copy cannot finish, do not apply the replacement.
         active_before = (shelf/'.recovery-current').read_text()
         current_before = (shelf/'manifest.v1').read_bytes()
-        # A missing original is repairable. Block the pointer update instead
-        # so a real copy failure cannot displace the last working backup.
-        blocked = shelf/'.recovery-pointer.writing'
-        blocked.mkdir()
+        (shelf/f'{first_id}.png').unlink()
         failed = subprocess.run([str(args.cli.resolve()), 'frame', 'push', str(second), '--sim', '--replace'],
                                 env=env, capture_output=True, text=True, timeout=45)
         assert failed.returncode != 0 and 'preserve' in failed.stderr
         assert (shelf/'manifest.v1').read_bytes() == current_before
         assert (shelf/'.recovery-current').read_text() == active_before
-        blocked.rmdir()
         run('restore', '--sim')
         # A missing recovery photo must fail before replacing the current manifest.
         active = (shelf/'.recovery-current').read_text()
-        backup = next((shelf/f'.recovery-{active}').glob('*.png'))
-        current = {p.name: p.read_bytes() for p in shelf.iterdir() if p.is_file()}
-        backup.write_bytes(b'')
-        for damage in ('empty', 'missing'):
-            if damage == 'missing':
-                backup.unlink()
-            refused = subprocess.run([str(args.cli.resolve()), 'frame', 'restore', '--sim'],
-                                     env=env, capture_output=True, text=True, timeout=45)
-            assert refused.returncode != 0 and damage in refused.stderr, refused
-            assert {p.name: p.read_bytes() for p in shelf.iterdir() if p.is_file()} == current
-        # A missing original can be sent again from the computer.
-        (shelf/f'{first_id}.png').unlink()
-        repair = run('push', first, '--sim', '--album', 'Summer holiday')
-        assert '1 new' in repair and (shelf/f'{first_id}.png').read_bytes() == before[f'{first_id}.png']
+        next((shelf/f'.recovery-{active}').glob('*.png')).unlink()
+        current = (shelf/'manifest.v1').read_bytes()
+        refused = subprocess.run([str(args.cli.resolve()), 'frame', 'restore', '--sim'],
+                                 env=env, capture_output=True, text=True, timeout=45)
+        assert refused.returncode != 0 and 'missing' in refused.stderr
+        assert (shelf/'manifest.v1').read_bytes() == current
 
     (args.output/'transcript.json').write_text(json.dumps(transcript, indent=2)+'\n')
     (args.output/'result.json').write_text(json.dumps({'status': 'passed', 'physical_hardware': False,

@@ -60,29 +60,50 @@ shot hn-article-menu
 tap-id 4294967295
 wait-idle
 expect-missing Front light
-# The story can run to hundreds of pages. The stepper moves by tenths
-# of the article, so the end is always within ten taps.
-tap-id reader-controls
-tap Go to
-wait-for Go to page
-tap-id reader-go-to-more
-tap-id reader-go-to-more
-tap-id reader-go-to-more
-tap-id reader-go-to-more
-tap-id reader-go-to-more
-tap-id reader-go-to-more
-tap-id reader-go-to-more
-tap-id reader-go-to-more
-tap-id reader-go-to-more
-tap-id reader-go-to-more
-tap-id reader-go-to-go
+# Read it to the end. Live articles vary in length, so turn well past it.
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
+page next
 page next
 wait-for This is the end
 clean
 shot hn-article-end
-# Back undoes the page jump before returning to the saved thread.
-tap-id 4294967295
-wait-idle
 tap-id 4294967295
 wait-idle
 wait-for The article is saved on this reader
