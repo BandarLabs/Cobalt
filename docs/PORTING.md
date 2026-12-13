@@ -149,7 +149,7 @@ result: read-only matched
 write blocker: owner-attended display, touch, exit, and recovery evidence is incomplete
 ```
 
-The 4.46.23836 Libra Colour probe reads:
+The 4.46 Libra Colour probe reads:
 
 ```
 profile: libra-colour-390-4.46.23836 (Kobo Libra Colour)

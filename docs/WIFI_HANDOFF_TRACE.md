@@ -6,7 +6,7 @@ does not change an interface, send a signal, call WMT, control `dhcpcd`, or use
 a mutating `wpa_cli` command.
 
 The first attended target is the Clara BW N365 (device code 391), firmware
-4.45.23697, kernel 4.9.77, with the MT8110 radio. Do not use the procedure as an
+4.45, kernel 4.9.77, with the MT8110 radio. Do not use the procedure as an
 unattended or routine installed-device mode.
 
 ## Build and install the attended branch

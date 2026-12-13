@@ -327,7 +327,7 @@ How the reader is reached, and who else can reach it:
   computer's key there is no proof a key works. That leaves the firmware's
   password login as it shipped.
 - The archive also carries the firmware's empty first-login marker,
-  `/.login_pass_set`. Without it some firmware (a Libra Colour on 4.45.23697)
+  `/.login_pass_set`. Without it some firmware (a Libra Colour on 4.45)
   runs an interactive `passwd` on the first login, which swallows the script a
   computer command sends.
 
@@ -388,12 +388,12 @@ firmware ships one, switched off, gated on the name of a file on the book
 partition: `.kobo/ssh-disabled`. Renaming it to `ssh-enabled` is the firmware's
 documented mechanism, and the file says so in its own text. Renaming it back
 is the whole of the uninstall. This was found on a factory-reset Clara BW
-running 4.45.23697, and it replaces the worse answer that came before it:
+running 4.45, and it replaces the worse answer that came before it:
 `EnableDebugServices=true`, which brings up telnet and FTP as root **with no
 password at all** and still does not give you `kobo deploy`.
 
 > [!NOTE]
-> Which firmware first shipped the toggle may depend on the model: a Libra 2 on 4.38.23697 ships `.kobo/ssh-disabled`, and renaming it brings up a working OpenSSH. If your firmware lacks the toggle, install an SSH server yourself and copy your public key (`~/.ssh/kobo_cobalt.pub`) into root's `authorized_keys`. On readers whose `/etc/passwd` gives root a home of `/`, such as the i.MX6 models, that is `/.ssh/authorized_keys`, not `/root/.ssh/`.
+> Which firmware first shipped the toggle may depend on the model: a Libra 2 on 4.38 ships `.kobo/ssh-disabled`, and renaming it brings up a working OpenSSH. If your firmware lacks the toggle, install an SSH server yourself and copy your public key (`~/.ssh/kobo_cobalt.pub`) into root's `authorized_keys`. On readers whose `/etc/passwd` gives root a home of `/`, such as the i.MX6 models, that is `/.ssh/authorized_keys`, not `/root/.ssh/`.
 
 ### Why Cobalt itself is not a `KoboRoot.tgz`
 
@@ -468,7 +468,7 @@ mangled C++ symbols out of a proprietary binary and rewriting the GOT entry
 behind one of them under `mprotect`. None of that can be Rust in any useful
 sense, and all of it is `unsafe`, which this workspace confines to `kobo-abi`.
 It would be NickelMenu again, without NickelMenu's failsafe. The four symbols it
-depends on were checked against this device's firmware (4.45.23697) and are all
+depends on were checked against this device's firmware (4.45) and are all
 present.
 
 ### When it will not answer
@@ -557,7 +557,7 @@ its passive soak has completed.
 ### Tailscale across a session
 
 One reader has run the Tailscale service: a Clara BW (N365) on firmware
-4.46.23852, kernel 4.9.77, approved from a phone and reached over its tailnet
+4.46, kernel 4.9.77, approved from a phone and reached over its tailnet
 from a computer on the same Wi-Fi, and used as an exit node. Staying
 connected, the shared network, and everything on any other reader, have been
 tested against stand-ins for the two Tailscale programs, so a claim below
