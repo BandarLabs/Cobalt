@@ -847,10 +847,12 @@ mod tests {
                 .flat_map(|node| node.text_lines.clone())
                 .collect::<Vec<_>>()
                 .join("\n");
-            // The command echoes as it is typed, so the answer is the *second*
-            // occurrence. Counting is what distinguishes a shell that ran the
-            // line from one still waiting for a line ending it never got.
-            if text.matches("hi").count() >= 2 {
+            // The answer is a line that is exactly `hi`. The typed command
+            // echoes too, but never as that whole line, and the shell may
+            // print its prompt in the middle of it (`echo h$ i`) when the
+            // keys arrive before the prompt does, so counting `hi` in the
+            // text misses an answer that is already on the screen.
+            if text.lines().any(|line| line.trim_end() == "hi") {
                 return;
             }
             assert!(
