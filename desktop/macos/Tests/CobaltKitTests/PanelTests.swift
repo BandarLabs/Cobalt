@@ -138,11 +138,9 @@ import Testing
     }
 
     @Test("Which apps a reader had, and what Frame held, are remembered per reader with when they were read")
-    func memory() {
-        let defaults = UserDefaults(suiteName: "PanelTests.\(UUID().uuidString)")!
-        let kept = PanelMemory.defaults
-        PanelMemory.defaults = defaults
-        defer { PanelMemory.defaults = kept }
+    func memory() async {
+        await PanelMemoryLease.take()
+        defer { PanelMemoryLease.end() }
         #expect(PanelMemory.apps(of: "Clara") == nil)
         let at = Date(timeIntervalSince1970: 1_765_000_000)
         PanelMemory.remember(["frame", "vault"], of: "Clara", at: at)
@@ -151,8 +149,7 @@ import Testing
         #expect(PanelMemory.apps(of: "Libra") == nil)
 
         // What Frame held is kept the same way, so a reader asleep still
-        // shows its photos and when they were read. Here, in the one test
-        // that changes where memory is kept, since tests run side by side.
+        // shows its photos and when they were read.
         #expect(PanelMemory.frame(of: "Clara") == nil)
         let shelf = FrameShelf(photos: [FramePhoto(id: "photo-a", taken: 1, album: "Sea", name: "a.jpg", bytes: 12)])
         PanelMemory.remember(frame: shelf, of: "Clara", at: at)
