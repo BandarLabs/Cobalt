@@ -988,6 +988,22 @@ impl ScreenBuilder {
         self.overlay_with(OverlayKind::Popover { anchor }, String::new(), build)
     }
 
+    /// Like [`Self::popover`], but the header arrow sends [`ActionId::LEAVE`]
+    /// so the app can navigate away. A tap outside still sends [`ActionId::BACK`].
+    #[must_use]
+    pub fn popover_with_leave(
+        self,
+        anchor: impl AsRef<str>,
+        build: impl FnOnce(Self) -> Self,
+    ) -> Self {
+        let anchor = action_id(anchor.as_ref());
+        self.overlay_with(
+            OverlayKind::PopoverWithLeave { anchor },
+            String::new(),
+            build,
+        )
+    }
+
     /// Puts a question over the screen that has to be answered.
     ///
     /// The frame carries a cross that sends [`ActionId::BACK`]. When one of

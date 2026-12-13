@@ -1154,10 +1154,20 @@ impl ActionId {
     /// opens is the runtime's to decide. See [`Chrome::notice`].
     pub const NOTICE: Self = Self(u32::MAX - 1);
 
+    /// The header Back arrow above a popover that opts into navigation.
+    /// A tap outside that popover still sends [`Self::BACK`].
+    pub const LEAVE: Self = Self(u32::MAX - 2);
+
+    /// Whether this action uses the runtime's Back navigation path.
+    #[must_use]
+    pub const fn is_back(self) -> bool {
+        self.0 == Self::BACK.0 || self.0 == Self::LEAVE.0
+    }
+
     /// Whether this identifier belongs to the runtime rather than an app.
     #[must_use]
     pub const fn is_reserved(self) -> bool {
-        self.0 == Self::BACK.0 || self.0 == Self::NOTICE.0
+        self.is_back() || self.0 == Self::NOTICE.0
     }
 }
 
@@ -1502,7 +1512,10 @@ pub fn ensure_way_back_revealed(
 /// the words the reader opened it to adjust.
 #[must_use]
 pub fn bar_holds_open_panel(screen: &Screen) -> bool {
-    let Some(OverlayKind::Popover { anchor }) = screen.overlay.as_ref().map(|overlay| overlay.kind)
+    let Some(anchor) = screen
+        .overlay
+        .as_ref()
+        .and_then(|overlay| overlay.kind.anchor())
     else {
         return false;
     };
@@ -1883,7 +1896,7 @@ pub struct Overlay {
     pub nodes: Vec<Node>,
 }
 
-/// Which of the two kinds of overlay this is.
+/// How an overlay is placed and dismissed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OverlayKind {
     /// Attached to the control that opened it, with a caret pointing at it.
@@ -1892,6 +1905,9 @@ pub enum OverlayKind {
     /// a size stepper reveals. Tapping anywhere else dismisses it, because a
     /// popover asks nothing and losing it costs the reader nothing.
     Popover { anchor: ActionId },
+    /// A popover whose header Back arrow navigates away while a tap outside
+    /// only dismisses it. Older protocol versions encode it as an ordinary popover.
+    PopoverWithLeave { anchor: ActionId },
     /// Centred, and dismissed only by answering.
     ///
     /// For a question with consequences -- deleting something, replacing
@@ -1910,6 +1926,15 @@ pub enum OverlayKind {
     /// the one thing an overlay must never be. Protocol 18; an older runtime
     /// is sent a plain modal.
     Dialog { dismiss: ActionId },
+}
+
+impl OverlayKind {
+    const fn anchor(self) -> Option<ActionId> {
+        match self {
+            Self::Popover { anchor } | Self::PopoverWithLeave { anchor } => Some(anchor),
+            Self::Modal | Self::Dialog { .. } => None,
+        }
+    }
 }
 
 impl Overlay {
@@ -1948,7 +1973,7 @@ impl Overlay {
     pub fn draws_a_cross(&self) -> bool {
         match self.kind {
             OverlayKind::Modal => true,
-            OverlayKind::Popover { .. } => false,
+            OverlayKind::Popover { .. } | OverlayKind::PopoverWithLeave { .. } => false,
             OverlayKind::Dialog { dismiss } => !offers(&self.nodes, dismiss),
         }
     }
@@ -1973,7 +1998,7 @@ impl Overlay {
     /// Whether a tap that misses the overlay dismisses it.
     #[must_use]
     pub const fn dismissed_by_a_miss(&self) -> bool {
-        matches!(self.kind, OverlayKind::Popover { .. })
+        self.kind.anchor().is_some()
     }
 }
 
@@ -2864,11 +2889,10 @@ fn layout_overlay(
     let margin = metrics.screen_margin();
     let padding = metrics.space(Space::Small);
     let gap = metrics.space(Space::Tight);
-    if let OverlayKind::Popover { anchor } = overlay.kind {
-        layout.popover_anchor = Some(anchor);
-    }
+    layout.popover_anchor = overlay.kind.anchor();
     layout.overlay_exit = Some(match overlay.kind {
         OverlayKind::Dialog { dismiss } if !overlay.draws_a_cross() => dismiss,
+        OverlayKind::PopoverWithLeave { .. } => ActionId::LEAVE,
         _ => ActionId::BACK,
     });
     // Never the full width. An overlay that reaches both margins is
@@ -2898,7 +2922,7 @@ fn layout_overlay(
             (metrics.width - 2 * margin).min(metrics.readable_width()),
         ),
         OverlayKind::Modal | OverlayKind::Dialog { .. } => widest,
-        OverlayKind::Popover { .. } => {
+        OverlayKind::Popover { .. } | OverlayKind::PopoverWithLeave { .. } => {
             let narrowest = min(widest, 3 * metrics.touch_target_default());
             let title = if overlay.title.is_empty() {
                 0
@@ -2957,7 +2981,7 @@ fn layout_overlay(
             .into_iter()
             .take(match overlay.kind {
                 OverlayKind::Modal | OverlayKind::Dialog { .. } => 2,
-                OverlayKind::Popover { .. } => 1,
+                OverlayKind::Popover { .. } | OverlayKind::PopoverWithLeave { .. } => 1,
             })
             .collect()
     };
@@ -3006,7 +3030,7 @@ fn layout_overlay(
     }
     // Set as a menu before the height is taken, because rows set in the book's
     // face can be taller than the buttons they were laid out as.
-    let end = if matches!(overlay.kind, OverlayKind::Popover { .. }) {
+    let end = if overlay.dismissed_by_a_miss() {
         set_as_menu(&overlay.nodes, &mut scratch, padding, inner, metrics, prose)
     } else {
         None
@@ -3028,7 +3052,7 @@ fn layout_overlay(
             };
             (x, y, None)
         }
-        OverlayKind::Popover { anchor } => {
+        OverlayKind::Popover { anchor } | OverlayKind::PopoverWithLeave { anchor } => {
             let target = layout
                 .nodes
                 .iter()
@@ -6613,9 +6637,9 @@ pub struct Layout {
     /// was laid out in, and a secondary line is a step smaller without the
     /// room; see [`Typography::Quiet`].
     pub room_given_up: bool,
-    /// What the back arrow in the top bar does while an overlay covers it:
-    /// the overlay's own way out. The arrow is still drawn, and a drawn
-    /// arrow that did nothing under a question with a Cancel read as broken.
+    /// What the top bar's Back arrow does while an overlay is open. It
+    /// normally dismisses the overlay, and navigation popovers let it leave
+    /// the screen underneath.
     pub overlay_exit: Option<ActionId>,
     /// The control a popover hangs off. A tap on it still puts the popover
     /// away; a tap on the bar's other controls is theirs.

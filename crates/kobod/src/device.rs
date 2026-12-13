@@ -10240,7 +10240,7 @@ fn deliver_touch(
         return Ok(Tap::Handled);
     };
     let route = kobod::navigation::route(
-        action == ActionId::BACK,
+        action.is_back(),
         current.is_some_and(|screen| screen.owns_back),
         current.is_some_and(|screen| screen.overlay.is_some()),
     );

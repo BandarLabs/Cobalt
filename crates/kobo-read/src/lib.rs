@@ -1783,6 +1783,9 @@ impl Reader {
         if let Some(outcome) = self.find_typed(action, panel) {
             return outcome;
         }
+        if action == kobo_ui::ActionId::LEAVE {
+            return Outcome::Close;
+        }
         // A tap off an open panel arrives as Back from the scrim, and puts
         // the panel away. Passed on, it closed the book under the reader.
         // Back from anything else drawn over the page does the same: a
@@ -2119,10 +2122,10 @@ impl Reader {
         // and the last lines were cut off for as long as the panel was open.
         match self.chrome {
             Chrome::Light => screen
-                .popover(action::LIGHT, |panel| Self::light_panel(self, panel))
+                .popover_with_leave(action::LIGHT, |panel| Self::light_panel(self, panel))
                 .build(),
             _ => screen
-                .popover(action::CONTROLS, |panel| self.controls_panel(panel))
+                .popover_with_leave(action::CONTROLS, |panel| self.controls_panel(panel))
                 .build(),
         }
         .with_auto_hidden_top_bar(self.memory.full_page)
@@ -6626,7 +6629,7 @@ mod tests {
         let screen = reader.screen("Pride and Prejudice");
         let overlay = screen.overlay.as_ref().expect("a panel over the page");
         assert!(
-            matches!(overlay.kind, kobo_ui::OverlayKind::Popover { anchor }
+            matches!(overlay.kind, kobo_ui::OverlayKind::PopoverWithLeave { anchor }
                 if anchor == kobo_sdk::action_id(action::LIGHT)),
             "the panel is not attached to the light control"
         );
@@ -6753,7 +6756,7 @@ mod tests {
             );
         }
         assert!(
-            matches!(overlay.kind, kobo_ui::OverlayKind::Popover { anchor }
+            matches!(overlay.kind, kobo_ui::OverlayKind::PopoverWithLeave { anchor }
                 if anchor == kobo_sdk::action_id(action::CONTROLS)),
             "the panel is not attached to the control that opens it"
         );
@@ -6762,6 +6765,32 @@ mod tests {
             "{:?}",
             screen.validate(&panel())
         );
+    }
+
+    #[test]
+    fn the_header_back_leaves_the_reader_but_a_tap_outside_only_dismisses_controls() {
+        let panel = panel();
+        let shell = kobo_ui::Chrome::with_back(true);
+        let mut reader = reader(40);
+        for controls in [action::CONTROLS, action::LIGHT] {
+            reader.act(controls, &panel);
+            let screen = reader.screen("Reader");
+            assert!(kobo_ui::bar_holds_open_panel(&screen));
+            let layout = screen.layout_with(&panel, &shell);
+            let back = layout
+                .nodes
+                .iter()
+                .find(|node| node.kind == kobo_ui::LayoutKind::Back)
+                .unwrap()
+                .rect;
+            let arrow = layout.hit_test(back.x + back.width / 2, back.y + back.height / 2);
+            let outside = layout.hit_test(panel.width - 1, panel.height - 1);
+            assert_eq!(arrow, Some(kobo_ui::ActionId::LEAVE));
+            assert_eq!(outside, Some(kobo_ui::ActionId::BACK));
+            assert_eq!(reader.act_on(arrow.unwrap(), &panel), Outcome::Close);
+            assert_eq!(reader.act_on(outside.unwrap(), &panel), Outcome::Repaint);
+            assert_eq!(reader.chrome(), Chrome::Hidden);
+        }
     }
 
     /// Every control the two panels draw is one the reader answers.
