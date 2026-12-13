@@ -63,6 +63,7 @@ fn the_box_the_clock_claims_does_not_change_as_it_counts() {
             back: false,
             notice: None,
             appearance: Appearance::Grey,
+            scheme: crate::Scheme::Light,
             status: Some(Status::standard(
                 time,
                 Some(Percent::new(50)),

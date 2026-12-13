@@ -927,10 +927,8 @@ struct AppsPlaceTests {
 
     @Test("Installing and removing an app over Wi-Fi keeps the sidebar's panels in step with the reader")
     func panelsFollowAppChanges() async throws {
-        let defaults = try #require(UserDefaults(suiteName: "AppsPlaceTests.\(UUID().uuidString)"))
-        let kept = PanelMemory.defaults
-        PanelMemory.defaults = defaults
-        defer { PanelMemory.defaults = kept }
+        await PanelMemoryLease.take()
+        defer { PanelMemoryLease.end() }
         // A reader name no other test uses: the memory is one global store,
         // and other Apps tests running alongside record their own reader's apps.
         let saved = #""saved": [{"name": "clara-panels", "volume": null}]"#

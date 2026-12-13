@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.72
-Flashcards: decks merged from another collection keep each card's review date.
-Battery: at 3%, apps save what you typed before the reader turns off.
-Restore: a restore cut off partway changes nothing, and undo keeps your old copy.
-Sending: a sent passage arrives as its own book instead of replacing the article.
+0.3.73
+Dark screen: choose Light, Dark or Auto in Settings, Light, and every app follows.
+Sleep wallpaper: Moons draws the month and its moon phases each time the reader sleeps.
+Notifications: the bar says 100+ new once the list is full.
+Hacker News: articles leave out comments and menus, and say when a story is a PDF.
