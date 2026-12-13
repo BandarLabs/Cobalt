@@ -841,12 +841,18 @@ mod tests {
         // Typing waits for the shell's first prompt, as a person would. Keys
         // sent before it echo ahead of the prompt, which then lands inside
         // the command or in front of the answer, and the screen comes out
-        // differently from one run to the next.
+        // differently from one run to the next. The prompt is `$ ` from the
+        // shell on a reader or a Mac, and the folder followed by `>` from
+        // the one on Windows.
+        let prompted = |text: &str| {
+            text.lines()
+                .any(|line| matches!(line.trim_end().chars().last(), Some('$' | '>')))
+        };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let commands = runner.action(action_id("nothing at all"));
             serve(&mut runner, &mut shells, commands, &mut latest);
-            if grid(&latest).contains("$ ") {
+            if prompted(&grid(&latest)) {
                 break;
             }
             assert!(
