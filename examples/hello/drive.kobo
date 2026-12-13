@@ -1,0 +1,13 @@
+# This template has no manifest. A denied request must still give a useful answer.
+wait-for Hello, Kobo
+wait-idle
+expect Battery unavailable
+expect Refresh
+expect Close
+device battery 42 charging
+tap Refresh
+wait-idle
+expect Battery unavailable
+expect-missing asking...
+clean
+shot hello-refresh

@@ -954,9 +954,13 @@ impl Lichess {
     fn how_to_pages(context: &Context) -> Vec<Vec<usize>> {
         let metrics = context.metrics();
         let fits = |paragraphs: &[usize], pages: usize| {
-            !Self::how_to_page(paragraphs, 0, pages)
-                .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
-                .has_errors()
+            // A display turn can reuse the current page without asking the
+            // app to paginate again. Keep each paragraph whole either way.
+            let page = Self::how_to_page(paragraphs, 0, pages);
+            let chrome = kobo_sdk::Chrome::measuring(true);
+            [metrics, metrics.oriented(Orientation::Landscape)]
+                .iter()
+                .all(|panel| !page.diagnostics(panel, &chrome).has_errors())
         };
         let all = (0..Self::HOW_TO.len()).collect::<Vec<_>>();
         if fits(&all, 1) {
@@ -5848,6 +5852,11 @@ mod tests {
                 for page in 0..pages {
                     let screen = runner.app().how_to_screen(&runner.context());
                     let at = format!("{text_scale:?} {orientation:?} page {page}");
+                    let turned = screen.diagnostics(
+                        &metrics.oriented(Orientation::Landscape),
+                        &Chrome::measuring(true),
+                    );
+                    assert!(!turned.has_errors(), "{at} turned: {:?}", turned.issues);
                     let diagnostics = screen.diagnostics(&metrics, &Chrome::measuring(true));
                     assert!(
                         diagnostics.issues.is_empty(),
