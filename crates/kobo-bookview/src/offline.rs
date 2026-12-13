@@ -102,6 +102,20 @@ const INDEX_MAGIC: &str = "kept-index-v1\n";
 pub const NO_ROOM: &str =
     "This reader has no room to keep more for offline reading. Remove something kept, then try again.";
 
+/// What the keeper says when a link gave it a PDF instead of a page.
+pub const NOT_A_PAGE: &str = "The link is to a PDF, which this reader cannot open.";
+
+/// Whether what a link answered with is a PDF rather than a web page.
+///
+/// Asked of the bytes and not of the address, because a paper is as often
+/// served from an address with no `.pdf` on it. Read as markup, a PDF is a
+/// few hundred kilobytes of broken characters with no tags in them, and it
+/// was kept and opened as an article of exactly that.
+#[must_use]
+pub fn is_pdf(body: &[u8]) -> bool {
+    body.trim_ascii_start().starts_with(b"%PDF-")
+}
+
 /// One article as it was kept: the cut markup, the address it came from, and
 /// its pictures under the names the markup gives them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -565,6 +579,12 @@ impl Keeper {
         job.task = None;
         if job.page.take().is_some() {
             match outcome {
+                TaskOutcome::Completed(body) if is_pdf(body) => {
+                    let id = job.id.clone();
+                    self.job = None;
+                    self.pump(context);
+                    return Heard::Failed(id, NOT_A_PAGE);
+                }
                 TaskOutcome::Completed(body) => {
                     job.html = kobo_doc::web::main_content(&String::from_utf8_lossy(body));
                     job.wanted = wanted_pictures(&job.origin, &job.html, self.picture_hosts);
@@ -1002,6 +1022,22 @@ mod tests {
             !keeper.is_busy(),
             "the rest of the queue was left to fail one by one"
         );
+    }
+
+    #[test]
+    fn a_link_that_answers_with_a_pdf_is_not_kept_as_an_article() {
+        let mut context = Context::default();
+        let mut keeper = loaded_keeper(&mut context);
+        assert!(keeper.keep_page(&mut context, "7", "https://example.com/paper/1234"));
+        let page = spawned_task(&context);
+        let heard = keeper.task(
+            &mut context,
+            page,
+            &TaskOutcome::Completed(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj".to_vec()),
+        );
+        assert!(matches!(heard, Heard::Failed(id, NOT_A_PAGE) if id == "7"));
+        assert!(uploaded(&context).is_none(), "a PDF was written as a page");
+        assert!(!keeper.is_keeping("7"));
     }
 
     #[test]
