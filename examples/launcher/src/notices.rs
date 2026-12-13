@@ -23,9 +23,15 @@ pub const NEXT: &str = "notifications-next";
 /// What the bar says about notices, beside the bell: how many are new, in
 /// words, or nothing. A number in words rather than a dot, because a dot on
 /// a grey panel is a smudge and says nothing about how many.
+///
+/// The runtime keeps only the newest [`kobo_sdk::MAX_NOTICES`] and drops the
+/// oldest to make room, so a list that is full and all new is a count that
+/// stopped, not a count. It gets a plus, which is the truth: at least that
+/// many arrived.
 pub fn unread_label(list: &NoticeList) -> Option<String> {
     match list.unread() {
         0 => None,
+        count if count >= kobo_sdk::MAX_NOTICES => Some(format!("{count}+ new")),
         count => Some(format!("{count} new")),
     }
 }

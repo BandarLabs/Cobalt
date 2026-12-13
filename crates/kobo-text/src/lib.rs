@@ -2344,6 +2344,7 @@ mod tests {
                 back: false,
                 notice: None,
                 appearance: kobo_ui::Appearance::Grey,
+                scheme: kobo_ui::Scheme::Light,
                 status: Some(kobo_ui::Status::standard(
                     clock,
                     Some(kobo_ui::Percent::new(50)),

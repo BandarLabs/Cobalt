@@ -71,6 +71,14 @@ metadata, not a measured panel. With `--ideal` they show the renderer's own
 RGB. Check an app on `clara-bw-391` as well, because that is what most readers
 have and an accent changes nothing there.
 
+Set `KOBO_SIM_SCHEME=dark` to see an app as a reader set to Dark shows it:
+light text on a dark page. An app does nothing to support it. The runtime
+turns the finished frame and leaves alone what would be wrong turned:
+pictures, covers, QR codes, game boards and the terminal. A drawing that is
+mostly paper and ink, such as a formula, turns with the text around it. The
+simulator is told the scheme and holds it, where a reader set to Auto follows
+the sun, so a check does not change with the hour it runs at.
+
 `tap` resolves the label against the layout the renderer produced and then taps
 the coordinate, through the panel's own touch transform and the renderer's own
 hit-testing. Dispatching the action directly would have been simpler and

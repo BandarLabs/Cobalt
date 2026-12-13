@@ -2267,6 +2267,39 @@ Tailscale: the app shows how much data the reader has received and sent.
     }
 
     #[test]
+    fn a_full_list_that_is_all_new_says_at_least_that_many_and_still_fits_the_bar() {
+        let full = |unread: usize| kobo_sdk::NoticeList {
+            entries: (0..kobo_sdk::MAX_NOTICES)
+                .map(|index| {
+                    notice(
+                        u64::try_from(index).unwrap(),
+                        "Notes on bread",
+                        index < unread,
+                        kobo_sdk::NoticeTarget::Ready,
+                    )
+                })
+                .collect(),
+            open: false,
+        };
+        assert_eq!(
+            super::notices::unread_label(&full(kobo_sdk::MAX_NOTICES)).as_deref(),
+            Some("100+ new")
+        );
+        assert_eq!(
+            super::notices::unread_label(&full(kobo_sdk::MAX_NOTICES - 1)).as_deref(),
+            Some("99 new"),
+            "one seen entry means the count is exact"
+        );
+        let mut runner = AppRunner::new(Launcher::default());
+        let _ = runner.start();
+        let home = painted(runner.notices(full(kobo_sdk::MAX_NOTICES)));
+        assert!(says(&home, "100+ new"));
+        assert!(!home
+            .diagnostics(&CLARA_BW_METRICS, &Chrome::with_back(false))
+            .has_errors());
+    }
+
+    #[test]
     fn the_bell_appears_only_once_the_runtime_has_said_it_keeps_notices() {
         let mut runner = AppRunner::new(Launcher::default());
         let home = painted(runner.start());
