@@ -1262,6 +1262,19 @@ fn deliver_outcomes(
 fn simulated_chrome(name: &str, screen: &Screen) -> kobo_ui::Chrome {
     kobo_ui::Chrome::for_screen(screen, name == HOME_APPLICATION, Some(simulated_status()))
         .with_appearance(simulated_appearance())
+        .with_scheme(simulated_scheme())
+}
+
+/// Light on dark when the simulation was asked for it, by the same variable
+/// the simulator reads, so a frame rendered here and one captured there
+/// agree. A reader decides this from its owner's choice and the sun; a
+/// simulation is told, so its frames do not change with the hour.
+fn simulated_scheme() -> kobo_ui::Scheme {
+    if env::var("KOBO_SIM_SCHEME").is_ok_and(|word| word.trim() == "dark") {
+        kobo_ui::Scheme::Dark
+    } else {
+        kobo_ui::Scheme::Light
+    }
 }
 
 /// Colour when the simulated reader's panel has it, so a frame written for a

@@ -272,6 +272,38 @@ fn prepare_default_sleeping_picture_soon(width: usize, height: usize, colour: bo
 /// picture, under [`COBALT_ROOT`].
 const SLEEPING_LOGO_FILE: &str = "state/settings/sleep-picture-logo";
 
+/// The earliest the clock can read and be believed, in seconds since 1970:
+/// the start of 2024, before any reader ran this. A reader whose clock was
+/// never set reads far earlier, and a calendar drawn from that would be a
+/// confident page about the wrong month.
+const CLOCK_BELIEVED_FROM: i64 = 1_704_067_200;
+
+/// The scene the owner chose to sleep under and the moment it is drawn for,
+/// when they chose one and the clock can be believed.
+///
+/// The choice is read at every sleep, as a chosen picture is. A scene is
+/// drawn here and not prepared ahead, because what it shows is the day the
+/// reader falls asleep on.
+fn chosen_sleeping_scene() -> Option<(kobo_ui::SleepScene, kobo_ui::SleepMoment)> {
+    let scene = kobo_ui::SleepScene::from_kept(
+        fs::read(Path::new(COBALT_ROOT).join(SLEEPING_CHOICE_FILE))
+            .ok()
+            .as_deref(),
+    )?;
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .filter(|unix| *unix >= CLOCK_BELIEVED_FROM)?;
+    Some((
+        scene,
+        kobo_ui::SleepMoment {
+            unix,
+            offset_minutes: reader_offset_minutes(),
+        },
+    ))
+}
+
 /// The panel metrics a screen is drawn and hit-tested with.
 ///
 /// A screen may ask for a text size other than the reader's own, a reader
@@ -1004,7 +1036,52 @@ fn chrome_for(
     });
     Chrome::for_screen(screen, at_home, Some(status.get().clone()))
         .with_appearance(appearance)
+        .with_scheme(scheme_now())
         .with_notice(notice)
+}
+
+/// Whether screens are being shown dark, as last worked out from the owner's
+/// choice and the clock.
+///
+/// Kept here rather than handed down, because a screen is painted from a
+/// dozen places that have nothing else in common, the restart notice and the
+/// splash among them, and one that missed the hand-down would flash a white
+/// page at somebody reading in the dark.
+static DARK: AtomicBool = AtomicBool::new(false);
+
+/// How every screen is shown right now.
+fn scheme_now() -> kobo_ui::Scheme {
+    if DARK.load(AtomicOrdering::Relaxed) {
+        kobo_ui::Scheme::Dark
+    } else {
+        kobo_ui::Scheme::Light
+    }
+}
+
+/// Works out afresh how screens are shown, from the owner's choice, the
+/// city they picked and the hour, and says whether that changed.
+///
+/// Not asked on a timer. A panel of ink cannot fade from one to the other:
+/// the change is every pixel at once, and a page that reversed itself under
+/// somebody's eyes at sunset would be the reader interrupting its owner to
+/// say that the sun had gone down. So an automatic screen turns the way a
+/// computer's does, when nobody is in the middle of anything: with the next
+/// screen the owner opens or the next page they turn, which redraws the panel
+/// anyway, and while the reader is asleep. A choice made in Settings is the
+/// owner asking, and is answered at once.
+fn settle_scheme() -> bool {
+    let root = Path::new(COBALT_ROOT);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
+    let offset = reader_offset_minutes();
+    let night = kobo_policy::sun::night(kobod::time_zone::chosen(root), now, offset);
+    let dark = kobod::appearance::scheme(
+        kobod::appearance::chosen(root),
+        night,
+        kobo_policy::sun::minute_of_day(now, offset),
+    ) == kobo_ui::Scheme::Dark;
+    DARK.swap(dark, AtomicOrdering::Relaxed) != dark
 }
 
 /// What the painter is told about the panel: colour where the session has a
@@ -2632,7 +2709,9 @@ fn announce_reboot(
     kobo_ui::render_oriented(
         &screen,
         &metrics_for(&screen),
-        &Chrome::with_back(false).with_appearance(appearance_of(display)),
+        &Chrome::with_back(false)
+            .with_appearance(appearance_of(display))
+            .with_scheme(scheme_now()),
         &(),
         &mut surface,
         None,
@@ -2667,7 +2746,9 @@ fn show_battery_empty(display: &DisplaySession, whole_screen: Rect) -> Result<()
     kobo_ui::render_oriented(
         &screen,
         &metrics,
-        &Chrome::with_back(false).with_appearance(appearance_of(display)),
+        &Chrome::with_back(false)
+            .with_appearance(appearance_of(display))
+            .with_scheme(scheme_now()),
         &(),
         &mut surface,
         None,
@@ -2858,7 +2939,9 @@ fn ask_consent(
     notice: &crate::consent::Notice,
 ) -> crate::consent::Decision {
     let screen = consent_screen(notice);
-    let chrome = Chrome::with_back(false).with_appearance(appearance_of(display));
+    let chrome = Chrome::with_back(false)
+        .with_appearance(appearance_of(display))
+        .with_scheme(scheme_now());
     let metrics = metrics_for(&screen);
     let mut surface = Surface::new(
         usize::try_from(whole_screen.width).unwrap_or(0),
@@ -2981,7 +3064,9 @@ fn calibration_surface(
     kobo_ui::render_oriented(
         &screen,
         &metrics_for(&screen),
-        &Chrome::with_back(false).with_appearance(display_appearance),
+        &Chrome::with_back(false)
+            .with_appearance(display_appearance)
+            .with_scheme(scheme_now()),
         &(),
         &mut surface,
         None,
@@ -4045,6 +4130,8 @@ fn host_applications(
     // Deliberately already stale, so the first read an application makes is a
     // real measurement rather than the default the services were built with.
     let mut status = StatusSource::new();
+    // Before the first screen, so a reader left dark opens dark.
+    settle_scheme();
     let mut battery_read_at = Instant::now()
         .checked_sub(BATTERY_INTERVAL)
         .unwrap_or_else(Instant::now);
@@ -5641,6 +5728,18 @@ fn host_applications(
                             // over would leave the bar up over art the reader
                             // had already dismissed it from.
                             apps[index].top_bar = kobo_ui::TopBarState::Hidden;
+                            // Somewhere new, or the next page of a book: the
+                            // panel is about to be redrawn whole, which is
+                            // the moment an automatic screen may turn.
+                            if is_front
+                                && (screen.reading
+                                    || apps[index]
+                                        .screen
+                                        .as_ref()
+                                        .is_none_or(|shown| shown.id != screen.id))
+                            {
+                                settle_scheme();
+                            }
                             apps[index].screen = Some(screen.clone());
                             // The launcher hears about notices once it is
                             // drawing, and again only when they change.
@@ -6574,6 +6673,19 @@ fn host_applications(
                             {
                                 tailscale.asked = true;
                             }
+                            // Light or dark is acted on with the save
+                            // rather than at the band's next look, so the
+                            // screen Settings draws in answer to the tap is
+                            // already the one that was asked for.
+                            if apps[index].name == "settings"
+                                && matches!(
+                                    &request,
+                                    kobo_protocol::StoreRequest::Save { key, .. }
+                                        if key == kobod::appearance::APPEARANCE_KEY
+                                )
+                            {
+                                settle_scheme();
+                            }
                             // An export the owner made is copied where they
                             // will look for it: the reader's own disk.
                             if let kobo_protocol::StoreRequest::Save { key, value } = &request {
@@ -6880,6 +6992,9 @@ fn host_applications(
                             // whole panel, and the status band is read again
                             // first so the clock and battery are not the ones
                             // from before the sleep.
+                            // Asleep is when nobody is looking, so a reader that
+                            // slept through sunset wakes already dark.
+                            settle_scheme();
                             panel.forget();
                             status.refresh();
                             repaint(
@@ -7780,6 +7895,10 @@ fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
 /// The sleeping picture for a panel of `whole_screen`, with the battery's
 /// line under its word when `battery` is low and not charging.
 ///
+/// A scene the owner chose comes first and is drawn for this moment. With
+/// none, or with a clock that cannot be believed, it is their picture, and
+/// failing that Cobalt's own.
+///
 /// The battery is read as the picture goes up, because it is the last word
 /// the reader says before it sleeps, and a reader that runs out asleep says
 /// it for good. Without the line, a reader that would not wake showed the
@@ -7795,6 +7914,10 @@ fn sleeping_picture(
     );
     let note =
         battery.and_then(|battery| kobod::battery::sleep_note(battery.percent, battery.charging));
+    if let Some((scene, moment)) = chosen_sleeping_scene() {
+        scene.draw(&mut surface, colour, moment, note.as_deref());
+        return surface;
+    }
     let chosen = chosen_sleeping_picture(&app_data_root("settings")).or_else(|| {
         default_sleeping_picture(
             &app_data_root("settings"),
@@ -8373,7 +8496,8 @@ fn switcher_page(
     );
     let screen = open.screen(&crate::device_metrics().oriented(orientation));
     let chrome = Chrome::for_screen(&screen, true, Some(status.get().clone()))
-        .with_appearance(appearance_of(display));
+        .with_appearance(appearance_of(display))
+        .with_scheme(scheme_now());
     (screen, chrome, orientation, turn)
 }
 

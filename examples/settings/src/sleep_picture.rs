@@ -1,7 +1,8 @@
 //! The picture a reader shows while it sleeps, chosen from the pictures
 //! already on it.
 //!
-//! The candidates are Cobalt's own drawn picture, the pictures the owner sent
+//! The candidates are Cobalt's own drawn picture, the scenes the runtime draws
+//! afresh at each sleep, the pictures the owner sent
 //! from a computer for this (kept on Settings' own shelf), and the photos on
 //! Frame's shelf, which the runtime lets Settings read and never write. A
 //! choice is prepared here, once, for this panel: covered to its size and
@@ -11,19 +12,26 @@
 
 use kobo_sdk::{
     action_id, ActionId, BannerLevel, ChosenPicture, Context, Glyph, LogoPlace, PictureHandle,
-    Screen, ScreenBuilder, ShelfDownload, ShelfProgress, ShelfUpload, StoreError, StoreResult,
-    Surface, Tile, TilePicture, TileShape, TileState,
+    Screen, ScreenBuilder, ShelfDownload, ShelfProgress, ShelfUpload, SleepMoment, SleepScene,
+    StoreError, StoreResult, Surface, Tile, TilePicture, TileShape, TileState,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The store key holding which picture was chosen: a blob name, or
-/// [`COBALT`] for the drawn one. Kept so the tick is on the right tile
+/// The store key holding which picture was chosen: a blob name, [`COBALT`]
+/// for the drawn one, or a scene's name. Kept so the tick is on the right tile
 /// without reading the prepared picture back.
 pub const CHOICE: &str = "sleep-picture-choice";
 /// The blob the runtime reads at every sleep.
 pub const PREPARED: &str = "sleep-picture";
 /// Cobalt's own drawn picture, which needs no blob.
 pub const COBALT: &str = "cobalt";
+
+/// Whether `name` is a picture the runtime draws for itself at each sleep,
+/// Cobalt's own or a scene: one with no blob to read, no fit and no logo to
+/// place.
+fn is_drawn(name: &str) -> bool {
+    name == COBALT || SleepScene::from_name(name).is_some()
+}
 /// Pictures sent from a computer for this, on Settings' own shelf.
 pub const OWN_PREFIX: &str = "picture-";
 /// Frame's photos, as Settings' shelf shows them.
@@ -158,13 +166,13 @@ impl Picker {
     /// The thumbnails are read again too. A computer can send a picture
     /// under a name already on the shelf, and a thumbnail kept from before
     /// showed the old picture while choosing it prepared the new one. Only
-    /// Cobalt's own is kept, since it is drawn here and nothing can replace
-    /// it.
+    /// the drawn ones are kept, since they are drawn here and nothing can
+    /// replace them.
     pub fn open(&mut self, context: &mut Context) {
         self.page = 0;
         self.listed = None;
         self.trouble = None;
-        self.thumbnails.retain(|name, _| name == COBALT);
+        self.thumbnails.retain(|name, _| is_drawn(name));
         self.unreadable.clear();
         // The choices first: answers come back in order, so the fit is
         // known before the first thumbnail is drawn for it.
@@ -180,6 +188,8 @@ impl Picker {
         match self.chosen.as_deref() {
             None => SHIPPED[0].1.to_owned(),
             Some(COBALT) => "Cobalt".to_owned(),
+            Some(name) if SleepScene::from_name(name).is_some() => SleepScene::from_name(name)
+                .map_or_else(String::new, |scene| scene.title().to_owned()),
             Some(name) if name.starts_with(SHIPPED_PREFIX) => SHIPPED
                 .iter()
                 .find(|(shipped, _)| *shipped == name)
@@ -299,11 +309,11 @@ impl Picker {
             if fit != self.fit && !self.busy() {
                 self.fit = fit;
                 context.store().save(FIT, fit.kept());
-                // Every thumbnail but Cobalt's own showed the other fit.
-                self.thumbnails.retain(|name, _| name == COBALT);
+                // Every thumbnail but the drawn ones showed the other fit.
+                self.thumbnails.retain(|name, _| is_drawn(name));
                 // The kept picture was prepared the other way: prepare it
                 // again from the original.
-                if let Some(name) = self.chosen.clone().filter(|name| name != COBALT) {
+                if let Some(name) = self.chosen.clone().filter(|name| !is_drawn(name)) {
                     self.trouble = None;
                     self.reading = None;
                     self.read(context, Reading::Choosing(name.clone()), name, MOST_BYTES);
@@ -421,12 +431,12 @@ impl Picker {
     }
 
     /// Whether the fit and logo choices are on the page: only for the
-    /// owner's own picture, since Cobalt's is drawn to the panel and has its
-    /// logo where it belongs.
+    /// owner's own picture, since a drawn one is drawn to the panel and has
+    /// its logo where it belongs.
     fn offers_choices(&self) -> bool {
         self.chosen
             .as_deref()
-            .is_some_and(|chosen| chosen != COBALT)
+            .is_some_and(|chosen| !is_drawn(chosen))
     }
 
     /// Keeps the chosen tile in view when the pages change length under it.
@@ -473,6 +483,12 @@ impl Picker {
             name: COBALT.to_owned(),
             label: "Cobalt".to_owned(),
         }];
+        // The scenes beside it: like it they are drawn and need nothing on
+        // the shelf, so they are offered on every reader.
+        listed.extend(SleepScene::ALL.map(|scene| Candidate {
+            name: scene.name().to_owned(),
+            label: scene.title().to_owned(),
+        }));
         let has_manifest = blobs.iter().any(|(name, _)| name == FRAME_MANIFEST);
         // Cobalt's own pictures next, in their order, so the choice on a
         // reader with nothing else on it is still worth making.
@@ -527,7 +543,7 @@ impl Picker {
             .map(|candidate| candidate.name.clone())
             .find(|name| !self.thumbnails.contains_key(name) && !self.unreadable.contains(name));
         match wanted {
-            Some(name) if name == COBALT => self.drawn_thumbnail(context),
+            Some(name) if is_drawn(&name) => self.drawn_thumbnail(context, name),
             Some(name) => self.read(context, Reading::Thumbnail(name.clone()), name, MOST_BYTES),
             None => {}
         }
@@ -544,10 +560,10 @@ impl Picker {
             return;
         }
         self.trouble = None;
-        if name == COBALT {
+        if is_drawn(name) {
             context.shelf().remove(PREPARED);
-            context.store().save(CHOICE, COBALT);
-            self.chosen = Some(COBALT.to_owned());
+            context.store().save(CHOICE, name);
+            self.chosen = Some(name.to_owned());
             self.turn_to_chosen();
             // The fit and logo choices leave the page with it, so a page
             // holds twice the tiles, and the ones that came into view need
@@ -572,7 +588,7 @@ impl Picker {
                 if let Some(listed) = &mut self.listed {
                     for candidate in listed
                         .iter_mut()
-                        .filter(|candidate| candidate.name != COBALT)
+                        .filter(|candidate| !is_drawn(&candidate.name))
                     {
                         candidate.label = label_from_name(&candidate.name, &self.frame_names);
                     }
@@ -627,9 +643,12 @@ impl Picker {
         }
     }
 
-    /// Cobalt's own picture, drawn small: the same picture the reader shows,
-    /// drawn at the panel's size and then shrunk, so it looks like itself.
-    fn drawn_thumbnail(&mut self, context: &mut Context) {
+    /// A drawn picture, small: the same picture the reader shows, drawn at
+    /// the panel's size and then shrunk, so it looks like itself. A scene is
+    /// drawn for now, by the clock in Greenwich: a thumbnail has only to be
+    /// recognised, and the hours around the turn of a month when that names
+    /// the wrong one are not worth asking the reader its zone for.
+    fn drawn_thumbnail(&mut self, context: &mut Context, name: String) {
         let metrics = context.metrics();
         let (width, height) = (metrics.width.max(1), metrics.height.max(1));
         let mut surface = Surface::new(
@@ -638,7 +657,22 @@ impl Picker {
         );
         // Drawn in grey: a thumbnail is a reminder of the picture, and grey
         // is what every panel and every runtime takes.
-        kobo_sdk::draw_sleeping(&mut surface, false);
+        match SleepScene::from_name(&name) {
+            Some(scene) => scene.draw(
+                &mut surface,
+                false,
+                SleepMoment {
+                    unix: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .and_then(|since| i64::try_from(since.as_secs()).ok())
+                        .unwrap_or(0),
+                    offset_minutes: 0,
+                },
+                None,
+            ),
+            None => kobo_sdk::draw_sleeping(&mut surface, false),
+        }
         let small = kobo_image::Picture::from_grey(
             u32::try_from(width).unwrap_or(1),
             u32::try_from(height).unwrap_or(1),
@@ -652,16 +686,10 @@ impl Picker {
         match small {
             Some(picture) => {
                 let (width, height) = (picture.width(), picture.height());
-                self.put_thumbnail(
-                    context,
-                    COBALT.to_owned(),
-                    picture.into_grey(),
-                    width,
-                    height,
-                );
+                self.put_thumbnail(context, name, picture.into_grey(), width, height);
             }
             None => {
-                self.unreadable.insert(COBALT.to_owned());
+                self.unreadable.insert(name);
             }
         }
         self.pump(context);
@@ -935,6 +963,8 @@ mod tests {
             names,
             [
                 "cobalt",
+                "moons-night",
+                "moons-paper",
                 "cobalt.great-wave.jpg",
                 "cobalt.durer-melencolia.jpg",
                 "picture-tree.jpg",
@@ -957,6 +987,26 @@ mod tests {
         assert!(commands.contains("ShelfRemove"), "{commands}");
         assert!(commands.contains("sleep-picture-choice"), "{commands}");
         assert_eq!(picker.summary(), "Cobalt");
+    }
+
+    #[test]
+    fn choosing_a_scene_keeps_its_name_and_leaves_nothing_prepared() {
+        let mut picker = Picker {
+            chosen: Some("picture-tree.jpg".to_owned()),
+            ..Picker::default()
+        };
+        let mut context = Context::default();
+        picker.on_shelf(&mut context, &StoreResult::Shelf(Vec::new()));
+        let _ = context.take_commands();
+        let scene = SleepScene::MoonsNight;
+        assert!(picker.on_action(&mut context, action_id(&tile_action(scene.name()))));
+        let commands = format!("{:?}", context.take_commands());
+        assert!(commands.contains("ShelfRemove"), "{commands}");
+        assert!(commands.contains("sleep-picture-choice"), "{commands}");
+        assert_eq!(picker.chosen.as_deref(), Some("moons-night"));
+        assert_eq!(picker.summary(), "Moons, night");
+        // Drawn to the panel like Cobalt's own, so no fit or logo to choose.
+        assert!(!picker.offers_choices());
     }
 
     /// The names of the blobs the picker has asked the shelf to read.
@@ -1025,28 +1075,31 @@ mod tests {
     #[test]
     fn choosing_cobalt_asks_for_the_tiles_its_longer_first_page_brings_into_view() {
         let mut picker = Picker {
-            chosen: Some("picture-a.png".to_owned()),
+            chosen: Some("picture-d.png".to_owned()),
             ..Picker::default()
         };
         let mut context = Context::default();
         picker.on_shelf(
             &mut context,
             &StoreResult::Shelf(
-                ["a", "b", "c", "d"]
+                ["a", "b", "c", "d", "e", "f"]
                     .map(|name| (format!("picture-{name}.png"), 10))
                     .to_vec(),
             ),
         );
-        // Under the fit and logo choices the first page holds three tiles.
+        // Under the fit and logo choices a page holds three tiles, and the
+        // chosen picture's page is the third: the three drawn pictures, then
+        // a to c, then these.
         assert_eq!(
             answer_reads(&mut picker, &mut context, &png(40, 60, 0)),
-            ["picture-a.png", "picture-b.png"]
+            ["picture-d.png", "picture-e.png", "picture-f.png"]
         );
-        // Without them it holds six, and the three new ones need pictures.
+        // Without them a page holds six, Cobalt's is the first, and the
+        // three of the owner's that came into view on it need pictures.
         assert!(picker.on_action(&mut context, action_id(&tile_action(COBALT))));
         assert_eq!(
             answer_reads(&mut picker, &mut context, &png(40, 60, 0)),
-            ["picture-c.png", "picture-d.png"]
+            ["picture-a.png", "picture-b.png", "picture-c.png"]
         );
     }
 }

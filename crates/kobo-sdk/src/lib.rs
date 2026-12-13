@@ -73,6 +73,10 @@ pub use kobo_ui::{
 /// built round a board as that screen will be laid out.
 pub use kobo_ui::{with_room_given_up, Typography};
 pub use kobo_ui::{PencilBoard, PencilEdge, PencilMark, PencilMarkKind};
+/// A sleeping picture the runtime draws afresh at each sleep, and the moment
+/// one is drawn for: what Settings names in the owner's choice and draws
+/// small to show it.
+pub use kobo_ui::{SleepMoment, SleepScene};
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::fmt;

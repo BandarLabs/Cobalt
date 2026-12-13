@@ -229,6 +229,28 @@ fn profile_appearance() -> kobo_ui::Appearance {
     }
 }
 
+/// The variable that sets how the simulated reader shows its screens:
+/// `dark` for light on dark, anything else for dark on light.
+///
+/// A reader takes this from its owner's choice in Settings and, on Auto,
+/// from the sun. A simulation has neither a kept choice nor an evening, and
+/// a frame that turned dark because the computer's clock passed sunset would
+/// fail a check that passed at noon. So the simulation is told, once, and
+/// holds that for the whole run.
+pub const SCHEME_VARIABLE: &str = "KOBO_SIM_SCHEME";
+
+/// Light or dark, as [`SCHEME_VARIABLE`] says.
+fn profile_scheme() -> kobo_ui::Scheme {
+    static SCHEME: std::sync::LazyLock<kobo_ui::Scheme> = std::sync::LazyLock::new(|| {
+        if std::env::var(SCHEME_VARIABLE).is_ok_and(|word| word.trim() == "dark") {
+            kobo_ui::Scheme::Dark
+        } else {
+            kobo_ui::Scheme::Light
+        }
+    });
+    *SCHEME
+}
+
 fn profile_metrics() -> DisplayMetrics {
     DisplayMetrics::for_panel(
         i32::try_from(PROFILE.width).unwrap_or(i32::MAX),
@@ -427,7 +449,9 @@ impl Simulator {
         kobo_ui::render_with(
             &self.screen,
             &profile_metrics(),
-            &kobo_ui::Chrome::default().with_appearance(profile_appearance()),
+            &kobo_ui::Chrome::default()
+                .with_appearance(profile_appearance())
+                .with_scheme(profile_scheme()),
             &mut surface,
             None,
         );
@@ -1837,6 +1861,7 @@ impl AppState {
             Some(status),
         )
         .with_appearance(profile_appearance())
+        .with_scheme(profile_scheme())
         .with_notice(notice);
     }
 
@@ -2011,7 +2036,9 @@ impl AppState {
                 kobo_ui::render_oriented(
                     &screen,
                     &profile_metrics(),
-                    &kobo_ui::Chrome::with_back(false).with_appearance(profile_appearance()),
+                    &kobo_ui::Chrome::with_back(false)
+                        .with_appearance(profile_appearance())
+                        .with_scheme(profile_scheme()),
                     &(),
                     &mut surface,
                     None,

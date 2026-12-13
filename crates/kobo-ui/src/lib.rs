@@ -18,7 +18,7 @@ pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
 pub use wallpaper::{
     draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, ChosenPicture, LogoPlace,
-    SLEEPING,
+    SleepMoment, SleepScene, SLEEPING,
 };
 pub mod keyboard;
 mod pencil;
@@ -1010,6 +1010,7 @@ pub const MAX_ACTION_BAR_ACTIONS: usize = 3;
 
 mod colour;
 mod environment;
+mod scheme;
 mod terminal_cells;
 pub mod vector;
 
@@ -1019,6 +1020,7 @@ pub use colour::{
     Accent, Appearance, Paint, Palette, ScreenAccent, Shades, TerminalLook, LOW_BATTERY_PERCENT,
     PANEL_LEVEL,
 };
+pub use scheme::Scheme;
 
 /// Grayscale values used by the built-in monochrome design system.
 ///
@@ -1182,6 +1184,12 @@ pub struct Chrome {
     /// screen it is drawn on. Grey by default: a caller that does not know, or
     /// is only measuring, gets the frame the grey design has always produced.
     pub appearance: Appearance,
+    /// Whether the screen is shown as drawn or reversed, as the owner chose.
+    ///
+    /// Light by default, for the same reason the panel is grey by default: a
+    /// caller that does not know gets the frame every test and every
+    /// measurement has always had.
+    pub scheme: Scheme,
     /// A notice the runtime is showing over this screen for a few seconds.
     ///
     /// Laid out last, so it is drawn over everything and hit-tested first,
@@ -1210,6 +1218,7 @@ impl Chrome {
             back: !at_home || screen.owns_back,
             status: if screen.reading { None } else { status },
             appearance: Appearance::Grey,
+            scheme: Scheme::Light,
             notice: None,
         }
     }
@@ -1220,6 +1229,7 @@ impl Chrome {
             back,
             status: None,
             appearance: Appearance::Grey,
+            scheme: Scheme::Light,
             notice: None,
         }
     }
@@ -1241,6 +1251,13 @@ impl Chrome {
     #[must_use]
     pub const fn with_appearance(mut self, appearance: Appearance) -> Self {
         self.appearance = appearance;
+        self
+    }
+
+    /// Says whether the screen is shown as drawn or reversed.
+    #[must_use]
+    pub const fn with_scheme(mut self, scheme: Scheme) -> Self {
+        self.scheme = scheme;
         self
     }
 
@@ -1271,6 +1288,7 @@ impl Chrome {
                 true,
             )),
             appearance: Appearance::Grey,
+            scheme: Scheme::Light,
         }
     }
 }
@@ -17745,8 +17763,10 @@ fn render_all_with_selected_font(
     });
     surface.fill_rect(clip, tone::PAPER);
     let layout = screen.layout_with(metrics, chrome);
-    in_room(layout.room_given_up, || {
-        paint_layout(screen, layout, metrics, chrome, pictures, surface, clip);
+    scheme::painted(chrome.scheme, surface, clip, |surface| {
+        in_room(layout.room_given_up, || {
+            paint_layout(screen, layout, metrics, chrome, pictures, surface, clip);
+        });
     });
 }
 
@@ -17824,6 +17844,7 @@ fn paint_layout(
             last_quote = Some((node.rect.y.saturating_add(node.rect.height), depth));
         }
     }
+    scheme::keep_boards(&layout.nodes);
     for (index, node) in layout.nodes.into_iter().enumerate() {
         // A quote draws its depth rules left of its own rectangle, and a
         // joined one up into the gap above it too. A repaint of only that
@@ -19349,6 +19370,9 @@ fn paint_layout(
             LayoutKind::Picture(handle) => {
                 if let Some(pixels) = pictures.get(handle) {
                     draw_picture(surface, node.rect, pixels, clip);
+                    if !scheme::is_ink_drawing(pixels, node.rect, surface.height) {
+                        scheme::keep(node.rect);
+                    }
                 }
             }
             // Outlined, because a cover or a plate with pale edges on white
@@ -19357,6 +19381,7 @@ fn paint_layout(
             LayoutKind::FramedPicture(handle) => {
                 if let Some(pixels) = pictures.get(handle) {
                     draw_picture(surface, node.rect, pixels, clip);
+                    scheme::keep(node.rect);
                 }
                 stroke_clipped(
                     surface,
@@ -19796,6 +19821,7 @@ fn paint_layout(
             }
             LayoutKind::Spacer => {}
             LayoutKind::TerminalField(look) => {
+                scheme::keep(node.rect);
                 fill_clipped(surface, node.rect, palette.terminal_field(look), clip);
             }
             LayoutKind::TerminalGrid => {
@@ -20292,6 +20318,7 @@ fn encode_code(payload: &str) -> Option<qrcodegen::QrCode> {
 /// grey, are what make a camera misjudge where one module ends, and a code of
 /// pure ink and paper is also one the panel can draw with its fast waveform.
 fn draw_code(surface: &mut Surface, rect: Rect, payload: &str, clip: Rect) {
+    scheme::keep(rect);
     fill_clipped(surface, rect, tone::PAPER, clip);
     let Some(code) = encode_code(payload) else {
         return;
@@ -20668,6 +20695,7 @@ fn draw_row_lead(
                     height,
                 };
                 draw_picture(surface, fitted, pixels, clip);
+                scheme::keep(fitted);
                 stroke_clipped(surface, fitted, tone::RULE, 1, clip);
             }
             None => draw_glyph_icon(surface, glyph, rect, clip),
