@@ -244,8 +244,9 @@ def main():
                 drive('wait-for drops once')
                 drive('tap Write a reply', 'type Sending this twice would be wrong',
                       'tap Send letter', 'wait-for Reply still queued', timeout=300)
-                drive('tap back', 'tap Check', 'wait-for Sent to Hermes.',
-                      timeout=300)
+                drive('tap back', 'tap Check', 'wait-idle', timeout=300)
+                open_letter(2)
+                drive('wait-for Your reply: Delivered.', 'tap back', timeout=300)
                 flaky = [r for r in gateway.replies if r['letter_id'] == 'l-03']
                 assert len(flaky) == 1, 'a retried send must deliver exactly once'
                 result['checks'].append(dict(

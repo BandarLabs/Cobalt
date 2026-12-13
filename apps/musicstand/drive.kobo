@@ -28,8 +28,20 @@ companion musicstand push scripts/fixtures/musicstand/Gavotte scripts/fixtures/m
 lifecycle background
 lifecycle foreground
 wait-for Gavotte
-expect did not import
+expect generate.py did not import
+expect-missing scripts/fixtures
 expect not a PDF or a PNG/JPEG image
 expect Minuet
 clean
 shot musicstand-import-failed
+# A batch of rejected files must not push the music off the screen.
+companion musicstand push scripts/fixtures/musicstand/Gavotte scripts/fixtures/musicstand/generate.py apps/musicstand/README.md --sim
+lifecycle background
+lifecycle foreground
+wait-for 2 files did not import
+expect Minuet
+expect Gavotte
+clean
+shot musicstand-multiple-failures
+tap Minuet
+wait-for-id next

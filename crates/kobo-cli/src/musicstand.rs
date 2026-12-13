@@ -45,7 +45,8 @@ const USAGE: &str = concat!(
                      A SCORE is a PDF, a PNG or JPEG page, or a folder. Each PDF in a\n\
                      folder becomes its own score; the page images directly in a\n\
                      folder become one score named after it. A push adds to the\n\
-                     library; --replace makes the library exactly this push.\n\
+                     library. --replace replaces the whole library only when every\n\
+                     score imports successfully.\n\
                      PDFs need Poppler's pdftoppm: brew install poppler on a Mac,\n\
                      sudo apt install poppler-utils on Debian or Ubuntu.\n",
     crate::targets::saved_reader_note!(),
@@ -207,11 +208,14 @@ fn is_pdf(path: &Path) -> bool {
 
 /// The files directly in a folder, in name order.
 fn folder_entries(folder: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(folder)
-        .map_err(|error| format!("read {}: {error}", folder.display()))?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.is_file())
-        .collect();
+    let mut paths = Vec::new();
+    let error = |error| format!("read {}: {error}", folder.display());
+    for entry in fs::read_dir(folder).map_err(error)? {
+        let path = entry.map_err(error)?.path();
+        if (is_image(&path) || is_pdf(&path)) && path.metadata().map_err(error)?.is_file() {
+            paths.push(path);
+        }
+    }
     paths.sort();
     Ok(paths)
 }
@@ -236,6 +240,7 @@ fn sources(inputs: &[String]) -> Result<Vec<Source>, String> {
         let path = PathBuf::from(input);
         if path.is_dir() {
             let entries = folder_entries(&path)?;
+            let before = found.len();
             found.extend(
                 entries
                     .iter()
@@ -245,6 +250,9 @@ fn sources(inputs: &[String]) -> Result<Vec<Source>, String> {
             );
             if entries.iter().any(|entry| is_image(entry)) {
                 found.push(Source::Pages(path));
+            }
+            if found.len() == before {
+                return Err(format!("{input} contains no PDFs or page images"));
             }
         } else if path.exists() {
             found.push(Source::File(path));
@@ -304,18 +312,15 @@ fn pdf_pages(input: &Path, temporary: &Path) -> Result<Vec<PathBuf>, String> {
             input.display()
         ));
     }
-    let mut pages: Vec<PathBuf> = fs::read_dir(temporary)
-        .map_err(|error| format!("read rasterized pages: {error}"))?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| is_image(path))
-        .collect();
-    pages.sort();
-    Ok(pages)
+    image_files(temporary)
 }
 
-/// Walk the input into one offer: a PDF becomes a score of rasterized pages,
-/// an image directory becomes a score of its images in name order, and one
-/// image becomes a one-page score.
+fn image_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = folder_entries(folder)?;
+    paths.retain(|path| is_image(path));
+    Ok(paths)
+}
+
 /// Walk the input into page files: a PDF is rasterized into a staging
 /// directory, an image directory becomes its images in name order, and one
 /// image becomes a one-page score.
@@ -324,20 +329,12 @@ fn collect_page_paths(
     pages_dir: &mut Option<PathBuf>,
 ) -> Result<Vec<PathBuf>, Vec<ImportFailure>> {
     if input.is_dir() {
-        let mut paths: Vec<PathBuf> = match fs::read_dir(input) {
-            Ok(entries) => entries
-                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                .filter(|path| is_image(path))
-                .collect(),
-            Err(error) => {
-                return Err(vec![ImportFailure {
-                    input: input.display().to_string(),
-                    reason: format!("could not be read: {error}"),
-                }]);
-            }
-        };
-        paths.sort();
-        return Ok(paths);
+        return image_files(input).map_err(|reason| {
+            vec![ImportFailure {
+                input: input.display().to_string(),
+                reason,
+            }]
+        });
     }
     if input
         .extension()
@@ -352,13 +349,18 @@ fn collect_page_paths(
                 reason: format!("could not stage rasterized pages: {error}"),
             }]);
         }
-        *pages_dir = Some(staged.clone());
         return match pdf_pages(input, &staged) {
-            Ok(paths) => Ok(paths),
-            Err(reason) => Err(vec![ImportFailure {
-                input: input.display().to_string(),
-                reason,
-            }]),
+            Ok(paths) => {
+                *pages_dir = Some(staged);
+                Ok(paths)
+            }
+            Err(reason) => {
+                let _ = fs::remove_dir_all(staged);
+                Err(vec![ImportFailure {
+                    input: input.display().to_string(),
+                    reason,
+                }])
+            }
         };
     }
     if is_image(input) {
@@ -412,14 +414,15 @@ fn offer(
     if let Some(staged) = pages_dir {
         let _ = fs::remove_dir_all(staged);
     }
-    if pages.is_empty() {
-        if failures.is_empty() {
-            failures.push(ImportFailure {
-                input: input.display().to_string(),
-                reason: "no readable pages".to_owned(),
-            });
-        }
+    // A skipped page changes the music and the numbering of every later mark.
+    if !failures.is_empty() {
         return Err(failures);
+    }
+    if pages.is_empty() {
+        return Err(vec![ImportFailure {
+            input: input.display().to_string(),
+            reason: "no readable pages".to_owned(),
+        }]);
     }
     let added = fs::metadata(input)
         .ok()
@@ -763,6 +766,9 @@ mod tests {
         ] {
             fs::write(root.join(name), b"x").expect("file");
         }
+        let empty = root.join("empty");
+        fs::create_dir(&empty).expect("empty folder");
+        assert!(sources(&[root.display().to_string(), empty.display().to_string()]).is_err());
         let found = sources(&[root.display().to_string()]).expect("sources");
         assert_eq!(
             found,
@@ -786,6 +792,28 @@ mod tests {
     fn missing_poppler_names_the_package_to_install_on_each_system() {
         assert!(NO_POPPLER.contains("brew install poppler"));
         assert!(NO_POPPLER.contains("poppler-utils"));
+    }
+
+    #[test]
+    fn a_broken_page_rejects_the_whole_score() {
+        let folder = std::env::temp_dir().join(format!("musicstand-pages-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        image::GrayImage::new(8, 8)
+            .save(folder.join("01.png"))
+            .unwrap();
+        fs::write(folder.join("02.png"), b"broken").unwrap();
+        let result = offer(
+            &folder,
+            Panel {
+                width: 8,
+                height: 8,
+            },
+            true,
+        );
+        fs::remove_dir_all(&folder).unwrap();
+        let failures = result.err().expect("no partial score");
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].input.ends_with("02.png"));
     }
 
     #[test]
