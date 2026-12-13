@@ -827,6 +827,36 @@ mod tests {
         serve(&mut runner, &mut shells, commands, &mut latest);
         assert!(shells.is_open(), "a real shell has to have started");
 
+        let grid = |latest: &Option<Screen>| {
+            let screen = latest.clone().expect("a screen exists by now");
+            layout(&screen)
+                .nodes
+                .iter()
+                .filter(|node| node.kind == LayoutKind::TerminalGrid)
+                .flat_map(|node| node.text_lines.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        // Typing waits for the shell's first prompt, as a person would. Keys
+        // sent before it echo ahead of the prompt, which then lands inside
+        // the command or in front of the answer, and the screen comes out
+        // differently from one run to the next.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let commands = runner.action(action_id("nothing at all"));
+            serve(&mut runner, &mut shells, commands, &mut latest);
+            if grid(&latest).contains("$ ") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the shell never showed its prompt; screen was:\n{}",
+                grid(&latest)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
         for key in [
             "kb.r0c2", "kb.r2c2", "kb.r1c5", "kb.r0c8", "kb.space", "kb.r1c5", "kb.r0c7",
             "kb.enter",
@@ -839,19 +869,11 @@ mod tests {
         loop {
             let commands = runner.action(action_id("nothing at all"));
             serve(&mut runner, &mut shells, commands, &mut latest);
-            let screen = latest.clone().expect("a screen exists by now");
-            let text = layout(&screen)
-                .nodes
-                .iter()
-                .filter(|node| node.kind == LayoutKind::TerminalGrid)
-                .flat_map(|node| node.text_lines.clone())
-                .collect::<Vec<_>>()
-                .join("\n");
+            let text = grid(&latest);
             // The answer is a line that is exactly `hi`. The typed command
-            // echoes too, but never as that whole line, and the shell may
-            // print its prompt in the middle of it (`echo h$ i`) when the
-            // keys arrive before the prompt does, so counting `hi` in the
-            // text misses an answer that is already on the screen.
+            // echoes too, but after the prompt it waited for, never as that
+            // whole line, so this tells a shell that ran the line from one
+            // still waiting for a line ending it never got.
             if text.lines().any(|line| line.trim_end() == "hi") {
                 return;
             }
