@@ -60,6 +60,19 @@ const SLEEP_AFTER_CHOICES: [(&str, u16, &str); 4] = [
     ("sleep-after-30", 30, "30 min"),
     ("sleep-after-60", 60, "1 hour"),
 ];
+/// How screens are shown, kept in Settings' own saved state. The runtime
+/// reads the word back when the owner next opens a screen, so the choice
+/// needs no request of its own.
+const APPEARANCE: &str = "appearance";
+/// The three ways, each its own action, with the word kept for it. Light is
+/// first because a reader that was never asked is light.
+const APPEARANCE_CHOICES: [(&str, &str, &str); 3] = [
+    ("appearance-light", "light", "Light"),
+    ("appearance-dark", "dark", "Dark"),
+    ("appearance-auto", "auto", "Auto"),
+];
+/// Which of [`APPEARANCE_CHOICES`] follows the sun.
+const APPEARANCE_AUTO: usize = 2;
 /// The two answers of the update channel list. Choosing the one that is not
 /// current asks for confirmation first; choosing the current one does nothing.
 const CHANNEL_STABLE: &str = "channel-stable";
@@ -419,12 +432,17 @@ impl WarmthLevel {
 /// How much of the light page one screen carries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LightPart {
-    /// Both sections, which is every panel and text size with room.
+    /// Every section, which is every panel and text size with room.
     Whole,
-    /// The first of two pages: the brightness.
-    Brightness,
-    /// The second: the warmth, or the sentence in its place.
-    Warmth,
+    /// The first page of this many: the brightness.
+    Brightness(usize),
+    /// The second of this many: the warmth, or the sentence in its place.
+    Warmth(usize),
+    /// The second of two: the warmth with the screen's section under it.
+    WarmthAndScreen,
+    /// The screen's section on a page of its own, this page of this many:
+    /// where there is no room for it under what comes before.
+    Screen(usize, usize),
 }
 
 /// A step the light was asked to take and has not yet shown on a reading:
@@ -703,6 +721,16 @@ struct Settings {
     /// put the control back.
     sleep_after_kept: Option<u16>,
     sleep_after_save: SleepSave,
+    /// Which of [`APPEARANCE_CHOICES`] is kept. `None` until the saved state
+    /// has answered, so the control is never drawn on Light for a moment on
+    /// a reader that is set to Dark.
+    appearance: Option<usize>,
+    /// The choice kept before the last tap, so a refused save can put the
+    /// control back.
+    appearance_kept: Option<usize>,
+    /// Where the last tap on the control stands, as for the sleep switch:
+    /// further taps wait for a save in flight, so a refusal undoes one tap.
+    appearance_save: SleepSave,
     light: LightState,
     light_step: Option<LightStep>,
     warmth: WarmthState,
@@ -2050,11 +2078,8 @@ impl Settings {
     /// page turns between the two sections, never through the middle of
     /// one, and opens on the control that was last tapped.
     fn light_for(&self, context: &Context) -> Screen {
-        match (self.light_pages(context), self.light_page) {
-            (1, _) => self.light_screen(LightPart::Whole),
-            (_, 0) => self.light_screen(LightPart::Brightness),
-            _ => self.light_screen(LightPart::Warmth),
-        }
+        let parts = self.light_parts(context);
+        self.light_screen(parts[self.light_page.min(parts.len() - 1)])
     }
 
     #[cfg(test)]
@@ -2062,20 +2087,45 @@ impl Settings {
         self.light_for(&Context::default())
     }
 
-    /// One page where the whole light page fits, and two where it does not.
+    /// How many pages the light page takes.
     fn light_pages(&self, context: &Context) -> usize {
+        self.light_parts(context).len()
+    }
+
+    /// One page where the whole light page fits, and a page to a section
+    /// where it does not.
+    ///
+    /// The screen's section goes under the warmth when that page has room
+    /// for both, and overleaf by itself when it has not, so the turn never
+    /// falls through the middle of a section.
+    fn light_parts(&self, context: &Context) -> Vec<LightPart> {
+        let fits = |part: LightPart| {
+            !self
+                .light_screen(part)
+                .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true))
+                .has_errors()
+        };
+        let second = self.warmth != WarmthState::Unread;
+        let screen = self.appearance.is_some();
         // With nothing under the brightness control there is nothing to
         // move to a second page.
-        if !matches!(self.light, LightState::Level(_)) || self.warmth == WarmthState::Unread {
-            return 1;
+        if !matches!(self.light, LightState::Level(_))
+            || (!second && !screen)
+            || fits(LightPart::Whole)
+        {
+            return vec![LightPart::Whole];
         }
-        let whole = self
-            .light_screen(LightPart::Whole)
-            .diagnostics(&context.metrics(), &kobo_sdk::Chrome::measuring(true));
-        if whole.has_errors() {
-            2
-        } else {
-            1
+        match (second, screen) {
+            (true, false) => vec![LightPart::Brightness(2), LightPart::Warmth(2)],
+            (false, _) => vec![LightPart::Brightness(2), LightPart::Screen(1, 2)],
+            (true, true) if fits(LightPart::WarmthAndScreen) => {
+                vec![LightPart::Brightness(2), LightPart::WarmthAndScreen]
+            }
+            (true, true) => vec![
+                LightPart::Brightness(3),
+                LightPart::Warmth(3),
+                LightPart::Screen(2, 3),
+            ],
         }
     }
 
@@ -2085,8 +2135,10 @@ impl Settings {
             .owns_back(true);
         let level = match self.light {
             LightState::Unsupported => {
-                return screen
-                    .text("This version of Cobalt cannot set the light on this reader.")
+                return self
+                    .appearance_section(
+                        screen.text("This version of Cobalt cannot set the light on this reader."),
+                    )
                     .build();
             }
             LightState::Level(level) => Some(level),
@@ -2106,9 +2158,11 @@ impl Settings {
         }
         let Some(level) = level else {
             if trouble.is_some() {
-                return screen.build();
+                return self.appearance_section(screen).build();
             }
-            return screen.text("Reading the light.").build();
+            return self
+                .appearance_section(screen.text("Reading the light."))
+                .build();
         };
         let brightness = |screen: ScreenBuilder| {
             screen
@@ -2149,14 +2203,80 @@ impl Settings {
             // Room between the two, so each track reads as the foot of the
             // control above it and not as a second rule over the section
             // below. Only where a second section follows.
-            LightPart::Whole if self.warmth != WarmthState::Unread => {
+            LightPart::Whole if self.warmth != WarmthState::Unread => self.appearance_section(
                 second(first(screen).spacer(kobo_sdk::Space::Medium))
+                    .spacer(kobo_sdk::Space::Medium),
+            ),
+            LightPart::Whole => {
+                self.appearance_section(first(screen).spacer(kobo_sdk::Space::Medium))
             }
-            LightPart::Whole => first(screen),
-            LightPart::Brightness => page_controls(first(screen), 0, 2),
-            LightPart::Warmth => page_controls(second(screen), 1, 2),
+            LightPart::Brightness(of) => page_controls(first(screen), 0, of),
+            LightPart::Warmth(of) => page_controls(second(screen), 1, of),
+            LightPart::WarmthAndScreen => page_controls(
+                self.appearance_section(second(screen).spacer(kobo_sdk::Space::Medium)),
+                1,
+                2,
+            ),
+            LightPart::Screen(page, of) => page_controls(self.appearance_section(screen), page, of),
         }
         .build()
+    }
+
+    /// Light, dark, or by the sun: the last section of the page, under the
+    /// line that says how long the two lamp settings last, because this one
+    /// is kept and that line must stay true of everything above it.
+    ///
+    /// It is here and not on a page of its own because the home list has no
+    /// room for another row on a six inch panel, and because it answers the
+    /// same question the lamp does: how the page should look in this room.
+    /// It does not wait for the lamp, so a reader whose light Cobalt cannot
+    /// set still has it.
+    ///
+    /// The line under an automatic screen says when it is dark, which is the
+    /// one thing the word Auto leaves open: by the sun where a city was
+    /// picked, and by the clock where none was.
+    fn appearance_section(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        let Some(chosen) = self.appearance else {
+            return screen;
+        };
+        let screen = screen.section("Screen").segmented(
+            chosen,
+            APPEARANCE_CHOICES.map(|(name, _, label)| (name, label)),
+        );
+        if self.appearance_save == SleepSave::Refused {
+            return screen.secondary("Could not be saved");
+        }
+        if chosen != APPEARANCE_AUTO {
+            return screen;
+        }
+        match self.time_zone.city() {
+            Some(zone) => {
+                screen.secondary(format!("Dark from sunset to sunrise in {}.", zone.city))
+            }
+            None => screen.secondary(format!(
+                "Dark from {}:00 to 0{}:00. Set a time zone to follow the sun.",
+                kobo_policy::sun::EVENING_HOUR,
+                kobo_policy::sun::MORNING_HOUR
+            )),
+        }
+    }
+
+    /// Keeps a new choice of light or dark. The segment moves on the tap and
+    /// goes back if the save is refused, as the wait before sleeping does.
+    fn choose_appearance(&mut self, context: &mut Context, choice: usize) {
+        if self.appearance.is_none()
+            || self.appearance == Some(choice)
+            || self.appearance_save == SleepSave::Saving
+        {
+            return;
+        }
+        self.appearance_kept = self.appearance;
+        self.appearance = Some(choice);
+        self.appearance_save = SleepSave::Saving;
+        context
+            .store()
+            .save(APPEARANCE, APPEARANCE_CHOICES[choice].1);
+        self.show(context);
     }
 
     /// Reads both settings of the light, as its page does when it opens,
@@ -2166,6 +2286,7 @@ impl Settings {
     /// The warmth is not asked for again once the runtime has said it
     /// cannot set it on this reader: that answer does not change.
     fn read_light(&self, context: &mut Context) {
+        context.store().load(APPEARANCE);
         context.device().read_frontlight();
         if self.warmth != WarmthState::Unsupported {
             context.device().read_warmth();
@@ -3116,6 +3237,12 @@ impl KoboApp for Settings {
             .filter(|_| self.view == View::Battery)
         {
             self.choose_sleep_after(context, minutes);
+        } else if let Some(choice) = APPEARANCE_CHOICES
+            .iter()
+            .position(|(name, _, _)| action == action_id(name))
+            .filter(|_| self.view == View::Light)
+        {
+            self.choose_appearance(context, choice);
         } else if action == action_id(CLOSE) && matches!(self.update, UpdateFlow::Installed { .. })
         {
             // Closing only Settings would land the owner on the Apps tab,
@@ -3359,6 +3486,28 @@ impl KoboApp for Settings {
             return;
         }
         match (key, result) {
+            (APPEARANCE, result) => {
+                // A refused read, nothing kept, and a word nobody offered
+                // are all a reader that is light, as the runtime reads them.
+                let kept = match result {
+                    StoreResult::Loaded { value, .. } => value,
+                    _ => None,
+                };
+                let word = kept
+                    .as_deref()
+                    .map(String::from_utf8_lossy)
+                    .unwrap_or_default();
+                self.appearance = Some(
+                    APPEARANCE_CHOICES
+                        .iter()
+                        .position(|(_, kept, _)| *kept == word.trim())
+                        .unwrap_or(0),
+                );
+                if self.view == View::Light {
+                    self.show(context);
+                }
+                return;
+            }
             (SLEEP_AFTER, result) => {
                 // A refused read is the runtime's own wait too: the runtime
                 // reads the same file and falls back the same way.
@@ -3416,6 +3565,16 @@ impl KoboApp for Settings {
 
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
         if key == sleep_picture::CHOICE {
+            return;
+        }
+        if key == APPEARANCE {
+            if matches!(result, StoreResult::Saved { .. }) {
+                self.appearance_save = SleepSave::Settled;
+            } else {
+                self.appearance = self.appearance_kept;
+                self.appearance_save = SleepSave::Refused;
+            }
+            self.show(context);
             return;
         }
         if key == SLEEP_AFTER {
@@ -8151,6 +8310,193 @@ mod tests {
             .into_iter()
             .find(|(_, filled)| *filled)
             .map(|(label, _)| label)
+    }
+
+    /// The segments of the Screen section, by label and whether each is
+    /// filled. Empty where the page draws no such control.
+    fn appearance_segments(screen: &kobo_sdk::Screen) -> Vec<(String, bool)> {
+        let ours: Vec<kobo_sdk::ActionId> = super::APPEARANCE_CHOICES
+            .iter()
+            .map(|(name, _, _)| action_id(name))
+            .collect();
+        screen
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Band { slots, .. } => Some(slots),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|slot| &slot.nodes)
+            .filter_map(|node| match node {
+                Node::Chips { chips, .. } => Some(chips),
+                _ => None,
+            })
+            .flatten()
+            .filter(|chip| ours.contains(&chip.action))
+            .map(|chip| (chip.label.clone(), chip.selected))
+            .collect()
+    }
+
+    fn appearance_filled(screen: &kobo_sdk::Screen) -> Option<String> {
+        appearance_segments(screen)
+            .into_iter()
+            .find(|(_, filled)| *filled)
+            .map(|(label, _)| label)
+    }
+
+    #[test]
+    fn the_screen_is_light_until_chosen_and_a_choice_is_kept_as_the_word_the_runtime_reads() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::LIGHT));
+        let _ = context.take_commands();
+        assert!(
+            appearance_segments(&settings.light()).is_empty(),
+            "no control until the kept choice has answered, so it never shows the wrong one"
+        );
+
+        load_sleep(&mut settings, &mut context, super::APPEARANCE, None);
+        assert_eq!(
+            appearance_filled(&settings.light()).as_deref(),
+            Some("Light")
+        );
+        assert_eq!(
+            appearance_segments(&settings.light())
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>(),
+            ["Light", "Dark", "Auto"]
+        );
+
+        settings.on_action(&mut context, action_id("appearance-dark"));
+        assert_eq!(
+            saved(&mut context),
+            [("appearance".to_owned(), "dark".to_owned())]
+        );
+        assert_eq!(
+            appearance_filled(&settings.light()).as_deref(),
+            Some("Dark")
+        );
+        settings.on_save(
+            &mut context,
+            super::APPEARANCE,
+            kobo_sdk::StoreResult::Saved {
+                key: super::APPEARANCE.to_owned(),
+            },
+        );
+
+        // A refused save puts the segment back and says so under it.
+        settings.on_action(&mut context, action_id("appearance-auto"));
+        assert_eq!(
+            saved(&mut context),
+            [("appearance".to_owned(), "auto".to_owned())]
+        );
+        settings.on_save(
+            &mut context,
+            super::APPEARANCE,
+            kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
+        );
+        assert_eq!(
+            appearance_filled(&settings.light()).as_deref(),
+            Some("Dark")
+        );
+        assert!(shape_of(&settings.light())
+            .iter()
+            .any(|line| line.contains("Could not be saved")));
+    }
+
+    #[test]
+    fn a_word_nobody_offered_is_a_light_screen_as_the_runtime_reads_it() {
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        load_sleep(
+            &mut settings,
+            &mut context,
+            super::APPEARANCE,
+            Some("sepia"),
+        );
+        assert_eq!(settings.appearance, Some(0));
+        load_sleep(
+            &mut settings,
+            &mut context,
+            super::APPEARANCE,
+            Some("auto\n"),
+        );
+        assert_eq!(settings.appearance, Some(super::APPEARANCE_AUTO));
+    }
+
+    #[test]
+    fn an_automatic_screen_says_when_it_is_dark_by_the_sun_with_a_city_and_by_the_clock_without() {
+        let auto = |time_zone| Settings {
+            view: View::Light,
+            appearance: Some(super::APPEARANCE_AUTO),
+            time_zone,
+            ..light_and_warmth_at(40, 4)
+        };
+        let said = |settings: &Settings| shape_of(&settings.light()).join("\n");
+        let kolkata = kobo_policy::zones::find("Asia/Kolkata").unwrap();
+        assert!(said(&auto(ZoneChoice::City(kolkata)))
+            .contains("Dark from sunset to sunrise in Kolkata."));
+        assert!(said(&auto(ZoneChoice::Unset))
+            .contains("Dark from 19:00 to 07:00. Set a time zone to follow the sun."));
+
+        let dark = Settings {
+            appearance: Some(1),
+            ..auto(ZoneChoice::City(kolkata))
+        };
+        assert!(
+            !said(&dark).contains("Dark from"),
+            "a screen that is always dark has no hours to give"
+        );
+    }
+
+    #[test]
+    fn the_screen_section_fits_under_every_state_of_the_light_page_on_every_panel() {
+        for metrics in every_panel_the_light_page_is_drawn_on() {
+            let runner = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics);
+            let context = runner.context();
+            for (what, settings) in every_state_of_the_light_page() {
+                // Auto with no city is the tallest the section gets: its line
+                // is the longest and wraps first.
+                let mut settings = Settings {
+                    view: View::Light,
+                    appearance: Some(super::APPEARANCE_AUTO),
+                    ..settings
+                };
+                let mut sections = 0;
+                for page in 0..settings.light_pages(&context) {
+                    settings.light_page = page;
+                    let screen = settings.light_for(&context);
+                    fits(
+                        &screen,
+                        metrics,
+                        &format!("{what} with the screen section, page {page}"),
+                    );
+                    sections += shape_of(&screen)
+                        .iter()
+                        .filter(|line| *line == "section Screen")
+                        .count();
+                    if !appearance_segments(&screen).is_empty() {
+                        let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+                        for (name, _, _) in super::APPEARANCE_CHOICES {
+                            let rect = layout
+                                .rect_of_action(action_id(name))
+                                .unwrap_or_else(|| panic!("{what} on {metrics:?}: no {name}"));
+                            assert!(
+                                rect.height >= metrics.touch_target_minimum(),
+                                "{what} on {metrics:?}: {name} is {rect:?}"
+                            );
+                        }
+                    }
+                }
+                assert_eq!(
+                    sections, 1,
+                    "{what} on {metrics:?}: the section is drawn once"
+                );
+            }
+        }
     }
 
     #[test]
