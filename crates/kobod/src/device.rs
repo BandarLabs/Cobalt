@@ -272,6 +272,38 @@ fn prepare_default_sleeping_picture_soon(width: usize, height: usize, colour: bo
 /// picture, under [`COBALT_ROOT`].
 const SLEEPING_LOGO_FILE: &str = "state/settings/sleep-picture-logo";
 
+/// The earliest the clock can read and be believed, in seconds since 1970:
+/// the start of 2024, before any reader ran this. A reader whose clock was
+/// never set reads far earlier, and a calendar drawn from that would be a
+/// confident page about the wrong month.
+const CLOCK_BELIEVED_FROM: i64 = 1_704_067_200;
+
+/// The scene the owner chose to sleep under and the moment it is drawn for,
+/// when they chose one and the clock can be believed.
+///
+/// The choice is read at every sleep, as a chosen picture is. A scene is
+/// drawn here and not prepared ahead, because what it shows is the day the
+/// reader falls asleep on.
+fn chosen_sleeping_scene() -> Option<(kobo_ui::SleepScene, kobo_ui::SleepMoment)> {
+    let scene = kobo_ui::SleepScene::from_kept(
+        fs::read(Path::new(COBALT_ROOT).join(SLEEPING_CHOICE_FILE))
+            .ok()
+            .as_deref(),
+    )?;
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .filter(|unix| *unix >= CLOCK_BELIEVED_FROM)?;
+    Some((
+        scene,
+        kobo_ui::SleepMoment {
+            unix,
+            offset_minutes: reader_offset_minutes(),
+        },
+    ))
+}
+
 /// The panel metrics a screen is drawn and hit-tested with.
 ///
 /// A screen may ask for a text size other than the reader's own, a reader
@@ -7780,6 +7812,10 @@ fn show_sleeping(display: &DisplaySession, whole_screen: Rect) {
 /// The sleeping picture for a panel of `whole_screen`, with the battery's
 /// line under its word when `battery` is low and not charging.
 ///
+/// A scene the owner chose comes first and is drawn for this moment. With
+/// none, or with a clock that cannot be believed, it is their picture, and
+/// failing that Cobalt's own.
+///
 /// The battery is read as the picture goes up, because it is the last word
 /// the reader says before it sleeps, and a reader that runs out asleep says
 /// it for good. Without the line, a reader that would not wake showed the
@@ -7795,6 +7831,10 @@ fn sleeping_picture(
     );
     let note =
         battery.and_then(|battery| kobod::battery::sleep_note(battery.percent, battery.charging));
+    if let Some((scene, moment)) = chosen_sleeping_scene() {
+        scene.draw(&mut surface, colour, moment, note.as_deref());
+        return surface;
+    }
     let chosen = chosen_sleeping_picture(&app_data_root("settings")).or_else(|| {
         default_sleeping_picture(
             &app_data_root("settings"),

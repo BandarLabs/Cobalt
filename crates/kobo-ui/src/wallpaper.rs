@@ -25,6 +25,12 @@
 
 use super::{draw_text_in, measure_text_in, Face, FontSize, Rect, Surface};
 
+mod almanac;
+mod moon;
+mod scene;
+
+pub use scene::{SleepMoment, SleepScene};
+
 /// The word under the logo.
 pub const SLEEPING: &str = "Sleeping";
 

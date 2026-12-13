@@ -21,6 +21,13 @@ const SHIPPED_PREFIX: &str = "cobalt.";
 const FRAME_PREFIX: &str = "frame.";
 /// Cobalt's own drawn picture, which needs nothing prepared.
 const COBALT: &str = "cobalt";
+
+/// Whether `name` is a picture the reader draws for itself at each sleep,
+/// Cobalt's own or a scene: nothing is prepared for one and no border
+/// applies to it.
+fn is_drawn(name: &str) -> bool {
+    name == COBALT || kobo_ui::SleepScene::from_name(name).is_some()
+}
 /// Settings' records, as the runtime and Settings both read them.
 const CHOICE: &str = "sleep-picture-choice";
 const FIT: &str = "sleep-picture-fit";
@@ -66,6 +73,9 @@ const USAGE: &str = concat!(
      \x20                 after its file; one with the same name is replaced.\n\
      \x20 choose NAME     Show this picture while asleep, by the name or the\n\
      \x20                 title ls shows. cobalt is Cobalt's own picture.\n\
+     \x20                 moons-night and moons-paper are the month and its\n\
+     \x20                 moon phases, drawn afresh each time the reader\n\
+     \x20                 falls asleep.\n\
      \x20 border on|off   Keep all of the picture inside a white border, or\n\
      \x20                 fill the screen and crop what overhangs.\n\
      \x20 logo top|bottom Where the Cobalt logo sits on the picture.\n\
@@ -786,6 +796,11 @@ pub fn wallpapers(target: &Target) -> Result<Wallpapers, String> {
         title: "Cobalt".to_owned(),
         sent: false,
     }];
+    pictures.extend(kobo_ui::SleepScene::ALL.map(|scene| Wallpaper {
+        name: scene.name().to_owned(),
+        title: scene.title().to_owned(),
+        sent: false,
+    }));
     pictures.extend(
         super::SHIPPED_WALLPAPERS
             .iter()
@@ -883,9 +898,10 @@ pub fn sleep_json(sleep: SleepSettings, wallpapers: &Wallpapers) -> serde_json::
 /// The bytes of one picture there is to choose, so a computer can show it.
 ///
 /// Cobalt's own drawn picture has none: it is drawn at each sleep, so there
-/// is nothing to show but its name. A shipped picture is the copy built into
-/// this command; one the owner sent, or a Frame photo, is read from the
-/// reader.
+/// is nothing to show but its name. A scene is drawn at each sleep too, but
+/// what it shows depends on the day, so it is drawn here as the reader would
+/// draw it now. A shipped picture is the copy built into this command; one
+/// the owner sent, or a Frame photo, is read from the reader.
 ///
 /// # Errors
 ///
@@ -894,6 +910,9 @@ pub fn sleep_json(sleep: SleepSettings, wallpapers: &Wallpapers) -> serde_json::
 pub fn picture_bytes(target: &Target, name: &str) -> Result<Option<Vec<u8>>, String> {
     if name == COBALT {
         return Ok(None);
+    }
+    if let Some(scene) = kobo_ui::SleepScene::from_name(name) {
+        return scene_png(scene, &Files::of(target).panel()?).map(Some);
     }
     if let Some(file) = name.strip_prefix(SHIPPED_PREFIX) {
         return super::SHIPPED_WALLPAPERS
@@ -920,6 +939,48 @@ pub fn picture_bytes(target: &Target, name: &str) -> Result<Option<Vec<u8>>, Str
     found
         .map(Some)
         .ok_or_else(|| format!("The reader has no picture called {name}"))
+}
+
+/// `scene` as a PNG, drawn for `panel` as it would be if the reader fell
+/// asleep now, by the clock in Greenwich: this is a picture to choose by,
+/// and the hours around the turn of a month when that names the wrong one
+/// do not change what it looks like.
+fn scene_png(scene: kobo_ui::SleepScene, panel: &Panel) -> Result<Vec<u8>, String> {
+    let wrong_size = || "the reader's panel has no size".to_owned();
+    let (width, height) = (
+        i32::try_from(panel.width).map_err(|_| wrong_size())?,
+        i32::try_from(panel.height).map_err(|_| wrong_size())?,
+    );
+    // The scene is set in real type, which this command otherwise never
+    // draws with, so the faces are loaded here the first time one is asked
+    // for.
+    kobo_text::install(kobo_ui::DisplayMetrics::for_panel(
+        width,
+        height,
+        i32::from(panel.pixels_per_inch),
+        kobo_ui::TextScale::default(),
+    ))
+    .map_err(|error| format!("{} could not be drawn: {error}", scene.title()))?;
+    let mut surface = kobo_ui::Surface::new(panel.width as usize, panel.height as usize);
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_secs()).ok())
+        .unwrap_or(0);
+    scene.draw(
+        &mut surface,
+        panel.colour,
+        kobo_ui::SleepMoment {
+            unix,
+            offset_minutes: 0,
+        },
+        None,
+    );
+    match &surface.chroma {
+        Some(plane) => kobo_image::encode_png_rgb(panel.width, panel.height, plane),
+        None => kobo_image::encode_png_grey(panel.width, panel.height, &surface.pixels),
+    }
+    .map_err(|error| format!("{} could not be saved as a picture: {error}", scene.title()))
 }
 
 /// Frame's names for its photos, from its manifest: a header line, then one
@@ -1079,7 +1140,7 @@ pub fn choose(target: &Target, word: &str) -> Result<Wallpaper, String> {
     let wallpapers = wallpapers(target)?;
     let picture = find(&wallpapers, word)?.clone();
     let files = Files::of(target);
-    if picture.name == COBALT {
+    if is_drawn(&picture.name) {
         files.remove(Place::Settings, PREPARED)?;
     } else {
         prepare_and_keep(&files, &picture.name, wallpapers.border)?;
@@ -1130,7 +1191,7 @@ pub fn set_border(target: &Target, border: bool) -> Result<(), String> {
     let wallpapers = wallpapers(target)?;
     let files = Files::of(target);
     files.write(Place::State, FIT, if border { b"whole" } else { b"fill" })?;
-    if wallpapers.chosen != COBALT && wallpapers.border != border {
+    if !is_drawn(&wallpapers.chosen) && wallpapers.border != border {
         prepare_and_keep(&files, &wallpapers.chosen, border)?;
     }
     Ok(())
