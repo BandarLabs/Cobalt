@@ -127,32 +127,31 @@ impl Command {
                 Ok(Self::Tap { x, y })
             }
             "swipe" => {
-                let (from, to, millis) = match rest.as_slice() {
-                    [from, to] => (from, to, SWIPE_DEFAULT_MILLIS),
-                    [from, to, millis] => (
-                        from,
-                        to,
-                        millis
-                            .parse::<u64>()
-                            .ok()
-                            .filter(|millis| SWIPE_MILLIS.contains(millis))
-                            .ok_or_else(|| {
-                                format!(
+                let (from, to, millis) =
+                    match rest.as_slice() {
+                        [from, to] => (from, to, SWIPE_DEFAULT_MILLIS),
+                        [from, to, millis] => (
+                            from,
+                            to,
+                            millis
+                                .parse::<u64>()
+                                .ok()
+                                .filter(|millis| SWIPE_MILLIS.contains(millis))
+                                .ok_or_else(|| {
+                                    format!(
                                     "A swipe takes {} to {} milliseconds, and {millis:?} is not \
                                      in that range.",
                                     SWIPE_MILLIS.start(),
                                     SWIPE_MILLIS.end()
                                 )
-                            })?,
-                    ),
-                    _ => {
-                        return Err(
+                                })?,
+                        ),
+                        _ => return Err(
                             "swipe takes two points and an optional time in milliseconds, such \
                              as swipe 900,700 200,700 300."
                                 .to_owned(),
-                        )
-                    }
-                };
+                        ),
+                    };
                 Ok(Self::Swipe {
                     from: point_on(from, width, height)?,
                     to: point_on(to, width, height)?,
@@ -217,7 +216,8 @@ impl Command {
             ],
             Self::Swipe { from, to, millis } => {
                 let steps = (millis / SWIPE_STEP_MILLIS).max(2);
-                let pause = Duration::from_millis(millis) / u32::try_from(steps).unwrap_or(u32::MAX);
+                let pause =
+                    Duration::from_millis(millis) / u32::try_from(steps).unwrap_or(u32::MAX);
                 let mut contacts = vec![(
                     Duration::ZERO,
                     TouchEvent::Down {
@@ -377,7 +377,9 @@ fn modifier_codes(held: KeyModifiers) -> Vec<u16> {
 /// something or does something.
 ///
 /// A line is the kind of thing, its rectangle as `x,y,width,height`, the
-/// action a tap in its middle sends or a dash, and its words. `place` turns
+/// action a tap in its middle sends or a dash, and its words. The action is
+/// the application's own number for it, or `back` or `notice` for the two
+/// the runtime answers itself. `place` turns
 /// a rectangle of the layout into one of the panel, so the numbers are the
 /// ones a tap takes however the reader is held.
 ///
@@ -415,7 +417,14 @@ pub fn describe(
                 .next()
                 .unwrap_or_default();
             let rect = place(node.rect);
-            let action = action.map_or_else(|| "-".to_owned(), |action| action.0.to_string());
+            // The runtime's own two actions are numbers no application
+            // chose and nobody would recognise, so they go by name.
+            let action = match action {
+                None => "-".to_owned(),
+                Some(kobo_ui::ActionId::BACK) => "back".to_owned(),
+                Some(kobo_ui::ActionId::NOTICE) => "notice".to_owned(),
+                Some(action) => action.0.to_string(),
+            };
             let mut line = format!(
                 "{kind} {},{},{},{} {action}",
                 rect.x, rect.y, rect.width, rect.height
@@ -512,7 +521,8 @@ mod tests {
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("kobo-developer-{name}-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("kobo-developer-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("state/settings")).unwrap();
         root
@@ -666,7 +676,14 @@ mod tests {
         assert!(parsed("screen now").is_err());
         assert_eq!(parsed("awake 1"), Ok(Command::Awake(1)));
         assert_eq!(parsed("awake 3600"), Ok(Command::Awake(3600)));
-        for wrong in ["awake", "awake 0", "awake 3601", "awake -5", "awake ten", "awake 5 5"] {
+        for wrong in [
+            "awake",
+            "awake 0",
+            "awake 3601",
+            "awake -5",
+            "awake ten",
+            "awake 5 5",
+        ] {
             assert_eq!(
                 parsed(wrong).unwrap_err(),
                 "awake takes a number of seconds from 1 to 3600, such as awake 600.",
@@ -694,10 +711,7 @@ mod tests {
             Command::Tap { x: 12, y: 34 }.contacts(),
             [
                 (Duration::ZERO, TouchEvent::Down { x: 12, y: 34 }),
-                (
-                    Duration::from_millis(60),
-                    TouchEvent::Up { x: 12, y: 34 }
-                ),
+                (Duration::from_millis(60), TouchEvent::Up { x: 12, y: 34 }),
             ]
         );
     }
@@ -839,7 +853,10 @@ mod tests {
             x: rect.x + 1000,
             ..rect
         });
-        let moved_button = moved.iter().find(|line| line.ends_with(" 41 Open")).unwrap();
+        let moved_button = moved
+            .iter()
+            .find(|line| line.ends_with(" 41 Open"))
+            .unwrap();
         assert_ne!(moved_button, button);
         // Nothing on a line can pass for the end of the answer.
         assert!(lines.iter().all(|line| line != END && !line.contains('\n')));
@@ -852,11 +869,11 @@ mod tests {
             read_answer(&answer_ok("awake for 600 seconds")),
             Ok("awake for 600 seconds".to_owned())
         );
-        assert_eq!(
-            read_answer(&answer_error(REFUSAL)),
-            Err(REFUSAL.to_owned())
-        );
-        let lines = ["Button 1,2,3,4 5 Open".to_owned(), "Text 1,2,3,4 - Hi".to_owned()];
+        assert_eq!(read_answer(&answer_error(REFUSAL)), Err(REFUSAL.to_owned()));
+        let lines = [
+            "Button 1,2,3,4 5 Open".to_owned(),
+            "Text 1,2,3,4 - Hi".to_owned(),
+        ];
         assert_eq!(
             read_answer(&answer_screen("screen 7 of settings", &lines)),
             Ok("screen 7 of settings\nButton 1,2,3,4 5 Open\nText 1,2,3,4 - Hi".to_owned())
