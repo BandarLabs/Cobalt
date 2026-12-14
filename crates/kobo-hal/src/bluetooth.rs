@@ -451,6 +451,11 @@ impl Bluetooth {
         if !valid_address(address) {
             return DeviceResult::Failed(DeviceError::InvalidInput);
         }
+        // The radio cannot look for devices and talk to one at once. A scan
+        // is normally ended by the read that follows it, but an application
+        // that scans and then pairs without reading leaves it running under
+        // the pairing.
+        self.settle_scan();
         match &self.backend {
             Backend::Dbus { mtk, .. } => {
                 if *mtk {
@@ -482,6 +487,10 @@ impl Bluetooth {
 
     #[must_use]
     pub fn connect(&self, address: &str) -> DeviceResult {
+        if valid_address(address) {
+            // For the reason [`Bluetooth::pair`] gives.
+            self.settle_scan();
+        }
         self.device_action(address, "org.bluez.Device1.Connect", "connect")
     }
 
@@ -626,11 +635,18 @@ impl Bluetooth {
     }
 
     fn managed_devices(&self) -> Result<Vec<BluetoothDevice>, DeviceError> {
-        self.dbus_call(
-            MANAGER,
-            &["org.freedesktop.DBus.ObjectManager.GetManagedObjects"],
-        )
-        .map(|output| parse_managed_devices(&output))
+        let Backend::Dbus { tool, bus, .. } = &self.backend else {
+            return Err(DeviceError::Backend);
+        };
+        let mut command = Command::new(tool);
+        command
+            .args(["--system", "--print-reply", "--type=method_call"])
+            .arg(format!("--dest={bus}"))
+            .arg(MANAGER)
+            .arg("org.freedesktop.DBus.ObjectManager.GetManagedObjects");
+        run_output(command, COMMAND_TIMEOUT)
+            .and_then(|output| listing_text(&output))
+            .map(|output| parse_managed_devices(&output))
     }
 
     fn ctl(&self, arguments: &[&str]) -> Result<String, DeviceError> {
@@ -793,6 +809,24 @@ fn output_text(output: Output) -> Result<String, DeviceError> {
         Ok(stdout)
     } else {
         Err(classify_error(&combined))
+    }
+}
+
+/// The reply to a call that lists devices, which is full of names chosen by
+/// whoever owns each device in range.
+///
+/// Judged by how the call ended and by what it said on standard error, and
+/// not by its reply. [`output_text`] looks for the words of a failure in the
+/// reply as well, which is right for a call that answers with a word or two
+/// of its own. Here it meant a neighbour's speaker with "failed" or "not
+/// available" in its name turned the whole list into an error, and the
+/// reader showed no devices at all for as long as that speaker was in range.
+fn listing_text(output: &Output) -> Result<String, DeviceError> {
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if output.status.success() && !failure_text(&stderr) {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(classify_error(&stderr))
     }
 }
 
@@ -1539,5 +1573,34 @@ exit 0
             device_path("AA:BB:CC:DD:EE:FF"),
             "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_device_named_like_a_failure_does_not_fail_the_list() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+        let reply = |code: i32, stdout: &str, stderr: &str| Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        let listing = "string \"Name\" variant string \"Failed Speaker (not available)\"";
+        assert_eq!(
+            super::listing_text(&reply(0, listing, "")).as_deref(),
+            Ok(listing)
+        );
+        // The same words still fail a call that answers for itself.
+        assert!(super::output_text(reply(0, listing, "")).is_err());
+        // And a list that could not be had is still an error.
+        assert_eq!(
+            super::listing_text(&reply(
+                1,
+                "",
+                "Error org.freedesktop.DBus.Error.ServiceUnknown: unknown object"
+            )),
+            Err(DeviceError::NotFound)
+        );
+        assert!(super::listing_text(&reply(0, "", "Failed to open connection")).is_err());
     }
 }
