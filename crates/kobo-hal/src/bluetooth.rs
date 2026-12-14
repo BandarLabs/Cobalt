@@ -15,7 +15,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -202,7 +202,7 @@ impl MtkPrerequisites {
 #[derive(Clone, Debug)]
 pub struct Bluetooth {
     backend: Backend,
-    scanning: Arc<AtomicBool>,
+    scan_until: Arc<Mutex<Option<Instant>>>,
     mtk: MtkPrerequisites,
 }
 
@@ -226,7 +226,7 @@ impl Bluetooth {
         let markers = MTK_MARKERS.map(Path::new);
         select_backend(Path::new("/sys/class/bluetooth"), &markers).map(|backend| Self {
             backend,
-            scanning: Arc::new(AtomicBool::new(false)),
+            scan_until: Arc::new(Mutex::new(None)),
             mtk: MtkPrerequisites::firmware(),
         })
     }
@@ -254,9 +254,7 @@ impl Bluetooth {
                 } else {
                     Vec::new()
                 };
-                if self.scanning.swap(false, Ordering::SeqCst) {
-                    let _ = self.dbus_call(ADAPTER, &["org.bluez.Adapter1.StopDiscovery"]);
-                }
+                self.stop_scan();
                 bluetooth_result(enabled, devices)
             }
             Backend::Bluetoothctl(_) => {
@@ -266,9 +264,7 @@ impl Bluetooth {
                 };
                 let enabled = property(&show, "Powered").is_some_and(|value| value == "yes");
                 let devices = self.ctl_devices();
-                if self.scanning.swap(false, Ordering::SeqCst) {
-                    let _ = self.ctl(&["scan", "off"]);
-                }
+                self.stop_scan();
                 bluetooth_result(enabled, devices)
             }
         }
@@ -368,8 +364,47 @@ impl Bluetooth {
         if let Err(error) = started {
             return DeviceResult::Failed(error);
         }
-        self.scanning.store(true, Ordering::SeqCst);
+        // Allow one vendor discovery cycle if the app leaves without
+        // collecting results. A new scan renews the deadline.
+        *self.deadline() = Some(Instant::now() + Duration::from_secs(10));
         bluetooth_result(true, Vec::new())
+    }
+
+    fn deadline(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+        self.scan_until
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// True when the app never collected the results of its last scan.
+    #[must_use]
+    pub fn scan_expired(&self, now: Instant) -> bool {
+        self.deadline().is_some_and(|until| now >= until)
+    }
+
+    /// Stop only discovery started by this session.
+    pub fn stop_scan(&self) {
+        if self.deadline().take().is_some() {
+            match &self.backend {
+                Backend::Dbus { bus, .. } => {
+                    // The service may have exited since the request.
+                    if self.bus_running(bus) {
+                        let _ = self.dbus_call(ADAPTER, &["org.bluez.Adapter1.StopDiscovery"]);
+                    }
+                }
+                Backend::Bluetoothctl(_) => {
+                    let _ = self.ctl(&["scan", "off"]);
+                }
+            }
+        }
+    }
+
+    /// Clear discovery left running by the `MediaTek` service across
+    /// sessions, without starting the service or powering up the radio.
+    pub fn settle_inherited_scan(&self) {
+        if matches!(self.backend, Backend::Dbus { mtk: true, .. }) && self.mtk.met() {
+            self.stop_live_discovery(false);
+        }
     }
 
     /// Ends discovery before a stream starts.
@@ -384,30 +419,30 @@ impl Bluetooth {
     /// same, so a running daemon is asked whether it is discovering. One
     /// that is not running is not asked, because asking would start it.
     pub fn settle_scan(&self) {
-        let own = self.scanning.swap(false, Ordering::SeqCst);
-        match &self.backend {
-            Backend::Dbus { bus, mtk, .. } => {
-                if !own {
-                    if !self.bus_running(bus) {
-                        return;
-                    }
-                    if *mtk {
-                        MTK_USED.store(true, Ordering::SeqCst);
-                    }
-                    let discovering = self
-                        .dbus_property(ADAPTER, "org.bluez.Adapter1", "Discovering")
-                        .is_ok_and(|value| value.contains("boolean true"));
-                    if !discovering {
-                        return;
-                    }
-                }
-                let _ = self.dbus_call(ADAPTER, &["org.bluez.Adapter1.StopDiscovery"]);
-            }
-            Backend::Bluetoothctl(_) => {
-                if own {
-                    let _ = self.ctl(&["scan", "off"]);
-                }
-            }
+        if self.deadline().is_some() {
+            self.stop_scan();
+        } else {
+            self.stop_live_discovery(true);
+        }
+    }
+
+    fn stop_live_discovery(&self, before_stream: bool) {
+        let Backend::Dbus { bus, mtk, .. } = &self.backend else {
+            return;
+        };
+        if !self.bus_running(bus) {
+            return;
+        }
+        let discovering = self
+            .dbus_property(ADAPTER, "org.bluez.Adapter1", "Discovering")
+            .is_ok_and(|value| value.contains("boolean true"));
+        // Keep the existing safe hand-back for audio, but an idle service
+        // observed at startup alone should not force a reboot.
+        if *mtk && (before_stream || discovering) {
+            MTK_USED.store(true, Ordering::SeqCst);
+        }
+        if discovering {
+            let _ = self.dbus_call(ADAPTER, &["org.bluez.Adapter1.StopDiscovery"]);
         }
     }
 
@@ -1066,8 +1101,8 @@ mod tests {
     use kobo_protocol::{BluetoothDeviceKind, DeviceError, DeviceResult};
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     fn root(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
@@ -1090,7 +1125,7 @@ mod tests {
                 bus: MTK_BUS,
                 mtk: true,
             },
-            scanning: Arc::new(AtomicBool::new(false)),
+            scan_until: Arc::new(Mutex::new(None)),
             mtk: MtkPrerequisites {
                 radio_node: root.join("stpbt"),
                 state_dir: root.join("bluedroid"),
@@ -1114,6 +1149,61 @@ mod tests {
         fs::write(&tool, script).expect("the stand-in tool");
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).expect("executable");
         tool
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovery_stops_only_for_a_live_scan_or_one_we_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = root("discovery");
+        let mut bluetooth = mtk_backend(&root);
+        let tool = root.join("dbus-send");
+        fs::write(&tool, r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+echo "$*" >> calls
+case "$*" in
+  *NameHasOwner*) test -f running && echo 'boolean true' || echo 'boolean false' ;;
+  *Properties.Get*Discovering*) test -f active && echo 'variant boolean true' || echo 'variant boolean false' ;;
+esac
+exit 0
+"#).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        bluetooth.backend = Backend::Dbus {
+            tool,
+            bus: MTK_BUS,
+            mtk: true,
+        };
+        let calls = || fs::read_to_string(root.join("calls")).unwrap();
+        bluetooth.settle_inherited_scan();
+        assert!(!root.join("calls").exists());
+        fs::write(root.join("stpbt"), b"").unwrap();
+        fs::create_dir(root.join("bluedroid")).unwrap();
+        bluetooth.settle_inherited_scan();
+        assert!(calls().contains("NameHasOwner"));
+        assert!(!calls().contains("Properties.Get"));
+        fs::write(root.join("running"), b"").unwrap();
+        bluetooth.settle_inherited_scan();
+        assert!(!calls().contains("StopDiscovery"));
+        fs::write(root.join("active"), b"").unwrap();
+        bluetooth.settle_inherited_scan();
+        assert_eq!(calls().matches("StopDiscovery").count(), 1);
+        assert!(matches!(bluetooth.scan(), DeviceResult::Bluetooth { .. }));
+        let now = Instant::now();
+        assert!(!bluetooth.scan_expired(now));
+        assert!(bluetooth.scan_expired(now + Duration::from_secs(10)));
+        bluetooth.clone().stop_scan();
+        assert!(!bluetooth.scan_expired(now + Duration::from_secs(11)));
+        bluetooth.stop_scan();
+        assert_eq!(calls().matches("StopDiscovery").count(), 2);
+        let _ = bluetooth.scan();
+        let _ = bluetooth.state();
+        assert!(!bluetooth.scan_expired(Instant::now() + Duration::from_secs(11)));
+        assert_eq!(calls().matches("StopDiscovery").count(), 3);
+        let _ = bluetooth.scan();
+        fs::remove_file(root.join("running")).unwrap();
+        bluetooth.stop_scan();
+        assert_eq!(calls().matches("StopDiscovery").count(), 3);
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// The vendor service and its helper are found by the name the kernel

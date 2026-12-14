@@ -4013,6 +4013,10 @@ fn host_applications(
     // Keep the pre-takeover capture alive across every ordinary return. The
     // independent watchdog uses its saved record if this process cannot unwind.
     let light_owner = FrontlightGuard(frontlight);
+    #[cfg(target_os = "linux")]
+    if let Err(error) = kobo_abi::sandbox::disable_unprivileged_bpf() {
+        say(&format!("could not disable unprivileged BPF: {error}"));
+    }
     let frontlight = light_owner.0.as_ref();
     // Kept current by the orientation channel: a reader flipped mid-session
     // keeps "forward" pointing forward even though the image does not rotate
@@ -4055,7 +4059,8 @@ fn host_applications(
         backends.push(Capability::FrontlightControl);
     }
     let bluetooth = kobo_hal::bluetooth::Bluetooth::open();
-    if bluetooth.is_some() {
+    if let Some(radio) = &bluetooth {
+        while_beating(watchdog, || radio.settle_inherited_scan());
         backends.push(Capability::BluetoothControl);
     }
     let wifi = kobo_hal::wifi::Wifi::open();
@@ -4293,6 +4298,9 @@ fn host_applications(
             // the runtime is still serving the panel rather than merely that
             // the process has not been reaped.
             watchdog.beat();
+            if let Some(radio) = bluetooth.as_ref().filter(|radio| radio.scan_expired(now)) {
+                while_beating(watchdog, || radio.stop_scan());
+            }
             if let Some(dots) = &mut loading {
                 // Anything else on the panel ends them: the launcher's first
                 // screen, which is what they were waiting for, or any other
@@ -7130,6 +7138,9 @@ fn host_applications(
         }
     })();
 
+    if let Some(radio) = &bluetooth {
+        while_beating(watchdog, || radio.stop_scan());
+    }
     let_updates_finish(watchdog);
     for app in apps {
         stop_hosted(app);
