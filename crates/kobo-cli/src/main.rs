@@ -63,6 +63,7 @@ mod restore;
 mod runtime_dev;
 mod sent_history;
 mod server_secret;
+mod shared;
 mod stream_demo;
 mod stream_status;
 mod vault;
@@ -4326,6 +4327,9 @@ fn identify_any(host: &str) -> Option<connect::Identity> {
     if cable::is_host(host) {
         return identify_on_cable(host);
     }
+    if let Some(identity) = identify_through_shared(host) {
+        return Some(identity);
+    }
     let seen = reader_keys::seeing_file();
     let output = run_shell_session(
         seeing_ssh_command(&format!("root@{host}"), &seen),
@@ -4340,6 +4344,48 @@ fn identify_any(host: &str) -> Option<connect::Identity> {
     }
     let mut identity = connect::Identity::parse(&String::from_utf8_lossy(&output.stdout));
     identity.host_key = host_key;
+    Some(identity)
+}
+
+/// How long a shared connection has to say who it leads to. It answers in
+/// a tenth of a second when it is alive, so this is only how long a dead one
+/// is waited for before a login of its own is made instead.
+const SHARED_IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What answers at `host` through the connection its commands already
+/// share, when there is one.
+///
+/// That connection was held to the saved reader's kept key when it was
+/// made, so what answers through it is that reader, and the key it showed
+/// is the kept one. Asking through it spares the reader a second key
+/// exchange for every command. A connection that fails, or that leads to
+/// anything else, is ended here, and whenever this has no answer the caller
+/// signs in afresh and judges what it finds as it always has.
+fn identify_through_shared(host: &str) -> Option<connect::Identity> {
+    let serial = reader_keys::pinned_at(host)?;
+    if !shared::live(host) {
+        return None;
+    }
+    let kept = reader_keys::kept(&serial)?;
+    // Out of time is not a verdict on the connection: a reader busy with
+    // something else answers late, and whether the connection has stopped
+    // answering altogether is settled where the command was ended.
+    let output = run_remote_shell(
+        &format!("root@{host}"),
+        &connect::identity_script(),
+        SHARED_IDENTITY_TIMEOUT,
+    )
+    .ok()?;
+    let answered = output
+        .status
+        .success()
+        .then(|| connect::Identity::parse(&String::from_utf8_lossy(&output.stdout)))
+        .filter(|identity| identity.serial == serial);
+    let Some(mut identity) = answered else {
+        shared::drop_connection(host);
+        return None;
+    };
+    identity.host_key = Some(kept);
     Some(identity)
 }
 
@@ -5809,8 +5855,9 @@ fn seeing_ssh_command(remote: &str, seen: &Path) -> Command {
 ///
 /// A reader on the cable is reached with the same invocation and a few
 /// options more, which is the whole of what makes every command work there:
-/// see [`cable`]. `sharing` says how such a connection uses the line, and
-/// means nothing for a reader on a network.
+/// see [`cable`]. `sharing` says how such a connection uses the line. On a
+/// network it only says whether the connection may be a channel of the one
+/// a saved reader's commands share: see [`shared`].
 fn shaped_ssh_command(
     remote: &str,
     tty: Tty,
@@ -5818,11 +5865,22 @@ fn shaped_ssh_command(
     sharing: cable::Sharing,
 ) -> Command {
     let mut command = plain_ssh_command(tty, keys.clone());
-    let line = cable::prepare(host_of(remote), sharing, |options| {
+    let host = host_of(remote);
+    let held_to_a_kept_key = keys.is_some();
+    let keeper = move |options: Vec<String>| {
         let mut keeper = plain_ssh_command(Tty::No, keys);
         keeper.args(options).arg(remote);
         keeper
-    });
+    };
+    let line = if cable::is_host(host) {
+        cable::prepare(host, sharing, keeper)
+    } else if sharing == cable::Sharing::Shared && held_to_a_kept_key {
+        // A saved reader on a network, held to its kept key: its commands
+        // share one connection as the cable's do. See [`shared`].
+        shared::prepare(host, keeper)
+    } else {
+        None
+    };
     if let Some(options) = line {
         command.args(options);
     }
@@ -5939,6 +5997,23 @@ fn run_fed_session(
     let stdout_reader = thread::spawn(move || read_remote_pipe(stdout));
     let stderr_reader = thread::spawn(move || read_remote_pipe(stderr));
     let status = wait_for_remote_child(&mut child, "remote shell session", timeout);
+    if status.is_err() {
+        // A command that is a channel of a shared connection hands that
+        // connection its pipes. Ended here, a connection that still
+        // answers closes them at once, and nothing else riding it is
+        // disturbed. One that has stopped answering keeps them open, and
+        // the readers below would wait on a session already given up on
+        // for as long as it took to notice. Only that one is ended, so
+        // the next command makes its own.
+        let patience = Instant::now() + SHARED_CLOSE_WAIT;
+        let closed = || stdout_reader.is_finished() && stderr_reader.is_finished();
+        while !closed() && Instant::now() < patience {
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !closed() {
+            end_shared_connection(&host);
+        }
+    }
     let writer_result = writer
         .join()
         .map_err(|_| "remote shell stdin writer panicked".to_owned())?;
@@ -5979,6 +6054,20 @@ fn run_fed_session(
         stdout,
         stderr,
     })
+}
+
+/// How long a command that ran out of time waits for its pipes to close
+/// before the connection it shared is taken to have stopped answering.
+const SHARED_CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Ends the connection the commands for `host` share, on the cable or on a
+/// network, when there is one.
+fn end_shared_connection(host: &str) {
+    if cable::is_host(host) {
+        cable::drop_connection(host);
+    } else {
+        shared::drop_connection(host);
+    }
 }
 
 fn remote_shell_error(message: String, stdout: &[u8], stderr: &[u8]) -> String {

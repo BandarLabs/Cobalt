@@ -274,6 +274,25 @@ pub fn options(program: &Path, port: &Path, socket: &Path, sharing: Sharing) -> 
             shell_word(port)
         ),
     ];
+    options.extend(sharing_options(
+        socket,
+        sharing,
+        (ALIVE_SECONDS, ALIVE_MISSES),
+    ));
+    options
+}
+
+/// The `ssh` options that make a connection a channel of the shared one
+/// behind `socket`, the shared one itself, or neither.
+///
+/// `alive` is how often the shared connection asks whether the reader is
+/// still there, in seconds, and how many silences end it. Apart from the
+/// line they travel on, a shared connection over the cable and one over a
+/// network are the same thing, so both are described here.
+#[must_use]
+pub fn sharing_options(socket: &Path, sharing: Sharing, alive: (u32, u32)) -> Vec<String> {
+    let (every, misses) = alive;
+    let mut options = Vec::new();
     let mut set = |option: String| {
         options.push("-o".to_owned());
         options.push(option);
@@ -287,14 +306,14 @@ pub fn options(program: &Path, port: &Path, socket: &Path, sharing: Sharing) -> 
             set(format!("ControlPath={}", option_word(socket)));
             set("ControlMaster=yes".to_owned());
             set(format!("ControlPersist={KEPT_SECONDS}"));
-            set(format!("ServerAliveInterval={ALIVE_SECONDS}"));
-            set(format!("ServerAliveCountMax={ALIVE_MISSES}"));
+            set(format!("ServerAliveInterval={every}"));
+            set(format!("ServerAliveCountMax={misses}"));
         }
         Sharing::Alone => {
             set("ControlPath=none".to_owned());
             set("ControlMaster=no".to_owned());
-            set(format!("ServerAliveInterval={ALIVE_SECONDS}"));
-            set(format!("ServerAliveCountMax={ALIVE_MISSES}"));
+            set(format!("ServerAliveInterval={every}"));
+            set(format!("ServerAliveCountMax={misses}"));
         }
     }
     if sharing == Sharing::Keeper {
@@ -330,9 +349,15 @@ fn option_word(path: &Path) -> String {
 /// account's would have.
 #[must_use]
 pub fn socket_in(config: &Path, serial: &str) -> PathBuf {
+    socket_named(config, &format!("cable-{serial}"))
+}
+
+/// Where a shared connection called `name` is found: [`socket_in`] for any
+/// connection this program shares.
+#[must_use]
+pub fn socket_named(config: &Path, name: &str) -> PathBuf {
     const LONGEST: usize = 90;
-    let name = format!("cable-{serial}");
-    let beside = config.join(&name);
+    let beside = config.join(name);
     if beside.as_os_str().len() <= LONGEST {
         return beside;
     }
@@ -367,6 +392,17 @@ pub fn prepare(
     Some(options(&program, &line.port, &socket, sharing))
 }
 
+/// Ends the shared connection to the reader on the cable that `host` is
+/// spelt for, for when it has stopped answering.
+pub fn drop_connection(host: &str) {
+    if let Some(serial) = serial_of(host) {
+        stop_sharing(
+            host,
+            &socket_in(&crate::clip_delivery::config_root(), &serial),
+        );
+    }
+}
+
 /// Makes sure the shared connection is there, starting it when it is not.
 ///
 /// Two commands starting together would both find none and both start one,
@@ -375,7 +411,7 @@ pub fn prepare(
 /// connection that could not be started is not an error here: the command
 /// that wanted it goes on to make its own, and fails or succeeds with the
 /// words `ssh` has for it.
-fn share(host: &str, socket: &Path, keeper: impl FnOnce() -> Command) {
+pub fn share(host: &str, socket: &Path, keeper: impl FnOnce() -> Command) {
     if sharing_now(host, socket) {
         return;
     }
@@ -400,12 +436,12 @@ fn share(host: &str, socket: &Path, keeper: impl FnOnce() -> Command) {
 }
 
 /// Whether a shared connection to `host` is running behind `socket`.
-fn sharing_now(host: &str, socket: &Path) -> bool {
+pub fn sharing_now(host: &str, socket: &Path) -> bool {
     socket.exists() && control(host, socket, "check")
 }
 
 /// Ends the shared connection, so that a login of its own can have the line.
-fn stop_sharing(host: &str, socket: &Path) {
+pub fn stop_sharing(host: &str, socket: &Path) {
     if socket.exists() {
         let _ = control(host, socket, "exit");
     }

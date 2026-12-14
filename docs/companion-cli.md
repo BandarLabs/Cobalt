@@ -240,6 +240,20 @@ Two things still go over the network when the reader is on the cable,
 because in both the reader connects to the computer and not the other way
 round: a Paperterm session and Sidekick.
 
+## Commands in a row
+
+Signing in costs a reader about two seconds, and a command signs in twice:
+once to see which reader answers at the address and once to do the work. So
+the commands for a saved reader share one connection, on Wi-Fi as on the
+cable. The first command makes it, the ones after it take a fraction of a
+second each, and it closes by itself two minutes after the last of them.
+
+Nothing is set up for this and nothing is left to tidy. The shared connection
+is held to the reader's saved key, it ends itself within seconds of the
+reader going to sleep or off the network, and a command that finds it gone
+signs in afresh. It is not used on Windows, where every command signs in for
+itself.
+
 ## Which address the reader has for this computer
 
 Paperterm, Sidekick, Deck and the Articles shelf in Books call this computer

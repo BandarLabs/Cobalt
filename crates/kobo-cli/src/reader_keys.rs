@@ -378,6 +378,22 @@ fn expected_at(config: &Path, host: &str, keys: &Keys) -> Option<String> {
         .map(|(_, serial)| serial)
 }
 
+/// The serial of the saved reader a connection to `host` is held to, when
+/// there is one and its key is kept: the reader [`options_for`] names.
+#[must_use]
+pub fn pinned_at(host: &str) -> Option<String> {
+    pinned_in(&crate::clip_delivery::config_root(), host)
+}
+
+/// [`pinned_at`] against the companion folder `config`.
+#[must_use]
+pub fn pinned_in(config: &Path, host: &str) -> Option<String> {
+    let keys = Keys::load(&path_in(config));
+    let serial = expected_at(config, host, &keys)?;
+    keys.of(&serial)?;
+    Some(serial)
+}
+
 /// The ssh options that hold a connection to `host` to its saved reader's
 /// key, or `None` when no saved reader is known to be there.
 ///
@@ -393,9 +409,7 @@ pub fn options_for(host: &str) -> Option<Vec<String>> {
 #[must_use]
 pub fn options_in(config: &Path, host: &str) -> Option<Vec<String>> {
     let path = path_in(config);
-    let keys = Keys::load(&path);
-    let serial = expected_at(config, host, &keys)?;
-    keys.of(&serial)?;
+    let serial = pinned_in(config, host)?;
     Some(vec![
         "-o".to_owned(),
         format!("UserKnownHostsFile={}", option_path(&path)),
