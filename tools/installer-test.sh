@@ -628,6 +628,7 @@ chmod +x "$WORK/open-stub"
 install_opening() {
     home=$1
     opener=$2
+    shift 2
     mkdir -p "$home"
     HOME=$home \
     XDG_DATA_HOME=$home/data \
@@ -637,7 +638,7 @@ install_opening() {
     KOBO_INSTALLER_BASE_URL="file://$with_app" \
     KOBO_INSTALLER_OPEN=$opener \
     OPEN_LOG=$WORK/open.log \
-    sh "$INSTALLER" --yes --no-path --platform macos-arm64
+    sh "$INSTALLER" --yes --no-path --platform macos-arm64 "$@"
 }
 open_home=$WORK/home-app-open
 install_opening "$open_home" "$WORK/open-stub" > "$WORK/app-open.out"
@@ -659,8 +660,20 @@ if grep -F "Opened Cobalt." "$WORK/app-no-screen.out" >/dev/null; then
     printf 'a window that did not open was said to have opened\n' >&2
     exit 1
 fi
-# An install that was told not to set a reader up opens nothing.
-[ ! -e "$WORK/open.log" ]
+# An install that was told not to set a reader up opens nothing, and one
+# with nobody there opens nothing either. Each is given an opener that would
+# have written down what it was asked to open, and neither says beforehand
+# that a window will open.
+for quiet in --no-setup --non-interactive; do
+    rm -f "$WORK/open.log"
+    install_opening "$WORK/home-app$quiet" "$WORK/open-stub" "$quiet" > "$WORK/app$quiet.out"
+    [ ! -e "$WORK/open.log" ]
+    grep -F "Mac app: Cobalt.app, in Applications" "$WORK/app$quiet.out" >/dev/null
+    if grep -F -e "opened when this finishes" -e "Opened Cobalt." "$WORK/app$quiet.out" >/dev/null; then
+        printf 'an install with %s said a window would open\n' "$quiet" >&2
+        exit 1
+    fi
+done
 [ ! -e "$app_home/open.log" ]
 
 # A Cobalt.app the installer did not put there is never replaced.

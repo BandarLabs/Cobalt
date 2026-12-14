@@ -617,7 +617,13 @@ fi
 say "  Platform: $PLATFORM"
 say "  Host command: $TARGET"
 if [ -n "$APP_ASSET" ]; then
-    say "  Mac app: Cobalt.app, in Applications, opened when this finishes"
+    # Said as what will happen, so only when it will: an install told not to
+    # set a reader up, or run with nobody there, opens no window.
+    if [ "$NO_SETUP" = false ] && [ "$NONINTERACTIVE" = false ]; then
+        say "  Mac app: Cobalt.app, in Applications, opened when this finishes"
+    else
+        say "  Mac app: Cobalt.app, in Applications"
+    fi
 fi
 if [ "$CACHE_SETUP" = true ]; then
     say "  Stable setup package: $DEVICE_ASSET"
