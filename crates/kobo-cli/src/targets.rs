@@ -546,6 +546,12 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
         ..ReaderCommand::receives("wait", &[])
     },
     ReaderCommand::receives("record", &[]),
+    // Only with a verb that drives a reader. Bare, or with an address, `dev`
+    // is the simulator on this computer and has no reader to name.
+    ReaderCommand::receives(
+        "dev",
+        &["tap", "swipe", "key", "screen", "awake", "grab", "record"],
+    ),
     ReaderCommand {
         defaults: false,
         ..ReaderCommand::receives("shot", &[])
@@ -879,6 +885,48 @@ mod tests {
             restore.unwrap(),
             words("frame restore --device addr-of-clara")
         );
+    }
+
+    #[test]
+    fn dev_goes_to_the_saved_reader_only_with_a_verb_that_drives_one() {
+        for (line, sent) in [
+            ("dev tap 536,724", "dev tap 536,724 --device addr-of-clara"),
+            (
+                "dev key h i enter",
+                "dev key h i enter --device addr-of-clara",
+            ),
+            ("dev screen", "dev screen --device addr-of-clara"),
+            // Where the picture is saved says nothing about which reader.
+            (
+                "dev grab --out about.png",
+                "dev grab --out about.png --device addr-of-clara",
+            ),
+            (
+                "dev record --seconds 10",
+                "dev record --seconds 10 --device addr-of-clara",
+            ),
+        ] {
+            let (line, _) = filled(line);
+            assert_eq!(line.unwrap(), words(sent));
+        }
+        // The simulator's forms have no reader to name, and one that is
+        // named or asked about is left as it was typed.
+        for line in [
+            "dev",
+            "dev 127.0.0.1:8790",
+            "dev --builtin",
+            "dev --runtime --apps todo",
+            "dev tap 536,724 --device 10.0.0.2",
+            "dev tap --help",
+        ] {
+            let kept = with_reader(
+                &words(line),
+                default_or_why(None, &[]),
+                |_| Err("nothing to look up".to_owned()),
+                |_| {},
+            );
+            assert_eq!(kept.unwrap(), words(line), "{line}");
+        }
     }
 
     #[test]

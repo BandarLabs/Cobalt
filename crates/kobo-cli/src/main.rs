@@ -28,6 +28,7 @@ mod connect;
 mod console;
 mod deck;
 mod detect;
+mod developer;
 mod devsession;
 mod dict;
 mod drive;
@@ -1463,7 +1464,7 @@ fn with_default_reader(arguments: &[String]) -> Result<Vec<String>, String> {
 }
 
 fn run(arguments: &[String]) -> Result<(), String> {
-    if let Some(help) = unanswered_help(arguments) {
+    if let Some(help) = help_asked_for(arguments) {
         return print_command_help(&help);
     }
     run_command(arguments)
@@ -3711,6 +3712,14 @@ fn generated_app_source() -> String {
 }
 
 fn dev(arguments: &[String]) -> Result<(), String> {
+    // A verb that drives a reader is read before the simulator's forms,
+    // which would otherwise take it for the address to serve on.
+    if arguments
+        .first()
+        .is_some_and(|word| developer::is_verb(word))
+    {
+        return developer::command(arguments);
+    }
     if arguments.first().is_some_and(|arg| arg == "--runtime") {
         return runtime_dev::run(&arguments[1..]);
     }
@@ -10000,6 +10009,8 @@ Build apps:
   new <name>             Create a Rust application
   dev [address]          Run this app in the browser simulator
   dev --runtime [address] [--apps IDs]  Run the launcher and selected local apps
+  dev tap X,Y | swipe X1,Y1 X2,Y2 | key KEY... | screen | awake SECONDS | grab | record
+                         Drive a reader that has developer mode on
   drive --script PATH [--record DIR]  Tap through the simulator and save screenshots
   build [--device]       Build the host workspace or the device binaries
   deploy --device IP [--package PATH]  Install over Wi-Fi, no reboot
@@ -10103,6 +10114,21 @@ fn unanswered_help(arguments: &[String]) -> Option<String> {
         .then(|| reference_usage(command))
 }
 
+/// [`unanswered_help`], and the same for `kobo help COMMAND`, which is
+/// `kobo COMMAND --help` for whoever reaches for help that way round.
+///
+/// Alone, before a word that is no command, or before a command that prints
+/// its own help, `help` is still the whole list: nothing is run on the
+/// strength of it.
+fn help_asked_for(arguments: &[String]) -> Option<String> {
+    match arguments {
+        [help, command] if help == "help" && canonical(command) != "help" => {
+            unanswered_help(&[command.clone(), "--help".to_owned()])
+        }
+        _ => unanswered_help(arguments),
+    }
+}
+
 /// Whether `run` dispatches this word. Kept beside the reference so a new
 /// command cannot be added to one and forgotten in the other; a test holds
 /// the two together.
@@ -10122,6 +10148,7 @@ fn is_command(word: &str) -> bool {
 /// the purpose written below the form and any continuation joined to it.
 fn reference_usage(command: &str) -> String {
     match command {
+        "dev" => return developer::USAGE.to_owned(),
         "drive" => return DRIVE_USAGE.to_owned(),
         "session" => return SESSION_USAGE.to_owned(),
         "record" => return RECORD_USAGE.to_owned(),
