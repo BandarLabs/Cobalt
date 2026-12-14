@@ -543,8 +543,12 @@ impl KoboApp for Launcher {
         self.working = Some(index);
         // Only now, for the same reason: an application that never took the
         // panel was not opened, and should not come forward as if it had been.
+        // And only for something with a tile. Books and Settings are tabs:
+        // they have no tile to bring forward, and kept here they would take
+        // two of the places from applications that do.
+        let on_tab_bar = ENTRIES.get(index).is_some_and(|entry| entry.on_tab_bar);
         let name = self.entry_name(index).to_owned();
-        if self.opened(&name) {
+        if !on_tab_bar && self.opened(&name) {
             context.store().save(RECENT, self.recent.join("\n"));
         }
         self.view = View::Home;
@@ -1707,6 +1711,26 @@ mod tests {
             first_page(&screen),
             ["App Store", "Terminal", "Almanac", "Chess", "Verses"]
         );
+    }
+
+    #[test]
+    fn opening_a_tab_takes_no_place_among_the_applications_opened_lately() {
+        let mut runner = AppRunner::new(Launcher::default());
+        runner.start();
+        runner.device_result(installed(&["Verses", "Almanac", "Chess"]));
+        runner.action(action_id(&opening("chess")));
+        assert_eq!(
+            saved_recent(&runner.lifecycle(Lifecycle::Background)).as_deref(),
+            Some("chess")
+        );
+        for tab in ["settings", "books"] {
+            runner.lifecycle(Lifecycle::Foreground);
+            runner.action(action_id(tab));
+            let left = runner.lifecycle(Lifecycle::Background);
+            assert!(saved_recent(&left).is_none(), "{tab} was written down");
+        }
+        let launcher = runner.app();
+        assert_eq!(launcher.recent, ["chess"]);
     }
 
     #[test]
