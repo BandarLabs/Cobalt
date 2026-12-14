@@ -9,6 +9,7 @@ VERSION=
 VERSION_EXPLICIT=false
 INSTALL_DIR=${KOBO_INSTALL_DIR:-"$HOME/.local/bin"}
 NO_SETUP=false
+APP_TO_OPEN=
 NO_PATH=false
 YES=false
 NONINTERACTIVE=false
@@ -616,7 +617,7 @@ fi
 say "  Platform: $PLATFORM"
 say "  Host command: $TARGET"
 if [ -n "$APP_ASSET" ]; then
-    say "  Mac app: Cobalt.app, in Applications and opened with 'kobo ui'"
+    say "  Mac app: Cobalt.app, in Applications, opened when this finishes"
 fi
 if [ "$CACHE_SETUP" = true ]; then
     say "  Stable setup package: $DEVICE_ASSET"
@@ -777,6 +778,7 @@ if [ -n "$APP_ASSET" ]; then
             rm -rf "$app_copy" &&
             mv "$APP_COPY_NEW" "$app_copy"; then
             printf '%s\n' "$app_copy" > "$app_record"
+            APP_TO_OPEN=$app_copy
             say "Cobalt.app is in $applications."
         else
             say "Could not put Cobalt.app in $applications. Open Cobalt with 'kobo ui'."
@@ -844,6 +846,26 @@ fi
 say "Installed kobo $VERSION at $TARGET."
 if [ "$WSL" = true ]; then
     say "WSL detected. Kobo drives normally appear below /mnt; eject them from Windows, not WSL."
+fi
+
+# On a Mac the window is where a reader is set up: it shows the reader it
+# found, what installing changes, and each step as it happens, where this
+# terminal can only wait and ask. So the installer opens it and stops there.
+# Setting up here as well would be two programs writing to one reader. A
+# scripted install has nobody to look at a window, and a Mac with no screen
+# to open one on fails the open, and both set up here as before.
+open_app() {
+    if [ "${KOBO_INSTALLER_TESTING:-0}" = 1 ] && [ -z "${KOBO_INSTALLER_OPEN:-}" ]; then
+        return 1
+    fi
+    "${KOBO_INSTALLER_OPEN:-open}" "$1" >/dev/null 2>&1
+}
+
+if [ "$NO_SETUP" = false ] && [ "$NONINTERACTIVE" = false ] &&
+    [ -n "$APP_TO_OPEN" ] && open_app "$APP_TO_OPEN"; then
+    say "Opened Cobalt. Plug in your Kobo with a cable that carries data and set it up in the window."
+    say "To set it up in this terminal instead, run: kobo setup"
+    exit 0
 fi
 
 # Setup turns on the reader's SSH server with this computer's key as the only
