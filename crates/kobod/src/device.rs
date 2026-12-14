@@ -450,6 +450,10 @@ const AUTO_UPDATE_FIRST_CHECK: Duration = Duration::from_secs(2 * 60);
 /// the scale of weeks, so asking more often than this buys nothing but radio
 /// time.
 const AUTO_UPDATE_RECHECK: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How often the checker looks for a check its owner asked for from a
+/// computer. See [`wait_for_a_check`].
+const AUTO_UPDATE_ASK_POLL: Duration = Duration::from_secs(5);
 /// How long the panel must have been left alone before found updates are
 /// applied. Applying blocks the loop the way a store install does, so it only
 /// happens when nobody is mid-anything on the screen.
@@ -9007,7 +9011,9 @@ fn apply_next_update(plan: &mut crate::autoupdate::Plan, showing: Option<&str>) 
     }
     plan.apps.clear();
     let update = plan.platform.take();
-    if !chosen.cobalt {
+    // The switch is about what the reader does unasked. A release found by
+    // a check its owner asked for is one they asked to have.
+    if !chosen.cobalt && !plan.asked {
         return None;
     }
     if let Some(update) = update {
@@ -10748,16 +10754,33 @@ fn watch_for_stop_requests(sender: &Sender<Event>) {
 fn watch_for_stale_software(sender: &Sender<Event>) {
     let sender = sender.clone();
     thread::spawn(move || {
-        let mut delay = AUTO_UPDATE_FIRST_CHECK;
+        let root = Path::new(COBALT_ROOT);
+        // An ask from before this session is nobody's question now: whoever
+        // asked gave up waiting, and a session should not open by installing
+        // something on the word of a file it found.
+        crate::autoupdate::withdraw(root);
+        let mut due = Instant::now() + AUTO_UPDATE_FIRST_CHECK;
         loop {
-            thread::sleep(delay);
-            delay = AUTO_UPDATE_RECHECK;
-            let root = Path::new(COBALT_ROOT);
+            let asked = wait_for_a_check(due, AUTO_UPDATE_ASK_POLL, || {
+                crate::autoupdate::take_ask(root)
+            });
+            due = Instant::now() + AUTO_UPDATE_RECHECK;
             let chosen = crate::autoupdate::preferences(root);
-            if !chosen.cobalt && !chosen.apps {
-                continue;
-            }
-            let plan = crate::autoupdate::plan(root, chosen, env!("CARGO_PKG_VERSION"));
+            let plan = if asked {
+                let (plan, answer) =
+                    crate::autoupdate::asked_plan(root, chosen, env!("CARGO_PKG_VERSION"));
+                say(&format!(
+                    "a check for updates was asked for: {}",
+                    answer.line()
+                ));
+                crate::autoupdate::answer(root, &answer);
+                plan
+            } else {
+                if !chosen.cobalt && !chosen.apps {
+                    continue;
+                }
+                crate::autoupdate::plan(root, chosen, env!("CARGO_PKG_VERSION"))
+            };
             if plan.is_empty() {
                 continue;
             }
@@ -10766,6 +10789,25 @@ fn watch_for_stale_software(sender: &Sender<Event>) {
             }
         }
     });
+}
+
+/// Waits until a check is due or somebody asks for one, whichever is first,
+/// and says whether it was asked for.
+///
+/// The ask is a file, looked for every `poll`. That is one failed `unlink`
+/// every few seconds, which on this reader is nothing, against a check that
+/// was otherwise up to six hours away from an owner who had just asked.
+fn wait_for_a_check(due: Instant, poll: Duration, mut asked: impl FnMut() -> bool) -> bool {
+    loop {
+        if asked() {
+            return true;
+        }
+        let left = due.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        thread::sleep(left.min(poll));
+    }
 }
 
 fn pump_application(

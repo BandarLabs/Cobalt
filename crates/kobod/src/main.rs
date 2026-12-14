@@ -186,6 +186,9 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     if arguments.len() == 2 && arguments[0] == "--key-test" {
         return key_test(&arguments[1]);
     }
+    if arguments.len() == 1 && arguments[0] == "--update-now" {
+        return update_now_on_this_reader();
+    }
     // Performs one real request and reports what happened. This touches no
     // hardware and does not go near the reader, so it is safe to run on a
     // device in normal use, which is the point: the network path has to be
@@ -247,7 +250,7 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         println!("path={}", path.display());
         return Ok(());
     }
-    Err("usage: kobod [--sim-socket PATH --frame PATH] [--present APP] [--fetch URL BYTES] [--key-test SECONDS] [--app-link status|unpair] [--syncthing] [--tailscale] [--apps installed|available|install APP|remove APP] [--resolve-app APP] [--beta-store identity|status APP|catalog-digest|refresh|install APP|uninstall APP]".into())
+    Err("usage: kobod [--sim-socket PATH --frame PATH] [--present APP] [--fetch URL BYTES] [--update-now] [--key-test SECONDS] [--app-link status|unpair] [--syncthing] [--tailscale] [--apps installed|available|install APP|remove APP] [--resolve-app APP] [--beta-store identity|status APP|catalog-digest|refresh|install APP|uninstall APP]".into())
 }
 
 /// A narrow device-side surface for the host acceptance harness.
@@ -1419,8 +1422,134 @@ impl Drop for SocketGuard {
     }
 }
 
+/// Where Cobalt lives on a reader.
+const COBALT_FOLDER: &str = "/mnt/onboard/.adds/cobalt";
+
+/// How long the running Cobalt is given to make the check: its next look
+/// for an ask, then the release list over the reader's Wi-Fi.
+const UPDATE_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const UPDATE_ANSWER_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// [`update_now`] for the Cobalt installed on this reader.
+fn update_now_on_this_reader() -> Result<(), Box<dyn Error>> {
+    update_now(
+        Path::new(COBALT_FOLDER),
+        UPDATE_ANSWER_WAIT,
+        UPDATE_ANSWER_POLL,
+    )
+    .map_err(Into::into)
+}
+
+/// `kobod --update-now`: asks the running session to check for a newer
+/// Cobalt and prints its answer as one line, `current VERSION` or `found
+/// VERSION`.
+///
+/// Everything an update does stays where it was. The session makes the
+/// check, and what it finds is downloaded and staged by the path every
+/// background update takes, when the panel has been quiet, to run from the
+/// next start. So this is safe to ask at any time. Asked again before that
+/// start, the same release is staged over itself, as the session's own
+/// recheck does.
+fn update_now(
+    root: &Path,
+    wait: std::time::Duration,
+    poll: std::time::Duration,
+) -> Result<(), String> {
+    use crate::autoupdate::{self, Answer};
+    autoupdate::ask(root).map_err(|_| "The reader's storage could not be written.".to_owned())?;
+    let asked = std::time::Instant::now();
+    loop {
+        match autoupdate::answered(root) {
+            Some(Answer::Failed(why)) => {
+                return Err(format!("Cobalt could not check for an update: {why}."))
+            }
+            Some(answer) => {
+                println!("{}", answer.line());
+                return Ok(());
+            }
+            None => {}
+        }
+        if asked.elapsed() >= wait {
+            // Not left for a session started later to act on.
+            autoupdate::withdraw(root);
+            return Err(
+                "Cobalt did not answer. It checks for updates only while it is open on the reader."
+                    .to_owned(),
+            );
+        }
+        std::thread::sleep(poll);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    fn update_root(name: &str) -> std::path::PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("kobod-update-now-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a scratch folder");
+        root
+    }
+
+    #[test]
+    fn asking_for_an_update_waits_for_the_sessions_answer_and_passes_it_on() {
+        use crate::autoupdate::{self, Answer};
+        use std::time::Duration;
+        let root = update_root("answered");
+        let session = {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                // The session's checker: it finds the ask at its next look.
+                while !autoupdate::take_ask(&root) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                autoupdate::answer(&root, &Answer::Found("0.3.74".to_owned()));
+            })
+        };
+        let asked = super::update_now(&root, Duration::from_secs(20), Duration::from_millis(5));
+        session.join().expect("the session");
+        assert_eq!(asked, Ok(()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn asking_with_no_cobalt_open_gives_up_and_leaves_no_ask_behind() {
+        use std::time::Duration;
+        let root = update_root("silent");
+        let refused = super::update_now(&root, Duration::from_millis(60), Duration::from_millis(5))
+            .expect_err("nobody answered");
+        assert!(refused.contains("only while it is open"), "{refused}");
+        assert!(!crate::autoupdate::take_ask(&root), "the ask was withdrawn");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_check_that_failed_is_an_error_in_the_sessions_words() {
+        use crate::autoupdate::{self, Answer};
+        use std::time::Duration;
+        let root = update_root("failed");
+        let session = {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                while !autoupdate::take_ask(&root) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                autoupdate::answer(
+                    &root,
+                    &Answer::Failed("the list of releases could not be read".to_owned()),
+                );
+            })
+        };
+        let refused = super::update_now(&root, Duration::from_secs(20), Duration::from_millis(5))
+            .expect_err("the check failed");
+        session.join().expect("the session");
+        assert_eq!(
+            refused,
+            "Cobalt could not check for an update: the list of releases could not be read."
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn host_file_task_roots_are_private_per_app() {

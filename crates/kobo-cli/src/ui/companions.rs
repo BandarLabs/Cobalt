@@ -275,6 +275,9 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
             let which = what.trim_start_matches("updates.");
             words(&["updates", which, on_off(value).ok_or_else(wrong)?])
         }
+        // A check asked of the Cobalt open on the reader. It takes no
+        // value: there is one thing to ask.
+        "updates.now" if value.is_empty() => words(&["updates", "now"]),
         "updates.channel" => {
             let channel = ["stable", "beta"]
                 .into_iter()
@@ -933,6 +936,9 @@ mod tests {
             "updates channel beta"
         );
         assert_eq!(line("updates.apps", "off").unwrap(), "updates apps off");
+        // One thing to ask, so it takes no value and refuses one.
+        assert_eq!(line("updates.now", "").unwrap(), "updates now");
+        assert!(line("updates.now", "--volume").is_err());
         assert_eq!(
             line("timezone.set", "Asia/Calcutta").unwrap(),
             "timezone set Asia/Kolkata"

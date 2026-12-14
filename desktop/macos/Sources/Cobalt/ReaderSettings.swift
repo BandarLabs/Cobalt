@@ -328,6 +328,7 @@ private struct SoftwareUpdateSection: View {
                     ForEach(notes.releases) { release in
                         ReleaseNotesView(release: release)
                     }
+                    updateNow
                 }
             }
             ProblemRow(text: reading.problem)
@@ -336,6 +337,26 @@ private struct SoftwareUpdateSection: View {
         // The channel decides which releases count, so a change of it asks again.
         .task(id: store.panels.updates.value?.channel) {
             if store.panels.updates.value != nil { await store.loadReleases() }
+        }
+    }
+
+    /// The Kobo checks for a newer release every few hours and installs
+    /// what it finds by itself. This asks it to check now. What it answers
+    /// is said in its own sentence, which is the one `kobo updates now`
+    /// prints: found is not installed, and the sentence says when it will
+    /// be.
+    @ViewBuilder
+    private var updateNow: some View {
+        let asking = store.panels.changing == Companion.updateNow
+        if !store.panels.updateSaid.isEmpty {
+            Notice(store.panels.updateSaid)
+        }
+        ProblemRow(text: store.panels.updateProblem)
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            if asking { ProgressView().controlSize(.small) }
+            Button("Update Now") { Task { await store.askForUpdate() } }
+                .disabled(store.panels.changing != nil)
         }
     }
 }

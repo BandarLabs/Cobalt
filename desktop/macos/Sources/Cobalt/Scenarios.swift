@@ -836,6 +836,10 @@ enum Scenarios {
                 },
                 surface: .readerSettings("Clara")
             ),
+            // The Kobo asked to check for a newer release: what it found,
+            // and a Cobalt from before it could be asked.
+            updateAsked("settings-reader-update-found", ok(["said": "Cobalt 0.3.39 is available. The reader downloads it once its screen has been untouched for a minute, and runs it the next time Cobalt starts.", "now": ["cobalt": true, "apps": true, "channel": "stable"], "kept": false])),
+            updateAsked("settings-reader-update-too-old", refuse(500, "failed", "The Cobalt on the reader at 192.168.1.23 is too old to be asked to update. Update it once from the reader’s Settings.")),
             Scenario(
                 name: "settings-reader-unreachable",
                 routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
@@ -911,6 +915,25 @@ enum Scenarios {
     private static let webster: [String: Any] = ["name": "Webster’s 1913", "language": "en", "files": 4, "bytes": 27_400_000, "unloaded": 0]
     private static let priberam: [String: Any] = ["name": "Priberam", "language": "pt-BR", "files": 1, "bytes": 6_120_000, "unloaded": 0]
     private static let oversized: [String: Any] = ["name": "Wiktionary", "language": "en", "files": 9, "bytes": 61_000_000, "unloaded": 5]
+
+    /// A saved Kobo's settings after Update Now, with what came back.
+    private static func updateAsked(_ name: String, _ answer: StandIn.Reply) -> Scenario {
+        Scenario(
+            name: name,
+            routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: [])), "POST /api/reader/change": answer],
+            reads: panelReads,
+            act: { store, _ in
+                await store.loadSend()
+                await store.loadSleep()
+                await store.loadUpdates()
+                await store.loadReleases()
+                await store.loadZones()
+                await store.loadZone()
+                await store.askForUpdate()
+            },
+            surface: .readerSettings("Clara")
+        )
+    }
 
     private static func dictionaries(_ name: String, _ held: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
         Scenario(

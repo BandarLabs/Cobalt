@@ -506,3 +506,49 @@ struct DictionaryTests {
         #expect(store.dictionary.removing == nil)
     }
 }
+
+@Suite("Asking a Kobo to update now")
+@MainActor
+struct UpdateNowTests {
+    private static let found = "Cobalt 0.3.74 is available. The reader downloads it once its screen has been untouched for a minute, and runs it the next time Cobalt starts."
+
+    @Test("The Kobo whose settings are open is asked by name, and what it found is kept in its own sentence")
+    func asked() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: #""saved": [{"name": "clara", "volume": null}]"#)),
+            "POST /api/reader/change": .json(200, #"{"said": "\#(Self.found)", "now": {"cobalt": false, "apps": true, "channel": "stable"}, "kept": false}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        store.sendTo(reader: "clara")
+        store.settlePanels()
+        await store.askForUpdate()
+        #expect(body(stage.asked.last) == ["what": "updates.now", "value": "", "reader": "clara"])
+        #expect(store.panels.updateSaid == Self.found)
+        #expect(store.panels.updateProblem.isEmpty)
+        // The switches it came back with are the Kobo's, drawn as they are.
+        #expect(store.panels.updates.value?.cobalt == false)
+        #expect(store.panels.changing == nil)
+    }
+
+    @Test("A Kobo that could not be asked says why beside the button, and not among the switches")
+    func refused() async {
+        let why = "The Cobalt on the reader at 192.168.1.23 is too old to be asked to update. Update it once from the reader's Settings."
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: #""saved": [{"name": "clara", "volume": null}]"#)),
+            "POST /api/reader/change": .json(500, #"{"error": "\#(why)", "kind": "failed"}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        store.sendTo(reader: "clara")
+        store.settlePanels()
+        await store.askForUpdate()
+        #expect(store.panels.updateProblem == why)
+        #expect(store.panels.updateSaid.isEmpty)
+        #expect(store.panels.problem.isEmpty)
+    }
+}

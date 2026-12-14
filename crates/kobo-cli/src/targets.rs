@@ -508,7 +508,10 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
     ),
     ReaderCommand::receives("wallpaper", &["get"]),
     ReaderCommand::sends("sleep", &["status", "stay", "after"]),
-    ReaderCommand::sends("updates", &["status", "notes", "cobalt", "apps", "channel"]),
+    ReaderCommand::sends(
+        "updates",
+        &["status", "notes", "now", "cobalt", "apps", "channel"],
+    ),
     ReaderCommand::sends("timezone", &["status", "set", "clear"]),
     ReaderCommand::sends("vault", &["init", "push", "plan", "ingest", "ls", "rm"]),
     ReaderCommand::sends("fieldbook", &["push", "ls"]),
@@ -741,6 +744,16 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn every_verb_of_kobo_updates_takes_a_saved_reader_by_name() {
+        // A verb left off the list still runs by address and with nothing
+        // saved, so only the name fails, and it fails as a usage message.
+        for verb in ["status", "notes", "now", "cobalt", "apps", "channel"] {
+            let line = [String::from("updates"), verb.to_owned()];
+            assert!(reader_command(&line).is_some(), "kobo updates {verb}");
+        }
     }
 
     #[test]
