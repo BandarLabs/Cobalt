@@ -82,27 +82,76 @@ fn spelt(nickname: &str) -> String {
 /// their serials, which is the only time any of a serial is in a host: a
 /// host is printed wherever an address would be, and a serial number tells
 /// its owner nothing there.
+///
+/// A host leads to one reader or to none. Telling two readers apart can
+/// itself make a name a third already has, "clara" with a serial ending
+/// 90AB beside a reader saved as "clara-90ab", and two serials can end the
+/// same way. So the hosts are judged as the whole set they finally are, and
+/// whichever of them is still shared takes more of its serial until none
+/// is. A reader that cannot be told apart even by its whole serial has no
+/// host on the cable at all: a command for it is refused before it could go
+/// to another.
 fn hosts(store: &crate::readers::Store) -> Vec<(String, &str)> {
+    /// How much of a serial a host takes the first time it is shared, and
+    /// how much more each time it still is.
+    const FIRST: usize = 4;
+    const MORE: usize = 2;
     let words: Vec<String> = store
         .readers
         .iter()
         .map(|reader| spelt(&reader.nickname))
         .collect();
-    store
+    // A serial as it can stand in a host, which is letters and digits.
+    let serials: Vec<Vec<char>> = store
         .readers
         .iter()
-        .zip(&words)
-        .map(|(reader, word)| {
-            let shared = words.iter().filter(|other| *other == word).count() > 1;
-            let host = if shared {
-                let serial = reader.serial.as_str();
-                let end = &serial[serial.len().saturating_sub(4)..];
-                format!("{HOST_PREFIX}{word}-{}", end.to_ascii_lowercase())
-            } else {
-                format!("{HOST_PREFIX}{word}")
-            };
-            (host, reader.serial.as_str())
+        .map(|reader| {
+            reader
+                .serial
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .map(|letter| letter.to_ascii_lowercase())
+                .collect()
         })
+        .collect();
+    let named = |shown: &[usize]| -> Vec<String> {
+        words
+            .iter()
+            .zip(&serials)
+            .zip(shown)
+            .map(|((word, serial), shown)| {
+                if *shown == 0 {
+                    format!("{HOST_PREFIX}{word}")
+                } else {
+                    let end: String = serial[serial.len() - shown..].iter().collect();
+                    format!("{HOST_PREFIX}{word}-{end}")
+                }
+            })
+            .collect()
+    };
+    let shared =
+        |hosts: &[String], host: &String| hosts.iter().filter(|other| *other == host).count() > 1;
+    let mut shown = vec![0_usize; words.len()];
+    let hosts = loop {
+        let hosts = named(&shown);
+        let mut grew = false;
+        for (index, host) in hosts.iter().enumerate() {
+            let whole = serials[index].len();
+            if shared(&hosts, host) && shown[index] < whole {
+                let more = if shown[index] == 0 { FIRST } else { MORE };
+                shown[index] = (shown[index] + more).min(whole);
+                grew = true;
+            }
+        }
+        if !grew {
+            break hosts;
+        }
+    };
+    hosts
+        .iter()
+        .zip(&store.readers)
+        .filter(|(host, _)| !shared(&hosts, host))
+        .map(|(host, reader)| (host.clone(), reader.serial.as_str()))
         .collect()
 }
 
@@ -473,6 +522,65 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// Every host leads back to the reader it was made for, and no two
+    /// readers have the same one.
+    fn each_host_is_one_readers(store: &crate::readers::Store) {
+        let hosts = hosts(store);
+        for (host, serial) in &hosts {
+            assert!(is_host(host), "{host}");
+            assert_eq!(serial_in(store, host).as_deref(), Some(*serial), "{host}");
+            assert_eq!(
+                hosts.iter().filter(|(other, _)| other == host).count(),
+                1,
+                "{host} is shared"
+            );
+        }
+    }
+
+    #[test]
+    fn telling_two_readers_apart_never_makes_the_host_of_a_third() {
+        // "Clara" and "clara!" spell the same word, and the end of the
+        // first one's serial makes the very name the third is saved under.
+        let store = saved(&[
+            ("Clara", "N111111190AB"),
+            ("clara!", "N2222222CDEF"),
+            ("clara-90ab", "N33333334567"),
+        ]);
+        each_host_is_one_readers(&store);
+        assert_eq!(hosts(&store).len(), 3);
+        for reader in &store.readers {
+            let host = host_in(&store, &reader.serial).expect("a host");
+            assert_eq!(
+                serial_in(&store, &host).as_deref(),
+                Some(reader.serial.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn two_readers_whose_serials_end_alike_take_more_of_them() {
+        let store = saved(&[("Kobo", "N1110000AAAA90AB"), ("kobo", "N2220000BBBB90AB")]);
+        each_host_is_one_readers(&store);
+        assert_eq!(hosts(&store).len(), 2);
+    }
+
+    #[test]
+    fn readers_that_cannot_be_told_apart_have_no_host_at_all() {
+        // The same name and the same serial twice is a store somebody
+        // edited by hand. Neither is guessed at.
+        let store = saved(&[("Kobo", "N1"), ("kobo", "N1"), ("study", "N2")]);
+        each_host_is_one_readers(&store);
+        assert_eq!(hosts(&store), [("usb-study".to_owned(), "N2")]);
+        assert_eq!(host_in(&store, "N1"), None);
+    }
+
+    #[test]
+    fn a_serial_with_anything_but_letters_and_digits_still_makes_a_host() {
+        let store = saved(&[("Kobo", "N1.2:3é4"), ("kobo", "N9.8:7é6")]);
+        each_host_is_one_readers(&store);
+        assert_eq!(hosts(&store).len(), 2);
     }
 
     #[test]

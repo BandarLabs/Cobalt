@@ -249,17 +249,52 @@ pub fn resolve_nickname(name: &str) -> Result<String, String> {
     }
     let path = crate::readers::store_path();
     let mut store = crate::readers::Store::load(&path)?;
-    let address = crate::readers::resolve_saved(
+    // Something answered at a saved address, which is why the cable was
+    // not used above, and it may turn out not to be the reader: a lease
+    // that has changed hands. The cable is tried again once that is known
+    // and before anybody is asked to wake a reader that is plugged in.
+    let on_cable = std::cell::RefCell::new(None);
+    let resolved = crate::readers::resolve_saved(
         &mut store,
         name,
         probe_if_answering,
         sweep_serials,
-        wake_pause(Some(name)),
-    )?;
+        cable_before_waking(
+            &on_cable,
+            || on_the_cable(name, Network::Tried),
+            wake_pause(Some(name)),
+        ),
+    );
+    if let Some(answer) = on_cable.into_inner() {
+        return Ok(answer.address);
+    }
+    let address = resolved?;
     // A re-identified address is worth keeping; a store that cannot be
     // written never blocks a reader that was just found.
     let _ = store.save(&path);
     Ok(address)
+}
+
+/// A pause for [`crate::readers::resolve_saved`] that tries the cable once,
+/// the first time the network has come up empty, and only waits for the
+/// reader to be woken when it is not there either. A reader found on the
+/// cable is left in `found` and ends the waiting.
+fn cable_before_waking<'a>(
+    found: &'a std::cell::RefCell<Option<Answer>>,
+    mut cable: impl FnMut() -> Option<Answer> + 'a,
+    mut wait: impl FnMut() -> bool + 'a,
+) -> impl FnMut() -> bool + 'a {
+    let mut tried = false;
+    move || {
+        if !tried {
+            tried = true;
+            if let Some(answer) = cable() {
+                *found.borrow_mut() = Some(answer);
+                return false;
+            }
+        }
+        wait()
+    }
 }
 
 /// [`resolve_nickname`] for when nobody is there to wake the reader and
@@ -329,7 +364,12 @@ fn on_the_cable(name: &str, network: Network) -> Option<Answer> {
         return None;
     }
     let address = crate::cable::host_in(&store, &reader.serial)?;
-    let identity = crate::identify_device(&address)?;
+    // The host was made for this reader, and what answers there has to say
+    // this reader's serial. It is asked here as well as where the host is
+    // read back, because this is the one place that still knows which
+    // reader was named.
+    let identity =
+        crate::identify_device(&address).filter(|identity| identity.serial == reader.serial)?;
     Some(Answer {
         address,
         battery: identity.battery,
@@ -795,6 +835,85 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    fn one_saved_reader() -> crate::readers::Store {
+        crate::readers::Store {
+            readers: vec![crate::readers::SavedReader {
+                nickname: "clara".to_owned(),
+                serial: "N418000000001".to_owned(),
+                addresses: vec!["192.168.1.23".to_owned()],
+                paired: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_reader_whose_lease_went_to_a_stranger_is_reached_on_the_cable_before_anyone_is_asked_to_wake_it(
+    ) {
+        let mut store = one_saved_reader();
+        let on_cable = std::cell::RefCell::new(None);
+        let waits = std::cell::Cell::new(0);
+        let resolved = crate::readers::resolve_saved(
+            &mut store,
+            "clara",
+            // Something answers at the saved address and is another reader.
+            |_| Some("N999999999999".to_owned()),
+            Vec::new,
+            cable_before_waking(
+                &on_cable,
+                || {
+                    Some(Answer {
+                        address: "usb-clara".to_owned(),
+                        battery: None,
+                    })
+                },
+                || {
+                    waits.set(waits.get() + 1);
+                    true
+                },
+            ),
+        );
+        assert!(resolved.is_err(), "the network had no such reader");
+        assert_eq!(
+            on_cable
+                .into_inner()
+                .map(|answer| answer.address)
+                .as_deref(),
+            Some("usb-clara")
+        );
+        assert_eq!(
+            waits.get(),
+            0,
+            "nobody was asked to wake a plugged-in reader"
+        );
+    }
+
+    #[test]
+    fn a_reader_that_is_not_on_the_cable_either_is_waited_for_and_the_cable_is_asked_once() {
+        let mut store = one_saved_reader();
+        let on_cable = std::cell::RefCell::new(None);
+        let (asked, waits) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let resolved = crate::readers::resolve_saved(
+            &mut store,
+            "clara",
+            |_| None,
+            Vec::new,
+            cable_before_waking(
+                &on_cable,
+                || {
+                    asked.set(asked.get() + 1);
+                    None
+                },
+                || {
+                    waits.set(waits.get() + 1);
+                    waits.get() < 3
+                },
+            ),
+        );
+        assert!(resolved.is_err());
+        assert!(on_cable.into_inner().is_none());
+        assert_eq!((asked.get(), waits.get()), (1, 3));
     }
 
     #[test]
