@@ -1950,6 +1950,9 @@ pub fn present(
     // sync still running while the watchdog is fed and the radio is still up.
     let mut sync_windows = SyncWindows::default();
     let mut tailscale = TailscaleService::default();
+    // Out here for the same reason: whatever ends the session, the printer
+    // leaves the network on the way out rather than going quiet on it.
+    let mut print_service = printer_service();
     let application_outcome = if consented {
         host_applications(
             application,
@@ -1965,6 +1968,7 @@ pub fn present(
             launch_started,
             &mut sync_windows,
             &mut tailscale,
+            &mut print_service,
         )
     } else {
         // Not an error. The owner was asked and answered, and everything below
@@ -3347,6 +3351,11 @@ struct Hosted {
     /// whether it may keep the reader awake. Drawn over the application's
     /// own screen until it is answered.
     asking_awake: Option<AwakeQuestion>,
+    /// The question the runtime is asking the owner over this application:
+    /// whether a device on the network may use something the runtime offers
+    /// there. Nothing to do with the application, which is only what was in
+    /// front when the device asked. See [`kobod::callers`].
+    asking_sender: Option<kobod::callers::Question>,
     /// Whether this application asked for the keys of a connected keyboard.
     ///
     /// Not listening until it says so, because an application built before
@@ -3623,6 +3632,177 @@ fn answer_awake(
     Ok(Tap::Redraw)
 }
 
+/// The two answers to the question about a device on the network. Beside
+/// the keep-awake answers, and like them only ever hit-tested against the
+/// question itself.
+const SENDER_ALLOW: ActionId = ActionId(9103);
+const SENDER_REFUSE: ActionId = ActionId(9104);
+
+/// The question about a device on the network over `behind`, whatever was
+/// in front when the device asked.
+fn sender_question_screen(question: &kobod::callers::Question, behind: Option<&Screen>) -> Screen {
+    let mut screen = behind
+        .cloned()
+        .unwrap_or_else(|| Screen::new(0, Vec::new()));
+    screen.overlay = Some(Box::new(kobo_ui::Overlay {
+        id: kobo_ui::NodeId(u32::MAX - 16),
+        kind: kobo_ui::OverlayKind::Dialog {
+            dismiss: SENDER_REFUSE,
+        },
+        title: question.title.clone(),
+        nodes: vec![
+            kobo_ui::Node::Text {
+                id: kobo_ui::NodeId(u32::MAX - 15),
+                text: question.body.clone(),
+                links: Vec::new(),
+            },
+            // Set the way the keep-awake question is: the way out first and
+            // the filled answer trailing.
+            kobo_ui::Node::Band {
+                id: kobo_ui::NodeId(u32::MAX - 14),
+                align: kobo_ui::BandAlign::Middle,
+                slots: vec![
+                    kobo_ui::BandSlot::new(
+                        kobo_ui::SlotWidth::Fill,
+                        vec![kobo_ui::Node::Button {
+                            id: kobo_ui::NodeId(u32::MAX - 13),
+                            action: SENDER_REFUSE,
+                            label: kobod::callers::REFUSE.to_owned(),
+                            state: kobo_ui::ControlState::Enabled,
+                            emphasis: kobo_ui::Emphasis::Normal,
+                        }],
+                    ),
+                    kobo_ui::BandSlot::new(
+                        kobo_ui::SlotWidth::Fill,
+                        vec![kobo_ui::Node::Button {
+                            id: kobo_ui::NodeId(u32::MAX - 12),
+                            action: SENDER_ALLOW,
+                            label: kobod::callers::ALLOW.to_owned(),
+                            state: kobo_ui::ControlState::Enabled,
+                            emphasis: kobo_ui::Emphasis::Primary,
+                        }],
+                    ),
+                ],
+            },
+        ],
+    }));
+    screen
+}
+
+/// Puts the question about a device on the network over the application in
+/// front, and takes it off every other. Returns whether what is on the
+/// panel changed.
+///
+/// The question is the runtime's and belongs to no application, so it goes
+/// wherever the owner is: asked while Books is in front and unanswered when
+/// the owner goes home, it is over the launcher next. It waits behind a
+/// keep-awake question or an open text field, which the owner is already in
+/// the middle of answering.
+fn place_sender_question(
+    apps: &mut [Hosted],
+    front: u64,
+    wanted: Option<&kobod::callers::Question>,
+) -> bool {
+    let mut changed = false;
+    for app in apps.iter_mut() {
+        let here = app.id == front && app.asking_awake.is_none() && app.typing.is_none();
+        let wanted = wanted.filter(|_| here);
+        if app.asking_sender.as_ref() != wanted {
+            // Only the application in front is on the panel.
+            changed |= app.id == front;
+            app.asking_sender = wanted.cloned();
+        }
+    }
+    changed
+}
+
+/// Routes one touch on the question about a device on the network. A tap
+/// anywhere but its two buttons does nothing: the question is answered or
+/// it stays. `shown` is the question as it is on the panel, for the reason
+/// [`answer_awake`] gives.
+fn answer_sender(
+    app: &mut Hosted,
+    event: TouchEvent,
+    shown: Option<&Screen>,
+    chrome: &Chrome,
+    landscape_turn: kobo_ui::LandscapeTurn,
+    desk: &kobod::callers::Desk,
+) -> Tap {
+    let TouchEvent::Up { x, y } = event else {
+        return Tap::Handled;
+    };
+    let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else {
+        return Tap::Handled;
+    };
+    let Some(question) = app.asking_sender.as_ref() else {
+        return Tap::Handled;
+    };
+    let physical = crate::device_metrics();
+    let (x, y) = kobo_ui::logical_point_with_turn(
+        app.orientation,
+        landscape_turn,
+        physical.width,
+        physical.height,
+        x,
+        y,
+    );
+    let drawn;
+    let shown = if let Some(shown) = shown {
+        shown
+    } else {
+        drawn = sender_question_screen(question, app.screen.as_ref());
+        &drawn
+    };
+    let answer = match shown
+        .layout_with(&metrics_for(shown).oriented(app.orientation), chrome)
+        .hit_test(x, y)
+    {
+        Some(SENDER_ALLOW) => kobod::callers::Answer::Allowed,
+        Some(SENDER_REFUSE | ActionId::BACK) => kobod::callers::Answer::Refused,
+        _ => return Tap::Handled,
+    };
+    trace(match answer {
+        kobod::callers::Answer::Allowed => "a device on the network was let in",
+        kobod::callers::Answer::Refused => "a device on the network was turned away",
+    });
+    desk.answer(question.id, answer);
+    app.asking_sender = None;
+    Tap::Redraw
+}
+
+/// The printer service for this reader. See [`kobod::print`].
+///
+/// A reader that cannot say what it is still prints, under a plain name and
+/// with the panel it was started on for paper.
+fn printer_service() -> kobod::print::Service {
+    let identity = read_identity();
+    let panel = identity.as_ref().map_or_else(
+        || {
+            let metrics = crate::device_metrics();
+            (
+                u32::try_from(metrics.width).unwrap_or(0),
+                u32::try_from(metrics.height).unwrap_or(0),
+            )
+        },
+        |identity| (identity.panel_width, identity.panel_height),
+    );
+    kobod::print::Service::new(kobod::print::Reader {
+        root: PathBuf::from(COBALT_ROOT),
+        folder: printed_folder(),
+        inbox: Path::new(COBALT_ROOT)
+            .join(NOTICES)
+            .join(kobod::notices::INBOX),
+        name: identity.map_or_else(|| "Kobo".to_owned(), |identity| identity.model),
+        panel,
+    })
+}
+
+/// Where printed documents are kept: the runtime's own folder beside the
+/// applications' shelves, which Books is given a window onto.
+fn printed_folder() -> PathBuf {
+    Path::new(LIBRARY).join(kobo_protocol::printed::FOLDER)
+}
+
 /// What is on the panel for `app`: its open text field, the field it has
 /// just answered, or else the screen it drew.
 ///
@@ -3631,6 +3811,9 @@ fn answer_awake(
 fn visible(app: &Hosted) -> Option<Screen> {
     if let Some(question) = &app.asking_awake {
         return Some(question.drawn.clone());
+    }
+    if let Some(question) = &app.asking_sender {
+        return Some(sender_question_screen(question, app.screen.as_ref()));
     }
     match &app.typing {
         Some(TextField::Open(_, _, drawn) | TextField::Answered(drawn)) => Some(drawn.clone()),
@@ -4009,6 +4192,7 @@ fn host_applications(
     launch_started: Instant,
     sync_windows: &mut SyncWindows,
     tailscale: &mut TailscaleService,
+    print_service: &mut kobod::print::Service,
 ) -> Result<String, String> {
     // Keep the pre-takeover capture alive across every ordinary return. The
     // independent watchdog uses its saved record if this process cannot unwind.
@@ -4409,7 +4593,35 @@ fn host_applications(
             }
             sync_windows.tend(status.online());
             tailscale.tend(status.online());
-            if power.state() != kobod::power::State::Awake {
+            // Only while the reader is awake. A reader going to sleep takes
+            // its network down, and one waking brings up a link that has
+            // forgotten what it was listening for, so the printer is stopped
+            // on the way down and started afresh on the way up.
+            let awake = power.state() == kobod::power::State::Awake;
+            print_service.tend(status.online() && awake);
+            // A device asking to print waits on the owner. The question
+            // goes over whatever is in front, and follows the owner there.
+            let sender_question = if awake && status.switcher.is_none() {
+                print_service.desk().asking(now)
+            } else {
+                None
+            };
+            if place_sender_question(&mut apps, front, sender_question.as_ref()) {
+                pressed = None;
+                release_due = None;
+                panel.clean_next();
+                repaint(
+                    &mut apps,
+                    front,
+                    display,
+                    whole_screen,
+                    &mut surface,
+                    &mut panel,
+                    &home,
+                    &mut status,
+                )?;
+            }
+            if !awake {
                 slept = true;
             }
             // The inbox is read on the band's cadence: one listing of an empty
@@ -5552,6 +5764,15 @@ fn host_applications(
                             landscape_turn,
                             &mut awake_holds,
                         )?
+                    } else if apps[index].asking_sender.is_some() {
+                        answer_sender(
+                            &mut apps[index],
+                            event,
+                            screen.as_ref(),
+                            &chrome,
+                            landscape_turn,
+                            print_service.desk(),
+                        )
                     } else if apps[index].typing.is_some() {
                         type_into(
                             &mut apps[index],
@@ -9317,6 +9538,11 @@ fn start_application(
                     SETTINGS_SHIPPED_WINDOW,
                     Path::new(COBALT_ROOT).join(SHIPPED_WALLPAPERS),
                 )
+        } else if name == "books" {
+            // Books shows what was printed to the reader, which the runtime
+            // keeps and Books only reads.
+            kobo_policy::shelf::Shelf::new(shelf_root)
+                .with_window(kobo_protocol::printed::WINDOW, printed_folder())
         } else {
             kobo_policy::shelf::Shelf::new(shelf_root)
         },
@@ -9338,6 +9564,7 @@ fn start_application(
         used: Instant::now(),
         typing: None,
         asking_awake: None,
+        asking_sender: None,
         listening: false,
         watching_hold: false,
         label,
@@ -10808,6 +11035,9 @@ mod text_field_tests;
 
 #[cfg(test)]
 mod awake_question_tests;
+
+#[cfg(test)]
+mod sender_question_tests;
 
 #[cfg(test)]
 mod touch_trace_tests;

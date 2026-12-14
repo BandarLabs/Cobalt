@@ -51,6 +51,7 @@ static PUBLIC_RESERVED_APP_IDS: &[&str] = &[
     "auto-update",
     "last-update-error",
     "notices",
+    "printer",
     "time-zone",
     "touch-calibration",
 ];
@@ -1473,6 +1474,7 @@ mod tests {
             "auto-update",
             "last-update-error",
             "notices",
+            "printer",
             "time-zone",
             "touch-calibration",
         ] {

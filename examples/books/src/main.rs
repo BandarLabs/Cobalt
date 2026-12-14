@@ -30,6 +30,7 @@
 
 mod articles;
 mod covers;
+mod printed;
 mod ranges;
 
 use articles::{Kept, Said};
@@ -425,6 +426,10 @@ enum View {
     Unreadable(usize),
     /// Asking before an article is deleted, which cannot be undone.
     ConfirmDelete,
+    /// The documents printed to this reader. See [`printed`].
+    Printed,
+    /// One of them, open.
+    PrintedPage,
 }
 
 struct Books {
@@ -480,6 +485,8 @@ struct Books {
     /// until a listing that names it arrives. An article announced a moment
     /// ago is newer than any listing already held.
     asked_to_open: Option<String>,
+    /// The Printed pile: what was sent to the reader with Print.
+    printed: printed::State,
     /// The Articles shelf: what is known about each article, and Sync.
     articles: articles::State,
     /// How the Library shelf is arranged and what it is narrowed to.
@@ -535,6 +542,7 @@ impl Books {
     fn empty() -> Self {
         Self {
             asked_to_open: None,
+            printed: printed::State::default(),
             view: View::Home,
             came_from: View::Home,
             page: 0,
@@ -630,9 +638,112 @@ impl Books {
             View::Reading => self.reading().with_own_back(true),
             View::Unreadable(index) => self.unreadable(index),
             View::ConfirmDelete => self.confirm_delete(),
+            View::PrintedPage => match self.printed.reading_screen() {
+                Some(page) => page,
+                None => self.printed_or_home(context),
+            },
+            View::Printed => self.printed_or_home(context),
         };
         context.set_screen(screen);
         self.read_next(context);
+    }
+
+    /// The Printed pile, or home once the pile has nothing left in it: a
+    /// pile emptied while it was open has no tile to come back to either.
+    fn printed_or_home(&mut self, context: &mut Context) -> Screen {
+        if self.printed.count() == 0 && !self.printed.arriving() {
+            self.view = View::Home;
+            return self.home(context);
+        }
+        self.view = View::Printed;
+        self.printed.list(context, CANCEL_OPEN, PREVIOUS, NEXT)
+    }
+
+    /// Leaves whatever is open for the Printed pile, the way Back would
+    /// have left it: a book keeps its place, and one arriving is let go.
+    fn go_to_printed(&mut self, context: &mut Context) {
+        match self.view {
+            View::Reading => {
+                self.came_from = View::Home;
+                self.close_reader(context);
+            }
+            View::Opening(_) => self.stop_fetching(),
+            // Another printed document gives its pictures back first.
+            View::PrintedPage => self.printed.close(context),
+            _ => {}
+        }
+        self.view = View::Printed;
+    }
+
+    /// What the pile heard decides what the panel shows next.
+    fn after_printed(&mut self, context: &mut Context, heard: printed::Heard) {
+        match heard {
+            printed::Heard::Elsewhere | printed::Heard::Quiet => {}
+            printed::Heard::Listed => {
+                // A document a notice asked for is on its way in.
+                if self.printed.arriving() {
+                    self.go_to_printed(context);
+                }
+                if matches!(self.view, View::Home | View::Printed) {
+                    self.show(context);
+                }
+            }
+            printed::Heard::Moved => {
+                if matches!(self.view, View::Printed | View::PrintedPage) {
+                    self.show(context);
+                }
+            }
+            printed::Heard::Opened => {
+                if self.view == View::Printed {
+                    self.view = View::PrintedPage;
+                    self.show(context);
+                } else {
+                    // Tapped, and left before it arrived.
+                    self.printed.close(context);
+                }
+            }
+            printed::Heard::Closed => {
+                self.view = View::Printed;
+                self.show(context);
+            }
+        }
+    }
+
+    /// Taps on the Printed pile and in a document open from it. Returns
+    /// whether the action was one of theirs.
+    fn printed_action(&mut self, context: &mut Context, action: ActionId) -> bool {
+        match self.view {
+            View::PrintedPage => {
+                let heard = self.printed.act(context, action);
+                self.after_printed(context, heard);
+                true
+            }
+            View::Printed => {
+                let back = action == action_id(BACK) || action == ActionId::BACK;
+                if self.printed.arriving() && (back || action == action_id(CANCEL_OPEN)) {
+                    self.printed.give_up();
+                } else if back {
+                    self.view = View::Home;
+                } else if action == action_id(NEXT) || action == action_id(PREVIOUS) {
+                    self.printed.turn_list(action == action_id(NEXT));
+                } else if let Some(row) = self.printed.row_of(action) {
+                    self.printed.open_row(context, row);
+                } else {
+                    return false;
+                }
+                self.show(context);
+                true
+            }
+            _ if action == action_id(printed::PILE) => {
+                self.view = View::Printed;
+                // Read again as it opens, so a document printed a moment
+                // ago is in it.
+                self.printed.refresh(context);
+                self.show(context);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether the book being opened is arriving a range at a time.
@@ -708,7 +819,10 @@ impl Books {
         }
         // A paired reader keeps its Articles shelf, and Sync on it, even
         // before anything else is on the card.
-        if self.documents.is_empty() && self.articles.computer.is_none() {
+        if self.documents.is_empty()
+            && self.articles.computer.is_none()
+            && self.printed.count() == 0
+        {
             return Some(
                 screen
                     .splash(
@@ -756,29 +870,39 @@ impl Books {
                 } else {
                     books_word(members.len())
                 };
-                Some((shelf, count, picture))
+                let glyph = if shelf == Shelf::Articles {
+                    Glyph::News
+                } else {
+                    Glyph::Book
+                };
+                Some((shelf.name(), shelf.title(), glyph, count, picture))
             })
             .collect();
+        // Last, and only once something has been printed: a pile nobody
+        // has used is not one of the reader's shelves.
+        let printed = (self.printed.count() > 0).then(|| {
+            (
+                printed::PILE,
+                printed::TITLE,
+                Glyph::Note,
+                printed::documents_word(self.printed.count()),
+                None,
+            )
+        });
         screen = screen.section("Your books").tile_grid(
             TileShape::Square,
-            piles.into_iter().map(|(shelf, count, picture)| {
-                (
-                    shelf.name(),
-                    shelf.title(),
-                    if shelf == Shelf::Articles {
-                        Glyph::News
-                    } else {
-                        Glyph::Book
-                    },
-                    move |tile: Tile| {
+            piles
+                .into_iter()
+                .chain(printed)
+                .map(|(name, title, glyph, count, picture)| {
+                    (name, title, glyph, move |tile: Tile| {
                         let tile = tile.with_subtitle(count);
                         match picture {
                             Some(picture) => tile.with_picture(picture),
                             None => tile,
                         }
-                    },
-                )
-            }),
+                    })
+                }),
         );
         if current.is_none() {
             // Nothing has been opened yet, so there is no book to continue.
@@ -2572,6 +2696,13 @@ impl KoboApp for Books {
     /// The owner tapped a notice announcing this document. Listed afresh
     /// first, because the document arrived after any listing Books holds.
     fn on_open_document(&mut self, context: &mut Context, id: String) {
+        // Printed pages are not in the library the runtime lists. Their
+        // notice names a file in the runtime's own folder, which the pile
+        // reads through the shelf.
+        if let Some(file) = kobo_sdk::printed::file_of(&id) {
+            self.printed.ask_for(context, file);
+            return;
+        }
         self.asked_to_open = Some(id);
         context.device().list_library();
     }
@@ -2592,6 +2723,7 @@ impl KoboApp for Books {
         context.store().load(articles::HOSTS);
         context.store().load(articles::PAIRING);
         context.store().load(ORDER);
+        self.printed.refresh(context);
         if self.documents.is_empty() {
             context.device().list_library();
         }
@@ -2711,6 +2843,11 @@ impl KoboApp for Books {
     /// offered to a computer, and the answers about that file are the
     /// reader's.
     fn on_shelf(&mut self, context: &mut Context, name: &str, result: StoreResult) {
+        let heard = self.printed.on_shelf(context, name, &result);
+        if heard != printed::Heard::Elsewhere {
+            self.after_printed(context, heard);
+            return;
+        }
         if self.book.shelved(context, name, &result) && matches!(self.view, View::Reading) {
             self.show(context);
         }
@@ -2747,6 +2884,10 @@ impl KoboApp for Books {
     fn on_foreground(&mut self, context: &mut Context) {
         if matches!(self.view, View::Home | View::Shelf(_)) {
             context.device().list_library();
+        }
+        // Pages may have been printed while Books was away.
+        if matches!(self.view, View::Home | View::Shelf(_) | View::Printed) {
+            self.printed.refresh(context);
         }
         // The pairing may have been written while Books was away, and the
         // computer may have something by now.
@@ -2805,6 +2946,9 @@ impl KoboApp for Books {
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
         if self.read_action(context, action) {
+            return;
+        }
+        if self.printed_action(context, action) {
             return;
         }
         if self.article_action(context, action) {
@@ -2976,6 +3120,12 @@ impl KoboApp for Books {
     }
 
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
+        if self.view == View::PrintedPage {
+            if self.printed.turn(context, forward) {
+                self.show(context);
+            }
+            return;
+        }
         if matches!(self.view, View::Reading) {
             let action = if forward {
                 kobo_read::action::FORWARD
@@ -3271,6 +3421,7 @@ mod tests {
                 value,
             }));
         }
+        commands.extend(nothing_printed(runner));
         if more {
             commands.extend(runner.store_result(StoreResult::Loaded {
                 key: covers::described_key(1),
@@ -3278,6 +3429,18 @@ mod tests {
             }));
         }
         commands
+    }
+
+    /// Answers the list of printed documents Books reads as it starts, last
+    /// of what it asks the store: an empty list, as on a reader nothing has
+    /// been printed to.
+    fn nothing_printed(runner: &mut AppRunner<Books>) -> Vec<Command> {
+        runner.store_result(StoreResult::ShelfRead {
+            name: "printed.index".to_owned(),
+            offset: 0,
+            bytes: Vec::new(),
+            size: 0,
+        })
     }
 
     /// Books started fresh, with its saved records handed back the way the
@@ -4847,6 +5010,7 @@ mod tests {
         ] {
             runner.store_result(StoreResult::Loaded { key, value });
         }
+        nothing_printed(&mut runner);
         assert_eq!(
             runner.app().record,
             super::Record::Unread,
@@ -4920,6 +5084,7 @@ mod tests {
                 value,
             });
         }
+        nothing_printed(&mut runner);
         runner.store_result(StoreResult::Loaded {
             key: covers::described_key(1),
             value: None,
@@ -5418,6 +5583,11 @@ mod tests {
                 .remove(0)
         };
         let mut answer = |key: String, value: Option<Vec<u8>>| {
+            // The list of printed documents is read from the shelf, and is
+            // answered as a shelf answers.
+            if key == "printed.index" {
+                return nothing_printed(&mut runner);
+            }
             runner.store_result(StoreResult::Loaded { key, value })
         };
         let asked = |commands: &[Command], wanted: &str| {
@@ -5438,6 +5608,7 @@ mod tests {
         answer(articles::HOSTS.to_owned(), None);
         answer(articles::PAIRING.to_owned(), None);
         answer(super::ORDER.to_owned(), None);
+        answer("printed.index".to_owned(), None);
         let commands = answer(articles::part_key(1), Some(part("read", true)));
         assert!(asked(&commands, &articles::part_key(2)));
         answer(articles::part_key(2), None);
@@ -5606,6 +5777,7 @@ mod tests {
                 value,
             }));
         }
+        commands.extend(nothing_printed(&mut runner));
         (runner, commands)
     }
 
@@ -5654,6 +5826,7 @@ mod tests {
                 value,
             }));
         }
+        commands.extend(nothing_printed(&mut runner));
         (runner, commands)
     }
 

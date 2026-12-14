@@ -184,6 +184,12 @@ const fn auto_update_summaries(cobalt: bool, apps: bool) -> (&'static str, &'sta
 
 /// The line under the sleep switch: what happens now with it as it is, as
 /// the automatic-update switches say.
+/// The switch that shows the reader as a printer on the network. Kept in
+/// this application's saved state, where the runtime reads it.
+const PRINTER: &str = kobo_sdk::printed::SWITCH;
+/// What the printer switch says under its name.
+const PRINTER_SUMMARY: &str = "Shows this Kobo as a printer on your Wi-Fi. Pages arrive in Books.";
+
 const fn sleep_summary(on: bool) -> &'static str {
     if on {
         "Wakes on the same screen"
@@ -713,6 +719,10 @@ struct Settings {
     /// what every reader did before there was a note.
     sleep_default: Option<bool>,
     sleep_save: SleepSave,
+    /// Whether the reader is offered to the network as a printer, once the
+    /// kept choice has been read. No switch is drawn before that.
+    printer: Option<bool>,
+    printer_save: SleepSave,
     /// How long an untouched reader waits before it sleeps in place, in
     /// minutes. `None` until the saved state has answered, for the same
     /// reason as the switch.
@@ -1695,7 +1705,35 @@ impl Settings {
                 },
             );
         }
+        // Under the Wi-Fi switch because it is the network the printer is
+        // on, and above the list so it does not move as networks come and
+        // go. It keeps its place with Wi-Fi off: the choice stands, and the
+        // printer is back when the network is.
+        if let Some(on) = self.printer {
+            let summary = if self.printer_save == SleepSave::Refused {
+                "Could not be saved"
+            } else {
+                PRINTER_SUMMARY
+            };
+            screen = screen.toggle(PRINTER, "Printer", summary, on);
+        }
         screen
+    }
+
+    /// Turns the printer switch and keeps the new choice, the way the sleep
+    /// switch does: it moves on the tap and goes back if the save is
+    /// refused.
+    fn flip_printer(&mut self, context: &mut Context) {
+        let Some(on) = self.printer else {
+            return;
+        };
+        if self.printer_save == SleepSave::Saving {
+            return;
+        }
+        self.printer = Some(!on);
+        self.printer_save = SleepSave::Saving;
+        context.store().save(PRINTER, if on { "off" } else { "on" });
+        self.show(context);
     }
 
     /// Whether the reader is on `ssid` now. Read from the radio's own
@@ -3169,6 +3207,7 @@ impl KoboApp for Settings {
             self.view = View::Wifi;
             self.wifi_back = View::Home;
             context.device().read_wifi();
+            context.store().load(PRINTER);
             self.show(context);
         } else if action == action_id(BATTERY) {
             self.view = View::Battery;
@@ -3218,6 +3257,7 @@ impl KoboApp for Settings {
             self.view = View::Wifi;
             self.wifi_back = View::Update;
             context.device().read_wifi();
+            context.store().load(PRINTER);
             self.show(context);
         } else if action == action_id(CHECK) {
             self.check_for_update(context);
@@ -3230,6 +3270,8 @@ impl KoboApp for Settings {
             self.flip_auto_update(context, AUTO_APPS);
         } else if action == action_id(SLEEP_IN_PLACE) && self.view == View::Battery {
             self.flip_sleep_in_place(context);
+        } else if action == action_id(PRINTER) && self.view == View::Wifi {
+            self.flip_printer(context);
         } else if let Some(minutes) = SLEEP_AFTER_CHOICES
             .iter()
             .find(|(name, _, _)| action == action_id(name))
@@ -3486,6 +3528,25 @@ impl KoboApp for Settings {
             return;
         }
         match (key, result) {
+            (PRINTER, result) => {
+                // Off unless the kept word is the one the runtime takes for
+                // on. A read that was refused draws no switch: the runtime
+                // reads the same file, and a switch here that could not say
+                // what it reads would be a guess.
+                self.printer = match result {
+                    StoreResult::Loaded { value, .. } => Some(
+                        value.is_some_and(|word| String::from_utf8_lossy(&word).trim() == "on"),
+                    ),
+                    _ => None,
+                };
+                if self.printer_save == SleepSave::Refused {
+                    self.printer_save = SleepSave::Settled;
+                }
+                if self.view == View::Wifi {
+                    self.show(context);
+                }
+                return;
+            }
             (APPEARANCE, result) => {
                 // A refused read, nothing kept, and a word nobody offered
                 // are all a reader that is light, as the runtime reads them.
@@ -3583,6 +3644,16 @@ impl KoboApp for Settings {
             } else {
                 self.sleep_after = self.sleep_after_kept;
                 self.sleep_after_save = SleepSave::Refused;
+            }
+            self.show(context);
+            return;
+        }
+        if key == PRINTER {
+            if matches!(result, StoreResult::Saved { .. }) {
+                self.printer_save = SleepSave::Settled;
+            } else {
+                self.printer = self.printer.map(|on| !on);
+                self.printer_save = SleepSave::Refused;
             }
             self.show(context);
             return;
@@ -8594,6 +8665,150 @@ mod tests {
             sleep_after_filled(&settings.battery()).as_deref(),
             Some("15 min")
         );
+    }
+
+    /// The printer switch's label, line and position, or nothing where the
+    /// page draws no switch.
+    fn printer_switch(screen: &kobo_sdk::Screen) -> Option<(String, String, bool)> {
+        screen.nodes.iter().find_map(|node| match node {
+            Node::Toggle {
+                action,
+                label,
+                summary,
+                on,
+                ..
+            } if *action == action_id(super::PRINTER) => {
+                Some((label.clone(), summary.clone(), *on))
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_printer_switch_is_off_until_turned_on_and_is_kept_where_the_runtime_reads_it() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::WIFI));
+        // Asked for as the page opens, and no switch until it is answered.
+        assert!(context.take_commands().iter().any(|command| matches!(
+            command,
+            kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Load { key }) if key == "printer"
+        )));
+        assert_eq!(printer_switch(&settings.wifi()), None);
+
+        load_sleep(&mut settings, &mut context, super::PRINTER, None);
+        assert_eq!(
+            printer_switch(&settings.wifi()),
+            Some((
+                "Printer".to_owned(),
+                "Shows this Kobo as a printer on your Wi-Fi. Pages arrive in Books.".to_owned(),
+                false
+            ))
+        );
+        let _ = context.take_commands();
+
+        settings.on_action(&mut context, action_id(super::PRINTER));
+        assert_eq!(
+            saved(&mut context),
+            [("printer".to_owned(), "on".to_owned())]
+        );
+        assert_eq!(
+            printer_switch(&settings.wifi()).map(|switch| switch.2),
+            Some(true)
+        );
+        // A second tap before the save is answered waits for it.
+        settings.on_action(&mut context, action_id(super::PRINTER));
+        assert!(saved(&mut context).is_empty());
+        settings.on_save(
+            &mut context,
+            super::PRINTER,
+            kobo_sdk::StoreResult::Saved {
+                key: super::PRINTER.to_owned(),
+            },
+        );
+
+        settings.on_action(&mut context, action_id(super::PRINTER));
+        assert_eq!(
+            saved(&mut context),
+            [("printer".to_owned(), "off".to_owned())]
+        );
+        assert_eq!(
+            printer_switch(&settings.wifi()).map(|switch| switch.2),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn the_printer_switch_reads_what_is_kept_the_way_the_runtime_does() {
+        for (kept, on) in [
+            (Some("on"), true),
+            (Some("on\n"), true),
+            (Some("off"), false),
+            (Some("ON"), false),
+            (Some(""), false),
+            (None, false),
+        ] {
+            let mut settings = Settings::default();
+            let mut context = kobo_sdk::Context::default();
+            load_sleep(&mut settings, &mut context, super::PRINTER, kept);
+            assert_eq!(
+                printer_switch(&settings.wifi()).map(|switch| switch.2),
+                Some(on),
+                "{kept:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_printer_choice_that_cannot_be_saved_goes_back_and_says_so() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::WIFI));
+        load_sleep(&mut settings, &mut context, super::PRINTER, Some("off"));
+        settings.on_action(&mut context, action_id(super::PRINTER));
+        settings.on_save(
+            &mut context,
+            super::PRINTER,
+            kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
+        );
+        assert_eq!(
+            printer_switch(&settings.wifi()),
+            Some(("Printer".to_owned(), "Could not be saved".to_owned(), false))
+        );
+        // And a choice that cannot be read draws no switch at all.
+        settings.on_load(
+            &mut context,
+            super::PRINTER,
+            kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
+        );
+        assert_eq!(printer_switch(&settings.wifi()), None);
+    }
+
+    #[test]
+    fn the_printer_switch_is_only_on_the_wi_fi_page_and_fits_it_on_every_panel() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        load_sleep(&mut settings, &mut context, super::PRINTER, Some("on"));
+        // A tap on its action from anywhere else turns nothing.
+        settings.on_action(&mut context, action_id(super::PRINTER));
+        assert!(saved(&mut context).is_empty());
+        assert_eq!(printer_switch(&settings.home()), None);
+
+        settings.on_action(&mut context, action_id(super::WIFI));
+        for metrics in this_panel_at_every_size() {
+            let screen = settings.wifi();
+            assert!(printer_switch(&screen).is_some());
+            assert!(
+                !screen
+                    .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
+                    .has_errors(),
+                "the Wi-Fi page with the printer switch does not fit {metrics:?}: {:?}",
+                screen.diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
+            );
+        }
     }
 
     #[test]

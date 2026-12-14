@@ -618,6 +618,55 @@ disturbs the hand-back when it stays connected, how long a reconnect takes
 after the radio returns, and whether a shared network's traffic is carried
 the same way. The app's README lists the evidence to capture on a first run.
 
+### Printing to the reader
+
+Nothing in this section has been seen on a reader, from a phone, or from a
+computer's print dialog. It is what the code does, checked by its own tests
+over loopback, and every claim about what a sender or a network does with it
+is a question until somebody tries it.
+
+With **Printer** switched on in Settings, under Wi-Fi, the session answers as
+a network printer that takes pictures of pages and nothing else. It listens
+on port 631 and answers local name lookups for a printer service, so a phone
+or a computer on the same Wi-Fi should list it without a driver. The paper it
+offers is the reader's own screen at 300 dots per inch, 90.8 by 122.6 mm on a
+Clara BW, and no other size. Whether a print dialog accepts a printer whose
+only paper is a size of its own is the first thing to find out.
+
+The printer is there only while the reader is awake and Cobalt is running.
+It stops when the reader sleeps and comes back about two seconds after it
+wakes, and a sleeping reader is not listed by anything. Pages on their way in
+do not keep the reader awake, so a long document sent to a reader left alone
+can be cut off by its sleep.
+
+The first time a sender prints, the reader asks on its own screen whether to
+allow it, over whatever application is in front. **Allow** is kept for that
+sender across restarts. **Refuse** lasts until the switch is turned off. A
+question nobody answers goes away after two minutes and the sender is told
+the printer is busy. A sender is known by its hardware address when the
+kernel's neighbour table has one, and by its network address otherwise, so a
+phone that changes its private address is asked again, and a machine on the
+same network that takes an allowed sender's address is taken for it. The
+question keeps strangers on a shared network from filling the reader. It is
+not a lock.
+
+Only senders on the reader's own local network are answered: both ends of a
+connection must be private addresses. A connection over the tailnet is
+closed unread, and the tailnet's own check counts the printer's port as
+accounted for only while the runtime is the program holding it.
+
+A page is shrunk by a whole number while it is read, so the runtime holds
+the page it keeps and one row of the page sent, never the page sent. A
+document is at most 500 pages and 32 MB as kept, and the reader keeps the 40
+newest. They are files of page pictures in `.adds/cobalt/data/printer`, and
+Books shows them in a pile called Printed, which appears once there is one.
+
+One trial before this was written saw a reader's own multicast packets not
+reach a computer on the same Wi-Fi, with the cause not found. If that is how
+the radio or an access point behaves, senders that find printers by asking
+the group will still hear the answer sent straight back to them, and senders
+that only listen for announcements will not see the reader.
+
 ### The three watchdogs
 
 Three separate things on this device will reset it, and for a long time they
