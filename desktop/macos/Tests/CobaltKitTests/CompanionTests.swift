@@ -1624,6 +1624,142 @@ struct FirstRunTests {
         #expect(store.reader.onWifi["clara"] == .missing)
     }
 
+    @Test("A saved reader that was asleep is found again without anyone asking, and its row never says it is being looked for")
+    func sleepingReaderIsFoundAgain() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}]"#
+        let asleep = #"{"found": [{"name": "clara", "address": null, "moved_from": null}], "saved": [{"name": "clara", "volume": null}]}"#
+        let awake = #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null}], "saved": [{"name": "clara", "volume": null}]}"#
+        let board = Board(["GET /api/state": .json(200, stateJSON(more: saved)), "POST /api/readers/find": .json(200, asleep)])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let clock = Clock()
+        let store = companion(stage, clock: clock)
+        await store.start()
+
+        // Nothing is looked for unasked before the place has looked once.
+        clock.pass(120)
+        var asked = stage.asked.count
+        await store.lookForMissingReaders()
+        #expect(stage.asked.count == asked)
+
+        await store.lookForSavedReaders()
+        #expect(store.reader.onWifi["clara"] == .missing)
+
+        // The owner wakes the reader. A few seconds is too soon to ask.
+        board["POST /api/readers/find"] = .json(200, awake)
+        asked = stage.asked.count
+        clock.pass(4)
+        await store.lookForMissingReaders()
+        #expect(stage.asked.count == asked)
+        #expect(store.reader.onWifi["clara"] == .missing)
+
+        clock.pass(6)
+        await store.lookForMissingReaders()
+        #expect(stage.asked.count == asked + 1)
+        #expect(store.reader.onWifi["clara"] == .at("192.168.1.23"))
+        #expect(store.reader.error.isEmpty)
+
+        // Every saved reader is on Wi-Fi now, so nothing more is asked.
+        clock.pass(600)
+        await store.lookForMissingReaders()
+        await store.lookForMissingReaders(atOnce: true)
+        #expect(stage.asked.count == asked + 1)
+    }
+
+    @Test("Looks nobody asked for wait longer each time a reader stays missing, up to a minute, and start over when the app comes to the front")
+    func unaskedLooksBackOff() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}]"#
+        let asleep = #"{"found": [{"name": "clara", "address": null, "moved_from": null}], "saved": [{"name": "clara", "volume": null}]}"#
+        let board = Board(["GET /api/state": .json(200, stateJSON(more: saved)), "POST /api/readers/find": .json(200, asleep)])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let clock = Clock()
+        let store = companion(stage, clock: clock)
+        await store.start()
+        await store.lookForSavedReaders()
+        let first = stage.asked.count
+        // Whether a look went out after this many more seconds.
+        func looks(after seconds: TimeInterval, atOnce: Bool = false) async -> Bool {
+            let before = stage.asked.count
+            clock.pass(seconds)
+            await store.lookForMissingReaders(atOnce: atOnce)
+            return stage.asked.count == before + 1
+        }
+        #expect(await looks(after: 9) == false)
+        #expect(await looks(after: 1))
+        #expect(await looks(after: 19) == false)
+        #expect(await looks(after: 1))
+        #expect(await looks(after: 39) == false)
+        #expect(await looks(after: 1))
+        #expect(await looks(after: 59) == false)
+        #expect(await looks(after: 1))
+        // A minute is as long as it gets.
+        #expect(await looks(after: 59) == false)
+        #expect(await looks(after: 1))
+        #expect(store.reader.onWifi["clara"] == .missing)
+
+        // Coming to the front looks at once, but not twice in a moment,
+        // and the short waits begin again.
+        #expect(await looks(after: 2, atOnce: true) == false)
+        #expect(await looks(after: 3, atOnce: true))
+        #expect(await looks(after: 10))
+        #expect(stage.asked.count == first + 7)
+
+        // Scan for Devices starts the waits over too.
+        clock.pass(1)
+        await store.lookForSavedReaders(again: true)
+        #expect(await looks(after: 10))
+    }
+
+    @Test("A look nobody asked for that fails leaves every row as it was and says nothing in the place")
+    func unaskedLookFailsQuietly() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null}, {"name": "study", "address": null, "moved_from": null}], "saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let clock = Clock()
+        let store = companion(stage, clock: clock)
+        await store.start()
+        await store.lookForSavedReaders()
+
+        board["POST /api/readers/find"] = .json(500, refusal("failed", "The search could not be run."))
+        let asked = stage.asked.count
+        clock.pass(10)
+        await store.lookForMissingReaders()
+        #expect(stage.asked.count == asked + 1)
+        #expect(store.reader.onWifi["clara"] == .at("192.168.1.23"))
+        #expect(store.reader.onWifi["study"] == .missing)
+        #expect(store.reader.error.isEmpty)
+        #expect(store.reader.lookingQuietly == false)
+    }
+
+    @Test("No look is made unasked while a reader is on the cable")
+    func noUnaskedLookWithAReaderPluggedIn() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}]"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": null, "moved_from": null}], "saved": [{"name": "clara", "volume": null}]}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let clock = Clock()
+        let store = companion(stage, clock: clock)
+        await store.start()
+        await store.lookForSavedReaders()
+
+        board["GET /api/state"] = .json(200, oneReaderState)
+        await store.refresh()
+        #expect(store.chosen != .none)
+        let asked = stage.asked.count
+        clock.pass(120)
+        await store.lookForMissingReaders()
+        await store.lookForMissingReaders(atOnce: true)
+        #expect(stage.asked.count == asked)
+    }
+
     @Test("A battery is told in the plain words and the system symbol for its level")
     func batteryWords() {
         #expect(Chrome.battery(Battery(percent: 64, charging: false)) == "64%")
