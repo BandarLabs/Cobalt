@@ -131,6 +131,44 @@ hit-testing all run as they do under a finger. Several `MS:X,Y` steps after
 the first run in one upload, timed on the device. It is behind `device-write`
 and an unlock phrase, and it always lifts.
 
+### Driving a reader with developer mode
+
+A reader whose owner has turned on Developer mode, at the foot of Settings,
+About, can be driven by an ordinary build of `kobo` with no unlock phrase. The
+reader shows a mark in its status bar for as long as the mode is on.
+
+```sh
+kobo dev screen                      # what is on the panel, and where
+kobo dev tap 536,724                 # a finger down and up at that point
+kobo dev swipe 900,700 200,700       # a finger drawn across, 300 ms unless a time is added
+kobo dev key h i enter               # keys, as a connected keyboard sends them
+kobo dev awake 600                   # no sleep for ten minutes
+kobo dev grab --out about.png        # kobo shot --device, for the same reader
+kobo dev record --seconds 10         # kobo record, for the same reader
+```
+
+Each goes to the reader `kobo setup` saved, or to the one named with
+`--device IP` or `--reader NAME`. `kobo dev --help` explains every verb.
+
+`screen` prints the screen's number and the app it belongs to, then a line for
+each thing on it that says or does something: its kind, its rectangle as
+`x,y,width,height`, the action a tap in its middle sends or a dash, and its
+words. The rectangles and the points `tap` and `swipe` take are the same
+pixels, the ones a `grab` saves, so the middle of a rectangle is where to tap
+it. An app drawn sideways does not change them.
+
+These differ from `tap --device` above in where they enter. That one writes to
+the kernel's touch node, so it also tests the digitiser's transform and the
+decoder. These are handed to the running Cobalt session as the touch and key
+events the decoders produce, so they test everything from the session's loop
+onward and need Cobalt to be what is on the panel. The session reads the
+switch for every command, so turning the mode off stops the next one, and a
+reader with it off answers each with "Developer mode is off. Turn it on in
+Settings, About."
+
+On the reader, the same commands are `kobod --dev tap 536,724` and so on, for
+a script that is already signed in over SSH.
+
 To record the simulator rather than photograph it one screen at a time:
 
 ```sh
