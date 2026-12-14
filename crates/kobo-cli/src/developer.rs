@@ -76,9 +76,11 @@ Settings, About, and the reader shows a mark in its status bar while it is.
                      to hold it longer. The power button and a low battery
                      still put the reader to sleep.
                        kobo dev awake 600
-  grab [--out PATH]  Save a PNG of the panel, as kobo shot does.
+  grab [--out PATH]  Save a PNG of the panel, as kobo shot does. Unlike kobo
+                     shot, refused while developer mode is off.
                        kobo dev grab --out about.png
   record ...         Film the panel, as kobo record does, with its options.
+                     Unlike kobo record, refused while developer mode is off.
                        kobo dev record --seconds 10
 
 A point is in the panel's own pixels, counted across and down from the top
@@ -94,8 +96,11 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         return crate::print_command_help(USAGE);
     };
     match verb.as_str() {
-        "grab" => crate::shot_command(&grab_arguments(rest)?),
-        "record" => crate::record_command(rest),
+        "grab" => {
+            let shot = grab_arguments(rest)?;
+            captured(rest, ask, || crate::shot_command(&shot))
+        }
+        "record" => captured(rest, ask, || crate::record_command(rest)),
         _ => {
             let asked = Asked::read(verb, rest)?;
             let said = ask(&asked)?;
@@ -105,6 +110,34 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// Takes a picture or a film of the panel once the reader's session has
+/// said a computer may drive it.
+///
+/// `kobo shot` and `kobo record` read the panel through a login of their
+/// own and ask nothing of the session, which is right for them: they are
+/// older than developer mode and are not part of it. Under `kobo dev` they
+/// are, and its one promise is that every verb stops when the owner turns
+/// the mode off. So the session is asked first, with the verb that changes
+/// nothing, and its refusal ends the command in the reader's own words
+/// before anything is read from the panel.
+fn captured(
+    arguments: &[String],
+    ask: impl FnOnce(&Asked) -> Result<String, String>,
+    capture: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let host = arguments
+        .iter()
+        .position(|word| crate::is_device_flag(word))
+        .and_then(|flag| arguments.get(flag + 1))
+        .filter(|host| crate::valid_device_host(host))
+        .ok_or_else(no_reader)?;
+    ask(&Asked {
+        host: host.clone(),
+        words: vec!["screen".to_owned()],
+    })?;
+    capture()
 }
 
 /// `grab`'s words as `kobo shot` takes them.
@@ -258,6 +291,67 @@ fn answer(host: &str, worked: bool, stdout: &str, stderr: &str) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `captured` against a session that answers `said`, and reports
+    /// what was asked of it and whether the panel was read.
+    fn capture_with(
+        line: &str,
+        said: Result<String, String>,
+    ) -> (Result<(), String>, Option<Asked>, bool) {
+        let asked = std::cell::RefCell::new(None);
+        let read = std::cell::Cell::new(false);
+        let outcome = captured(
+            &words(line),
+            |question| {
+                *asked.borrow_mut() = Some(Asked {
+                    host: question.host.clone(),
+                    words: question.words.clone(),
+                });
+                said
+            },
+            || {
+                read.set(true);
+                Ok(())
+            },
+        );
+        (outcome, asked.into_inner(), read.get())
+    }
+
+    #[test]
+    fn a_grab_and_a_film_are_refused_in_the_readers_words_while_developer_mode_is_off() {
+        for line in [
+            "--out about.png --device 192.168.1.23",
+            "--seconds 10 --device 192.168.1.23",
+        ] {
+            let (outcome, asked, read) =
+                capture_with(line, Err(kobod::developer::REFUSAL.to_owned()));
+            assert_eq!(outcome, Err(kobod::developer::REFUSAL.to_owned()), "{line}");
+            assert!(!read, "nothing is read from the panel after a refusal");
+            assert_eq!(
+                asked,
+                Some(Asked {
+                    host: "192.168.1.23".to_owned(),
+                    words: vec!["screen".to_owned()],
+                }),
+                "the session is asked with the verb that changes nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grab_reads_the_panel_once_the_session_has_answered() {
+        let (outcome, _, read) = capture_with("--device 192.168.1.23", Ok(String::new()));
+        assert_eq!(outcome, Ok(()));
+        assert!(read);
+    }
+
+    #[test]
+    fn a_film_with_no_reader_named_asks_nothing_and_reads_nothing() {
+        let (outcome, asked, read) = capture_with("--seconds 10", Ok(String::new()));
+        assert_eq!(outcome, Err(no_reader()));
+        assert_eq!(asked, None);
+        assert!(!read);
+    }
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()

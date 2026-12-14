@@ -143,8 +143,8 @@ kobo dev tap 536,724                 # a finger down and up at that point
 kobo dev swipe 900,700 200,700       # a finger drawn across, 300 ms unless a time is added
 kobo dev key h i enter               # keys, as a connected keyboard sends them
 kobo dev awake 600                   # no sleep for ten minutes
-kobo dev grab --out about.png        # kobo shot --device, for the same reader
-kobo dev record --seconds 10         # kobo record, for the same reader
+kobo dev grab --out about.png        # a picture of the panel, as kobo shot --device saves
+kobo dev record --seconds 10         # a film of the panel, as kobo record makes
 ```
 
 Each goes to the reader `kobo setup` saved, or to the one named with
@@ -165,6 +165,11 @@ onward and need Cobalt to be what is on the panel. The session reads the
 switch for every command, so turning the mode off stops the next one, and a
 reader with it off answers each with "Developer mode is off. Turn it on in
 Settings, About."
+
+That holds for `grab` and `record` too: each asks the session before it reads
+the panel. `kobo shot --device` and `kobo record --device` are older than
+developer mode and are not part of it. They read the panel over the saved
+login with the mode on or off, as anything signed in to the reader can.
 
 On the reader, the same commands are `kobod --dev tap 536,724` and so on, for
 a script that is already signed in over SSH.
