@@ -1624,6 +1624,22 @@ struct FirstRunTests {
         #expect(store.reader.onWifi["clara"] == .missing)
     }
 
+    @Test("A saved reader that answered down its cable is there like one on Wi-Fi, and is told apart only by how it answered")
+    func foundOnTheCable() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, #"{"found": [{"name": "clara", "address": "cable", "via": "cable", "moved_from": null, "battery": {"percent": 71, "charging": true}}, {"name": "study", "address": "192.168.1.40", "via": "wifi", "moved_from": null, "battery": null}], \#(saved)}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.lookForSavedReaders()
+        #expect(store.reader.onWifi["clara"] == .at("cable", battery: Battery(percent: 71, charging: true), cable: true))
+        #expect(store.reader.onWifi["study"] == .at("192.168.1.40"))
+    }
+
     @Test("A battery is told in the plain words and the system symbol for its level")
     func batteryWords() {
         #expect(Chrome.battery(Battery(percent: 64, charging: false)) == "64%")

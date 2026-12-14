@@ -42,14 +42,16 @@ public struct ReaderDesk: Equatable, Sendable {
     public var wifiChanging = false
 }
 
-/// Where a saved reader stands on Wi-Fi.
+/// Where a saved reader stands, on Wi-Fi or on its cable.
 public enum WifiPlace: Equatable, Sendable {
     case looking
     /// It answered at this address, with its battery as it was then. The
     /// battery is kept here and nowhere else, so looking again clears it
     /// with the address and a reading is never shown after the look it
-    /// came from.
-    case at(String, battery: Battery? = nil)
+    /// came from. `cable` says it answered down the cable it is plugged in
+    /// by and not over Wi-Fi. Everything that needs a reader to be there
+    /// works the same either way, so only what is said about it differs.
+    case at(String, battery: Battery? = nil, cable: Bool = false)
     case missing
 }
 
@@ -626,7 +628,7 @@ public final class Companion: ObservableObject {
             state?.saved = answer.saved
             var places: [String: WifiPlace] = [:]
             for found in answer.found {
-                places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery) } ?? .missing
+                places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery, cable: found.via == "cable") } ?? .missing
             }
             reader.onWifi = places
         } catch {
