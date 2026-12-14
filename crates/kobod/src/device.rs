@@ -9953,6 +9953,43 @@ fn accept_before(
     }
 }
 
+/// A stream that is read for no longer than a deadline in all.
+///
+/// A timeout set once on the socket bounds each read, not the message. A
+/// frame is read in several, the header and then the payload, and each of
+/// those in as many as the bytes arrive in. So an application that sent one
+/// byte late, and the rest later still, was waited on for a whole limit per
+/// read, on the session loop, where the wait is the reader not answering a
+/// touch. Here the time left is worked out again before every read, and a
+/// frame still unfinished at the deadline is refused there.
+struct ReadBefore<'a> {
+    stream: &'a mut kobo_protocol::channel::Stream,
+    deadline: Instant,
+}
+
+impl std::io::Read for ReadBefore<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        // A limit that cannot be set leaves the read as it always was,
+        // which is no reason to refuse the application.
+        let _ = self.stream.set_read_timeout(Some(left));
+        self.stream.read(buffer)
+    }
+}
+
+/// Reads one whole message from an application, giving up at `deadline`
+/// however much of it has arrived. The limit is left on the stream for the
+/// caller to take off.
+fn read_before(
+    stream: &mut kobo_protocol::channel::Stream,
+    deadline: Instant,
+) -> Result<kobo_protocol::Frame, kobo_protocol::StreamError> {
+    kobo_protocol::read_from(&mut ReadBefore { stream, deadline })
+}
+
 /// Accepts the application and completes the opening exchange.
 ///
 /// The application is told the panel size rather than discovering it, so an
@@ -9972,14 +10009,9 @@ fn greet(
     // longer than one that never connects. The limit comes off again below:
     // after the greeting, the stream is read by a thread that is meant to
     // wait for as long as the application has nothing to say.
-    let _ = stream.set_read_timeout(Some(
-        deadline
-            .saturating_duration_since(Instant::now())
-            .max(GREETING_POLL),
-    ));
-    let hello =
-        kobo_protocol::read_from(&mut stream).map_err(|error| format!("first message: {error}"))?;
+    let hello = read_before(&mut stream, deadline);
     let _ = stream.set_read_timeout(None);
+    let hello = hello.map_err(|error| format!("first message: {error}"))?;
     let Message::Hello { name } = hello.message else {
         return Err("the first application message must be Hello".to_owned());
     };

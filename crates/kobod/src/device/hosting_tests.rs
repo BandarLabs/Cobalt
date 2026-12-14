@@ -288,3 +288,60 @@ fn a_connection_that_is_made_is_handed_over_ready_to_wait_on() {
     writer.join().expect("the writer");
     assert_eq!(&byte, b"k");
 }
+
+/// A Hello as an application sends it.
+fn hello_bytes() -> Vec<u8> {
+    kobo_protocol::encode(&kobo_protocol::Frame {
+        version: kobo_protocol::VERSION,
+        request_id: 0,
+        message: kobo_protocol::Message::Hello {
+            name: "slow".to_owned(),
+        },
+    })
+    .expect("a Hello")
+}
+
+#[test]
+fn a_greeting_that_trickles_in_is_refused_at_the_deadline_and_not_one_limit_per_read() {
+    use std::io::Write;
+    let (mut runtime, mut application) = kobo_protocol::channel::pair().expect("a pair");
+    let hello = hello_bytes();
+    // One byte inside the limit, and the rest inside a second limit counted
+    // from that byte: each read makes progress before its own timeout.
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        application.write_all(&hello[..1]).expect("a byte sent");
+        std::thread::sleep(Duration::from_millis(250));
+        let _ = application.write_all(&hello[1..]);
+        application
+    });
+    let asked = Instant::now();
+    let read = super::read_before(&mut runtime, asked + Duration::from_millis(400));
+    let took = asked.elapsed();
+    let _application = writer.join().expect("the writer");
+    assert!(read.is_err(), "the frame was not whole at the deadline");
+    assert!(took >= Duration::from_millis(400), "{took:?}");
+    // Refused, and not merely late: the rest of it was on its way.
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+#[test]
+fn a_greeting_that_arrives_in_pieces_inside_the_limit_is_read_whole() {
+    use std::io::Write;
+    let (mut runtime, mut application) = kobo_protocol::channel::pair().expect("a pair");
+    let hello = hello_bytes();
+    let writer = std::thread::spawn(move || {
+        for piece in hello.chunks(3) {
+            application.write_all(piece).expect("a piece sent");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        application
+    });
+    let read = super::read_before(&mut runtime, Instant::now() + Duration::from_secs(20));
+    let _application = writer.join().expect("the writer");
+    let frame = read.expect("the Hello");
+    assert!(matches!(
+        frame.message,
+        kobo_protocol::Message::Hello { ref name } if name == "slow"
+    ));
+}

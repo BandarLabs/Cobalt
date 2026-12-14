@@ -658,15 +658,27 @@ impl Bluetooth {
         run_output(command, COMMAND_TIMEOUT).and_then(output_text)
     }
 
+    /// [`Bluetooth::ctl`] for a reply that carries the names of devices,
+    /// judged as [`listing_text`] judges one: by how the call ended and not
+    /// by words in a name somebody else chose.
+    fn ctl_listing(&self, arguments: &[&str]) -> Result<String, DeviceError> {
+        let Backend::Bluetoothctl(tool) = &self.backend else {
+            return Err(DeviceError::Backend);
+        };
+        let mut command = Command::new(tool);
+        command.args(arguments);
+        run_output(command, COMMAND_TIMEOUT).and_then(|output| listing_text(&output))
+    }
+
     fn ctl_devices(&self) -> Vec<BluetoothDevice> {
-        let Ok(list) = self.ctl(&["devices"]) else {
+        let Ok(list) = self.ctl_listing(&["devices"]) else {
             return Vec::new();
         };
         parse_ctl_devices(&list)
             .into_iter()
             .take(MAX_RADIO_DEVICES)
             .map(|(address, listed_name)| {
-                let info = self.ctl(&["info", &address]).unwrap_or_default();
+                let info = self.ctl_listing(&["info", &address]).unwrap_or_default();
                 let name = property(&info, "Alias")
                     .or_else(|| property(&info, "Name"))
                     .unwrap_or(listed_name.as_str());
@@ -1573,6 +1585,41 @@ exit 0
             device_path("AA:BB:CC:DD:EE:FF"),
             "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_older_tool_lists_a_device_named_like_a_failure_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("kobo-hal-ctl-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a scratch folder");
+        let tool = root.join("bluetoothctl");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\n\
+             if [ \"$1\" = devices ]; then\n\
+             echo 'Device AA:BB:CC:DD:EE:FF Failed Speaker'\n\
+             echo 'Device 11:22:33:44:55:66 Desk Keys'\n\
+             else\n\
+             echo \"Device $2\"\n\
+             echo '\tAlias: Failed Speaker (not available)'\n\
+             echo '\tIcon: audio-card'\n\
+             echo '\tPaired: yes'\n\
+             fi\n",
+        )
+        .expect("a stand-in tool");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("runnable");
+        let bluetooth = Bluetooth {
+            backend: Backend::Bluetoothctl(tool),
+            ..mtk_backend(&root)
+        };
+        let devices = bluetooth.ctl_devices();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(devices.len(), 2, "one name does not empty the list");
+        assert_eq!(devices[0].name, "Failed Speaker (not available)");
+        assert_eq!(devices[0].kind, BluetoothDeviceKind::Audio);
+        assert!(devices[0].paired, "what the tool said of it is still read");
     }
 
     #[cfg(unix)]
