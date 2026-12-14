@@ -3268,6 +3268,69 @@ fn restore_screen(
         .map_err(|error| format!("show the restored screen: {error}"))
 }
 
+/// Compressed swap this session set up, taken down when the session ends.
+///
+/// A guard, like the one for the light, so every way out of the session
+/// puts the reader back. A session that set nothing up, because the owner
+/// said no, the reader is of an untried kind, or the kernel has nothing to
+/// offer, takes nothing down.
+struct SessionSwap(bool);
+
+impl SessionSwap {
+    fn start(wanted: bool) -> Self {
+        if wanted {
+            Self(Self::set_up())
+        } else {
+            say("compressed swap is off for this reader");
+            Self(false)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_up() -> bool {
+        match kobo_abi::swap::start() {
+            Ok(Ok(plan)) => {
+                say(&format!(
+                    "compressed swap is on: room for {} MB, in at most {} MB of memory",
+                    plan.disk_bytes >> 20,
+                    plan.limit_bytes >> 20
+                ));
+                true
+            }
+            Ok(Err(skipped)) => {
+                say(&format!("no compressed swap: {skipped}"));
+                false
+            }
+            Err(error) => {
+                say(&format!("compressed swap could not be set up: {error}"));
+                false
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn set_up() -> bool {
+        false
+    }
+}
+
+impl Drop for SessionSwap {
+    fn drop(&mut self) {
+        let set_up = self.0;
+        #[cfg(not(target_os = "linux"))]
+        let _ = set_up;
+        #[cfg(target_os = "linux")]
+        if set_up {
+            match kobo_abi::swap::stop() {
+                Ok(()) => say("compressed swap was taken down"),
+                // Left on. It costs nothing while unused, and the next
+                // session finds it and leaves it be.
+                Err(error) => say(&format!("compressed swap was left on: {error}")),
+            }
+        }
+    }
+}
+
 /// The most applications kept alive at once.
 ///
 /// Not a memory budget: it is what a reader can plausibly be switching between.
@@ -4242,6 +4305,11 @@ fn host_applications(
                 "the sleep default was not noted for Settings: {error}"
             ));
         }
+        // Set up before the first application starts and taken down when
+        // this function returns, whichever way it returns. The readers
+        // sleeping in place was measured on are the ones the swap was
+        // measured on, so the same word decides its default.
+        let _swap = SessionSwap::start(kobod::memory::swap_chosen(Path::new(COBALT_ROOT), proven));
         let kernel_sleep = if kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT), proven) {
             say(
                 match kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family) {
