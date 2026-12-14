@@ -4013,6 +4013,10 @@ fn host_applications(
     // Keep the pre-takeover capture alive across every ordinary return. The
     // independent watchdog uses its saved record if this process cannot unwind.
     let light_owner = FrontlightGuard(frontlight);
+    #[cfg(target_os = "linux")]
+    if let Err(error) = kobo_abi::sandbox::disable_unprivileged_bpf() {
+        say(&format!("could not disable unprivileged BPF: {error}"));
+    }
     let frontlight = light_owner.0.as_ref();
     // Kept current by the orientation channel: a reader flipped mid-session
     // keeps "forward" pointing forward even though the image does not rotate

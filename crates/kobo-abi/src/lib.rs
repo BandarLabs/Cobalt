@@ -1220,11 +1220,11 @@ pub mod mxcfb {
 /// firmly as either is kept from the runtime. The application's address space
 /// is capped and it is first in line for the out-of-memory killer, so one that
 /// outgrows the reader fails alone instead of taking the panel with it. A
-/// seccomp filter permits local Unix sockets but refuses network sockets and
-/// prevents descendants from escaping their process group. If seccomp is
-/// unavailable, a private network namespace provides the network boundary
-/// instead. Older ARM vendor kernels that expose neither are supervised by a
-/// userspace syscall filter built from the same table, and the tests hold the
+/// seccomp filter permits local Unix sockets, refuses network sockets and
+/// `bpf`, and prevents descendants from escaping their process group. If
+/// seccomp is unavailable, a private network namespace provides the network
+/// boundary instead. Older ARM vendor kernels that expose neither use a
+/// userspace syscall filter built from the same table. The tests hold the
 /// two to the same verdicts.
 pub mod sandbox {
     #[cfg(target_os = "linux")]
@@ -1905,6 +1905,39 @@ pub mod sandbox {
         pub k: u32,
     }
 
+    /// Disable unprivileged BPF for the rest of this boot. Only a device
+    /// session calls this, before the first application starts. The per-app
+    /// filter is independent of this optional kernel setting.
+    ///
+    /// # Errors
+    /// Returns an error if a present setting cannot be read or changed.
+    #[cfg(all(target_os = "linux", feature = "device-write"))]
+    pub fn disable_unprivileged_bpf() -> io::Result<()> {
+        disable_bpf_at(Path::new("/proc/sys/kernel/unprivileged_bpf_disabled"))
+    }
+
+    #[cfg(any(test, all(target_os = "linux", feature = "device-write")))]
+    fn disable_bpf_at(path: &Path) -> io::Result<()> {
+        use std::io::Write;
+
+        match std::fs::read_to_string(path) {
+            // Some vendor kernels do not expose this switch.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+            Ok(value) => match value.trim() {
+                "1" => Ok(()),
+                "0" | "2" => std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)?
+                    .write_all(b"1\n"),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unknown unprivileged BPF setting",
+                )),
+            },
+        }
+    }
+
     /// The syscall numbers the network and process boundary refuses.
     ///
     /// Carried as a value because the numbers differ by architecture, and
@@ -1927,6 +1960,7 @@ pub mod sandbox {
         pub vfork: u32,
         pub clone: u32,
         pub clone3: u32,
+        pub bpf: u32,
     }
 
     impl DeniedSyscalls {
@@ -1941,6 +1975,7 @@ pub mod sandbox {
                 self.vfork,
                 self.clone,
                 self.clone3,
+                self.bpf,
                 self.socketcall,
             ]
         }
@@ -1976,7 +2011,7 @@ pub mod sandbox {
     // The program's layout, written out once so that every relative jump is
     // computed from it rather than counted by hand. Dropping or adding an
     // instruction used to silently retarget every jump above it.
-    const UNCONDITIONAL_DENIALS: usize = 9;
+    const UNCONDITIONAL_DENIALS: usize = 10;
     const LOAD_NUMBER: usize = 0;
     const SOCKET: usize = 1;
     const FIRST_UNCONDITIONAL: usize = 2;
@@ -2096,6 +2131,7 @@ pub mod sandbox {
             vfork,
             clone: syscall(libc::SYS_clone),
             clone3: syscall(libc::SYS_clone3),
+            bpf: syscall(libc::SYS_bpf),
         }
     }
 
@@ -2251,6 +2287,7 @@ pub mod sandbox {
             vfork: 190,
             clone: 120,
             clone3: 435,
+            bpf: 386,
         };
         const AF_INET: u32 = 2;
         const AF_INET6: u32 = 10;
@@ -2325,6 +2362,39 @@ pub mod sandbox {
         }
 
         #[test]
+        fn both_boundaries_refuse_bpf_regardless_of_the_command() {
+            let program = boundary_program(&ARM, LOCAL_SOCKET_FAMILY);
+            for command in [0, LOCAL_SOCKET_FAMILY, 5, u32::MAX] {
+                assert_eq!(run(&program, ARM.bpf, command), Some(REFUSE));
+                assert!(refused(&ARM, ARM.bpf, command, LOCAL_SOCKET_FAMILY));
+            }
+        }
+
+        #[test]
+        fn session_bpf_setting_is_optional_and_idempotent() {
+            let dir = std::env::temp_dir().join(format!("kobo-bpf-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("unprivileged_bpf_disabled");
+            super::disable_bpf_at(&path).unwrap();
+            assert!(!path.exists());
+            for value in ["0\n", "2\n"] {
+                std::fs::write(&path, value).unwrap();
+                super::disable_bpf_at(&path).unwrap();
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "1\n");
+            }
+            std::fs::write(&path, "1").unwrap();
+            super::disable_bpf_at(&path).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "1");
+            std::fs::write(&path, "unknown").unwrap();
+            assert_eq!(
+                super::disable_bpf_at(&path).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "unknown");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
         fn a_call_the_target_lacks_matches_nothing() {
             let table = DeniedSyscalls {
                 fork: NO_SUCH_SYSCALL,
@@ -2380,6 +2450,11 @@ pub mod sandbox {
             assert_ne!(table.socket, NO_SUCH_SYSCALL);
             assert_ne!(table.clone, NO_SUCH_SYSCALL);
             assert_ne!(table.socket, table.clone);
+            assert_eq!(table.bpf, u32::try_from(libc::SYS_bpf).unwrap());
+            assert_eq!(
+                run(&boundary_program(&table, af_unix), table.bpf, 0),
+                Some(REFUSE)
+            );
         }
 
         #[test]
