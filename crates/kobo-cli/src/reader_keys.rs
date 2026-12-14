@@ -324,6 +324,14 @@ pub fn pin_in(config: &Path, serial: &str, key: Option<&str>) -> Result<bool, St
     Ok(replaced)
 }
 
+/// The key kept for the reader with `serial`, when one is.
+#[must_use]
+pub fn kept(serial: &str) -> Option<String> {
+    Keys::load(&path_in(&crate::clip_delivery::config_root()))
+        .of(serial)
+        .map(str::to_owned)
+}
+
 /// Forgets the key of a reader that is no longer saved.
 pub fn unpin_in(config: &Path, serial: &str) {
     let path = path_in(config);
@@ -338,6 +346,13 @@ pub fn unpin_in(config: &Path, serial: &str) {
 /// must be: proven at it in this process, or else the saved reader with a
 /// kept key that answered there most recently.
 fn expected_at(config: &Path, host: &str, keys: &Keys) -> Option<String> {
+    // A cable host is spelt for one saved reader, and the line it leads to
+    // is found by that reader's serial, so there is no lease here that could
+    // have changed hands.
+    if crate::cable::is_host(host) {
+        let store = crate::readers::Store::load(&config.join("readers")).unwrap_or_default();
+        return crate::cable::serial_in(&store, host);
+    }
     let proven = PROVEN.lock().ok().and_then(|proven| {
         proven
             .iter()

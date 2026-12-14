@@ -281,10 +281,13 @@ The readers saved on this computer, which commands reach by name with
            is found again. A reader found is shown with its battery level as
            it was when found, and \"charging\" while a cable gives it power. A
            reader that reports no battery shows none. Only a network a reader
-           has been seen on is searched. A reader that is asleep or on
-           another network is reported as not found. --json prints it for a
-           program, with each battery as {\"percent\": 64, \"charging\": false}
-           or null.
+           has been seen on is searched. A reader that does not answer on
+           Wi-Fi and is plugged into this computer is shown as \"on the
+           cable\", and commands reach it there. A reader that is asleep or
+           on another network, and not plugged in, is reported as not found.
+           --json prints it for a program, with how each one answered as
+           \"via\": \"wifi\" or \"cable\" and each battery as
+           {\"percent\": 64, \"charging\": false} or null.
   rename   Give a saved reader another name. Nothing on the reader changes,
            and it does not have to be awake.
   forget   Take a reader out of the ones saved here. The reader keeps Cobalt
@@ -394,10 +397,21 @@ impl Located {
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "name": self.nickname,
-            "address": self.address,
+            "address": self.address.as_deref().map(|address| if self.on_cable() {
+                "cable"
+            } else {
+                address
+            }),
+            "via": self.address.as_ref().map(|_| if self.on_cable() { "cable" } else { "wifi" }),
             "moved_from": self.moved_from,
             "battery": self.battery.map(crate::connect::Battery::json),
         })
+    }
+
+    /// Whether the reader answered down its cable and not over a network.
+    #[must_use]
+    pub fn on_cable(&self) -> bool {
+        self.address.as_deref().is_some_and(crate::cable::is_host)
     }
 }
 
@@ -421,7 +435,10 @@ pub fn find_all() -> Vec<Located> {
             // A reader can answer at an address saved earlier but not first,
             // and the search does not reorder those. Putting it first is what
             // makes the next search start there and stop calling it moved.
-            if let Some(address) = &address {
+            // The cable is found by looking and never saved, so a reader on
+            // it has not moved from anywhere.
+            let on_cable = address.as_deref().is_some_and(crate::cable::is_host);
+            if let Some(address) = address.as_ref().filter(|_| !on_cable) {
                 let path = store_path();
                 if let Ok(mut fresh) = Store::load(&path) {
                     fresh.remember(&reader.serial, address, None);
@@ -430,8 +447,9 @@ pub fn find_all() -> Vec<Located> {
             }
             Located {
                 nickname: reader.nickname.clone(),
-                moved_from: before
-                    .filter(|before| address.as_ref().is_some_and(|now| now != before)),
+                moved_from: before.filter(|before| {
+                    !on_cable && address.as_ref().is_some_and(|now| now != before)
+                }),
                 address,
                 battery,
             }
@@ -470,7 +488,11 @@ fn found_lines(found: &[Located]) -> Vec<String> {
                     "{name}  not found on this Wi-Fi. Wake it, and check it is on the same network."
                 );
             };
-            let mut line = format!("{name}  {address}");
+            let mut line = if reader.on_cable() {
+                format!("{name}  on the cable")
+            } else {
+                format!("{name}  {address}")
+            };
             if let Some(before) = &reader.moved_from {
                 let _ = write!(line, "  (was {before})");
             }
@@ -694,6 +716,15 @@ mod tests {
                 moved_from: None,
                 battery: None,
             },
+            Located {
+                nickname: "nia".into(),
+                address: Some("usb-nia".into()),
+                moved_from: None,
+                battery: Some(crate::connect::Battery {
+                    percent: 71,
+                    charging: true,
+                }),
+            },
         ];
         assert_eq!(
             found_lines(&found),
@@ -702,6 +733,7 @@ mod tests {
                 "libra2  192.168.1.40  battery 20%",
                 "forma   192.168.1.41",
                 "sage    not found on this Wi-Fi. Wake it, and check it is on the same network.",
+                "nia     on the cable  battery 71%, charging",
             ]
         );
         assert_eq!(
@@ -709,13 +741,28 @@ mod tests {
             serde_json::json!({
                 "name": "clara",
                 "address": "192.168.1.23",
+                "via": "wifi",
                 "moved_from": "192.168.1.11",
                 "battery": {"percent": 64, "charging": true},
             })
         );
         assert_eq!(
             found[3].json(),
-            serde_json::json!({"name": "sage", "address": null, "moved_from": null, "battery": null})
+            serde_json::json!({
+                "name": "sage", "address": null, "via": null, "moved_from": null, "battery": null,
+            })
+        );
+        // A reader on the cable is said to be there in words, not by the
+        // host this program spells for it.
+        assert_eq!(
+            found[4].json(),
+            serde_json::json!({
+                "name": "nia",
+                "address": "cable",
+                "via": "cable",
+                "moved_from": null,
+                "battery": {"percent": 71, "charging": true},
+            })
         );
     }
 
@@ -728,6 +775,7 @@ mod tests {
             [USAGE.find("\n  find ").expect("find")..USAGE.find("\n  rename ").expect("rename")];
         assert!(find.contains("battery level"), "{find}");
         assert!(find.contains("\"charging\""), "{find}");
+        assert!(find.contains("on the\n           cable"), "{find}");
     }
 
     fn words(input: &[&str]) -> Vec<String> {

@@ -131,7 +131,8 @@ pub fn not_answering(name: Option<&str>, waited: bool) -> String {
         (None, false) => "No reader is answering.".to_owned(),
     };
     crate::console::target(format!(
-        "{silence} Wake it (press power), check Wi-Fi in Cobalt Settings, and run this again."
+        "{silence} Wake it (press power) and check Wi-Fi in Cobalt Settings, or plug it into \
+         this computer, and run this again."
     ))
 }
 
@@ -243,6 +244,9 @@ impl TargetArgs {
 /// the one that was named. A reader that does not answer is given a minute to
 /// be woken, with the step that wakes it, before the miss becomes an error.
 pub fn resolve_nickname(name: &str) -> Result<String, String> {
+    if let Some(answer) = on_the_cable(name, Network::Ask) {
+        return Ok(answer.address);
+    }
     let path = crate::readers::store_path();
     let mut store = crate::readers::Store::load(&path)?;
     let address = crate::readers::resolve_saved(
@@ -287,6 +291,53 @@ pub struct Answer {
 /// [`resolve_nickname_now`], keeping the battery the login that read the
 /// serial also read.
 pub fn look_now(name: &str) -> Result<Answer, String> {
+    if let Some(answer) = on_the_cable(name, Network::Ask) {
+        return Ok(answer);
+    }
+    // Whatever answered at its addresses was not the reader. The cable is
+    // still a way to it.
+    look_on_the_network(name).or_else(|error| on_the_cable(name, Network::Tried).ok_or(error))
+}
+
+/// Whether the network still has to be asked before the cable is used.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Network {
+    Ask,
+    Tried,
+}
+
+/// A saved reader that is plugged into this computer and is not answering
+/// on a network, at its host on the cable.
+///
+/// The network comes first for a reader that is on both. It is the way
+/// every command has always gone, and an update that restarts Cobalt takes
+/// the cable link down with it for a few seconds where Wi-Fi stays up. But
+/// it is asked once and quickly: with a cable in there is somewhere else to
+/// go, so a radio dozing through the first knock is not waited for.
+///
+/// The reader on the line proves itself by its kept host key, so a line
+/// that is some other device, or a reader this computer has no key for, is
+/// simply not an answer.
+fn on_the_cable(name: &str, network: Network) -> Option<Answer> {
+    let store = crate::readers::Store::load(&crate::readers::store_path()).ok()?;
+    let reader = store.find(name)?;
+    crate::cable::line_of(&reader.serial)?;
+    if network == Network::Ask
+        && !crate::connect::answering_at_once(&reader.addresses, crate::connect::PROBE_TIMEOUT)
+            .is_empty()
+    {
+        return None;
+    }
+    let address = crate::cable::host_in(&store, &reader.serial)?;
+    let identity = crate::identify_device(&address)?;
+    Some(Answer {
+        address,
+        battery: identity.battery,
+    })
+}
+
+/// [`look_now`] over the networks the reader has been on.
+fn look_on_the_network(name: &str) -> Result<Answer, String> {
     use crate::connect::{knock_all, local_subnet, sweep_once, PROBE_TIMEOUT};
     let path = crate::readers::store_path();
     let mut store = crate::readers::Store::load(&path)?;
@@ -708,7 +759,10 @@ pub fn with_reader(
         }
         (DefaultReader::Nickname(name), Flags::Device | Flags::Leading) => {
             let address = resolve(&name)?;
-            said(format!("Using your saved reader \"{name}\" at {address}."));
+            said(format!(
+                "Using your saved reader \"{name}\" {}.",
+                crate::cable::place(&address)
+            ));
             ["--device".to_owned(), address]
         }
     };

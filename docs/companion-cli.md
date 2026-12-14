@@ -127,7 +127,7 @@ running that command:
 | Install, update or remove Cobalt on a plugged-in reader | `kobo setup`, `kobo setup --undo` |
 | Find the reader on Wi-Fi after installing | `kobo pair` |
 | List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
-| Find saved readers on this Wi-Fi after an address change, with each one's battery level | `kobo readers find` |
+| Find saved readers on this Wi-Fi or on the cable, with each one's battery level | `kobo readers find` |
 | Eject the reader | `kobo readers eject` |
 | See, install, update and remove apps, over the cable or on Wi-Fi | `kobo apps installed`, `available`, `install APP...`, `remove APP`, each with `--reader NAME` on Wi-Fi |
 | Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |
@@ -217,6 +217,28 @@ one that was set up from another computer. With no reader saved, a command
 says so and names `kobo setup`. When the saved reader does not answer, the
 command asks you to wake it (press power) and check Wi-Fi in Cobalt Settings,
 and keeps looking for a minute.
+
+## A reader on the cable
+
+A saved reader that is running Cobalt and is plugged into this computer is
+reached down the cable whenever it does not answer on Wi-Fi. Nothing is set
+up and nothing is switched on: the commands and the window work as they do on
+Wi-Fi, with the reader's Wi-Fi off or on another network. `kobo readers find`
+says `on the cable` in place of an address, and the window says the same
+under the reader's name.
+
+Wi-Fi is used when the reader answers there. An update that restarts Cobalt
+takes the cable link down for a few seconds, and Wi-Fi stays up through it.
+
+The cable link is the reader's own SSH server on a serial line, with the same
+key and the same check of which reader answered as on Wi-Fi. A reader offers
+it only once a computer has left its key there, which `kobo setup` does. It is
+there on macOS and Linux. On Linux the account has to be allowed to open
+serial ports, which on most systems means being in the `dialout` group.
+
+Two things still go over the network when the reader is on the cable,
+because in both the reader connects to the computer and not the other way
+round: a Paperterm session and Sidekick.
 
 ## Which address the reader has for this computer
 
