@@ -41,6 +41,11 @@ public struct ReaderDesk: Equatable, Sendable {
     public var quietLooks = 0
     /// A look nobody asked for is out and has not answered.
     public var lookingQuietly = false
+    /// How many looks have set out, asked for or not. An answer is taken
+    /// only from the look that is still the newest when it comes back: one
+    /// that set out before another was asked for describes an earlier
+    /// moment, however late it arrives.
+    public var looks = 0
     /// What each saved reader last said about keeping Wi-Fi on, by name.
     public var wifi: [String: WifiSetting] = [:]
     /// A change to that setting has been asked for and not yet answered.
@@ -628,9 +633,14 @@ public final class Companion: ObservableObject {
         for link in saved where reader.onWifi[link.name] == nil || again {
             reader.onWifi[link.name] = .looking
         }
+        reader.looks += 1
+        let look = reader.looks
         do {
-            place(try await client.findSavedReaders())
+            let answer = try await client.findSavedReaders()
+            guard look == reader.looks else { return }
+            place(answer)
         } catch {
+            guard look == reader.looks else { return }
             reader.onWifi = [:]
             reader.error = heard(error).sentence
             settle()
@@ -663,15 +673,21 @@ public final class Companion: ObservableObject {
         reader.lookedAt = now()
         reader.lookingQuietly = true
         defer { reader.lookingQuietly = false }
+        reader.looks += 1
+        let look = reader.looks
+        let answer = try? await client.findSavedReaders()
+        // The owner may have pressed Scan for Devices while this was out,
+        // and their look may already be back. It shows its own rows and
+        // brings its own answer, which is the newer one whichever of the
+        // two arrives last. So this look leaves the rows alone, and the
+        // waits between unasked looks too, which the owner's look reset.
+        guard look == reader.looks else { return }
         // The look made on coming to the front stands where the place's own
         // look stood: the first wait after it is the shortest one.
-        guard let answer = try? await client.findSavedReaders() else {
+        guard let answer else {
             reader.quietLooks = atOnce ? 0 : reader.quietLooks + 1
             return
         }
-        // The owner may have pressed Scan for Devices while this was out.
-        // Their look shows its own rows and brings its own answer.
-        if reader.onWifi.values.contains(.looking) { return }
         place(answer)
         reader.quietLooks = savedReaderIsMissing && !atOnce ? reader.quietLooks + 1 : 0
     }

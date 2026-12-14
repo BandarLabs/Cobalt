@@ -252,10 +252,24 @@ pub fn resolve_nickname(name: &str) -> Result<String, String> {
         sweep_serials,
         wake_pause(Some(name)),
     )?;
-    // A re-identified address is worth keeping; a store that cannot be
-    // written never blocks a reader that was just found.
-    let _ = store.save(&path);
+    // A re-identified address is worth keeping. It is added to the store
+    // as it is now, not written back with this look's older copy of it.
+    keep_found(&path, &store, name, &address);
     Ok(address)
+}
+
+/// Keeps where the reader this look knew as `name` was found, by its serial,
+/// so a reader renamed while the look was out keeps both its new name and
+/// its new address.
+fn keep_found(
+    path: &std::path::Path,
+    looked_in: &crate::readers::Store,
+    name: &str,
+    address: &str,
+) {
+    if let Some(reader) = looked_in.find(name) {
+        crate::readers::keep_address(path, &reader.serial, address);
+    }
 }
 
 /// [`resolve_nickname`] for when nobody is there to wake the reader and
@@ -332,7 +346,7 @@ pub fn look_now(name: &str) -> Result<Answer, String> {
         },
         || false,
     )?;
-    let _ = store.save(&path);
+    keep_found(&path, &store, name, &address);
     let battery = battery_at(&seen.borrow(), &address);
     Ok(Answer { address, battery })
 }

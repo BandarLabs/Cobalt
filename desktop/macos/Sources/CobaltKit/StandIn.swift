@@ -30,6 +30,10 @@ public final class StandIn: URLProtocol, @unchecked Sendable {
         /// Nothing comes back at all, which is how a wait is held open for
         /// a timeout to end or a render to draw.
         case silence
+        /// Another reply, this many seconds after it was asked for. Two
+        /// requests answer out of order this way, which is how an answer
+        /// that arrives after it has stopped mattering is staged.
+        indirect case later(TimeInterval, Reply)
     }
 
     public typealias Script = @Sendable (Asked) -> Reply
@@ -138,7 +142,12 @@ public final class StandIn: URLProtocol, @unchecked Sendable {
             headers: request.allHTTPHeaderFields ?? [:],
             body: Self.body(of: request)
         )
-        switch stage.answer(asked) {
+        give(stage.answer(asked), for: url)
+    }
+
+    /// Hands one reply to whoever asked.
+    private func give(_ reply: Reply, for url: URL) {
+        switch reply {
         case .json(let status, let text):
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -153,6 +162,13 @@ public final class StandIn: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(code))
         case .silence:
             break
+        case .later(let seconds, let reply):
+            // The request's own thread is left free meanwhile, so one
+            // asked after this is answered before it.
+            nonisolated(unsafe) let waiting = self
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+                waiting.give(reply, for: url)
+            }
         }
     }
 

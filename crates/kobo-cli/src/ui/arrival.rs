@@ -275,6 +275,7 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
 /// its name, or why the store could not be written.
 pub fn rename(config: &Path, name: &str, to: &str) -> Result<(), Option<String>> {
     let path = config.join("readers");
+    let _held = readers::changing();
     let mut store = readers::Store::load(&path).map_err(Some)?;
     if store.find(to).is_some_and(|other| other.nickname != name) {
         return Err(Some(format!("Another reader is already called \"{to}\".")));
@@ -298,6 +299,7 @@ pub fn rename(config: &Path, name: &str, to: &str) -> Result<(), Option<String>>
 /// not be written.
 pub fn forget(config: &Path, name: &str) -> Result<(), Option<String>> {
     let path = config.join("readers");
+    let _held = readers::changing();
     let mut store = readers::Store::load(&path).map_err(Some)?;
     let forgotten: Vec<String> = store
         .readers

@@ -1666,6 +1666,34 @@ struct FirstRunTests {
         #expect(stage.asked.count == asked + 1)
     }
 
+    @Test("A look nobody asked for that answers late does not undo what Scan for Devices found after it set out")
+    func lateUnaskedLookIsDropped() async throws {
+        let saved = #""saved": [{"name": "clara", "volume": null}]"#
+        let asleep = #"{"found": [{"name": "clara", "address": null, "moved_from": null}], "saved": [{"name": "clara", "volume": null}]}"#
+        let awake = #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null}], "saved": [{"name": "clara", "volume": null}]}"#
+        let board = Board(["GET /api/state": .json(200, stateJSON(more: saved)), "POST /api/readers/find": .json(200, asleep)])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let clock = Clock()
+        let store = companion(stage, clock: clock)
+        await store.start()
+        await store.lookForSavedReaders()
+        #expect(store.reader.onWifi["clara"] == .missing)
+
+        // The unasked look sets out while the reader is asleep and its
+        // answer is slow. The owner wakes the reader and scans meanwhile.
+        board.inTurn("POST /api/readers/find", [.later(0.6, .json(200, asleep)), .json(200, awake)])
+        clock.pass(30)
+        async let unasked: Void = store.lookForMissingReaders()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await store.lookForSavedReaders(again: true)
+        #expect(store.reader.onWifi["clara"] == .at("192.168.1.23"))
+        let looks = store.reader.quietLooks
+        await unasked
+        #expect(store.reader.onWifi["clara"] == .at("192.168.1.23"))
+        #expect(store.reader.quietLooks == looks)
+    }
+
     @Test("Looks nobody asked for wait longer each time a reader stays missing, up to a minute, and start over when the app comes to the front")
     func unaskedLooksBackOff() async throws {
         let saved = #""saved": [{"name": "clara", "volume": null}]"#

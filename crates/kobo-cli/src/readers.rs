@@ -422,11 +422,7 @@ pub fn find_all() -> Vec<Located> {
             // and the search does not reorder those. Putting it first is what
             // makes the next search start there and stop calling it moved.
             if let Some(address) = &address {
-                let path = store_path();
-                if let Ok(mut fresh) = Store::load(&path) {
-                    fresh.remember(&reader.serial, address, None);
-                    let _ = fresh.save(&path);
-                }
+                keep_address(&store_path(), &reader.serial, address);
             }
             Located {
                 nickname: reader.nickname.clone(),
@@ -572,6 +568,49 @@ pub fn store_path() -> PathBuf {
     }
     let home = kobo_abi::home_directory().unwrap_or_default();
     home.join(".config").join("kobo").join("readers")
+}
+
+/// Held while the saved readers are read, changed and written back as one
+/// step.
+///
+/// The window's server answers its requests side by side, and each of
+/// rename, forget and a look that found a reader at a new address is a
+/// read, a change and a write. Two of them interleaved would have the
+/// second write put back what the first had just changed. Another `kobo`
+/// process is not held off by this, and does not need to be for the case
+/// that matters: its own read and write are an instant apart, where a look
+/// is seconds.
+static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Takes [`CHANGING`] for as long as the answer is kept.
+pub fn changing() -> std::sync::MutexGuard<'static, ()> {
+    CHANGING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keeps the address a look just found a saved reader at.
+///
+/// A look reads the saved readers, then waits on the network for seconds,
+/// and used to write its own copy back when it was done. Whatever the owner
+/// did meanwhile went with it: a reader renamed during the look had its old
+/// name again, and one forgotten was saved again. So the store is read
+/// afresh here and only the address is added to it, and only for a reader
+/// that is still saved. Nothing is written when that changes nothing.
+pub fn keep_address(path: &Path, serial: &str, address: &str) {
+    let _held = changing();
+    let Ok(mut latest) = Store::load(path) else {
+        return;
+    };
+    let before = latest.render();
+    // `remember` with no name adds nothing for a serial it does not know,
+    // which is a reader forgotten since the look set out.
+    latest.remember(serial, address, None);
+    if latest.render() != before {
+        // A store that cannot be written never blocks a reader that was
+        // just found.
+        let _ = latest.save(path);
+    }
 }
 
 /// Resolves a saved nickname to an address that provably is that reader.
@@ -798,6 +837,68 @@ mod tests {
             "reader = clara\nserial = N365410043013\naddress = 192.168.1.23\npaired = yes\n\n\
              reader = beckett\nserial = N418999999999\naddress = 192.168.1.40\npaired = no\n",
         )
+    }
+
+    /// The saved readers in a folder of this test's own.
+    fn saved_at(name: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("kobo-readers-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.join("readers");
+        store().save(&path).expect("the store is saved");
+        path
+    }
+
+    #[test]
+    fn a_reader_renamed_while_it_was_being_looked_for_keeps_its_new_name_and_gains_the_address() {
+        let path = saved_at("renamed");
+        // The look reads the store, and the owner renames the reader while
+        // it is out on the network.
+        let looked_in = Store::load(&path).unwrap();
+        let mut renamed = Store::load(&path).unwrap();
+        renamed.readers[0].nickname = "bedside".to_owned();
+        renamed.save(&path).unwrap();
+
+        let serial = &looked_in.find("clara").unwrap().serial;
+        keep_address(&path, serial, "192.168.1.99");
+        let now = Store::load(&path).unwrap();
+        assert!(now.find("clara").is_none(), "the old name is not put back");
+        assert_eq!(now.find("bedside").unwrap().addresses[0], "192.168.1.99");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_reader_forgotten_while_it_was_being_looked_for_is_not_saved_again() {
+        let path = saved_at("forgotten");
+        let looked_in = Store::load(&path).unwrap();
+        let mut forgotten = Store::load(&path).unwrap();
+        forgotten
+            .readers
+            .retain(|reader| reader.nickname != "clara");
+        forgotten.save(&path).unwrap();
+
+        let serial = &looked_in.find("clara").unwrap().serial;
+        keep_address(&path, serial, "192.168.1.99");
+        let now = Store::load(&path).unwrap();
+        assert_eq!(now, forgotten);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_reader_found_where_it_already_was_writes_nothing() {
+        let path = saved_at("unmoved");
+        // A file that cannot be written shows whether anything tried.
+        let mut locked = std::fs::metadata(&path).unwrap().permissions();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&path, locked).unwrap();
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        keep_address(&path, "N365410043013", "192.168.1.23");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            before
+        );
+        assert_eq!(Store::load(&path).unwrap(), store());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
