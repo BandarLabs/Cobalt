@@ -125,6 +125,12 @@ fn push(arguments: &[String], plan_only: bool) -> Result<(), String> {
     keeps_the_shelf(&shelf, &push, delete)?;
     let fits = merged_fits(&target, &push, fit)?;
     let digests = merged_digests(&target, &push)?;
+    // A re-sent photo has the same content ID and filename it had before
+    // it went missing. Cleanup runs after publication on both targets.
+    let lost: Vec<_> = lost
+        .into_iter()
+        .filter(|old| !push.manifest.photos.iter().any(|photo| photo.id == old.id))
+        .collect();
     print_lost(&lost);
     print_plan(&push);
     if let Some(said) = removal_words(push.removed.len(), lost.len()) {
