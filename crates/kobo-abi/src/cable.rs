@@ -256,20 +256,41 @@ fn unlink_others(configuration: &Path) -> io::Result<()> {
 /// inside this, so a session someone is still in never reaches it.
 pub const QUIET_LIMIT: Duration = Duration::from_secs(90);
 
-/// What an SSH client says first, and so what marks the start of a session
-/// on a line that carries nothing else.
-const GREETING: &[u8] = b"SSH-2.0-";
+/// What the computer's end says first on the line, followed by [`MARK`]
+/// characters of its own choosing and a line end.
+///
+/// The reader says the whole line back before anything else in the session,
+/// and the computer throws away everything it hears before that. A serial
+/// line has no connections: what the reader had queued for a client that
+/// died is still on its way when the next one opens the port, and the
+/// newcomer read the dead session's bytes as the start of its own. That was
+/// found on a reader, by ending a client in the middle of a large file. A
+/// line the computer has only just chosen cannot be among what was queued
+/// before it chose.
+pub const HELLO: &[u8] = b"cobalt-line ";
 
-/// The most the line may say before a greeting is given up on and the oldest
-/// of it forgotten. A greeting is a short line by the protocol's own rule.
-const GREETING_WINDOW: usize = 512;
+/// How many characters of the computer's choosing follow [`HELLO`].
+pub const MARK: usize = 32;
+
+/// The most the line may say before a hello is given up on and the oldest of
+/// it forgotten.
+const HELLO_WINDOW: usize = 512;
+
+/// How long the reader keeps trying to say a hello back to a computer that
+/// is not listening.
+const ECHO_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long one wait for room on the line lasts before whoever is waiting
+/// looks at whether it should still be waiting.
+const ROOM_WAIT: Duration = Duration::from_millis(100);
 
 /// One end of the serial line, as the joining code needs it.
 ///
 /// A read that finds the line idle answers with nothing read, or with the
 /// would-block or timed-out errors, rather than waiting for ever. That is
 /// what lets the loop notice a finished session or a pulled cable while no
-/// bytes are arriving.
+/// bytes are arriving. A write that finds the line full answers the same
+/// way, for the reason [`Duplex::wait_for_room`] gives.
 pub trait Duplex: Read + Write + Send + Sized + 'static {
     /// A second handle on the same line, for the thread writing to it.
     ///
@@ -286,25 +307,82 @@ pub trait Duplex: Read + Write + Send + Sized + 'static {
     fn hung_up(&self) -> bool {
         false
     }
+
+    /// Waits, for no longer than `limit`, until the line can take more.
+    ///
+    /// A computer that has gone away stops reading without a word, and the
+    /// line fills. A write that waited for it would hold its thread for
+    /// ever, and with it the session that is trying to end and every
+    /// session after. So writes never wait, and whoever is writing comes
+    /// here between tries and then looks at whether to go on.
+    fn wait_for_room(&self, limit: Duration) {
+        thread::sleep(limit.min(Duration::from_millis(5)));
+    }
 }
 
-impl Duplex for fs::File {
+/// The reader's end of the real line: one handle that reads and one that
+/// writes.
+///
+/// They are opened apart because they want different things. Reads give up
+/// after a fifth of a second with nothing, which is a setting of the line.
+/// Writes must never wait at all, and that is a property of a handle, which
+/// two handles made from one opening would share.
+pub struct Serial {
+    reading: fs::File,
+    writing: fs::File,
+}
+
+impl Read for Serial {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.reading.read(buffer)
+    }
+}
+
+impl Write for Serial {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.writing.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Duplex for Serial {
     fn another(&self) -> io::Result<Self> {
-        self.try_clone()
+        Ok(Self {
+            reading: self.reading.try_clone()?,
+            writing: self.writing.try_clone()?,
+        })
     }
 
     fn hung_up(&self) -> bool {
-        use std::os::fd::AsRawFd;
+        polled(&self.reading, 0, Duration::ZERO) & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)
+            != 0
+    }
 
-        let mut asked = libc::pollfd {
-            fd: self.as_raw_fd(),
-            events: 0,
-            revents: 0,
-        };
-        // SAFETY: one valid `pollfd` is passed with a count of one, and a
-        // timeout of zero makes the call return at once.
-        let answered = unsafe { libc::poll(&mut asked, 1, 0) };
-        answered > 0 && asked.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+    fn wait_for_room(&self, limit: Duration) {
+        polled(&self.writing, libc::POLLOUT, limit);
+    }
+}
+
+/// What the kernel says of `file` within `limit`, asked about `events`.
+fn polled(file: &fs::File, events: libc::c_short, limit: Duration) -> libc::c_short {
+    use std::os::fd::AsRawFd;
+
+    let mut asked = libc::pollfd {
+        fd: file.as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    let wait = libc::c_int::try_from(limit.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: one valid `pollfd` is passed with a count of one, and the
+    // descriptor is open for as long as `file` is borrowed.
+    let answered = unsafe { libc::poll(&mut asked, 1, wait) };
+    if answered > 0 {
+        asked.revents
+    } else {
+        0
     }
 }
 
@@ -313,20 +391,19 @@ impl Duplex for fs::File {
 ///
 /// There is one owner of the line and it is this loop. An earlier trial used
 /// separate programs for the two directions; the one reading the line
-/// outlived each session and swallowed the next client's greeting, so every
+/// outlived each session and swallowed the next client's opening, so every
 /// second login failed. Here the reading end is this thread, and nothing a
 /// client sends can reach anything else.
 ///
-/// A session begins when a greeting arrives, and the server is connected to
-/// only then, so the server's own greeting is never sent down a line nobody
-/// is listening on. It ends when the server closes, when `keep_going` says
-/// no, when [`QUIET_LIMIT`] passes in silence, or when another greeting
-/// arrives. That last one is a client that was killed without saying
-/// goodbye and has been replaced: the serial line gives no other sign of
-/// it, and the newcomer is served at once from its own greeting rather than
-/// left to time out against the dead session. What a finished session left
-/// on the line needs no clearing away, because everything before a greeting
-/// is skipped anyway.
+/// A session begins when a [`HELLO`] arrives. The server is connected to
+/// only then, so its greeting is never sent down a line nobody is listening
+/// on, and the hello is said back before anything of the server's, which is
+/// how the computer tells this session's bytes from an older one's. A
+/// session ends when the server closes, when `keep_going` says no, when
+/// `quiet_limit` passes in silence, or when another hello arrives. That last
+/// one is a client that was ended without saying goodbye and has been
+/// replaced: the serial line gives no other sign of it, and the newcomer is
+/// served at once rather than left to time out against the dead session.
 pub fn join<L: Duplex>(
     line: &mut L,
     server: SocketAddr,
@@ -335,42 +412,56 @@ pub fn join<L: Duplex>(
 ) {
     let mut carried: Vec<u8> = Vec::new();
     while keep_going() {
-        let Some(opening) = greeting(line, std::mem::take(&mut carried), keep_going) else {
+        let Some((hello, behind)) = hello(line, std::mem::take(&mut carried), keep_going) else {
             return;
         };
         let Ok(mut stream) = TcpStream::connect_timeout(&server, Duration::from_secs(3)) else {
-            // No server to join to. The client times out by itself, and the
-            // pause keeps a line full of greetings from spinning this loop.
+            // No server to join to. The client gives up by itself, and the
+            // pause keeps a line full of hellos from spinning this loop.
             thread::sleep(Duration::from_secs(1));
             continue;
         };
         let _ = stream.set_nodelay(true);
-        if stream.write_all(&opening).is_ok() {
+        let asked = Instant::now();
+        let said = pass_down(line, &hello, &|| {
+            !keep_going() || asked.elapsed() > ECHO_LIMIT
+        });
+        if said && stream.write_all(&behind).is_ok() {
             carried = session(line, &mut stream, keep_going, quiet_limit);
         }
         let _ = stream.shutdown(Shutdown::Both);
     }
 }
 
-/// Waits for a client's greeting and answers with it and anything that
+/// Waits for a computer's hello and answers with it and with whatever
 /// arrived behind it, or with nothing once told to stop or hung up on.
 ///
-/// `seen` is what has been read from the line already.
-fn greeting<L: Duplex>(
+/// `seen` is what has been read from the line already. Everything before a
+/// hello is skipped, so what a finished session left on the line needs no
+/// clearing away.
+fn hello<L: Duplex>(
     line: &mut L,
     mut seen: Vec<u8>,
     keep_going: &dyn Fn() -> bool,
-) -> Option<Vec<u8>> {
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    let whole = HELLO.len() + MARK + 1;
     let mut chunk = [0_u8; 256];
     loop {
-        if let Some(start) = find(&seen, GREETING) {
-            if seen[start..].contains(&b'\n') {
-                return Some(seen.split_off(start));
+        if let Some(start) = find(&seen, HELLO) {
+            if seen.len() - start >= whole {
+                let mark = &seen[start + HELLO.len()..start + whole];
+                if mark[..MARK].iter().all(u8::is_ascii_hexdigit) && mark[MARK] == b'\n' {
+                    let behind = seen.split_off(start + whole);
+                    return Some((seen.split_off(start), behind));
+                }
+                // The word without what has to follow it. Look past it.
+                seen.drain(..=start);
+                continue;
             }
             seen.drain(..start);
-        } else if seen.len() > GREETING_WINDOW {
-            // Keep only what could still be the start of a greeting.
-            let keep = seen.len() - (GREETING.len() - 1);
+        } else if seen.len() > HELLO_WINDOW {
+            // Keep only what could still be the start of a hello.
+            let keep = seen.len() - (HELLO.len() - 1);
             seen.drain(..keep);
         }
         if !keep_going() {
@@ -384,7 +475,7 @@ fn greeting<L: Duplex>(
 }
 
 /// Carries one session until either end is done with it, and answers with
-/// whatever was read of a greeting that cut it short.
+/// whatever was read of a hello that cut it short.
 fn session<L: Duplex>(
     line: &mut L,
     stream: &mut TcpStream,
@@ -395,16 +486,18 @@ fn session<L: Duplex>(
         return Vec::new();
     };
     let finished = Arc::new(AtomicBool::new(false));
+    let over = Arc::new(AtomicBool::new(false));
     let last = Arc::new(Mutex::new(Instant::now()));
     let answering = {
-        let (finished, last) = (Arc::clone(&finished), Arc::clone(&last));
+        let (finished, over, last) = (Arc::clone(&finished), Arc::clone(&over), Arc::clone(&last));
         thread::spawn(move || {
             let mut buffer = vec![0_u8; 16 * 1024];
             loop {
                 match from_server.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
-                        if down.write_all(&buffer[..count]).is_err() {
+                        if !pass_down(&mut down, &buffer[..count], &|| over.load(Ordering::SeqCst))
+                        {
                             break;
                         }
                         touch(&last);
@@ -415,8 +508,8 @@ fn session<L: Duplex>(
         })
     };
     let mut newcomer = Vec::new();
-    // The end of what was last passed on, kept so a greeting split across
-    // two reads is still seen.
+    // The end of what was last passed on, kept so a hello split across two
+    // reads is still seen.
     let mut tail: Vec<u8> = Vec::new();
     let mut buffer = vec![0_u8; 16 * 1024];
     while keep_going() && !finished.load(Ordering::SeqCst) {
@@ -431,9 +524,9 @@ fn session<L: Duplex>(
             Some(count) => {
                 let kept = tail.len();
                 tail.extend_from_slice(&buffer[..count]);
-                // An encrypted stream holds these eight bytes by chance
-                // about once in the life of the universe.
-                if let Some(start) = find(&tail, GREETING) {
+                // An encrypted stream holds these twelve bytes by chance
+                // far less often than once in the life of the universe.
+                if let Some(start) = find(&tail, HELLO) {
                     let old = start.saturating_sub(kept);
                     let _ = stream.write_all(&buffer[..old]);
                     newcomer = tail.split_off(start);
@@ -442,17 +535,37 @@ fn session<L: Duplex>(
                 if stream.write_all(&buffer[..count]).is_err() {
                     break;
                 }
-                let keep = tail.len().min(GREETING.len() - 1);
+                let keep = tail.len().min(HELLO.len() - 1);
                 tail.drain(..tail.len() - keep);
                 touch(&last);
             }
         }
     }
-    // Closing the server's end is what releases the answering thread from
-    // its read, so it is done before waiting for that thread.
+    // The answering thread is told the session is over, which takes it out
+    // of a write to a line nobody is reading, and the server's end is
+    // closed, which takes it out of a read. Only then is it waited for, so
+    // that nothing of this session can be written once the next has begun.
+    over.store(true, Ordering::SeqCst);
     let _ = stream.shutdown(Shutdown::Both);
     let _ = answering.join();
     newcomer
+}
+
+/// Writes all of `bytes` to the line, and answers whether it did. It stops
+/// short when the line fails or when `give_up` says to.
+fn pass_down<L: Duplex>(line: &mut L, mut bytes: &[u8], give_up: &dyn Fn() -> bool) -> bool {
+    while !bytes.is_empty() {
+        if give_up() {
+            return false;
+        }
+        match line.write(bytes) {
+            Ok(0) => return false,
+            Ok(count) => bytes = &bytes[count..],
+            Err(error) if idle(&error) => line.wait_for_room(ROOM_WAIT),
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 fn touch(last: &Mutex<Instant>) {
@@ -461,19 +574,20 @@ fn touch(last: &Mutex<Instant>) {
     }
 }
 
+/// Whether `error` only means there was nothing to do just now.
+fn idle(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
+}
+
 /// Reads what the line has, answering zero when it is idle and nothing when
 /// it has failed.
 fn read_some<L: Duplex>(line: &mut L, buffer: &mut [u8]) -> Option<usize> {
     match line.read(buffer) {
         Ok(count) => Some(count),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
-            ) =>
-        {
-            Some(0)
-        }
+        Err(error) if idle(&error) => Some(0),
         Err(_) => None,
     }
 }
@@ -538,40 +652,55 @@ pub fn configured() -> bool {
     configured_at(Path::new(device::CONTROLLERS))
 }
 
+/// How long the line's device is waited for after its function is bound.
+#[cfg(feature = "device-write")]
+const NODE_WAIT: Duration = Duration::from_secs(3);
+
 /// Opens the serial line for [`join`].
 ///
 /// The line is put in raw mode, since it carries an encrypted stream and
 /// every byte matters, and its reads are made to give up after a fifth of a
-/// second with nothing, which is the idle answer [`Duplex`] asks for.
+/// second with nothing, which is the idle answer [`Duplex`] asks for. The
+/// device is made a moment after the function is bound, so it is waited for
+/// briefly: on a reader the first opening came too early and was refused.
 ///
 /// # Errors
 /// Returns the system's refusal to open or configure the line.
 #[cfg(feature = "device-write")]
-pub fn open(line: &Line) -> io::Result<fs::File> {
+pub fn open(line: &Line) -> io::Result<Serial> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
 
-    let file = fs::OpenOptions::new()
+    let device = line.device();
+    let bound = Instant::now();
+    while !device.exists() && bound.elapsed() < NODE_WAIT {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let reading = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NOCTTY)
-        .open(line.device())?;
+        .open(&device)?;
     // SAFETY: `termios` is plain data that the kernel fills in whole, and
     // the descriptor is open for the length of both calls.
     unsafe {
         let mut settings: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(file.as_raw_fd(), &mut settings) != 0 {
+        if libc::tcgetattr(reading.as_raw_fd(), &mut settings) != 0 {
             return Err(io::Error::last_os_error());
         }
         libc::cfmakeraw(&mut settings);
         settings.c_cflag |= libc::CLOCAL | libc::CREAD;
         settings.c_cc[libc::VMIN] = 0;
         settings.c_cc[libc::VTIME] = 2;
-        if libc::tcsetattr(file.as_raw_fd(), libc::TCSANOW, &settings) != 0 {
+        if libc::tcsetattr(reading.as_raw_fd(), libc::TCSANOW, &settings) != 0 {
             return Err(io::Error::last_os_error());
         }
     }
-    Ok(file)
+    let writing = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(&device)?;
+    Ok(Serial { reading, writing })
 }
 
 /// How often the reader looks at whether the link is still wanted.
@@ -663,6 +792,8 @@ pub enum CarryError {
     Busy,
     /// The port could not be opened or set up.
     Port(io::Error),
+    /// The reader never said the hello back.
+    Silent,
 }
 
 impl std::fmt::Display for CarryError {
@@ -670,9 +801,16 @@ impl std::fmt::Display for CarryError {
         match self {
             Self::Busy => write!(formatter, "the cable is in use by another program"),
             Self::Port(error) => write!(formatter, "the cable's port did not open: {error}"),
+            Self::Silent => write!(formatter, "the reader did not answer on the cable"),
         }
     }
 }
+
+/// How long the computer's end waits for the reader to say its hello back.
+const ANSWER_LIMIT: Duration = Duration::from_secs(10);
+
+/// The most of the client's bytes held for a port that is not taking them.
+const HELD: usize = 256 * 1024;
 
 /// The computer's end: carries this process's input to the serial port and
 /// what the port says to this process's output, until either closes.
@@ -683,14 +821,16 @@ impl std::fmt::Display for CarryError {
 /// other's answers, and neither could tell.
 ///
 /// # Errors
-/// Returns why the port could not be taken. Once it has been, this returns
-/// only when the session is over.
+/// Returns why the port could not be taken, or that the reader never
+/// answered. Once the reader has, this returns only when the session is
+/// over.
 pub fn carry(port: &Path) -> Result<(), CarryError> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
 
     // Opened without waiting, because some serial drivers hold an ordinary
-    // open until a carrier signal this kind of port never raises.
+    // open until a carrier signal this kind of port never raises, and left
+    // that way, because [`carry_between`] never waits inside a read.
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -705,7 +845,7 @@ pub fn carry(port: &Path) -> Result<(), CarryError> {
         })?;
     let descriptor = file.as_raw_fd();
     // SAFETY: the descriptor is open for all of these calls, `termios` is
-    // plain data the kernel fills in whole, and the two requests take no
+    // plain data the kernel fills in whole, and the request takes no
     // argument beyond the ones given. The request number is cast because
     // its type differs between systems and the call's does too.
     unsafe {
@@ -723,50 +863,193 @@ pub fn carry(port: &Path) -> Result<(), CarryError> {
         if libc::tcsetattr(descriptor, libc::TCSANOW, &settings) != 0 {
             return Err(CarryError::Port(io::Error::last_os_error()));
         }
-        let flags = libc::fcntl(descriptor, libc::F_GETFL);
-        if flags < 0 || libc::fcntl(descriptor, libc::F_SETFL, flags & !libc::O_NONBLOCK) != 0 {
-            return Err(CarryError::Port(io::Error::last_os_error()));
-        }
     }
-    let mut out = file.try_clone().map_err(CarryError::Port)?;
-    // The session is over as soon as either direction ends. The thread
-    // still blocked in the other is not waited for: it would wait on a read
-    // that may never return, and the process is about to end anyway.
-    let (done, ended) = std::sync::mpsc::channel::<()>();
-    let sending = done.clone();
-    thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut out);
-        let _ = sending.send(());
-    });
-    thread::spawn(move || {
-        let mut port = file;
-        let mut output = io::stdout().lock();
-        let mut buffer = vec![0_u8; 16 * 1024];
-        loop {
-            match port.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(count) => {
-                    if output
-                        .write_all(&buffer[..count])
-                        .and_then(|()| output.flush())
-                        .is_err()
-                    {
-                        break;
+    let mut mark = [0_u8; MARK / 2];
+    crate::entropy::random_bytes(&mut mark).map_err(CarryError::Port)?;
+    carry_between(descriptor, 0, 1, &hello_with(&mark), ANSWER_LIMIT)
+}
+
+/// The line a computer opens a session with: [`HELLO`], `mark` written out
+/// as [`MARK`] characters, and a line end.
+fn hello_with(mark: &[u8]) -> Vec<u8> {
+    let mut line = HELLO.to_vec();
+    for byte in mark {
+        line.extend_from_slice(format!("{byte:02x}").as_bytes());
+    }
+    line.push(b'\n');
+    line
+}
+
+/// Carries `input` to `port` and `port` to `output`, after saying `hello`
+/// and hearing it back.
+///
+/// Everything the port says before the hello comes back belongs to some
+/// earlier session and is thrown away, which is the computer's half of what
+/// [`HELLO`] describes.
+///
+/// One thread does all of it, waiting on the port and the input together
+/// and never inside a read. The first version read the port from a thread
+/// of its own that waited in the read, and on a Mac the reader's stream
+/// would now and then stop in the middle of a large file and never start
+/// again. Thirty transfers in a row done this way, while the reader was
+/// busy on Wi-Fi, all arrived whole.
+fn carry_between(
+    port: libc::c_int,
+    input: libc::c_int,
+    output: libc::c_int,
+    hello: &[u8],
+    answer_limit: Duration,
+) -> Result<(), CarryError> {
+    let began = Instant::now();
+    // Owed to the port. The hello goes first and the client's own opening
+    // follows straight behind it, which the reader holds until it is ready.
+    let mut owed = hello.to_vec();
+    // What the port has said so far, while the hello is still awaited.
+    let mut unanswered = Some(Vec::new());
+    let mut buffer = vec![0_u8; 64 * 1024];
+    loop {
+        if unanswered.is_some() && began.elapsed() > answer_limit {
+            return Err(CarryError::Silent);
+        }
+        let ready = ready(port, (owed.len() < HELD).then_some(input), !owed.is_empty());
+        if ready.port_has {
+            match read_from(port, &mut buffer) {
+                Some(0) => return Ok(()),
+                Some(count) => {
+                    let said = &buffer[..count];
+                    if let Some(before) = unanswered.as_mut() {
+                        before.extend_from_slice(said);
+                        if let Some(start) = find(before, hello) {
+                            let after = before.split_off(start + hello.len());
+                            unanswered = None;
+                            if !write_all_to(output, &after) {
+                                return Ok(());
+                            }
+                        } else {
+                            let keep = before.len().min(hello.len() - 1);
+                            before.drain(..before.len() - keep);
+                        }
+                    } else if !write_all_to(output, said) {
+                        return Ok(());
                     }
                 }
+                None => {}
             }
         }
-        let _ = done.send(());
-    });
-    let _ = ended.recv();
-    Ok(())
+        if ready.input_has {
+            match read_from(input, &mut buffer) {
+                // The client has closed its end, so the session is over.
+                Some(0) => return Ok(()),
+                Some(count) => owed.extend_from_slice(&buffer[..count]),
+                None => {}
+            }
+        }
+        if ready.port_takes {
+            // SAFETY: the pointer and length are those of a live vector and
+            // the descriptor is open for the length of the call.
+            let wrote = unsafe { libc::write(port, owed.as_ptr().cast(), owed.len()) };
+            if let Ok(wrote) = usize::try_from(wrote) {
+                owed.drain(..wrote);
+            } else if !idle(&io::Error::last_os_error()) {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// What [`carry_between`] can do without waiting.
+struct Ready {
+    port_has: bool,
+    input_has: bool,
+    port_takes: bool,
+}
+
+/// Waits a quarter of a second at most for the port to have something, for
+/// `input` to have something if it is asked about, or for the port to take
+/// more if there is more to give it.
+///
+/// It asks with `select`, because on a Mac `poll` does not answer for
+/// serial devices.
+fn ready(port: libc::c_int, input: Option<libc::c_int>, giving: bool) -> Ready {
+    // SAFETY: the sets are plain data initialised by `FD_ZERO` before use,
+    // every descriptor put in them is open and small, and `select` is given
+    // one more than the largest of them.
+    unsafe {
+        let mut reads: libc::fd_set = std::mem::zeroed();
+        let mut writes: libc::fd_set = std::mem::zeroed();
+        libc::FD_ZERO(&mut reads);
+        libc::FD_ZERO(&mut writes);
+        libc::FD_SET(port, &mut reads);
+        if let Some(input) = input {
+            libc::FD_SET(input, &mut reads);
+        }
+        if giving {
+            libc::FD_SET(port, &mut writes);
+        }
+        let mut wait = libc::timeval {
+            tv_sec: 0,
+            tv_usec: 250_000,
+        };
+        let most = port.max(input.unwrap_or(0));
+        let answered = libc::select(
+            most + 1,
+            &mut reads,
+            &mut writes,
+            std::ptr::null_mut(),
+            &mut wait,
+        );
+        if answered <= 0 {
+            return Ready {
+                port_has: false,
+                input_has: false,
+                port_takes: false,
+            };
+        }
+        Ready {
+            port_has: libc::FD_ISSET(port, &reads),
+            input_has: input.is_some_and(|input| libc::FD_ISSET(input, &reads)),
+            port_takes: giving && libc::FD_ISSET(port, &writes),
+        }
+    }
+}
+
+/// Reads what `descriptor` has: a count, zero when it has closed or failed,
+/// and nothing when there was nothing just now.
+fn read_from(descriptor: libc::c_int, buffer: &mut [u8]) -> Option<usize> {
+    // SAFETY: the pointer and length are those of a live slice and the
+    // descriptor is open for the length of the call.
+    let count = unsafe { libc::read(descriptor, buffer.as_mut_ptr().cast(), buffer.len()) };
+    match usize::try_from(count) {
+        Ok(count) => Some(count),
+        Err(_) if idle(&io::Error::last_os_error()) => None,
+        Err(_) => Some(0),
+    }
+}
+
+/// Writes all of `bytes` to `descriptor`, waiting for it, and answers
+/// whether it took them.
+fn write_all_to(descriptor: libc::c_int, mut bytes: &[u8]) -> bool {
+    while !bytes.is_empty() {
+        // SAFETY: the pointer and length are those of a live slice and the
+        // descriptor is open for the length of the call.
+        let wrote = unsafe { libc::write(descriptor, bytes.as_ptr().cast(), bytes.len()) };
+        match usize::try_from(wrote) {
+            Ok(0) => return false,
+            Ok(wrote) => bytes = &bytes[wrote..],
+            Err(_) if idle(&io::Error::last_os_error()) => {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        bring_up_at, cable_present_at, configured_at, join, take_down_at, Duplex, Identity, Line,
-        Skipped, FUNCTION, GADGET,
+        bring_up_at, cable_present_at, carry_between, configured_at, hello_with, join,
+        take_down_at, CarryError, Duplex, Identity, Line, Skipped, FUNCTION, GADGET, MARK,
     };
     use std::fs;
     use std::io::{self, Read, Write};
@@ -955,8 +1238,21 @@ mod tests {
     }
 
     /// The reader's end of a serial line, played by one end of a socket pair
-    /// whose reads give up when nothing arrives, as the real line's do.
+    /// whose reads and writes give up when they cannot go on, as the real
+    /// line's do.
     struct Wire(UnixStream);
+
+    impl Wire {
+        fn new(stream: UnixStream) -> Self {
+            stream
+                .set_read_timeout(Some(Duration::from_millis(20)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_millis(20)))
+                .unwrap();
+            Self(stream)
+        }
+    }
 
     impl Read for Wire {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -978,6 +1274,11 @@ mod tests {
         fn another(&self) -> io::Result<Self> {
             self.0.try_clone().map(Wire)
         }
+    }
+
+    /// The line a computer opens a session with, its mark made of `digit`.
+    fn hello_of(digit: char) -> Vec<u8> {
+        format!("cobalt-line {}\n", digit.to_string().repeat(MARK)).into_bytes()
     }
 
     /// A server that greets, reads one line and says it back, once for each
@@ -1019,15 +1320,12 @@ mod tests {
     #[test]
     fn one_session_after_another_each_reaches_the_server_whole() {
         let (reader_end, mut computer) = UnixStream::pair().unwrap();
-        reader_end
-            .set_read_timeout(Some(Duration::from_millis(20)))
-            .unwrap();
         let (address, heard) = server(3);
         let going = Arc::new(AtomicBool::new(true));
         let joining = {
             let going = Arc::clone(&going);
             thread::spawn(move || {
-                let mut wire = Wire(reader_end);
+                let mut wire = Wire::new(reader_end);
                 join(
                     &mut wire,
                     address,
@@ -1036,17 +1334,18 @@ mod tests {
                 );
             })
         };
-        for number in 1..=3 {
+        for (number, digit) in [(1, 'a'), (2, 'b'), (3, 'c')] {
             // What a session before this one left behind must not be taken
             // for the start of this one, nor swallow it.
             computer.write_all(b"\x00\x17left over").unwrap();
+            computer.write_all(&hello_of(digit)).unwrap();
             computer
                 .write_all(format!("SSH-2.0-client\r\nsession {number} over\n").as_bytes())
                 .unwrap();
-            assert_eq!(
-                read_until(&mut computer, b"heard\n"),
-                b"SSH-2.0-server\r\nheard\n"
-            );
+            // The hello comes back first, and the server's words only then.
+            let mut expected = hello_of(digit);
+            expected.extend_from_slice(b"SSH-2.0-server\r\nheard\n");
+            assert_eq!(read_until(&mut computer, b"heard\n"), expected);
         }
         going.store(false, Ordering::SeqCst);
         joining.join().unwrap();
@@ -1061,11 +1360,8 @@ mod tests {
     }
 
     #[test]
-    fn a_line_that_only_ever_carries_noise_never_reaches_the_server() {
+    fn a_line_that_never_says_a_whole_hello_never_reaches_the_server() {
         let (reader_end, mut computer) = UnixStream::pair().unwrap();
-        reader_end
-            .set_read_timeout(Some(Duration::from_millis(20)))
-            .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -1073,7 +1369,7 @@ mod tests {
         let joining = {
             let going = Arc::clone(&going);
             thread::spawn(move || {
-                let mut wire = Wire(reader_end);
+                let mut wire = Wire::new(reader_end);
                 join(
                     &mut wire,
                     address,
@@ -1083,7 +1379,15 @@ mod tests {
             })
         };
         computer.write_all(&[b'A'; 2000]).unwrap();
-        computer.write_all(b"AT+CGMI\r\nSSH-1.99-old\r\n").unwrap();
+        // A modem probe, a client with no hello, and the word with a mark
+        // that is too short and one that is not made of the right letters.
+        computer
+            .write_all(b"AT+CGMI\r\nSSH-2.0-client\r\n")
+            .unwrap();
+        computer.write_all(b"cobalt-line 1234\n").unwrap();
+        computer
+            .write_all(format!("cobalt-line {}\n", "z".repeat(MARK)).as_bytes())
+            .unwrap();
         thread::sleep(Duration::from_millis(200));
         assert!(listener.accept().is_err(), "noise was joined to the server");
         going.store(false, Ordering::SeqCst);
@@ -1101,16 +1405,13 @@ mod tests {
         thread::JoinHandle<()>,
     ) {
         let (reader_end, computer) = UnixStream::pair().unwrap();
-        reader_end
-            .set_read_timeout(Some(Duration::from_millis(20)))
-            .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let going = Arc::new(AtomicBool::new(true));
         let joining = {
             let going = Arc::clone(&going);
             thread::spawn(move || {
-                let mut wire = Wire(reader_end);
+                let mut wire = Wire::new(reader_end);
                 join(
                     &mut wire,
                     address,
@@ -1125,16 +1426,22 @@ mod tests {
     #[test]
     fn a_client_killed_without_a_goodbye_is_replaced_by_the_next_at_once() {
         let (mut computer, listener, going, joining) = joined(Duration::from_secs(30));
+        computer.write_all(&hello_of('1')).unwrap();
         computer.write_all(b"SSH-2.0-first\r\nhalf a pack").unwrap();
         let (mut first, _) = listener.accept().unwrap();
-        // The newcomer's greeting arrives in two pieces, split inside the
-        // word that marks it.
-        computer.write_all(b"et SSH-").unwrap();
+        // The newcomer's hello arrives in two pieces, split inside the word
+        // that marks it.
+        computer.write_all(b"et cobalt-").unwrap();
         thread::sleep(Duration::from_millis(60));
-        computer.write_all(b"2.0-second\r\nhello").unwrap();
+        computer
+            .write_all(&hello_of('2')[b"cobalt-".len()..])
+            .unwrap();
+        computer.write_all(b"SSH-2.0-second\r\nhello").unwrap();
         let (mut second, _) = listener.accept().unwrap();
         let mut old = Vec::new();
         first.read_to_end(&mut old).unwrap();
+        // The dead session may be handed the first piece of the newcomer's
+        // hello before it is seen for what it is, which harms nobody.
         assert!(
             old.starts_with(b"SSH-2.0-first\r\nhalf a packet "),
             "the first session lost what was its own: {old:?}"
@@ -1148,8 +1455,42 @@ mod tests {
     }
 
     #[test]
+    fn what_a_dead_session_left_unsent_never_reaches_the_client_after_it() {
+        let (mut computer, listener, going, joining) = joined(Duration::from_secs(30));
+        computer.write_all(&hello_of('1')).unwrap();
+        computer.write_all(b"SSH-2.0-first\r\n").unwrap();
+        let (first, _) = listener.accept().unwrap();
+        // The server sends far more than the line holds to a computer that
+        // has stopped reading, which is a client ended in the middle of a
+        // large file. Found on a reader: the thread writing to the line
+        // waited for ever, and the next client read this as its own.
+        let flooding = thread::spawn(move || {
+            let mut first = first;
+            let flood = vec![0xA5_u8; 64 * 1024];
+            while first.write_all(&flood).is_ok() {}
+        });
+        thread::sleep(Duration::from_millis(200));
+        computer.write_all(&hello_of('2')).unwrap();
+        computer.write_all(b"SSH-2.0-second\r\n").unwrap();
+        let (mut second, _) = listener.accept().unwrap();
+        second.write_all(b"SSH-2.0-server\r\nthe second").unwrap();
+        // The computer throws away everything before its own hello comes
+        // back, and what follows must be the second session's and nothing
+        // else.
+        read_until(&mut computer, &hello_of('2'));
+        let mut after = [0_u8; 26];
+        computer.read_exact(&mut after).unwrap();
+        assert_eq!(&after, b"SSH-2.0-server\r\nthe second");
+        flooding.join().unwrap();
+        going.store(false, Ordering::SeqCst);
+        drop(second);
+        joining.join().unwrap();
+    }
+
+    #[test]
     fn a_session_that_falls_silent_is_ended() {
         let (mut computer, listener, going, joining) = joined(Duration::from_millis(200));
+        computer.write_all(&hello_of('1')).unwrap();
         computer.write_all(b"SSH-2.0-gone\r\n").unwrap();
         let (mut first, _) = listener.accept().unwrap();
         // The computer says nothing more, as one whose cable was pulled
@@ -1159,6 +1500,82 @@ mod tests {
         assert_eq!(rest, b"SSH-2.0-gone\r\n");
         going.store(false, Ordering::SeqCst);
         joining.join().unwrap();
+    }
+
+    /// The computer's end run between sockets: what stands in for the port,
+    /// what the client writes to, what the client reads from, and the
+    /// carrying itself.
+    fn carried(
+        hello: &[u8],
+        answer_limit: Duration,
+    ) -> (
+        UnixStream,
+        UnixStream,
+        UnixStream,
+        thread::JoinHandle<Result<(), CarryError>>,
+    ) {
+        use std::os::fd::IntoRawFd;
+
+        let (port, reader) = UnixStream::pair().unwrap();
+        let (input, client_out) = UnixStream::pair().unwrap();
+        let (output, client_in) = UnixStream::pair().unwrap();
+        port.set_nonblocking(true).unwrap();
+        let hello = hello.to_vec();
+        let (port, input, output) = (
+            port.into_raw_fd(),
+            input.into_raw_fd(),
+            output.into_raw_fd(),
+        );
+        let carrying = thread::spawn(move || {
+            let outcome = carry_between(port, input, output, &hello, answer_limit);
+            // SAFETY: the three descriptors were taken from their sockets
+            // above and nothing else closes them.
+            unsafe {
+                libc::close(port);
+                libc::close(input);
+                libc::close(output);
+            }
+            outcome
+        });
+        (reader, client_out, client_in, carrying)
+    }
+
+    #[test]
+    fn the_computer_passes_on_only_what_follows_its_own_hello() {
+        let hello = hello_with(&[0x5a; MARK / 2]);
+        assert_eq!(
+            hello,
+            format!("cobalt-line {}\n", "5a".repeat(MARK / 2)).into_bytes()
+        );
+        let (mut reader, mut client_out, mut client_in, carrying) =
+            carried(&hello, Duration::from_secs(10));
+        // What an older session left on the line, with another computer's
+        // hello among it.
+        reader.write_all(&vec![0xA5_u8; 50_000]).unwrap();
+        reader.write_all(&hello_of('9')).unwrap();
+        reader.write_all(b"SSH-2.0-stale\r\n").unwrap();
+        client_out.write_all(b"SSH-2.0-client\r\n").unwrap();
+        let mut said = vec![0_u8; hello.len() + 16];
+        reader.read_exact(&mut said).unwrap();
+        assert_eq!(&said[..hello.len()], &hello[..]);
+        assert_eq!(&said[hello.len()..], b"SSH-2.0-client\r\n");
+        reader.write_all(&hello).unwrap();
+        reader.write_all(b"SSH-2.0-server\r\n").unwrap();
+        let mut heard = [0_u8; 16];
+        client_in.read_exact(&mut heard).unwrap();
+        assert_eq!(&heard, b"SSH-2.0-server\r\n");
+        // The client closing its end is the end of the session.
+        drop(client_out);
+        assert!(carrying.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_reader_that_never_says_the_hello_back_is_given_up_on() {
+        let hello = hello_with(&[7; MARK / 2]);
+        let (mut reader, _client_out, _client_in, carrying) =
+            carried(&hello, Duration::from_millis(300));
+        reader.write_all(b"SSH-2.0-server\r\n").unwrap();
+        assert!(matches!(carrying.join().unwrap(), Err(CarryError::Silent)));
     }
 
     #[test]
