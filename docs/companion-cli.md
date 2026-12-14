@@ -139,7 +139,7 @@ running that command:
 | Remove a waiting book or article | `kobo queue remove NUMBER` |
 | Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
 | Keep Sync on the reader answered while Cobalt is open: the helper running, and the reader paired again when this computer's address changes | `kobo sidekick keep` |
-| List, add and remove a plugged-in reader's dictionaries (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` |
+| List, add and remove a reader's dictionaries: a plugged-in reader's in Reader, a saved Kobo's in its settings (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` for a plugged-in reader or `--reader NAME` for a saved one |
 | Connect an app's account, such as Home Panel's (Mac app) | `kobo connect APP` |
 | Update Cobalt on this computer (Mac app) | `kobo update` |
 | Check that a saved reader answers over Wi-Fi (Mac app) | `kobo wait --reader NAME --timeout 20` |

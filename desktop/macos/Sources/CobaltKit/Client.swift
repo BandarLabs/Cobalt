@@ -309,12 +309,26 @@ public final class Client: Sendable {
         try await ask("/api/dictionaries", ["volume": volume])
     }
 
+    /// The dictionaries on a saved reader that is running Cobalt, asked of
+    /// it over Wi-Fi or the cable link.
+    public func dictionaries(reader: String) async throws -> Dictionaries {
+        try await ask("/api/dictionaries", ["reader": reader])
+    }
+
     public func installDictionary(volume: String, upload: Int) async throws -> Int {
         try await (change("/api/dictionaries/install", ["volume": .text(volume), "upload": .number(upload)]) as JobStarted).job
     }
 
     public func removeDictionary(volume: String, name: String) async throws -> Dictionaries {
         try await change("/api/dictionaries/remove", ["volume": .text(volume), "name": .text(name)])
+    }
+
+    public func installDictionary(reader: String, upload: Int) async throws -> Int {
+        try await (change("/api/dictionaries/install", ["reader": .text(reader), "upload": .number(upload)]) as JobStarted).job
+    }
+
+    public func removeDictionary(reader: String, name: String) async throws -> Dictionaries {
+        try await change("/api/dictionaries/remove", ["reader": .text(reader), "name": .text(name)])
     }
 
     /// Starts `kobo update` on the channel this computer was installed from.

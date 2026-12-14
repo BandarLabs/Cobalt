@@ -836,6 +836,14 @@ enum Scenarios {
                 },
                 surface: .readerSettings("Clara")
             ),
+            // A saved Kobo that answered on Wi-Fi with nothing plugged in:
+            // its dictionaries are asked of it and listed with its settings.
+            wifiDictionaries("settings-reader-dictionaries", shelved([priberam, webster])),
+            wifiDictionaries("settings-reader-dictionaries-none", shelved([])),
+            wifiDictionaries("settings-reader-dictionary-installed", shelved([priberam, webster]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 41]), "GET /api/job": job(41, "Installing a dictionary", running: false, ok: true, text: "Installed Webster's 1913.")]) { store in
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.tick()
+            },
             Scenario(
                 name: "settings-reader-unreachable",
                 routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
@@ -911,6 +919,38 @@ enum Scenarios {
     private static let webster: [String: Any] = ["name": "Webster’s 1913", "language": "en", "files": 4, "bytes": 27_400_000, "unloaded": 0]
     private static let priberam: [String: Any] = ["name": "Priberam", "language": "pt-BR", "files": 1, "bytes": 6_120_000, "unloaded": 0]
     private static let oversized: [String: Any] = ["name": "Wiktionary", "language": "en", "files": 9, "bytes": 61_000_000, "unloaded": 5]
+
+    /// The settings of a saved Kobo found on Wi-Fi, with what it said of
+    /// its dictionaries.
+    private static func wifiDictionaries(_ name: String, _ held: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
+        let saved: [[String: Any]] = [["name": "Clara", "volume": NSNull()]]
+        return Scenario(
+            name: name,
+            routes: with([
+                "GET /api/state": state(saved: saved),
+                "POST /api/readers/find": ok(["found": [onWifi("Clara", at: "192.168.1.23")], "saved": saved]),
+                "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: [])),
+                "GET /api/reader/wifi": ok(["on": true, "supported": true, "pending_restart": false]),
+                "GET /api/dictionaries": held,
+            ], more),
+            reads: panelReads,
+            act: { store, _ in
+                await store.lookForSavedReaders()
+                await store.loadSend()
+                store.sendTo(reader: "Clara")
+                store.settlePanels()
+                await store.readWifi(of: "Clara")
+                await store.loadSleep()
+                await store.loadUpdates()
+                await store.loadReleases()
+                await store.loadZones()
+                await store.loadZone()
+                await store.loadDictionaries()
+                await act?(store)
+            },
+            surface: .readerSettings("Clara")
+        )
+    }
 
     private static func dictionaries(_ name: String, _ held: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
         Scenario(

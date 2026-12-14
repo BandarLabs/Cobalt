@@ -363,6 +363,62 @@ struct DictionaryTests {
         return url
     }
 
+    /// What a request carried, whatever kinds of value it held.
+    private func fields(of asked: StandIn.Asked?) -> [String: Any] {
+        ((try? JSONSerialization.jsonObject(with: asked?.body ?? Data())) as? [String: Any]) ?? [:]
+    }
+
+    @Test("A saved Kobo found on Wi-Fi is asked for its dictionaries by name once its settings are open, and changed by name")
+    func ofASavedKobo() async {
+        let saved = #""saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]"#
+        let found = #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null}, {"name": "study", "address": null, "moved_from": null}], "saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]}"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, found),
+            "GET /api/dictionaries": .json(200, Self.held([Self.priberam])),
+            "POST /api/dictionaries/remove": .json(200, Self.held([])),
+            "POST /api/dictionaries/file": .json(200, #"{"upload": 4, "name": "webster.tsv", "bytes": 14}"#),
+            "POST /api/dictionaries/install": .json(200, #"{"job": 41}"#),
+            "GET /api/job": .json(200, #"{"id": 41, "title": "Installing a dictionary", "kind": "reader", "running": false, "ok": true, "text": "", "volume": null}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.lookForSavedReaders()
+
+        // A Kobo that did not answer is not asked: its Cobalt is not there
+        // to say.
+        store.sendTo(reader: "study")
+        await store.loadDictionaries()
+        #expect(store.dictionaryTarget == nil)
+        #expect(!stage.asked.contains { $0.path == "/api/dictionaries" })
+
+        store.sendTo(reader: "clara")
+        await store.loadDictionaries()
+        #expect(store.dictionaryTarget == .wifi("clara"))
+        #expect(stage.asked.last?.query == ["reader": "clara"])
+        #expect(store.dictionary.held?.dictionaries.map(\.name) == ["Priberam"])
+
+        await store.removeDictionary(named: "Priberam")
+        #expect(stage.asked.last?.route == "POST /api/dictionaries/remove")
+        let removal = fields(of: stage.asked.last)
+        #expect(removal["reader"] as? String == "clara")
+        #expect(removal["volume"] == nil)
+        #expect(store.dictionary.held?.dictionaries.isEmpty == true)
+
+        await store.addDictionary(file: Self.file("webster.tsv"))
+        let install = stage.asked.last { $0.route == "POST /api/dictionaries/install" }
+        #expect(fields(of: install)["reader"] as? String == "clara")
+        #expect(fields(of: install)["volume"] == nil)
+        #expect(store.dictionary.job?.volume == nil)
+
+        // Another Kobo's settings are another list.
+        store.sendTo(reader: "study")
+        await store.loadDictionaries()
+        #expect(store.dictionary.held == nil)
+    }
+
     @Test("They are read from the card of a reader with Cobalt, and from no other")
     func listed() async {
         let board = Board([

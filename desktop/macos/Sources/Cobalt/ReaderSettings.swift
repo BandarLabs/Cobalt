@@ -78,6 +78,12 @@ struct ReaderSettings: View {
                 UpdatesSection()
                 SoftwareUpdateSection()
                 TimeZoneSection()
+                // Asked of the Kobo while its Cobalt runs, so only for one
+                // that answered, and only when the list kept is this
+                // Kobo's: with a reader plugged in it is that reader's.
+                if store.dictionaryTarget == .wifi(name), !store.dictionary.unknownToServer {
+                    DictionariesSection(target: .wifi(name))
+                }
                 BackupSection()
             }
         }
