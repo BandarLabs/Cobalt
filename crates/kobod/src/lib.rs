@@ -2,6 +2,7 @@ pub mod app_store;
 pub mod appearance;
 pub mod awake;
 pub mod battery;
+pub mod cable_link;
 pub mod fonts;
 pub mod navigation;
 pub mod notices;

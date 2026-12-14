@@ -4152,6 +4152,7 @@ fn host_applications(
         }
     }
     watch_for_stale_software(&sender);
+    keep_the_cable_link();
 
     let result = (|| -> Result<String, String> {
         let front = start_application(&mut apps, &mut next_id, &home, whole_screen, &sender)?;
@@ -7145,6 +7146,7 @@ fn host_applications(
     for app in apps {
         stop_hosted(app);
     }
+    close_the_cable_link();
     result
 }
 
@@ -10766,6 +10768,58 @@ fn watch_for_stale_software(sender: &Sender<Event>) {
             }
         }
     });
+}
+
+/// Set when the session is ending, so the thread keeping the cable link does
+/// not put back what the end of the session takes down.
+static CABLE_LINK_CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// Where the reader's SSH server keeps the keys it lets in as root. Setup
+/// writes both, because which one the server reads differs between models.
+const OWNER_KEY_FILES: [&str; 2] = ["/root/.ssh/authorized_keys", "/.ssh/authorized_keys"];
+
+/// Offers the reader's SSH server down the USB cable for as long as a cable
+/// is in, from its own thread.
+///
+/// Everything a computer does to a reader goes over SSH, so with this a
+/// reader plugged into its owner's computer can be sent to, updated and
+/// looked at with Wi-Fi off. Nothing is asked of the owner and nothing is
+/// drawn: the link is there when the cable is and gone when it is not. See
+/// [`kobod::cable_link`] for when it is offered and `kobo_abi::cable` for
+/// how it treats the USB port. The thread ends with the process.
+fn keep_the_cable_link() {
+    let _ = thread::Builder::new()
+        .name("cable-link".to_owned())
+        .spawn(|| {
+            let version = fs::read_to_string("/mnt/onboard/.kobo/version").unwrap_or_default();
+            let serial = kobod::cable_link::serial(&version);
+            let keys = OWNER_KEY_FILES.map(Path::new);
+            kobo_abi::cable::serve(
+                kobo_abi::cable::Identity {
+                    product: "Kobo reader",
+                    serial: &serial,
+                },
+                std::net::SocketAddr::from(([127, 0, 0, 1], 22)),
+                &|| {
+                    !CABLE_LINK_CLOSING.load(AtomicOrdering::SeqCst)
+                        && kobo_abi::cable::cable_present()
+                        && kobod::cable_link::key_is_kept(&keys)
+                },
+                &say,
+            );
+        });
+}
+
+/// Takes the cable link off the USB port as the session ends.
+///
+/// On a reader that goes back to its own software without restarting, that
+/// software's storage mode binds the same gadget, and it could not while
+/// this session's function was still bound to it.
+fn close_the_cable_link() {
+    CABLE_LINK_CLOSING.store(true, AtomicOrdering::SeqCst);
+    if let Err(error) = kobo_abi::cable::take_down() {
+        say(&format!("cable link could not be taken down: {error}"));
+    }
 }
 
 fn pump_application(

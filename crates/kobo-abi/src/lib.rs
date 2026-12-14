@@ -2584,6 +2584,8 @@ pub mod sandbox {
 }
 
 /// Signals a child-owned process group rather than only its leader.
+#[cfg(unix)]
+pub mod cable;
 pub mod entropy;
 
 pub mod process_group {
