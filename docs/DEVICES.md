@@ -625,7 +625,7 @@ computer's print dialog. It is what the code does, checked by its own tests
 over loopback, and every claim about what a sender or a network does with it
 is a question until somebody tries it.
 
-With **Printer** switched on in Settings, under Wi-Fi, the session answers as
+With **Print to Kobo** switched on in Settings, under Wi-Fi, the session answers as
 a network printer that takes pictures of pages and nothing else. It listens
 on port 631 and answers local name lookups for a printer service, so a phone
 or a computer on the same Wi-Fi should list it without a driver. The paper it

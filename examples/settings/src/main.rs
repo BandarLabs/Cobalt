@@ -187,6 +187,8 @@ const fn auto_update_summaries(cobalt: bool, apps: bool) -> (&'static str, &'sta
 /// The switch that shows the reader as a printer on the network. Kept in
 /// this application's saved state, where the runtime reads it.
 const PRINTER: &str = kobo_sdk::printed::SWITCH;
+/// The printer switch's name, the one the owner gave the feature.
+const PRINTER_LABEL: &str = "Print to Kobo";
 /// What the printer switch says under its name.
 const PRINTER_SUMMARY: &str = "Shows this Kobo as a printer on your Wi-Fi. Pages arrive in Books.";
 
@@ -1715,7 +1717,7 @@ impl Settings {
             } else {
                 PRINTER_SUMMARY
             };
-            screen = screen.toggle(PRINTER, "Printer", summary, on);
+            screen = screen.toggle(PRINTER, PRINTER_LABEL, summary, on);
         }
         screen
     }
@@ -8701,7 +8703,7 @@ mod tests {
         assert_eq!(
             printer_switch(&settings.wifi()),
             Some((
-                "Printer".to_owned(),
+                "Print to Kobo".to_owned(),
                 "Shows this Kobo as a printer on your Wi-Fi. Pages arrive in Books.".to_owned(),
                 false
             ))
@@ -8775,7 +8777,11 @@ mod tests {
         );
         assert_eq!(
             printer_switch(&settings.wifi()),
-            Some(("Printer".to_owned(), "Could not be saved".to_owned(), false))
+            Some((
+                "Print to Kobo".to_owned(),
+                "Could not be saved".to_owned(),
+                false
+            ))
         );
         // And a choice that cannot be read draws no switch at all.
         settings.on_load(

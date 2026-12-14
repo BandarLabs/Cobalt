@@ -19,7 +19,7 @@ Cobalt updates, on one page.
   95%, discharging**, so you can check at a glance.
 - **Wi-Fi**: turn the radio on or off with its switch, scan, join and
   disconnect. Disconnecting ends any session that reaches the reader over
-  Wi-Fi. **Printer**, off until turned on, shows the reader as a printer on
+  Wi-Fi. **Print to Kobo**, off until turned on, shows the reader as a printer on
   the Wi-Fi it has joined: pages printed to it from a phone or a computer
   arrive in Books, after the reader has asked once whether to allow that
   sender.
