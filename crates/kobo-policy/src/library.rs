@@ -92,6 +92,19 @@ const SKIPPED: &[&str] = &[
     ".adds",
 ];
 
+/// The file Cobalt's start script sends the runtime's own output to, at the
+/// top of the card.
+///
+/// It is there so an owner whose reader will not start Cobalt can plug it in
+/// and send the file, which rules out a hidden name and any folder a Mac or
+/// Windows hides. It is also a `.txt` at the top of the first root, so every
+/// owner's shelf carried a document called "kobod" that opened as a page of
+/// touch coordinates. The script cannot move it: readers in the field refuse
+/// an update whose script differs from the one they hold. So the walk leaves
+/// it out, by this name and only at the top of a root, where the script
+/// writes it. A file an owner named the same and filed in a folder is theirs.
+const RUNTIME_LOG: &str = "kobod.txt";
+
 /// How deep below a root the walk will go.
 pub const MAX_DEPTH: usize = 6;
 
@@ -497,7 +510,7 @@ fn walk(
             }
             continue;
         }
-        if !kind.is_file() || hidden(name) {
+        if !kind.is_file() || hidden(name) || (depth == 0 && name == RUNTIME_LOG) {
             continue;
         }
         let named = Kind::from_name(name);
@@ -989,6 +1002,26 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("the scratch root");
         root
+    }
+
+    #[test]
+    fn the_runtimes_own_log_at_the_top_of_the_card_is_not_a_document_on_the_shelf() {
+        let root = scratch("runtime-log");
+        fs::write(root.join("kobod.txt"), b"touch up (10,10)\n").expect("the log");
+        fs::write(root.join("letter.txt"), b"Dear M,\n").expect("a letter");
+        // One an owner filed themselves is a document like any other.
+        fs::create_dir_all(root.join("Notes")).expect("a folder");
+        fs::write(root.join("Notes").join("kobod.txt"), b"my notes\n").expect("their file");
+        let listing = list_in(&[root.clone()]);
+        let ids: Vec<&str> = listing
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert!(ids.contains(&"0/letter.txt"), "{ids:?}");
+        assert!(ids.contains(&"0/Notes/kobod.txt"), "{ids:?}");
+        assert!(!ids.contains(&"0/kobod.txt"), "{ids:?}");
+        let _ = fs::remove_dir_all(root);
     }
 
     // `.kepub.epub` also ends with `.epub`, so asking about `.epub` first made
