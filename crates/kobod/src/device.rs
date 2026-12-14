@@ -4216,6 +4216,23 @@ fn host_applications(
     }
     watch_for_stale_software(&sender);
 
+    let kernel = kobo_hal::sleep::KernelSleep::open();
+    let proven = matches!(
+        kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family),
+        Some(kobo_hal::sleep::Family::MediaTek)
+    );
+    // Set up before the first application starts, and held out here, past
+    // the loop below, so it is taken down only after every application has
+    // been stopped. Taking swap down makes the kernel bring back every page
+    // that is in it. With the applications still running those are their
+    // pages, read back in under the very pressure that put them there, only
+    // to be freed a moment later; and if there is no room for them the
+    // swap cannot be taken down at all. Once they have exited there is next
+    // to nothing left in it. The readers sleeping in place was measured on
+    // are the ones the swap was measured on, so the same word decides its
+    // default.
+    let swap = SessionSwap::start(kobod::memory::swap_chosen(Path::new(COBALT_ROOT), proven));
+
     let result = (|| -> Result<String, String> {
         let front = start_application(&mut apps, &mut next_id, &home, whole_screen, &sender)?;
         let mut front = front;
@@ -4293,11 +4310,6 @@ fn host_applications(
                 identity.model, identity.firmware
             ))
         ));
-        let kernel = kobo_hal::sleep::KernelSleep::open();
-        let proven = matches!(
-            kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family),
-            Some(kobo_hal::sleep::Family::MediaTek)
-        );
         if let Err(error) =
             kobod::power::note_sleep_in_place_default(Path::new(COBALT_ROOT), proven)
         {
@@ -4305,11 +4317,6 @@ fn host_applications(
                 "the sleep default was not noted for Settings: {error}"
             ));
         }
-        // Set up before the first application starts and taken down when
-        // this function returns, whichever way it returns. The readers
-        // sleeping in place was measured on are the ones the swap was
-        // measured on, so the same word decides its default.
-        let _swap = SessionSwap::start(kobod::memory::swap_chosen(Path::new(COBALT_ROOT), proven));
         let kernel_sleep = if kobod::power::sleep_in_place_chosen(Path::new(COBALT_ROOT), proven) {
             say(
                 match kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family) {
@@ -7213,6 +7220,9 @@ fn host_applications(
     for app in apps {
         stop_hosted(app);
     }
+    // Whichever way the session ended, and only now: see where it was set
+    // up.
+    while_beating(watchdog, || drop(swap));
     result
 }
 
