@@ -115,6 +115,15 @@ impl Url {
     ///
     /// The reference names an unsupported scheme or is otherwise unusable.
     pub fn join(&self, reference: &str) -> Result<Self, UrlError> {
+        // One place decides what a joined address may be. There are several
+        // ways out of the join below -- a new scheme, an empty reference, a
+        // path relative to the base's directory -- and each of them could
+        // build an address longer than the parser will read back. Checking at
+        // the single exit is the only version that cannot be forgotten.
+        self.join_inner(reference)?.within_limit()
+    }
+
+    fn join_inner(&self, reference: &str) -> Result<Self, UrlError> {
         let reference = match clean(reference) {
             // An empty reference is the page itself.
             Err(UrlError::Empty) => return Ok(self.without_fragment()),
@@ -163,6 +172,21 @@ impl Url {
             normalize_path(&format!("{directory}{path}"))
         };
         Ok(next)
+    }
+
+    /// The joined address, or a refusal if writing it out would be longer
+    /// than the parser accepts.
+    ///
+    /// The length check on the way in is on the reference as it was written,
+    /// but a reference full of bytes that need percent-encoding comes out of
+    /// the join up to three times longer than it went in. Such an address
+    /// could be built here and then not be read back, which is a hole a page
+    /// can fall into with a long relative link.
+    fn within_limit(self) -> Result<Self, UrlError> {
+        if self.to_string().len() > MAX_URL_LEN {
+            return Err(UrlError::TooLong);
+        }
+        Ok(self)
     }
 
     #[must_use]
@@ -396,6 +420,30 @@ fn normalize_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_serialised_url_at_the_limit_round_trips_and_one_past_it_is_refused() {
+        // Joining does not police the length of what it produces unless it is
+        // asked to: a reference can push the result past what the parser
+        // accepts. The parser's limit is the engine's promise, so it is pinned
+        // here, and the join refuses anything it could not read back.
+        let at_limit = format!("https://example.com/{}", "a".repeat(MAX_URL_LEN - 20));
+        let at_limit = &at_limit[..MAX_URL_LEN];
+        let parsed = Url::parse(at_limit).expect("a URL at the limit parses");
+        assert_eq!(parsed.to_string().len(), MAX_URL_LEN);
+        assert_eq!(Url::parse(&parsed.to_string()).as_ref(), Ok(&parsed));
+
+        let past = format!("{at_limit}b");
+        assert_eq!(past.len(), MAX_URL_LEN + 1);
+        assert_eq!(Url::parse(&past), Err(UrlError::TooLong));
+
+        // The case the fuzzer found: a short reference of bytes that need
+        // percent-encoding comes out of the join three times longer.
+        let base = Url::parse("https://example.com/a/b/c.html?q#f").unwrap();
+        let expands = "\u{ff}".repeat(MAX_URL_LEN / 4);
+        assert!(expands.len() < MAX_URL_LEN);
+        assert_eq!(base.join(&expands), Err(UrlError::TooLong));
+    }
+
     use super::*;
 
     fn base() -> Url {
