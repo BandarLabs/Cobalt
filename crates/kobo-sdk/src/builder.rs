@@ -1424,7 +1424,7 @@ impl ScreenBuilder {
     /// navigation. The style draws each destination as its mark in an equal
     /// slot; see [`kobo_ui::BarStyle::BrowserCompact`].
     #[must_use]
-    pub fn compact_browser_bar(mut self) -> Self {
+    pub fn compact_browser_bar(self) -> Self {
         self.browser_bar([
             ("back", "Back", kobo_ui::Glyph::Previous),
             ("forward", "Forward", kobo_ui::Glyph::Next),
@@ -2166,7 +2166,17 @@ impl ScreenBuilder {
             max_height_tenths_mm: max_height_mm.saturating_mul(10),
             framed,
             bleed,
+            links: Vec::new(),
         });
+        self
+    }
+
+    /// Attach touch targets to the preceding picture in source pixels.
+    #[must_use]
+    pub fn picture_links(mut self, links: Vec<kobo_ui::PictureLink>) -> Self {
+        if let Some(Node::Picture { links: targets, .. }) = self.nodes.last_mut() {
+            *targets = links;
+        }
         self
     }
 

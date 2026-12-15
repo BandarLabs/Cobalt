@@ -269,7 +269,9 @@ pub fn page_screen_with_address(
         );
     }
     if let Some(address) = address {
-        builder = builder.field("edit-address", address, "Search or enter address");
+        builder = builder
+            .field("edit-address", address, "Search or enter address")
+            .field_kind(kobo_sdk::FieldKind::Address);
     }
     append_with_metrics(builder, pieces, metrics)
 }

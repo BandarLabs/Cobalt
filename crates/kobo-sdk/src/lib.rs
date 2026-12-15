@@ -58,12 +58,12 @@ pub use kobo_ui::{
     DisplayMetrics, Emphasis, Fold, FontHandle, Freeform, Glyph, InlineFormula, LandscapeTurn,
     LayoutIssue, LayoutIssueKind, LogoPlace, NavBar, Node, NodeId, Orientation, Overlay,
     OverlayKind, ParagraphAlignment, ParagraphPresentation, Percent, PictureFormat, PictureHandle,
-    ProseArea, RichTextSpan, Row, RowLead, RowState, Screen, ScreenAccent, SlotWidth, Space,
-    Surface, TableRow, TerminalColour, TerminalLook, TerminalRun, TerminalStyle, TextHit,
+    PictureLink, ProseArea, RichTextSpan, Row, RowLead, RowState, Screen, ScreenAccent, SlotWidth,
+    Space, Surface, TableRow, TerminalColour, TerminalLook, TerminalRun, TerminalStyle, TextHit,
     TextPresentation, TextSelection, Tile, TilePicture, TileShape, TileState, TopBar,
     TransferFailure, CLARA_BW_METRICS, MAX_BAND_SLOTS, MAX_CELLS, MAX_CHIPS, MAX_CHOICE_OPTIONS,
-    MAX_COLUMNS, MAX_INLINE_FORMULAE, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_TABS, MAX_TERMINAL_COLUMNS,
-    MAX_TERMINAL_ROWS, TILE_BADGE_LIMIT,
+    MAX_COLUMNS, MAX_INLINE_FORMULAE, MAX_PICTURE_LINKS, MAX_QUOTE_DEPTH, MAX_ROWS, MAX_TABS,
+    MAX_TERMINAL_COLUMNS, MAX_TERMINAL_ROWS, TILE_BADGE_LIMIT,
 };
 /// The runtime-drawn controls of protocol 16, and the limits that fix their
 /// footprints.

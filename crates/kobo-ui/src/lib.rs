@@ -4882,6 +4882,7 @@ pub enum Node {
         /// screen only loses by them, and a plate with a four millimetre
         /// border reads as a photograph of a page rather than the page.
         bleed: bool,
+        links: Vec<PictureLink>,
     },
     /// Work in flight, typically a network request.
     ///
@@ -5190,6 +5191,34 @@ impl BandSlot {
 /// applications may use the same number without colliding.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PictureHandle(pub u32);
+/// Limit the hit map independently of the size of the image.
+pub const MAX_PICTURE_LINKS: usize = 128;
+
+/// A tappable area in the original picture's pixel coordinates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PictureLink {
+    pub action: ActionId,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl PictureLink {
+    #[must_use]
+    pub fn fits(&self, source: (u32, u32)) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self
+                .x
+                .checked_add(self.width)
+                .is_some_and(|end| end <= source.0)
+            && self
+                .y
+                .checked_add(self.height)
+                .is_some_and(|end| end <= source.1)
+    }
+}
 
 /// An outline font the runtime is holding on an application's behalf.
 ///
@@ -10881,6 +10910,7 @@ fn layout_node(
             max_height_tenths_mm,
             framed,
             bleed,
+            links,
         } => {
             // Against the panel, not the column. Pulled up to the top edge
             // only when nothing has been placed above it: a picture that
@@ -10911,6 +10941,33 @@ fn layout_node(
                 },
                 text_lines: Vec::new(),
             });
+            if source.0 > 0 && source.1 > 0 {
+                let origin = x + (width - drawn_width) / 2;
+                let scale = |n: u32, total: u32, drawn: i32| {
+                    ((u64::from(n) * drawn.max(0) as u64) / u64::from(total)) as i32
+                };
+                for link in links.iter().take(MAX_PICTURE_LINKS) {
+                    if layout.nodes.len() >= MAX_LAYOUT_NODES || !link.fits(*source) {
+                        continue;
+                    }
+                    let left = scale(link.x, source.0, drawn_width);
+                    let top = scale(link.y, source.1, drawn_height);
+                    let rect = Rect {
+                        x: origin + left,
+                        y: y + top,
+                        width: scale(link.x + link.width, source.0, drawn_width) - left,
+                        height: scale(link.y + link.height, source.1, drawn_height) - top,
+                    };
+                    if rect.width > 0 && rect.height > 0 {
+                        layout.nodes.push(LayoutNode {
+                            id: *id,
+                            rect,
+                            kind: LayoutKind::QuietLink(link.action),
+                            text_lines: Vec::new(),
+                        });
+                    }
+                }
+            }
             y.saturating_add(drawn_height)
         }
         Node::TileGrid { id, tiles, shape } => {

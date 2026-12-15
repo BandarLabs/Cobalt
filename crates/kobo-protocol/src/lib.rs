@@ -5590,6 +5590,25 @@ fn encoded_screen_len(
     Ok(length)
 }
 
+fn picture_link_bytes(
+    links: &[kobo_ui::PictureLink],
+    source: (u32, u32),
+    version: u8,
+) -> Result<usize, ProtocolError> {
+    if links.is_empty() {
+        return Ok(0);
+    }
+    if version < BROWSER_BAR_VERSION
+        || links.len() > kobo_ui::MAX_PICTURE_LINKS
+        || links
+            .iter()
+            .any(|link| link.action.is_reserved() || !link.fits(source))
+    {
+        return Err(ProtocolError::InvalidValue("picture links"));
+    }
+    Ok(1 + 20 * links.len())
+}
+
 // One exhaustive match over every node kind. Splitting it would only move
 // arms out of reach of the compiler's exhaustiveness check, which is the one
 // thing making it impossible to add a node and forget the wire format. The
@@ -5905,7 +5924,7 @@ fn encoded_node_len(
             return Err(ProtocolError::InvalidValue("protocol 12 page rail"));
         }
         Node::PageRail { .. } => 9,
-        Node::Picture { .. } => 20,
+        Node::Picture { links, source, .. } => 20 + picture_link_bytes(links, *source, version)?,
         Node::Table { rows, weights, .. } => {
             if rows.len() > u8::MAX as usize || weights.len() > u8::MAX as usize {
                 return Err(ProtocolError::TooManyNodes);
@@ -7521,18 +7540,28 @@ fn encode_node(
             max_height_tenths_mm,
             framed,
             bleed,
+            links,
         } => {
+            picture_link_bytes(links, *source, version)?;
             output.push(17);
             push_u32(output, id.0);
             push_u32(output, handle.0);
             push_u32(output, source.0);
             push_u32(output, source.1);
             push_u16(output, *max_height_tenths_mm);
-            // Bit one beside the frame's bit zero, so a picture that does not
-            // bleed encodes the byte it always did and no published payload
-            // changes shape. Only protocol 15 may set it.
+            // Older pictures keep the same byte layout. Only linked pictures carry a count.
             let bleeds = *bleed && version >= PICTURE_BLEED_VERSION;
-            output.push(u8::from(*framed) | (u8::from(bleeds) << 1));
+            output.push(
+                u8::from(*framed) | (u8::from(bleeds) << 1) | (u8::from(!links.is_empty()) << 2),
+            );
+            if !links.is_empty() {
+                output.push(u8::try_from(links.len()).map_err(|_| ProtocolError::TooManyNodes)?);
+                for link in links {
+                    for value in [link.action.0, link.x, link.y, link.width, link.height] {
+                        push_u32(output, value);
+                    }
+                }
+            }
         }
         Node::Table { id, rows, weights } => {
             output.push(30);
@@ -9017,11 +9046,32 @@ fn decode_node(
             let source = (reader.u32()?, reader.u32()?);
             let max_height_tenths_mm = reader.u16()?;
             let flags = reader.u8()?;
-            if flags & !0b11 != 0 || (flags & 0b10 != 0 && version < PICTURE_BLEED_VERSION) {
+            if flags & !0b111 != 0
+                || (flags & 4 != 0 && version < BROWSER_BAR_VERSION)
+                || (flags & 0b10 != 0 && version < PICTURE_BLEED_VERSION)
+            {
                 return Err(ProtocolError::InvalidValue("picture flags"));
+            }
+            let mut links = Vec::new();
+            if flags & 4 != 0 {
+                let count = usize::from(reader.u8()?);
+                if !(1..=kobo_ui::MAX_PICTURE_LINKS).contains(&count) {
+                    return Err(ProtocolError::InvalidValue("picture link count"));
+                }
+                for _ in 0..count {
+                    links.push(kobo_ui::PictureLink {
+                        action: ActionId(reader.u32()?),
+                        x: reader.u32()?,
+                        y: reader.u32()?,
+                        width: reader.u32()?,
+                        height: reader.u32()?,
+                    });
+                }
+                picture_link_bytes(&links, source, version)?;
             }
             Ok(Node::Picture {
                 id,
+                links,
                 handle,
                 source,
                 max_height_tenths_mm,
