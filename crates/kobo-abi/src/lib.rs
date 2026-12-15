@@ -155,6 +155,21 @@ pub fn shared_udp_port(port: u16) -> io::Result<std::net::UdpSocket> {
     Ok(socket)
 }
 
+/// Binds the port the ordinary way where there is no shared-port option to
+/// ask for.
+///
+/// Only a reader answers on the local network, and a reader runs Linux.
+/// This exists so the runtime still builds, tests and lints on a Windows
+/// computer, where `kobo build --device` compiles it.
+///
+/// # Errors
+///
+/// Returns the operating system's error when the port cannot be bound.
+#[cfg(not(unix))]
+pub fn shared_udp_port(port: u16) -> io::Result<std::net::UdpSocket> {
+    std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
+}
+
 /// Waits until this open file holds the exclusive advisory lock on what it
 /// names, and keeps it until the file is closed.
 ///
