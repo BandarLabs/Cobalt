@@ -7,6 +7,7 @@ static SERIAL: AtomicU64 = AtomicU64::new(0);
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 pub const CHUNK: usize = 256 * 1024;
 const LIST_ROWS: usize = 2;
+const MAX_WAITING: usize = 8;
 pub(crate) const BOOK_LIMIT: usize = 4 * 1024 * 1024;
 const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -172,6 +173,18 @@ fn filename_seed(url: &Url, salt: u64) -> String {
         ext
     )
 }
+fn download_label(key: &str) -> String {
+    let name = key.strip_prefix("download-").unwrap_or(key);
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return name.chars().take(30).collect();
+    };
+    let title = stem
+        .rsplit_once('-')
+        .filter(|(_, id)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map_or(stem, |(title, _)| title);
+    format!("{}.{ext}", title.chars().take(24).collect::<String>())
+}
+
 impl Transfer {
     pub fn new(url: Url) -> Self {
         // Separate attempts never overwrite or remove an earlier completed download.
@@ -254,7 +267,23 @@ impl Transfer {
         let mut s = ScreenBuilder::new("browser-download")
             .top_bar("Download")
             .owns_back(true)
-            .text(self.title());
+            .text(
+                if self.phase == Phase::Confirm
+                    && matches!(Format::of(&self.url), Some(Format::Png | Format::Jpeg))
+                {
+                    format!(
+                        "{}.{}",
+                        self.title(),
+                        if Format::of(&self.url) == Some(Format::Png) {
+                            "png"
+                        } else {
+                            "jpg"
+                        }
+                    )
+                } else {
+                    download_label(&self.key)
+                },
+            );
         if self.url.host() != "downloads.invalid" {
             s = s.secondary(self.url.host());
         }
@@ -267,7 +296,9 @@ impl Transfer {
                     Some(Format::Png | Format::Jpeg) => {
                         "Images up to 2 MiB are saved as a one-page EPUB for Books."
                     }
-                    _ => "EPUB or plain text up to 4 MiB. Open Books to find the download.",
+                    Some(Format::Epub) => "EPUB book up to 4 MiB. Open it in Books.",
+                    Some(Format::Text) => "UTF-8 text up to 4 MiB. Open it in Books.",
+                    None => "Unsupported file type.",
                 };
                 s = s
                     .heading("Save to Books?")
@@ -460,6 +491,8 @@ mod tests {
 )]
 pub struct Downloads {
     pub transfer: Option<Transfer>,
+    waiting: std::collections::VecDeque<Url>,
+    overflow: bool,
     task: Option<kobo_sdk::TaskId>,
     local: Option<kobo_sdk::ShelfDownload>,
     pub book: kobo_bookview::BookView,
@@ -476,7 +509,31 @@ pub struct Downloads {
     pdf_tail: Vec<u8>,
 }
 impl Downloads {
+    // Keep only URLs in memory. No bytes are fetched until the reader approves
+    // each file, and the next file cannot interrupt an outstanding shelf write.
+    pub fn enqueue(&mut self, url: &Url) -> bool {
+        if !self.visible || self.listing || self.transfer.is_none() || !supported(url) {
+            return false;
+        }
+        if self.waiting.len() < MAX_WAITING {
+            self.waiting.push_back(url.clone());
+        } else {
+            self.overflow = true;
+        }
+        true
+    }
+    fn advance_queue(&mut self) {
+        if let Some(url) = self.waiting.pop_front() {
+            self.offer(url);
+        } else {
+            self.visible = false;
+            self.overflow = false;
+        }
+    }
     pub fn list(&mut self, c: &mut kobo_sdk::Context) {
+        if self.busy() || !self.waiting.is_empty() {
+            return;
+        }
         self.visible = true;
         self.listing = true;
         self.list_page = 0;
@@ -744,6 +801,8 @@ impl Downloads {
             || a == action_id("back")
             || a == kobo_sdk::ActionId::BACK
         {
+            self.local = None;
+            self.opening = false;
             self.clear_buffers();
             if let Some(task) = self.task.take() {
                 c.cancel(task);
@@ -757,27 +816,29 @@ impl Downloads {
                         | Phase::Cancelled
                         | Phase::Failed(_)
                 ) {
-                    self.visible = false;
+                    self.advance_queue();
                 } else {
                     c.shelf().remove(t.key.clone());
                     t.phase = Phase::Removing;
                 }
             }
-            self.local = None;
-            self.opening = false;
             return true;
         }
         if a == action_id("download-done") {
             if self.transfer.as_ref().is_some_and(|t| {
                 matches!(
                     t.phase,
-                    Phase::Fetching | Phase::Saving | Phase::Reserving | Phase::Removing
+                    Phase::Confirm
+                        | Phase::Fetching
+                        | Phase::Saving
+                        | Phase::Reserving
+                        | Phase::Removing
                 )
             }) || self.opening
             {
                 return true;
             }
-            self.visible = false;
+            self.advance_queue();
             return true;
         }
         true
@@ -888,11 +949,7 @@ impl Downloads {
             {
                 s = s.button(
                     format!("download-file-{i}"),
-                    format!(
-                        "{} ({} KiB)",
-                        name.chars().take(30).collect::<String>(),
-                        size / 1024
-                    ),
+                    format!("{} ({} KiB)", download_label(name), size.div_ceil(1024)),
                 );
             }
             if self.list_page > 0 {
@@ -918,6 +975,14 @@ impl Downloads {
                     .build(),
             );
         }
-        self.transfer.as_ref().map(|t| t.screen().build())
+        self.transfer.as_ref().map(|t| {
+            let mut screen = t.screen();
+            if self.overflow {
+                screen = screen.secondary("Queue full. Reopen any files that did not fit.");
+            } else if !self.waiting.is_empty() {
+                screen = screen.secondary(format!("Waiting for review: {}", self.waiting.len()));
+            }
+            screen.build()
+        })
     }
 }

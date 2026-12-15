@@ -2694,10 +2694,15 @@ impl KoboApp for Browser {
     }
 
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
-        if self.downloads.busy() {
-            return;
-        }
         if let Ok(url) = Url::parse(target) {
+            let url = url.upgraded();
+            if self.downloads.enqueue(&url) {
+                self.show(context);
+                return;
+            }
+            if self.downloads.busy() {
+                return;
+            }
             if self.downloads.visible {
                 self.downloads.book.close(context);
                 self.downloads = downloads::Downloads::default();
@@ -2711,7 +2716,7 @@ impl KoboApp for Browser {
             } else {
                 View::Start
             };
-            self.open(context, &url.upgraded());
+            self.open(context, &url);
         }
     }
 

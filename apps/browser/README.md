@@ -21,7 +21,7 @@ uses Cobalt’s link handler. Tap the address bar to search or edit a URL. Home,
 End and the arrow keys move the insertion point. The bottom row holds Back,
 Forward, Reload, Zoom and More. Reload becomes Stop while loading.
 
-Use **More → Navigate** for Reader, Page view, sections and links.
+Use **More → Page tools** for Reader, Page view, sections and links.
 Reader paginates text and uses native controls. Page view preserves supported
 styles and images. Tap a link on the page or choose it from Links. Use the
 page edges to turn pages and the Zoom panel to increase, decrease or reset
@@ -55,7 +55,10 @@ or a loading prompt.
 
 Open a direct file link and choose **Save**. Books lists the completed files
 in Cobalt’s library. The browser checks the extension and contents before
-publishing a file.
+publishing a file. If Cobalt opens more file links during a download, Browse
+queues up to eight more URLs. Each file needs its own confirmation. Choose
+**Done** after a transfer or cancel a prompt to move to the next file. Open
+**Downloads** on the start screen to see saved files.
 
 | Format | Limit | How it opens |
 | --- | ---: | --- |

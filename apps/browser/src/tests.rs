@@ -5515,3 +5515,74 @@ fn both_routes_to_the_computer_share_one_render_deadline() {
     runner.task_outcome(late, TaskOutcome::Completed(b"<html>Late</html>".to_vec()));
     assert_eq!(pending_task(&runner), direct);
 }
+
+#[test]
+fn queued_downloads_require_separate_approval_and_keep_distinct_files() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let text = "https://example.org/notes.txt";
+    assert!(fetches(&r.open_url(text)).is_empty());
+    let first = fetches(&r.action(action_id("download-start")))[0].0;
+    for url in [
+        "https://example.org/skip.pdf",
+        text,
+        "https://example.org/cover.png",
+        "https://example.org/notes.pdf",
+    ] {
+        assert!(fetches(&r.open_url(url)).is_empty());
+    }
+    let words = b"First copy".to_vec();
+    let commands = r.task_outcome(first, TaskOutcome::Completed(words.clone()));
+    store.pump(&mut r, commands);
+    let first_key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
+    assert_eq!(store.shelf[&first_key], words);
+    // Back during a local open should still present the next confirmation.
+    let opening = r.action(action_id("download-open"));
+    assert!(!opening.is_empty());
+    assert!(fetches(&r.action(action_id("back"))).is_empty());
+    store.pump(&mut r, opening);
+    assert!(r
+        .app()
+        .downloads
+        .transfer
+        .as_ref()
+        .unwrap()
+        .url
+        .path()
+        .contains("skip.pdf"));
+    assert!(fetches(&r.action(action_id("download-cancel"))).is_empty());
+    let png = kobo_image::encode_png_grey(2, 1, &[0, 255]).unwrap();
+    for (bytes, ext) in [
+        (b"Second copy".to_vec(), ".txt"),
+        (png, ".epub"),
+        (b"%PDF-1.5\n%%EOF".to_vec(), ".pdf"),
+    ] {
+        assert_eq!(
+            r.app().downloads.transfer.as_ref().unwrap().phase,
+            downloads::Phase::Confirm
+        );
+        let task = fetches(&r.action(action_id("download-start")))[0].0;
+        let commands = r.task_outcome(task, TaskOutcome::Completed(bytes.clone()));
+        store.pump(&mut r, commands);
+        let t = r.app().downloads.transfer.as_ref().unwrap();
+        assert_eq!(t.phase, downloads::Phase::Complete);
+        assert!(t.key.ends_with(ext));
+        if ext == ".epub" {
+            assert_eq!(
+                kobo_doc::epub::parse(&store.shelf[&t.key])
+                    .unwrap()
+                    .images
+                    .len(),
+                1
+            );
+        } else {
+            assert_eq!(store.shelf[&t.key], bytes);
+        }
+        assert!(fetches(&r.action(action_id("download-done"))).is_empty());
+    }
+    assert!(!r.app().downloads.visible);
+    assert_eq!(store.shelf[&first_key], words);
+    let commands = r.action(action_id("downloads"));
+    store.pump(&mut r, commands);
+    assert_eq!(r.app().downloads.files.len(), 4);
+}
