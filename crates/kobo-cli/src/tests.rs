@@ -26,6 +26,16 @@ fn owner_help_names_every_shipped_companion_and_never_advertises_compiled_out_pa
     ] {
         assert!(help.contains(command), "public help omitted {command}");
     }
+    for task in [
+        "updates status | notes | now",
+        "Print to Kobo",
+        "dev tap",
+        "list [--json]",
+    ] {
+        assert!(help.contains(task), "command reference omitted {task}");
+    }
+    assert!(super::SEND_USAGE.contains("fit-to-page"));
+    assert!(super::SEND_USAGE.contains("Books > Printed"));
     assert!(!help.contains("present <app>"));
     assert!(!help.contains("stop --device IP"));
     #[cfg(feature = "device-write")]
@@ -3256,4 +3266,81 @@ fn development_tools_no_release_carries_point_at_a_checkout() {
         assert!(error.contains("--features device-write"), "{error}");
         assert!(!error.contains("kobo update"), "{error}");
     }
+}
+
+#[test]
+fn diagnostics_suggest_only_unambiguous_public_commands() {
+    assert_eq!(super::nearest_command("setpu"), Some("setup"));
+    assert_eq!(super::nearest_command("sen"), Some("send"));
+    assert_eq!(super::nearest_command("z".repeat(300).as_str()), None);
+    assert_eq!(super::nearest_command("a\nb"), None);
+    let message = super::diagnostic(&["setpu".into()], "unknown command 'setpu'");
+    assert!(message.contains("Did you mean 'kobo setup'?"), "{message}");
+}
+
+#[test]
+fn terminal_errors_keep_the_cause_and_leave_manuals_on_help() {
+    let error = super::queue::command(&["oops".into()]).unwrap_err();
+    let message = super::diagnostic(&["queue".into()], &error);
+    assert_eq!(
+        super::console::category_of(&error),
+        super::console::EXIT_USAGE
+    );
+    assert!(message.contains("oops") && message.contains("kobo queue --help"));
+    assert_eq!(message.lines().count(), 2);
+    let error = super::console::usage("usage: kobo version [--full]");
+    let message = super::diagnostic(&["version".into()], &error);
+    assert!(
+        message.starts_with("Usage: kobo version [--full]"),
+        "{message}"
+    );
+    let error = super::console::target("Clara is offline.\n  Try again.");
+    assert_eq!(
+        super::diagnostic(&["send".into()], &error),
+        "Clara is offline.\n  Try again."
+    );
+    assert_eq!(
+        super::console::category_of(&error),
+        super::console::EXIT_TARGET
+    );
+}
+
+#[test]
+fn settings_errors_explain_the_available_values_without_changing_settings() {
+    for (args, expected) in [
+        ("updates channel experimental --sim", "stable or beta"),
+        ("appearance sepia --sim", "light, dark or auto"),
+        (
+            "appearance light --json --sim",
+            "Omit it when changing appearance",
+        ),
+        ("sleep after 8 --sim", "5, 15, 30 or 60"),
+        ("updates channel --sim", "kobo updates channel stable|beta"),
+    ] {
+        let words: Vec<_> = args.split_whitespace().map(str::to_owned).collect();
+        let error = super::run(&words).unwrap_err();
+        let message = super::diagnostic(&words, &error);
+        assert_eq!(
+            super::console::category_of(&error),
+            super::console::EXIT_USAGE
+        );
+        assert!(
+            message.contains(expected) && message.contains("--help"),
+            "{message}"
+        );
+        assert!(!message.contains("updates status"), "{message}");
+    }
+}
+
+#[test]
+fn beta_at_setup_points_to_the_reader_channel_without_installing() {
+    let args = vec!["setup".to_owned(), "--beta".to_owned()];
+    let error = super::parse_setup(&args[1..]).expect_err("setup must not install beta");
+    let message = super::diagnostic(&args, &error);
+    assert!(message.contains("USB setup installs Stable"));
+    assert!(message.contains("kobo updates channel beta"));
+    assert_eq!(
+        super::console::category_of(&error),
+        super::console::EXIT_USAGE
+    );
 }

@@ -128,7 +128,7 @@ private final class SettingsTabs: NSTabViewController {
         guard abs(frame.height - framed.height) > 0.5 || abs(frame.width - framed.width) > 0.5 else { return }
         frame.origin.y += frame.height - framed.height
         frame.size = framed.size
-        window.setFrame(frame, display: true, animate: window.isVisible)
+        window.setFrame(frame, display: true, animate: window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 }
 
@@ -174,22 +174,22 @@ struct GeneralSettings: View {
                 sending
             } footer: {
                 if store.send.info?.background?.supported == true {
-                    Text("Books and articles that are waiting go to the reader when it is next on Wi-Fi.")
+                    Text("Send queued items when your Kobo reconnects, even if Cobalt is closed.")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            Section("This Computer") {
+            Section("Software on This Mac") {
                 LabeledContent("Cobalt", value: version)
                 if let release = store.computer?.release {
-                    LabeledContent("Installs on readers", value: "Cobalt \(release)")
+                    LabeledContent("USB installer", value: "Cobalt \(release)")
                 }
                 HStack {
                     Spacer(minLength: 0)
-                    Button("Update…") {
+                    Button("Update Cobalt…") {
                         NSApp.sendAction(#selector(AppDelegate.updateComputer(_:)), to: nil, from: nil)
                     }
                     .disabled(!canUpdate)
-                    .help(canUpdate ? "Bring the kobo command and this app up to date" : "This copy of Cobalt was not put here by the installer, so it has nothing to update")
+                    .help(store.computer?.update == nil ? "Install Cobalt with the Mac installer to enable updates" : "Update Cobalt and the kobo command")
                 }
             }
         }
@@ -203,7 +203,7 @@ struct GeneralSettings: View {
     @ViewBuilder
     private var sending: some View {
         if let background = store.send.info?.background, background.supported {
-            Toggle("Keep sending when Cobalt is closed", isOn: Binding(
+            Toggle("Send in the background", isOn: Binding(
                 get: { background.on },
                 set: { on in Task { await store.setBackgroundSending(on) } }
             ))
@@ -215,11 +215,13 @@ struct GeneralSettings: View {
             // A kobo command from before sending could go on in the
             // background. The switch would do nothing, so it is not drawn
             // as one.
-            LabeledContent("Keep sending when Cobalt is closed", value: "Not available")
+            LabeledContent("Send in the background", value: "Not available")
         } else if let problem = store.send.infoProblem {
-            Notice(problem.sentence, kind: .caution)
+            Notice(problem.sentence, kind: .caution) {
+                Button("Try Again") { Task { await store.loadSend() } }
+            }
         } else {
-            LabeledContent("Keep sending when Cobalt is closed") {
+            LabeledContent("Send in the background") {
                 ProgressView().controlSize(.small)
             }
         }
@@ -227,7 +229,7 @@ struct GeneralSettings: View {
 
     private var version: String {
         guard let computer = store.computer else { return "Not running" }
-        return computer.update.map { "\(computer.kobo), \($0.channel) channel" } ?? computer.kobo
+        return computer.update.map { "\(computer.kobo) · \($0.channel.capitalized)" } ?? computer.kobo
     }
 
     /// Offered only where an update has something to replace: a command the
@@ -306,7 +308,7 @@ private struct BrowserSection: View {
                 .disabled(store.browser.busy != nil)
                 // What is being set up is said here, where it is set up,
                 // and nowhere above the list.
-                .help(browser.setUp ? "Take Send to Kobo out of \(browser.title)" : "Add Send to Kobo to \(browser.title)’s right-click menu: send this page, this link or the selection to the reader")
+                .help(browser.setUp ? "Remove Send to Kobo from \(browser.title)" : "Send pages, links and selected text from \(browser.title)’s shortcut menu")
                 .accessibilityLabel(browser.setUp ? "Remove Send to Kobo from \(browser.title)" : "Set up Send to Kobo in \(browser.title)")
             } label: {
                 BrowserLabel(browser: browser)
@@ -314,7 +316,7 @@ private struct BrowserSection: View {
             }
             if browser.setUp, !browser.contacted, !step.instruction.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Prose(step.paths.isEmpty ? step.instruction : "One step is left, in \(browser.title) itself. \(step.instruction)")
+                    Prose(step.paths.isEmpty ? step.instruction : "In \(browser.title), finish setup. \(step.instruction)")
                     ForEach(step.paths, id: \.self) { path in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             CodeLine(path)

@@ -46,6 +46,7 @@ public struct ReaderDesk: Equatable, Sendable {
     /// that set out before another was asked for describes an earlier
     /// moment, however late it arrives.
     public var looks = 0
+    public var scanError = ""
     /// What each saved reader last said about keeping Wi-Fi on, by name.
     public var wifi: [String: WifiSetting] = [:]
     /// A change to that setting has been asked for and not yet answered.
@@ -63,6 +64,11 @@ public enum WifiPlace: Equatable, Sendable {
     /// works the same either way, so only what is said about it differs.
     case at(String, battery: Battery? = nil, cable: Bool = false)
     case missing
+
+    public var usesCable: Bool {
+        if case .at(_, _, true) = self { return true }
+        return false
+    }
 }
 
 /// What is known of a reader's keep Wi-Fi on setting.
@@ -209,6 +215,8 @@ public final class Companion: ObservableObject {
     /// server is the `kobo ui` that started the app, and false once the app
     /// has had to start a server of its own, whose output only it reads.
     public var jobsEchoInTerminal: Bool
+    /// Scripted previews must not read or overwrite a user's wallpapers.
+    public var cacheWallpapers = true
 
     /// Opens a Terminal window running the `kobo` command at a path with
     /// these arguments. A test or a render puts something in its place
@@ -375,22 +383,22 @@ public final class Companion: ObservableObject {
     public var quitQuestion: QuitQuestion? {
         if case .uploading(let name, _, _) = send.file {
             return QuitQuestion(
-                title: "\(name) has not all been handed over.",
-                detail: "Quitting now stops it and nothing is sent.",
+                title: "\(name) is still uploading.",
+                detail: "Quitting cancels the upload. The file won’t be sent.",
                 stay: "Keep Open",
                 leave: "Quit"
             )
         }
         guard let job = running.first else { return nil }
-        var detail = "It finishes by itself if you quit."
+        var detail = "The operation continues if you quit."
         if job.kind == .reader, job.volume == nil, job.title.contains("app") {
-            detail += " Keep the reader awake, on Wi-Fi with Cobalt open, until it has."
+            detail += " Keep your Kobo awake and connected to Wi-Fi with Cobalt open."
         } else if job.kind == .reader {
-            detail += " Leave the reader plugged in until it has."
+            detail += " Keep your Kobo plugged in until it finishes."
             if job.title.contains("Cobalt"), !job.title.hasPrefix("Removing") {
                 detail += jobsEchoInTerminal
-                    ? " The steps for the reader will also be in the terminal that started Cobalt."
-                    : " The steps for the reader appear only in this window."
+                    ? " You can follow the remaining steps in the terminal that opened Cobalt."
+                    : " Keep Cobalt open to see the next steps."
             }
         }
         return QuitQuestion(title: "\(job.title) is still running.", detail: detail, stay: "Keep Open", leave: "Quit")
@@ -477,6 +485,15 @@ public final class Companion: ObservableObject {
     }
 
     /// Asks what an install or a removal would change, and shows it.
+    public func prepareFirstInstall() async {
+        guard let device = chosen.reader, device.supported, device.cobalt == nil,
+              device.standing == .absent, device.cobaltProblem == nil,
+              device.writable != false, computer?.release != nil, state?.blocked.isEmpty == true,
+              reader.plan == nil, reader.repair == nil, reader.job == nil, !reader.ejecting,
+              errand.open == nil, running.isEmpty else { return }
+        await openPlan(undo: false)
+    }
+
     public func openPlan(undo: Bool) async {
         guard let client, let chosen = chosen.reader, !reader.planning else { return }
         reader.error = ""
@@ -484,8 +501,10 @@ public final class Companion: ObservableObject {
         defer { reader.planning = false }
         do {
             let plan = try await client.plan(volume: chosen.volume, undo: undo)
+            guard !Task.isCancelled, self.chosen.reader == chosen else { return }
             reader.plan = OpenPlan(volume: chosen.volume, plan: plan)
         } catch {
+            guard !Task.isCancelled, self.chosen.reader == chosen else { return }
             reader.error = heard(error).sentence
         }
     }
@@ -541,9 +560,19 @@ public final class Companion: ObservableObject {
     }
 
     public func dismissReaderJob() async {
+        let setup = reader.job?.setup
         reader.job = nil
         reader.error = ""
         await refresh()
+        // The first actions on the completion page are for the reader just
+        // paired. Respect any transfer already being composed or sent.
+        guard setup?.stage == .ready, let name = setup?.savedAs,
+              saved.contains(where: { $0.name == name }),
+              case .idle = send.file, send.job?.running != true else { return }
+        await loadSend()
+        guard let readers = send.info?.readers, readers.contains(where: { $0.name == name }),
+              case .idle = send.file, send.job?.running != true else { return }
+        sendTo(reader: Self.destination(chosen: name, among: readers.map(\.name)))
     }
 
     public func eject(volume: String, from place: Place = .reader) async {
@@ -646,7 +675,10 @@ public final class Companion: ObservableObject {
     public func lookForSavedReaders(again: Bool = false) async {
         guard let client, !saved.isEmpty else { return }
         if reader.onWifi.values.contains(.looking) { return }
-        if !again, let last = reader.lookedAt, now().timeIntervalSince(last) < 60 { return }
+        if !again, let last = reader.lookedAt, now().timeIntervalSince(last) < 60,
+           saved.allSatisfy({ reader.onWifi[$0.name] != nil }) { return }
+        reader.scanError = ""
+        let previous = reader.onWifi
         reader.lookedAt = now()
         // The owner asking is a fresh start for the looks made unasked.
         if again { reader.quietLooks = 0 }
@@ -661,8 +693,15 @@ public final class Companion: ObservableObject {
             place(answer)
         } catch {
             guard look == reader.looks else { return }
-            reader.onWifi = [:]
-            reader.error = heard(error).sentence
+            // A view disappearing cancels its request. Let the next view
+            // scan immediately instead of showing a connection failure.
+            if Task.isCancelled {
+                reader.onWifi = previous
+                reader.lookedAt = nil
+            } else {
+                reader.onWifi = [:]
+                reader.scanError = heard(error).sentence
+            }
             settle()
         }
     }
@@ -739,6 +778,7 @@ public final class Companion: ObservableObject {
         for found in answer.found {
             places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery, cable: found.via == "cable") } ?? .missing
         }
+        reader.scanError = ""
         reader.onWifi = places
         // A reader found on Wi-Fi is one the Apps place can install on, so
         // what it shows is brought into line now rather than at the next
@@ -814,6 +854,7 @@ public final class Companion: ObservableObject {
             guard apps.key == key else { return }
             apps.catalog = published
         } catch {
+            guard !Task.isCancelled else { return }
             let failure = heard(error)
             if apps.key == key { apps.problem = failure }
         }
@@ -894,7 +935,7 @@ public final class Companion: ObservableObject {
             if store.store != fresh { store.store = fresh }
             store.problem = nil
         } catch {
-            store.problem = heard(error)
+            if !Task.isCancelled { store.problem = heard(error) }
         }
     }
 
@@ -1241,6 +1282,8 @@ public final class Companion: ObservableObject {
 
     public func sendTo(reader name: String) {
         send.reader = name
+        // An app list for a different Kobo must not survive a switch.
+        settle()
     }
 
     /// Lets go of what the server did for Sync, once the place that said
@@ -1270,6 +1313,10 @@ public final class Companion: ObservableObject {
             send.file = sendingElse(problem: "Something is still being sent. \(name) can go when it has finished.")
             return
         }
+        if send.jobFor == .file {
+            send.job = nil
+            send.jobFor = nil
+        }
         let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
         if values?.isDirectory == true {
             send.file = .idle(problem: "\(name) is a folder. Send the files in it one at a time.")
@@ -1283,10 +1330,6 @@ public final class Companion: ObservableObject {
         if !refusal.isEmpty {
             send.file = .idle(problem: refusal)
             return
-        }
-        if send.jobFor == .file {
-            send.job = nil
-            send.jobFor = nil
         }
         send.file = .uploading(name: name, size: size, sent: 0)
         do {
