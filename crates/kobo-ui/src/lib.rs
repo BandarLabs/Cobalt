@@ -2591,7 +2591,12 @@ impl Screen {
         // the whole panel lost its last lines under the foot.
         let bar_over_content = self.auto_hide_top_bar && band == 0;
         if let Some(top_bar) = self.top_bar.as_ref().filter(|_| !bar_over_content) {
-            cursor = layout_top_bar(top_bar, chrome, metrics, band, &mut layout);
+            let address = self
+                .nav_bar
+                .as_ref()
+                .filter(|bar| bar.style == BarStyle::BrowserCompact)
+                .and_then(|_| self.nodes.first());
+            cursor = layout_top_bar(top_bar, chrome, metrics, band, address, &mut layout);
             cursor = cursor.saturating_add(metrics.below_top_bar(prose));
         }
         let content_top = cursor;
@@ -2653,7 +2658,8 @@ impl Screen {
         // same place rather than wherever each block's longest label ended.
         let shared_facts = SharedFactLabel::enter(shared_fact_label(&self.nodes));
         let mut placed: Vec<PlacedFlowNode> = Vec::new();
-        for (position, node) in self.nodes.iter().enumerate() {
+        let first = usize::from(layout.address_bar.is_some());
+        for (position, node) in self.nodes.iter().enumerate().skip(first) {
             if layout.nodes.len() >= MAX_LAYOUT_NODES || cursor >= content_bottom {
                 if self.nodes[position..]
                     .iter()
@@ -2663,7 +2669,7 @@ impl Screen {
                 }
                 break;
             }
-            let previous = position.checked_sub(1).map(|before| &self.nodes[before]);
+            let previous = (position > first).then(|| &self.nodes[position - 1]);
             cursor = cursor.saturating_add(space_before(previous, node, metrics, prose));
             // A splash centres itself in the band it is handed, and the band
             // it is handed is everything that is left. That is right when it
@@ -2752,7 +2758,7 @@ impl Screen {
 
         if let Some(top_bar) = self.top_bar.as_ref().filter(|_| bar_over_content) {
             // Last, so it is drawn over the page and a tap on it is the bar's.
-            layout_top_bar(top_bar, chrome, metrics, band, &mut layout);
+            layout_top_bar(top_bar, chrome, metrics, band, None, &mut layout);
         }
         if let Some(nav_bar) = &self.nav_bar {
             layout_nav_bar(nav_bar, metrics, &mut layout);
@@ -2833,12 +2839,14 @@ impl Screen {
             if !is_enabled_interactive(node.kind) {
                 return true;
             }
-            let bounds =
-                if interaction_uses_panel_bounds(node.kind) || pinned_bottom == Some(node.id) {
-                    panel
-                } else {
-                    content_bounds
-                };
+            let bounds = if interaction_uses_panel_bounds(node.kind)
+                || pinned_bottom == Some(node.id)
+                || layout.address_bar == Some(node.id)
+            {
+                panel
+            } else {
+                content_bounds
+            };
             rect_is_inside(node.rect, bounds)
         });
         // Last, so it is on top of everything -- including the bars, which a
@@ -3552,11 +3560,74 @@ const fn bar_mark_hang(control: i32) -> BarHang {
     }
 }
 
+// Only an explicitly declared, standalone address field can occupy the title.
+// On narrow screens or at large type sizes keep the ordinary full-width field.
+fn layout_address_bar(
+    field: &Node,
+    slot: Rect,
+    metrics: &DisplayMetrics,
+    layout: &mut Layout,
+) -> bool {
+    let Node::Field {
+        id,
+        action,
+        value,
+        placeholder,
+        kind: FieldKind::Address,
+        label: None,
+        hint: None,
+        error: None,
+        clear: None,
+    } = field
+    else {
+        return false;
+    };
+    let height = metrics
+        .touch_target_minimum()
+        .max(FontSize::Body.line_height());
+    let inset = metrics.space(Space::Small);
+    let width = slot.width - height - inset;
+    if height > slot.height || width < 2 * height {
+        return false;
+    }
+    let rect = Rect {
+        y: slot.y + (slot.height - height) / 2,
+        height,
+        ..slot
+    };
+    layout.address_bar = Some(*id);
+    layout.nodes.push(LayoutNode {
+        id: *id,
+        rect,
+        kind: LayoutKind::Field(*action, false),
+        text_lines: Vec::new(),
+    });
+    let empty = value.is_empty();
+    let line = FontSize::Body.line_height();
+    layout.nodes.push(LayoutNode {
+        id: *id,
+        rect: Rect {
+            x: rect.x + height,
+            y: rect.y + (height - line) / 2,
+            width,
+            height: line,
+        },
+        kind: LayoutKind::FieldValue(empty),
+        text_lines: vec![one_line(
+            if empty { placeholder } else { value },
+            width,
+            FontSize::Body,
+        )],
+    });
+    true
+}
+
 fn layout_top_bar(
     top_bar: &TopBar,
     chrome: &Chrome,
     metrics: &DisplayMetrics,
     top: i32,
+    address: Option<&Node>,
     layout: &mut Layout,
 ) -> i32 {
     let margin = metrics.screen_margin();
@@ -3668,25 +3739,33 @@ fn layout_top_bar(
         title_width = title_width.saturating_sub(taken);
     }
 
-    layout.nodes.push(LayoutNode {
-        id: top_bar.id,
-        rect: Rect {
-            x: title_x,
-            y: top + (height - BAR_TITLE.line_height()) / 2,
-            width: max(0, title_width),
-            height: BAR_TITLE.line_height(),
-        },
-        kind: LayoutKind::TopBarTitle,
-        // One line only. A title that wraps is a title that is too long, and
-        // growing the bar to fit it would move every screen's content.
-        //
-        // Ellipsised rather than simply cut. Keeping the first wrapped line
-        // and dropping the rest silently reads as the whole title: a Hacker
-        // News thread titled "US citizen charged after GrapheneOS phone wipes
-        // during airport search" appeared on the panel as "US citizen charged
-        // after", which is a different and much worse sentence.
-        text_lines: vec![one_line(&top_bar.title, title_width, BAR_TITLE)],
-    });
+    let slot = Rect {
+        x: title_x,
+        y: top,
+        width: title_width,
+        height,
+    };
+    if !address.is_some_and(|field| layout_address_bar(field, slot, metrics, layout)) {
+        layout.nodes.push(LayoutNode {
+            id: top_bar.id,
+            rect: Rect {
+                x: title_x,
+                y: top + (height - BAR_TITLE.line_height()) / 2,
+                width: max(0, title_width),
+                height: BAR_TITLE.line_height(),
+            },
+            kind: LayoutKind::TopBarTitle,
+            // One line only. A title that wraps is a title that is too long, and
+            // growing the bar to fit it would move every screen's content.
+            //
+            // Ellipsised rather than simply cut. Keeping the first wrapped line
+            // and dropping the rest silently reads as the whole title: a Hacker
+            // News thread titled "US citizen charged after GrapheneOS phone wipes
+            // during airport search" appeared on the panel as "US citizen charged
+            // after", which is a different and much worse sentence.
+            text_lines: vec![one_line(&top_bar.title, title_width, BAR_TITLE)],
+        });
+    }
 
     layout.nodes.push(LayoutNode {
         id: top_bar.id,
@@ -6631,6 +6710,8 @@ pub struct LayoutNode {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Layout {
+    /// The leading address field, when the browser placed it in the title slot.
+    pub address_bar: Option<NodeId>,
     pub nodes: Vec<LayoutNode>,
     /// The band between the bars, which is what the page-turn zones cover.
     pub content: Rect,
@@ -16667,7 +16748,8 @@ fn validate_content_bounds(
         // A picture that is the page is outside the content box on purpose,
         // so it answers to the panel instead. Off the panel is still off the
         // panel, which is the thing this check exists to catch.
-        let allowed = if matches!(node, Node::Picture { bleed: true, .. }) {
+        let pinned = layout.address_bar == Some(id);
+        let allowed = if pinned || matches!(node, Node::Picture { bleed: true, .. }) {
             panel
         } else {
             layout.content
@@ -16682,7 +16764,8 @@ fn validate_content_bounds(
             .map(|laid_out| laid_out.rect)
             .collect::<Vec<_>>();
         let offscreen_interactive = laid_out.iter().find(|laid_out| {
-            is_enabled_interactive(laid_out.kind) && !rect_is_inside(laid_out.rect, layout.content)
+            is_enabled_interactive(laid_out.kind)
+                && !rect_is_inside(laid_out.rect, if pinned { panel } else { layout.content })
         });
         let expected_interactions = node_enabled_interaction_count(node);
         let visible_interactions = laid_out
@@ -16697,9 +16780,10 @@ fn validate_content_bounds(
             && !matches!(node, Node::Flex { .. });
         let completely_hidden = expects_rect
             && (rects.is_empty()
-                || rects
-                    .iter()
-                    .all(|rect| rect.intersection(layout.content).is_none()));
+                || rects.iter().all(|rect| {
+                    rect.intersection(if pinned { panel } else { layout.content })
+                        .is_none()
+                }));
         if completely_hidden {
             hidden.push(id);
             if expected_interactions > 0 {
@@ -17925,7 +18009,24 @@ fn paint_layout(
             // as a button that has already been pressed.
             // Rounded like the buttons and chips beside it.
             LayoutKind::Field(_, error) => {
-                let radius = metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM);
+                let radius = if layout.address_bar == Some(node.id) {
+                    let side = node.rect.height / 2;
+                    let inset = (node.rect.height - side) / 2;
+                    draw_glyph_icon(
+                        surface,
+                        Glyph::Search,
+                        Rect {
+                            x: node.rect.x + inset,
+                            y: node.rect.y + inset,
+                            width: side,
+                            height: side,
+                        },
+                        clip,
+                    );
+                    node.rect.height / 2
+                } else {
+                    metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM)
+                };
                 if error {
                     fill_rounded_clipped(surface, node.rect, radius, palette.field_error(), clip);
                 }

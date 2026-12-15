@@ -8323,7 +8323,7 @@ fn decode_screen(
     };
     let nav_bar = match reader.u8()? {
         0 => None,
-        style @ (1 | 2 | 3) => {
+        style @ 1..=3 => {
             let style = match style {
                 1 => BarStyle::Navigation,
                 2 => BarStyle::Actions,
