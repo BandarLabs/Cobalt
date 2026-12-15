@@ -244,13 +244,87 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             }
         };
     }
+    // A computer asking the running session to tap, type, describe its
+    // screen or stay awake. Whether it may is the session's to say, from
+    // the owner's switch, so nothing is decided here: this only carries the
+    // line across and the answer back.
+    if arguments.first().map(String::as_str) == Some("--dev") {
+        return run_developer_command(&arguments[1..]);
+    }
     if arguments.len() == 2 && arguments[0] == "--resolve-app" {
         let path = app_store::resolve_launch(Path::new("/mnt/onboard/.adds/cobalt"), &arguments[1])
             .map_err(|error| format!("resolve application: {error}"))?;
         println!("path={}", path.display());
         return Ok(());
     }
-    Err("usage: kobod [--sim-socket PATH --frame PATH] [--present APP] [--fetch URL BYTES] [--update-now] [--key-test SECONDS] [--app-link status|unpair] [--syncthing] [--tailscale] [--apps installed|available|install APP|remove APP] [--resolve-app APP] [--beta-store identity|status APP|catalog-digest|refresh|install APP|uninstall APP]".into())
+    Err("usage: kobod [--sim-socket PATH --frame PATH] [--present APP] [--fetch URL BYTES] [--update-now] [--key-test SECONDS] [--app-link status|unpair] [--syncthing] [--tailscale] [--apps installed|available|install APP|remove APP] [--resolve-app APP] [--dev tap X,Y|swipe X1,Y1 X2,Y2 [MILLIS]|key KEY...|screen|awake SECONDS] [--beta-store identity|status APP|catalog-digest|refresh|install APP|uninstall APP]".into())
+}
+
+/// Carries one developer command to the running session and prints what it
+/// said.
+fn run_developer_command(words: &[String]) -> Result<(), Box<dyn Error>> {
+    #[cfg(unix)]
+    {
+        let said = developer_command(words, Path::new(kobod::developer::SOCKET))?;
+        if !said.is_empty() {
+            println!("{said}");
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = words;
+        Err("a reader is driven on the reader, not on this computer".into())
+    }
+}
+
+/// How long the asking side waits for an answer. A command may wait behind
+/// one swipe already under way and then on the loop, each for five seconds,
+/// so this is longer than both together.
+#[cfg(unix)]
+const DEVELOPER_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Sends one developer command to the running session and returns what it
+/// said, which for most commands is nothing.
+///
+/// The error is the session's own sentence when it refused, so developer
+/// mode being off reads the same here as it does anywhere else, and a
+/// sentence about the connection when there was no session to ask.
+#[cfg(unix)]
+fn developer_command(words: &[String], socket: &Path) -> Result<String, String> {
+    use std::io::{ErrorKind, Read};
+    if words.is_empty() {
+        return Err(
+            "--dev takes a command: tap X,Y, swipe X1,Y1 X2,Y2 [MILLIS], key KEY..., screen or \
+             awake SECONDS"
+                .to_owned(),
+        );
+    }
+    // The session reads one line, so anything that would end the line early
+    // is refused here rather than sent as half a command.
+    if words.iter().any(|word| word.chars().any(char::is_control)) {
+        return Err("A command is plain words on one line.".to_owned());
+    }
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(socket).map_err(|error| match error.kind() {
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
+                "Cobalt is not running on this reader, so there is nothing to drive. Open \
+                 Cobalt and try again."
+                    .to_owned()
+            }
+            ErrorKind::PermissionDenied => "Only root may drive the reader.".to_owned(),
+            _ => format!("Cobalt could not be reached: {error}"),
+        })?;
+    let _ = stream.set_read_timeout(Some(DEVELOPER_ANSWER_WAIT));
+    let _ = stream.set_write_timeout(Some(DEVELOPER_ANSWER_WAIT));
+    stream
+        .write_all(format!("{}\n", words.join(" ")).as_bytes())
+        .map_err(|error| format!("The command could not be sent: {error}"))?;
+    let mut answer = String::new();
+    stream
+        .read_to_string(&mut answer)
+        .map_err(|error| format!("Cobalt did not answer: {error}"))?;
+    kobod::developer::read_answer(&answer)
 }
 
 /// A narrow device-side surface for the host acceptance harness.
@@ -1484,6 +1558,108 @@ fn update_now(
 
 #[cfg(test)]
 mod tests {
+
+    /// A stand-in for the session's end of the developer socket, answering
+    /// each connection in turn with the next of `answers` and returning the
+    /// lines it was sent.
+    #[cfg(unix)]
+    fn developer_session(
+        socket: &std::path::Path,
+        answers: &'static [&'static str],
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        use std::io::{BufRead, Write};
+        let listener = std::os::unix::net::UnixListener::bind(socket).expect("a socket");
+        std::thread::spawn(move || {
+            answers
+                .iter()
+                .map(|answer| {
+                    let (mut stream, _) = listener.accept().expect("a connection");
+                    let mut line = String::new();
+                    std::io::BufReader::new(&stream)
+                        .read_line(&mut line)
+                        .expect("a command");
+                    stream.write_all(answer.as_bytes()).expect("an answer");
+                    line
+                })
+                .collect()
+        })
+    }
+
+    #[cfg(unix)]
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_owned).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_developer_command_is_sent_as_one_line_and_its_answer_is_what_comes_back() {
+        let folder = std::env::temp_dir().join(format!("cdev-ask-{}", std::process::id()));
+        let _ignored = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a scratch folder");
+        let socket = folder.join("d.sock");
+        let session = developer_session(
+            &socket,
+            &[
+                "ok\n",
+                "ok screen 7 of todo, panel 1072 by 1448\nButton 1,2,3,4 41 Open\n.\n",
+                "error Developer mode is off. Turn it on in Settings, About.\n",
+                "ok screen 7 of todo, panel 1072 by 1448\nButton 1,2",
+            ],
+        );
+        assert_eq!(
+            super::developer_command(&words("tap 10,20"), &socket),
+            Ok(String::new())
+        );
+        assert_eq!(
+            super::developer_command(&words("screen"), &socket),
+            Ok("screen 7 of todo, panel 1072 by 1448\nButton 1,2,3,4 41 Open".to_owned())
+        );
+        assert_eq!(
+            super::developer_command(&words("key a b"), &socket),
+            Err("Developer mode is off. Turn it on in Settings, About.".to_owned())
+        );
+        // A session that went away half way through an answer has not
+        // answered, however much of one arrived.
+        assert_eq!(
+            super::developer_command(&words("screen"), &socket),
+            Err("The reader's answer was cut short.".to_owned())
+        );
+        assert_eq!(
+            session.join().expect("the session"),
+            ["tap 10,20\n", "screen\n", "key a b\n", "screen\n"]
+        );
+        let _ignored = std::fs::remove_dir_all(folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_developer_command_with_no_session_to_hear_it_says_cobalt_is_not_running() {
+        let folder = std::env::temp_dir().join(format!("cdev-none-{}", std::process::id()));
+        let _ignored = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a scratch folder");
+        let socket = folder.join("d.sock");
+        let not_running = "Cobalt is not running on this reader, so there is nothing to drive. \
+                           Open Cobalt and try again.";
+        assert_eq!(
+            super::developer_command(&words("screen"), &socket),
+            Err(not_running.to_owned())
+        );
+        // What a session that ended leaves behind: the name, with nobody
+        // listening on it.
+        drop(std::os::unix::net::UnixListener::bind(&socket).expect("a socket"));
+        assert_eq!(
+            super::developer_command(&words("screen"), &socket),
+            Err(not_running.to_owned())
+        );
+        assert!(super::developer_command(&[], &socket)
+            .unwrap_err()
+            .starts_with("--dev takes a command"));
+        assert_eq!(
+            super::developer_command(&["key".to_owned(), "a\nscreen".to_owned()], &socket),
+            Err("A command is plain words on one line.".to_owned())
+        );
+        let _ignored = std::fs::remove_dir_all(folder);
+    }
 
     fn update_root(name: &str) -> std::path::PathBuf {
         let root =

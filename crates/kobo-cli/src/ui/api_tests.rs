@@ -703,9 +703,10 @@ fn an_install_says_where_it_has_got_to_and_other_jobs_say_nothing_of_the_kind() 
     assert!(removal.get("setup").is_none(), "{removal}");
 }
 
-/// The window asks where the saved readers are on Wi-Fi and is told each
-/// one's address now, the one it moved from, and its battery, or that it
-/// was not found, beside the saved list, and never a serial.
+/// The window asks where the saved readers are and is told each one's
+/// address now, the one it moved from, and its battery, or that it is on
+/// the cable, or that it was not found, beside the saved list, and never a
+/// serial.
 #[test]
 fn saved_readers_are_looked_for_on_wifi_by_name() {
     let (mut machine, desk) = make_desk("find-saved");
@@ -726,6 +727,12 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
                 moved_from: None,
                 battery: None,
             },
+            crate::readers::Located {
+                nickname: "desk".into(),
+                address: Some("usb-desk".into()),
+                moved_from: None,
+                battery: None,
+            },
         ]
     });
     let running = Running::start(machine, Limits::default(), quick());
@@ -738,10 +745,18 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
         reply.json()["found"],
         json!([
             {
-                "name": "kobo", "address": "192.168.1.23", "moved_from": "192.168.1.11",
+                "name": "kobo", "address": "192.168.1.23", "via": "wifi",
+                "moved_from": "192.168.1.11",
                 "battery": { "percent": 64, "charging": false },
             },
-            { "name": "kitchen", "address": null, "moved_from": null, "battery": null },
+            {
+                "name": "kitchen", "address": null, "via": null, "moved_from": null,
+                "battery": null,
+            },
+            {
+                "name": "desk", "address": "cable", "via": "cable", "moved_from": null,
+                "battery": null,
+            },
         ])
     );
     assert_eq!(

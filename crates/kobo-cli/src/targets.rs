@@ -131,7 +131,8 @@ pub fn not_answering(name: Option<&str>, waited: bool) -> String {
         (None, false) => "No reader is answering.".to_owned(),
     };
     crate::console::target(format!(
-        "{silence} Wake it (press power), check Wi-Fi in Cobalt Settings, and run this again."
+        "{silence} Wake it (press power) and check Wi-Fi in Cobalt Settings, or plug it into \
+         this computer, and run this again."
     ))
 }
 
@@ -243,19 +244,71 @@ impl TargetArgs {
 /// the one that was named. A reader that does not answer is given a minute to
 /// be woken, with the step that wakes it, before the miss becomes an error.
 pub fn resolve_nickname(name: &str) -> Result<String, String> {
+    if let Some(answer) = on_the_cable(name, Network::Ask) {
+        return Ok(answer.address);
+    }
     let path = crate::readers::store_path();
     let mut store = crate::readers::Store::load(&path)?;
-    let address = crate::readers::resolve_saved(
+    // Something answered at a saved address, which is why the cable was
+    // not used above, and it may turn out not to be the reader: a lease
+    // that has changed hands. The cable is tried again once that is known
+    // and before anybody is asked to wake a reader that is plugged in.
+    let on_cable = std::cell::RefCell::new(None);
+    let resolved = crate::readers::resolve_saved(
         &mut store,
         name,
         probe_if_answering,
         sweep_serials,
-        wake_pause(Some(name)),
-    )?;
-    // A re-identified address is worth keeping; a store that cannot be
-    // written never blocks a reader that was just found.
-    let _ = store.save(&path);
+        cable_before_waking(
+            &on_cable,
+            || on_the_cable(name, Network::Tried),
+            wake_pause(Some(name)),
+        ),
+    );
+    if let Some(answer) = on_cable.into_inner() {
+        return Ok(answer.address);
+    }
+    let address = resolved?;
+    // A re-identified address is worth keeping. It is added to the store
+    // as it is now, not written back with this look's older copy of it.
+    keep_found(&path, &store, name, &address);
     Ok(address)
+}
+
+/// A pause for [`crate::readers::resolve_saved`] that tries the cable once,
+/// the first time the network has come up empty, and only waits for the
+/// reader to be woken when it is not there either. A reader found on the
+/// cable is left in `found` and ends the waiting.
+fn cable_before_waking<'a>(
+    found: &'a std::cell::RefCell<Option<Answer>>,
+    mut cable: impl FnMut() -> Option<Answer> + 'a,
+    mut wait: impl FnMut() -> bool + 'a,
+) -> impl FnMut() -> bool + 'a {
+    let mut tried = false;
+    move || {
+        if !tried {
+            tried = true;
+            if let Some(answer) = cable() {
+                *found.borrow_mut() = Some(answer);
+                return false;
+            }
+        }
+        wait()
+    }
+}
+
+/// Keeps where the reader this look knew as `name` was found, by its serial,
+/// so a reader renamed while the look was out keeps both its new name and
+/// its new address.
+fn keep_found(
+    path: &std::path::Path,
+    looked_in: &crate::readers::Store,
+    name: &str,
+    address: &str,
+) {
+    if let Some(reader) = looked_in.find(name) {
+        crate::readers::keep_address(path, &reader.serial, address);
+    }
 }
 
 /// [`resolve_nickname`] for when nobody is there to wake the reader and
@@ -287,6 +340,58 @@ pub struct Answer {
 /// [`resolve_nickname_now`], keeping the battery the login that read the
 /// serial also read.
 pub fn look_now(name: &str) -> Result<Answer, String> {
+    if let Some(answer) = on_the_cable(name, Network::Ask) {
+        return Ok(answer);
+    }
+    // Whatever answered at its addresses was not the reader. The cable is
+    // still a way to it.
+    look_on_the_network(name).or_else(|error| on_the_cable(name, Network::Tried).ok_or(error))
+}
+
+/// Whether the network still has to be asked before the cable is used.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Network {
+    Ask,
+    Tried,
+}
+
+/// A saved reader that is plugged into this computer and is not answering
+/// on a network, at its host on the cable.
+///
+/// The network comes first for a reader that is on both. It is the way
+/// every command has always gone, and an update that restarts Cobalt takes
+/// the cable link down with it for a few seconds where Wi-Fi stays up. But
+/// it is asked once and quickly: with a cable in there is somewhere else to
+/// go, so a radio dozing through the first knock is not waited for.
+///
+/// The reader on the line proves itself by its kept host key, so a line
+/// that is some other device, or a reader this computer has no key for, is
+/// simply not an answer.
+fn on_the_cable(name: &str, network: Network) -> Option<Answer> {
+    let store = crate::readers::Store::load(&crate::readers::store_path()).ok()?;
+    let reader = store.find(name)?;
+    crate::cable::line_of(&reader.serial)?;
+    if network == Network::Ask
+        && !crate::connect::answering_at_once(&reader.addresses, crate::connect::PROBE_TIMEOUT)
+            .is_empty()
+    {
+        return None;
+    }
+    let address = crate::cable::host_in(&store, &reader.serial)?;
+    // The host was made for this reader, and what answers there has to say
+    // this reader's serial. It is asked here as well as where the host is
+    // read back, because this is the one place that still knows which
+    // reader was named.
+    let identity =
+        crate::identify_device(&address).filter(|identity| identity.serial == reader.serial)?;
+    Some(Answer {
+        address,
+        battery: identity.battery,
+    })
+}
+
+/// [`look_now`] over the networks the reader has been on.
+fn look_on_the_network(name: &str) -> Result<Answer, String> {
     use crate::connect::{knock_all, local_subnet, sweep_once, PROBE_TIMEOUT};
     let path = crate::readers::store_path();
     let mut store = crate::readers::Store::load(&path)?;
@@ -332,7 +437,7 @@ pub fn look_now(name: &str) -> Result<Answer, String> {
         },
         || false,
     )?;
-    let _ = store.save(&path);
+    keep_found(&path, &store, name, &address);
     let battery = battery_at(&seen.borrow(), &address);
     Ok(Answer { address, battery })
 }
@@ -549,6 +654,12 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
         ..ReaderCommand::receives("wait", &[])
     },
     ReaderCommand::receives("record", &[]),
+    // Only with a verb that drives a reader. Bare, or with an address, `dev`
+    // is the simulator on this computer and has no reader to name.
+    ReaderCommand::receives(
+        "dev",
+        &["tap", "swipe", "key", "screen", "awake", "grab", "record"],
+    ),
     ReaderCommand {
         defaults: false,
         ..ReaderCommand::receives("shot", &[])
@@ -683,6 +794,7 @@ pub fn with_reader(
         if entry.flags == Flags::Reader {
             return Ok(arguments.to_vec());
         }
+        one_target(considered)?;
         let Some(name) = after.get(position + 1) else {
             return Err(crate::console::usage("--reader takes a name"));
         };
@@ -711,11 +823,46 @@ pub fn with_reader(
         }
         (DefaultReader::Nickname(name), Flags::Device | Flags::Leading) => {
             let address = resolve(&name)?;
-            said(format!("Using your saved reader \"{name}\" at {address}."));
+            said(format!(
+                "Using your saved reader \"{name}\" {}.",
+                crate::cable::place(&address)
+            ));
             ["--device".to_owned(), address]
         }
     };
     Ok(placed(entry, head, after.to_vec(), target))
+}
+
+/// Words that each choose, on their own, where a command goes.
+const CHOOSES_A_TARGET: &[&str] = &[
+    "--reader",
+    "--device",
+    "-s",
+    "--sim",
+    "--volume",
+    "--kobo-root",
+];
+
+/// Refuses a line that names where it goes more than once.
+///
+/// `--reader NAME` is turned into `--device ADDRESS` and added to the line,
+/// and parsers differ in which of two `--device` flags they keep: one asks
+/// the first, another the last. A command that checks one reader and then
+/// acts on another is worse than one that refuses, so two targets, the same
+/// or different, are refused before anything is asked of either.
+fn one_target(words: &[String]) -> Result<(), String> {
+    let chosen: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|word| CHOOSES_A_TARGET.contains(word))
+        .collect();
+    if chosen.len() > 1 {
+        return Err(crate::console::usage(format!(
+            "{} each say where this goes. Name one reader.",
+            chosen.join(" and ")
+        )));
+    }
+    Ok(())
 }
 
 /// The command words, the rest and the target, in the order the command's
@@ -744,6 +891,85 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    fn one_saved_reader() -> crate::readers::Store {
+        crate::readers::Store {
+            readers: vec![crate::readers::SavedReader {
+                nickname: "clara".to_owned(),
+                serial: "N418000000001".to_owned(),
+                addresses: vec!["192.168.1.23".to_owned()],
+                paired: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_reader_whose_lease_went_to_a_stranger_is_reached_on_the_cable_before_anyone_is_asked_to_wake_it(
+    ) {
+        let mut store = one_saved_reader();
+        let on_cable = std::cell::RefCell::new(None);
+        let waits = std::cell::Cell::new(0);
+        let resolved = crate::readers::resolve_saved(
+            &mut store,
+            "clara",
+            // Something answers at the saved address and is another reader.
+            |_| Some("N999999999999".to_owned()),
+            Vec::new,
+            cable_before_waking(
+                &on_cable,
+                || {
+                    Some(Answer {
+                        address: "usb-clara".to_owned(),
+                        battery: None,
+                    })
+                },
+                || {
+                    waits.set(waits.get() + 1);
+                    true
+                },
+            ),
+        );
+        assert!(resolved.is_err(), "the network had no such reader");
+        assert_eq!(
+            on_cable
+                .into_inner()
+                .map(|answer| answer.address)
+                .as_deref(),
+            Some("usb-clara")
+        );
+        assert_eq!(
+            waits.get(),
+            0,
+            "nobody was asked to wake a plugged-in reader"
+        );
+    }
+
+    #[test]
+    fn a_reader_that_is_not_on_the_cable_either_is_waited_for_and_the_cable_is_asked_once() {
+        let mut store = one_saved_reader();
+        let on_cable = std::cell::RefCell::new(None);
+        let (asked, waits) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let resolved = crate::readers::resolve_saved(
+            &mut store,
+            "clara",
+            |_| None,
+            Vec::new,
+            cable_before_waking(
+                &on_cable,
+                || {
+                    asked.set(asked.get() + 1);
+                    None
+                },
+                || {
+                    waits.set(waits.get() + 1);
+                    waits.get() < 3
+                },
+            ),
+        );
+        assert!(resolved.is_err());
+        assert!(on_cable.into_inner().is_none());
+        assert_eq!((asked.get(), waits.get()), (1, 3));
     }
 
     #[test]
@@ -881,6 +1107,34 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_name_beside_another_target_is_refused_before_it_is_looked_up() {
+        for line in [
+            "dev grab --device 192.0.2.1 --reader study",
+            "dev record --reader study --device 192.0.2.1",
+            "frame push p --reader study --sim",
+            "frame push p --reader study --reader clara",
+        ] {
+            let looked_up = std::cell::Cell::new(false);
+            let error = with_reader(
+                &words(line),
+                default_or_why(None, &["study"]),
+                |_| {
+                    looked_up.set(true);
+                    Ok("192.0.2.2".to_owned())
+                },
+                |_| {},
+            )
+            .expect_err(line);
+            assert_eq!(console::category_of(&error), console::EXIT_USAGE, "{line}");
+            assert!(
+                console::display(&error).contains("Name one reader."),
+                "{error}"
+            );
+            assert!(!looked_up.get(), "{line}");
+        }
+    }
+
+    #[test]
     fn frame_plan_and_restore_go_to_the_saved_reader_like_push_does() {
         let (plan, _) = filled("frame plan photos");
         assert_eq!(
@@ -892,6 +1146,48 @@ mod tests {
             restore.unwrap(),
             words("frame restore --device addr-of-clara")
         );
+    }
+
+    #[test]
+    fn dev_goes_to_the_saved_reader_only_with_a_verb_that_drives_one() {
+        for (line, sent) in [
+            ("dev tap 536,724", "dev tap 536,724 --device addr-of-clara"),
+            (
+                "dev key h i enter",
+                "dev key h i enter --device addr-of-clara",
+            ),
+            ("dev screen", "dev screen --device addr-of-clara"),
+            // Where the picture is saved says nothing about which reader.
+            (
+                "dev grab --out about.png",
+                "dev grab --out about.png --device addr-of-clara",
+            ),
+            (
+                "dev record --seconds 10",
+                "dev record --seconds 10 --device addr-of-clara",
+            ),
+        ] {
+            let (line, _) = filled(line);
+            assert_eq!(line.unwrap(), words(sent));
+        }
+        // The simulator's forms have no reader to name, and one that is
+        // named or asked about is left as it was typed.
+        for line in [
+            "dev",
+            "dev 127.0.0.1:8790",
+            "dev --builtin",
+            "dev --runtime --apps todo",
+            "dev tap 536,724 --device 10.0.0.2",
+            "dev tap --help",
+        ] {
+            let kept = with_reader(
+                &words(line),
+                default_or_why(None, &[]),
+                |_| Err("nothing to look up".to_owned()),
+                |_| {},
+            );
+            assert_eq!(kept.unwrap(), words(line), "{line}");
+        }
     }
 
     #[test]

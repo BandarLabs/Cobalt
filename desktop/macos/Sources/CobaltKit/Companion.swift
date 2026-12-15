@@ -36,20 +36,32 @@ public struct ReaderDesk: Equatable, Sendable {
     public var onWifi: [String: WifiPlace] = [:]
     /// When the saved readers were last looked for.
     public var lookedAt: Date?
+    /// How many looks nobody asked for have come back in a row with a saved
+    /// reader still missing. Each one lengthens the wait before the next.
+    public var quietLooks = 0
+    /// A look nobody asked for is out and has not answered.
+    public var lookingQuietly = false
+    /// How many looks have set out, asked for or not. An answer is taken
+    /// only from the look that is still the newest when it comes back: one
+    /// that set out before another was asked for describes an earlier
+    /// moment, however late it arrives.
+    public var looks = 0
     /// What each saved reader last said about keeping Wi-Fi on, by name.
     public var wifi: [String: WifiSetting] = [:]
     /// A change to that setting has been asked for and not yet answered.
     public var wifiChanging = false
 }
 
-/// Where a saved reader stands on Wi-Fi.
+/// Where a saved reader stands, on Wi-Fi or on its cable.
 public enum WifiPlace: Equatable, Sendable {
     case looking
     /// It answered at this address, with its battery as it was then. The
     /// battery is kept here and nowhere else, so looking again clears it
     /// with the address and a reading is never shown after the look it
-    /// came from.
-    case at(String, battery: Battery? = nil)
+    /// came from. `cable` says it answered down the cable it is plugged in
+    /// by and not over Wi-Fi. Everything that needs a reader to be there
+    /// works the same either way, so only what is said about it differs.
+    case at(String, battery: Battery? = nil, cable: Bool = false)
     case missing
 }
 
@@ -618,21 +630,98 @@ public final class Companion: ObservableObject {
         if reader.onWifi.values.contains(.looking) { return }
         if !again, let last = reader.lookedAt, now().timeIntervalSince(last) < 60 { return }
         reader.lookedAt = now()
+        // The owner asking is a fresh start for the looks made unasked.
+        if again { reader.quietLooks = 0 }
         for link in saved where reader.onWifi[link.name] == nil || again {
             reader.onWifi[link.name] = .looking
         }
+        reader.looks += 1
+        let look = reader.looks
         do {
             let answer = try await client.findSavedReaders()
-            state?.saved = answer.saved
-            var places: [String: WifiPlace] = [:]
-            for found in answer.found {
-                places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery) } ?? .missing
-            }
-            reader.onWifi = places
+            guard look == reader.looks else { return }
+            place(answer)
         } catch {
+            guard look == reader.looks else { return }
             reader.onWifi = [:]
             reader.error = heard(error).sentence
+            settle()
         }
+    }
+
+    /// Looks again, unasked, for saved readers that did not answer.
+    ///
+    /// A reader asleep when the place opened wakes later, and nothing told
+    /// the window: its row said it was not found until the owner pressed
+    /// Scan for Devices, with the reader awake beside them. The app calls
+    /// this every few seconds while it is in front, and with `atOnce` when
+    /// it comes to the front, which is when the owner has likely just woken
+    /// the reader.
+    ///
+    /// It asks only after the place has looked once, while nothing is
+    /// plugged in and a saved reader is not known to be on Wi-Fi. Each look
+    /// that leaves one missing lengthens the wait before the next, up to a
+    /// minute, so a reader left in a drawer costs little. Nobody asked for
+    /// this look, so no row turns to looking while it is out, and one that
+    /// fails leaves the rows as they were and puts nothing in the place's
+    /// error, which is for things the owner asked for.
+    public func lookForMissingReaders(atOnce: Bool = false) async {
+        guard link == .connected, let client, chosen == .none else { return }
+        guard let last = reader.lookedAt, !reader.lookingQuietly else { return }
+        guard !reader.onWifi.values.contains(.looking), savedReaderIsMissing else { return }
+        if atOnce { reader.quietLooks = 0 }
+        let wait = atOnce ? Self.quietLookFloor : Self.quietLookWait(after: reader.quietLooks)
+        guard now().timeIntervalSince(last) >= wait else { return }
+        reader.lookedAt = now()
+        reader.lookingQuietly = true
+        defer { reader.lookingQuietly = false }
+        reader.looks += 1
+        let look = reader.looks
+        let answer = try? await client.findSavedReaders()
+        // The owner may have pressed Scan for Devices while this was out,
+        // and their look may already be back. It shows its own rows and
+        // brings its own answer, which is the newer one whichever of the
+        // two arrives last. So this look leaves the rows alone, and the
+        // waits between unasked looks too, which the owner's look reset.
+        guard look == reader.looks else { return }
+        // The look made on coming to the front stands where the place's own
+        // look stood: the first wait after it is the shortest one.
+        guard let answer else {
+            reader.quietLooks = atOnce ? 0 : reader.quietLooks + 1
+            return
+        }
+        place(answer)
+        reader.quietLooks = savedReaderIsMissing && !atOnce ? reader.quietLooks + 1 : 0
+    }
+
+    /// The shortest time between two looks, however they were asked for
+    /// short of Scan for Devices. Coming to the front twice in a moment is
+    /// one look.
+    static let quietLookFloor: TimeInterval = 5
+
+    /// How long to wait before the next unasked look, after this many in a
+    /// row left a reader missing: ten seconds, doubling to a minute.
+    static func quietLookWait(after looks: Int) -> TimeInterval {
+        min(60, 10 * pow(2, Double(min(max(looks, 0), 6))))
+    }
+
+    /// A saved reader is not known to be on Wi-Fi: it did not answer, or
+    /// the look that would have said failed.
+    private var savedReaderIsMissing: Bool {
+        saved.contains { link in
+            if case .at = reader.onWifi[link.name] { return false }
+            return true
+        }
+    }
+
+    /// Takes what a look for the saved readers came back with.
+    private func place(_ answer: FoundAnswer) {
+        state?.saved = answer.saved
+        var places: [String: WifiPlace] = [:]
+        for found in answer.found {
+            places[found.name] = found.address.map { WifiPlace.at($0, battery: found.battery, cable: found.via == "cable") } ?? .missing
+        }
+        reader.onWifi = places
         // A reader found on Wi-Fi is one the Apps place can install on, so
         // what it shows is brought into line now rather than at the next
         // reading of the state.

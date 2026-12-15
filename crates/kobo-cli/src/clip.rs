@@ -704,6 +704,7 @@ fn sync(arguments: &[String]) -> Result<(), String> {
 /// this computer saved and to no other Kobo on the network.
 fn saved_reader_proven(host: &str, serial: Option<&str>) -> Result<(), String> {
     let path = super::readers::store_path();
+    let _held = super::readers::changing();
     let mut store = super::readers::Store::load(&path).unwrap_or_default();
     match serial {
         Some(serial) if store.readers.iter().any(|reader| reader.serial == serial) => {
