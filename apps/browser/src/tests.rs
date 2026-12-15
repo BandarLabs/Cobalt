@@ -3322,6 +3322,33 @@ fn native_reader_retires_stored_scroll_offsets() {
 }
 
 #[test]
+fn pinching_a_native_page_zooms_without_opening_the_link_or_menu() {
+    let mut r = runner(TextScale::Default);
+    r.action(action_id("page-view"));
+    let m = r.context().metrics();
+    for (zoom_in, expected) in [(true, 125), (false, 100)] {
+        let layout = r
+            .app()
+            .screen(&m)
+            .build()
+            .layout_with(&m, &Chrome::measuring(true));
+        let pinch = layout
+            .hit_pinch(m.width / 2, m.height / 2, zoom_in)
+            .unwrap();
+        r.action(pinch);
+        assert_eq!(r.app().zoom, expected);
+        assert!(!r.app().zoom_panel);
+    }
+    r.action(action_id("browser-more"));
+    let layout = r
+        .app()
+        .screen(&m)
+        .build()
+        .layout_with(&m, &Chrome::measuring(true));
+    assert_eq!(layout.hit_pinch(m.width / 2, m.height / 2, true), None);
+}
+
+#[test]
 fn zoom_controls_live_in_a_deliberate_panel_not_the_browsing_row() {
     let mut r = runner(TextScale::Default);
     r.action(action_id("page-view"));

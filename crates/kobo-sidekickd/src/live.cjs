@@ -42,8 +42,22 @@ function editable(field) {
   );
 }
 
+// A wheel event zooms Maps but scrolls an ordinary document. Let Chrome
+// reflow those documents at the new scale, keeping the focus point in view.
+function zoomDocument(x, y, zoomIn) {
+  const root = document.documentElement;
+  const before = Number(getComputedStyle(root).zoom) || 1;
+  const after = Math.max(0.75, Math.min(2, before + (zoomIn ? 0.25 : -0.25)));
+  const ratio = after / before;
+  const left = (scrollX + x) * ratio - x;
+  const top = (scrollY + y) * ratio - y;
+  root.style.zoom = String(after);
+  scrollTo({ left, top, behavior: "instant" });
+}
+
 async function liveTab(child, start, commands) {
   const target = validateStart(start);
+  const isMap = target.hostname === "www.google.com" && target.pathname.startsWith("/maps");
   const session = randomBytes(16).toString("hex");
   const w = start.width,
     h = start.height;
@@ -99,9 +113,12 @@ async function liveTab(child, start, commands) {
     )
       throw Error("stale document");
     const { op } = r;
-    if (op === "tap" || op === "pan") {
+    const anchored = r.x !== undefined || r.y !== undefined;
+    if (op === "tap" || op === "pan" || anchored) {
       if (![r.x, r.y].every(Number.isInteger) || r.x < 0 || r.y < 0 || r.x >= w || r.y >= h)
         throw Error("point");
+    }
+    if (op === "tap" || op === "pan") {
       const x = r.x / 2,
         y = r.y / 2;
       await mouse("mouseMoved", x, y);
@@ -148,7 +165,13 @@ async function liveTab(child, start, commands) {
         deltaY: (op === "up" ? -1 : 1) * Math.floor(h * 0.42),
       });
     } else if (op === "in" || op === "out") {
-      await mouse("mouseWheel", w / 4, h / 4, { deltaX: 0, deltaY: op === "in" ? -120 : 120 });
+      const x = anchored ? r.x / 2 : w / 4,
+        y = anchored ? r.y / 2 : h / 4;
+      if (isMap) {
+        await mouse("mouseWheel", x, y, { deltaX: 0, deltaY: op === "in" ? -120 : 120 });
+      } else {
+        await current.evaluate(`(${zoomDocument.toString()})(${x}, ${y}, ${op === "in"})`);
+      }
     } else if (op === "back" || op === "forward") {
       const { currentIndex, entries } = await tab("Page.getNavigationHistory");
       const entry = entries[currentIndex + (op === "back" ? -1 : 1)];
@@ -161,7 +184,6 @@ async function liveTab(child, start, commands) {
   async function frame(op) {
     // Capture after input has settled. A dynamic site may also be refreshed
     // manually without repeating the action that initiated the update.
-    const isMap = target.hostname === "www.google.com" && target.pathname.startsWith("/maps");
     await pause(
       op === "start"
         ? isMap

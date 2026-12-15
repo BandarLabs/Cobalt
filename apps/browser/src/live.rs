@@ -273,6 +273,16 @@ impl Session {
             self.pan = !self.pan;
             return Some(());
         }
+        if let Some((x, y, zoom_in)) = a.picture_pinch() {
+            if x < self.size.0 && y < self.size.1 {
+                return self.send(
+                    ctx,
+                    if zoom_in { "in" } else { "out" },
+                    ObjectBuilder::new().set("x", x).set("y", y),
+                );
+            }
+            return Some(());
+        }
         if let Some((x, y)) = a.picture_point() {
             if x < self.size.0 && y < self.size.1 {
                 return self.send(
@@ -401,6 +411,13 @@ mod tests {
             .build()
             .layout_with(&metrics, &Chrome::measuring(true));
         let rect = layout.rect_of_action(ActionId::PICTURE_POINT).unwrap();
+        for zoom_in in [true, false] {
+            let pinch = layout.hit_pinch(763, rect.y + 314, zoom_in).unwrap();
+            assert_eq!(pinch.picture_pinch(), Some((763, 314, zoom_in)));
+            assert_eq!(pinch.picture_point(), None);
+            assert_eq!(layout.hit_pinch(763, rect.y - 1, zoom_in), None);
+            assert_eq!(layout.hit_pinch(763, rect.y + rect.height, zoom_in), None);
+        }
         assert_eq!(rect.x, 0);
         assert_eq!(rect.width, metrics.width);
         assert_eq!(

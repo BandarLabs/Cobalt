@@ -1280,6 +1280,16 @@ fn a_held_finger_reaches_the_hold_and_a_quick_one_turns_the_page() {
         action_for(touch, Some(&screen), &chrome, false),
         Some(ActionId(12))
     );
+    // Releasing two fingers must never fall through to a page turn or hold.
+    if let TouchEvent::Up { x, y } = touch {
+        let pinch = TouchEvent::Pinch {
+            x,
+            y,
+            zoom_in: true,
+        };
+        assert_eq!(action_for(pinch, Some(&screen), &chrome, false), None);
+        assert_eq!(action_for(pinch, Some(&screen), &chrome, true), None);
+    }
     // A screen that asked for no hold must still turn its pages, however
     // long the finger rested.
     let no_hold = Screen::new(1, Vec::new()).with_page_turns(ActionId(11), ActionId(12));

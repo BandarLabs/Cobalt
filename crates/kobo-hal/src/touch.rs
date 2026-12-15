@@ -24,9 +24,15 @@ impl InputEvent32 {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TouchEvent {
-    /// The event stream lost part of a gesture. Clear press/hold feedback;
+    /// The gesture was ambiguous or the event stream lost part of it. Clear press/hold feedback;
     /// never interpret this as a release or activate a control.
     Cancel,
+    /// One zoom step at the initial midpoint, after both fingers lift.
+    Pinch {
+        x: u32,
+        y: u32,
+        zoom_in: bool,
+    },
     Down {
         x: u32,
         y: u32,
@@ -149,6 +155,8 @@ struct Frame {
     pending_y: Option<i32>,
     /// The first complete contact in the frame, which is the one followed.
     first: Option<(i32, i32)>,
+    second: Option<(i32, i32)>,
+    contacts: u8,
     /// A `SYN_MT_REPORT` arrived.
     separator: bool,
     /// Any multi-touch axis arrived, including ones this decoder ignores.
@@ -167,9 +175,18 @@ impl Frame {
         self.separator && !self.multitouch_data
     }
 
+    fn add(&mut self, point: (i32, i32)) {
+        self.contacts = self.contacts.saturating_add(1);
+        match self.contacts {
+            1 => self.first = Some(point),
+            2 => self.second = Some(point),
+            _ => {}
+        }
+    }
+
     fn close_contact(&mut self) {
-        if let (None, Some(x), Some(y)) = (self.first, self.pending_x, self.pending_y) {
-            self.first = Some((x, y));
+        if let (Some(x), Some(y)) = (self.pending_x, self.pending_y) {
+            self.add((x, y));
         }
         self.pending_x = None;
         self.pending_y = None;
@@ -190,6 +207,49 @@ struct Untracked {
     next_id: i32,
 }
 
+/// E-ink only needs the final scale change. Keep the initial midpoint and
+/// the last two-finger span. Contact order can change between reports.
+#[derive(Clone, Debug, Default)]
+struct Pinch {
+    start: u32,
+    span: u32,
+    centre: (u32, u32),
+    invalid: bool,
+}
+
+impl Pinch {
+    fn observe(&mut self, pose: &PanelPose<'_>, first: (i32, i32), second: (i32, i32)) {
+        let (Some((x, y)), Some((u, v))) = (
+            pose.touch_to_display(first.0, first.1),
+            pose.touch_to_display(second.0, second.1),
+        ) else {
+            self.invalid = true;
+            return;
+        };
+        // Distances are bounded by the panel dimensions.
+        self.span = (x.abs_diff(u).pow(2) + y.abs_diff(v).pow(2)).isqrt();
+        if self.start == 0 {
+            self.start = self.span;
+            self.centre = ((x + u) / 2, (y + v) / 2);
+            self.invalid |= self.start < 32;
+        }
+    }
+
+    fn finish(self) -> TouchEvent {
+        // Ignore jitter and parallel two-finger motion. Never turn an
+        // ambiguous gesture into a release over a link.
+        if self.invalid || self.span.abs_diff(self.start) < (self.start / 5).max(40) {
+            TouchEvent::Cancel
+        } else {
+            TouchEvent::Pinch {
+                x: self.centre.0,
+                y: self.centre.1,
+                zoom_in: self.span > self.start,
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TouchDecoder {
     slots: [SlotState; MAX_TOUCH_SLOTS],
@@ -201,6 +261,8 @@ pub struct TouchDecoder {
     reporting: ContactReporting,
     frame: Frame,
     untracked: Untracked,
+    pinches: bool,
+    pinch: Option<Pinch>,
 }
 
 impl Default for TouchDecoder {
@@ -223,12 +285,29 @@ impl TouchDecoder {
             reporting,
             frame: Frame::default(),
             untracked: Untracked::default(),
+            pinches: false,
+            pinch: None,
         }
+    }
+
+    /// Use for interactive sessions. Raw diagnostics can still follow just
+    /// the primary finger while a second contact is down.
+    #[must_use]
+    pub fn with_pinches(mut self) -> Self {
+        self.pinches = true;
+        self
+    }
+
+    fn reset(&mut self) {
+        *self = Self {
+            pinches: self.pinches,
+            ..Self::new(self.reporting)
+        };
     }
 
     pub fn push(&mut self, event: InputEvent32, pose: &PanelPose<'_>) -> Option<TouchEvent> {
         if (event.kind, event.code) == (input::EV_SYN, input::SYN_DROPPED) {
-            *self = Self::new(self.reporting);
+            self.reset();
             self.recovery = Recovery::Discarding;
             return Some(TouchEvent::Cancel);
         }
@@ -282,8 +361,14 @@ impl TouchDecoder {
                 }
             }
             (input::EV_SYN, input::SYN_REPORT) => {
-                self.settle_frame();
-                return self.finish_report(pose);
+                let mut frame = std::mem::take(&mut self.frame);
+                frame.close_contact();
+                self.settle_frame(&frame);
+                let primary = self.finish_report(pose);
+                if self.pinches {
+                    return self.gesture(frame, pose, primary);
+                }
+                return primary;
             }
             _ => {}
         }
@@ -329,9 +414,7 @@ impl TouchDecoder {
     /// controller has its one followed contact written into slot 0 with an
     /// invented tracking id, so press, move and release come out of exactly
     /// the same code as they do for every measured Kobo.
-    fn settle_frame(&mut self) {
-        let mut frame = std::mem::take(&mut self.frame);
-        frame.close_contact();
+    fn settle_frame(&mut self, frame: &Frame) {
         if frame.says_no_contacts() {
             self.release_all();
         }
@@ -346,6 +429,36 @@ impl TouchDecoder {
             }
         };
         self.follow(contact);
+    }
+
+    fn gesture(
+        &mut self,
+        mut frame: Frame,
+        pose: &PanelPose<'_>,
+        primary: Option<TouchEvent>,
+    ) -> Option<TouchEvent> {
+        // The Clara BW lists contacts delimited by SYN_MT_REPORT. Slotted
+        // devices report only changed axes, so use their retained positions.
+        if !frame.separator && self.reporting == ContactReporting::Tracked {
+            frame = Frame::default();
+            for slot in &self.slots {
+                if slot.tracking_id.is_some() && slot.has(SLOT_X_FRESH) && slot.has(SLOT_Y_FRESH) {
+                    frame.add((slot.raw_x, slot.raw_y));
+                }
+            }
+        }
+        if let (Some(a), Some(b)) = (frame.first, frame.second) {
+            let pinch = self.pinch.get_or_insert_with(Pinch::default);
+            pinch.invalid |= frame.contacts > 2;
+            pinch.observe(pose, a, b);
+        }
+        if self.pinch.is_none() {
+            return primary;
+        }
+        if self.slots.iter().any(|slot| slot.tracking_id.is_some()) {
+            return None;
+        }
+        self.pinch.take().map(Pinch::finish)
     }
 
     fn release_all(&mut self) {
@@ -409,7 +522,7 @@ impl TouchDecoder {
         };
         match snapshot {
             Some(snapshot) if !snapshot.active => {
-                *self = Self::new(self.reporting);
+                self.reset();
                 self.current_slot = Some(usize::from(snapshot.slot.unwrap_or(0)));
                 if self
                     .current_slot
@@ -558,6 +671,119 @@ mod tests {
                 decoder.push(InputEvent32 { kind, code, value }, &CLARA_BW_POSE)
             })
             .collect()
+    }
+
+    fn contacts(decoder: &mut TouchDecoder, xs: &[i32]) -> Vec<TouchEvent> {
+        let mut report = Vec::new();
+        for (id, x) in xs.iter().enumerate() {
+            report.extend([
+                (3, 57, i32::try_from(id).unwrap()),
+                (3, 53, *x),
+                (3, 54, 400),
+                (0, 2, 0),
+            ]);
+        }
+        if xs.is_empty() {
+            report.push((1, 330, 0));
+        }
+        report.push((0, 0, 0));
+        feed(decoder, &report)
+    }
+
+    #[test]
+    fn clara_style_pinch_waits_for_both_lifts_and_never_taps() {
+        let mut decoder = TouchDecoder::default().with_pinches();
+        assert!(matches!(
+            contacts(&mut decoder, &[300])[..],
+            [TouchEvent::Down { .. }]
+        ));
+        assert!(contacts(&mut decoder, &[300, 500]).is_empty());
+        assert!(contacts(&mut decoder, &[200, 600]).is_empty());
+        assert!(contacts(&mut decoder, &[200]).is_empty());
+        assert!(!decoder.is_quiescent());
+        assert_eq!(
+            contacts(&mut decoder, &[]),
+            [TouchEvent::Pinch {
+                x: 671,
+                y: 400,
+                zoom_in: true
+            }]
+        );
+        assert!(decoder.is_quiescent());
+        assert!(matches!(
+            feed(&mut decoder, CAPTURED_PRESS)[..],
+            [TouchEvent::Down { .. }]
+        ));
+        assert_eq!(
+            contacts(&mut decoder, &[]),
+            [TouchEvent::Up { x: 804, y: 374 }]
+        );
+    }
+
+    #[test]
+    fn parallel_motion_extra_fingers_and_dropped_input_cannot_click_or_zoom() {
+        let mut decoder = TouchDecoder::default().with_pinches();
+        for xs in [&[360, 567][..], &[100, 700, 800]] {
+            assert!(contacts(&mut decoder, &[300, 500]).is_empty());
+            assert!(contacts(&mut decoder, xs).is_empty());
+            assert_eq!(contacts(&mut decoder, &[]), [TouchEvent::Cancel]);
+        }
+        assert!(contacts(&mut decoder, &[300, 500]).is_empty());
+        assert!(contacts(&mut decoder, &[100, 700]).is_empty());
+        assert_eq!(
+            feed(&mut decoder, &[(0, 3, 0), (0, 0, 0)]),
+            [TouchEvent::Cancel]
+        );
+        decoder.resynchronize(Some(input::TouchSnapshot {
+            active: false,
+            slot: None,
+        }));
+        assert!(contacts(&mut decoder, &[100, 700]).is_empty());
+        assert!(contacts(&mut decoder, &[300, 500]).is_empty());
+        assert_eq!(
+            contacts(&mut decoder, &[]),
+            [TouchEvent::Pinch {
+                x: 671,
+                y: 400,
+                zoom_in: false
+            }]
+        );
+    }
+
+    #[test]
+    fn slotted_pinch_uses_unchanged_axes_and_survives_primary_lift() {
+        let mut decoder = TouchDecoder::default().with_pinches();
+        let events = feed(
+            &mut decoder,
+            &[
+                (3, 47, 0),
+                (3, 57, 1),
+                (3, 53, 100),
+                (3, 54, 200),
+                (3, 47, 1),
+                (3, 57, 2),
+                (3, 53, 500),
+                (3, 54, 200),
+                (0, 0, 0),
+                (3, 53, 300),
+                (0, 0, 0),
+                (3, 47, 0),
+                (3, 57, -1),
+                (0, 0, 0),
+                (3, 47, 1),
+                (3, 57, -1),
+                (0, 0, 0),
+            ],
+        );
+        assert_eq!(
+            events,
+            [TouchEvent::Pinch {
+                x: 871,
+                y: 300,
+                zoom_in: false
+            }]
+        );
+        assert!(decoder.is_quiescent());
     }
 
     #[test]

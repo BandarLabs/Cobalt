@@ -5730,7 +5730,10 @@ fn host_applications(
                 }
                 Ok(Event::Touch(event)) => {
                     last_activity = Instant::now();
-                    finger_down = !matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel);
+                    finger_down = !matches!(
+                        event,
+                        TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
+                    );
                     ceiling = last_activity + limits.ceiling;
                     wake_watch.owner();
                     if let Some(effect) = power.wake(kobod::power::WakeReason::Touch) {
@@ -5738,7 +5741,10 @@ fn host_applications(
                         swallow_gesture = true;
                     }
                     if swallow_gesture {
-                        if matches!(event, TouchEvent::Up { .. } | TouchEvent::Cancel) {
+                        if matches!(
+                            event,
+                            TouchEvent::Up { .. } | TouchEvent::Pinch { .. } | TouchEvent::Cancel
+                        ) {
                             swallow_gesture = false;
                         }
                         continue;
@@ -5823,7 +5829,7 @@ fn host_applications(
                     let mut released = None;
                     if let Some(current) = screen.as_ref() {
                         match event {
-                            TouchEvent::Cancel => {
+                            TouchEvent::Cancel | TouchEvent::Pinch { .. } => {
                                 if let Some((rect, metrics, _)) = pressed.take() {
                                     surface.invert_press(rect, &metrics);
                                     panel.paint_feedback(display, whole_screen, &surface, rect)?;
@@ -10187,7 +10193,7 @@ fn resolve_touch(
     orientation: kobo_ui::Orientation,
     landscape_turn: kobo_ui::LandscapeTurn,
 ) -> Option<(Option<ActionId>, String)> {
-    let TouchEvent::Up { x, y } = event else {
+    let (TouchEvent::Up { x, y } | TouchEvent::Pinch { x, y, .. }) = event else {
         return None;
     };
     let screen = screen?;
@@ -10209,6 +10215,10 @@ fn resolve_touch(
         y,
     );
     let layout = screen.layout_with(&metrics, chrome);
+    if let TouchEvent::Pinch { zoom_in, .. } = event {
+        let hit = layout.hit_pinch(x, y, zoom_in);
+        return Some((hit, format!("pinch -> {hit:?}")));
+    }
     // A hold that the screen asked for wins over the tap the same pixels would
     // otherwise have been. Falls back rather than swallowing the touch: a
     // finger resting a moment too long on a page of a book that does not want

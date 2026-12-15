@@ -1175,6 +1175,17 @@ impl ActionId {
         }
     }
 
+    /// A zoom gesture on a picture that opted into point events.
+    #[must_use]
+    pub const fn picture_pinch(self) -> Option<(u32, u32, bool)> {
+        let tag = self.0 >> 24;
+        if tag == 0x6e || tag == 0x6f {
+            Some(((self.0 >> 12) & 4095, self.0 & 4095, tag == 0x6e))
+        } else {
+            None
+        }
+    }
+
     /// The reserved identifier for going back.
     ///
     /// Back is owned by the runtime's navigation stack rather than by the
@@ -7307,6 +7318,45 @@ impl Layout {
             return None;
         }
         self.hit_page_turn(x, y)
+    }
+
+    /// A pinch never activates a link, page turn, keyboard key or menu.
+    #[must_use]
+    pub fn hit_pinch(&self, x: i32, y: i32, zoom_in: bool) -> Option<ActionId> {
+        if !self.content.contains(x, y)
+            || self.overlay_exit.is_some()
+            || self
+                .nodes
+                .iter()
+                .any(|n| matches!(n.kind, LayoutKind::Scrim { .. }))
+        {
+            return None;
+        }
+        if let Some(rect) = self.rect_of_action(ActionId::PICTURE_POINT) {
+            if !rect.contains(x, y) {
+                return None;
+            }
+            let (dx, dy) = self.hit_control(x, y)?.picture_point()?;
+            let tag = if zoom_in { 0x6e00_0000 } else { 0x6f00_0000 };
+            return Some(ActionId(tag | (dx << 12) | dy));
+        }
+        // A native browser page reflows using the same steps as its zoom panel.
+        self.address_bar?;
+        self.rect_of_action(ActionId::from_name("browser-zoom"))?;
+        if self
+            .rect_of_action(ActionId::from_name("kb.enter"))
+            .is_some()
+            || self
+                .rect_of_action(ActionId::from_name("cancel-load"))
+                .is_some()
+        {
+            return None;
+        }
+        Some(ActionId::from_name(if zoom_in {
+            "zoom-more"
+        } else {
+            "zoom-less"
+        }))
     }
 
     /// What a finger held on empty content means, if any.

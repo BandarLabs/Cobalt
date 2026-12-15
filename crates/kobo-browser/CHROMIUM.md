@@ -51,6 +51,12 @@ submits a search. Cancel discards the edit. More offers scrolling, zoom,
 and Pan to point. Choose a point on the map to move it towards the centre.
 Reload updates the frame without repeating the last click or submission.
 
+On readers that report two contacts, spread two fingers to zoom in or
+pinch them together to zoom out. Lift both fingers to see one zoom step.
+Maps zooms around the initial midpoint. Native pages use the same 25%
+steps as the Zoom panel. Other live pages reflow in Chrome and may move
+as their layout changes. The toolbar still works on single-touch readers.
+
 Sidekick uses Chrome's debugging pipe and a fresh profile. It does not use
 your normal browser session. The visible address and browsing session stay
 on the original origin. A new origin, a disconnected helper or an invalid

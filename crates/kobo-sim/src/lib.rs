@@ -1700,7 +1700,8 @@ impl AppState {
         if self.switcher.as_ref().is_some_and(|open| !open.drawn()) {
             self.switcher = None;
         }
-        let kobo_hal::TouchEvent::Up { x, y } = event else {
+        let (kobo_hal::TouchEvent::Up { x, y } | kobo_hal::TouchEvent::Pinch { x, y, .. }) = event
+        else {
             return None;
         };
         let raw = POSE.display_to_touch(x, y)?;
@@ -1715,6 +1716,17 @@ impl AppState {
             i32::try_from(x).ok()?,
             i32::try_from(y).ok()?,
         );
+        if let kobo_hal::TouchEvent::Pinch { zoom_in, .. } = event {
+            if self.switcher.is_some() {
+                return None;
+            }
+            let layout = self
+                .screen
+                .layout_with(&physical.oriented(self.orientation), &self.chrome);
+            return layout
+                .hit_pinch(x, y, zoom_in)
+                .map(|action| Message::Action { action });
+        }
         // While the list of open applications is drawn, a finger chooses
         // from it or dismisses it and the application underneath hears
         // nothing.
