@@ -8,8 +8,8 @@
 # drops changes from the end. Rewrite the whole file when the version is
 # bumped (docs/RELEASE-TRAIN.md). `cargo test -p kobo-launcher` checks it.
 
-0.3.73
-Dark screen: choose Light, Dark or Auto in Settings, Light, and every app follows.
-Sleep wallpaper: Moons draws the month and its moon phases each time the reader sleeps.
-Notifications: the bar says 100+ new once the list is full.
-Hacker News: articles leave out comments and menus, and say when a story is a PDF.
+0.3.74
+Print to Kobo: turn it on in Settings, Wi-Fi, then print from a Mac or phone and the pages arrive in Books.
+Recent apps first: the launcher grid starts with the apps opened lately.
+New books: a book that has just arrived stands first in Recent.
+Power button: the reader sleeps from the Wi-Fi page again.
