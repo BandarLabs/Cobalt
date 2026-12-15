@@ -16,14 +16,31 @@ fn raster_size(bytes: &[u8]) -> Option<(u32, u32)> {
     kobo_image::size(bytes).ok()
 }
 
-/// Gives every external `img` whose body was fetched its pixel size, which is what makes it an image box. Bodies the
-/// decoder cannot size are left out, so those images keep their alt text.
-pub(crate) fn size_external(
+/// Decode each path-only icon once, even when a page repeats the same logo.
+fn svg_picture(bytes: &[u8]) -> Option<kobo_image::Picture> {
+    let raster = crate::svg_image::render(bytes, None)?;
+    let mut rgb = Vec::with_capacity(raster.rgba.len() / 4 * 3);
+    for pixel in raster.rgba.chunks_exact(4) {
+        let alpha = u16::from(pixel[3]);
+        for &channel in &pixel[..3] {
+            let white = (255 - alpha) * 255;
+            rgb.push(u8::try_from((u16::from(channel) * alpha + white + 127) / 255).ok()?);
+        }
+    }
+    kobo_image::Picture::from_rgb(raster.width, raster.height, rgb).ok()
+}
+
+pub(super) type Icons = BTreeMap<String, Option<kobo_image::Picture>>;
+
+/// External image sizes are needed before layout. Leave unsupported sources
+/// alone so the document can still use the original alt text.
+pub(super) fn size_external(
     tree: &mut kobo_web_document::style_tree::StyleTree,
     external: &External,
-) {
+) -> Icons {
+    let mut icons = Icons::new();
     if external.is_empty() {
-        return;
+        return icons;
     }
     for node in &mut tree.nodes {
         let Some(facts) = node.image.as_mut() else {
@@ -32,25 +49,38 @@ pub(crate) fn size_external(
         if facts.src_data_uri.is_some() {
             continue;
         }
-        let Some(body) = facts
-            .src_external
-            .as_ref()
-            .and_then(|src| external.get(src))
-        else {
+        let Some(src) = facts.src_external.as_ref() else {
+            continue;
+        };
+        let Some(body) = external.get(src) else {
             continue;
         };
         if let Some((w, h)) = raster_size(body) {
             if w > 0 && h > 0 {
                 facts.external_dims = Some((w, h));
             }
+        } else if icons.contains_key(src)
+            || (icons.len() < crate::image_supply::MAX_IMAGES && crate::svg_image::sniff(body))
+        {
+            let icon = icons
+                .entry(src.clone())
+                .or_insert_with(|| svg_picture(body));
+            if let Some(icon) = icon {
+                facts.external_dims = Some((icon.width(), icon.height()));
+                if node.style.width == kobo_web_document::computed_style::Length::Auto {
+                    node.style.width = kobo_web_document::computed_style::Length::Px(icon.width());
+                }
+            }
         }
     }
+    icons
 }
 
 pub(super) fn prepare(
     tree: &BoxTree,
     stats: &mut PartialStats,
     external: &External,
+    icons: &Icons,
 ) -> BTreeMap<
     usize,
     (
@@ -83,6 +113,12 @@ pub(super) fn prepare(
                 body.as_slice().into()
             };
             bytes_left = bytes_left.checked_sub(bytes.len())?;
+            if let Some(icon) = facts.src_external.as_ref().and_then(|src| icons.get(src)) {
+                let icon = icon.as_ref()?;
+                pixels_left =
+                    pixels_left.checked_sub(u64::from(icon.width()) * u64::from(icon.height()))?;
+                return Some((source, icon.clone()));
+            }
             let (w, h) = raster_size(&bytes)?;
             let pixels = u64::from(w).checked_mul(u64::from(h))?;
             if pixels == 0 || pixels > pixels_left {

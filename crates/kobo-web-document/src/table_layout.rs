@@ -43,19 +43,23 @@ fn sum(values: &[u32]) -> Result<u32, SizingError> {
         .try_fold(0_u32, |n, v| n.checked_add(*v).ok_or(SizingError::Overflow))
 }
 
-fn grow_equal(values: &mut [u32], amount: u32) -> Result<(), SizingError> {
-    let count = u32::try_from(values.len()).map_err(|_| SizingError::Limit)?;
+fn grow_equal(values: &mut [u32], amount: u32, fixed: &[bool]) -> Result<(), SizingError> {
+    let flexible = fixed.iter().filter(|&&v| !v).count();
+    let count = u32::try_from(if flexible > 0 { flexible } else { values.len() })
+        .map_err(|_| SizingError::Limit)?;
     if count == 0 {
         return Err(SizingError::InvalidCell);
     }
     let each = amount / count;
-    let remainder = amount % count;
+    let mut remainder = amount % count;
     for (i, value) in values.iter_mut().enumerate() {
+        if flexible > 0 && fixed[i] {
+            continue;
+        }
         *value = value
-            .checked_add(
-                each + u32::from(u32::try_from(i).map_err(|_| SizingError::Limit)? < remainder),
-            )
+            .checked_add(each + u32::from(remainder > 0))
             .ok_or(SizingError::Overflow)?;
+        remainder = remainder.saturating_sub(1);
     }
     Ok(())
 }
@@ -74,7 +78,20 @@ pub fn automatic_columns(
     specified: Option<u32>,
     gap: u32,
 ) -> Result<Columns, SizingError> {
+    size_columns(count, cells, available, specified, gap, &[])
+}
+
+/// Give spare space to auto columns before widening columns with an authored width.
+pub(crate) fn size_columns(
+    count: usize,
+    cells: &[CellIntrinsic],
+    available: u32,
+    specified: Option<u32>,
+    gap: u32,
+    fixed: &[bool],
+) -> Result<Columns, SizingError> {
     if count == 0
+        || (!fixed.is_empty() && fixed.len() != count)
         || count > MAX_COLUMNS
         || cells.len() > MAX_CELLS
         || available > MAX_WIDTH
@@ -117,7 +134,7 @@ pub fn automatic_columns(
                 .checked_add(inner_gaps)
                 .ok_or(SizingError::Overflow)?;
             if current < cell.minimum {
-                grow_equal(&mut minimum[range.clone()], cell.minimum - current)?;
+                grow_equal(&mut minimum[range.clone()], cell.minimum - current, &[])?;
             }
             for i in range.clone() {
                 maximum[i] = maximum[i].max(minimum[i]);
@@ -126,7 +143,7 @@ pub fn automatic_columns(
                 .checked_add(inner_gaps)
                 .ok_or(SizingError::Overflow)?;
             if current < cell.maximum {
-                grow_equal(&mut maximum[range], cell.maximum - current)?;
+                grow_equal(&mut maximum[range], cell.maximum - current, &[])?;
             }
         }
     }
@@ -145,7 +162,7 @@ pub fn automatic_columns(
     if extra >= capacity {
         widths.clone_from(&maximum);
         if extra > capacity {
-            grow_equal(&mut widths, extra - capacity)?;
+            grow_equal(&mut widths, extra - capacity, fixed)?;
         }
     } else if capacity > 0 {
         // Cumulative integer apportionment is exact and monotonic. It avoids

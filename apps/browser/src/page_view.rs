@@ -22,7 +22,9 @@ use kobo_web_document::inline_lines::GlyphBitmap;
 use kobo_web_document::style_tree::StyleTree;
 #[cfg(test)]
 use kobo_web_document::SupplyBudget;
-use kobo_web_document::{parse_basic_style_tree, Limits, MediaContext};
+use kobo_web_document::{
+    parse_basic_style_tree, HistoryState, Limits, MediaContext, SnapshotState,
+};
 
 /// Device pixels per CSS pixel for the first profiles (Clara BW: 536 CSS px
 /// across a 1072 px panel).
@@ -244,6 +246,15 @@ pub(crate) struct PageView {
     cuts: Vec<u32>,
 }
 
+// Each Page view render has a fresh, empty CSS history. Navigation history
+// stays in the app and is never exposed to selectors or image discovery.
+fn page_snapshot() -> SnapshotState {
+    SnapshotState {
+        history: Some(HistoryState::FreshNoHistory),
+        ..SnapshotState::default()
+    }
+}
+
 impl PageView {
     /// Paints `bytes` (already fetched; linked sheets the caller already
     /// holds are passed in) at `css_width` and cuts the column into
@@ -306,7 +317,7 @@ impl PageView {
         base: &kobo_web_document::Url,
         limit: usize,
     ) -> Vec<(String, kobo_web_document::Url)> {
-        let ((bytes, _), _, _) = normalize_for_basic_full(bytes, 800);
+        let ((bytes, _), _, _) = normalize_for_basic_full(bytes, css_width);
         let limits = Limits {
             max_input_bytes: 8 * 1024 * 1024,
             ..Limits::DEFAULT
@@ -330,7 +341,7 @@ impl PageView {
             &limits,
             Some(media),
             crate::page_mode::SHEET_BUDGET,
-            None,
+            Some(&page_snapshot()),
         );
         let mut seen = std::collections::BTreeSet::new();
         let mut out = Vec::new();
@@ -358,16 +369,7 @@ impl PageView {
                 continue;
             }
             if let Ok(url) = base.join(src) {
-                if url.scheme() == kobo_web_document::Scheme::Https
-                    && !url.host().contains('@')
-                    && !url
-                        .path()
-                        .split('?')
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .ends_with(".svg")
-                {
+                if url.scheme() == kobo_web_document::Scheme::Https && !url.host().contains('@') {
                     out.push((src.clone(), url.without_fragment()));
                 }
             }
@@ -407,7 +409,7 @@ impl PageView {
         if css_width == 0 || page_height_css == 0 || scale == 0 {
             return Err("viewport");
         }
-        let ((bytes, _prefilter), _rows, _chrome) = normalize_for_basic_full(bytes, 800);
+        let ((bytes, _prefilter), _rows, _chrome) = normalize_for_basic_full(bytes, css_width);
         let budget = crate::page_mode::SHEET_BUDGET;
         let limits = Limits {
             max_input_bytes: 8 * 1024 * 1024,
@@ -425,8 +427,15 @@ impl PageView {
                 .0
             })
             .collect();
-        let mut tree = parse_basic_style_tree(&bytes, &sheets, &limits, Some(media), budget, None);
-        crate::page_images::size_external(&mut tree, external);
+        let mut tree = parse_basic_style_tree(
+            &bytes,
+            &sheets,
+            &limits,
+            Some(media),
+            budget,
+            Some(&page_snapshot()),
+        );
+        let icons = crate::page_images::size_external(&mut tree, external);
         // Incomplete intake cannot become a publishable page. In particular,
         // do not lay out a long unstyled column while its CSS is still pending.
         if tree
@@ -445,7 +454,8 @@ impl PageView {
         let (mut commands, mut stats, _) =
             paint_basic_page_families(&boxes, css_width, content_height, serif, sans, mono)?;
         let mut image_stats = PartialStats::default();
-        let images = crate::page_images::prepare(&boxes, &mut image_stats, external);
+        let images = crate::page_images::prepare(&boxes, &mut image_stats, external, &icons);
+        drop(icons);
         if crate::page_images::fit_geometry(&mut boxes, &commands, &images) {
             let (_, _, measured) =
                 paint_basic_page_families(&boxes, css_width, 1, serif, sans, mono)?;
@@ -1714,6 +1724,37 @@ mod tests {
     }
 
     #[test]
+    fn linked_svg_is_discovered_and_painted_with_the_sites_link_style() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let html = br"<!doctype html><style>body{margin:0}a:link{color:#225544;text-decoration:none}a:visited{color:red}</style>
+            <a href='/'><img src='logo.svg' width=18 height=18></a>
+            <a href='/login'>Login</a><img src='logo.svg' width=18 height=18>";
+        let base = kobo_web_document::Url::parse("https://example.org/").unwrap();
+        let sources = PageView::external_image_sources(html, &[], 240, &base, 16);
+        assert_eq!(sources.len(), 1);
+        let svg = br##"<svg width="18" height="18" xmlns="http://www.w3.org/2000/svg"><path d="M0 0H18V18H0Z" fill="#ff6600"/></svg>"##;
+        let mut external = crate::page_images::External::new();
+        external.insert(sources[0].0.clone(), svg.to_vec());
+        let view =
+            PageView::paint_with_resources(html, &[], &external, 240, 100, 1, &face, &face, &face)
+                .unwrap();
+        assert_eq!(
+            view.images
+                .values()
+                .filter(|(_, image)| image.is_some())
+                .count(),
+            2
+        );
+        let rgb = view.raster_page_rgb(0);
+        assert!(rgb.chunks_exact(3).any(|p| p == [255, 102, 0]));
+        assert!(rgb.chunks_exact(3).any(|p| p == [34, 85, 68]));
+        assert!(!rgb
+            .chunks_exact(3)
+            .any(|p| p == [255, 0, 0] || p == [0, 0, 255]));
+        assert_eq!(view.screen_links(0).len(), 2);
+    }
+
+    #[test]
     fn unsupported_native_image_is_counted_without_black_marker() {
         let face = PageFontAdapter::bundled().unwrap();
         let html = br"<!doctype html><style>body{margin:0}</style><img src='data:image/svg+xml;base64,PHN2Zy8+' width=20 height=20>";
@@ -1962,8 +2003,12 @@ mod tests {
             }
         }
         let mut stats = PartialStats::default();
-        let images =
-            crate::page_images::prepare(&boxes, &mut stats, &crate::page_images::External::new());
+        let images = crate::page_images::prepare(
+            &boxes,
+            &mut stats,
+            &crate::page_images::External::new(),
+            &crate::page_images::Icons::new(),
+        );
         assert_eq!(images.len(), 2);
         assert_eq!(
             images.values().filter(|(_, image)| image.is_some()).count(),

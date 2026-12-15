@@ -412,3 +412,29 @@ fn deeply_nested_rows_stay_bounded() {
     assert_eq!(bar.len(), 1, "{bar:?}");
     assert_eq!((bar[0].width, bar[0].height), (10, 10), "{bar:?}");
 }
+
+#[test]
+fn flex_gaps_separate_links_and_leave_room_for_growing_items() {
+    let (commands, stats, _) = paint(
+        r#"<nav style="display:flex;gap:12px">
+        <div style="flex-grow:1;background:#111111">Title</div>
+        <a href="/one" style="background:#222222">Read</a>
+        <a href="/two" style="background:#333333">Find</a>
+    </nav>"#,
+    );
+    assert!(stats.skips.is_empty());
+    let [a, b, c] = [0x11_11_11, 0x22_22_22, 0x33_33_33].map(|color| fills(&commands, color)[0]);
+    let right = |r: Rect| r.x + i32::try_from(r.width).unwrap();
+    assert_eq!(b.x - right(a), 12);
+    assert_eq!(c.x - right(b), 12);
+    assert_eq!(right(c), 800);
+}
+
+#[test]
+fn unresolved_inline_padding_is_not_a_pixel_count() {
+    let (commands, _, _) =
+        paint("<p>Read <code style='background:#123456;padding:0 2%'>name</code> here</p>");
+    let chips = fills(&commands, 0x12_34_56);
+    assert_eq!(chips.len(), 1);
+    assert!(chips[0].width < 100);
+}

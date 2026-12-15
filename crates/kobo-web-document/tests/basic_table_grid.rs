@@ -1611,3 +1611,45 @@ fn no_baseline_row_uses_lowest_of_multiple_cells_and_keeps_height_guard() {
         );
     }
 }
+
+#[test]
+fn a_linked_logo_and_right_aligned_login_share_the_navigation_row() {
+    let html = br#"<!doctype html><style>
+        body {margin:0} table {width:100%} td {background:#123456}
+        span {display:block;margin:3px 5px} b {display:block}
+        </style><table><tr>
+        <td style="width:18px;padding-right:4px"><a href="/"><img src="logo.svg" width="18" height="18" style="display:block"></a></td>
+        <td><span><b>Site</b><a href="/new">New</a> | <a href="/past">Past</a></span></td>
+        <td style="text-align:right"><span><a href="/login">Login</a></span></td>
+        </tr></table>"#;
+    let style = kobo_web_document::parse_basic_style_tree(
+        html,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    let (commands, stats, _) =
+        paint_basic_page(&BoxTree::from_style(&style), 320, 400, &Face).unwrap();
+    assert!(
+        !stats.approximations.contains_key("table-stacked-fallback"),
+        "{stats:?}"
+    );
+    let cells: Vec<_> = commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            Command::Fill {
+                rect,
+                color: Rgb(0x12, 0x34, 0x56),
+                ..
+            } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cells.len(), 3);
+    assert_eq!(cells[0].width, 22);
+    assert!(cells.windows(2).all(|pair| pair[0].y == pair[1].y
+        && i64::from(pair[0].x) + i64::from(pair[0].width) <= i64::from(pair[1].x)));
+    assert_eq!(stats.text_blocks_painted, 3);
+}

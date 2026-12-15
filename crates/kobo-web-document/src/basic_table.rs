@@ -5,7 +5,7 @@ use crate::box_tree::BoxKind;
 use crate::computed_style::{BorderColor, BorderStyle, Direction, Length, Position};
 use crate::css_text_page::FontProvider;
 use crate::display_list::{Command, Rect, Source};
-use crate::table_layout::{automatic_columns, CellIntrinsic};
+use crate::table_layout::{size_columns, CellIntrinsic};
 
 type TableRow = (Option<usize>, Vec<usize>);
 
@@ -178,6 +178,14 @@ impl<F: FontProvider> Painter<'_, F> {
                     parts.push((width, width));
                 }
                 BoxKind::Inline => parts.push(self.block_intrinsic(child, depth + 1)?),
+                // Reserved images carry their measured width on the box. A linked
+                // logo can occupy its own column even before its bytes arrive.
+                BoxKind::Image if node.children.is_empty() => {
+                    let Length::Px(width @ 1..) = cs.width else {
+                        return Err("table-cell-content");
+                    };
+                    parts.push((width, width));
+                }
                 BoxKind::Block | BoxKind::AnonymousBlock => {
                     let edges = [cs.padding_left, cs.padding_right];
                     if edges.contains(&crate::computed_style::PADDING_UNREPRESENTABLE) {
@@ -502,6 +510,7 @@ impl<F: FontProvider> Painter<'_, F> {
             self.table_outer_width = 0;
             return Ok((0, None));
         };
+        let mut fixed = vec![false; count];
         for row in &grid {
             let mut column = 0;
             for &cell in row {
@@ -515,6 +524,9 @@ impl<F: FontProvider> Painter<'_, F> {
                 maximum = maximum.checked_add(edges).ok_or("table-cell-edges")?;
                 match cs.width {
                     Length::Px(width) => {
+                        if self.tree.boxes[cell].table_span.0 == 1 {
+                            fixed[column] = true;
+                        }
                         let outer = if cs.box_sizing == crate::computed_style::BoxSizing::BorderBox
                         {
                             width
@@ -567,12 +579,13 @@ impl<F: FontProvider> Painter<'_, F> {
         };
         // Default HTML separated-border spacing is 2px on each axis. Author
         // spacing/collapsing declarations remain refused by the style census.
-        let columns = automatic_columns(
+        let columns = size_columns(
             count,
             &cells,
             available.saturating_sub(width_edges),
             specified,
             2,
+            &fixed,
         )
         .map_err(|_| "table-column-sizing")?;
         if columns.overflows {

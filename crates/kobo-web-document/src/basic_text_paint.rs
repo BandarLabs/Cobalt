@@ -383,7 +383,7 @@ pub(crate) fn paint<F: FontProvider>(
             // chip already spans the line box.
             if seg_extent > 0 {
                 chips += 1;
-                if pad_left + pad_right > 0 {
+                if pad_left != 0 || pad_right != 0 {
                     chips_padded += 1;
                 }
                 commands.push(Command::Fill {

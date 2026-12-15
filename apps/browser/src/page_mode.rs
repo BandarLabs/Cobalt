@@ -67,6 +67,7 @@ fn has_page_detail(rgb: &[u8], width: u32) -> bool {
     if row_bytes < 24 {
         return true;
     }
+    let required_rows = (rgb.len() / row_bytes / 100).clamp(4, 12);
     rgb.chunks_exact(row_bytes)
         .filter(|row| {
             row.chunks_exact(3)
@@ -76,9 +77,9 @@ fn has_page_detail(rgb: &[u8], width: u32) -> bool {
                 .count()
                 >= 5
         })
-        .take(4)
+        .take(required_rows)
         .count()
-        >= 4
+        >= required_rows
 }
 
 #[test]
@@ -349,13 +350,14 @@ impl PageMode {
             self.view
                 .picture_links(self.page, width, height, self.viewport.1)
         };
-        let links: Vec<_> = regions
+        let mut links: Vec<_> = regions
             .into_iter()
             .filter_map(|(mut region, index)| {
                 region.action = resolve(index)?;
                 Some(region)
             })
             .collect();
+        pad_link_targets(&mut links, width, height, self.metrics.pixels_per_inch);
         let screen = frame(
             title,
             width,
@@ -388,8 +390,17 @@ impl PageMode {
             self.view.page_bottom(self.page)
         };
         let mut source = self.view.raster_at(self.top(), bottom, self.viewport);
-        if self.top() == 0 && keyboard.is_none() && !has_page_detail(&source, width) {
-            return false;
+        if self.top() == 0 && keyboard.is_none() {
+            // A footer or floating promotion at the bottom of an otherwise
+            // empty first screen must not hide the readable document.
+            let rows = if self.view.pages() > 1 {
+                height * 3 / 4
+            } else {
+                height
+            };
+            if !has_page_detail(&source[..rows as usize * width as usize * 3], width) {
+                return false;
+            }
         }
         source.truncate(width as usize * height as usize * 3);
         if colour && source.len() <= kobo_sdk::MAX_PICTURE_BYTES {
@@ -407,6 +418,74 @@ impl PageMode {
             context.put_picture(HANDLE, width, height, pixels).is_some()
         }
     }
+}
+
+/// Give a finger a little space around each painted run. Stop halfway to
+/// another destination so padding never steals an exact hit. The page-turn
+/// zones still own the empty margins.
+fn pad_link_targets(links: &mut [kobo_sdk::PictureLink], width: u32, height: u32, ppi: i32) {
+    let pad = u32::try_from(ppi).unwrap_or(0).min(600) / 16;
+    let original = links.to_vec();
+    for link in links {
+        let (x, y) = (link.x, link.y);
+        let (right, bottom) = (x + link.width, y + link.height);
+        let mut left = x.saturating_sub(pad);
+        let mut top = y.saturating_sub(pad);
+        let mut end = right.saturating_add(pad).min(width);
+        let mut base = bottom.saturating_add(pad).min(height);
+        for other in &original {
+            if other.action == link.action {
+                continue;
+            }
+            let ox = other.x + other.width;
+            let oy = other.y + other.height;
+            // Separate different lines vertically, neighbouring words horizontally.
+            if oy <= y {
+                top = top.max(y - (y - oy) / 2);
+            } else if bottom <= other.y {
+                base = base.min(bottom + (other.y - bottom) / 2);
+            } else if ox <= x {
+                left = left.max(x - (x - ox) / 2);
+            } else if right <= other.x {
+                end = end.min(right + (other.x - right) / 2);
+            }
+        }
+        link.x = left;
+        link.y = top;
+        link.width = end - left;
+        link.height = base - top;
+    }
+}
+
+#[test]
+fn close_links_share_space_without_stealing_neighbouring_taps() {
+    let rect = |id, x, y| kobo_sdk::PictureLink {
+        action: kobo_sdk::ActionId(id),
+        x,
+        y,
+        width: 50,
+        height: 20,
+    };
+    let mut links = [
+        rect(1, 0, 0),
+        rect(2, 60, 0),
+        rect(3, 0, 26),
+        rect(3, 0, 52),
+    ];
+    pad_link_targets(&mut links, 120, 74, 300);
+    let hit = |x, y| {
+        links
+            .iter()
+            .find(|r| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+            .map(|r| r.action.0)
+    };
+    assert!(links.iter().all(|r| r.fits((120, 74))));
+    assert_eq!(hit(54, 5), Some(1));
+    assert_eq!(hit(55, 5), Some(2));
+    assert_eq!(hit(12, 22), Some(1));
+    assert_eq!(hit(12, 23), Some(3));
+    assert_eq!(hit(12, 49), Some(3));
+    assert_eq!(hit(115, 72), None);
 }
 
 /// The styled path builds a second tree and measures the entire column on

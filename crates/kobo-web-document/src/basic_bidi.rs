@@ -64,7 +64,6 @@ fn controls(scope: Scope) -> (&'static str, &'static str) {
     }
 }
 
-#[expect(clippy::too_many_lines)]
 pub(crate) fn reorder_scoped(
     lines: &mut Lines,
     runs: &[(&str, bool)],
@@ -115,11 +114,11 @@ pub(crate) fn reorder_scoped(
                 .char_indices()
                 .find(|(_, c)| *c == g.character)
                 .map_or(*cursor, |(i, _)| *cursor + i);
-            *cursor = (byte + g.character.len_utf8()).min(source.len());
-            while !source.is_char_boundary(*cursor) {
-                *cursor -= 1;
-            }
-            bases[g.leaf] + byte
+            // Shaping can substitute a character or add a glyph at the
+            // end of a run. Its UTF-8 length need not match the source.
+            // Never consume bytes from the following isolate control.
+            *cursor = byte + source[byte..].chars().next().map_or(0, char::len_utf8);
+            (bases[g.leaf] + byte, bases[g.leaf] + *cursor)
         })
         .collect();
     let mut start = 0;
@@ -137,20 +136,18 @@ pub(crate) fn reorder_scoped(
                 groups.push((i, i + 1));
             }
         }
-        let range_start = bytes[start].min(text.len());
-        let range_end =
-            (bytes[end - 1] + lines.glyphs[end - 1].character.len_utf8()).min(text.len());
-        let para = info
-            .paragraphs
-            .iter()
-            .find(|p| p.range.start <= range_start && p.range.end >= range_end);
+        let range_start = bytes[start].0;
+        let range_end = bytes[end - 1].1;
+        let para = info.paragraphs.iter().find(|p| {
+            range_start < range_end && p.range.start <= range_start && p.range.end >= range_end
+        });
         let levels = para.map_or_else(
             || info.levels.clone(),
             |p| info.reordered_levels(p, range_start..range_end),
         );
         let group_levels: Vec<_> = groups
             .iter()
-            .map(|(i, _)| levels.get(bytes[*i]).copied().unwrap_or(base))
+            .map(|(i, _)| levels.get(bytes[*i].0).copied().unwrap_or(base))
             .collect();
         for ((a, b), level) in groups.iter().zip(&group_levels) {
             if level.is_rtl() {
@@ -218,6 +215,23 @@ mod tests {
             "321 cba"
         );
     }
+    #[test]
+    fn substituted_glyphs_do_not_split_utf8_or_the_closing_isolate() {
+        let runs = [("אבג", false)];
+        let mut lines = crate::basic_text::place(&runs, 100, false, |_, _| Some(1)).unwrap();
+        // A synthetic trailing space has no byte in the isolated source.
+        let mut extra = *lines.glyphs.last().unwrap();
+        extra.character = ' ';
+        lines.glyphs.push(extra);
+        let flags = reorder_styled(
+            &mut lines,
+            &runs,
+            Direction::Ltr,
+            &[(UnicodeBidi::Isolate, Direction::Rtl)],
+        );
+        assert!(flags[..3].iter().all(|flag| *flag));
+    }
+
     #[test]
     fn isolate_keeps_digits_with_its_inline_direction() {
         let runs = [("start ", false), ("אבג 123", false), (" end", false)];

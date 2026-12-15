@@ -494,14 +494,19 @@ fn dump_corpus_page_with_external_images() {
 }
 
 #[test]
-fn svg_paths_are_not_requested_even_with_queries_fragments_or_mixed_case() {
+fn image_discovery_leaves_svg_validation_to_the_bounded_decoder() {
     let found = census("<!doctype html><img src='/icon.svg'><img src='/logo.SVG?v=1#x'><img src='/image.svg.png'><img src='/photo.jpg'>");
     assert_eq!(
         found
             .iter()
             .map(|(src, _)| src.as_str())
             .collect::<Vec<_>>(),
-        ["/image.svg.png", "/photo.jpg"]
+        [
+            "/icon.svg",
+            "/logo.SVG?v=1#x",
+            "/image.svg.png",
+            "/photo.jpg"
+        ]
     );
 }
 

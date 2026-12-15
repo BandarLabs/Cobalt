@@ -1,4 +1,4 @@
-//! Host supply of external `img` bodies for Page view (PNG, JPEG and bounded path-only SVG backgrounds).
+//! Host supply of external `img` bodies for Page view (PNG, JPEG and bounded path-only SVG).
 //!
 //! The page paints first with alt text; this module then fetches the document's external images through the same
 //! net layer as stylesheets, and hands the bodies back keyed by the `src` as authored. Everything here is a refusal
@@ -8,7 +8,7 @@
 //! - at most [`MAX_IMAGES`] distinct sources per page (the rest are never requested);
 //! - at most [`MAX_IMAGE_BYTES`] per body (passed to the fetch, which fails an oversize body) and
 //!   [`MAX_TOTAL_BYTES`] across the page (a body that would pass the total is dropped);
-//! - a body is kept only when it starts with a PNG or JPEG signature: the `Content-Type` header is not trusted and
+//! - a body is kept only for PNG or JPEG signatures or a supported path-only SVG: the `Content-Type` header is not trusted and
 //!   is not even visible here, so unsupported SVG, GIF, WebP, HTML error pages and renamed files are refused by sniffing;
 //! - `https` only, no credentials in the URL, no `Authorization`: the request carries `credential: None` and an
 //!   `Accept` header only. The net layer owns redirects (at most five, never a downgrade to http, same-origin header
@@ -78,7 +78,7 @@ pub(crate) fn supported_raster(body: &[u8]) -> bool {
     body.starts_with(b"\x89PNG\r\n\x1a\n") || body.starts_with(b"\xff\xd8\xff")
 }
 
-/// SVG backgrounds also have a separate bounded renderer.
+/// SVG images also have a separate bounded renderer.
 #[must_use]
 pub fn sniff(body: &[u8]) -> bool {
     supported_raster(body)

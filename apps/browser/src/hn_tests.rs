@@ -37,6 +37,9 @@ fn dump_resource_page_through_page_mode() {
     let html = std::fs::read(format!("{dir}/page.html")).unwrap();
     let sheet = std::fs::read(format!("{dir}/sheet-0.css")).unwrap();
     let mut external = crate::page_images::External::new();
+    if let Ok(logo) = std::fs::read(format!("{dir}/y18.svg")) {
+        external.insert("y18.svg".into(), logo);
+    }
     external.insert(
         "triangle.svg".into(),
         std::fs::read(format!("{dir}/triangle.svg")).unwrap(),

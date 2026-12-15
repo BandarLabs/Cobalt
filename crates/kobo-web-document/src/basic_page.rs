@@ -29,6 +29,22 @@ use crate::computed_style::{Length, Margin};
 use crate::css_text_page::FontProvider;
 use crate::display_list::{Command, Rect, Rgb, Source};
 
+// Unresolved relative padding must never become a pixel width.
+fn pad_or_zero(px: u32) -> u32 {
+    match px {
+        crate::computed_style::PADDING_UNREPRESENTABLE => 0,
+        value => value,
+    }
+}
+
+fn inline_background(bg: u32, style: &crate::computed_style::Computed) -> (u32, u32, u32) {
+    (
+        bg,
+        pad_or_zero(style.padding_left),
+        pad_or_zero(style.padding_right),
+    )
+}
+
 #[path = "basic_table.rs"]
 mod table;
 
@@ -200,13 +216,6 @@ impl<F: FontProvider> Painter<'_, F> {
     /// painter expects (content + padding + border).
     fn block_child_hgeom(&mut self, child: usize, containing: u32) -> (i64, u32, i64) {
         let cstyle = self.tree.boxes[child].style;
-        let pad_or_zero = |v: u32| -> u32 {
-            if v == crate::computed_style::PADDING_UNREPRESENTABLE {
-                0
-            } else {
-                v
-            }
-        };
         let left_edge = pad_or_zero(cstyle.padding_left);
         let right_edge = pad_or_zero(cstyle.padding_right);
         let margin = |s: &mut Self, m: Margin| -> Option<i64> {
@@ -323,8 +332,7 @@ impl<F: FontProvider> Painter<'_, F> {
                                             chip_bordered += 1;
                                         }
                                     } else {
-                                        chip_bg =
-                                            Some((bg, style.padding_left, style.padding_right));
+                                        chip_bg = Some(inline_background(bg, &style));
                                     }
                                 } else if chip_bg.is_some() && chip_nested_seen.insert(p) {
                                     chip_nested += 1;
@@ -684,6 +692,10 @@ impl<F: FontProvider> Painter<'_, F> {
         // Flex-row slot widths, computed up front so a container whose
         // columns would come out too narrow to set text in falls back to
         // the v1 vertical stack instead of refusing every line.
+        let gap = match style.column_gap {
+            Length::Px(px) => i64::from(px),
+            _ => 0,
+        };
         let mut flex_slots: Option<(Vec<i64>, i64)> = None;
         if matches!(node_kind, BoxKind::Flex) {
             let kids = &self.tree.boxes[index].children;
@@ -709,7 +721,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 cs.used_background_color().is_some() || cs.decor.has_painted_border()
             };
             let row_eligible = !kids.is_empty()
-                && (!self.deep_pure_inline(kids) || kids.iter().any(|&c| decorated(c)))
+                && (gap > 0 || !self.deep_pure_inline(kids) || kids.iter().any(|&c| decorated(c)))
                 && kids.iter().all(|&c| {
                     let ck = self.tree.boxes[c].kind;
                     !matches!(ck, BoxKind::Text) || ws_text(c)
@@ -740,13 +752,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 }
                 false
             };
-            let pad_or_zero = |v: u32| -> i64 {
-                if v == crate::computed_style::PADDING_UNREPRESENTABLE {
-                    0
-                } else {
-                    i64::from(v)
-                }
-            };
+            let pad_or_zero = |v| i64::from(pad_or_zero(v));
             let avail = (i64::from(width)
                 - pad_or_zero(style.padding_left)
                 - pad_or_zero(style.padding_right))
@@ -838,7 +844,14 @@ impl<F: FontProvider> Painter<'_, F> {
                     let cs = self.tree.boxes[c].style;
                     let ml = self.margin_px(cs.margin_left, width);
                     let mr = self.margin_px(cs.margin_right, width);
-                    if let Some(w) = self.widths.widths.get(c).copied().flatten() {
+                    if let Some(w) = self
+                        .widths
+                        .widths
+                        .get(c)
+                        .copied()
+                        .flatten()
+                        .filter(|_| gap == 0 || cs.flex_grow == 0 || cs.width != Length::Auto)
+                    {
                         // The width pass reports a CONTENT width; the
                         // slot is border-box sized like the block
                         // path's children and the content-measured
@@ -939,6 +952,12 @@ impl<F: FontProvider> Painter<'_, F> {
                 if slots.iter().any(|&v| v == i64::MIN) {
                     self.stats.approx("flex-row-empty-child-skipped");
                 }
+                // Only rendered items participate. Reserve the gutters before
+                // distributing free space or shrinking the row.
+                let items = slots.iter().filter(|&&v| v != i64::MIN).count();
+                let gutters = i64::try_from(items.saturating_sub(1)).unwrap_or(i64::MAX);
+                let gap_total = gap.saturating_mul(gutters);
+                let avail = (avail - gap_total).max(0);
                 let share = if flex_count > 0 {
                     ((avail - fixed_total) / flex_count).max(0)
                 } else {
@@ -973,7 +992,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 // Slots lay out starting at the left padding edge, so a
                 // row may reach into the container's right padding (which
                 // paints nothing) but never past the border box.
-                let full = (i64::from(width) - pad_or_zero(style.padding_left)).max(0);
+                let full = (i64::from(width) - pad_or_zero(style.padding_left) - gap_total).max(0);
                 let overflow = fixed_total > full;
                 // Measured items slightly wider than the container shrink
                 // to fit (CSS Flexbox 1 sec 9.7): each shrinkable fixed
@@ -1224,7 +1243,7 @@ impl<F: FontProvider> Painter<'_, F> {
                     };
                     measured[k] = Some(h);
                     measured_row_h = measured_row_h.max(h);
-                    x += i64::from(cw) + mr;
+                    x += i64::from(cw) + mr + gap;
                 }
                 self.flex_measure_depth -= 1;
             } else {
@@ -1268,7 +1287,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 let h = self.layout_block(c, x, item_top, cw, list, child_abs_origin);
                 self.flex_stretch_bg = None;
                 row_h = row_h.max(h);
-                x += i64::from(cw) + mr;
+                x += i64::from(cw) + mr + gap;
             }
             content_height = row_h;
         } else {
@@ -1585,23 +1604,37 @@ fn normalize_tables_and_presentational(input: &[u8]) -> (Vec<u8>, usize, usize) 
             let tag = &input[i..tag_end];
             // Form controls -> static text approximations (the engine has
             // no form-control boxes; same philosophy as img->alt).
-            // <input>: hidden/checkbox/radio vanish; submit/button/reset
+            // <input>: hide private fields and show choice state; submit/button/reset
             // show their value; text-like inputs show value or
             // placeholder. <textarea>: its text content. <select>: the
             // selected (else first) option's text. All escaped.
             if tag.len() >= 6
-                && tag[1..].starts_with(b"input")
-                && matches!(tag.get(6), Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>'))
+                && tag[1..6].eq_ignore_ascii_case(b"input")
+                && matches!(
+                    tag.get(6),
+                    None | Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>')
+                )
             {
                 let ty = extract_attr(tag, b"type").unwrap_or(b"text");
                 let is_button = ty.eq_ignore_ascii_case(b"submit")
                     || ty.eq_ignore_ascii_case(b"button")
                     || ty.eq_ignore_ascii_case(b"reset");
-                let emit = if ty.eq_ignore_ascii_case(b"hidden")
-                    || ty.eq_ignore_ascii_case(b"checkbox")
-                    || ty.eq_ignore_ascii_case(b"radio")
-                {
+                let emit = if ty.eq_ignore_ascii_case(b"hidden") {
                     None
+                } else if ty.eq_ignore_ascii_case(b"checkbox") || ty.eq_ignore_ascii_case(b"radio")
+                {
+                    let checked = has_html_attribute(tag, b"checked");
+                    let marker = match (ty.eq_ignore_ascii_case(b"radio"), checked) {
+                        (true, true) => b"(*) ",
+                        (true, false) => b"( ) ",
+                        (false, true) => b"[x] ",
+                        (false, false) => b"[ ] ",
+                    };
+                    out.extend_from_slice(marker);
+                    form_chrome += 1;
+                    None
+                } else if ty.eq_ignore_ascii_case(b"password") {
+                    Some(b"Password".as_slice())
                 } else if is_button {
                     Some(extract_attr(tag, b"value").unwrap_or(b"Submit"))
                 } else {
@@ -1620,7 +1653,13 @@ fn normalize_tables_and_presentational(input: &[u8]) -> (Vec<u8>, usize, usize) 
                     out.extend_from_slice(b"<div");
                     if let Some(cls) = extract_attr(tag, b"class") {
                         out.extend_from_slice(b" class=\"");
-                        out.extend_from_slice(cls);
+                        for &byte in cls {
+                            if byte == b'"' {
+                                out.extend_from_slice(b"&quot;");
+                            } else {
+                                out.push(byte);
+                            }
+                        }
                         out.extend_from_slice(b"\"");
                     }
                     if is_button {
@@ -2719,6 +2758,10 @@ fn skip_close(input: &[u8], close: usize) -> usize {
 /// Attribute presence, including HTML boolean/empty/unquoted forms.
 /// Walk complete values so attribute-looking text inside quotes is data.
 fn has_html_attribute(tag: &[u8], wanted: &[u8]) -> bool {
+    html_attribute(tag, wanted).is_some()
+}
+
+fn html_attribute<'a>(tag: &'a [u8], wanted: &[u8]) -> Option<&'a [u8]> {
     let mut i = 1;
     while i < tag.len() && !tag[i].is_ascii_whitespace() && tag[i] != b'>' {
         i += 1;
@@ -2737,6 +2780,7 @@ fn has_html_attribute(tag: &[u8], wanted: &[u8]) -> bool {
         {
             i += 1;
         }
+        let mut value = &tag[0..0];
         let found = tag[start..i].eq_ignore_ascii_case(wanted);
         while i < tag.len() && tag[i].is_ascii_whitespace() {
             i += 1;
@@ -2749,25 +2793,29 @@ fn has_html_attribute(tag: &[u8], wanted: &[u8]) -> bool {
             if i < tag.len() && matches!(tag[i], b'\'' | b'"') {
                 let quote = tag[i];
                 i += 1;
+                let begin = i;
                 while i < tag.len() && tag[i] != quote {
                     i += 1;
                 }
+                value = &tag[begin..i];
                 if i < tag.len() {
                     i += 1;
                 }
             } else {
+                let begin = i;
                 while i < tag.len() && !tag[i].is_ascii_whitespace() && tag[i] != b'>' {
                     i += 1;
                 }
+                value = &tag[begin..i];
             }
         } else if start == i {
             i += 1;
         }
         if found {
-            return true;
+            return Some(value);
         }
     }
-    false
+    None
 }
 
 /// Text of the selected (else first) <option> in a <select> body's
@@ -2894,38 +2942,8 @@ fn decode_attr_entities(v: &[u8]) -> Vec<u8> {
     out
 }
 
-#[expect(clippy::many_single_char_names)]
 fn extract_attr<'a>(tag: &'a [u8], attr: &[u8]) -> Option<&'a [u8]> {
-    let n = attr.len();
-    let mut i = 0usize;
-    while i + n + 1 < tag.len() {
-        if matches!(tag[i], b' ' | b'\t' | b'\n' | b'\r')
-            && tag[i + 1..].starts_with(attr)
-            && tag.get(i + 1 + n) == Some(&b'=')
-        {
-            let mut j = i + 2 + n;
-            if j >= tag.len() {
-                return None;
-            }
-            let q = tag[j];
-            if q != b'"' && q != b'\'' {
-                i += 1;
-                continue;
-            }
-            j += 1;
-            let val_start = j;
-            while j < tag.len() && tag[j] != q {
-                j += 1;
-            }
-            let v = &tag[val_start..j];
-            if !v.is_empty() {
-                return Some(v);
-            }
-            return None;
-        }
-        i += 1;
-    }
-    None
+    html_attribute(tag, attr).filter(|v| !v.is_empty())
 }
 
 /// Paint a best-effort partial page. The returned stats MUST travel with any
@@ -3408,5 +3426,31 @@ mod partial_stats_tests {
         let mut stats = PartialStats::default();
         stats.skips.insert("shadow", 1);
         assert!(!stats.complete());
+    }
+}
+
+#[test]
+fn form_previews_show_choice_state_without_exposing_values() {
+    let ((normalized, _), _, _) = normalize_for_basic_full(
+        br#"<label><input type=radio name=size value=small>Small</label>
+        <INPUT TYPE = 'RADIO' checked value=large>Large
+        <input type="checkbox" title=" checked">First
+        <input type=checkbox checked>Second
+        <input type=password value="private">
+        <input type=hidden value="secret">"#,
+        320,
+    );
+    let text = String::from_utf8(normalized).unwrap();
+    for expected in [
+        "( ) Small",
+        "(*) Large",
+        "[ ] First",
+        "[x] Second",
+        "Password",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    for hidden in ["private", "secret", "small", "large"] {
+        assert!(!text.contains(hidden), "{text}");
     }
 }
