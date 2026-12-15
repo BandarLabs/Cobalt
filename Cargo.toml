@@ -136,3 +136,9 @@ codegen-units = 1
 lto = "thin"
 panic = "abort"
 strip = "symbols"
+
+# The reader's font rasteriser, with a bounded glyph cache: on a device with
+# half a gigabyte of memory an unbounded cache is the difference between
+# reading a book and being killed for the memory. See vendor/fontdue/COBALT-CHANGES.md.
+[patch.crates-io]
+fontdue = { path = "vendor/fontdue" }
