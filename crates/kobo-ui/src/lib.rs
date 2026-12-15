@@ -978,6 +978,26 @@ impl DisplayMetrics {
         }
     }
 
+    /// Can a navigation row show every label with its normal padding,
+    /// without shrinking any touch target below seven millimetres?
+    #[must_use]
+    pub fn nav_labels_fit(&self, labels: &[&str]) -> bool {
+        if labels.len() > self.max_nav_destinations() {
+            return false;
+        }
+        with_text_scale(self.text_scale, || {
+            let padding = 2 * self.space(Space::Small);
+            let mut remaining = self.width;
+            for label in labels {
+                let width = measure_text(label, FontSize::Caption)
+                    .0
+                    .saturating_add(padding);
+                remaining = remaining.saturating_sub(width.max(self.touch_target_minimum()));
+            }
+            remaining >= 0
+        })
+    }
+
     /// The spacing scale in pixels. The base step is one millimetre.
     #[must_use]
     pub const fn space(&self, space: Space) -> i32 {
