@@ -1129,3 +1129,54 @@ fn a_link_inside_a_monospaced_paragraph_covers_the_words_it_names() {
         );
     }
 }
+
+#[test]
+fn a_long_paragraph_does_not_measure_the_entire_tail_on_each_turn() {
+    for word in ["café ", "読書"] {
+        let text = word.repeat(20_000);
+        let piece = Piece::Prose(vec![Run {
+            text: text.clone(),
+            link: Some(7),
+            ..Run::default()
+        }]);
+        let mut paginator = Paginator::new(vec![piece], vec![("start".into(), 0)]);
+        let mut measured = 0;
+        let mut fits = |pieces: &[Piece]| {
+            let len = text_of_piece(&pieces[0]).len();
+            measured = measured.max(len);
+            len <= 600
+        };
+        for _ in 0..4 {
+            assert!(paginator.next_page(&mut fits));
+        }
+        assert!(
+            measured <= 2100,
+            "laid out {measured} bytes for a single page"
+        );
+        assert_eq!(paginator.page_of("start"), Some(0));
+        for page in paginator.pages() {
+            let [Piece::Prose(runs)] = page.as_slice() else {
+                panic!("missing text")
+            };
+            assert_eq!(runs[0].link, Some(7));
+            assert_eq!(runs[0].text, text[..600].trim_end());
+        }
+    }
+}
+
+#[test]
+fn a_large_panel_can_fit_more_than_the_initial_probe() {
+    let text = "abcd ".repeat(3000);
+    let mut paginator = Paginator::new(vec![Piece::Preformatted(text.clone())], vec![]);
+    while paginator.next_page(&mut |page| text_of_piece(&page[0]).len() <= 6000) {}
+    let pages: Vec<_> = paginator
+        .pages()
+        .iter()
+        .map(|page| text_of_piece(&page[0]))
+        .collect();
+    assert_eq!(
+        pages.iter().map(String::len).collect::<Vec<_>>(),
+        [6000, 6000, 3000]
+    );
+    assert_eq!(pages.concat(), text);
+}

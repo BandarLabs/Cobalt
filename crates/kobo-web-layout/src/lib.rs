@@ -1317,6 +1317,36 @@ impl Paginator {
     }
 }
 
+// Start with a short prefix of unusually long paragraphs. This is only a
+// probe: when it fits, the panel still decides how much more it can hold.
+const PROBE_BYTES: usize = 2048;
+
+fn probe_end(piece: &Piece) -> Option<usize> {
+    let boundary = |text: &str, mut at: usize| {
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let text = match piece {
+        Piece::Prose(runs) => {
+            let mut start = 0;
+            for run in runs {
+                if start + run.text.len() > PROBE_BYTES {
+                    return Some(start + boundary(&run.text, PROBE_BYTES - start));
+                }
+                start += run.text.len();
+            }
+            return None;
+        }
+        Piece::Preformatted(text)
+        | Piece::ColouredPreformatted { text, .. }
+        | Piece::Quote { text, .. } => text,
+        _ => return None,
+    };
+    (text.len() > PROBE_BYTES).then(|| boundary(text, PROBE_BYTES))
+}
+
 /// How many of the queue's leading pieces fit after `page`, all together.
 fn gallop(
     page: &[Piece],
@@ -1325,7 +1355,16 @@ fn gallop(
 ) -> usize {
     let mut try_count = |count: usize| {
         let mut candidate = page.to_vec();
-        candidate.extend(queue.iter().take(count).map(|(_, piece)| piece.clone()));
+        for (_, piece) in queue.iter().take(count) {
+            if let Some(end) = probe_end(piece) {
+                candidate.push(split_at(piece, end).0);
+                if !fits(&candidate) {
+                    return false;
+                }
+                candidate.pop();
+            }
+            candidate.push(piece.clone());
+        }
         fits(&candidate)
     };
     // Largest count known to fit, and smallest known not to.
@@ -1371,38 +1410,34 @@ fn cut(
         candidate.push(head);
         fits(&candidate)
     };
-    // Binary search for the last cut point whose head fits.
-    let (mut low, mut high) = (0_usize, points.len());
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if try_at(points[middle], fits) {
-            low = middle + 1;
-        } else {
-            high = middle;
+    let last_fit = |points: &[usize], fits: &mut dyn FnMut(&[Piece]) -> bool| {
+        // Bracket the break before bisecting. Starting halfway through a
+        // book-sized paragraph lays out thousands of lines on every turn.
+        let mut low = 0;
+        let mut high = points.partition_point(|&at| at <= PROBE_BYTES);
+        while high < points.len() && try_at(points[high], fits) {
+            low = high + 1;
+            high = low.saturating_mul(2).min(points.len());
         }
-    }
-    if low == 0 {
-        if !page.is_empty() {
-            return None;
-        }
-        // Not even the first word fits a page of its own: a word wider than
-        // the panel. Cut inside it, at characters.
-        let chars = char_points(piece);
-        let (mut low, mut high) = (0_usize, chars.len());
         while low < high {
             let middle = low + (high - low) / 2;
-            if try_at(chars[middle], fits) {
+            if try_at(points[middle], fits) {
                 low = middle + 1;
             } else {
                 high = middle;
             }
         }
-        if low == 0 {
-            return None;
+        low.checked_sub(1).map(|i| points[i])
+    };
+    let at = last_fit(&points, fits).or_else(|| {
+        // On an empty page only, split an oversized word at a character.
+        if page.is_empty() {
+            last_fit(&char_points(piece), fits)
+        } else {
+            None
         }
-        return Some(split_at(piece, chars[low - 1]));
-    }
-    Some(split_at(piece, points[low - 1]))
+    })?;
+    Some(split_at(piece, at))
 }
 
 fn text_of(piece: &Piece) -> Option<String> {
