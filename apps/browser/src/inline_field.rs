@@ -1,0 +1,193 @@
+//! A text field the application types into itself.
+//!
+//! The runtime draws a field of its own for an application that only wants the
+//! text back, and it never shows that application a key. This browser wants the
+//! other half of that trade: its address field and its form fields keep the
+//! keyboard on the panel beside the page, so the page stays visible under it
+//! and a key can be refused the moment the value is full. That means holding
+//! the keyboard here and reading every key as it is tapped, which is what
+//! [`Keyboard`] is for -- and holding the caret as well, because a field the
+//! owner can only append to is a field they have to retype to fix a typo in the
+//! middle.
+//!
+//! The `Keyboard` still owns the modifiers and the key names, so a key resolves
+//! to the same character here as on any other screen of the reader. What it no
+//! longer owns is the text: this field keeps the characters and the caret
+//! together, because the two are one piece of state.
+
+use kobo_sdk::keyboard::Typing;
+use kobo_sdk::ActionId;
+use kobo_ui::keyboard::{Keyboard, Pressed};
+use kobo_ui::FieldKind;
+
+/// A field drawn with its own keyboard, which sees every key.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct InlineField {
+    open: bool,
+    keys: Keyboard,
+    text: String,
+    /// Where the next character goes, counted in characters rather than bytes,
+    /// so a caret never lands inside a character.
+    caret: usize,
+}
+
+impl InlineField {
+    pub(crate) fn new(kind: FieldKind) -> Self {
+        Self {
+            open: false,
+            keys: Keyboard::for_kind(kind),
+            text: String::new(),
+            caret: 0,
+        }
+    }
+
+    pub(crate) const fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) const fn keyboard(&self) -> &Keyboard {
+        &self.keys
+    }
+
+    /// Opens the field with `text` in it and the caret after the last
+    /// character, which is where somebody editing what they typed last left
+    /// it.
+    pub(crate) fn open_with(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        self.caret = self.text.chars().count();
+        self.keys = Keyboard::for_kind(self.keys.kind());
+        self.open = true;
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.text.clear();
+        self.caret = 0;
+        self.keys = Keyboard::for_kind(self.keys.kind());
+        self.open = false;
+    }
+
+    /// Types `text` where the caret is, for a key that stands for more than one
+    /// character such as the address bar's `.com`.
+    pub(crate) fn insert(&mut self, text: &str) {
+        let at = self.byte_offset();
+        self.text.insert_str(at, text);
+        self.caret += text.chars().count();
+    }
+
+    /// Applies a key tapped on the keyboard this field draws.
+    ///
+    /// Returns `None` for an action the field does not claim, so the caller can
+    /// pass every action here first and handle its own afterwards.
+    pub(crate) fn press(&mut self, action: ActionId) -> Option<Typing> {
+        self.press_text(action, true)
+    }
+
+    /// The same, keeping the whitespace that is part of the value. A form's
+    /// text is data, not a query, and trimming it would change what the site
+    /// is sent.
+    pub(crate) fn press_verbatim(&mut self, action: ActionId) -> Option<Typing> {
+        self.press_text(action, false)
+    }
+
+    fn press_text(&mut self, action: ActionId, trim: bool) -> Option<Typing> {
+        if !self.open {
+            return None;
+        }
+        if action == kobo_sdk::action_id(CANCEL) {
+            self.close();
+            return Some(Typing::Cancelled);
+        }
+        if let Some(typing) = self.move_caret(action) {
+            return Some(typing);
+        }
+        match self.keys.press(action)? {
+            Pressed::Shifted => Some(Typing::Changed),
+            Pressed::Edited => {
+                // The keyboard keeps its own copy of what was typed; this field
+                // keeps the one the caret belongs to, so the character is taken
+                // from the key and written here instead.
+                if let Some(character) = self.keys.text().chars().last() {
+                    let at = self.byte_offset();
+                    self.text.insert(at, character);
+                    self.caret += 1;
+                }
+                Some(Typing::Changed)
+            }
+            Pressed::Submitted => {
+                let text = if trim {
+                    self.text.trim().to_owned()
+                } else {
+                    self.text.clone()
+                };
+                self.close();
+                Some(if text.is_empty() {
+                    Typing::Cancelled
+                } else {
+                    Typing::Submitted(text)
+                })
+            }
+        }
+    }
+
+    /// Moves the caret, or removes the character before it.
+    fn move_caret(&mut self, action: ActionId) -> Option<Typing> {
+        let length = self.text.chars().count();
+        let name = |name: &str| action == kobo_sdk::action_id(name);
+        if name(BACKSPACE) {
+            if self.caret > 0 {
+                self.caret -= 1;
+                let at = self.byte_offset();
+                let mut chars = self.text.char_indices();
+                if let Some((_, character)) = chars.nth(0).map(|_| (0, '\0')) {
+                    let _ = character;
+                }
+                // Remove the character the caret now sits before.
+                let end = self
+                    .text
+                    .char_indices()
+                    .nth(self.caret + 1)
+                    .map_or(self.text.len(), |(index, _)| index);
+                self.text.replace_range(at..end, "");
+            }
+            return Some(Typing::Changed);
+        }
+        if name(LEFT) {
+            self.caret = self.caret.saturating_sub(1);
+            return Some(Typing::Changed);
+        }
+        if name(RIGHT) {
+            self.caret = (self.caret + 1).min(length);
+            return Some(Typing::Changed);
+        }
+        if name(HOME) {
+            self.caret = 0;
+            return Some(Typing::Changed);
+        }
+        if name(END) {
+            self.caret = length;
+            return Some(Typing::Changed);
+        }
+        None
+    }
+
+    fn byte_offset(&self) -> usize {
+        self.text
+            .char_indices()
+            .nth(self.caret)
+            .map_or(self.text.len(), |(index, _)| index)
+    }
+}
+
+/// The key names this field moves the caret with. They are the same names the
+/// keyboard's own row of cursor keys carries, so a screen that draws them needs
+/// no second set.
+const LEFT: &str = "kb.left";
+const RIGHT: &str = "kb.right";
+const HOME: &str = "kb.home";
+const END: &str = "kb.end";
+const BACKSPACE: &str = "kb.backspace";
+const CANCEL: &str = "kb.cancel";

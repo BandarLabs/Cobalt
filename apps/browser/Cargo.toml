@@ -1,0 +1,32 @@
+[package]
+name = "kobo-browser"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png"] }
+roxmltree = "0.20"
+svgtypes = "0.15"
+tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
+kobo-bookview = { path = "../../crates/kobo-bookview" }
+kobo-read = { path = "../../crates/kobo-read" }
+kobo-browser-core = { path = "../../crates/kobo-browser" }
+kobo-json = { path = "../../crates/kobo-json" }
+kobo-image = { path = "../../crates/kobo-image" }
+kobo-sdk = { path = "../../crates/kobo-sdk" }
+kobo-ui = { path = "../../crates/kobo-ui" }
+kobo-text = { path = "../../crates/kobo-text", features = ["native-font-session"] }
+kobo-web-document = { path = "../../crates/kobo-web-document" }
+kobo-web-layout = { path = "../../crates/kobo-web-layout" }
+
+[dev-dependencies]
+kobo-net = { path = "../../crates/kobo-net" }
+kobo-profile = { path = "../../crates/kobo-profile" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+kobo-text = { path = "../../crates/kobo-text", features = ["diagnostic-font-session"] }
+
+[lints]
+workspace = true
