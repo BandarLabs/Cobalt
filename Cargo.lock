@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "kobo-browser"
-version = "0.1.0"
+version = "0.3.73"
 dependencies = [
  "image",
  "kobo-bookview",
