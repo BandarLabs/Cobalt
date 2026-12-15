@@ -4,10 +4,10 @@
   "short_label": "Components",
   "summary": "See every Cobalt UI component on the device in one reference app.",
   "minimum_cobalt_version": "0.3.14",
-  "version": "1.0.29",
+  "version": "1.0.31",
   "glyph": "chart",
   "capabilities": [
     "network"
   ],
-  "release_notes": "The document samples now include a heading and a reply with styled words."
+  "release_notes": "The document samples show heading and reply styles, plus a web link that opens in Browse."
 }

@@ -525,7 +525,7 @@ impl Gallery {
                 },
                 Part {
                     draw: Gallery::linked_text_page,
-                    calls: "rich_text, text_linking, rich_text_linking, hold",
+                    calls: "rich_text, text_linking, rich_text_linking, text_with_web_links, hold",
                 },
             ],
             (Tab::Text, _) => &[
@@ -1133,7 +1133,7 @@ impl Gallery {
                 "Plain text can carry a link to somewhere else in the same document.",
                 [("link-target", 31, 40)],
             )
-            .spacer(Space::Small)
+            .text_with_web_links("Open https://example.org in Browse.")
             // A hold is not drawn; it is the gesture that opens the marking
             // list in the reader, and it is named here so the route can use it.
             .hold("hold-here")
@@ -3677,7 +3677,11 @@ mod tests {
         const BUILDER: &str = include_str!("../../../crates/kobo-sdk/src/builder.rs");
         // Not controls: they build, inspect or arrange, and there is nothing
         // for an eye to check.
-        const NOT_DRAWN: [(&str, &str); 13] = [
+        const NOT_DRAWN: [(&str, &str); 17] = [
+            ("picture_links", "adds invisible hit regions to the picture already shown"),
+            ("compact_browser_bar", "a protocol 19 navigation bar that replaces the gallery tabs and cannot open on older supported runtimes"),
+            ("loading_browser_bar", "the same browser bar with Stop while Browse loads a page"),
+            ("recovery_browser_bar", "the same browser bar with recovery actions after a failed load"),
             ("new", "starts a screen"),
             ("build", "ends one"),
             (
