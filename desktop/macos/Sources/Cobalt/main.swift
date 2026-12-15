@@ -61,6 +61,6 @@ if let page = value(after: "--read-page"), let address = URL(string: page),
 } else {
     let delegate = AppDelegate()
     application.delegate = delegate
-    application.setActivationPolicy(.regular)
+    application.setActivationPolicy(delegate.windowLaunch.isPrimary ? .regular : .accessory)
     application.run()
 }
