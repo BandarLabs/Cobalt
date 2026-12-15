@@ -3403,7 +3403,10 @@ fn python_numbers_native_section_fits_colour_panel() {
     let metrics=DisplayMetrics{width:1264,height:1680,pixels_per_inch:300,..kobo_ui::CLARA_BW_METRICS};
     kobo_text::install(metrics).unwrap();
     let mut r=AppRunner::with_metrics(Browser::default(),metrics);r.start();r.app_mut().pictures.set_colour(true);
-    let source=std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),"/../../tools/cobalt-text-preview/corpus/python-introduction/page.html")).unwrap();
+    // The captured Python tutorial page, vendored under tests/corpus with the
+    // other engine inputs and listed in its SOURCES.md; it is a real page, not a
+    // stand-in for one.
+    let source=std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),"/tests/corpus/python-introduction.html")).unwrap();
     let mut context=r.context();r.app_mut().show_document(&mut context,&Url::parse("https://docs.python.org/3/tutorial/introduction.html").unwrap(),&source);
     r.app_mut().view=View::Page;
     r.app_mut().pictures.set_colour(true);
@@ -3451,7 +3454,10 @@ fn native_docs_colour_chapter_pages_fit_panel() {
     let metrics=DisplayMetrics{width:1264,height:1680,pixels_per_inch:300,..kobo_ui::CLARA_BW_METRICS};
     kobo_text::install(metrics).unwrap();
     for chapter in ["python-controlflow","python-datastructures","python-errors","python-modules","rust-functions","rust-guessing","rust-installation","rust-variables"] {
-        let source=std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/cobalt-text-preview/corpus").join(chapter).join("page.html")).unwrap();
+        // Eight captured documentation chapters, vendored beside the other engine
+        // inputs and listed in tests/corpus/SOURCES.md with their sources and
+        // licences.
+        let source=std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus").join(format!("{chapter}.html"))).unwrap();
         let mut r=AppRunner::with_metrics(Browser::default(),metrics);r.start();r.app_mut().pictures.set_colour(true);
         let mut context=r.context();r.app_mut().show_document(&mut context,&Url::parse("https://docs.invalid/chapter").unwrap(),&source);
         r.app_mut().view=View::Page;r.action(action_id("native-reader"));
