@@ -125,10 +125,13 @@ extension Questions {
     }
 
     static func askToRemove(dictionary name: String, store: Companion) {
+        // The reader is taken now, while the owner can see which one the
+        // list is of, and not when they answer.
+        guard let pin = store.dictionaryPin else { return }
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         removal(ofDictionary: name).beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn else { return }
-            Task { await store.removeDictionary(named: name) }
+            Task { await store.removeDictionary(named: name, on: pin) }
         }
     }
 
@@ -140,10 +143,12 @@ extension Questions {
         panel.allowedContentTypes = [.tabSeparatedText, .zip]
         panel.message = "Choose a .tsv dictionary, or a StarDict dictionary in a .zip."
         panel.prompt = "Install"
+        // Taken as the panel opens, for the same reason as a removal.
+        guard let pin = store.dictionaryPin else { return }
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
-            Task { await store.addDictionary(file: url) }
+            Task { await store.addDictionary(file: url, on: pin) }
         }
     }
 }

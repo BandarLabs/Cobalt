@@ -292,6 +292,10 @@ public final class Companion: ObservableObject {
     /// The reader a question about its apps is pinned to as it opens.
     public var appsPin: AppsPin? { appsTarget?.pin }
 
+    /// The reader a question about its dictionaries is pinned to as it
+    /// opens.
+    public var dictionaryPin: AppsPin? { dictionaryTarget?.pin }
+
     public var shelf: Shelf {
         Shelf.arrange(installed: apps.installed, catalog: apps.catalog, query: apps.query)
     }
@@ -906,9 +910,21 @@ public final class Companion: ObservableObject {
         }
     }
 
-    /// Hands a dictionary file to the server and installs it on the reader.
-    public func addDictionary(file: URL) async {
-        guard let client, let target = dictionaryTarget, dictionary.adding == nil, dictionary.job?.running != true else { return }
+    /// Hands a dictionary file to the server and installs it on the reader
+    /// `pin` names, which is the one the file was chosen for.
+    ///
+    /// The file panel stays open for as long as the owner likes, and the
+    /// two-second refresh behind it prefers a reader that mounts meanwhile
+    /// to the saved Kobo whose settings were open. So the reader is held
+    /// from when the panel opened, and a file chosen for one reader is not
+    /// installed on whichever took its place.
+    public func addDictionary(file: URL, on pin: AppsPin?) async {
+        guard let client, dictionary.adding == nil, dictionary.job?.running != true else { return }
+        settleDictionaries()
+        guard let target = dictionaryTarget, let pin, target.pin == pin else {
+            dictionary.refusal = "Nothing was installed: the reader changed while the question was open."
+            return
+        }
         let key = dictionary.key
         let name = file.lastPathComponent
         dictionary.refusal = ""
@@ -931,8 +947,22 @@ public final class Companion: ObservableObject {
         }
     }
 
-    public func removeDictionary(named name: String) async {
-        guard let client, let target = dictionaryTarget, dictionary.removing == nil, dictionary.job?.running != true else { return }
+    /// Removes a dictionary from the reader `pin` names, which is the one
+    /// the owner was asked about.
+    ///
+    /// The server removes the name from whatever reader the request names,
+    /// and every Kobo has the same dictionaries to begin with, so one asked
+    /// about for a saved Kobo on Wi-Fi and confirmed after another was
+    /// plugged in would come off the one on the cable. The question does not
+    /// name its reader, so a removal whose reader has changed is not carried
+    /// out at all.
+    public func removeDictionary(named name: String, on pin: AppsPin?) async {
+        guard let client, dictionary.removing == nil, dictionary.job?.running != true else { return }
+        settleDictionaries()
+        guard let target = dictionaryTarget, let pin, target.pin == pin else {
+            dictionary.refusal = "Nothing was removed: the reader changed while the question was open."
+            return
+        }
         let key = dictionary.key
         dictionary.refusal = ""
         dictionary.removing = name
@@ -948,7 +978,16 @@ public final class Companion: ObservableObject {
             dictionary.job = nil
         } catch {
             let failure = heard(error)
-            if dictionary.key == key { dictionary.refusal = failure.sentence }
+            guard dictionary.key == key else { return }
+            dictionary.refusal = failure.sentence
+            // A removal the window stopped waiting for may still have gone
+            // through on the reader, and the list on show would then name a
+            // dictionary that is no longer there. It is read again, so what
+            // the owner sees is what the reader has.
+            if failure == .timedOut {
+                dictionary.removing = nil
+                await loadDictionaries()
+            }
         }
     }
 

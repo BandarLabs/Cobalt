@@ -16,6 +16,9 @@ public final class StandIn: URLProtocol, @unchecked Sendable {
         public var query: [String: String]
         public var headers: [String: String]
         public var body: Data
+        /// How long the client said it would wait, so a test can see that a
+        /// request which may run long was given the time it needs.
+        public var timeout: TimeInterval = 0
 
         /// "GET /api/state", which is how a script names what it answers.
         public var route: String { "\(method) \(path)" }
@@ -136,7 +139,8 @@ public final class StandIn: URLProtocol, @unchecked Sendable {
             path: url.path,
             query: query,
             headers: request.allHTTPHeaderFields ?? [:],
-            body: Self.body(of: request)
+            body: Self.body(of: request),
+            timeout: request.timeoutInterval
         )
         switch stage.answer(asked) {
         case .json(let status, let text):

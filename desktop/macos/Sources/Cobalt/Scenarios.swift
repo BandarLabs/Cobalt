@@ -841,7 +841,7 @@ enum Scenarios {
             wifiDictionaries("settings-reader-dictionaries", shelved([priberam, webster])),
             wifiDictionaries("settings-reader-dictionaries-none", shelved([])),
             wifiDictionaries("settings-reader-dictionary-installed", shelved([priberam, webster]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 41]), "GET /api/job": job(41, "Installing a dictionary", running: false, ok: true, text: "Installed Webster's 1913.")]) { store in
-                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
                 await store.tick()
             },
             Scenario(
@@ -989,16 +989,16 @@ enum Scenarios {
             dictionaries("dictionaries-older-command", refuse(404, "not_found", "Not Found")),
             dictionaries("dictionaries-unreadable", refuse(500, "failed", "The reader’s dictionaries could not be read.")),
             dictionaries("dictionaries-installing", shelved([priberam]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: true)], act: { store in
-                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
             }),
             dictionaries("dictionaries-installed", shelved([priberam, webster]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: false, ok: true, text: "Installed Webster’s 1913 on the reader mounted at /Volumes/KOBOeReader: 109562 entries in 4 files, 27.4 MB.\n")], act: { store in
-                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
             }),
             dictionaries("dictionaries-no-room", shelved([priberam, oversized]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: false, ok: false, text: "kobo: Webster’s 1913 is 27.4 MB in 4 files, and the reader mounted at /Volumes/KOBOeReader already holds 67.1 MB in 10 files. The reader loads at most 32 dictionary files and 64.0 MB in all, so it would not load all of both. Remove one first: kobo dict list, then kobo dict remove NAME.\n", reason: "The reader would not load all of it beside the dictionaries it already has. Remove one here, then add it again.")], act: { store in
-                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
             }),
             dictionaries("dictionaries-not-a-dictionary", shelved([priberam]), more: ["POST /api/dictionaries/file": refuse(422, "unsupported_file", "A StarDict dictionary is several files that belong together. Put its .ifo, .idx and .dict files in one .zip and choose the zip.")], act: { store in
-                await store.addDictionary(file: file("websters-1913.ifo", bytes: 420))
+                await store.addDictionary(file: file("websters-1913.ifo", bytes: 420), on: store.dictionaryPin)
             }),
             Scenario(name: "ask-remove-dictionary", routes: ["GET /api/state": withCobalt], question: { _ in Questions.removal(ofDictionary: "Webster’s 1913") }),
             connecting("connect-form"),
