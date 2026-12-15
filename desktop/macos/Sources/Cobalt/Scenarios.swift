@@ -652,6 +652,7 @@ enum Scenarios {
         "lastbackup": ok(["taken": "2026-11-19T08:30:00Z", "bytes": 21_852_384, "folder": "/Users/owner/.local/share/kobo/backups/N000/20261119T083000Z"]),
         "notes": ok([
             "installed": "0.3.37",
+            "can_update_now": true,
             "channel": "stable",
             "releases": [
                 [
@@ -865,7 +866,7 @@ enum Scenarios {
             // The Kobo asked to check for a newer release: what it found,
             // and a Cobalt from before it could be asked.
             updateAsked("settings-reader-update-found", ok(["said": "Cobalt 0.3.39 is available. The reader downloads it once its screen has been untouched for a minute, and runs it the next time Cobalt starts.", "now": ["cobalt": true, "apps": true, "channel": "stable"], "kept": false])),
-            updateAsked("settings-reader-update-too-old", refuse(500, "failed", "The Cobalt on the reader at 192.168.1.23 is too old to be asked to update. Update it once from the reader’s Settings.")),
+            updateAsked("settings-reader-update-too-old", refuse(500, "failed", "This version of Cobalt can only check for updates on your Kobo. Open Settings → Software update → Check for updates.")),
             Scenario(
                 name: "settings-reader-unreachable",
                 routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
@@ -981,7 +982,8 @@ enum Scenarios {
             name: name,
             routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: [])), "POST /api/reader/change": answer],
             reads: panelReads,
-            act: { store, _ in
+            act: { store, desk in
+                desk.settingsTab = .updates
                 await store.loadSend()
                 await store.loadSleep()
                 await store.loadUpdates()

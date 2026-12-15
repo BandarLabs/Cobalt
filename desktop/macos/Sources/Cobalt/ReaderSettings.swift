@@ -185,7 +185,7 @@ struct ReaderSettings: View {
                                     Text("Dark from sunset to sunrise.").foregroundStyle(.secondary)
                                 }
                             } else {
-                                Text("Screen appearance is unavailable. Check for updates on your Kobo and Mac, then refresh.")
+                                Text("Screen appearance requires Cobalt 0.3.73 or later on your Kobo.")
                                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -454,10 +454,21 @@ private struct SoftwareUpdateSection: View {
     var body: some View {
         Section("Software Update") {
             if let updates = store.panels.updates.value {
-                updateNow
                 if let notes = reading.value, notes.channel == updates.channel {
-                    if notes.releases.isEmpty && store.panels.updateSaid.isEmpty {
-                        Text("Cobalt is up to date.").foregroundStyle(.secondary)
+                    if let installed = notes.installed {
+                        LabeledContent(reading.problem.isEmpty ? "Installed on your Kobo" : "Last seen on your Kobo",
+                                       value: "Cobalt \(installed)")
+                    }
+                    if reading.problem.isEmpty {
+                        if notes.releases.isEmpty && notes.installed != nil && store.panels.updateSaid.isEmpty {
+                            Text("Cobalt is up to date.").foregroundStyle(.secondary)
+                        }
+                        if notes.canUpdateNow == true {
+                            updateNow
+                        } else if !notes.releases.isEmpty {
+                            Text("On your Kobo, open Settings → Software update → Check for updates.")
+                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     ForEach(notes.releases) { release in
                         ReleaseNotesView(release: release)
@@ -477,14 +488,10 @@ private struct SoftwareUpdateSection: View {
         let asking = store.panels.changing == Companion.updateNow
         let channel = store.panels.updates.value?.channel == "beta" ? "Beta" : "Stable"
         HStack(spacing: 8) {
-            if let notes = reading.value, notes.channel == store.panels.updates.value?.channel,
-               let installed = notes.installed {
-                Text("Cobalt \(installed)")
-            }
             Spacer(minLength: 0)
             if asking { ProgressView().controlSize(.small) }
             Button("Check and Update…") { confirmingUpdate = true }
-                .disabled(store.panels.changing != nil || store.panels.updates.busy || !store.panels.updates.problem.isEmpty)
+                .disabled(reading.busy || store.panels.changing != nil || store.panels.updates.busy || !store.panels.updates.problem.isEmpty)
                 .confirmationDialog("Update \(store.panels.reader) from the \(channel) channel?", isPresented: $confirmingUpdate) {
                     Button("Check and Update") { Task { await store.askForUpdate() } }
                 } message: {
@@ -515,6 +522,7 @@ private struct ReleaseNotesView: View {
         func close() { if let block = open { blocks.append(block) }; open = nil }
         for raw in release.notes.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Immutable prerelease built from the beta branch at ") { continue }
             if line.isEmpty {
                 close()
             } else if line.hasPrefix("#") {
@@ -543,7 +551,7 @@ private struct ReleaseNotesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Cobalt \(release.version)").font(.headline)
+                Text("Cobalt \(release.version) available").font(.headline)
                 Spacer()
                 if let url = URL(string: release.url), !release.url.isEmpty {
                     Link("Release Page", destination: url)
@@ -563,7 +571,7 @@ private struct ReleaseNotesView: View {
                     marked(text).foregroundStyle(.secondary)
                 }
             }
-            if release.notes.isEmpty {
+            if blocks.isEmpty {
                 Text("No notes were published with this release.")
                     .foregroundStyle(.secondary)
             }

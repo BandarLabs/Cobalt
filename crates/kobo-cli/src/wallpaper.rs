@@ -212,7 +212,8 @@ Auto switches to dark at sunset and back to light at sunrise.";
 
 fn check_appearance(target: &Target) -> Result<(), String> {
     if matches!(target, Target::Sim)
-        || installed_cobalt(target)?
+        || installed_cobalt(target, false)?
+            .version
             .as_deref()
             .is_some_and(|v| kobo_app_store::cobalt_version_at_least(v, "0.3.73"))
     {
@@ -460,20 +461,54 @@ pub fn updates(target: &Target) -> Result<Updates, String> {
         }))
 }
 
-/// The Cobalt release the reader runs, as its install names it. The
-/// simulator has no install of its own to name.
-fn installed_cobalt(target: &Target) -> Result<Option<String>, String> {
-    match target {
-        Target::Sim => Ok(None),
-        Target::Device(host) => {
-            let output = remote(
-                host,
-                &format!("cat '{COBALT_ROOT}/VERSION' 2>/dev/null; true\n"),
-            )?;
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-            Ok((!text.is_empty()).then_some(text))
+/// A development build can replace the binaries without changing VERSION.
+/// Ask the installed binary first. Its usage lists the supported commands,
+/// so a backport can offer updates without guessing from a release number.
+#[derive(Default)]
+struct ReaderBuild {
+    version: Option<String>,
+    can_update_now: Option<bool>,
+}
+
+impl ReaderBuild {
+    fn read(output: &str) -> Self {
+        let mut build = Self::default();
+        let mut marker = None;
+        for line in output.lines().map(str::trim) {
+            if let Some(version) = line.strip_prefix("kobod ") {
+                if kobo_app_store::cobalt_version_at_least(version, "0.0.0") {
+                    build.version = Some(version.to_owned());
+                }
+            } else if let Some(version) = line.strip_prefix("marker ") {
+                if kobo_app_store::cobalt_version_at_least(version, "0.0.0") {
+                    marker = Some(version.to_owned());
+                }
+            } else if line.contains("usage: kobod ") {
+                build.can_update_now = Some(
+                    line.split_ascii_whitespace()
+                        .any(|word| word.trim_matches(['[', ']']) == "--update-now"),
+                );
+            }
         }
+        build.version = build.version.or(marker);
+        build
     }
+}
+
+fn installed_cobalt(target: &Target, check_updates: bool) -> Result<ReaderBuild, String> {
+    let Target::Device(host) = target else {
+        return Ok(ReaderBuild::default());
+    };
+    let mut script = format!(
+        "'{KOBOD}' 2>/dev/null | sed -n '1p'\n\
+         printf 'marker %s\\n' \"$(cat '{COBALT_ROOT}/VERSION' 2>/dev/null)\"\n"
+    );
+    if check_updates {
+        // Older binaries print usage on stderr and exit with a nonzero status.
+        let _ = writeln!(script, "'{KOBOD}' --help 2>&1 || true");
+    }
+    let output = remote(host, &script)?;
+    Ok(ReaderBuild::read(&String::from_utf8_lossy(&output.stdout)))
 }
 
 /// What the reader's Cobalt found when it was asked to check for a newer
@@ -534,10 +569,7 @@ impl UpdateFound {
             };
         }
         if stderr.contains("usage: kobod") {
-            return Err(format!(
-                "The Cobalt on the reader at {host} is too old to be asked to update. \
-                 Update it once from the reader's Settings."
-            ));
+            return Err("This version of Cobalt can only check for updates on your Kobo. Open Settings → Software update → Check for updates.".to_owned());
         }
         if stderr.contains("kobod: not found") || stderr.contains("No such file") {
             return Err(format!("There is no Cobalt on the reader at {host}."));
@@ -655,14 +687,16 @@ pub fn updates_command(arguments: &[String]) -> Result<(), String> {
                 return Err(UPDATES_USAGE.to_owned());
             }
             let beta = updates(&target)?.beta;
-            let installed = installed_cobalt(&target)?;
+            let build = installed_cobalt(&target, as_json)?;
+            let installed = build.version;
             let listing = crate::release_notes::fetch()?;
             let releases = crate::release_notes::newer(&listing, beta, installed.as_deref());
             if as_json {
-                crate::console::Console::print_json(
-                    "updates notes",
-                    &crate::release_notes::answer(installed.as_deref(), beta, &releases),
-                );
+                let mut data = crate::release_notes::answer(installed.as_deref(), beta, &releases);
+                if let Some(supported) = build.can_update_now {
+                    data["can_update_now"] = supported.into();
+                }
+                crate::console::Console::print_json("updates notes", &data);
             } else {
                 crate::release_notes::print(installed.as_deref(), beta, &releases);
             }
@@ -1637,6 +1671,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_reader_binary_takes_precedence_over_an_older_install_marker() {
+        let build = ReaderBuild::read(
+            "kobod 0.3.73\nmarker 0.3.72\nkobod: usage: kobod [--apps installed]\n",
+        );
+        assert_eq!(build.version.as_deref(), Some("0.3.73"));
+        assert_eq!(build.can_update_now, Some(false));
+        let backport = ReaderBuild::read(
+            "kobod 0.3.72\nmarker 0.3.73\nusage: kobod [--update-now] [--apps installed]\n",
+        );
+        assert_eq!(backport.version.as_deref(), Some("0.3.72"));
+        assert_eq!(backport.can_update_now, Some(true));
+    }
+
+    #[test]
+    fn a_reader_without_a_version_banner_can_still_report_its_install() {
+        let build = ReaderBuild::read("kobod unknown\nmarker 0.3.69\n");
+        assert_eq!(build.version.as_deref(), Some("0.3.69"));
+        assert_eq!(build.can_update_now, None);
+        assert_eq!(ReaderBuild::read("marker \n").version, None);
+    }
+
+    #[test]
     fn what_the_reader_found_is_read_from_its_last_line_and_said_as_what_happens_next() {
         let current = UpdateFound::read("192.168.1.23", true, "current 0.3.73\n", "").unwrap();
         assert_eq!(current, UpdateFound::Current("0.3.73".to_owned()));
@@ -1667,7 +1723,11 @@ mod tests {
             "Cobalt did not answer. It checks for updates only while it is open on the reader."
         );
         let old = read("kobod: usage: kobod [--sim-socket PATH --frame PATH] [--present APP]\n");
-        assert!(old.contains("too old to be asked"), "{old}");
+        assert!(
+            old.contains("Settings → Software update → Check for updates"),
+            "{old}"
+        );
+        assert!(!old.contains("192.168.1.23"), "{old}");
         let none = read("sh: /mnt/onboard/.adds/cobalt/bin/kobod: not found\n");
         assert!(none.contains("no Cobalt"), "{none}");
         let silent = read("");

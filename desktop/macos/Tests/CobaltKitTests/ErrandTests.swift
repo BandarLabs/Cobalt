@@ -690,7 +690,7 @@ struct UpdateNowTests {
 
     @Test("A Kobo that could not be asked says why beside the button, and not among the switches")
     func refused() async {
-        let why = "The Cobalt on the reader at 192.168.1.23 is too old to be asked to update. Update it once from the reader's Settings."
+        let why = "This version of Cobalt can only check for updates on your Kobo. Open Settings → Software update → Check for updates."
         let board = Board([
             "GET /api/state": .json(200, stateJSON(more: #""saved": [{"name": "clara", "volume": null}]"#)),
             "POST /api/reader/change": .json(500, #"{"error": "\#(why)", "kind": "failed"}"#),

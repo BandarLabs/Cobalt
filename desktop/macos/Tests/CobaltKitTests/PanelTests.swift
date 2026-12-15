@@ -84,6 +84,11 @@ import Testing
         let unknown = try decode(ReleaseNotes.self, #"{"channel":"stable","installed":null,"releases":[]}"#)
         #expect(unknown.installed == nil)
         #expect(unknown.releases.isEmpty)
+        #expect(unknown.canUpdateNow == nil)
+        let current = try decode(ReleaseNotes.self, #"{"channel":"beta","installed":"0.3.73","can_update_now":false,"releases":[]}"#)
+        #expect(current.canUpdateNow == false)
+        let supported = try decode(ReleaseNotes.self, #"{"channel":"beta","installed":"0.3.73","can_update_now":true,"releases":[]}"#)
+        #expect(supported.canUpdateNow == true)
     }
 
     @Test("The last backup is read as kobo backup last prints it, and a Kobo never backed up has none")

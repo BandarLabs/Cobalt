@@ -85,6 +85,8 @@ public struct ReleaseNotes: Decodable, Equatable, Sendable {
     public var installed: String?
     public var channel: String
     public var releases: [Release]
+    /// Older companions did not report the commands available on the Kobo.
+    public var canUpdateNow: Bool?
 }
 
 /// The newest backup of a Kobo on this Mac, as `kobo backup last` reads it.
