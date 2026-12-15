@@ -1089,13 +1089,7 @@ fn a_browser_transport_bar_needs_the_version_that_names_it() {
     // The version before this one is refused at the encoder.
     let mut older = Vec::new();
     let mut count = 0;
-    let refused = encode_screen(
-        &mut older,
-        &screen,
-        0,
-        &mut count,
-        BROWSER_BAR_VERSION - 1,
-    );
+    let refused = encode_screen(&mut older, &screen, 0, &mut count, BROWSER_BAR_VERSION - 1);
     assert!(
         matches!(refused, Err(ProtocolError::InvalidValue("nav bar style"))),
         "an older peer must be refused, got {refused:?}"
