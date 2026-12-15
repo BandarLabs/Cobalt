@@ -20,6 +20,7 @@ mod beta_store_smoke;
 mod birds;
 mod books;
 mod bootstrap;
+mod cable;
 mod clip;
 mod clip_delivery;
 mod clip_host;
@@ -63,6 +64,7 @@ mod restore;
 mod runtime_dev;
 mod sent_history;
 mod server_secret;
+mod shared;
 mod stream_demo;
 mod stream_status;
 mod vault;
@@ -1476,6 +1478,11 @@ fn run(arguments: &[String]) -> Result<(), String> {
     reason = "one arm per command, so its length is the number of commands"
 )]
 fn run_command(arguments: &[String]) -> Result<(), String> {
+    // What `ssh` runs to carry a connection down the cable. Answered before
+    // anything looks for a reader: it is inside a connection to one.
+    if arguments.first().is_some_and(|first| first == cable::CARRY) {
+        return cable::carry(&arguments[1..]);
+    }
     // A send to an app for a saved reader that is not there waits for it,
     // as a book does; one whose reader answers goes to the address it
     // answered at.
@@ -4326,6 +4333,12 @@ fn identify_any(host: &str) -> Option<connect::Identity> {
     if !valid_device_host(host) {
         return None;
     }
+    if cable::is_host(host) {
+        return identify_on_cable(host);
+    }
+    if let Some(identity) = identify_through_shared(host) {
+        return Some(identity);
+    }
     let seen = reader_keys::seeing_file();
     let output = run_shell_session(
         seeing_ssh_command(&format!("root@{host}"), &seen),
@@ -4340,6 +4353,77 @@ fn identify_any(host: &str) -> Option<connect::Identity> {
     }
     let mut identity = connect::Identity::parse(&String::from_utf8_lossy(&output.stdout));
     identity.host_key = host_key;
+    Some(identity)
+}
+
+/// How long a shared connection has to say who it leads to. It answers in
+/// a tenth of a second when it is alive, so this is only how long a dead one
+/// is waited for before a login of its own is made instead.
+const SHARED_IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What answers at `host` through the connection its commands already
+/// share, when there is one.
+///
+/// That connection was held to the saved reader's kept key when it was
+/// made, so what answers through it is that reader, and the key it showed
+/// is the kept one. Asking through it spares the reader a second key
+/// exchange for every command. A connection that fails, or that leads to
+/// anything else, is ended here, and whenever this has no answer the caller
+/// signs in afresh and judges what it finds as it always has.
+fn identify_through_shared(host: &str) -> Option<connect::Identity> {
+    let serial = reader_keys::pinned_at(host)?;
+    if !shared::live(host) {
+        return None;
+    }
+    let kept = reader_keys::kept(&serial)?;
+    // Out of time is not a verdict on the connection: a reader busy with
+    // something else answers late, and whether the connection has stopped
+    // answering altogether is settled where the command was ended.
+    let output = run_remote_shell(
+        &format!("root@{host}"),
+        &connect::identity_script(),
+        SHARED_IDENTITY_TIMEOUT,
+    )
+    .ok()?;
+    let answered = output
+        .status
+        .success()
+        .then(|| connect::Identity::parse(&String::from_utf8_lossy(&output.stdout)))
+        .filter(|identity| identity.serial == serial);
+    let Some(mut identity) = answered else {
+        shared::drop_connection(host);
+        return None;
+    };
+    identity.host_key = Some(kept);
+    Some(identity)
+}
+
+/// What answers on the cable as the saved reader `host` is spelt for.
+///
+/// A reader met on a network is identified by a login that accepts whatever
+/// key is shown and judges it afterwards, because nothing is known about an
+/// address until something answers at it. The cable is the other way round.
+/// The line already says whose it is, so the login is held to that reader's
+/// kept key from its first byte, and anything else on the line is refused by
+/// `ssh` itself. A reader with no kept key is not identified this way at
+/// all: there would be nothing to hold it to.
+fn identify_on_cable(host: &str) -> Option<connect::Identity> {
+    let serial = cable::serial_of(host)?;
+    let kept = reader_keys::kept(&serial)?;
+    let output = run_remote_shell(
+        &format!("root@{host}"),
+        &connect::identity_script(),
+        DEVICE_IDENTITY_TIMEOUT,
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut identity = connect::Identity::parse(&String::from_utf8_lossy(&output.stdout));
+    if identity.serial != serial {
+        return None;
+    }
+    identity.host_key = Some(kept);
     Some(identity)
 }
 
@@ -5750,20 +5834,71 @@ enum Tty {
 }
 
 fn remote_ssh_command(remote: &str, tty: Tty) -> Command {
-    let host = remote.rsplit_once('@').map_or(remote, |(_, host)| host);
-    shaped_ssh_command(remote, tty, reader_keys::options_for(host))
+    shaped_ssh_command(
+        remote,
+        tty,
+        reader_keys::options_for(host_of(remote)),
+        cable::Sharing::Shared,
+    )
+}
+
+/// The host of a `user@host` remote.
+fn host_of(remote: &str) -> &str {
+    remote.rsplit_once('@').map_or(remote, |(_, host)| host)
 }
 
 /// An `ssh` invocation for a login that identifies whatever answers, and
 /// writes the key it showed to `seen` to be judged once its serial is known.
 fn seeing_ssh_command(remote: &str, seen: &Path) -> Command {
-    shaped_ssh_command(remote, Tty::No, Some(reader_keys::seeing_options(seen)))
+    shaped_ssh_command(
+        remote,
+        Tty::No,
+        Some(reader_keys::seeing_options(seen)),
+        cable::Sharing::Alone,
+    )
 }
 
 /// The `ssh` invocation every connection to a reader is made with, its host
 /// key checked by `keys` when they are given and against the address when
 /// they are not.
-fn shaped_ssh_command(remote: &str, tty: Tty, keys: Option<Vec<String>>) -> Command {
+///
+/// A reader on the cable is reached with the same invocation and a few
+/// options more, which is the whole of what makes every command work there:
+/// see [`cable`]. `sharing` says how such a connection uses the line. On a
+/// network it only says whether the connection may be a channel of the one
+/// a saved reader's commands share: see [`shared`].
+fn shaped_ssh_command(
+    remote: &str,
+    tty: Tty,
+    keys: Option<Vec<String>>,
+    sharing: cable::Sharing,
+) -> Command {
+    let mut command = plain_ssh_command(tty, keys.clone());
+    let host = host_of(remote);
+    let held_to_a_kept_key = keys.is_some();
+    let keeper = move |options: Vec<String>| {
+        let mut keeper = plain_ssh_command(Tty::No, keys);
+        keeper.args(options).arg(remote);
+        keeper
+    };
+    let line = if cable::is_host(host) {
+        cable::prepare(host, sharing, keeper)
+    } else if sharing == cable::Sharing::Shared && held_to_a_kept_key {
+        // A saved reader on a network, held to its kept key: its commands
+        // share one connection as the cable's do. See [`shared`].
+        shared::prepare(host, keeper)
+    } else {
+        None
+    };
+    if let Some(options) = line {
+        command.args(options);
+    }
+    command.arg(remote);
+    command
+}
+
+/// [`shaped_ssh_command`] before it is told where to connect.
+fn plain_ssh_command(tty: Tty, keys: Option<Vec<String>>) -> Command {
     let mut command = Command::new("ssh");
     command
         .args([
@@ -5790,7 +5925,6 @@ fn shaped_ssh_command(remote: &str, tty: Tty, keys: Option<Vec<String>>) -> Comm
             command.args(["-o", "StrictHostKeyChecking=accept-new"]);
         }
     }
-    command.arg(remote);
     command
 }
 
@@ -5872,6 +6006,23 @@ fn run_fed_session(
     let stdout_reader = thread::spawn(move || read_remote_pipe(stdout));
     let stderr_reader = thread::spawn(move || read_remote_pipe(stderr));
     let status = wait_for_remote_child(&mut child, "remote shell session", timeout);
+    if status.is_err() {
+        // A command that is a channel of a shared connection hands that
+        // connection its pipes. Ended here, a connection that still
+        // answers closes them at once, and nothing else riding it is
+        // disturbed. One that has stopped answering keeps them open, and
+        // the readers below would wait on a session already given up on
+        // for as long as it took to notice. Only that one is ended, so
+        // the next command makes its own.
+        let patience = Instant::now() + SHARED_CLOSE_WAIT;
+        let closed = || stdout_reader.is_finished() && stderr_reader.is_finished();
+        while !closed() && Instant::now() < patience {
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !closed() {
+            end_shared_connection(&host);
+        }
+    }
     let writer_result = writer
         .join()
         .map_err(|_| "remote shell stdin writer panicked".to_owned())?;
@@ -5912,6 +6063,20 @@ fn run_fed_session(
         stdout,
         stderr,
     })
+}
+
+/// How long a command that ran out of time waits for its pipes to close
+/// before the connection it shared is taken to have stopped answering.
+const SHARED_CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// Ends the connection the commands for `host` share, on the cable or on a
+/// network, when there is one.
+fn end_shared_connection(host: &str) {
+    if cable::is_host(host) {
+        cable::drop_connection(host);
+    } else {
+        shared::drop_connection(host);
+    }
 }
 
 fn remote_shell_error(message: String, stdout: &[u8], stderr: &[u8]) -> String {
@@ -7208,7 +7373,16 @@ fn harden_root_ssh(host: &str) {
 /// login ride the first one's master, which proves nothing about the
 /// reloaded server.
 fn run_remote_shell_by_key(remote: &str, script: &str) -> Result<RemoteShellOutput, String> {
-    let mut command = remote_shell_command(remote);
+    // On the cable the commands for a reader share one connection, and this
+    // login must not be a channel of it for the same reason it must not ride
+    // an owner's own multiplexing. ssh takes the first value it is given, so
+    // saying so afterwards, as below, would be too late there.
+    let mut command = shaped_ssh_command(
+        remote,
+        Tty::No,
+        reader_keys::options_for(host_of(remote)),
+        cable::Sharing::Alone,
+    );
     command.args([
         "-o",
         "PreferredAuthentications=publickey",

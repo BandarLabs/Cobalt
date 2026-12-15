@@ -3288,6 +3288,69 @@ fn restore_screen(
         .map_err(|error| format!("show the restored screen: {error}"))
 }
 
+/// Compressed swap this session set up, taken down when the session ends.
+///
+/// A guard, like the one for the light, so every way out of the session
+/// puts the reader back. A session that set nothing up, because the owner
+/// said no, the reader is of an untried kind, or the kernel has nothing to
+/// offer, takes nothing down.
+struct SessionSwap(bool);
+
+impl SessionSwap {
+    fn start(wanted: bool) -> Self {
+        if wanted {
+            Self(Self::set_up())
+        } else {
+            say("compressed swap is off for this reader");
+            Self(false)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_up() -> bool {
+        match kobo_abi::swap::start() {
+            Ok(Ok(plan)) => {
+                say(&format!(
+                    "compressed swap is on: room for {} MB, in at most {} MB of memory",
+                    plan.disk_bytes >> 20,
+                    plan.limit_bytes >> 20
+                ));
+                true
+            }
+            Ok(Err(skipped)) => {
+                say(&format!("no compressed swap: {skipped}"));
+                false
+            }
+            Err(error) => {
+                say(&format!("compressed swap could not be set up: {error}"));
+                false
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn set_up() -> bool {
+        false
+    }
+}
+
+impl Drop for SessionSwap {
+    fn drop(&mut self) {
+        let set_up = self.0;
+        #[cfg(not(target_os = "linux"))]
+        let _ = set_up;
+        #[cfg(target_os = "linux")]
+        if set_up {
+            match kobo_abi::swap::stop() {
+                Ok(()) => say("compressed swap was taken down"),
+                // Left on. It costs nothing while unused, and the next
+                // session finds it and leaves it be.
+                Err(error) => say(&format!("compressed swap was left on: {error}")),
+            }
+        }
+    }
+}
+
 /// The most applications kept alive at once.
 ///
 /// Not a memory budget: it is what a reader can plausibly be switching between.
@@ -4172,7 +4235,25 @@ fn host_applications(
         }
     }
     watch_for_stale_software(&sender);
+    keep_the_cable_link();
     watch_for_developer(&sender);
+
+    let kernel = kobo_hal::sleep::KernelSleep::open();
+    let proven = matches!(
+        kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family),
+        Some(kobo_hal::sleep::Family::MediaTek)
+    );
+    // Set up before the first application starts, and held out here, past
+    // the loop below, so it is taken down only after every application has
+    // been stopped. Taking swap down makes the kernel bring back every page
+    // that is in it. With the applications still running those are their
+    // pages, read back in under the very pressure that put them there, only
+    // to be freed a moment later; and if there is no room for them the
+    // swap cannot be taken down at all. Once they have exited there is next
+    // to nothing left in it. The readers sleeping in place was measured on
+    // are the ones the swap was measured on, so the same word decides its
+    // default.
+    let swap = SessionSwap::start(kobod::memory::swap_chosen(Path::new(COBALT_ROOT), proven));
 
     let result = (|| -> Result<String, String> {
         let front = start_application(&mut apps, &mut next_id, &home, whole_screen, &sender)?;
@@ -4251,11 +4332,6 @@ fn host_applications(
                 identity.model, identity.firmware
             ))
         ));
-        let kernel = kobo_hal::sleep::KernelSleep::open();
-        let proven = matches!(
-            kernel.as_ref().map(kobo_hal::sleep::KernelSleep::family),
-            Some(kobo_hal::sleep::Family::MediaTek)
-        );
         if let Err(error) =
             kobod::power::note_sleep_in_place_default(Path::new(COBALT_ROOT), proven)
         {
@@ -7231,6 +7307,10 @@ fn host_applications(
     for app in apps {
         stop_hosted(app);
     }
+    close_the_cable_link();
+    // Whichever way the session ended, and only now: see where it was set
+    // up.
+    while_beating(watchdog, || drop(swap));
     result
 }
 
@@ -10858,6 +10938,58 @@ fn watch_for_stale_software(sender: &Sender<Event>) {
             }
         }
     });
+}
+
+/// Set when the session is ending, so the thread keeping the cable link does
+/// not put back what the end of the session takes down.
+static CABLE_LINK_CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// Where the reader's SSH server keeps the keys it lets in as root. Setup
+/// writes both, because which one the server reads differs between models.
+const OWNER_KEY_FILES: [&str; 2] = ["/root/.ssh/authorized_keys", "/.ssh/authorized_keys"];
+
+/// Offers the reader's SSH server down the USB cable for as long as a cable
+/// is in, from its own thread.
+///
+/// Everything a computer does to a reader goes over SSH, so with this a
+/// reader plugged into its owner's computer can be sent to, updated and
+/// looked at with Wi-Fi off. Nothing is asked of the owner and nothing is
+/// drawn: the link is there when the cable is and gone when it is not. See
+/// [`kobod::cable_link`] for when it is offered and `kobo_abi::cable` for
+/// how it treats the USB port. The thread ends with the process.
+fn keep_the_cable_link() {
+    let _ = thread::Builder::new()
+        .name("cable-link".to_owned())
+        .spawn(|| {
+            let version = fs::read_to_string("/mnt/onboard/.kobo/version").unwrap_or_default();
+            let serial = kobod::cable_link::serial(&version);
+            let keys = OWNER_KEY_FILES.map(Path::new);
+            kobo_abi::cable::serve(
+                kobo_abi::cable::Identity {
+                    product: "Kobo reader",
+                    serial: &serial,
+                },
+                std::net::SocketAddr::from(([127, 0, 0, 1], 22)),
+                &|| {
+                    !CABLE_LINK_CLOSING.load(AtomicOrdering::SeqCst)
+                        && kobo_abi::cable::cable_present()
+                        && kobod::cable_link::key_is_kept(&keys)
+                },
+                &say,
+            );
+        });
+}
+
+/// Takes the cable link off the USB port as the session ends.
+///
+/// On a reader that goes back to its own software without restarting, that
+/// software's storage mode binds the same gadget, and it could not while
+/// this session's function was still bound to it.
+fn close_the_cable_link() {
+    CABLE_LINK_CLOSING.store(true, AtomicOrdering::SeqCst);
+    if let Err(error) = kobo_abi::cable::take_down() {
+        say(&format!("cable link could not be taken down: {error}"));
+    }
 }
 
 /// How long a computer is given to send its one line, and to take the
