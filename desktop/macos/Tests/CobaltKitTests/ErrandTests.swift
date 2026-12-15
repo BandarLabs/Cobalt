@@ -107,7 +107,7 @@ struct ErrandTests {
         await store.startErrand()
         let scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: Date())
         #expect(scene.phase == .failed)
-        #expect(scene.heading == "The update did not finish.")
+        #expect(scene.heading == "Update failed")
         #expect(scene.reason.hasPrefix("The update could not be downloaded."))
         #expect(!scene.said.isEmpty)
         await store.startErrand()
@@ -177,7 +177,7 @@ struct ErrandTests {
     @Test("A reader that stays silent is said to be silent, and a retry the server refuses says why beside it")
     func checkSilent() async {
         let silent = jobJSON(id: 14, title: "Checking the reader", running: false, ok: "false", text: "kobo: device 192.168.1.23 did not answer within 20s; wake it and try again\n", next: 80, kind: "send", volume: nil)
-            .replacingOccurrences(of: #""code": 1"#, with: #""code": 1, "reason": "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer.""#)
+            .replacingOccurrences(of: #""code": 1"#, with: #""code": 1, "reason": "Couldn’t reach your Kobo. Wake it and check that both devices are on the same Wi-Fi network.""#)
         let board = Board([
             "GET /api/state": .json(200, stateJSON()),
             "GET /api/send": .json(200, saved(["kobo"])),
@@ -194,8 +194,8 @@ struct ErrandTests {
         #expect(body(stage.asked.last { $0.route == "POST /api/reader/check" }).isEmpty)
         var scene = ErrandScene.scene(for: store.errand, computer: store.computer, now: Date())
         #expect(scene.phase == .failed)
-        #expect(scene.heading == "The reader was not reached.")
-        #expect(scene.reason.hasPrefix("The reader did not answer. Wake it"))
+        #expect(scene.heading == "Couldn’t reach your Kobo.")
+        #expect(scene.reason.hasPrefix("Couldn’t reach your Kobo. Wake it"))
 
         board["POST /api/reader/check"] = .json(409, #"{"error": "Sending Winter.cbz has not finished yet. Wait for it, then try again.", "kind": "busy"}"#)
         await store.startErrand()
@@ -234,9 +234,9 @@ struct ErrandTests {
     func aheadReader() async throws {
         let ahead = readerJSON(standing: "ahead", cobalt: "0.4.0")
         for (state, expected) in [
-            (installedJSON(readers: ahead), "Update this computer before changing it from here."),
-            (stateJSON(readers: ahead), "Run kobo update in a terminal before changing it from here."),
-            (installedJSON("0.3.38", running: false, readers: ahead), "Run kobo update in a terminal before changing it from here."),
+            (installedJSON(readers: ahead), "Update Cobalt on this Mac first."),
+            (stateJSON(readers: ahead), "Run kobo update in Terminal first."),
+            (installedJSON("0.3.38", running: false, readers: ahead), "Run kobo update in Terminal first."),
         ] {
             let decoded = try Wire.decode(ServerState.self, from: Data(state.utf8))
             let advice = Advice.standing(of: decoded.readers[0], on: decoded.computer)
@@ -606,7 +606,7 @@ struct DictionaryTests {
         #expect(store.dictionary.adding == nil)
         // It writes to the reader, so the window treats it as work the
         // reader must stay plugged in for.
-        #expect(store.quitQuestion?.detail.contains("Leave the reader plugged in") == true)
+        #expect(store.quitQuestion?.detail.contains("Keep your Kobo plugged in") == true)
 
         board["GET /api/dictionaries"] = .json(200, Self.held([Self.priberam, Self.webster]))
         await store.tick()
@@ -682,11 +682,15 @@ struct UpdateNowTests {
         // The switches it came back with are the Kobo's, drawn as they are.
         #expect(store.panels.updates.value?.cobalt == false)
         #expect(store.panels.changing == nil)
+        board["POST /api/reader/change"] = .json(200, #"{"said": "Beta", "now": {"cobalt": false, "apps": true, "channel": "beta"}, "kept": false}"#)
+        await store.changeReader("updates.channel", to: "beta")
+        #expect(store.panels.updates.value?.channel == "beta")
+        #expect(store.panels.updateSaid.isEmpty)
     }
 
     @Test("A Kobo that could not be asked says why beside the button, and not among the switches")
     func refused() async {
-        let why = "The Cobalt on the reader at 192.168.1.23 is too old to be asked to update. Update it once from the reader's Settings."
+        let why = "This version of Cobalt can only check for updates on your Kobo. Open Settings → Software update → Check for updates."
         let board = Board([
             "GET /api/state": .json(200, stateJSON(more: #""saved": [{"name": "clara", "volume": null}]"#)),
             "POST /api/reader/change": .json(500, #"{"error": "\#(why)", "kind": "failed"}"#),

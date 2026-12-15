@@ -178,19 +178,19 @@ impl Identified {
         let what = match self.standing {
             kobo_profile::Standing::Measured => return None,
             kobo_profile::Standing::AwaitingReview => {
-                "awaiting review. A tester has run Cobalt on this model, and the results have not been reviewed yet.".to_owned()
+                "awaiting review. A tester has tried this model. The results are still under review.".to_owned()
             }
             kobo_profile::Standing::UntestedFirmware => format!(
-                "untested firmware. Cobalt is tested on {} builds of this model, and this one is on {}.",
+                "untested firmware. We tested this model on {}. Your Kobo runs {}.",
                 model_branches(reader).join(" and "),
                 reader.firmware
             ),
             kobo_profile::Standing::Unmeasured => {
-                "untested model. Cobalt has not been tested on this Kobo, so the screen may not draw correctly. Before its first screen it asks for two taps on a dot, so that taps land where they are aimed.".to_owned()
+                "untested model. The display or touch controls may not work as expected. To calibrate touch, tap each dot as it appears.".to_owned()
             }
         };
         Some(format!(
-            "{what} The reader says so and asks before Cobalt first starts, and restarting it always returns to the normal Kobo."
+            "{what} Your Kobo asks for confirmation before opening Cobalt for the first time. Restart your Kobo to return to the Kobo menu."
         ))
     }
 }
@@ -233,9 +233,7 @@ pub fn install_profile(reader: &Mounted) -> Result<Identified, String> {
     }
     if !kobo_profile::launchable_generation(&reader.firmware) {
         return Err(format!(
-            "firmware {} cannot start Cobalt: NickelMenu is the only way in from the \
-             reader's own menus and it does not hook the {}.x firmware, so an installation \
-             here could never be launched",
+            "firmware {} cannot start Cobalt. The Kobo menu requires NickelMenu, which is unavailable on {}.x firmware. Nothing was installed.",
             reader.firmware,
             reader.firmware.split('.').next().unwrap_or("that")
         ));
@@ -1516,16 +1514,13 @@ pub enum Finding {
 fn next_steps_for(finding: Finding, staged: Staged, firmware: Option<&str>) -> String {
     let finding = match finding {
         Finding::Waiting => {
-            "  4. This command is waiting for it, and saves it when it comes back on\n\
-             \x20    Wi-Fi. Ctrl-C stops the wait; nothing on the reader depends on it."
+            "  4. This computer is waiting for your Kobo and will save it automatically.\n\
+             \x20    Press Ctrl-C to stop waiting without changing the installation."
         }
-        Finding::Pair => {
-            "  4. Once it is back on Wi-Fi, save it with 'kobo pair' so the computer\n\
-             \x20    commands find it without an address."
-        }
+        Finding::Pair => "  4. When your Kobo reconnects, save it with 'kobo pair'.",
         Finding::NoSsh => {
-            "  4. Computer commands cannot reach it, because SSH was left off. Run\n\
-             \x20    'kobo setup' again without --no-ssh when an app needs them."
+            "  4. SSH is off. To manage your Kobo over Wi-Fi, run 'kobo setup' again\n\
+             \x20    without --no-ssh."
         }
     };
     let menu = firmware.map_or_else(
@@ -1659,10 +1654,10 @@ undo all of it: 'kobo setup --undo'.
 const RESTART_BY_HAND: &str = "
 Next, on the reader:
 
-  1. After the host has safely ejected it, disconnect the USB cable.
-  2. Restart it. Hold the power button until it powers off, then press it
-     again. The SSH server only starts at boot.
-  3. Join it to Wi-Fi if it is not already.
+  1. Eject your Kobo before unplugging the USB cable.
+  2. Restart it. Hold the power button until it turns off, then press it again.
+  3. Wait one minute on the home screen, then join the same Wi-Fi network
+     as this computer.
 ";
 
 /// The same, for a reader that was left an archive.
@@ -1674,28 +1669,22 @@ Next, on the reader:
 const RESTARTS_ITSELF: &str = "
 Next, on the reader:
 
-  1. After the host has safely ejected it, disconnect the USB cable.
-  2. It restarts by itself: ejecting leaves the archive where the firmware
-     looks, so it shows its Updating screen, takes it, and reboots. The SSH
-     server starts with that boot.
-  3. Join it to Wi-Fi if it is not already.
+  1. Eject your Kobo before unplugging the USB cable.
+  2. Your Kobo shows 'Updating' and restarts by itself. Let it finish.
+  3. Wait one minute on the home screen, then join the same Wi-Fi network
+     as this computer.
 ";
 
 /// Everything below it.
 const NEXT_STEPS_TAIL: &str = "
 
-Cobalt itself is started from the Cobalt entry in the reader's own menu, or
-from .adds/cobalt-launch.sh. Starting it stops the reader and takes the
-screen; a restart always returns to the stock reader.
+Restart your Kobo to return to the regular Kobo reader. You can also start
+Cobalt from .adds/cobalt-launch.sh. Opening Cobalt interrupts the Kobo reader.
 
-After a restart, leave the home screen alone for one minute before opening the
-menu. NickelMenu uses that window as a boot-loop failsafe and disables itself
-after an interrupted startup.
-
-That undo removes the managed Cobalt trees, .adds/cobalt-launch.sh, and the
-exact Cobalt NickelMenu entry. It moves owner folders to
-.adds/cobalt.recovery.N first and leaves .adds/cobalt.unusable[.N] quarantines
-for inspection, so recoverable data is never silently deleted.
+To remove Cobalt, run 'kobo setup --undo'. This removes Cobalt's managed
+folders, .adds/cobalt-launch.sh and the exact Cobalt NickelMenu entry.
+It moves your folders to .adds/cobalt.recovery.N and keeps
+.adds/cobalt.unusable[.N] for inspection.
 ";
 
 /// How long a restarted reader is given to come back on the network.
@@ -2073,7 +2062,7 @@ mod tests {
         );
         assert!(
             next_steps_for(Finding::Pair, Staged::Nothing, Some("4.45.23697"))
-                .contains("leave the home screen alone for one minute")
+                .contains("Wait one minute on the home screen")
         );
     }
 
@@ -2141,8 +2130,8 @@ mod tests {
 
     #[test]
     fn the_reader_is_not_told_to_go_looking_for_it_while_this_is_looking_for_it() {
-        assert!(next_steps(true, Staged::Nothing).contains("waiting for it"));
-        assert!(next_steps(true, Staged::Nothing).contains("saves it"));
+        assert!(next_steps(true, Staged::Nothing).contains("waiting for your Kobo"));
+        assert!(next_steps(true, Staged::Nothing).contains("save it automatically"));
         assert!(!next_steps(true, Staged::Nothing).contains("kobo pair"));
         assert!(next_steps(false, Staged::Nothing).contains("save it with 'kobo pair'"));
         assert!(
@@ -2258,8 +2247,11 @@ mod tests {
         let note = identified
             .untested(&unknown)
             .expect("an untested model is said");
-        assert!(note.contains("two taps on a dot"), "{note}");
-        assert!(note.contains("asks before Cobalt first starts"), "{note}");
+        assert!(note.contains("tap each dot as it appears"), "{note}");
+        assert!(
+            note.contains("asks for confirmation before opening Cobalt"),
+            "{note}"
+        );
         // Whatever setup will install onto, it must also be able to remove.
         assert_eq!(super::undo_profile(&unknown).profile, None);
 

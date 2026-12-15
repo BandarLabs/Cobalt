@@ -63,11 +63,11 @@ public enum Failure: Error, Equatable, Sendable {
         case .refused(_, let sentence, _):
             return sentence
         case .unreachable:
-            return "This window could not reach the kobo command behind it."
+            return "Cobalt lost contact with its helper on this Mac. If this continues, quit and reopen Cobalt."
         case .timedOut:
-            return "The kobo command did not answer in time."
+            return "Cobalt’s helper took too long to respond. Try again."
         case .malformed:
-            return "The kobo command answered with something this window does not understand."
+            return "Cobalt couldn’t read the response from its helper. Check that both are up to date."
         }
     }
 }

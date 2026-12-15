@@ -178,7 +178,7 @@ fn parse(arguments: &[String]) -> Result<Request, String> {
             }
             other => {
                 return Err(console::usage(format!(
-                    "kobo dict does not know {other}. See kobo dict --help."
+                    "Unexpected dictionary argument {other:?}."
                 )))
             }
         };
@@ -1582,7 +1582,10 @@ mod tests {
             (&["--sim", "--device", "192.168.1.9"][..], "one place"),
             (&["--device", "-oProxyCommand=x"][..], "not an address"),
             (&["--language", "english language"][..], "short code"),
-            (&["a.tsv", "b.tsv"][..], "does not know b.tsv"),
+            (
+                &["a.tsv", "b.tsv"][..],
+                "Unexpected dictionary argument \"b.tsv\"",
+            ),
             (
                 &["--volume", "/nonexistent-kobo-volume"][..],
                 "not a Kobo's card",

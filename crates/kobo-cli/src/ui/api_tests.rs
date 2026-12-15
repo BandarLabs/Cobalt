@@ -145,7 +145,7 @@ fn a_computer_with_no_release_says_why_and_a_cobalt_that_cannot_name_itself_is_a
     assert!(broken["cobalt_problem"]
         .as_str()
         .expect("a problem")
-        .contains("does not say which release it is"));
+        .contains("Couldn’t identify the installed Cobalt version"));
 }
 
 #[test]
@@ -1850,7 +1850,7 @@ fn a_reader_that_does_not_answer_is_refused_as_unreachable_for_wifi() {
     std::fs::write(desk.root.join("kobo.status"), "3").expect("status");
     let reply = page.get("/api/reader/wifi");
     assert_eq!((reply.status, reply.kind().as_str()), (502, "unreachable"));
-    assert!(reply.error().starts_with("The reader did not answer."));
+    assert!(reply.error().starts_with("Couldn’t reach your Kobo."));
     let reply = page.post("/api/reader/wifi/set", &json!({ "on": true }).to_string());
     assert_eq!((reply.status, reply.kind().as_str()), (502, "unreachable"));
     // A change that failed is not followed by a status that would look like
