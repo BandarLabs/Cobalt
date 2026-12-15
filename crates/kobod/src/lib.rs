@@ -4,6 +4,7 @@ pub mod awake;
 pub mod battery;
 pub mod cable_link;
 pub mod fonts;
+pub mod memory;
 pub mod navigation;
 pub mod notices;
 pub mod power;

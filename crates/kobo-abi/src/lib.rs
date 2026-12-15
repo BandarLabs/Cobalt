@@ -2588,6 +2588,8 @@ pub mod sandbox {
 pub mod cable;
 pub mod entropy;
 
+pub mod swap;
+
 pub mod process_group {
     #[cfg(target_os = "linux")]
     use std::fs;

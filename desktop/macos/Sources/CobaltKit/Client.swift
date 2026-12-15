@@ -159,9 +159,16 @@ public final class Client: Sendable {
     }
 
     /// Looks for every saved reader on this Wi-Fi, and saves the address
-    /// any of them has moved to. Takes a few seconds.
+    /// any of them has moved to. Takes a few seconds when they answer.
+    ///
+    /// The server asks the readers one after another, and one that accepts
+    /// the knock and then says nothing holds its turn for a quarter of a
+    /// minute. Two of those outlast what a change is given, and giving up
+    /// there lost the answer for every reader, the ones that had answered
+    /// included. So this waits as long as anything put to a reader over
+    /// Wi-Fi does.
     public func findSavedReaders() async throws -> FoundAnswer {
-        try await change("/api/readers/find", [:])
+        try await change("/api/readers/find", [:], within: patience.overWifi)
     }
 
     public func renameReader(_ name: String, to new: String) async throws -> [SavedLink] {
