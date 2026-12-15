@@ -634,13 +634,23 @@ or a computer on the same Wi-Fi should list it without a driver. The paper it
 offers is the reader's own screen at 300 dots per inch, 90.8 by 122.6 mm on a
 Clara BW, and no other size. The Mac accepted that.
 
-What the reader keeps is what the sender drew on that paper. A sender that
-lays its document out for the reader's paper, as a print dialog does, fills
-it. A document already laid out for Letter or A4 is another matter: the Mac
-crops such a page to the reader's paper from its bottom-left corner unless
-it is told to fit the page (`lp -o fit-to-page`), so a short page of text
-arrives blank. The Mac ignores the standard scaling choice a printer can
-advertise, so the reader cannot ask for fitting itself.
+What the reader keeps is what the sender drew on that paper, and the sender
+has to fit a page to it. A document already laid out for Letter or A4, such
+as a PDF or a text file printed from the command line, is cropped by the Mac
+to the reader's paper from its bottom-left corner, so a short page of text
+arrives blank. Print it fitted instead:
+
+```sh
+lp -d <printer> -o fit-to-page document.pdf
+```
+
+The whole page then arrives shrunk onto the reader's screen, small but
+readable. The Mac ignores the standard scaling choice a printer can
+advertise, so the reader cannot ask for fitting itself; offering A4 and
+Letter as well and shrinking on the reader was considered and left out,
+because the paper is meant to be the screen. A sender that lays its document
+out for the paper it is given needs nothing, but no print dialog has been
+tried yet.
 
 The printer is there only while the reader is awake and Cobalt is running.
 It stops when the reader sleeps and comes back about two seconds after it
