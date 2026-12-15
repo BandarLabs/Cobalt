@@ -9,6 +9,13 @@ const MAX_PIXELS: u64 = 1_048_576;
 /// Fetched external image bodies keyed by the `src` exactly as the page authored it.
 pub(crate) type External = BTreeMap<String, Vec<u8>>;
 
+fn raster_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !crate::image_supply::supported_raster(bytes) {
+        return None;
+    }
+    kobo_image::size(bytes).ok()
+}
+
 /// Gives every external `img` whose body was fetched its pixel size, which is what makes it an image box. Bodies the
 /// decoder cannot size are left out, so those images keep their alt text.
 pub(crate) fn size_external(
@@ -32,7 +39,7 @@ pub(crate) fn size_external(
         else {
             continue;
         };
-        if let Ok((w, h)) = kobo_image::size(body) {
+        if let Some((w, h)) = raster_size(body) {
             if w > 0 && h > 0 {
                 facts.external_dims = Some((w, h));
             }
@@ -76,7 +83,7 @@ pub(super) fn prepare(
                 body.as_slice().into()
             };
             bytes_left = bytes_left.checked_sub(bytes.len())?;
-            let (w, h) = kobo_image::size(&bytes).ok()?;
+            let (w, h) = raster_size(&bytes)?;
             let pixels = u64::from(w).checked_mul(u64::from(h))?;
             if pixels == 0 || pixels > pixels_left {
                 return None;
@@ -209,7 +216,7 @@ pub(crate) fn bg_bitmaps(
                     rgba: raster.rgba,
                 }
             } else {
-                let (w, h) = kobo_image::size(bytes).ok()?;
+                let (w, h) = raster_size(bytes)?;
                 let pixels = u64::from(w) * u64::from(h);
                 if pixels == 0 || pixels > pixels_left {
                     return None;

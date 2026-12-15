@@ -72,11 +72,16 @@ pub struct ImageSupply {
     settled: bool,
 }
 
-/// PNG or JPEG by the first bytes. Nothing else is ever decoded.
+/// Workspace builds can enable additional decoders through other apps.
+/// Keep Reader and Page view on the same raster formats in every build.
+pub(crate) fn supported_raster(body: &[u8]) -> bool {
+    body.starts_with(b"\x89PNG\r\n\x1a\n") || body.starts_with(b"\xff\xd8\xff")
+}
+
+/// SVG backgrounds also have a separate bounded renderer.
 #[must_use]
 pub fn sniff(body: &[u8]) -> bool {
-    body.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
-        || body.starts_with(&[0xff, 0xd8, 0xff])
+    supported_raster(body)
         || (crate::svg_image::sniff(body) && crate::svg_image::render(body, None).is_some())
 }
 

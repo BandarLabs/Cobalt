@@ -339,13 +339,16 @@ fn a_fetched_png_replaces_the_alt_text_and_a_refused_body_keeps_it() {
     };
     assert_eq!(marker(&with), Some(1));
     assert_eq!(marker(&without), None);
-    let mut bad = External::new();
-    bad.insert("https://cdn.example.test/logo.png".into(), GIF.to_vec());
-    let (_, rgb_bad) = paint(PAGE, &bad);
-    assert!(
-        rgb_bad == rgb_without,
-        "an undecodable body must leave the page exactly as it was"
-    );
+    for body in [GIF, WEBP] {
+        let mut bad = External::new();
+        bad.insert("https://cdn.example.test/logo.png".into(), body.to_vec());
+        let (refused, rgb_bad) = paint(PAGE, &bad);
+        assert_eq!(marker(&refused), None);
+        assert!(
+            rgb_bad == rgb_without,
+            "a refused format must keep the alt text even if a host tool enables its decoder"
+        );
+    }
     let mut progressive = External::new();
     progressive.insert(
         "https://cdn.example.test/logo.png".into(),
