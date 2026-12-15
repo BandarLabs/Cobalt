@@ -1786,6 +1786,7 @@ struct FirstRunTests {
         await store.lookForMissingReaders()
         await store.lookForMissingReaders(atOnce: true)
         #expect(stage.asked.count == asked)
+
     }
 
     @Test("A saved reader that answered down its cable is there like one on Wi-Fi, and is told apart only by how it answered")
