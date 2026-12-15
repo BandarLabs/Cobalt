@@ -1,0 +1,2 @@
+https://example.com/a/b/c.html?q#f
+../x/./y?z#w

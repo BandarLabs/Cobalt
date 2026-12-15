@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "crates/kobo-browser",
+    "crates/kobo-web-document",
     "crates/kobo-abi",
     "crates/kobo-app-store",
     "crates/kobo-article",

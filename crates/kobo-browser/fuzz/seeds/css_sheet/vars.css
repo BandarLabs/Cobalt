@@ -1,0 +1,2 @@
+@charset "utf-8";
+:root{--x:1px}table td{border:1px solid red;padding:var(--x)}
