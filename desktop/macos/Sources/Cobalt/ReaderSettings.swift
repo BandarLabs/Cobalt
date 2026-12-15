@@ -24,7 +24,7 @@ enum ReaderSettingsTab: String, CaseIterable, Identifiable {
     var hint: String {
         switch self {
         case .display: return "Sleep timer, wallpaper and screen appearance"
-        case .general: return "Wi-Fi and time zone"
+        case .general: return "Wi-Fi, time zone and dictionaries"
         case .updates: return "Stable or beta channel, automatic updates and release notes"
         case .backups: return "Back up, restore or repair your Kobo"
         }
@@ -108,7 +108,7 @@ struct ReaderSettingsSheet: View {
             HStack {
                 if store.panels.changing != nil {
                     ProgressView().controlSize(.small)
-                    Text("Saving on \(name)…").foregroundStyle(.secondary)
+                    Text(store.panels.changing == Companion.updateNow ? "Checking for updates…" : "Saving on \(name)…").foregroundStyle(.secondary)
                 } else if !store.panels.problem.isEmpty {
                     ProblemRow(text: store.panels.problem)
                 } else if !unanswered, let status = syncStatus {
@@ -130,7 +130,8 @@ struct ReaderSettingsSheet: View {
         func status<T>(_ reading: Reading<T>) -> (String, String)? {
             if reading.busy { return ("Checking settings…", "arrow.triangle.2.circlepath") }
             if !reading.problem.isEmpty { return ("Couldn’t refresh settings", "wifi.exclamationmark") }
-            return reading.value == nil ? nil : ("Changes save to your Kobo over Wi-Fi", "wifi")
+            guard reading.value != nil else { return nil }
+            return ("Changes save to your Kobo", "checkmark.circle")
         }
         switch desk.settingsTab {
         case .display: return status(store.panels.sleep)
@@ -196,6 +197,9 @@ struct ReaderSettings: View {
                         Section("Wi-Fi") { KeepWifiOn(name: name) }
                     }
                     TimeZoneSection()
+                    if store.dictionaryTarget == .wifi(name), !store.dictionary.unknownToServer {
+                        DictionariesSection(target: .wifi(name))
+                    }
                 case .updates:
                     UpdatesSection()
                     SoftwareUpdateSection()
@@ -444,18 +448,17 @@ private struct UpdatesSection: View {
 private struct SoftwareUpdateSection: View {
     @EnvironmentObject private var store: Companion
 
+    @State private var confirmingUpdate = false
     private var reading: Reading<ReleaseNotes> { store.panels.releases }
 
     var body: some View {
         Section("Software Update") {
-            if let notes = reading.value, notes.channel == store.panels.updates.value?.channel {
-                if let installed = notes.installed {
-                    LabeledContent("Installed", value: "Cobalt \(installed)")
-                }
-                if notes.releases.isEmpty {
-                    Text("Cobalt is up to date.")
-                        .foregroundStyle(.secondary)
-                } else {
+            if let updates = store.panels.updates.value {
+                updateNow
+                if let notes = reading.value, notes.channel == updates.channel {
+                    if notes.releases.isEmpty && store.panels.updateSaid.isEmpty {
+                        Text("Cobalt is up to date.").foregroundStyle(.secondary)
+                    }
                     ForEach(notes.releases) { release in
                         ReleaseNotesView(release: release)
                     }
@@ -467,6 +470,29 @@ private struct SoftwareUpdateSection: View {
         .task(id: store.panels.updates.value?.channel) {
             if store.panels.updates.value != nil { await store.loadReleases() }
         }
+    }
+
+    @ViewBuilder
+    private var updateNow: some View {
+        let asking = store.panels.changing == Companion.updateNow
+        let channel = store.panels.updates.value?.channel == "beta" ? "Beta" : "Stable"
+        HStack(spacing: 8) {
+            if let notes = reading.value, notes.channel == store.panels.updates.value?.channel,
+               let installed = notes.installed {
+                Text("Cobalt \(installed)")
+            }
+            Spacer(minLength: 0)
+            if asking { ProgressView().controlSize(.small) }
+            Button("Check and Update…") { confirmingUpdate = true }
+                .disabled(store.panels.changing != nil || store.panels.updates.busy || !store.panels.updates.problem.isEmpty)
+                .confirmationDialog("Update \(store.panels.reader) from the \(channel) channel?", isPresented: $confirmingUpdate) {
+                    Button("Check and Update") { Task { await store.askForUpdate() } }
+                } message: {
+                    Text("If a newer \(channel) release is available, your Kobo will download it when idle and use it the next time Cobalt starts. This works even if automatic updates are off.")
+                }
+        }
+        if !store.panels.updateSaid.isEmpty { Notice(store.panels.updateSaid) }
+        ProblemRow(text: store.panels.updateProblem)
     }
 }
 

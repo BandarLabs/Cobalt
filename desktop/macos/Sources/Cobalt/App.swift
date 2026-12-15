@@ -208,6 +208,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 await store?.tick()
             }
         })
+        // A saved reader that was asleep when the Reader place opened is
+        // looked for again without being asked. On its own beat, because a
+        // look can take as long as a reader takes to refuse, and the state
+        // must go on being read meanwhile. Only in front: behind other
+        // windows nobody is reading the row, and coming forward looks at
+        // once.
+        polling.append(Task { [store] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if NSApp.isActive { await store?.lookForMissingReaders() }
+            }
+        })
         // Once a minute is often enough to notice an update finished under
         // the window and to find a moment to move onto it, and reading one
         // small file that often costs nothing.
@@ -306,6 +318,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    // Coming back to the window is when the owner has likely just woken a
+    // reader that did not answer before, so it is looked for now rather
+    // than at the end of whatever wait the unasked looks had reached.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        Task { [store] in await store?.lookForMissingReaders(atOnce: true) }
+    }
 
     /// The app is its one window. Closing it with Settings still open would
     /// leave Settings as the whole of the app, so Settings goes with it and

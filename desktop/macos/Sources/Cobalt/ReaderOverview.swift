@@ -18,28 +18,31 @@ struct ReaderOverview: View {
                     .accessibilityAddTraits(.isHeader)
                 HStack(spacing: 10) {
                     if let nearby {
-                        Label(single == nil ? "\(nearby) on Wi-Fi" : "Connected via Wi-Fi", systemImage: "wifi")
-                        if case .at(_, let battery?) = store.reader.onWifi[nearby] {
+                        let cable = store.reader.onWifi[nearby]?.usesCable == true
+                        let connection = cable ? "USB" : "Wi-Fi"
+                        Label(single == nil ? "\(nearby) via \(connection)" : "Connected via \(connection)",
+                              systemImage: cable ? "cable.connector" : "wifi")
+                        if case .at(_, let battery?, _) = store.reader.onWifi[nearby] {
                             BatteryLevel(battery: battery)
                         }
                     } else if scanning {
                         ProgressView().controlSize(.small)
-                        Text("Searching on Wi-Fi…")
+                        Text("Looking for your Kobo…")
                     } else if !store.reader.scanError.isEmpty {
-                        Label("Couldn’t check Wi-Fi", systemImage: "wifi.exclamationmark")
+                        Label("Couldn’t find readers", systemImage: "wifi.exclamationmark")
                     } else {
                         Label("Offline", systemImage: "wifi.slash")
                     }
                 }
                 .font(.headline)
                 .foregroundStyle(nearby == nil ? Color.secondary : Color.primary)
-                if let nearby, case .at(_, let battery?) = store.reader.onWifi[nearby],
+                if let nearby, case .at(_, let battery?, _) = store.reader.onWifi[nearby],
                    battery.percent <= 15, !battery.charging {
                     Label("Battery low. Plug in your Kobo to keep it awake during transfers.", systemImage: "bolt.fill")
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if nearby == nil {
-                    Text("Wake your Kobo and open Cobalt on the same Wi-Fi network as this Mac.")
+                    Text("Wake your Kobo and open Cobalt. Use the same Wi-Fi network as this Mac or connect a USB data cable.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -89,7 +92,7 @@ struct ReaderOverview: View {
                         }
                     }
                     Section("Connection") {
-                        if case .at(let address, _) = store.reader.onWifi[single.name] {
+                        if case .at(let address, _, false) = store.reader.onWifi[single.name] {
                             LabeledContent("Wi-Fi address") { Text(address).textSelection(.enabled) }
                         }
                         HStack {
@@ -110,7 +113,7 @@ struct ReaderOverview: View {
                             Button("View Queue") { store.place = .send }
                         } label: {
                             Text(info.waiting.count == 1 ? "1 item waiting" : "\(info.waiting.count) items waiting")
-                            Text("Open Cobalt on your Kobo to receive queued items over Wi-Fi.")
+                            Text("Open Cobalt on your Kobo to receive queued items.")
                         }
                     }
                 }
@@ -142,10 +145,10 @@ struct ScanButton: View {
         Button {
             Task { await store.lookForSavedReaders(again: true) }
         } label: {
-            Label(busy ? "Scanning…" : "Scan Wi-Fi", systemImage: "arrow.clockwise")
+            Label(busy ? "Scanning…" : "Find Readers", systemImage: "arrow.clockwise")
         }
         .disabled(busy)
-        .help("Look for saved readers on this Wi-Fi network")
+        .help("Look for saved readers over Wi-Fi or USB")
     }
 }
 

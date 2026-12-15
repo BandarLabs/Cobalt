@@ -126,6 +126,10 @@ fn every_record_the_runtime_keeps_under_its_state_folder_has_a_reserved_name() {
             "settings",
             "time-zone",
             "touch-calibration",
+            // A check for updates asked for from a computer, and what
+            // the session found.
+            "update-answer",
+            "update-ask",
         ]
     );
 }

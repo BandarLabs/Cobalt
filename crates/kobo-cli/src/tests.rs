@@ -26,6 +26,16 @@ fn owner_help_names_every_shipped_companion_and_never_advertises_compiled_out_pa
     ] {
         assert!(help.contains(command), "public help omitted {command}");
     }
+    for task in [
+        "updates status | notes | now",
+        "Print to Kobo",
+        "dev tap",
+        "list [--json]",
+    ] {
+        assert!(help.contains(task), "command reference omitted {task}");
+    }
+    assert!(super::SEND_USAGE.contains("fit-to-page"));
+    assert!(super::SEND_USAGE.contains("Books > Printed"));
     assert!(!help.contains("present <app>"));
     assert!(!help.contains("stop --device IP"));
     #[cfg(feature = "device-write")]
@@ -1839,6 +1849,39 @@ fn dev_session_parsing_is_exact_and_host_checked() {
     ];
     assert!(super::parse_dev_session(&hostile).is_err());
     assert!(super::parse_dev_session(&[]).is_err());
+}
+
+#[test]
+fn dev_help_explains_the_verbs_that_drive_a_reader_wherever_it_is_asked_for() {
+    for line in [
+        &["dev", "--help"][..],
+        &["dev", "tap", "--help"][..],
+        &["dev", "-h"][..],
+        &["sim", "--help"][..],
+    ] {
+        let line: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        let help = super::unanswered_help(&line).expect("dev answers --help from its usage");
+        assert_eq!(help, super::developer::USAGE, "{line:?}");
+    }
+    let asked = |line: &[&str]| {
+        let line: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        super::help_asked_for(&line)
+    };
+    assert_eq!(
+        asked(&["help", "dev"]).as_deref(),
+        Some(super::developer::USAGE)
+    );
+    // Help alone, or about nothing this runs, is still the whole list, and
+    // a line that asks for no help is run.
+    assert_eq!(asked(&["help"]), None);
+    assert_eq!(asked(&["help", "help"]), None);
+    assert_eq!(asked(&["help", "nothing-by-this-name"]), None);
+    assert_eq!(asked(&["dev", "tap", "536,724"]), None);
+    assert_eq!(super::reference_usage("dev"), super::developer::USAGE);
+    // And the list of every command says the verbs exist.
+    assert!(super::COMMAND_REFERENCE
+        .contains("dev tap X,Y | swipe X1,Y1 X2,Y2 | key KEY... | screen | awake SECONDS"));
+    assert!(super::COMMAND_REFERENCE.contains("Drive a reader that has developer mode on"));
 }
 
 #[test]

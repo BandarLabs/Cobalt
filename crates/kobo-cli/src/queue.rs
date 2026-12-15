@@ -804,7 +804,7 @@ fn look(queue: &Path, memory: &mut Memory, seen: &mut Seen) -> Vec<String> {
         // look, and the next command, find it at the first knock.
         if !stop.reader.addresses.contains(&address) {
             store.remember(&stop.reader.serial, &address, None);
-            let _ = store.save(&path);
+            super::readers::keep_address(&path, &stop.reader.serial, &address);
         }
         let report = delivery::sync_for(
             queue,

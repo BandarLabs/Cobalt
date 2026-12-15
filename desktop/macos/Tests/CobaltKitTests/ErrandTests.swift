@@ -363,6 +363,157 @@ struct DictionaryTests {
         return url
     }
 
+    /// What a request carried, whatever kinds of value it held.
+    private func fields(of asked: StandIn.Asked?) -> [String: Any] {
+        ((try? JSONSerialization.jsonObject(with: asked?.body ?? Data())) as? [String: Any]) ?? [:]
+    }
+
+    @Test("A saved Kobo found on Wi-Fi is asked for its dictionaries by name once its settings are open, and changed by name")
+    func ofASavedKobo() async {
+        let saved = #""saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]"#
+        let found = #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null}, {"name": "study", "address": null, "moved_from": null}], "saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]}"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, found),
+            "GET /api/dictionaries": .json(200, Self.held([Self.priberam])),
+            "POST /api/dictionaries/remove": .json(200, Self.held([])),
+            "POST /api/dictionaries/file": .json(200, #"{"upload": 4, "name": "webster.tsv", "bytes": 14}"#),
+            "POST /api/dictionaries/install": .json(200, #"{"job": 41}"#),
+            "GET /api/job": .json(200, #"{"id": 41, "title": "Installing a dictionary", "kind": "reader", "running": false, "ok": true, "text": "", "volume": null}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.lookForSavedReaders()
+
+        // A Kobo that did not answer is not asked: its Cobalt is not there
+        // to say.
+        store.sendTo(reader: "study")
+        await store.loadDictionaries()
+        #expect(store.dictionaryTarget == nil)
+        #expect(!stage.asked.contains { $0.path == "/api/dictionaries" })
+
+        store.sendTo(reader: "clara")
+        await store.loadDictionaries()
+        #expect(store.dictionaryTarget == .wifi("clara"))
+        #expect(stage.asked.last?.query == ["reader": "clara"])
+        #expect(store.dictionary.held?.dictionaries.map(\.name) == ["Priberam"])
+
+        await store.removeDictionary(named: "Priberam", on: store.dictionaryPin)
+        #expect(stage.asked.last?.route == "POST /api/dictionaries/remove")
+        let removal = fields(of: stage.asked.last)
+        #expect(removal["reader"] as? String == "clara")
+        #expect(removal["volume"] == nil)
+        #expect(store.dictionary.held?.dictionaries.isEmpty == true)
+
+        await store.addDictionary(file: Self.file("webster.tsv"), on: store.dictionaryPin)
+        let install = stage.asked.last { $0.route == "POST /api/dictionaries/install" }
+        #expect(fields(of: install)["reader"] as? String == "clara")
+        #expect(fields(of: install)["volume"] == nil)
+        #expect(store.dictionary.job?.volume == nil)
+
+        // Another Kobo's settings are another list.
+        store.sendTo(reader: "study")
+        await store.loadDictionaries()
+        #expect(store.dictionary.held == nil)
+    }
+
+    /// A saved Kobo whose settings are open, with Priberam listed, and a
+    /// board on which a reader can be plugged in part way through.
+    private static let saved = #""saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]"#
+
+    private func savedKoboWithPriberam(_ more: [String: StandIn.Reply] = [:]) async -> (Board, StandIn.Stage, Companion) {
+        let saved = Self.saved
+        let found = #"{"found": [{"name": "clara", "address": "192.168.1.23", "moved_from": null}, {"name": "study", "address": null, "moved_from": null}], "saved": [{"name": "clara", "volume": null}, {"name": "study", "volume": null}]}"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: saved)),
+            "POST /api/readers/find": .json(200, found),
+            "GET /api/dictionaries": .json(200, Self.held([Self.priberam])),
+            "POST /api/dictionaries/remove": .json(200, Self.held([])),
+            "POST /api/dictionaries/file": .json(200, #"{"upload": 4, "name": "webster.tsv", "bytes": 14}"#),
+            "POST /api/dictionaries/install": .json(200, #"{"job": 41}"#),
+        ].merging(more) { $1 })
+        let stage = StandIn.stage(board.script)
+        let store = companion(stage)
+        await store.start()
+        await store.lookForSavedReaders()
+        store.sendTo(reader: "clara")
+        await store.loadDictionaries()
+        return (board, stage, store)
+    }
+
+    @Test("A removal confirmed for a saved Kobo is not carried out on a reader plugged in while the question was open")
+    func removalKeepsItsReader() async {
+        let (board, stage, store) = await savedKoboWithPriberam()
+        defer { stage.close() }
+        #expect(store.dictionaryTarget == .wifi("clara"))
+        let pin = store.dictionaryPin
+
+        // The refresh behind the open question finds a reader on the cable,
+        // which the dictionaries then follow.
+        board["GET /api/state"] = .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37"), more: Self.saved))
+        await store.refresh()
+        #expect(store.appsReader?.volume == "/Volumes/KOBOeReader")
+
+        await store.removeDictionary(named: "Priberam", on: pin)
+        #expect(!stage.asked.contains { $0.route == "POST /api/dictionaries/remove" })
+        #expect(store.dictionary.refusal == "Nothing was removed: the reader changed while the question was open.")
+    }
+
+    @Test("A dictionary chosen for a saved Kobo is not installed on a reader plugged in while the file was being chosen")
+    func installKeepsItsReader() async {
+        let (board, stage, store) = await savedKoboWithPriberam()
+        defer { stage.close() }
+        let pin = store.dictionaryPin
+
+        board["GET /api/state"] = .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37"), more: Self.saved))
+        await store.refresh()
+
+        await store.addDictionary(file: Self.file("webster.tsv"), on: pin)
+        #expect(!stage.asked.contains { $0.route == "POST /api/dictionaries/file" || $0.route == "POST /api/dictionaries/install" })
+        #expect(store.dictionary.refusal == "Nothing was installed: the reader changed while the question was open.")
+    }
+
+    @Test("A removal asked about with no reader to pin is not carried out on the one that appears")
+    func removalWithNoPin() async {
+        let (_, stage, store) = await savedKoboWithPriberam()
+        defer { stage.close() }
+        await store.removeDictionary(named: "Priberam", on: nil)
+        #expect(!stage.asked.contains { $0.route == "POST /api/dictionaries/remove" })
+    }
+
+    @Test("A saved Kobo is given the time its dictionaries take over Wi-Fi to be listed and removed")
+    func wifiTimeouts() async throws {
+        let held = Self.held([])
+        let stage = StandIn.stage { _ in .json(200, held) }
+        defer { stage.close() }
+        let client = stage.client()
+        _ = try await client.dictionaries(reader: "clara")
+        _ = try await client.removeDictionary(reader: "clara", name: "Priberam")
+        let limits = stage.asked.map(\.timeout)
+        #expect(limits == [client.patience.overWifi, client.patience.dictionaryRemovalOverWifi])
+        // A listing is one minute-long exchange with the reader and a
+        // removal four, with room for the server around them.
+        #expect(client.patience.overWifi > 60)
+        #expect(client.patience.dictionaryRemovalOverWifi > 4 * 60)
+    }
+
+    @Test("A removal the window stopped waiting for reads the list again, since it may have gone through")
+    func timedOutRemovalRereads() async {
+        let (board, stage, store) = await savedKoboWithPriberam(["POST /api/dictionaries/remove": .silence])
+        defer { stage.close() }
+        // Meanwhile the reader did remove it.
+        board["GET /api/dictionaries"] = .json(200, Self.held([]))
+        let listings = stage.asked.filter { $0.route == "GET /api/dictionaries" }.count
+
+        await store.removeDictionary(named: "Priberam", on: store.dictionaryPin)
+        #expect(stage.asked.filter { $0.route == "GET /api/dictionaries" }.count == listings + 1)
+        #expect(store.dictionary.held?.dictionaries.isEmpty == true)
+        #expect(store.dictionary.removing == nil)
+        #expect(!store.dictionary.refusal.isEmpty)
+    }
+
     @Test("They are read from the card of a reader with Cobalt, and from no other")
     func listed() async {
         let board = Board([
@@ -378,7 +529,7 @@ struct DictionaryTests {
         #expect(store.dictionary.held == nil)
         #expect(!stage.asked.contains { $0.path == "/api/dictionaries" })
 
-        board["GET /api/state"] = .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37")))
+        board["GET /api/state"] = .json(200, stateJSON(readers: readerJSON(standing: "current", cobalt: "0.3.37"), more: Self.saved))
         await store.refresh()
         await store.loadDictionaries()
         #expect(stage.asked.last?.query == ["volume": "/Volumes/KOBOeReader"])
@@ -445,7 +596,7 @@ struct DictionaryTests {
         let store = companion(stage)
         await store.start()
         await store.loadDictionaries()
-        await store.addDictionary(file: Self.file("webster.tsv"))
+        await store.addDictionary(file: Self.file("webster.tsv"), on: store.dictionaryPin)
         #expect(stage.asked.first { $0.route == "POST /api/dictionaries/file" }?.query == ["name": "cobalt-dictionary-tests-webster.tsv"])
         let install = stage.asked.last { $0.route == "POST /api/dictionaries/install" }
         let asked = (try? JSONSerialization.jsonObject(with: install?.body ?? Data())) as? [String: Any]
@@ -476,7 +627,7 @@ struct DictionaryTests {
         defer { stage.close() }
         let store = companion(stage)
         await store.start()
-        await store.addDictionary(file: Self.file("oxford.ifo"))
+        await store.addDictionary(file: Self.file("oxford.ifo"), on: store.dictionaryPin)
         #expect(store.dictionary.refusal == "A StarDict dictionary is several files that belong together.")
         #expect(store.dictionary.job == nil)
         #expect(!stage.asked.contains { $0.route == "POST /api/dictionaries/install" })
@@ -494,15 +645,65 @@ struct DictionaryTests {
         let store = companion(stage)
         await store.start()
         await store.loadDictionaries()
-        await store.removeDictionary(named: "Priberam")
+        await store.removeDictionary(named: "Priberam", on: store.dictionaryPin)
         #expect(store.dictionary.refusal.hasPrefix("Installing an app has not finished yet."))
         #expect(store.dictionary.held?.dictionaries.count == 2)
 
         board["POST /api/dictionaries/remove"] = .json(200, Self.held([Self.webster]))
-        await store.removeDictionary(named: "Priberam")
+        await store.removeDictionary(named: "Priberam", on: store.dictionaryPin)
         #expect(body(stage.asked.last { $0.route == "POST /api/dictionaries/remove" }) == ["volume": "/Volumes/KOBOeReader", "name": "Priberam"])
         #expect(store.dictionary.held?.dictionaries.map(\.name) == ["Webster's 1913"])
         #expect(store.dictionary.refusal == "")
         #expect(store.dictionary.removing == nil)
+    }
+}
+
+@Suite("Asking a Kobo to update now")
+@MainActor
+struct UpdateNowTests {
+    private static let found = "Cobalt 0.3.74 is available. The reader downloads it once its screen has been untouched for a minute, and runs it the next time Cobalt starts."
+
+    @Test("The Kobo whose settings are open is asked by name, and what it found is kept in its own sentence")
+    func asked() async {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: #""saved": [{"name": "clara", "volume": null}]"#)),
+            "POST /api/reader/change": .json(200, #"{"said": "\#(Self.found)", "now": {"cobalt": false, "apps": true, "channel": "stable"}, "kept": false}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        store.sendTo(reader: "clara")
+        store.settlePanels()
+        await store.askForUpdate()
+        #expect(body(stage.asked.last) == ["what": "updates.now", "value": "", "reader": "clara"])
+        #expect(store.panels.updateSaid == Self.found)
+        #expect(store.panels.updateProblem.isEmpty)
+        // The switches it came back with are the Kobo's, drawn as they are.
+        #expect(store.panels.updates.value?.cobalt == false)
+        #expect(store.panels.changing == nil)
+        board["POST /api/reader/change"] = .json(200, #"{"said": "Beta", "now": {"cobalt": false, "apps": true, "channel": "beta"}, "kept": false}"#)
+        await store.changeReader("updates.channel", to: "beta")
+        #expect(store.panels.updates.value?.channel == "beta")
+        #expect(store.panels.updateSaid.isEmpty)
+    }
+
+    @Test("A Kobo that could not be asked says why beside the button, and not among the switches")
+    func refused() async {
+        let why = "The Cobalt on the reader at 192.168.1.23 is too old to be asked to update. Update it once from the reader's Settings."
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: #""saved": [{"name": "clara", "volume": null}]"#)),
+            "POST /api/reader/change": .json(500, #"{"error": "\#(why)", "kind": "failed"}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        store.sendTo(reader: "clara")
+        store.settlePanels()
+        await store.askForUpdate()
+        #expect(store.panels.updateProblem == why)
+        #expect(store.panels.updateSaid.isEmpty)
+        #expect(store.panels.problem.isEmpty)
     }
 }

@@ -224,7 +224,7 @@ private struct OneReader: View {
                     }
                 }
                 if reader.cobalt != nil, !store.dictionary.unknownToServer {
-                    DictionariesSection(reader: reader)
+                    DictionariesSection(target: .cable(reader))
                 }
                 SavedReaders()
             }
@@ -463,7 +463,7 @@ struct SavedReaders: View {
     /// A reader plugged in is described by its cable, and its reading from
     /// Wi-Fi is not shown, because it is from before the cable.
     private func battery(of link: SavedLink) -> Battery? {
-        guard link.volume == nil, case .at(_, let battery) = store.reader.onWifi[link.name] else { return nil }
+        guard link.volume == nil, case .at(_, let battery, _) = store.reader.onWifi[link.name] else { return nil }
         return battery
     }
 
@@ -471,7 +471,8 @@ struct SavedReaders: View {
         if link.volume != nil { return "Connected via USB" }
         switch store.reader.onWifi[link.name] {
         case .looking: return "Scanning Wi-Fi…"
-        case .at(let address, _): return "On Wi-Fi at \(address)"
+        case .at(_, _, true): return "Connected via USB"
+        case .at(let address, _, false): return "On Wi-Fi at \(address)"
         case .missing: return "Not found on this Wi-Fi"
         case nil: return nil
         }
@@ -553,7 +554,7 @@ struct BatteryLevel: View {
                 .monospacedDigit()
         }
         .foregroundStyle(battery.charging ? Color.green : battery.percent <= 15 ? Color.red : Color.secondary)
-        .help("Battery \(Chrome.battery(battery)), when it was found on Wi-Fi")
+        .help("Battery \(Chrome.battery(battery)), when last connected")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Battery \(Chrome.battery(battery))")
     }

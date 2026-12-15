@@ -703,9 +703,10 @@ fn an_install_says_where_it_has_got_to_and_other_jobs_say_nothing_of_the_kind() 
     assert!(removal.get("setup").is_none(), "{removal}");
 }
 
-/// The window asks where the saved readers are on Wi-Fi and is told each
-/// one's address now, the one it moved from, and its battery, or that it
-/// was not found, beside the saved list, and never a serial.
+/// The window asks where the saved readers are and is told each one's
+/// address now, the one it moved from, and its battery, or that it is on
+/// the cable, or that it was not found, beside the saved list, and never a
+/// serial.
 #[test]
 fn saved_readers_are_looked_for_on_wifi_by_name() {
     let (mut machine, desk) = make_desk("find-saved");
@@ -726,6 +727,12 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
                 moved_from: None,
                 battery: None,
             },
+            crate::readers::Located {
+                nickname: "desk".into(),
+                address: Some("usb-desk".into()),
+                moved_from: None,
+                battery: None,
+            },
         ]
     });
     let running = Running::start(machine, Limits::default(), quick());
@@ -738,10 +745,18 @@ fn saved_readers_are_looked_for_on_wifi_by_name() {
         reply.json()["found"],
         json!([
             {
-                "name": "kobo", "address": "192.168.1.23", "moved_from": "192.168.1.11",
+                "name": "kobo", "address": "192.168.1.23", "via": "wifi",
+                "moved_from": "192.168.1.11",
                 "battery": { "percent": 64, "charging": false },
             },
-            { "name": "kitchen", "address": null, "moved_from": null, "battery": null },
+            {
+                "name": "kitchen", "address": null, "via": null, "moved_from": null,
+                "battery": null,
+            },
+            {
+                "name": "desk", "address": "cable", "via": "cable", "moved_from": null,
+                "battery": null,
+            },
         ])
     );
     assert_eq!(
@@ -2282,6 +2297,128 @@ fn the_catalog_and_a_removal_over_wifi_are_the_kobo_commands_answers() {
     );
     assert_eq!((reply.status, reply.kind().as_str()), (500, "failed"));
     assert_eq!(reply.error(), "said on the error stream");
+}
+
+/// What `kobo dict list --json` prints for a reader with these dictionaries.
+fn dictionaries_said(names: &[&str]) -> String {
+    json!({
+        "dictionaries": names
+            .iter()
+            .map(|name| json!({ "name": name, "language": "en", "files": 1, "bytes": 4096, "unloaded": 0 }))
+            .collect::<Vec<_>>(),
+        "files": names.len(),
+        "bytes": 4096 * names.len(),
+        "most_files": 32,
+        "most_bytes": 67_108_864,
+    })
+    .to_string()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_dictionaries_of_a_saved_reader_are_asked_of_it_with_the_kobo_command() {
+    let (running, desk) = running("dictionaries-wifi-list");
+    let page = running.open();
+    // A name nothing is saved under never reaches a command line.
+    let reply = page.get("/api/dictionaries?reader=kobo");
+    assert_eq!((reply.status, reply.kind().as_str()), (404, "not_found"));
+    assert!(desk.commands().is_empty());
+
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    std::fs::write(
+        desk.root.join("kobo.stdout"),
+        dictionaries_said(&["Webster"]),
+    )
+    .expect("said");
+    let reply = page.get("/api/dictionaries?reader=kobo");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let answer = reply.json();
+    assert_eq!(answer["dictionaries"][0]["name"], "Webster");
+    assert_eq!(answer["most_files"], 32);
+    assert_eq!(desk.commands(), ["dict list --json --reader kobo"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dictionary_is_removed_from_a_saved_reader_only_by_a_name_the_reader_lists() {
+    let (running, desk) = running("dictionaries-wifi-remove");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    std::fs::write(
+        desk.root.join("kobo.stdout"),
+        dictionaries_said(&["Webster"]),
+    )
+    .expect("said");
+    let remove = |name: &str| {
+        page.post(
+            "/api/dictionaries/remove",
+            &json!({ "reader": "kobo", "name": name }).to_string(),
+        )
+    };
+    for unlisted in ["Oxford", "--volume", ""] {
+        let reply = remove(unlisted);
+        assert_eq!(
+            (reply.status, reply.kind().as_str()),
+            (404, "not_found"),
+            "{unlisted}"
+        );
+    }
+    // Each of those asked the reader what it has and removed nothing.
+    assert!(desk
+        .commands()
+        .iter()
+        .all(|line| line == "dict list --json --reader kobo"));
+
+    let reply = remove("Webster");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["removed"], "Webster");
+    let commands = desk.commands();
+    assert_eq!(
+        commands[commands.len() - 3..],
+        [
+            "dict list --json --reader kobo",
+            "dict remove Webster --reader kobo",
+            "dict list --json --reader kobo",
+        ]
+    );
+    // A reader nothing is saved as is refused before anything runs.
+    let reply = page.post(
+        "/api/dictionaries/remove",
+        &json!({ "reader": "attic", "name": "Webster" }).to_string(),
+    );
+    assert_eq!(reply.status, 400);
+    assert_eq!(desk.commands().len(), commands.len());
+}
+
+#[cfg(unix)]
+#[test]
+fn installing_a_dictionary_on_a_saved_reader_is_a_job_that_names_the_reader_and_not_a_folder() {
+    let (running, desk) = running("dictionaries-wifi-install");
+    let page = running.open();
+    save(&desk, "N365A1B2C3D4E", "kobo");
+    let received = page
+        .post_bytes(
+            "/api/dictionaries/file?name=Webster.tsv",
+            b"apple\ta fruit\n",
+        )
+        .json();
+    // A reader nothing is saved as keeps the file for a second try.
+    let reply = page.post(
+        "/api/dictionaries/install",
+        &json!({ "reader": "attic", "upload": received["upload"] }).to_string(),
+    );
+    assert_eq!(reply.status, 400);
+    assert!(desk.commands().is_empty());
+
+    let reply = page.post(
+        "/api/dictionaries/install",
+        &json!({ "reader": "kobo", "upload": received["upload"] }).to_string(),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let report = page.finished(reply.json()["job"].as_u64().expect("a job"));
+    assert_eq!(report["title"], "Installing a dictionary");
+    assert_eq!(report["ok"], json!(true), "{report}");
+    assert_eq!(desk.commands(), ["dict install Webster.tsv --reader kobo"]);
 }
 
 #[cfg(unix)]

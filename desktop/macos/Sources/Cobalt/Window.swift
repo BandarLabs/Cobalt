@@ -78,7 +78,9 @@ struct RootView: View {
 
     private var subtitle: String {
         Chrome.subtitle(for: store.place, connected: store.link == .connected, state: store.state, chosen: store.chosen, send: store.send.info, now: store.clock,
-                        wifiReader: store.wifiAppsReader, scanning: store.reader.onWifi.values.contains(.looking))
+                        wifiReader: store.wifiAppsReader,
+                        viaCable: store.wifiAppsReader.flatMap { store.reader.onWifi[$0] }?.usesCable == true,
+                        scanning: store.reader.onWifi.values.contains(.looking))
     }
 
     @ViewBuilder
@@ -298,7 +300,9 @@ struct Sidebar: View {
         guard store.link == .connected else { return nil }
         if store.chosen.reader != nil { return "Connected via USB" }
         guard store.chosen == .none, Advice.absence(store.state) == .none else { return nil }
-        if let name = store.wifiAppsReader { return "\(name) · Wi-Fi" }
+        if let name = store.wifiAppsReader {
+            return store.reader.onWifi[name]?.usesCable == true ? "\(name) · USB" : "\(name) · Wi-Fi"
+        }
         if store.reader.onWifi.values.contains(.looking) { return "Searching…" }
         if let only = store.saved.first, store.saved.count == 1, store.reader.onWifi[only.name] == .missing {
             return "\(only.name) · Offline"

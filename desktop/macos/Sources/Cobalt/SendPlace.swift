@@ -49,6 +49,7 @@ struct SendPlace: View {
                 Sections {
                     if !info.waiting.isEmpty { WaitingSection(info: info) }
                     SentSection(history: info.history)
+                    PrintingSection()
                     BrowsersSection()
                 }
             } else if let problem = store.send.infoProblem {
@@ -144,6 +145,29 @@ struct SendPlace: View {
         let typed = address
         Task {
             if await store.send(address: typed), address == typed { address = "" }
+        }
+    }
+}
+
+/// Printing uses macOS and the Kobo’s own permission prompt, independently of pairing.
+private struct PrintingSection: View {
+    var body: some View {
+        Section {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("1. On your Kobo, open Cobalt Settings → Wi-Fi and turn on Print to Kobo. Keep it awake on the same network as this Mac.")
+                    Text("2. Add your Kobo in Printers & Scanners. In the app you’re printing from, choose File → Print and fit the page to the paper size.")
+                    Text("3. Tap Allow on your Kobo if you recognize this Mac. Find the pages in Books → Printed.")
+                    if let settings = URL(string: "x-apple.systempreferences:com.apple.Print-Scan-Settings.extension") {
+                        Link("Open Printers & Scanners", destination: settings)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .padding(.vertical, 4)
+            } label: {
+                Label("Print to Kobo", systemImage: "printer")
+            }
         }
     }
 }
@@ -281,7 +305,7 @@ private struct WaitingSection: View {
                     Button("Send Now") { Task { await store.sendQueue() } }
                         .controlSize(.small)
                         .disabled(busy)
-                        .help("Send queued items now. Wake your Kobo and connect it to Wi-Fi first.")
+                        .help("Send queued items now. Wake your Kobo and open Cobalt first.")
                 }
             }
         } footer: {
@@ -371,6 +395,10 @@ private struct SentSection: View {
                             .buttonStyle(.link)
                             .font(.callout)
                     }
+                }
+            } footer: {
+                if history.prefix(Self.first).contains(where: { $0.kind == "book" && !$0.failed }) {
+                    Text("On your Kobo, look for new books in Books → Recent.")
                 }
             }
         }

@@ -72,6 +72,13 @@ public struct PanelsDesk: Equatable, Sendable {
     public var changing: String?
     /// Why the last change did not happen.
     public var problem = ""
+    /// What the Kobo's Cobalt found when it was asked to check for a newer
+    /// release, in the command's own sentence. Empty until it is asked.
+    public var updateSaid = ""
+    /// Why that check was not made: a Cobalt too old to be asked, or one
+    /// that is not open. Kept apart from `problem`, which is drawn with the
+    /// switches, because this belongs beside the button that asked.
+    public var updateProblem = ""
     /// The push or helper job a panel started, and which panel.
     public var job: FollowedJob?
     public var jobFor: PanelApp?
@@ -271,7 +278,12 @@ extension Companion {
     }
     public func loadUpdates() async {
         guard panels.changing == nil else { return }
-        await ask(\.updates, "updates") { (answer: UpdateChoices) in answer }
+        let prior = panels.updates.value?.channel
+        let current = await ask(\.updates, "updates") { (answer: UpdateChoices) in answer }
+        if let current, prior != current.channel {
+            panels.updateSaid = ""
+            panels.updateProblem = ""
+        }
     }
     public func loadReleases() async { await ask(\.releases, "notes") { (answer: ReleaseNotes) in answer } }
     public func loadLastBackup() async { await ask(\.lastBackup, "lastbackup") { (answer: LastBackup) in answer } }
@@ -490,6 +502,10 @@ extension Companion {
     public func changeReader(_ what: String, to value: String) async {
         guard let client, panels.changing == nil, !panels.reader.isEmpty else { return }
         let name = panels.reader
+        if what == "updates.channel" || what == Self.updateNow {
+            panels.updateSaid = ""
+            panels.updateProblem = ""
+        }
         panels.changing = what
         panels.problem = ""
         defer { if panels.reader == name { panels.changing = nil } }
@@ -511,6 +527,10 @@ extension Companion {
                         panels.updates.problem = "Your Kobo still reports the \(now.channel) channel. Refresh and try again."
                     }
                 }
+                if panels.reader == name, what == Self.updateNow {
+                    panels.updateSaid = changed.said
+                    panels.updateProblem = ""
+                }
             case "timezone":
                 let changed: Changed<ReaderTimeZone> = try await client.changeReader(what, to: value, reader: name)
                 if panels.reader == name, let now = changed.now { panels.zone = Reading(value: now, at: clock) }
@@ -528,8 +548,23 @@ extension Companion {
                 return
             }
         } catch {
-            if panels.reader == name { panels.problem = heard(error).sentence }
+            guard panels.reader == name else { return }
+            if what == Self.updateNow {
+                panels.updateSaid = ""
+                panels.updateProblem = heard(error).sentence
+            } else {
+                panels.problem = heard(error).sentence
+            }
         }
+    }
+
+    /// The change that asks a Kobo's Cobalt to check for a newer release.
+    public static let updateNow = "updates.now"
+
+    /// Asks the Kobo's Cobalt to check for a newer release now. What it
+    /// finds it installs by itself, as it would have in a few hours.
+    public func askForUpdate() async {
+        await changeReader(Self.updateNow, to: "")
     }
 
     /// Fetches one sleep picture to show, once.

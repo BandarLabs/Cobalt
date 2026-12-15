@@ -38,7 +38,7 @@ const SAMPLES: usize = 5;
 pub const USAGE: &str = concat!(
     "usage: kobo dict install FILE [--name NAME] [--language CODE] ",
     "[--device IP | --reader NAME | --volume PATH | --sim]\n",
-    "       kobo dict list [--device IP | --reader NAME | --volume PATH | --sim]\n",
+    "       kobo dict list [--json] [--device IP | --reader NAME | --volume PATH | --sim]\n",
     "       kobo dict remove NAME [--device IP | --reader NAME | --volume PATH | --sim]\n",
     "       kobo dict check FILE [--name NAME] [--language CODE]\n",
     "\n",
@@ -54,6 +54,8 @@ pub const USAGE: &str = concat!(
     "--name NAME sets the name the dictionary is listed and removed by.\n",
     "--language CODE says which books it answers for, such as en or pt-BR.\n",
     "--volume PATH installs onto a reader mounted over USB.\n",
+    "list --json prints the list for a program: each dictionary's name,\n",
+    "language, files and bytes, then the totals and the most the reader loads.\n",
     "The reader loads at most 32 dictionary files of 8 MB each, 64 MB in all.\n",
     super::targets::saved_reader_note!()
 );
@@ -84,6 +86,8 @@ struct Request {
     name: Option<String>,
     language: Option<String>,
     place: Option<Place>,
+    /// `list` answers for a program and not for a person.
+    json: bool,
 }
 
 /// Runs `kobo dict`.
@@ -117,7 +121,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             check(&subject("FILE")?, &request)
         }
         "install" => install(&subject("FILE")?, &request, &place()?),
-        "list" => list(&place()?),
+        "list" => list(&place()?, request.json),
         "remove" => remove(&subject("NAME")?, &place()?),
         _ => Err(console::usage(USAGE)),
     }
@@ -150,6 +154,10 @@ fn parse(arguments: &[String]) -> Result<Request, String> {
                 folder: simulator_folder(),
                 label: "the simulator".to_owned(),
             },
+            "--json" if !request.json => {
+                request.json = true;
+                continue;
+            }
             "--name" if request.name.is_none() => {
                 request.name = Some(value("a name")?);
                 continue;
@@ -1081,7 +1089,13 @@ pub(crate) struct Shelved {
 ///
 /// When `volume` is not a Kobo's card.
 pub(crate) fn on_volume(volume: &Path) -> Result<Vec<Shelved>, String> {
-    let held = held(&mounted(volume)?)?;
+    shelved_at(&mounted(volume)?)
+}
+
+/// The dictionaries at `place`, by name: on a card as [`on_volume`] reads
+/// them, or on a reader that is running Cobalt and is asked.
+fn shelved_at(place: &Place) -> Result<Vec<Shelved>, String> {
+    let held = held(place)?;
     let loads = loaded(
         &held
             .iter()
@@ -1103,7 +1117,11 @@ pub(crate) fn on_volume(volume: &Path) -> Result<Vec<Shelved>, String> {
         .collect())
 }
 
-fn list(place: &Place) -> Result<(), String> {
+fn list(place: &Place, json: bool) -> Result<(), String> {
+    if json {
+        println!("{}", shelved_json(&shelved_at(place)?));
+        return Ok(());
+    }
     let held = held(place)?;
     if held.is_empty() {
         println!(
@@ -1114,6 +1132,31 @@ fn list(place: &Place) -> Result<(), String> {
     }
     print!("{}", listing(&held, &place.label()));
     Ok(())
+}
+
+/// The dictionaries on a reader and how much of what the reader loads they
+/// take, as `kobo dict list --json` prints them and a window lists them.
+///
+/// One shape for both, so a reader on the cable, read from its card, and a
+/// reader on Wi-Fi, asked through this command, look the same to whatever
+/// draws the list.
+pub(crate) fn shelved_json(shelved: &[Shelved]) -> serde_json::Value {
+    serde_json::json!({
+        "dictionaries": shelved
+            .iter()
+            .map(|shelf| serde_json::json!({
+                "name": shelf.name,
+                "language": shelf.language,
+                "files": shelf.files,
+                "bytes": shelf.bytes,
+                "unloaded": shelf.unloaded,
+            }))
+            .collect::<Vec<_>>(),
+        "files": shelved.iter().map(|shelf| shelf.files).sum::<usize>(),
+        "bytes": shelved.iter().map(|shelf| shelf.bytes).sum::<u64>(),
+        "most_files": kobo_dict::MAX_DICTIONARIES,
+        "most_bytes": kobo_dict::MAX_TOTAL_BYTES,
+    })
 }
 
 /// What `kobo dict list` prints for these files.
@@ -1585,6 +1628,43 @@ mod tests {
         assert!(!is_part_of("oxford.notes.tsv", "oxford"));
         assert!(plain_name("oxford.tsv"));
         assert!(!plain_name("../oxford.tsv") && !plain_name(".hidden.tsv"));
+    }
+
+    #[test]
+    fn the_list_for_a_program_names_each_dictionary_with_the_totals_and_what_the_reader_loads() {
+        let shelved = [
+            Shelved {
+                name: "Webster".to_owned(),
+                language: "en".to_owned(),
+                files: 2,
+                bytes: 9_000_000,
+                unloaded: 0,
+            },
+            Shelved {
+                name: "Larousse".to_owned(),
+                language: "fr".to_owned(),
+                files: 1,
+                bytes: 4_096,
+                unloaded: 1,
+            },
+        ];
+        let said = shelved_json(&shelved);
+        assert_eq!(said["dictionaries"][0]["name"], "Webster");
+        assert_eq!(said["dictionaries"][1]["language"], "fr");
+        assert_eq!(said["dictionaries"][1]["unloaded"], 1);
+        assert_eq!(said["files"], 3);
+        assert_eq!(said["bytes"], 9_004_096_u64);
+        assert_eq!(said["most_files"], kobo_dict::MAX_DICTIONARIES);
+        assert_eq!(said["most_bytes"], kobo_dict::MAX_TOTAL_BYTES);
+        // One line, so a program reads the last line that is an object.
+        assert!(!said.to_string().contains('\n'));
+    }
+
+    #[test]
+    fn list_takes_json_once_and_the_other_verbs_ignore_nothing_they_do_not_know() {
+        let asked = parse(&words(&["--json", "--sim"])).expect("a list for a program");
+        assert!(asked.json);
+        assert!(parse(&words(&["--json", "--json", "--sim"])).is_err());
     }
 
     #[test]
