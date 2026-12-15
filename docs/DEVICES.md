@@ -620,18 +620,27 @@ the same way. The app's README lists the evidence to capture on a first run.
 
 ### Printing to the reader
 
-Nothing in this section has been seen on a reader, from a phone, or from a
-computer's print dialog. It is what the code does, checked by its own tests
-over loopback, and every claim about what a sender or a network does with it
-is a question until somebody tries it.
+One sender has tried this: a Mac printing to a Clara BW on the same Wi-Fi,
+in December 2026. The Mac listed the reader by itself, set it up as a
+driverless printer with the reader's screen as its only paper, and pages went
+through the question, the notice and the Printed pile in Books. Nothing has
+been tried from a phone, from a Mac application's print dialog rather than
+its command line, or with a refusal, a busy printer or a sleeping reader.
 
 With **Print to Kobo** switched on in Settings, under Wi-Fi, the session answers as
 a network printer that takes pictures of pages and nothing else. It listens
 on port 631 and answers local name lookups for a printer service, so a phone
 or a computer on the same Wi-Fi should list it without a driver. The paper it
 offers is the reader's own screen at 300 dots per inch, 90.8 by 122.6 mm on a
-Clara BW, and no other size. Whether a print dialog accepts a printer whose
-only paper is a size of its own is the first thing to find out.
+Clara BW, and no other size. The Mac accepted that.
+
+What the reader keeps is what the sender drew on that paper. A sender that
+lays its document out for the reader's paper, as a print dialog does, fills
+it. A document already laid out for Letter or A4 is another matter: the Mac
+crops such a page to the reader's paper from its bottom-left corner unless
+it is told to fit the page (`lp -o fit-to-page`), so a short page of text
+arrives blank. The Mac ignores the standard scaling choice a printer can
+advertise, so the reader cannot ask for fitting itself.
 
 The printer is there only while the reader is awake and Cobalt is running.
 It stops when the reader sleeps and comes back about two seconds after it
@@ -661,11 +670,12 @@ document is at most 500 pages and 32 MB as kept, and the reader keeps the 40
 newest. They are files of page pictures in `.adds/cobalt/data/printer`, and
 Books shows them in a pile called Printed, which appears once there is one.
 
-One trial before this was written saw a reader's own multicast packets not
-reach a computer on the same Wi-Fi, with the cause not found. If that is how
-the radio or an access point behaves, senders that find printers by asking
-the group will still hear the answer sent straight back to them, and senders
-that only listen for announcements will not see the reader.
+An earlier trial saw a reader's own multicast packets not reach a computer
+on the same Wi-Fi, with the cause not found. In the December trial the Mac
+found the printer, its subtypes, its address and its description within a
+second. Should a network drop the reader's multicast, senders that ask the
+group still hear the answer sent straight back to them, and senders that
+only listen for announcements will not see the reader.
 
 ### The three watchdogs
 
