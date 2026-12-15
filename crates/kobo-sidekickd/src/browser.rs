@@ -34,6 +34,11 @@ pub fn route(request: &Request, stream: &mut impl Write) {
     };
     if let Ok(_permit) = RENDER.try_lock() {
         if let Some(html) = render(&url) {
+            if html.is_empty() {
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+                let _ = stream.flush();
+                return;
+            }
             let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", html.len());
             let _ = stream.write_all(&html);
             let _ = stream.flush();
@@ -57,7 +62,7 @@ fn render(url: &str) -> Option<Vec<u8>> {
     let reader = std::thread::spawn(move || {
         let mut html = Vec::new();
         stdout.take(LIMIT as u64 + 1).read_to_end(&mut html).ok()?;
-        (html.len() <= LIMIT && html.starts_with(b"<html")).then_some(html)
+        (html.is_empty() || (html.len() <= LIMIT && html.starts_with(b"<html"))).then_some(html)
     });
     let deadline = Instant::now() + Duration::from_secs(12);
     while sent.is_ok() && Instant::now() < deadline {

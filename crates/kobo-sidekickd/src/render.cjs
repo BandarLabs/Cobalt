@@ -74,13 +74,26 @@ function protocol(child, event) {
   });
 }
 
-// Run in an isolated world so the page cannot replace our DOM methods.
-// The reader consumes normal HTML, preserving headings, links and forms.
-function snapshot() {
+function stillLoading(text, body) {
+  if (!text) return true;
+  // A canvas cannot travel in an HTML snapshot. Ignore its loading image
+  // even when the surrounding toolbar already has labels and login links.
+  if (body.querySelector('canvas') && body.querySelector('img[alt="Loading" i]') &&
+      !body.querySelector('form[action],p,article,h1')) return true;
+  if (text.length >= 256) return false;
+  if (/^(loading|please wait|starting)[. …]*$/im.test(text)) return true;
+  // Some script shells have only a spinner and toolbar buttons. Preserve
+  // small documents with readable content or a real search destination.
+  return !!body.querySelector('img[alt="Loading" i]') &&
+    !body.querySelector('a[href],form[action],p,article,h1');
+}
+
+// Both functions run in an isolated world with the browser’s DOM methods.
+function snapshot(stillLoading) {
   if (document.readyState === "loading" || !document.body ||
       document.contentType !== "text/html") return;
   const text = document.body.innerText.trim();
-  if (!text || (text.length < 256 && /^(loading|please wait)[. …]*$/im.test(text))) return;
+  if (stillLoading(text, document.body)) return;
   const root = document.documentElement.cloneNode(true);
   // Keep the same style inputs that the native renderer sees. Removing
   // stylesheets flattens a rendered news table back into unrelated cells.
@@ -113,17 +126,18 @@ async function page(child, url) {
     await pause(attempt ? 250 : 1000);
     const { executionContextId } = await tab("Page.createIsolatedWorld", { frameId });
     const { result } = await tab("Runtime.evaluate", {
-      expression: "(" + snapshot.toString() + ")()", contextId: executionContextId,
+      expression: "(" + snapshot.toString() + ")(" + stillLoading.toString() + ")", contextId: executionContextId,
       returnByValue: true,
     });
     if (!result.value) continue;
     const status = documents.get(frameId);
-    if (!(status >= 200 && status < 300)) throw Error();
+    if (!(status >= 200 && status < 300)) return "";
     const { url: final, html } = result.value;
-    if (new URL(final).origin !== url.origin || Buffer.byteLength(html) > 512 * 1024) throw Error();
+    if (new URL(final).origin !== url.origin || Buffer.byteLength(html) > 512 * 1024) return "";
     return html;
   }
-  throw Error();
+  // The computer is reachable, but this page needs a native fetch.
+  return "";
 }
 
 async function render(url) {
@@ -166,4 +180,4 @@ if (require.main === module || process.env.KOBO_SNAPSHOT_STDIN === "1") {
     process.stdout.write(html, () => process.exit(0));
   }).catch(() => process.exit(1));
 }
-module.exports = { render, blocked, proxyServer };
+module.exports = { render, blocked, proxyServer, stillLoading };

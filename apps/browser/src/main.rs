@@ -401,7 +401,7 @@ impl Browser {
             Self::direct(context, url)
         } else {
             self.companion
-                .start(context, url, 0)
+                .start(context, url)
                 .or_else(|| Self::direct(context, url))
         };
         match task {

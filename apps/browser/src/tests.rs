@@ -5417,3 +5417,70 @@ fn a_distant_main_anchor_does_not_block_first_paint() {
     assert!(!loaded.paginator.done());
     assert!(loaded.paginator.pages().len() <= 8);
 }
+
+#[test]
+fn a_page_without_a_snapshot_does_not_disable_the_paired_computer() {
+    let is_render = |cmd: &kobo_sdk::Command| matches!(cmd, kobo_sdk::Command::Spawn { work: Task::Post { url, .. }, .. } if url.ends_with("/browser/render"));
+    for body in [Vec::new(), b"<html>incomplete".to_vec()] {
+        let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+        runner.start();
+        runner.store_result(StoreResult::Loaded {
+            key: "chromium".into(),
+            value: Some(
+                format!("{}\n192.168.1.9:9331\nmac.tail.ts.net:9331", "x".repeat(44)).into_bytes(),
+            ),
+        });
+        let first = runner.open_url("https://example.org/no-snapshot");
+        assert!(first.iter().any(is_render), "missing initial render");
+        let fallback = runner.task_outcome(pending_task(&runner), TaskOutcome::Completed(body));
+        assert_eq!(fetches(&fallback).len(), 1);
+        assert!(!fallback.iter().any(is_render));
+        runner.task_outcome(
+            pending_task(&runner),
+            TaskOutcome::Completed(b"<html><title>Direct</title><p>Hello</p></html>".to_vec()),
+        );
+        assert_eq!(title(&runner), "Direct");
+        let next = runner.open_url("https://example.org/next");
+        assert!(next.iter().any(is_render));
+        runner.task_outcome(
+            pending_task(&runner),
+            TaskOutcome::Completed(b"<html><title>Rendered</title><p>Hello</p></html>".to_vec()),
+        );
+        assert_eq!(title(&runner), "Rendered");
+    }
+}
+
+#[test]
+fn both_routes_to_the_computer_share_one_render_deadline() {
+    let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+    runner.start();
+    runner.store_result(StoreResult::Loaded {
+        key: "chromium".into(),
+        value: Some(
+            format!("{}\n192.168.1.9:9331\nmac.tail.ts.net:9331", "x".repeat(44)).into_bytes(),
+        ),
+    });
+    let first = runner.open_url("https://example.org/page");
+    let deadline = first
+        .iter()
+        .find_map(|cmd| match cmd {
+            kobo_sdk::Command::Spawn {
+                task,
+                work: Task::Sleep { seconds: 6 },
+            } => Some(*task),
+            _ => None,
+        })
+        .unwrap();
+    let second = runner.task_outcome(
+        pending_task(&runner),
+        TaskOutcome::Failed(TaskError::Unreachable),
+    );
+    assert!(second.iter().any(|cmd| matches!(cmd, kobo_sdk::Command::Spawn {work: Task::Post {url, ..}, ..} if url.contains("mac.tail.ts.net"))));
+    assert!(naps(&second).is_empty());
+    let late = pending_task(&runner);
+    let fallback = runner.task_outcome(deadline, TaskOutcome::Completed(Vec::new()));
+    assert_eq!(fetches(&fallback).len(), 1);
+    let direct = pending_task(&runner);
+    runner.task_outcome(late, TaskOutcome::Completed(b"<html>Late</html>".to_vec()));
+    assert_eq!(pending_task(&runner), direct);
+}

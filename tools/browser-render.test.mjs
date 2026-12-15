@@ -32,3 +32,17 @@ test("rendering rejects unsupported URLs before launching a browser", async () =
     await assert.rejects(renderer.render(new URL(url)));
   }
 });
+
+test("wait for script shells without discarding short articles or search forms", () => {
+  const body = (spinner, content, canvas = false) => ({
+    querySelector: selector => selector === "canvas" ? canvas : selector.startsWith("img") ? spinner : content,
+  });
+  for (const text of ["", "Starting...\nFile Edit View", "Loading…", "Please wait"]) {
+    assert.ok(renderer.stillLoading(text, body(false, false)));
+  }
+  assert.ok(renderer.stillLoading("Toolbar ".repeat(40), body(true, false, true)));
+  assert.ok(renderer.stillLoading("Menu\nSearch", body(true, false)));
+  assert.equal(renderer.stillLoading("Search", body(true, true)), false);
+  assert.equal(renderer.stillLoading("Starting a garden", body(false, false)), false);
+  assert.equal(renderer.stillLoading("Welcome", body(false, false)), false);
+});
