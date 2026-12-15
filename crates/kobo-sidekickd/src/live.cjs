@@ -42,6 +42,22 @@ function editable(field) {
   );
 }
 
+// Maps draws a 48px search bar around a 24px input. A finger on
+// the padding should focus that input without stealing nearby buttons.
+function mapSearchY(x, y, doc = document) {
+  const hit = doc.elementFromPoint(x, y);
+  if (!hit || hit.closest("button,a,input,[role=button]")) return y;
+  for (const field of hit.querySelectorAll("input")) {
+    if (field.disabled || field.readOnly || !["search", "text"].includes(field.type)) continue;
+    if (!field.closest('[role="search"]') && field.getAttribute("role") !== "searchbox") continue;
+    const box = field.getBoundingClientRect();
+    if (x < box.left || x >= box.right || y < box.top - 16 || y > box.bottom + 16) continue;
+    const centre = box.top + box.height / 2;
+    if (doc.elementFromPoint(x, centre) === field) return centre;
+  }
+  return y;
+}
+
 // A wheel event zooms Maps but scrolls an ordinary document. Let Chrome
 // reflow those documents at the new scale, keeping the focus point in view.
 function zoomDocument(x, y, zoomIn) {
@@ -53,6 +69,17 @@ function zoomDocument(x, y, zoomIn) {
   const top = (scrollY + y) * ratio - y;
   root.style.zoom = String(after);
   scrollTo({ left, top, behavior: "instant" });
+}
+
+// A direct file link goes to the reader's confirmation dialog. Chrome
+// never downloads the file or forwards cookies to the reader.
+function fileLink(x, y, doc = document) {
+  const link = doc.elementFromPoint(x, y)?.closest("a[href]");
+  if (!link) return null;
+  const url = new URL(link.href, doc.baseURI);
+  if (url.protocol !== "https:" || url.origin !== doc.location.origin || url.username || url.password ||
+      url.href.length > 4096 || !/\.(?:pdf|epub|txt|png|jpe?g)$/i.test(url.pathname)) return null;
+  return url.href;
 }
 
 async function liveTab(child, start, commands) {
@@ -79,7 +106,8 @@ async function liveTab(child, start, commands) {
   if (errorText) throw Error("navigation");
   let previous,
     revision = 0,
-    field = null;
+    field = null,
+    download = null;
   async function world() {
     const { executionContextId: contextId } = await tab("Page.createIsolatedWorld", {
       frameId,
@@ -113,14 +141,22 @@ async function liveTab(child, start, commands) {
     )
       throw Error("stale document");
     const { op } = r;
+    download = null;
     const anchored = r.x !== undefined || r.y !== undefined;
     if (op === "tap" || op === "pan" || anchored) {
       if (![r.x, r.y].every(Number.isInteger) || r.x < 0 || r.y < 0 || r.x >= w || r.y >= h)
         throw Error("point");
     }
     if (op === "tap" || op === "pan") {
-      const x = r.x / 2,
-        y = r.y / 2;
+      const x = r.x / 2;
+      let y = r.y / 2;
+      if (op === "tap" && !isMap) {
+        download = await current.evaluate(`(${fileLink.toString()})(${x}, ${y})`);
+        if (download) return true;
+      }
+      if (isMap && op === "tap") {
+        y = await current.evaluate(`(${mapSearchY.toString()})(${x}, ${y})`);
+      }
       await mouse("mouseMoved", x, y);
       await mouse("mousePressed", x, y, { button: "left", buttons: 1, clickCount: 1 });
       const dx = op === "pan" ? w / 4 - x : 0,
@@ -168,7 +204,12 @@ async function liveTab(child, start, commands) {
       const x = anchored ? r.x / 2 : w / 4,
         y = anchored ? r.y / 2 : h / 4;
       if (isMap) {
-        await mouse("mouseWheel", x, y, { deltaX: 0, deltaY: op === "in" ? -120 : 120 });
+        // Maps caps large individual wheel deltas. Four short ticks give
+        // roughly one map level and a single e-ink update.
+        for (let tick = 0; tick < 4; tick++) {
+          if (tick) await pause(80);
+          await mouse("mouseWheel", x, y, { deltaX: 0, deltaY: op === "in" ? -120 : 120 });
+        }
       } else {
         await current.evaluate(`(${zoomDocument.toString()})(${x}, ${y}, ${op === "in"})`);
       }
@@ -211,7 +252,7 @@ async function liveTab(child, start, commands) {
     let value = null,
       search = false;
     field = null;
-    if (op === "tap" && (!previous || previous.contextId === doc.contextId)) {
+    if (!download && op === "tap" && (!previous || previous.contextId === doc.contextId)) {
       value = await doc.evaluate(`(() => {
         const el = document.activeElement;
         if (!(${editable})(el)) return null;
@@ -236,6 +277,7 @@ async function liveTab(child, start, commands) {
         height: h,
         origin: target.origin,
         address: doc.href.slice(0, 4096),
+        download,
         value,
         search,
       }),
@@ -273,6 +315,8 @@ async function liveMain() {
   await withBrowser((child) => liveTab(child, first, lines), 15 * 60 * 1000);
 }
 module.exports.validateStart = validateStart;
+module.exports.mapSearchY = mapSearchY;
+module.exports.fileLink = fileLink;
 if (process.env.KOBO_LIVE === "1")
   liveMain().then(
     () => process.exit(0),

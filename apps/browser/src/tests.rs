@@ -697,23 +697,33 @@ fn naps(commands: &[kobo_sdk::Command]) -> Vec<TaskId> {
 }
 
 #[test]
-fn the_loading_screen_counts_the_wait_and_stops_when_the_page_arrives() {
+fn loading_bar_advances_without_a_counter_and_stops_when_the_page_arrives() {
     let mut runner = runner(TextScale::Default);
     let commands = runner.action(link_to(&runner, "example.com"));
     let tick = *naps(&commands).first().expect("the wait is being timed");
-    let before = format!(
-        "{:?}",
-        runner.app().screen(&runner.context().metrics()).build()
-    );
-    assert!(!before.contains("so far"), "nothing to count yet");
-
+    let before = runner.app().loading_step();
     let commands = runner.task_outcome(tick, TaskOutcome::Completed(Vec::new()));
-    let screen = format!(
-        "{:?}",
-        runner.app().screen(&runner.context().metrics()).build()
-    );
-    assert!(screen.contains("5 seconds so far"), "{screen}");
-    let next = *naps(&commands).first().expect("the clock re-arms");
+    let screen = runner.app().screen(&runner.context().metrics()).build();
+    assert!(screen.reading, "keep the address bar at the same height");
+    assert!(runner.app().loading_step() > before);
+    assert!(screen
+        .nodes
+        .iter()
+        .any(|node| matches!(node, kobo_ui::Node::Progress { .. })));
+    assert!(!format!("{screen:?}").contains("so far"));
+    let mut next = *naps(&commands).first().expect("the clock re-arms");
+    for _ in 0..5 {
+        let previous = runner.app().loading_step();
+        let tick = runner.task_outcome(next, TaskOutcome::Completed(Vec::new()));
+        next = naps(&tick)[0];
+        let step = runner.app().loading_step();
+        assert!((previous..100).contains(&step));
+        if step == previous {
+            assert!(!tick
+                .iter()
+                .any(|c| matches!(c, kobo_sdk::Command::SetScreen(_))));
+        }
+    }
 
     runner.task_outcome(
         pending_task(&runner),
@@ -5421,31 +5431,52 @@ fn choosing_current_page_view_keeps_existing_layout_without_reparse() {
     );
 }
 
-#[test]
-fn a_handoff_reuses_the_browser_and_an_unavailable_renderer_falls_back_once() {
-    let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
-    runner.start();
-    runner.store_result(StoreResult::Loaded {
-        key: "chromium".into(),
-        value: Some(format!("{}\n192.168.1.9:9331", "x".repeat(44)).into_bytes()),
-    });
-    let commands = runner.open_url("http://example.org/page#first");
-    let post = pending_task(&runner);
-    assert!(commands.iter().any(|command|matches!(command,kobo_sdk::Command::Spawn { work: Task::Post { url, body, .. }, .. } if url.ends_with("/browser/render") && !body.contains("#first"))));
-    let retry = runner.task_outcome(post, TaskOutcome::Failed(TaskError::TimedOut));
-    assert_eq!(fetches(&retry).len(), 1);
-    assert_eq!(fetches(&retry)[0].1, "https://example.org/page");
-    let direct = pending_task(&runner);
-    runner.task_outcome(post, TaskOutcome::Completed(b"<html>Late</html>".to_vec()));
-    assert_eq!(pending_task(&runner), direct);
-    runner.task_outcome(
-        direct,
+fn request_js(r: &mut AppRunner<Browser>) -> Vec<kobo_sdk::Command> {
+    r.action(action_id("browser-more"));
+    r.action(action_id("render-js"))
+}
+
+fn local_page(r: &mut AppRunner<Browser>, url: &str) {
+    let commands = r.open_url(url);
+    assert_eq!(fetches(&commands).len(), 1);
+    assert!(!commands.iter().any(|c| matches!(
+        c,
+        kobo_sdk::Command::Spawn {
+            work: Task::Post { .. },
+            ..
+        }
+    )));
+    let reply = r.task_outcome(
+        pending_task(r),
         TaskOutcome::Completed(b"<html><title>Native</title><p>Hello</p></html>".to_vec()),
     );
-    assert_eq!(title(&runner), "Native");
-    assert_eq!(runner.app().history.entries().len(), 1);
-    runner.open_url("https://example.org/second");
-    assert_eq!(runner.app().pending.as_ref().unwrap().url.path(), "/second");
+    for command in reply {
+        if let kobo_sdk::Command::Cancel(task) = command {
+            r.task_outcome(task, TaskOutcome::Cancelled);
+        }
+    }
+}
+
+#[test]
+fn a_handoff_stays_local_and_a_failed_snapshot_preserves_the_page() {
+    let mut r = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+    r.start();
+    r.app_mut().companion.configure(Some(
+        format!("{}\n192.168.1.9:9331", "x".repeat(44)).as_bytes(),
+    ));
+    local_page(&mut r, "http://example.org/page#first");
+    let commands = request_js(&mut r);
+    let post = pending_task(&r);
+    assert!(commands.iter().any(|command|matches!(command,kobo_sdk::Command::Spawn { work: Task::Post { url, body, .. }, .. } if url.ends_with("/browser/render") && !body.contains("#first"))));
+    let retry = r.task_outcome(post, TaskOutcome::Failed(TaskError::TimedOut));
+    assert!(fetches(&retry).is_empty());
+    assert!(r.app().companion.help);
+    r.action(action_id("dismiss-js"));
+    r.task_outcome(post, TaskOutcome::Completed(b"<html>Late</html>".to_vec()));
+    assert!(r.app().pending.is_none());
+    assert_eq!(title(&r), "Native");
+    assert_eq!(r.app().history.entries().len(), 1);
+    local_page(&mut r, "https://example.org/second");
 }
 
 #[test]
@@ -5489,17 +5520,21 @@ fn a_page_without_a_snapshot_does_not_disable_the_paired_computer() {
                 format!("{}\n192.168.1.9:9331\nmac.tail.ts.net:9331", "x".repeat(44)).into_bytes(),
             ),
         });
-        let first = runner.open_url("https://example.org/no-snapshot");
+        local_page(&mut runner, "https://example.org/no-snapshot");
+        let first = request_js(&mut runner);
         assert!(first.iter().any(is_render), "missing initial render");
         let fallback = runner.task_outcome(pending_task(&runner), TaskOutcome::Completed(body));
-        assert_eq!(fetches(&fallback).len(), 1);
+        assert!(fetches(&fallback).is_empty());
         assert!(!fallback.iter().any(is_render));
-        runner.task_outcome(
-            pending_task(&runner),
-            TaskOutcome::Completed(b"<html><title>Direct</title><p>Hello</p></html>".to_vec()),
-        );
-        assert_eq!(title(&runner), "Direct");
-        let next = runner.open_url("https://example.org/next");
+        assert_eq!(title(&runner), "Native");
+        for command in fallback {
+            if let kobo_sdk::Command::Cancel(task) = command {
+                runner.task_outcome(task, TaskOutcome::Cancelled);
+            }
+        }
+        runner.action(action_id("dismiss-js"));
+        local_page(&mut runner, "https://example.org/next");
+        let next = request_js(&mut runner);
         assert!(next.iter().any(is_render));
         runner.task_outcome(
             pending_task(&runner),
@@ -5519,7 +5554,8 @@ fn both_routes_to_the_computer_share_one_render_deadline() {
             format!("{}\n192.168.1.9:9331\nmac.tail.ts.net:9331", "x".repeat(44)).into_bytes(),
         ),
     });
-    let first = runner.open_url("https://example.org/page");
+    local_page(&mut runner, "https://example.org/page");
+    let first = request_js(&mut runner);
     let deadline = first
         .iter()
         .find_map(|cmd| match cmd {
@@ -5538,10 +5574,11 @@ fn both_routes_to_the_computer_share_one_render_deadline() {
     assert!(naps(&second).is_empty());
     let late = pending_task(&runner);
     let fallback = runner.task_outcome(deadline, TaskOutcome::Completed(Vec::new()));
-    assert_eq!(fetches(&fallback).len(), 1);
-    let direct = pending_task(&runner);
+    assert!(fetches(&fallback).is_empty());
+    assert!(runner.app().companion.help);
     runner.task_outcome(late, TaskOutcome::Completed(b"<html>Late</html>".to_vec()));
-    assert_eq!(pending_task(&runner), direct);
+    assert!(runner.app().pending.is_none());
+    assert_eq!(title(&runner), "Native");
 }
 
 #[test]
@@ -5735,36 +5772,23 @@ fn back_preserves_a_short_last_screen_below_the_scroll_limit() {
 }
 
 #[test]
-fn local_only_does_not_share_a_reload_or_repeat_the_last_navigation() {
+fn javascript_setup_is_explicit_and_reload_stays_on_the_reader() {
     let mut r = runner(TextScale::Default);
     open_web_page(&mut r, "<html><title>Article</title><p>Hello</p></html>");
-    r.store_result(StoreResult::Loaded {
-        key: "chromium".into(),
-        value: Some(format!("{}\n192.168.1.9:9331", "x".repeat(44)).into_bytes()),
-    });
-    let posted = |cmd: &kobo_sdk::Command| {
-        matches!(
-            cmd,
-            kobo_sdk::Command::Spawn {
-                work: Task::Post { .. },
-                ..
-            }
-        )
-    };
-    for local in [true, false] {
-        r.action(action_id("navigate"));
-        let toggle = r.action(action_id("toggle-companion"));
-        assert_eq!(r.app().companion.local_only(), Some(local));
-        assert!(fetches(&toggle).is_empty() && !toggle.iter().any(posted));
-        r.action(action_id("return"));
-        let reload = r.action(action_id("reload"));
-        assert_eq!(reload.iter().any(posted), !local);
-        assert_eq!(fetches(&reload).len(), usize::from(local));
-        r.task_outcome(
-            pending_task(&r),
-            TaskOutcome::Completed(b"<html><title>Article</title><p>Hello</p></html>".to_vec()),
-        );
-    }
+    let setup = request_js(&mut r);
+    assert!(r.app().companion.help);
+    assert!(live_post(&setup).is_none());
+    assert!(setup
+        .iter()
+        .any(|c| matches!(c,kobo_sdk::Command::SetScreen(screen) if screen.overlay.is_some())));
+    r.action(ActionId::BACK);
+    assert!(!r.app().companion.help);
+    r.app_mut().companion.configure(Some(
+        format!("{}\n192.168.1.9:9331\nlive", "x".repeat(44)).as_bytes(),
+    ));
+    let reload = r.action(action_id("reload"));
+    assert_eq!(fetches(&reload).len(), 1);
+    assert!(live_post(&reload).is_none());
 }
 
 #[test]
@@ -5775,8 +5799,7 @@ fn live_timeout_keeps_the_original_document() {
         key: "chromium".into(),
         value: Some(format!("{}\n192.168.1.9:9331\nlive", "x".repeat(44)).into_bytes()),
     });
-    r.action(action_id("navigate"));
-    let start = r.action(action_id("open-live"));
+    let start = request_js(&mut r);
     assert!(r.app().live.is_some());
 
     let timer = start
@@ -5804,7 +5827,8 @@ fn live_timeout_keeps_the_original_document() {
     assert!(r.app().live.is_none());
     assert!(matches!(r.app().view, View::Page));
     assert_eq!(title(&r), "Article");
-    assert!(r.app().loaded.as_ref().unwrap().painted.is_none());
+    assert!(r.app().companion.help);
+    assert!(live_post(&r.action(action_id("retry-js"))).is_some());
 }
 
 fn live_post(commands: &[kobo_sdk::Command]) -> Option<(TaskId, kobo_json::Value)> {
@@ -5824,19 +5848,24 @@ fn only_interactive_pairing_opens_maps_and_never_replays_input() {
     let url = "https://www.google.com/maps";
     let maps = Url::parse(url).unwrap();
     r.app_mut().companion.configure(Some(pairing.as_bytes()));
-    assert!(!r.app().companion.automatic(&maps));
+    assert!(!r.app().companion.can_interact(&maps));
     r.app_mut()
         .companion
         .configure(Some(format!("{pairing}\nlive").as_bytes()));
     for other in [
         "https://www.google.com/maps?q=test",
         "https://www.google.com/maps#private",
-        "https://www.google.com/mapsfake",
-        "https://example.org/maps",
     ] {
-        assert!(!r.app().companion.automatic(&Url::parse(other).unwrap()));
+        assert!(!r.app().companion.can_interact(&Url::parse(other).unwrap()));
     }
-    let start = r.open_url(url);
+    let local = r.open_url(url);
+    assert!(live_post(&local).is_none());
+    let document = pending_task(&r);
+    r.task_outcome(
+        document,
+        TaskOutcome::Completed(b"<html><title>Local map</title><p>Local</p></html>".to_vec()),
+    );
+    let start = request_js(&mut r);
     let (job, request) = live_post(&start).unwrap();
     let w = request.get("width").unwrap().as_i64().unwrap();
     let h = request.get("height").unwrap().as_i64().unwrap();
@@ -5858,11 +5887,6 @@ fn only_interactive_pairing_opens_maps_and_never_replays_input() {
             }
         }
     };
-    let document = pending_task(&r);
-    r.task_outcome(
-        document,
-        TaskOutcome::Completed(b"<html><title>Local map</title><p>Local</p></html>".to_vec()),
-    );
     let displayed = r.task_outcome(job, frame(1, "null"));
     acknowledge(&mut r, &displayed);
     let layout = displayed
@@ -5898,5 +5922,109 @@ fn only_interactive_pairing_opens_maps_and_never_replays_input() {
     );
     assert!(r.app().live.is_none());
     assert_eq!(title(&r), "Local map");
-    assert!(!r.app().companion.automatic(&maps));
+    assert!(!r.app().companion.help);
+}
+
+#[test]
+fn javascript_actions_fit_on_small_and_large_screens() {
+    for (width, height) in [
+        (1072, 1448),
+        (1264, 1680),
+        (758, 1024),
+        (1024, 758),
+        (600, 800),
+    ] {
+        for text_scale in [TextScale::Default, TextScale::Large, TextScale::ExtraLarge] {
+            let m = DisplayMetrics {
+                width,
+                height,
+                text_scale,
+                ..kobo_ui::CLARA_BW_METRICS
+            };
+            let mut r = AppRunner::with_metrics(Browser::default(), m);
+            r.start();
+            local_page(&mut r, "https://example.org/");
+            for (press, target) in [("browser-more", "render-js"), ("render-js", "dismiss-js")] {
+                r.action(action_id(press));
+                let layout = r
+                    .app()
+                    .screen(&m)
+                    .build()
+                    .layout_with(&m, &Chrome::measuring(true));
+                let rect = layout
+                    .rect_of_action(action_id(target))
+                    .unwrap_or_else(|| panic!("{width}x{height} {text_scale:?} missing {target}"));
+                assert!(
+                    rect.y >= 0
+                        && rect.y + rect.height <= height
+                        && rect.x >= 0
+                        && rect.x + rect.width <= width,
+                    "{width}x{height} {text_scale:?} {target} {rect:?}"
+                );
+                assert_eq!(
+                    layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                    Some(action_id(target))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn live_files_require_a_same_origin_link_and_explicit_confirmation() {
+    let mut r = runner(TextScale::Default);
+    local_page(&mut r, "https://example.org/books");
+    r.app_mut().companion.configure(Some(
+        format!("{}\n192.168.1.9:9331\nlive", "x".repeat(44)).as_bytes(),
+    ));
+    let (job, start) = live_post(&request_js(&mut r)).unwrap();
+    let w = start.get("width").unwrap().as_i64().unwrap();
+    let h = start.get("height").unwrap().as_i64().unwrap();
+    let reply = |r: &mut AppRunner<Browser>, job, rev, url: &str| {
+        let meta = format!(
+            r#"{{"origin":"https://example.org","session":"0123456789abcdef0123456789abcdef","revision":{rev},"width":{w},"height":{h},"value":null,"download":"{url}"}}"#
+        );
+        let mut bytes = u32::try_from(meta.len()).unwrap().to_le_bytes().to_vec();
+        bytes.extend(meta.as_bytes());
+        bytes.extend(miniz_oxide::deflate::compress_to_vec_zlib(
+            &vec![0x0f; usize::try_from(w * h / 2).unwrap()],
+            1,
+        ));
+        let commands = r.task_outcome(job, TaskOutcome::Completed(bytes));
+        assert!(fetches(&commands).is_empty());
+        for c in &commands {
+            if let kobo_sdk::Command::Cancel(task) = c {
+                r.task_outcome(*task, TaskOutcome::Cancelled);
+            }
+        }
+        commands
+    };
+    let first = reply(&mut r, job, 1, "https://example.org/not-clicked.pdf");
+    let layout = first
+        .iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::SetScreen(s) => {
+                Some(s.layout_with(&kobo_ui::CLARA_BW_METRICS, &Chrome::measuring(true)))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let tap = layout.hit_test(222, 350).unwrap();
+    for (rev, url) in [
+        (2, "https://other.org/file.pdf"),
+        (3, "https://example.org/file.exe"),
+        (4, "https://example.org/file.epub"),
+    ] {
+        assert!(!r.app().downloads.visible);
+        let (job, _) = live_post(&r.action(tap)).unwrap();
+        reply(&mut r, job, rev, url);
+    }
+    assert!(r.app().downloads.visible);
+    assert_eq!(
+        r.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::Confirm
+    );
+    r.action(action_id("download-cancel"));
+    assert!(!r.app().downloads.visible);
+    assert!(r.app().live.is_some());
 }

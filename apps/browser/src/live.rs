@@ -26,6 +26,7 @@ pub(super) struct Session {
     search: bool,
     preview: Option<TilePicture>,
     address: String,
+    pub download: Option<Url>,
 }
 
 fn canvas(address: &str, (width, height): (u32, u32), busy: bool) -> ScreenBuilder {
@@ -110,9 +111,10 @@ impl Session {
             search: false,
             preview: None,
             address: url.to_string(),
+            download: None,
         })
     }
-    pub fn show(&self, ctx: &mut Context) {
+    pub fn show(&self, ctx: &mut Context, loading_step: u8) {
         let host = self.url.host();
         let screen = if self.revision == 0 {
             ScreenBuilder::new("browser-loading")
@@ -126,7 +128,7 @@ impl Session {
                     "Search or enter address",
                 )
                 .field_kind(kobo_sdk::FieldKind::Address)
-                .activity("Loading the page", None)
+                .progress(loading_step)
                 .loading_browser_bar()
         } else if self.field.is_open() {
             let mut editor = ScreenBuilder::new("browser-live-edit")
@@ -309,6 +311,10 @@ impl Session {
         self.send(ctx, op, ObjectBuilder::new())
     }
 
+    pub fn starting(&self) -> bool {
+        self.revision == 0
+    }
+
     pub fn cancel_back(&self) -> bool {
         self.revision == 0 || self.pending.is_some()
     }
@@ -390,6 +396,12 @@ impl Session {
         ctx.put_picture(HANDLE, w, h, pixels)?;
         self.id = id.into();
         self.revision = rev;
+        self.download = meta
+            .get("download")
+            .and_then(kobo_json::Value::as_str)
+            .filter(|url| rev > 1 && url.len() <= 4096)
+            .and_then(|url| Url::parse(url).ok())
+            .filter(|url| url.origin() == self.url.origin() && super::downloads::supported(url));
         if let Some(address) = meta.get("address").and_then(kobo_json::Value::as_str) {
             if address.len() <= 4096 && Url::parse(address).ok()?.origin() == self.url.origin() {
                 address.clone_into(&mut self.address);

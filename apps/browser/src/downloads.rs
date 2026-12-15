@@ -748,6 +748,10 @@ impl Downloads {
             return true;
         }
         if self.book.is_open() {
+            if a == action_id("download-cancel") && self.book.preparing_cover() {
+                self.book.close(c);
+                return true;
+            }
             match self.book.act(c, a) {
                 Some(kobo_read::Outcome::Close) => self.book.close(c),
                 Some(kobo_read::Outcome::Light(level)) => c.device().set_frontlight(level),
@@ -960,20 +964,20 @@ impl Downloads {
             }
             return Some(s.build());
         }
-        if let Some(mut screen) = self.book.screen("Cobalt reader") {
-            screen.owns_back = true;
-            return Some(screen);
-        }
-        if self.opening {
+        if self.opening || self.book.preparing_cover() {
             return Some(
                 ScreenBuilder::new("browser-download-open")
                     .top_bar("Cobalt reader")
                     .owns_back(true)
                     .heading("Opening saved file")
-                    .secondary("Reading the file from Downloads.")
+                    .secondary("Preparing the first page.")
                     .button("download-cancel", "Cancel")
                     .build(),
             );
+        }
+        if let Some(mut screen) = self.book.screen("Cobalt reader") {
+            screen.owns_back = true;
+            return Some(screen);
         }
         self.transfer.as_ref().map(|t| {
             let mut screen = t.screen();

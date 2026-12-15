@@ -90,9 +90,9 @@ Each is given where to reach this computer:
                   on a tailnet, its Tailscale name as well, which works from any
                   network while Tailscale is on here and on the reader. Each app
                   tries the one that last answered first, then the other.
-  --browser       Pair Browse for Chromium rendering. Public page URLs go to this
+  --browser       Pair Browse for on-demand rendering. Selected page URLs go to this
                   computer over TLS. Requires Node.js and Chrome or Chromium.
-  --browser-live  Also enable interactive tabs, including automatic Google Maps.
+  --browser-live  Also enable interactive tabs via Render with JavaScript.
                   Taps and text sent in these tabs go through this computer.
   --no-browser    Remove this reader’s Browse pairing.
   --tailnet       This computer's Tailscale name only.
@@ -236,7 +236,7 @@ fn init(arguments: &[String]) -> Result<(), String> {
             if live {
                 "Interactive browsing enabled. This computer receives taps and text in live tabs, including Google Maps."
             } else if enable {
-                "Browse will request public pages through Chromium on this computer."
+                "In Browse, choose More → Render with JavaScript to request a snapshot."
             } else {
                 "Removed the Browse pairing."
             }

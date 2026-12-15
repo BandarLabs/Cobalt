@@ -43,15 +43,13 @@ plain picture frames keep their original encoding.
 
 ## Optional JavaScript rendering
 
-A paired computer can run an installed Chromium-based browser and send back
-a static snapshot. Scripts run on the computer. The snapshot has no live
-JavaScript interactions. Only public HTTPS URLs without a query or explicit
-port are eligible. Search queries, form submissions and downloads stay on
-the reader. Each paired endpoint gets six seconds. If none responds with a
-usable snapshot, Browse loads the page directly and waits 30 seconds before
-trying the helper again. Pages that return no text or controls may require
-live JavaScript. Browse shows a message when it can identify an empty page
-or a loading prompt.
+Browse loads pages directly on the reader. Choose **More → Render with
+JavaScript** to send just the current public HTTPS page to a paired computer.
+The menu explains setup if needed. Addresses with queries, explicit ports
+or private hosts stay local. Snapshot pairing returns a read-only page.
+[Interactive pairing](../../crates/kobo-browser/CHROMIUM.md) shares taps and
+committed text with Chrome, including for Google Maps. Choose **Read on Kobo**
+to return to the local page.
 
 ## Downloads
 

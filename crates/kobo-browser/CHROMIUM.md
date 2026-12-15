@@ -1,9 +1,10 @@
 # Optional JavaScript rendering for Browse
 
 The reader can ask a paired computer to open a public page in an installed
-Chrome or Chromium. JavaScript runs only on the computer. By default Browse receives
-a snapshot, then the computer closes the tab. Ordinary links, page turns,
-history and supported native forms work on the reader. A map, media player
+Chrome or Chromium. Browse loads pages locally by default, even after pairing.
+JavaScript runs only on the computer when you request it. With snapshot
+pairing the computer closes the tab after returning a snapshot. Ordinary
+links, page turns, history and supported native forms work on the reader. A map, media player
 or calculator in a snapshot cannot respond to JavaScript events.
 
 Use a Browse build with companion support and matching builds of the CLI
@@ -18,14 +19,12 @@ helper.
    Sidekick setup also pairs the other companion apps. Add `--tailnet` to
    use only the Tailscale name or `--sim` to pair the simulator.
 2. Follow any certificate restart instructions, then run `kobo sidekick run`.
-3. Open Browse. Eligible pages use Chromium first. If the helper is absent,
-   busy, slow, or returns an unusable page, Browse requests it directly.
-   A page that also fails directly follows the usual offline and retry rules.
-4. To pause sharing for this session, choose More → Page tools → Use Kobo only.
-   This changes subsequent requests. Reload to fetch the current page again.
-   Use computer restores paired rendering for eligible requests.
-5. To stop sharing page addresses persistently, run `kobo sidekick init --no-browser`
-   for that reader and reopen Browse.
+3. Open a page in Browse and choose **More → Render with JavaScript**.
+   Without pairing, the menu shows setup instructions. If Sidekick is
+   unavailable, start it and choose **Try again** or dismiss the dialog.
+   Reloading an ordinary page or opening another link stays local.
+4. To remove the pairing, run `kobo sidekick init --no-browser` for that
+   reader and reopen Browse.
 
 The reader sends the HTTPS page URL over paired TLS. Paths can include
 private information. Pages with queries, local names, IP literals or
@@ -39,9 +38,9 @@ snapshot may be cached by the reader.
 
 ## Interactive tabs
 
-With live pairing, opening `https://www.google.com/maps` starts a temporary
-tab automatically. Public paths under `/maps/` on the same host qualify too.
-For other eligible pages, choose More → Page tools → Live browsing.
+For Google Maps, open `https://www.google.com/maps` and choose
+**More → Render with JavaScript**. Use live pairing for interactive search.
+Choose **More → Read on Kobo** to return to the original page.
 Existing snapshot pairings stay read-only. Use matching builds of Browse,
 the Cobalt runtime (which reports the tap position), and Sidekick.
 
@@ -63,10 +62,14 @@ on the original origin. A new origin, a disconnected helper or an invalid
 reply ends the tab. Live frames use 16 shades of grey, including on colour
 devices. They update after actions, so animation, video and continuous
 dragging are unsuitable. The tab expires after two minutes idle or fifteen
-minutes total. Downloads in Chrome are disabled. Use native Browse to save
-supported files. Avoid private information in interactive tabs. Password
-fields and controls marked for card data or one-time codes do not offer
-the remote keyboard.
+minutes total.
+
+Direct same-origin EPUB, PDF, TXT, PNG and JPEG links open Browse’s
+confirmation dialog. The reader downloads approved files without Chrome
+cookies. Use local Browse for files on another origin.
+
+Avoid private information in interactive tabs. Password fields and controls
+marked for card data or one-time codes do not offer the remote keyboard.
 
 Browse keeps the original document for local reading. It never retries an
 input action or saves a live frame to history. A disconnected tab cannot

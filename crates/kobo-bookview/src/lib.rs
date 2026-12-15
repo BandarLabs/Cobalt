@@ -669,6 +669,20 @@ impl BookView {
             .count()
     }
 
+    /// An image-only cover has nothing to show until its pixels arrive.
+    /// Only wait when a callback is scheduled to finish the work.
+    #[must_use]
+    pub fn preparing_cover(&self) -> bool {
+        self.plating.is_some()
+            && self.reader.as_ref().is_some_and(|reader| {
+                reader.page_number() == 1
+                    && reader.page().len() == 1
+                    && reader.pictures_on_page().iter().any(|&name| {
+                        self.sources.contains_key(name) && !self.held.contains_key(name)
+                    })
+            })
+    }
+
     /// The page to draw, titled.
     #[must_use]
     pub fn screen(&self, title: &str) -> Option<Screen> {
@@ -2290,6 +2304,7 @@ mod tests {
             ..Document::default()
         };
         view.open(&mut context, document, Memory::default());
+        assert!(view.preparing_cover());
         let claimed = view
             .reader()
             .and_then(|reader| reader.picture_named("plate.png"))
@@ -2310,9 +2325,11 @@ mod tests {
             view.dithering.is_some(),
             "the plate was not read out of the book"
         );
+        assert!(view.preparing_cover());
         let next = view.plating.expect("another pass was not asked for");
 
         let step = view.woke(&mut context, next, &TaskOutcome::Cancelled);
+        assert!(!view.preparing_cover());
         assert_eq!(
             handed(&context.take_commands()),
             vec![(claimed.handle, claimed.source.0, claimed.source.1)],

@@ -62,3 +62,35 @@ test("interactive tabs accept only public HTTPS starts and bounded even viewport
   }
   assert.throws(() => live.validateStart({ ...start, width: 2400, height: 2400 }));
 });
+
+test("Maps search padding extends the field without moving taps on nearby controls", () => {
+  const field = {
+    type: "text",
+    closest: () => true,
+    getBoundingClientRect: () => ({ left: 72, right: 310, top: 15, bottom: 39, height: 24 }),
+  };
+  const bar = { closest: () => false, querySelectorAll: () => [field] };
+  const doc = { elementFromPoint: (_, y) => y === 27 ? field : bar };
+  assert.equal(live.mapSearchY(189, 43, doc), 27);
+  assert.equal(live.mapSearchY(173, 41.5, doc), 27);
+  assert.equal(live.mapSearchY(321, 43, doc), 43);
+  assert.equal(live.mapSearchY(189, 56, doc), 56);
+  bar.closest = () => true;
+  assert.equal(live.mapSearchY(189, 43, doc), 43);
+});
+
+test("only direct same-origin file links are offered to the reader", () => {
+  const baseURI = "https://example.org/books/";
+  const link = href => live.fileLink(1, 2, {
+    baseURI,
+    location: new URL(baseURI),
+    elementFromPoint: () => ({ closest: () => ({ href }) }),
+  });
+  for (const ext of ["pdf", "EPUB", "txt", "png", "jpg", "jpeg"]) {
+    assert.equal(link("book." + ext), baseURI + "book." + ext);
+  }
+  for (const href of ["book.zip", "/search?x=.pdf", "http://example.org/book.pdf",
+    "https://user@example.org/book.pdf", "https://other.org/book.pdf", "blob:https://example.org/book.pdf"]) {
+    assert.equal(link(href), null);
+  }
+});

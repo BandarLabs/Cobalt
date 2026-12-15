@@ -1,5 +1,5 @@
-//! A helper failure is invisible. Only the reader's own fetch may report a
-//! navigation failure, and only one result can enter history.
+//! Each explicit request applies only to the current page. A failed
+//! request leaves its local copy and reading position intact.
 use kobo_browser_core::chromium::{self, Renderer};
 use kobo_sdk::{Context, Task, TaskId, TaskOutcome};
 use kobo_web_document::Url;
@@ -10,8 +10,7 @@ pub struct Companion {
     interactive: bool,
     active: Option<Attempt>,
     monochrome: bool,
-    local_only: bool,
-    retry_after: Option<std::time::Instant>,
+    pub help: bool,
 }
 
 struct Attempt {
@@ -35,28 +34,12 @@ impl Companion {
         self.renderer = enabled.or(record).and_then(Renderer::paired);
     }
 
-    pub fn local_only(&self) -> Option<bool> {
-        self.renderer.as_ref().map(|_| self.local_only)
+    pub fn paired(&self) -> bool {
+        self.renderer.is_some()
     }
 
     pub fn can_interact(&self, url: &Url) -> bool {
-        self.interactive
-            && !self.local_only
-            && url.fragment().is_none()
-            && self
-                .renderer
-                .as_ref()
-                .and_then(|r| r.request(url, 0))
-                .is_some()
-    }
-
-    pub fn automatic(&self, url: &Url) -> bool {
-        self.can_interact(url)
-            && url.host() == "www.google.com"
-            && (url.path() == "/maps" || url.path().starts_with("/maps/"))
-            && self
-                .retry_after
-                .is_none_or(|when| std::time::Instant::now() >= when)
+        self.interactive && self.paired() && url.fragment().is_none() && Renderer::eligible(url)
     }
 
     pub fn interact(
@@ -78,15 +61,6 @@ impl Companion {
         crate::live::Session::new(url, routes, token.to_owned(), metrics)
     }
 
-    pub fn backoff(&mut self) {
-        self.retry_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
-    }
-
-    pub fn toggle_local(&mut self) {
-        self.local_only = !self.local_only;
-        self.retry_after = None;
-    }
-
     pub fn cancel(&mut self, context: &mut Context) {
         if let Some(attempt) = self.active.take() {
             context.cancel(attempt.timer);
@@ -94,16 +68,7 @@ impl Companion {
     }
 
     pub fn start(&mut self, context: &mut Context, url: &Url, monochrome: bool) -> Option<TaskId> {
-        if self.local_only {
-            return None;
-        }
         self.monochrome = monochrome;
-        if self
-            .retry_after
-            .is_some_and(|when| std::time::Instant::now() < when)
-        {
-            return None;
-        }
         self.post(context, url, 0, None)
     }
 
@@ -192,7 +157,6 @@ impl Companion {
                 renderer.prefer(attempt.index + 1);
             }
         }
-        self.backoff();
         Reply::Native
     }
 }

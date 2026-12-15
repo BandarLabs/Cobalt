@@ -51,6 +51,18 @@ impl Renderer {
     /// to the computer. The helper also checks the resolved IP on every connection.
     #[must_use]
     pub fn request(&self, url: &Url, attempt: usize) -> Option<(&str, &str, String)> {
+        if !Self::eligible(url) {
+            return None;
+        }
+        Some((
+            self.endpoints.get(attempt)?,
+            &self.token,
+            url.without_fragment().to_string(),
+        ))
+    }
+
+    #[must_use]
+    pub fn eligible(url: &Url) -> bool {
         let host = url.host();
         if url.scheme().as_str() != "https"
             || url.port().is_some()
@@ -58,7 +70,12 @@ impl Renderer {
             || !host.contains('.')
             || host.ends_with('.')
             || host.contains(':')
-            || host.rsplit('.').next()?.bytes().all(|b| b.is_ascii_digit())
+            || host
+                .rsplit('.')
+                .next()
+                .unwrap_or_default()
+                .bytes()
+                .all(|b| b.is_ascii_digit())
             || [
                 ".local",
                 ".localhost",
@@ -72,13 +89,9 @@ impl Renderer {
             .iter()
             .any(|suffix| host.ends_with(suffix))
         {
-            return None;
+            return false;
         }
-        Some((
-            self.endpoints.get(attempt)?,
-            &self.token,
-            url.without_fragment().to_string(),
-        ))
+        true
     }
 
     pub fn prefer(&mut self, attempt: usize) {

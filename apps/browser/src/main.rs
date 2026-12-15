@@ -320,7 +320,7 @@ impl Default for Browser {
             stepped_from: None,
             retry: None,
             pager: None,
-            clock: Heartbeat::default(),
+            clock: Heartbeat::every(2),
             pictures: Pictures::default(),
             saved: Saved::default(),
             reading: None,
@@ -492,18 +492,8 @@ impl Browser {
         self.images.clear(context);
         self.image_owner = None;
         self.sheet_owner = None;
-        // Load an independent local document while Chrome opens a map.
-        // It is the only copy that can enter history or the page cache.
-        if self.companion.automatic(url) {
-            self.start_live(context, url);
-        }
-        let task = if self.live.is_some() || archive::Page::for_url(url).is_some() {
-            Self::direct(context, url)
-        } else {
-            self.companion
-                .start(context, url, !self.pictures.colour())
-                .or_else(|| Self::direct(context, url))
-        };
+        // Pairing is permission to offer JavaScript, never to share navigation.
+        let task = Self::direct(context, url);
         match task {
             Some(task) => {
                 self.pending = Some(Pending {
@@ -1904,42 +1894,83 @@ impl Browser {
         let Some(live) = self.live.as_mut().filter(|s| s.handles(task)) else {
             return false;
         };
+        let starting = live.starting();
         if live.reply(context, task, outcome).is_none() {
-            self.end_live(context, true);
+            self.end_live(context);
+            self.companion.help = starting;
+        } else {
+            if !live.starting() {
+                self.clock.stop(context);
+            }
+            if let Some(url) = live.download.take() {
+                self.downloads.offer(url);
+            }
         }
         true
     }
 
-    fn start_live(&mut self, context: &mut Context, url: &Url) {
-        if let Some(mut tab) = self.companion.interact(url, &context.metrics()) {
-            if tab.start(context).is_some() {
-                self.live = Some(tab);
-            }
+    // Only the bar changes while waiting. Stop advancing before completion:
+    // a response can arrive without a content length or a progress callback.
+    fn loading_step(&self) -> u8 {
+        match self.clock.waited().as_secs() {
+            0..=1 => 18,
+            2..=3 => 42,
+            4..=5 => 62,
+            6..=9 => 76,
+            _ => 88,
         }
     }
 
-    fn end_live(&mut self, context: &mut Context, fallback: bool) {
-        if let Some(session) = self.live.take() {
-            session.close(context);
-            if fallback {
-                self.companion.backoff();
-            }
-            if matches!(self.view, View::Navigate | View::Page) && self.loaded.is_some() {
-                self.view = View::Page;
-                if fallback {
-                    self.page_mode_action(context, action_id("native-reader"));
+    fn render_target(&self) -> Option<&Url> {
+        let url = match &self.view {
+            View::Page => &self.loaded.as_ref()?.url,
+            View::Failed(url, _) if self.companion.can_interact(url) => url,
+            _ => return None,
+        };
+        kobo_browser_core::chromium::Renderer::eligible(url).then_some(url)
+    }
+
+    fn render_javascript(&mut self, context: &mut Context) {
+        let Some(url) = self.render_target().cloned() else {
+            return;
+        };
+        self.menu_open = false;
+        self.companion.help = false;
+        if self.companion.can_interact(&url) {
+            if let Some(mut tab) = self.companion.interact(&url, &context.metrics()) {
+                if tab.start(context).is_some() {
+                    self.live = Some(tab);
+                    self.clock.start(context);
+                    return;
                 }
             }
+        } else if let Some(task) = self.companion.start(context, &url, !self.pictures.colour()) {
+            self.pending = Some(Pending {
+                task,
+                url: url.clone(),
+                stepped_from: matches!(self.view, View::Page).then(|| self.history.position()),
+            });
+            self.view = View::Loading(url);
+            self.clock.start(context);
+            return;
+        }
+        self.companion.help = true;
+    }
+
+    fn end_live(&mut self, context: &mut Context) {
+        if let Some(session) = self.live.take() {
+            self.clock.stop(context);
+            session.close(context);
         }
     }
 
     fn show(&mut self, context: &mut Context) {
-        if let Some(live) = &self.live {
-            live.show(context);
-            return;
-        }
         if let Some(screen) = self.downloads.screen() {
             context.set_screen(screen);
+            return;
+        }
+        if let Some(live) = &self.live {
+            live.show(context, self.loading_step());
             return;
         }
         if matches!(self.view, View::Page) {
@@ -2420,32 +2451,10 @@ impl Browser {
             .loaded
             .as_ref()
             .is_some_and(|l| self.library.contains(&l.url.without_fragment()));
-        let mode = self.companion.local_only();
-        let live = self
-            .loaded
-            .as_ref()
-            .filter(|p| self.companion.can_interact(&p.url))
-            .map(|_| ("open-live", "Live browsing"));
-        let switch = mode.map(|local| {
-            (
-                "toggle-companion",
-                if local {
-                    "Use computer"
-                } else {
-                    "Use Kobo only"
-                },
-            )
-        });
         ScreenBuilder::new("browser-navigate")
             .top_bar("Navigate")
             .top_bar_action("return", "Done")
-            .text(if mode == Some(true) {
-                "Kobo only for this session. Reload to fetch this page locally."
-            } else if live.is_some() {
-                "Interactive tabs share taps and text with your paired computer."
-            } else if mode == Some(false) {
-                "Public pages can use computer snapshots. Forms stay on Kobo."
-            } else if self.loaded.as_ref().is_some_and(|l| l.styling_limited) {
+            .text(if self.loaded.as_ref().is_some_and(|l| l.styling_limited) {
                 "Styling limited: external styles unavailable or unsupported."
             } else if self.loaded.as_ref().is_some_and(|l| l.paint_refused) {
                 "Reader kept: page paint was incomplete."
@@ -2465,10 +2474,7 @@ impl Browser {
                     ("bookmarks", "Bookmarks"),
                     ("recent", "History"),
                     ("downloads", "Downloads"),
-                ]
-                .into_iter()
-                .chain(switch)
-                .chain(live),
+                ],
             )
     }
 
@@ -2491,15 +2497,6 @@ impl Browser {
     fn library_action(&mut self, context: &mut Context, action: ActionId) -> bool {
         if action == action_id("back") || action == action_id("return") {
             return false;
-        }
-        if action == action_id("toggle-companion")
-            && matches!(self.view, View::Navigate)
-            && self.companion.local_only().is_some()
-        {
-            self.companion.toggle_local();
-            self.previous_index = None;
-            self.show(context);
-            return true;
         }
         if action == action_id("mark") && matches!(self.view, View::Navigate) {
             if let Some(loaded) = &self.loaded {
@@ -2617,7 +2614,25 @@ impl Browser {
             || self.menu_open
             || (!matches!(self.view, View::Start | View::Page))
             || self.history.position() > 0;
-        self.browser_screen(metrics).owns_back(owns)
+        let screen = self
+            .browser_screen(metrics)
+            .owns_back(owns || self.companion.help);
+        if !self.companion.help {
+            return screen;
+        }
+        screen.dialog("Render with JavaScript", "dismiss-js", |panel| {
+            if self.companion.paired() {
+                panel.text("JavaScript is unavailable. Check Wi-Fi and start Sidekick on your paired computer.")
+                    .secondary("kobo sidekick run")
+                    .buttons([("dismiss-js","Dismiss"),("retry-js","Try again")])
+            } else {
+                panel.text("On your computer, run these commands, then reopen Browse.")
+                    .secondary("kobo sidekick init --browser-live")
+                    .secondary("kobo sidekick run")
+                    .secondary("Requires Node.js and Chrome or Chromium.")
+                    .button("dismiss-js","Got it")
+            }
+        })
     }
 
     fn browser_screen(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
@@ -2692,8 +2707,12 @@ impl Browser {
                     } else {
                         menu
                     };
-                    menu.button("edit-address", "Edit address")
-                        .button("add-favourite", "Bookmark page")
+                    let menu = if self.render_target().is_some() {
+                        menu.button("render-js", "Render with JavaScript")
+                    } else {
+                        menu.button("edit-address", "Edit address")
+                    };
+                    menu.button("add-favourite", "Bookmark page")
                         .button("bookmarks", "Bookmarks")
                         .button("recent", "History")
                         .button("go-home", "Home")
@@ -2781,6 +2800,7 @@ impl Browser {
             }
             (View::Start, _) => Self::start_screen(),
             (View::Loading(url), _) => ScreenBuilder::new("browser-loading")
+                .reading(true)
                 .top_bar(url.host())
                 .field(
                     "edit-address",
@@ -2792,9 +2812,7 @@ impl Browser {
                     "Search or enter address",
                 )
                 .field_kind(kobo_sdk::FieldKind::Address)
-                .activity("Loading the page", None)
-                .secondary(self.clock.waited_words())
-                .secondary(url.to_string()),
+                .progress(self.loading_step()),
             (View::Failed(url, failure), loaded) => {
                 let (heading, sentence) = failure.explain();
                 let mut builder = ScreenBuilder::new("browser-failed")
@@ -2808,6 +2826,9 @@ impl Browser {
                     .heading(heading)
                     .text(sentence)
                     .secondary(url.to_string());
+                if self.render_target().is_some() {
+                    builder = builder.button("render-js", "Render with JavaScript");
+                }
                 if failure.worth_retrying() {
                     builder = builder.button("retry", "Try again");
                 }
@@ -2952,7 +2973,8 @@ impl KoboApp for Browser {
     }
 
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
-        self.end_live(context, false);
+        self.end_live(context);
+        self.companion.help = false;
         if let Ok(url) = Url::parse(target) {
             let url = url.upgraded();
             if self.downloads.enqueue(&url) {
@@ -2984,40 +3006,47 @@ impl KoboApp for Browser {
         reason = "keep related view transitions together"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if self.downloads.action(context, action) {
+            self.show(context);
+            return;
+        }
+        if self.companion.help {
+            self.companion.help = false;
+            if action == action_id("retry-js") {
+                self.render_javascript(context);
+            }
+            self.show(context);
+            return;
+        }
         if let Some(live) = &mut self.live {
             if action == action_id("edit-address")
                 || action == action_id("browser-close")
                 || action == action_id("cancel-load")
             {
-                self.end_live(context, false);
+                self.end_live(context);
                 self.on_action(context, action);
                 self.show(context);
                 return;
             }
-            if action == action_id("leave-live") || action == ActionId::BACK && live.cancel_back() {
-                self.end_live(context, false);
-            } else if live.action(context, action).is_none() {
-                self.end_live(context, true);
+            if action == action_id("leave-live")
+                || action == ActionId::BACK && live.cancel_back()
+                || live.action(context, action).is_none()
+            {
+                self.end_live(context);
             }
             self.show(context);
             return;
         }
-        if action == action_id("open-live")
-            && matches!(self.view, View::Navigate)
+        if action == action_id("render-js")
+            && (self.menu_open || matches!(self.view, View::Failed(..)))
             && self.pending.is_none()
         {
-            if let Some(url) = self.loaded.as_ref().map(|page| page.url.clone()) {
-                self.start_live(context, &url);
-            }
+            self.render_javascript(context);
             self.show(context);
             return;
         }
         if action == action_id("downloads") {
             self.downloads.list(context);
-            self.show(context);
-            return;
-        }
-        if self.downloads.action(context, action) {
             self.show(context);
             return;
         }
@@ -3289,8 +3318,13 @@ impl KoboApp for Browser {
             }
             return;
         }
+        let previous_step = self.loading_step();
         if self.clock.on_task(context, task, &outcome) {
-            if matches!(self.view, View::Loading(_)) && !self.address.is_open() {
+            if (matches!(self.view, View::Loading(_))
+                || self.live.as_ref().is_some_and(live::Session::starting))
+                && !self.address.is_open()
+                && self.loading_step() != previous_step
+            {
                 self.show(context);
             }
             return;
@@ -3308,18 +3342,9 @@ impl KoboApp for Browser {
                     return;
                 }
                 renderer::Reply::Native => {
-                    if let Some(direct) = Self::direct(context, &pending.url) {
-                        pending.task = direct;
-                    } else if let Some(request) = self.pending.take() {
-                        self.clock.stop(context);
-                        self.failed(
-                            context,
-                            &request.url,
-                            Failure::Unreachable,
-                            request.stepped_from,
-                        );
-                        self.show(context);
-                    }
+                    self.stop(context);
+                    self.companion.help = true;
+                    self.show(context);
                     return;
                 }
             }
@@ -3415,7 +3440,7 @@ impl KoboApp for Browser {
 
     fn on_background(&mut self, context: &mut Context) {
         if self.live.is_some() {
-            self.end_live(context, false);
+            self.end_live(context);
             self.show(context);
         }
         // Leaving the foreground ends the moment a frame was measured for,
@@ -3430,7 +3455,7 @@ impl KoboApp for Browser {
     }
 
     fn on_exit(&mut self, context: &mut Context) {
-        self.end_live(context, false);
+        self.end_live(context);
         self.css.clear();
     }
 
@@ -3739,7 +3764,7 @@ fn paginator_for(document: &Document, note: Option<&str>) -> (Paginator, usize) 
     // controls, short articles, image-only pages and links alone.
     if pieces.is_empty() || is_loading_placeholder(&pieces) {
         pieces.push(Piece::Note(
-            "No readable content. This page may need JavaScript. Try a simpler page or open it on a computer.".into(),
+            "No readable content. This page may need JavaScript. Check the More menu for rendering options.".into(),
         ));
     }
     let lead = usize::from(note.is_some());
