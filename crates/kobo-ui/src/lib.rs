@@ -7963,6 +7963,90 @@ fn rich_text_spacing(presentation: ParagraphPresentation, prose: Face) -> (i32, 
 }
 
 #[allow(clippy::too_many_arguments)]
+/// One table cell, drawn with its authored runs when it carries any.
+///
+/// A cell with no runs is one node of plain text, which is what every table on
+/// the panel drew before runs existed, so its rendering is unchanged. A cell
+/// with runs becomes one node per styled run per line, laid out inside the
+/// cell's own rectangle. The wrapping is the same either way, so a coloured
+/// cell is the same size as the plain one beside it and the columns do not
+/// move when a cell is coloured.
+///
+/// Returns the height the cell took.
+#[allow(clippy::too_many_arguments)]
+fn layout_table_cell(
+    layout: &mut Layout,
+    id: NodeId,
+    rect: Rect,
+    header: bool,
+    text: &str,
+    spans: &[RichTextSpan],
+    size: FontSize,
+    face: Face,
+) -> i32 {
+    let line = size.line_height_in(face);
+    let ranges = wrap_ranges(text, rect.width, size, face);
+    if spans.is_empty() {
+        let lines: Vec<String> = if ranges.is_empty() {
+            vec![String::new()]
+        } else {
+            ranges
+                .iter()
+                .map(|(start, end)| text[*start..*end].to_owned())
+                .collect()
+        };
+        let height = max(line, lines.len() as i32 * line);
+        layout.nodes.push(LayoutNode {
+            id,
+            rect: Rect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height,
+            },
+            kind: if header {
+                LayoutKind::TableHeaderCell
+            } else {
+                LayoutKind::TableCell
+            },
+            text_lines: lines,
+        });
+        return height;
+    }
+    for (index, (start, end)) in ranges.iter().enumerate() {
+        let mut cursor = *start;
+        let mut run_x = rect.x;
+        while cursor < *end {
+            if layout.nodes.len() >= MAX_LAYOUT_NODES {
+                return max(line, ranges.len() as i32 * line);
+            }
+            let (mut run_end, styled) = rich_run_at(cursor, *end, spans);
+            if run_end <= cursor || run_end > *end {
+                run_end = *end;
+            }
+            let run = &text[cursor..run_end];
+            let run_face = if styled.code { Face::Mono } else { face };
+            let width = measure_run_in(run, size, run_face, styled);
+            layout.nodes.push(LayoutNode {
+                id,
+                rect: Rect {
+                    x: run_x,
+                    y: rect.y.saturating_add(
+                        i32::try_from(index).unwrap_or(i32::MAX).saturating_mul(line),
+                    ),
+                    width,
+                    height: line,
+                },
+                kind: LayoutKind::RichText(styled),
+                text_lines: vec![run.to_owned()],
+            });
+            run_x = run_x.saturating_add(width);
+            cursor = run_end;
+        }
+    }
+    max(line, ranges.len() as i32 * line)
+}
+
 fn layout_flow_node(
     node: &Node,
     x: i32,
@@ -9363,23 +9447,26 @@ fn layout_node(
                         }
                         let labelled = stacked_cell(labels, index, column, cell);
                         let cell = labelled.as_deref().unwrap_or(cell);
-                        let lines = wrap_text_in(cell, width, size, prose);
-                        let height = max(line, lines.len() as i32 * line);
-                        layout.nodes.push(LayoutNode {
-                            id: *id,
-                            rect: Rect {
+                        // No runs on a stacked cell: its runs are indexed
+                        // against the value alone, and a stacked cell is the
+                        // value with its heading written beside it, so drawing
+                        // them here would colour whatever happened to sit at
+                        // the same offsets in the longer string.
+                        let height = layout_table_cell(
+                            layout,
+                            *id,
+                            Rect {
                                 x,
                                 y: cursor,
                                 width,
-                                height,
+                                height: line,
                             },
-                            kind: if row.header {
-                                LayoutKind::TableHeaderCell
-                            } else {
-                                LayoutKind::TableCell
-                            },
-                            text_lines: lines,
-                        });
+                            row.header,
+                            cell,
+                            &[],
+                            size,
+                            prose,
+                        );
                         cursor = cursor.saturating_add(height);
                     }
                     cursor = cursor.saturating_add(gap);
@@ -9394,24 +9481,26 @@ fn layout_node(
                 for (column, width) in widths.iter().enumerate() {
                     let cell = row.cells.get(column).map_or("", String::as_str);
                     if !cell.is_empty() && layout.nodes.len() < MAX_LAYOUT_NODES {
-                        let lines = wrap_text_in(cell, *width, size, prose);
-                        let height = max(line, lines.len() as i32 * line);
-                        tallest = max(tallest, height);
-                        layout.nodes.push(LayoutNode {
-                            id: *id,
-                            rect: Rect {
+                        let runs = row
+                            .spans
+                            .get(column)
+                            .map_or(&[][..], Vec::as_slice);
+                        let height = layout_table_cell(
+                            layout,
+                            *id,
+                            Rect {
                                 x: column_x,
                                 y: cursor,
                                 width: *width,
-                                height,
+                                height: line,
                             },
-                            kind: if row.header {
-                                LayoutKind::TableHeaderCell
-                            } else {
-                                LayoutKind::TableCell
-                            },
-                            text_lines: lines,
-                        });
+                            row.header,
+                            cell,
+                            runs,
+                            size,
+                            prose,
+                        );
+                        tallest = max(tallest, height);
                     }
                     column_x = column_x.saturating_add(*width).saturating_add(gap);
                 }

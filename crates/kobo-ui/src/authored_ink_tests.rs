@@ -199,3 +199,108 @@ fn a_run_that_asks_for_nothing_renders_exactly_as_before() {
     );
     assert!(plain.chroma.is_none() && explicit.chroma.is_none());
 }
+
+fn table(rows: Vec<TableRow>) -> Screen {
+    Screen::new(
+        1,
+        vec![Node::Table {
+            id: NodeId(3),
+            rows,
+            weights: Vec::new(),
+        }],
+    )
+}
+
+fn table_nodes(screen: &Screen) -> Vec<(LayoutKind, Vec<String>)> {
+    screen
+        .layout_for(&metrics())
+        .nodes
+        .iter()
+        .map(|node| (node.kind, node.text_lines.clone()))
+        .collect()
+}
+
+#[test]
+fn a_row_without_runs_draws_as_one_plain_cell_per_column() {
+    let nodes = table_nodes(&table(vec![
+        TableRow {
+            header: true,
+            cells: vec!["Model".to_owned(), "Top-1".to_owned()],
+            spans: Vec::new(),
+        },
+        TableRow {
+            header: false,
+            cells: vec!["ResNet-50".to_owned(), "76.1".to_owned()],
+            spans: Vec::new(),
+        },
+    ]));
+    let cells: Vec<&Vec<String>> = nodes
+        .iter()
+        .filter(|(kind, _)| {
+            matches!(kind, LayoutKind::TableCell | LayoutKind::TableHeaderCell)
+        })
+        .map(|(_, lines)| lines)
+        .collect();
+    assert_eq!(
+        cells,
+        vec![
+            &vec!["Model".to_owned()],
+            &vec!["Top-1".to_owned()],
+            &vec!["ResNet-50".to_owned()],
+            &vec!["76.1".to_owned()],
+        ],
+        "a table with no runs has to lay out exactly as it did before runs existed"
+    );
+    assert!(
+        !nodes
+            .iter()
+            .any(|(kind, _)| matches!(kind, LayoutKind::RichText(_))),
+        "a table with no runs must not turn its cells into rich text"
+    );
+}
+
+#[test]
+fn a_cell_with_runs_draws_them_as_runs_that_keep_their_ink() {
+    let red = [200, 30, 30];
+    let cell = "red and plain";
+    let nodes = table_nodes(&table(vec![TableRow {
+        header: false,
+        cells: vec![cell.to_owned(), "other".to_owned()],
+        spans: vec![
+            vec![span(
+                0,
+                3,
+                TextPresentation {
+                    foreground: Some(red),
+                    ..TextPresentation::default()
+                },
+            )],
+            Vec::new(),
+        ],
+    }]));
+    let runs: Vec<&(LayoutKind, Vec<String>)> = nodes
+        .iter()
+        .filter(|(kind, _)| matches!(kind, LayoutKind::RichText(_)))
+        .collect();
+    assert_eq!(
+        runs.len(),
+        2,
+        "the coloured cell is two runs: the red words and the rest of the line"
+    );
+    match runs[0].0 {
+        LayoutKind::RichText(presentation) => {
+            assert_eq!(presentation.foreground, Some(red));
+        }
+        _ => panic!("the first run has to carry the cell's ink"),
+    }
+    assert_eq!(runs[0].1, vec!["red".to_owned()]);
+    assert_eq!(runs[1].1, vec![" and plain".to_owned()]);
+    // The plain cell beside it is still one plain cell: runs are per cell.
+    assert!(
+        nodes.iter().any(|(kind, lines)| matches!(
+            kind,
+            LayoutKind::TableCell | LayoutKind::TableHeaderCell
+        ) && lines == &vec!["other".to_owned()]),
+        "the cell with no runs of its own must still be drawn as a plain cell"
+    );
+}
