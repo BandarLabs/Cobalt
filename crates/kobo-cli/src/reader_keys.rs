@@ -388,10 +388,23 @@ pub fn pinned_at(host: &str) -> Option<String> {
 /// [`pinned_at`] against the companion folder `config`.
 #[must_use]
 pub fn pinned_in(config: &Path, host: &str) -> Option<String> {
+    pinned_key_in(config, host).map(|(serial, _)| serial)
+}
+
+/// [`pinned_at`] with the key kept for that reader, for something that has
+/// to change when the key does.
+#[must_use]
+pub fn pinned_key_at(host: &str) -> Option<(String, String)> {
+    pinned_key_in(&crate::clip_delivery::config_root(), host)
+}
+
+/// [`pinned_key_at`] against the companion folder `config`.
+#[must_use]
+pub fn pinned_key_in(config: &Path, host: &str) -> Option<(String, String)> {
     let keys = Keys::load(&path_in(config));
     let serial = expected_at(config, host, &keys)?;
-    keys.of(&serial)?;
-    Some(serial)
+    let key = keys.of(&serial)?.to_owned();
+    Some((serial, key))
 }
 
 /// The ssh options that hold a connection to `host` to its saved reader's

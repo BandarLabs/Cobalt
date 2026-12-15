@@ -41,32 +41,38 @@ const ALIVE: (u32, u32) = (5, 2);
 /// Where the shared connection to the saved reader at `host` is found, or
 /// nothing when no saved reader with a kept key is expected there.
 ///
-/// Named for the reader and for the address both. The same reader at a new
-/// address is a new connection, and the same address in another reader's
-/// hands never finds the old one.
+/// Named for the reader, its kept key and the address. The same reader at
+/// a new address is a new connection, and the same address in another
+/// reader's hands never finds the old one. Nor does the same reader once
+/// its key is replaced: a connection kept open was held to the old key when
+/// it began, and the identity check that follows would read the serial
+/// through it and put the new key's name to an answer the old one gave.
 fn socket_for(host: &str) -> Option<PathBuf> {
     if !cfg!(unix) || cable::is_host(host) {
         return None;
     }
-    let serial = crate::reader_keys::pinned_at(host)?;
+    let (serial, key) = crate::reader_keys::pinned_key_at(host)?;
     Some(cable::socket_named(
         &crate::clip_delivery::config_root(),
-        &socket_name(&serial, host),
+        &socket_name(&serial, &key, host),
     ))
 }
 
-/// The name of the shared connection to the reader `serial` at `host`.
+/// The name of the shared connection to the reader `serial`, held to `key`,
+/// at `host`.
 ///
-/// The address is folded to a few characters because a socket's whole path
-/// has to fit in about a hundred bytes, and an address may be a long name.
-fn socket_name(serial: &str, host: &str) -> String {
-    let folded = host
-        .to_ascii_lowercase()
-        .bytes()
-        .fold(0x811c_9dc5_u32, |sum, byte| {
+/// The address and the key are folded to a few characters each because a
+/// socket's whole path has to fit in about a hundred bytes, and an address
+/// may be a long name.
+fn socket_name(serial: &str, key: &str, host: &str) -> String {
+    let fold = |text: &str| {
+        text.bytes().fold(0x811c_9dc5_u32, |sum, byte| {
             (sum ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-        });
-    format!("net-{serial}-{folded:08x}")
+        })
+    };
+    let address = fold(&host.to_ascii_lowercase());
+    let key = fold(key.trim());
+    format!("net-{serial}-{address:08x}{key:08x}")
 }
 
 /// The `ssh` options that make a command for `host` a channel of its shared
@@ -130,24 +136,38 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyOfTheClara";
+
     #[test]
-    fn a_shared_connection_is_named_for_its_reader_and_its_address_both() {
-        let here = socket_name("N1", "192.168.1.23");
+    fn a_shared_connection_is_named_for_its_reader_its_key_and_its_address() {
+        let here = socket_name("N1", KEY, "192.168.1.23");
         assert!(here.starts_with("net-N1-"), "{here}");
-        assert_eq!(here, socket_name("N1", "192.168.1.23"));
-        assert_ne!(here, socket_name("N1", "192.168.1.24"));
-        assert_ne!(here, socket_name("N2", "192.168.1.23"));
+        assert_eq!(here, socket_name("N1", KEY, "192.168.1.23"));
+        assert_ne!(here, socket_name("N1", KEY, "192.168.1.24"));
+        assert_ne!(here, socket_name("N2", KEY, "192.168.1.23"));
         // A name is one host however it is typed.
         assert_eq!(
-            socket_name("N1", "Reader.Example"),
-            socket_name("N1", "reader.example")
+            socket_name("N1", KEY, "Reader.Example"),
+            socket_name("N1", KEY, "reader.example")
+        );
+    }
+
+    #[test]
+    fn a_reader_whose_kept_key_is_replaced_is_never_reached_through_the_old_connection() {
+        let stranger = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyOfAStranger";
+        assert_ne!(
+            socket_name("N1", KEY, "192.168.1.23"),
+            socket_name("N1", stranger, "192.168.1.23")
         );
     }
 
     #[test]
     fn the_name_stays_short_however_long_the_address_is() {
         let long = format!("{}.example", "reader".repeat(40));
-        assert_eq!(socket_name("N1", &long).len(), socket_name("N1", "a").len());
+        assert_eq!(
+            socket_name("N1", KEY, &long).len(),
+            socket_name("N1", KEY, "a").len()
+        );
     }
 
     #[test]
