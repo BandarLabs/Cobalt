@@ -124,7 +124,11 @@ impl InlineField {
                     self.text.clone()
                 };
                 self.close();
-                Some(if text.is_empty() {
+                // An empty query is nothing to search for, so it cancels. An
+                // empty form value is a value: the reader clearing a field and
+                // saving it is how a site is told to forget what was there, and
+                // cancelling would keep the old text.
+                Some(if trim && text.is_empty() {
                     Typing::Cancelled
                 } else {
                     Typing::Submitted(text)

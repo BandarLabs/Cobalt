@@ -2705,7 +2705,9 @@ fn failure_recovery_edits_and_reloads_the_failed_url_not_the_retained_document()
   kobo_ui::render_all(&r.app().screen(&m).build(),&m,&Chrome::measuring(true),&(),&mut surface,None);
   let mut f=std::fs::File::create("/tmp/browser-recovery-chrome.ppm").unwrap();write!(f,"P6\n{} {}\n255\n",m.width,m.height).unwrap();for i in 0..surface.pixels.len(){f.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
  }
- r.action(action_id("edit-address"));assert_eq!(r.app().address.keyboard().text(),"https://example.com/");r.action(action_id("kb.cancel"));
+ // The field keeps its own text and caret now, so the value is asked of the
+ // field rather than of the keyboard it draws.
+ r.action(action_id("edit-address"));assert_eq!(r.app().address.text(),"https://example.com/");r.action(action_id("kb.cancel"));
  let commands=r.action(action_id("reload"));let fetched=fetches(&commands);assert!(fetched.iter().any(|(_,url,_)|url=="https://example.com/"));
  assert!(matches!(r.app().view,View::Loading(_)));assert_eq!(title(&r),"Browse: sample pages");
 }
