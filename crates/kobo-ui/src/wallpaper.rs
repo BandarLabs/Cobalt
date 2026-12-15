@@ -26,6 +26,9 @@
 use super::{draw_text_in, measure_text_in, Face, FontSize, Rect, Surface};
 
 mod almanac;
+mod desk;
+mod sky;
+pub use desk::{DeskData, Place, Weather};
 mod moon;
 mod scene;
 

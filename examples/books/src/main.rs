@@ -479,6 +479,7 @@ struct Books {
     /// into each. One that has only arrived has no page; see
     /// [`Recent::arrived`].
     recent: Vec<Recent>,
+    streak: Option<(i64, u32)>,
     /// What it takes to tell which books are new to the card; see
     /// [`arrivals`].
     arrivals: arrivals::Watch,
@@ -577,6 +578,7 @@ impl Books {
             record: Record::Unread,
             described_parts: 0,
             recent: Vec::new(),
+            streak: None,
             arrivals: arrivals::Watch::default(),
             covers: BTreeMap::new(),
             lettered: BTreeMap::new(),
@@ -2141,6 +2143,19 @@ impl Books {
         let Some((id, page, pages)) = self.open_place() else {
             return;
         };
+        // Keep only the last reading day and count. No titles or day log.
+        if let Some(today) = kobo_sdk::clock::Clock::now(&kobo_sdk::clock::SystemClock::reader())
+            .ok()
+            .and_then(kobo_sdk::clock::Snapshot::local_day)
+        {
+            if self.streak.is_none_or(|(day, _)| day != today) {
+                let count = self
+                    .streak
+                    .filter(|(day, _)| *day == today - 1)
+                    .map_or(1, |(_, n)| n.saturating_add(1));
+                self.streak = Some((today, count));
+            }
+        }
         // A book with no pages is still one that was opened.
         let place = Recent {
             id,
@@ -2150,9 +2165,18 @@ impl Books {
         self.recent.retain(|recent| recent.id != place.id);
         self.recent.insert(0, place);
         covers::trim_recent(&mut self.recent, RECENT_LIMIT, arrivals::KEPT);
-        context
-            .store()
-            .save(RECENT, covers::encode_recent(&self.recent));
+        context.store().save(RECENT, self.recent_record());
+    }
+
+    /// Extra fields on the first row are ignored by older readers. Save
+    /// both together so a refused write cannot advance the count by itself.
+    fn recent_record(&self) -> Vec<u8> {
+        let mut bytes = covers::encode_recent(&self.recent);
+        if let (Some((day, count)), Some(i)) = (self.streak, bytes.iter().position(|b| *b == b'\n'))
+        {
+            bytes.splice(i..i, format!("\t{day}\t{count}").bytes());
+        }
+        bytes
     }
 
     /// The store answered for the recent books, with a list or with none.
@@ -2162,6 +2186,10 @@ impl Books {
         } = result
         {
             self.recent = covers::decode_recent(&bytes);
+            self.streak = std::str::from_utf8(&bytes).ok().and_then(|text| {
+                let mut fields = text.lines().next()?.split('\t').skip(3);
+                Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+            });
         }
         self.arrivals.recent_read = true;
         self.note_arrivals(context);
@@ -2244,9 +2272,7 @@ impl Books {
             self.recent.insert(0, Recent::arrived(id));
         }
         covers::trim_recent(&mut self.recent, RECENT_LIMIT, arrivals::KEPT);
-        context
-            .store()
-            .save(RECENT, covers::encode_recent(&self.recent));
+        context.store().save(RECENT, self.recent_record());
     }
 
     /// The open book, with the page it is on and how many it has.
@@ -2706,9 +2732,7 @@ impl Books {
             self.recent.retain(|recent| recent.id != id);
             self.articles.kept.remove(id);
             self.save_articles(context);
-            context
-                .store()
-                .save(RECENT, covers::encode_recent(&self.recent));
+            context.store().save(RECENT, self.recent_record());
             self.articles.delete_failed = false;
         } else {
             self.articles.delete_failed = true;

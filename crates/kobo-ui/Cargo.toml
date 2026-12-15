@@ -12,6 +12,7 @@ description = "Declarative E Ink UI, layout, and rendering primitives for Kobo a
 workspace = true
 
 [dependencies]
+kobo-image = { path = "../kobo-image" }
 # Draws the code node. Pure Rust with no dependencies of its own, and reached
 # only from the renderer, so an application that never draws a screen itself
 # links none of it.

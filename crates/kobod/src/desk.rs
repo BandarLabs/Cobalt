@@ -1,0 +1,349 @@
+//! Sleep pictures never run application code. Keep private inputs local,
+//! read only the chosen source, and keep the network off the paint path.
+use kobo_ui::{DeskData, DeskPlace, SleepMoment, SleepScene as Scene};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+pub mod feeds;
+pub mod timer;
+
+fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+fn record(path: &Path) -> Option<String> {
+    String::from_utf8(read(path, 256 * 1024)?).ok()
+}
+
+/// One local day, time and event title from a tab-separated agenda.
+#[must_use]
+pub fn event(row: &str) -> Option<(&str, &str, &str)> {
+    let mut fields = row.split('\t');
+    let (date, time, title) = (fields.next()?, fields.next()?, fields.next()?.trim());
+    if fields.next().is_some()
+        || title.is_empty()
+        || title.chars().count() > 140
+        || title.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let (y, md) = date.split_once('-')?;
+    let (m, d) = md.split_once('-')?;
+    let (h, min) = time.split_once(':')?;
+    if [y, m, d, h, min]
+        .iter()
+        .any(|v| !v.bytes().all(|b| b.is_ascii_digit()))
+        || y.len() != 4
+        || [m, d, h, min].iter().any(|s| s.len() != 2)
+    {
+        return None;
+    }
+    let year = y.parse::<u16>().ok()?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let length = match m {
+        "02" => 28 + u8::from(leap),
+        "04" | "06" | "09" | "11" => 30,
+        "01" | "03" | "05" | "07" | "08" | "10" | "12" => 31,
+        _ => return None,
+    };
+    ((1..=length).contains(&d.parse::<u8>().ok()?) && h < "24" && min < "60")
+        .then_some((date, time, title))
+}
+
+#[must_use]
+pub fn place(root: &Path) -> Option<DeskPlace> {
+    if let Some(value) = record(&root.join("state/settings/desk-location")) {
+        return DeskPlace::parse(&value);
+    }
+    let zone = crate::time_zone::chosen(root)?;
+    let (_, coords) = include_str!("desk/cities.txt")
+        .lines()
+        .filter_map(|row| row.split_once(' '))
+        .find(|(id, _)| *id == zone.id)?;
+    DeskPlace::parse(&format!("{coords},{}", zone.city))
+}
+
+fn books(root: &Path, now: SleepMoment, data: &mut DeskData) {
+    let dir = root.join("state/books");
+    let Some(recent) = record(&dir.join("recent-v1")) else {
+        return;
+    };
+    data.streak = recent
+        .lines()
+        .next()
+        .and_then(|line| {
+            let mut fields = line.split('\t').skip(3);
+            let gap = now.day_number().checked_sub(fields.next()?.parse().ok()?)?;
+            if !(0..=1).contains(&gap) {
+                return None;
+            }
+            fields.next()?.parse().ok()
+        })
+        .unwrap_or_default();
+    let Some((id, page, pages)) = recent.lines().find_map(|line| {
+        let mut f = line.split('\t');
+        let row = (
+            f.next()?,
+            f.next()?.parse::<u32>().ok()?,
+            f.next()?.parse::<u32>().ok()?,
+        );
+        (row.2 > 0).then_some(row)
+    }) else {
+        return;
+    };
+    for i in 0..12 {
+        let key = if i == 0 {
+            "described-v1".into()
+        } else {
+            format!("described-v1.{i}")
+        };
+        let Some(entries) = record(&dir.join(key)) else {
+            break;
+        };
+        for line in entries.lines() {
+            let f: Vec<_> = line.split('\t').collect();
+            if f.len() < 6 || f[0] != id {
+                continue;
+            }
+            let title = if f[3].is_empty() { f[2] } else { f[3] };
+            data.book = Some((title.chars().take(120).collect(), page, pages));
+            if f[5].strip_prefix("cover-").is_some_and(|digest| {
+                digest.len() == 32 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+            }) {
+                data.image = read(&dir.join(f[5]), 256 * 1024);
+            }
+            return;
+        }
+    }
+    data.book = Some(("Current book".into(), page, pages));
+}
+
+fn images(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|file| {
+            let name = file.file_name();
+            let s = name.to_string_lossy();
+            s.starts_with(prefix)
+                && !s.starts_with('.')
+                && [".jpg", ".jpeg", ".png"]
+                    .iter()
+                    .any(|suffix| s.to_ascii_lowercase().ends_with(suffix))
+        })
+        .take(500)
+        .map(|e| e.path())
+        .collect();
+    names.sort();
+    names
+}
+
+static LAST_STATIC: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Static shuffle includes explicit wallpapers only. Frame remains a
+/// separate opt-in, since its whole album may not be for public display.
+#[must_use]
+pub fn random_picture(
+    root: &Path,
+    seed: u64,
+    size: (u32, u32),
+    colour: bool,
+) -> Option<kobo_ui::ChosenPicture> {
+    let mut names = images(&root.join("wallpapers"), "");
+    names.extend(images(&root.join("data/settings"), "picture-"));
+    let mut previous = LAST_STATIC.lock().ok()?;
+    if names.len() > 1 {
+        names.retain(|path| Some(path) != previous.as_ref());
+    }
+    let n = names.len();
+    if n == 0 {
+        return None;
+    }
+    let offset = usize::try_from(seed % u64::try_from(n).ok()?).ok()?;
+    names.rotate_left(offset);
+    let border = if record(&root.join("state/settings/sleep-picture-fit"))
+        .as_deref()
+        .map(str::trim)
+        == Some("whole")
+    {
+        kobo_image::sleep::Border::White(size.0 / 24)
+    } else {
+        kobo_image::sleep::Border::None
+    };
+    for path in names.into_iter().take(4) {
+        let Some(bytes) = read(&path, 4 * 1024 * 1024) else {
+            continue;
+        };
+        if let Ok(picture) = kobo_image::sleep::prepare(&bytes, size, colour, border) {
+            *previous = Some(path);
+            return Some(kobo_ui::ChosenPicture {
+                width: size.0 as usize,
+                height: size.1 as usize,
+                colour: picture.colour().map(<[u8]>::to_vec),
+                grey: picture.into_grey(),
+            });
+        }
+    }
+    None
+}
+
+fn family(root: &Path, now: SleepMoment, desk: bool, data: &mut DeskData) {
+    let dir = root.join("data/frame");
+    let mut photos = images(&dir, "");
+    if photos.is_empty() {
+        return;
+    }
+    let slot = now.day_number() * 24 + i64::from(now.clock().0);
+    let index = usize::try_from(slot.div_euclid(if desk { 1 } else { 6 })).unwrap_or_default()
+        % photos.len();
+    photos.rotate_left(index);
+    for path in photos.into_iter().take(4) {
+        let Some(bytes) = read(&path, 4 * 1024 * 1024) else {
+            continue;
+        };
+        data.image = Some(bytes);
+        data.caption = "Family frame".into();
+        data.credit = now.date();
+        if let Some(manifest) = record(&dir.join("manifest.v1")) {
+            for row in manifest.lines().skip(1) {
+                let f: Vec<_> = row.split('\t').collect();
+                if f.len() >= 5 && path.file_stem().and_then(|s| s.to_str()) == Some(f[0]) {
+                    data.caption = f[4]
+                        .rsplit_once('.')
+                        .map_or(f[4], |(stem, _)| stem)
+                        .chars()
+                        .take(100)
+                        .collect();
+                    data.credit = f[2].parse().ok().map_or_else(
+                        || f[3].to_owned(),
+                        |unix| format!("{}   /   {}", f[3], SleepMoment { unix, ..now }.date()),
+                    );
+                    break;
+                }
+            }
+        }
+        break;
+    }
+}
+
+/// Choose an available offline alternative if the owner has no saved city.
+#[must_use]
+pub fn resolve(root: &Path, choice: Scene, now: SleepMoment, desk: bool) -> Scene {
+    let scene = choice.resolve(now, desk);
+    if matches!(choice, Scene::Random | Scene::Schedule)
+        && matches!(scene, Scene::Daylight | Scene::Sky | Scene::Weather)
+        && place(root).is_none()
+    {
+        return if now.clock().0 >= 18 {
+            Scene::MoonsNight
+        } else {
+            Scene::Postcards
+        };
+    }
+    scene
+}
+
+#[must_use]
+pub fn local(root: &Path, scene: Scene, now: SleepMoment, desk: bool) -> DeskData {
+    let mut data = DeskData::default();
+    match scene {
+        Scene::Family => family(root, now, desk, &mut data),
+        Scene::Reading => {
+            books(root, now, &mut data);
+            data.highlight = record(&root.join("state/settings/desk-highlight"))
+                .unwrap_or_default()
+                .chars()
+                .take(120)
+                .collect();
+        }
+        Scene::Agenda => {
+            let today = now.date();
+            if let Some(lines) = record(&root.join("state/settings/desk-agenda")) {
+                data.events = lines
+                    .lines()
+                    .filter_map(event)
+                    .filter(|(d, _, _)| *d == today)
+                    .map(|(_, t, title)| (t.to_owned(), title.to_owned()))
+                    .collect();
+                data.events.sort();
+                let (hour, minute) = now.clock();
+                let time = format!("{hour:02}:{minute:02}");
+                let next = data.events.partition_point(|(start, _)| start < &time);
+                data.events
+                    .drain(..next.min(data.events.len().saturating_sub(3)));
+                data.events.truncate(3);
+            }
+        }
+        Scene::Sky | Scene::Weather | Scene::Daylight => data.place = place(root),
+        _ => {}
+    }
+    data
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reading_and_appointments_stay_local_and_follow_the_clock() {
+        let root = std::env::temp_dir().join(format!("desk-inputs-{}", std::process::id()));
+        let settings = root.join("state/settings");
+        let books = root.join("state/books");
+        fs::create_dir_all(&settings).unwrap();
+        fs::create_dir_all(&books).unwrap();
+        let at = SleepMoment {
+            unix: 1_797_413_400,
+            offset_minutes: 330,
+        };
+        fs::write(settings.join("desk-agenda"), "2026-12-16\t19:00\tTea\n2026-12-16\t09:00\tCoffee\n2026-12-16\t16:00\tMeet\n2026-12-16\t20:00\tDinner\n").unwrap();
+        fs::write(settings.join("desk-highlight"), "A chosen line").unwrap();
+        fs::write(
+            books.join("recent-v1"),
+            format!("id\t25\t100\t{}\t8\n", at.day_number()),
+        )
+        .unwrap();
+        fs::write(
+            books.join("described-v1"),
+            "id\t100\tFile\tA book\tAuthor\t!\n",
+        )
+        .unwrap();
+        let agenda = local(&root, Scene::Agenda, at, true);
+        assert_eq!(agenda.events[0].1, "Meet");
+        assert!(agenda.highlight.is_empty() && agenda.book.is_none());
+        let reading = local(&root, Scene::Reading, at, true);
+        assert_eq!(reading.streak, 8);
+        assert_eq!(reading.book, Some(("A book".to_string(), 25, 100)));
+        assert_eq!(reading.highlight, "A chosen line");
+        let later = SleepMoment {
+            unix: at.unix + 2 * 86400,
+            ..at
+        };
+        assert_eq!(local(&root, Scene::Reading, later, true).streak, 0);
+        assert!(local(&root, Scene::Agenda, later, true).events.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn agenda_rejects_bad_dates_and_ambiguous_fields() {
+        assert!(event("2028-02-29\t08:45\tSwim").is_some());
+        for row in [
+            "2027-02-29\t08:45\tSwim",
+            "2026-12-01\t29:30\tSwim",
+            "2026-12-01\t08:45\t",
+            "2026-12-01\t08:45\tA\tB",
+        ] {
+            assert!(event(row).is_none());
+        }
+    }
+}

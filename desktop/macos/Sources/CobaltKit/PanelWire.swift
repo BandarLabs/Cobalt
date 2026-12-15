@@ -21,6 +21,9 @@ public struct SleepPicture: Decodable, Equatable, Sendable, Identifiable {
     public var title: String
     /// Sent from a computer, and so the only kind that can be removed.
     public var sent: Bool
+    public var dynamic: Bool?
+    public var hint: String?
+    public var isDynamic: Bool { dynamic ?? name.hasPrefix("moons-") }
     public var chosen: Bool
     public var id: String { name }
 
@@ -42,6 +45,7 @@ public struct Wallpapers: Decodable, Equatable, Sendable {
     public var border: Bool
     /// "top" or "bottom".
     public var logo: String
+    public var mode: String?
     public var pictures: [SleepPicture]
 
     public init(chosen: String, border: Bool, logo: String, pictures: [SleepPicture]) {

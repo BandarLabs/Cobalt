@@ -884,6 +884,19 @@ impl ScreenBuilder {
         self
     }
 
+    /// Centre a page load in the remaining space. Pass completed and total
+    /// items when known. The runtime fills a fine rule in coarse steps with
+    /// no numeric caption, timer or idle repaints.
+    #[must_use]
+    pub fn loading_page(self, label: impl Into<String>, items: Option<(usize, usize)>) -> Self {
+        let mut page = self.fill().secondary(label);
+        if let Some((done, total)) = items.filter(|(_, total)| *total > 0) {
+            let step = (done.min(total) as u128 * 20) / total as u128;
+            page = page.progress(u8::try_from(step * 5).unwrap_or(100));
+        }
+        page.fill()
+    }
+
     /// Adds a progress bar. Values above a hundred are clamped rather than
     /// rejected, because that is a caller mistake and not a reason to fail.
     #[must_use]

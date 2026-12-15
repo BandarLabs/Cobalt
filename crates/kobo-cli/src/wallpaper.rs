@@ -73,9 +73,12 @@ const USAGE: &str = concat!(
      \x20                 after its file; one with the same name is replaced.\n\
      \x20 choose NAME     Show this picture while asleep, by the name or the\n\
      \x20                 title ls shows. cobalt is Cobalt's own picture.\n\
-     \x20                 moons-night and moons-paper are the month and its\n\
-     \x20                 moon phases, drawn afresh each time the reader\n\
-     \x20                 falls asleep.\n\
+     \x20                 random changes scenes during the day, random-static\n\
+     \x20                 changes the picture at each sleep.\n\
+     \x20 mode auto|battery   Desk refresh on power, or save battery always.\n\
+     \x20 location LAT,LON,CITY|clear   Weather sends coordinates to Open-Meteo.\n\
+     \x20 highlight TEXT|clear   A favourite line for Reading life.\n\
+     \x20 agenda FILE|clear   Tab-separated local date, HH:MM and event.\n\
      \x20 border on|off   Keep all of the picture inside a white border, or\n\
      \x20                 fill the screen and crop what overhangs.\n\
      \x20 logo top|bottom Where the Cobalt logo sits on the picture.\n\
@@ -95,6 +98,55 @@ pub enum Target {
     Sim,
 }
 
+fn desk_option(verb: &str, rest: &[String]) -> Result<(), String> {
+    match verb {
+        "mode" => one(USAGE, rest, |target, word| {
+            if !matches!(word, "auto" | "battery") {
+                return Err("Choose auto or battery.".into());
+            }
+            Files::of(target).write(Place::State, "desk-mode", word.as_bytes())
+        }),
+        "location" => one(USAGE, rest, |target, word| {
+            let files = Files::of(target);
+            if word == "clear" {
+                return files.remove(Place::State, "desk-location");
+            }
+            kobo_ui::DeskPlace::parse(word)
+                .ok_or("Use latitude,longitude,city, for example 12.97,77.59,Bengaluru")?;
+            files.write(Place::State, "desk-location", word.as_bytes())
+        }),
+        "highlight" => one(USAGE, rest, |target, word| {
+            let files = Files::of(target);
+            if word == "clear" {
+                return files.remove(Place::State, "desk-highlight");
+            }
+            if word.trim().is_empty()
+                || word.chars().count() > 120
+                || word.chars().any(char::is_control)
+            {
+                return Err("Use one line of up to 120 characters.".into());
+            }
+            files.write(Place::State, "desk-highlight", word.trim().as_bytes())
+        }),
+        "agenda" => one(USAGE, rest, |target, word| {
+            let files = Files::of(target);
+            if word == "clear" {
+                return files.remove(Place::State, "desk-agenda");
+            }
+            if fs::metadata(word).map_err(|e| e.to_string())?.len() > 65536 {
+                return Err("Use an agenda of at most 64 KiB.".into());
+            }
+            let agenda = fs::read_to_string(word).map_err(|e| e.to_string())?;
+            if agenda.len() > 65536 || !agenda.lines().all(|row| kobod::desk::event(row).is_some())
+            {
+                return Err("Use one event per line, with a date, time and title separated by tabs (YYYY-MM-DD, HH:MM, title).".into());
+            }
+            files.write(Place::State, "desk-agenda", agenda.as_bytes())
+        }),
+        _ => Err(USAGE.to_owned()),
+    }
+}
+
 pub fn command(arguments: &[String]) -> Result<(), String> {
     if super::wants_help(arguments) {
         return super::print_command_help(USAGE);
@@ -104,6 +156,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
     };
     match verb.as_str() {
         "ls" => list(rest),
+        "mode" | "location" | "highlight" | "agenda" => desk_option(verb, rest),
         "add" => add(rest),
         "choose" => one(USAGE, rest, |target, name| {
             let chosen = choose(target, name)?;
@@ -988,7 +1041,9 @@ fn parse(arguments: &[String]) -> Result<(Vec<String>, Target), String> {
                 target = Some(Target::Device(host.clone()));
                 index += 2;
             }
-            flag if flag.starts_with('-') => return Err(USAGE.to_owned()),
+            flag if flag.starts_with('-') && kobo_ui::DeskPlace::parse(flag).is_none() => {
+                return Err(USAGE.to_owned())
+            }
             word => {
                 named.push(word.to_owned());
                 index += 1;
@@ -1033,6 +1088,7 @@ pub struct Wallpapers {
     pub chosen: String,
     pub border: bool,
     pub logo_top: bool,
+    pub battery_only: bool,
     pub pictures: Vec<Wallpaper>,
 }
 
@@ -1108,6 +1164,7 @@ pub fn wallpapers(target: &Target) -> Result<Wallpapers, String> {
         },
         border: record(FIT)? == "whole",
         logo_top: record(LOGO)? == "top",
+        battery_only: record("desk-mode")? == "battery",
         pictures,
     })
 }
@@ -1124,6 +1181,8 @@ pub fn wallpapers_json(wallpapers: &Wallpapers) -> serde_json::Value {
                 "name": picture.name,
                 "title": picture.title,
                 "sent": picture.sent,
+                "dynamic": kobo_ui::SleepScene::from_name(&picture.name).is_some_and(kobo_ui::SleepScene::dynamic),
+                "hint": kobo_ui::SleepScene::from_name(&picture.name).map(kobo_ui::SleepScene::hint),
                 "chosen": picture.name == wallpapers.chosen,
             })
         })
@@ -1131,6 +1190,7 @@ pub fn wallpapers_json(wallpapers: &Wallpapers) -> serde_json::Value {
     serde_json::json!({
         "chosen": wallpapers.chosen,
         "border": wallpapers.border,
+        "mode": if wallpapers.battery_only {"battery"}else{"auto"},
         "logo": if wallpapers.logo_top { "top" } else { "bottom" },
         "pictures": pictures,
     })
@@ -1219,7 +1279,7 @@ fn scene_png(scene: kobo_ui::SleepScene, panel: &Panel) -> Result<Vec<u8>, Strin
         .ok()
         .and_then(|since| i64::try_from(since.as_secs()).ok())
         .unwrap_or(0);
-    scene.draw(
+    scene.draw_with(
         &mut surface,
         panel.colour,
         kobo_ui::SleepMoment {
@@ -1227,6 +1287,7 @@ fn scene_png(scene: kobo_ui::SleepScene, panel: &Panel) -> Result<Vec<u8>, Strin
             offset_minutes: 0,
         },
         None,
+        &kobo_ui::DeskData::preview(scene),
     );
     match &surface.chroma {
         Some(plane) => kobo_image::encode_png_rgb(panel.width, panel.height, plane),
@@ -1263,13 +1324,26 @@ fn list(arguments: &[String]) -> Result<(), String> {
         crate::console::Console::print_json("wallpaper ls", &wallpapers_json(&wallpapers));
         return Ok(());
     }
-    for picture in &wallpapers.pictures {
-        let mark = if picture.name == wallpapers.chosen {
-            "*"
-        } else {
-            " "
-        };
-        println!("{mark} {}\t{}", picture.name, picture.title);
+    for dynamic in [false, true] {
+        println!(
+            "{}",
+            if dynamic {
+                "Dynamic · refreshes while asleep"
+            } else {
+                "Static · one picture per sleep"
+            }
+        );
+        for picture in wallpapers.pictures.iter().filter(|p| {
+            kobo_ui::SleepScene::from_name(&p.name).is_some_and(kobo_ui::SleepScene::dynamic)
+                == dynamic
+        }) {
+            let mark = if picture.name == wallpapers.chosen {
+                "*"
+            } else {
+                " "
+            };
+            println!("{mark} {}\t{}", picture.name, picture.title);
+        }
     }
     println!(
         "{} · logo towards the {}",
@@ -1834,6 +1908,7 @@ mod tests {
             chosen: COBALT.to_owned(),
             border: false,
             logo_top: false,
+            battery_only: false,
             pictures: vec![
                 Wallpaper {
                     name: "cobalt.great-wave.jpg".to_owned(),

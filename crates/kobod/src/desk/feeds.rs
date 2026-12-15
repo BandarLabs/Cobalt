@@ -1,0 +1,482 @@
+//! Fixed HTTPS sources. A feed cannot choose an arbitrary host for the
+//! second request. Every download shares a cancellation flag and byte caps.
+use kobo_json::Value;
+use kobo_ui::{DeskData, DeskPlace, DeskWeather, SleepMoment, SleepScene as Scene};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+const TEXT: u32 = 768 * 1024;
+const IMAGE: u32 = 4 * 1024 * 1024;
+type Get<'a> = dyn Fn(&str, u32) -> Option<Vec<u8>> + 'a;
+
+fn json(get: &Get<'_>, url: &str) -> Option<Value> {
+    let bytes = get(url, TEXT)?;
+    kobo_json::parse(std::str::from_utf8(&bytes).ok()?).ok()
+}
+fn short(s: &str, n: usize) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(n)
+        .collect()
+}
+fn field(item: &Value, key: &str) -> Option<String> {
+    let text = short(item.get(key)?.as_str()?, 120);
+    (!text.is_empty()).then_some(text)
+}
+fn photo(get: &Get<'_>, url: &str) -> Option<Vec<u8>> {
+    let image = get(url, IMAGE)?;
+    kobo_image::decode(&image).ok()?;
+    Some(image)
+}
+fn between<'a>(s: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    Some(s.split_once(start)?.1.split_once(end)?.0)
+}
+
+fn weather(get: &Get<'_>, p: &DeskPlace, now: SleepMoment) -> Option<DeskWeather> {
+    let url=format!("https://api.open-meteo.com/v1/forecast?latitude={:.2}&longitude={:.2}&current=temperature_2m,weather_code&hourly=precipitation_probability&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1",p.latitude,p.longitude);
+    let forecast = json(get, &url)?;
+    let current = forecast.get("current")?;
+    let (date, time) = current.get("time")?.as_str()?.split_once('T')?;
+    if date != now.date() || time.len() != 5 {
+        return None;
+    }
+    let hour = time.get(..2)?.parse::<usize>().ok()?;
+    let rain = forecast
+        .get("hourly")?
+        .get("precipitation_probability")?
+        .as_array()?
+        .iter()
+        .take(24)
+        .enumerate()
+        .skip(hour + 1)
+        .find_map(|(i, prob)| {
+            (prob.as_i64()? >= 60)
+                .then(|| u8::try_from(i).ok())
+                .flatten()
+        });
+    let daily = forecast.get("daily")?;
+    let temp = |v: &Value| -> Option<i16> {
+        let value = v.as_f64()?.round();
+        if !(-100.0..=80.0).contains(&value) {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "checked temperature range")]
+        Some(value as i16)
+    };
+    Some(DeskWeather {
+        temperature: temp(current.get("temperature_2m")?)?,
+        code: u16::try_from(current.get("weather_code")?.as_i64()?).ok()?,
+        high: temp(daily.get("temperature_2m_max")?.index(0)?)?,
+        low: temp(daily.get("temperature_2m_min")?.index(0)?)?,
+        time: time.into(),
+        rain,
+    })
+}
+
+fn earth(get: &Get<'_>, data: &mut DeskData) -> Option<()> {
+    let list = json(get, "https://epic.gsfc.nasa.gov/api/natural")?;
+    let capture = list
+        .as_array()?
+        .iter()
+        .max_by_key(|item| item.get("date").and_then(Value::as_str))?;
+    let stamp = capture.get("date")?.as_str()?;
+    let day_path = stamp.get(..10)?;
+    let id = capture.get("image")?.as_str()?;
+    if !day_path.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    data.image = Some(photo(
+        get,
+        &format!(
+            "https://epic.gsfc.nasa.gov/archive/natural/{}/jpg/{id}.jpg",
+            day_path.replace('-', "/")
+        ),
+    )?);
+    data.caption = format!("NASA   /   {} UTC", stamp.get(..16)?);
+    Some(())
+}
+
+fn art(get: &Get<'_>, day: usize, data: &mut DeskData) -> Option<()> {
+    // Vetted objects only, plus a fresh public-domain check at every lookup.
+    let ids = [
+        45434, 436_535, 438_817, 436_528, 436_575, 436_534, 436_527, 436_524, 436_525, 436_530,
+        436_532, 437_984, 45431, 436_121,
+    ];
+    let id = ids[day % ids.len()];
+    let item = json(
+        get,
+        &format!("https://collectionapi.metmuseum.org/public/collection/v1/objects/{id}"),
+    )?;
+    if !item.get("isPublicDomain")?.as_bool()? {
+        return None;
+    }
+    let url = item.get("primaryImageSmall")?.as_str()?;
+    if !url.starts_with("https://images.metmuseum.org/CRDImages/") {
+        return None;
+    }
+    data.caption = field(&item, "title")?
+        .split(['(', ','])
+        .next()?
+        .trim()
+        .into();
+    data.credit = field(&item, "artistDisplayName").unwrap_or_else(|| "Japan".into());
+    if id == 45434 {
+        data.credit = "Hokusai".into();
+    }
+    data.image = Some(photo(get, url)?);
+    Some(())
+}
+
+fn rss_title(item: &str) -> Option<String> {
+    let title = between(item, "<title>", "</title>")?.trim();
+    let title = between(title, "<![CDATA[", "]]>").unwrap_or(title);
+    let title = short(
+        &title
+            .replace("&#8217;", "’")
+            .replace("&#8211;", "–")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\""),
+        140,
+    );
+    (!title.is_empty()).then_some(title)
+}
+
+/// Ask Commons about a single file. Never use an article thumbnail as
+/// evidence of permission, or accept a third-party image host.
+fn historical_photo(get: &Get<'_>, event: &Value) -> Option<Vec<u8>> {
+    let name = event.get("pages")?.as_array()?.iter().find_map(|page| {
+        let url = page.get("originalimage")?.get("source")?.as_str()?;
+        let path = url
+            .split('?')
+            .next()?
+            .strip_prefix("https://upload.wikimedia.org/wikipedia/commons/")?;
+        let file = path.rsplit('/').next()?;
+        (file.len() <= 240
+            && file
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._()%".contains(&b))
+            && std::path::Path::new(file)
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("jpg")))
+        .then_some(file)
+    })?;
+    let item = json(get,&format!("https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=extmetadata%7Curl&iiurlwidth=800&iiextmetadatafilter=LicenseShortName&titles=File%3A{name}"))?;
+    let info = item
+        .get("query")?
+        .get("pages")?
+        .index(0)?
+        .get("imageinfo")?
+        .index(0)?;
+    let license = info
+        .get("extmetadata")?
+        .get("LicenseShortName")?
+        .get("value")?
+        .as_str()?;
+    if !matches!(license, "Public domain" | "CC0") {
+        return None;
+    }
+    let url = info.get("thumburl")?.as_str()?.split('?').next()?;
+    if ![
+        "https://upload.wikimedia.org/wikipedia/commons/thumb/",
+        "https://thumb.wikimedia.org/wikipedia/commons/thumb/",
+    ]
+    .iter()
+    .any(|prefix| url.starts_with(prefix))
+    {
+        return None;
+    }
+    photo(get, url)
+}
+
+fn history(get: &Get<'_>, now: SleepMoment, day: usize, data: &mut DeskData) -> Option<()> {
+    let today = now.date();
+    let md = today.get(5..)?.replace('-', "/");
+    let feed = json(
+        get,
+        &format!("https://api.wikimedia.org/feed/v1/wikipedia/en/onthisday/selected/{md}"),
+    )?;
+    let events = feed.get("selected")?.as_array()?;
+    let event = events.get(day.checked_rem(events.len())?)?;
+    data.history = Some((
+        event.get("year")?.as_i64()?.to_string(),
+        short(event.get("text")?.as_str()?, 380),
+    ));
+    data.image = historical_photo(get, event);
+    Some(())
+}
+
+fn update(
+    scene: Scene,
+    now: SleepMoment,
+    place: Option<&DeskPlace>,
+    get: &Get<'_>,
+) -> Option<DeskData> {
+    let mut data = DeskData::default();
+    let day = usize::try_from(now.day_number()).ok()?;
+    match scene {
+        Scene::Weather => data.weather = Some(weather(get, place?, now)?),
+        Scene::Museum => art(get, day, &mut data)?,
+        Scene::Earth => earth(get, &mut data)?,
+        Scene::Archive => {
+            let rss =
+                String::from_utf8(get("https://www.nasa.gov/feeds/iotd-feed/", TEXT)?).ok()?;
+            let item = rss.split("<item>").nth(1)?;
+            let url = between(item, "<enclosure url=\"", "\"")?;
+            if !url.starts_with("https://www.nasa.gov/wp-content/uploads/")
+                || !std::path::Path::new(url)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg"))
+                || url.contains(['?', '#'])
+            {
+                return None;
+            }
+            data.caption = rss_title(item)?;
+            data.credit = format!(
+                "NASA  /  {}",
+                between(item, "<pubDate>", "</pubDate>")?.get(..16)?
+            );
+            data.image = Some(photo(get, &format!("{url}?w=1024"))?);
+        }
+        Scene::Astronomy => {
+            // Museum-style rotation of agency archive plates. No API key
+            // and no assumption that a guest APOD photographer waived rights.
+            let objects = [
+                (
+                    "PIA01322",
+                    "Orion",
+                    "NASA/JPL-Caltech/STScI · Young stars in a stellar nursery",
+                ),
+                (
+                    "PIA16884",
+                    "The Small Magellanic Cloud",
+                    "NASA/CXC/JPL-Caltech/STScI · A neighbouring galaxy",
+                ),
+                (
+                    "PIA00506",
+                    "Jupiter",
+                    "NASA/JPL · Towering clouds in Jupiter’s atmosphere",
+                ),
+                (
+                    "PIA01492",
+                    "Neptune",
+                    "NASA/JPL · Voyager 2 approaches the ice giant",
+                ),
+            ];
+            let (id, title, credit) = objects[day % objects.len()];
+            data.caption = title.into();
+            data.credit = credit.into();
+            data.image = Some(photo(
+                get,
+                &format!("https://images-assets.nasa.gov/image/{id}/{id}~medium.jpg"),
+            )?);
+        }
+        Scene::News => {
+            let rss = String::from_utf8(get("https://www.nasa.gov/feed/", TEXT)?).ok()?;
+            data.headlines = rss
+                .split("<item>")
+                .skip(1)
+                .filter_map(rss_title)
+                .take(3)
+                .collect();
+            if data.headlines.is_empty() {
+                return None;
+            }
+            data.credit = between(&rss, "<lastBuildDate>", "</lastBuildDate>")?
+                .get(..16)?
+                .into();
+        }
+        Scene::History => history(get, now, day, &mut data)?,
+        _ => return None,
+    }
+    Some(data)
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Request {
+    scene: Scene,
+    place: Option<DeskPlace>,
+    now: SleepMoment,
+    until: i64,
+}
+
+static CACHE: Mutex<Option<(Request, DeskData)>> = Mutex::new(None);
+impl Request {
+    #[must_use]
+    pub fn new(
+        scene: Scene,
+        now: SleepMoment,
+        desk: bool,
+        place: Option<DeskPlace>,
+    ) -> Option<Self> {
+        if !matches!(
+            scene,
+            Scene::Weather
+                | Scene::Museum
+                | Scene::Earth
+                | Scene::Archive
+                | Scene::Astronomy
+                | Scene::News
+                | Scene::History
+        ) {
+            return None;
+        }
+        let place = if scene == Scene::Weather {
+            Some(place?)
+        } else {
+            None
+        };
+        Some(Self {
+            scene,
+            place,
+            now,
+            until: scene.next_refresh(now, desk)?,
+        })
+    }
+    #[must_use]
+    pub fn cached(&self) -> Option<DeskData> {
+        let guard = CACHE.lock().ok()?;
+        let (key, data) = guard.as_ref()?;
+        (key.scene == self.scene
+            && key.place == self.place
+            && key.now.offset_minutes == self.now.offset_minutes
+            && (key.now.unix..key.until.min(self.until)).contains(&self.now.unix))
+        .then(|| data.clone())
+    }
+    /// The caller owns the deadline. Never replace a good plate with a
+    /// partial image, a failed request or a cancelled reply.
+    #[must_use]
+    pub fn fetch(&self, cancel: &AtomicBool) -> bool {
+        let get = |url: &str, limit| {
+            if cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            kobo_net::fetch_from_controlled(
+                url,
+                0,
+                limit,
+                None,
+                &[],
+                kobo_net::RequestOptions::default(),
+                cancel,
+            )
+            .ok()
+        };
+        let Some(data) = update(self.scene, self.now, self.place.as_ref(), &get) else {
+            return false;
+        };
+        if cancel.load(Ordering::Acquire) {
+            return false;
+        }
+        if let Ok(mut slot) = CACHE.lock() {
+            *slot = Some((self.clone(), data));
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const NOW: SleepMoment = SleepMoment {
+        unix: 1_797_413_400,
+        offset_minutes: 330,
+    };
+    #[test]
+    fn reject_nonpublic_art_and_offsite_images_before_fetching_pixels() {
+        for object in [
+            r#"{"isPublicDomain":false}"#,
+            r#"{"isPublicDomain":true,"primaryImageSmall":"https://invalid.example/","title":"x"}"#,
+        ] {
+            assert!(update(Scene::Museum, NOW, None, &|url, _| {
+                assert!(url.starts_with("https://collectionapi.metmuseum.org/"));
+                Some(object.as_bytes().to_vec())
+            })
+            .is_none());
+        }
+    }
+    #[test]
+    fn no_private_requests_or_location_leak() {
+        for scene in [
+            Scene::Agenda,
+            Scene::Family,
+            Scene::Reading,
+            Scene::MoonsPaper,
+            Scene::Random,
+            Scene::Weather,
+        ] {
+            assert!(Request::new(scene, NOW, false, None).is_none());
+        }
+    }
+    #[test]
+    fn an_article_image_requires_explicit_public_domain_metadata() {
+        let event = kobo_json::parse(r#"{"pages":[{"originalimage":{"source":"https://upload.wikimedia.org/wikipedia/commons/1/12/Painting.jpg"}}]}"#).unwrap();
+        let get = |url: &str, _| {
+            assert!(url.starts_with("https://commons.wikimedia.org/w/api.php?"));
+            Some(br#"{"query":{"pages":[{"imageinfo":[{"extmetadata":{"LicenseShortName":{"value":"CC BY"}},"thumburl":"https://thumb.wikimedia.org/wikipedia/commons/thumb/1/12/Painting.jpg"}]}]}}"#.to_vec())
+        };
+        assert!(historical_photo(&get, &event).is_none());
+    }
+
+    #[test]
+    fn weather_shows_future_rain_and_rejects_old_dates() {
+        let forecast=br#"{"current":{"time":"2026-12-16T01:00","temperature_2m":23.5,"weather_code":2},"daily":{"temperature_2m_max":[27],"temperature_2m_min":[18]},"hourly":{"precipitation_probability":[70,80,4,72]}}"#;
+        let get = |_: &str, _| Some(forecast.to_vec());
+        let place = DeskPlace::parse("12,77,Home").unwrap();
+        let w = weather(&get, &place, NOW).unwrap();
+        assert_eq!((w.temperature, w.rain), (24, Some(3)));
+        assert!(weather(
+            &get,
+            &place,
+            SleepMoment {
+                unix: NOW.unix + 86400,
+                ..NOW
+            }
+        )
+        .is_none());
+    }
+}
+
+#[cfg(test)]
+mod online {
+    use super::*;
+
+    /// Optional live smoke test. Fixed public city, no reader data.
+    #[test]
+    #[ignore = "uses public networks"]
+    fn live_wallpaper_feeds() {
+        let now = SleepMoment {
+            unix: i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            )
+            .unwrap(),
+            offset_minutes: 330,
+        };
+        let mut failed = Vec::new();
+        for scene in [
+            Scene::Weather,
+            Scene::Museum,
+            Scene::Earth,
+            Scene::Archive,
+            Scene::Astronomy,
+            Scene::News,
+            Scene::History,
+        ] {
+            let request =
+                Request::new(scene, now, false, DeskPlace::parse("12.97,77.59,Bengaluru")).unwrap();
+            let ok = request.fetch(&AtomicBool::new(false)) && request.cached().is_some();
+            println!("{}: {ok}", scene.name());
+            if !ok {
+                failed.push(scene);
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+}

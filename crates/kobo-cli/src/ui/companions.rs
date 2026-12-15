@@ -267,6 +267,9 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
                 .ok_or_else(wrong)?;
             words(&["sleep", "after", minutes])
         }
+        "wallpaper.mode" if matches!(value, "auto" | "battery") => {
+            words(&["wallpaper", "mode", value])
+        }
         "wallpaper.choose" => words(&["wallpaper", "choose", plain_name(value).ok_or_else(wrong)?]),
         "wallpaper.rm" => words(&["wallpaper", "rm", plain_name(value).ok_or_else(wrong)?]),
         "wallpaper.border" => words(&["wallpaper", "border", on_off(value).ok_or_else(wrong)?]),
