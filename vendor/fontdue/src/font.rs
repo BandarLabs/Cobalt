@@ -786,3 +786,92 @@ impl Font {
         self.glyphs.len() as u16
     }
 }
+
+/// The bounded lazy cache is the whole reason this crate is vendored, so its
+/// bound is tested here rather than only in the application that uses it.
+///
+/// The font bytes are the repository's own embedded mono face; this module
+/// reads them through a test-only path so the vendored crate carries no font
+/// binary of its own.
+#[cfg(all(test, feature = "std"))]
+mod lazy_cache_tests {
+    use super::{Font, FontSettings};
+
+    const FONT: &[u8] =
+        include_bytes!("../../../crates/kobo-text/fonts/DejaVuSansMono.ttf");
+    const MAX_GLYPHS: usize = 256;
+    const MAX_BYTES: usize = 1_048_576;
+
+    fn cache(font: &Font) -> (Vec<u16>, usize) {
+        let lazy = font.lazy.as_ref().expect("lazy font");
+        let cache = lazy.cache.lock().unwrap();
+        (cache.0.iter().map(|(id, _, _)| *id).collect(), cache.1)
+    }
+
+    /// Load more distinct glyphs than the cache can hold and check the bound
+    /// still holds, that the oldest entries went, and that the newest stayed.
+    #[test]
+    fn loading_more_than_256_glyphs_evicts_the_oldest() {
+        let font = Font::from_bytes_lazy(FONT, FontSettings::default()).unwrap();
+        let admitted: Vec<u16> = {
+            let lazy = font.lazy.as_ref().unwrap();
+            (0..font.glyphs.len() as u16)
+                .filter(|index| lazy.loaded[*index as usize])
+                .collect()
+        };
+        assert!(
+            admitted.len() > MAX_GLYPHS + 64,
+            "the test face must admit more glyphs than the cache holds, got {}",
+            admitted.len()
+        );
+
+        let wanted: Vec<u16> = admitted.iter().copied().take(MAX_GLYPHS + 64).collect();
+        for index in &wanted {
+            assert!(
+                font.lazy_glyph(*index).is_some(),
+                "glyph {} is admitted and must load",
+                index
+            );
+        }
+
+        let (held, bytes) = cache(&font);
+        assert!(
+            held.len() <= MAX_GLYPHS,
+            "cache holds {} glyphs, over the bound of {}",
+            held.len(),
+            MAX_GLYPHS,
+        );
+        assert!(
+            bytes <= MAX_BYTES,
+            "cache accounts {} bytes, over the bound of {}",
+            bytes,
+            MAX_BYTES
+        );
+
+        let first = wanted[0];
+        let last = *wanted.last().unwrap();
+        assert!(
+            !held.contains(&first),
+            "glyph {} was loaded first and must have been evicted",
+            first
+        );
+        assert!(
+            held.contains(&last),
+            "glyph {} was loaded last and must still be held",
+            last
+        );
+        assert_eq!(
+            held.len(),
+            MAX_GLYPHS,
+            "with more glyphs than the bound available the cache stays full"
+        );
+    }
+
+    /// The default constructor is untouched: it holds no lazy source and no
+    /// cache, so nothing about existing users changes.
+    #[test]
+    fn the_default_constructor_stays_eager() {
+        let font = Font::from_bytes(FONT, FontSettings::default()).unwrap();
+        assert!(font.lazy.is_none());
+    }
+}
