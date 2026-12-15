@@ -248,12 +248,21 @@ impl PageMode {
         keyboard: Option<&Keyboard>,
     ) -> bool {
         let (width, _) = self.viewport;
-        let height = self.visible_height(keyboard);
         let (source_width, source_height) = self.view.screen_device_px();
+        // Never ask the raster for rows it does not have. The room is a whole
+        // number of device pixels and the page slice is a whole number of CSS
+        // pixels, so at some zooms the slice is a row short of the room; the
+        // picture is then drawn a row short, and what it does draw is a
+        // byte-for-byte copy rather than a resampled one.
+        let height = self.visible_height(keyboard).min(source_height);
         let source = if self.scroll_top.is_some(){self.view.raster_window_rgb(self.top(),self.bottom())}else{self.view.raster_page_rgb(self.page)};
-        // Exact-size transfer is common at 100% zoom. Do not bilinearly sample
-        // every channel when the raster already has the required pixel grid.
-        if source_width==width && source_height==self.viewport.1 {
+        // Exact-width transfer is what happens at 100% zoom, and it is a
+        // copy: the raster already has the pixel grid the panel wants, and
+        // resampling it would only blur the text. A picture shorter than the
+        // raster (the keyboard takes rows off the bottom) is the top of it,
+        // cropped, for the same reason -- a squeezed page is unreadable text,
+        // not a smaller one.
+        if source_width==width {
             let end=(width as usize)*(height as usize)*3;
             let Some(rows)=source.get(..end) else{return false;};
             return if colour{context.put_colour_picture(HANDLE,width,height,rows.to_vec()).is_some()}
