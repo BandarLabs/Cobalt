@@ -1735,7 +1735,7 @@ impl Fanshelf {
 
 impl KoboApp for Fanshelf {
     fn accent(&self) -> Option<kobo_sdk::Accent> {
-        Some(kobo_sdk::Accent::Red)
+        Some(kobo_sdk::Accent::Cobalt)
     }
 
     fn on_start(&mut self, context: &mut Context) {
