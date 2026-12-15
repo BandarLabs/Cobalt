@@ -4606,10 +4606,19 @@ fn host_applications(
             } else {
                 None
             };
+            let question_was_up =
+                index_of(&apps, front).is_some_and(|index| apps[index].asking_sender.is_some());
             if place_sender_question(&mut apps, front, sender_question.as_ref()) {
                 pressed = None;
                 release_due = None;
-                panel.clean_next();
+                // Cleaned only on the way down, as a notice card is, so the
+                // dialog leaves no outline. Cleaning on the way up flashed
+                // every tile of the launcher in turn, since a dialog over a
+                // paged screen moves what is under it, and the owner took it
+                // for something tapping the icons.
+                if question_was_up {
+                    panel.clean_next();
+                }
                 repaint(
                     &mut apps,
                     front,
