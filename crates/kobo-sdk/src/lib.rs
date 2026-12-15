@@ -25,6 +25,7 @@ mod selected_grid_tests;
 mod suspend;
 
 use kobo_protocol::channel;
+pub use kobo_protocol::printed;
 pub use kobo_protocol::{
     is_valid_key, AppInfo, AppLinkState, AudioChapter, AudioDetail, AudioEntry, AudioPlaybackState,
     AudioSource, BatteryDetail, BluetoothDevice, BluetoothDeviceKind, Credential, DenyReason,

@@ -836,6 +836,18 @@ enum Scenarios {
                 },
                 surface: .readerSettings("Clara")
             ),
+            // A saved Kobo that answered on Wi-Fi with nothing plugged in:
+            // its dictionaries are asked of it and listed with its settings.
+            wifiDictionaries("settings-reader-dictionaries", shelved([priberam, webster])),
+            wifiDictionaries("settings-reader-dictionaries-none", shelved([])),
+            wifiDictionaries("settings-reader-dictionary-installed", shelved([priberam, webster]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 41]), "GET /api/job": job(41, "Installing a dictionary", running: false, ok: true, text: "Installed Webster's 1913.")]) { store in
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
+                await store.tick()
+            },
+            // The Kobo asked to check for a newer release: what it found,
+            // and a Cobalt from before it could be asked.
+            updateAsked("settings-reader-update-found", ok(["said": "Cobalt 0.3.39 is available. The reader downloads it once its screen has been untouched for a minute, and runs it the next time Cobalt starts.", "now": ["cobalt": true, "apps": true, "channel": "stable"], "kept": false])),
+            updateAsked("settings-reader-update-too-old", refuse(500, "failed", "The Cobalt on the reader at 192.168.1.23 is too old to be asked to update. Update it once from the reader’s Settings.")),
             Scenario(
                 name: "settings-reader-unreachable",
                 routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
@@ -912,6 +924,57 @@ enum Scenarios {
     private static let priberam: [String: Any] = ["name": "Priberam", "language": "pt-BR", "files": 1, "bytes": 6_120_000, "unloaded": 0]
     private static let oversized: [String: Any] = ["name": "Wiktionary", "language": "en", "files": 9, "bytes": 61_000_000, "unloaded": 5]
 
+    /// The settings of a saved Kobo found on Wi-Fi, with what it said of
+    /// its dictionaries.
+    private static func wifiDictionaries(_ name: String, _ held: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
+        let saved: [[String: Any]] = [["name": "Clara", "volume": NSNull()]]
+        return Scenario(
+            name: name,
+            routes: with([
+                "GET /api/state": state(saved: saved),
+                "POST /api/readers/find": ok(["found": [onWifi("Clara", at: "192.168.1.23")], "saved": saved]),
+                "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: [])),
+                "GET /api/reader/wifi": ok(["on": true, "supported": true, "pending_restart": false]),
+                "GET /api/dictionaries": held,
+            ], more),
+            reads: panelReads,
+            act: { store, _ in
+                await store.lookForSavedReaders()
+                await store.loadSend()
+                store.sendTo(reader: "Clara")
+                store.settlePanels()
+                await store.readWifi(of: "Clara")
+                await store.loadSleep()
+                await store.loadUpdates()
+                await store.loadReleases()
+                await store.loadZones()
+                await store.loadZone()
+                await store.loadDictionaries()
+                await act?(store)
+            },
+            surface: .readerSettings("Clara")
+        )
+    }
+
+    /// A saved Kobo's settings after Update Now, with what came back.
+    private static func updateAsked(_ name: String, _ answer: StandIn.Reply) -> Scenario {
+        Scenario(
+            name: name,
+            routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: [])), "POST /api/reader/change": answer],
+            reads: panelReads,
+            act: { store, _ in
+                await store.loadSend()
+                await store.loadSleep()
+                await store.loadUpdates()
+                await store.loadReleases()
+                await store.loadZones()
+                await store.loadZone()
+                await store.askForUpdate()
+            },
+            surface: .readerSettings("Clara")
+        )
+    }
+
     private static func dictionaries(_ name: String, _ held: StandIn.Reply, more: [String: StandIn.Reply] = [:], act: (@MainActor (Companion) async -> Void)? = nil) -> Scenario {
         Scenario(
             name: name,
@@ -949,16 +1012,16 @@ enum Scenarios {
             dictionaries("dictionaries-older-command", refuse(404, "not_found", "Not Found")),
             dictionaries("dictionaries-unreadable", refuse(500, "failed", "The reader’s dictionaries could not be read.")),
             dictionaries("dictionaries-installing", shelved([priberam]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: true)], act: { store in
-                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
             }),
             dictionaries("dictionaries-installed", shelved([priberam, webster]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: false, ok: true, text: "Installed Webster’s 1913 on the reader mounted at /Volumes/KOBOeReader: 109562 entries in 4 files, 27.4 MB.\n")], act: { store in
-                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
             }),
             dictionaries("dictionaries-no-room", shelved([priberam, oversized]), more: ["POST /api/dictionaries/file": ok(["upload": 4, "name": "websters-1913.zip", "bytes": 27_400_000]), "POST /api/dictionaries/install": ok(["job": 15]), "GET /api/job": job(15, "Installing a dictionary", running: false, ok: false, text: "kobo: Webster’s 1913 is 27.4 MB in 4 files, and the reader mounted at /Volumes/KOBOeReader already holds 67.1 MB in 10 files. The reader loads at most 32 dictionary files and 64.0 MB in all, so it would not load all of both. Remove one first: kobo dict list, then kobo dict remove NAME.\n", reason: "The reader would not load all of it beside the dictionaries it already has. Remove one here, then add it again.")], act: { store in
-                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000))
+                await store.addDictionary(file: file("websters-1913.zip", bytes: 27_400_000), on: store.dictionaryPin)
             }),
             dictionaries("dictionaries-not-a-dictionary", shelved([priberam]), more: ["POST /api/dictionaries/file": refuse(422, "unsupported_file", "A StarDict dictionary is several files that belong together. Put its .ifo, .idx and .dict files in one .zip and choose the zip.")], act: { store in
-                await store.addDictionary(file: file("websters-1913.ifo", bytes: 420))
+                await store.addDictionary(file: file("websters-1913.ifo", bytes: 420), on: store.dictionaryPin)
             }),
             Scenario(name: "ask-remove-dictionary", routes: ["GET /api/state": withCobalt], question: { _ in Questions.removal(ofDictionary: "Webster’s 1913") }),
             connecting("connect-form"),

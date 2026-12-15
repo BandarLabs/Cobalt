@@ -278,6 +278,9 @@ const UPDATES_USAGE: &str = concat!(
      \x20      kobo updates notes [--json] ",
     crate::targets::target_choice!(),
     "\n\
+     \x20      kobo updates now [--json] ",
+    crate::targets::target_choice!(),
+    "\n\
      \x20      kobo updates cobalt on|off ",
     crate::targets::target_choice!(),
     "\n\
@@ -298,6 +301,14 @@ const UPDATES_USAGE: &str = concat!(
      \x20                     reader's channel newer than its Cobalt: what an\n\
      \x20                     update would bring. Read from GitHub by this\n\
      \x20                     computer.\n\
+     \x20 now                 Ask the Cobalt open on the reader to check for a\n\
+     \x20                     newer release at once, where it otherwise checks\n\
+     \x20                     every few hours, and say what it found. A newer\n\
+     \x20                     release is installed the way the reader installs\n\
+     \x20                     any: downloaded once its screen has been\n\
+     \x20                     untouched for a minute, and run the next time\n\
+     \x20                     Cobalt starts. Asked for like this, it is\n\
+     \x20                     installed even with cobalt off.\n\
      \x20 cobalt on|off       Install new Cobalt releases by itself, or not.\n\
      \x20 apps on|off         Update installed apps by themselves, or not.\n\
      \x20 channel stable|beta Take releases from the stable or the beta\n\
@@ -398,6 +409,126 @@ fn installed_cobalt(target: &Target) -> Result<Option<String>, String> {
     }
 }
 
+/// What the reader's Cobalt found when it was asked to check for a newer
+/// release.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UpdateFound {
+    /// Nothing newer than this version is on its channel.
+    Current(String),
+    /// This version is, and the reader will install it.
+    Newer(String),
+}
+
+impl UpdateFound {
+    /// What to tell the owner. A newer release is not installed by the time
+    /// this is said, so it says when it will be and not that it was.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::Current(version) => {
+                format!("Cobalt {version} is the newest on this reader's channel.")
+            }
+            Self::Newer(version) => format!(
+                "Cobalt {version} is available. The reader downloads it once its screen has \
+                 been untouched for a minute, and runs it the next time Cobalt starts."
+            ),
+        }
+    }
+
+    #[must_use]
+    pub fn json(&self) -> serde_json::Value {
+        let (found, version) = match self {
+            Self::Current(version) => ("current", version),
+            Self::Newer(version) => ("newer", version),
+        };
+        serde_json::json!({ "found": found, "version": version, "said": self.sentence() })
+    }
+
+    /// Reads what `kobod --update-now` printed and how it ended.
+    ///
+    /// The reader's Cobalt makes the check and words its own refusals, so
+    /// one of those is passed on as it was said. A Cobalt from before this
+    /// answers the flag with its usage, and a reader with no Cobalt has no
+    /// `kobod` to run, and each of those is said as what it is.
+    ///
+    /// # Errors
+    ///
+    /// The sentence that says why nothing was found out.
+    pub fn read(host: &str, worked: bool, stdout: &str, stderr: &str) -> Result<Self, String> {
+        if worked {
+            let line = stdout.lines().rev().find(|line| !line.trim().is_empty());
+            return match line.and_then(|line| line.trim().split_once(' ')) {
+                Some(("current", version)) => Ok(Self::Current(version.trim().to_owned())),
+                Some(("found", version)) => Ok(Self::Newer(version.trim().to_owned())),
+                _ => Err(format!(
+                    "The reader at {host} answered in a way this kobo does not know. \
+                     Update kobo on this computer: kobo update"
+                )),
+            };
+        }
+        if stderr.contains("usage: kobod") {
+            return Err(format!(
+                "The Cobalt on the reader at {host} is too old to be asked to update. \
+                 Update it once from the reader's Settings."
+            ));
+        }
+        if stderr.contains("kobod: not found") || stderr.contains("No such file") {
+            return Err(format!("There is no Cobalt on the reader at {host}."));
+        }
+        let said = stderr
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .map(|line| line.strip_prefix("kobod: ").unwrap_or(line))
+            .unwrap_or_default();
+        if said.is_empty() {
+            return Err(format!(
+                "The reader at {host} did not check and did not say why."
+            ));
+        }
+        Err(said.to_owned())
+    }
+}
+
+/// Longer than the reader's Cobalt is given to answer, which is a minute.
+const UPDATE_ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
+
+/// Asks the Cobalt open on a reader to check for a newer release now.
+///
+/// Nothing is installed from here. The reader makes the check and installs
+/// what it finds by its own path, so this is the same update an owner gets
+/// by waiting, sooner.
+///
+/// # Errors
+///
+/// When the reader cannot be reached, its Cobalt is not open or is too old
+/// to be asked, or the check could not be made.
+pub fn ask_for_update(target: &Target) -> Result<UpdateFound, String> {
+    let Target::Device(host) = target else {
+        return Err("The simulator has no releases to check for. Name a reader.".to_owned());
+    };
+    let output = super::run_remote_shell(
+        &format!("root@{host}"),
+        &format!("exec '{COBALT_ROOT}/bin/kobod' --update-now\n"),
+        UPDATE_ASK_TIMEOUT,
+    )
+    .map_err(super::unreachable_device)?;
+    if output.status.code() == Some(255) {
+        return Err(super::unreachable_device(super::remote_shell_error(
+            format!("The reader at {host} did not answer"),
+            &output.stdout,
+            &output.stderr,
+        )));
+    }
+    UpdateFound::read(
+        host,
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
 /// Changes one of the reader's update choices and keeps the others.
 ///
 /// # Errors
@@ -465,6 +596,20 @@ pub fn updates_command(arguments: &[String]) -> Result<(), String> {
                 );
             } else {
                 crate::release_notes::print(installed.as_deref(), beta, &releases);
+            }
+            Ok(())
+        }
+        "now" => {
+            let (as_json, rest) = super::take_json(rest);
+            let (named, target) = parse_for(UPDATES_USAGE, &rest)?;
+            if !named.is_empty() {
+                return Err(UPDATES_USAGE.to_owned());
+            }
+            let found = ask_for_update(&target)?;
+            if as_json {
+                crate::console::Console::print_json("updates now", &found.json());
+            } else {
+                println!("{}", found.sentence());
             }
             Ok(())
         }
@@ -1417,6 +1562,50 @@ fn remote(host: &str, script: &str) -> Result<super::RemoteShellOutput, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_reader_found_is_read_from_its_last_line_and_said_as_what_happens_next() {
+        let current = UpdateFound::read("192.168.1.23", true, "current 0.3.73\n", "").unwrap();
+        assert_eq!(current, UpdateFound::Current("0.3.73".to_owned()));
+        assert_eq!(
+            current.sentence(),
+            "Cobalt 0.3.73 is the newest on this reader's channel."
+        );
+        let newer = UpdateFound::read("192.168.1.23", true, "noise\nfound 0.3.74\n\n", "").unwrap();
+        assert_eq!(newer, UpdateFound::Newer("0.3.74".to_owned()));
+        // Not installed yet, so it does not say it was.
+        assert!(
+            newer.sentence().contains("is available"),
+            "{}",
+            newer.sentence()
+        );
+        assert!(newer.sentence().contains("next time Cobalt starts"));
+        assert_eq!(newer.json()["found"], "newer");
+        assert_eq!(newer.json()["version"], "0.3.74");
+        assert!(UpdateFound::read("192.168.1.23", true, "installed 0.3.74\n", "").is_err());
+        assert!(UpdateFound::read("192.168.1.23", true, "", "").is_err());
+    }
+
+    #[test]
+    fn a_reader_that_did_not_check_says_why_in_its_own_words_or_is_named_for_what_it_is() {
+        let read = |stderr: &str| UpdateFound::read("192.168.1.23", false, "", stderr).unwrap_err();
+        assert_eq!(
+            read("kobod: Cobalt did not answer. It checks for updates only while it is open on the reader.\n"),
+            "Cobalt did not answer. It checks for updates only while it is open on the reader."
+        );
+        let old = read("kobod: usage: kobod [--sim-socket PATH --frame PATH] [--present APP]\n");
+        assert!(old.contains("too old to be asked"), "{old}");
+        let none = read("sh: /mnt/onboard/.adds/cobalt/bin/kobod: not found\n");
+        assert!(none.contains("no Cobalt"), "{none}");
+        let silent = read("");
+        assert!(silent.contains("did not say why"), "{silent}");
+    }
+
+    #[test]
+    fn updates_now_takes_a_reader_and_nothing_else() {
+        assert!(updates_command(&arguments(&["now", "--sim"])).is_err());
+        assert!(updates_command(&arguments(&["now", "extra", "--sim"])).is_err());
+    }
 
     fn arguments(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()

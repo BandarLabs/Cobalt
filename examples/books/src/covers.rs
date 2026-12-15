@@ -361,6 +361,26 @@ pub struct Recent {
 }
 
 impl Recent {
+    /// A book that has arrived on the card and has not been opened: it has a
+    /// place among the recent ones and no page.
+    ///
+    /// Kept as a page count of nothing rather than as a field of its own, so
+    /// the record on the card is the one it always was.
+    #[must_use]
+    pub fn arrived(id: String) -> Self {
+        Self {
+            id,
+            page: 0,
+            pages: 0,
+        }
+    }
+
+    /// Whether the owner has had this book open. See [`Self::arrived`].
+    #[must_use]
+    pub const fn opened(&self) -> bool {
+        self.pages > 0
+    }
+
     /// How far in, as a whole percentage. A book is not finished until its
     /// last page, so the rounding is down.
     #[must_use]
@@ -369,6 +389,24 @@ impl Recent {
         let page = u64::from(self.page.min(self.pages));
         u8::try_from(page * 100 / pages).unwrap_or(100)
     }
+}
+
+/// Cuts the recent books down to the newest `opened` that were opened and
+/// the newest `arrived` that have only arrived.
+///
+/// Counted apart, so that books copied over in a batch never push out one
+/// the owner was reading.
+pub fn trim_recent(recent: &mut Vec<Recent>, opened: usize, arrived: usize) {
+    let (mut were_opened, mut have_arrived) = (0, 0);
+    recent.retain(|book| {
+        let count = if book.opened() {
+            &mut were_opened
+        } else {
+            &mut have_arrived
+        };
+        *count += 1;
+        *count <= if book.opened() { opened } else { arrived }
+    });
 }
 
 /// The books opened most recently, newest first, as bytes.
@@ -403,6 +441,31 @@ mod tests {
         Described, Recent, Thumb,
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn trimming_counts_opened_and_arrived_books_apart_and_keeps_the_newest_of_each() {
+        let opened = |id: &str| Recent {
+            id: id.to_owned(),
+            page: 3,
+            pages: 90,
+        };
+        let mut recent = vec![
+            Recent::arrived("new-1".to_owned()),
+            opened("read-1"),
+            Recent::arrived("new-2".to_owned()),
+            Recent::arrived("new-3".to_owned()),
+            opened("read-2"),
+            opened("read-3"),
+        ];
+        super::trim_recent(&mut recent, 2, 2);
+        let ids: Vec<&str> = recent.iter().map(|book| book.id.as_str()).collect();
+        assert_eq!(ids, ["new-1", "read-1", "new-2", "read-2"]);
+        assert!(!recent[0].opened());
+        assert!(recent[1].opened());
+        // And an arrived book reads back from the card as one.
+        let back = decode_recent(&encode_recent(&recent));
+        assert_eq!(back, recent);
+    }
 
     #[test]
     fn what_was_learned_about_a_book_survives_the_store() {

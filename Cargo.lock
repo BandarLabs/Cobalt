@@ -1997,6 +1997,7 @@ dependencies = [
  "base64",
  "kobo-abi",
  "kobo-app-store",
+ "kobo-comic",
  "kobo-frame-plan",
  "kobo-hal",
  "kobo-image",
