@@ -7,6 +7,102 @@ static SERIAL: AtomicU64 = AtomicU64::new(0);
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 pub const CHUNK: usize = 256 * 1024;
 const LIST_ROWS: usize = 2;
+pub(crate) const BOOK_LIMIT: usize = 4 * 1024 * 1024;
+const IMAGE_LIMIT: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Format {
+    Pdf,
+    Epub,
+    Text,
+    Png,
+    Jpeg,
+}
+
+impl Format {
+    fn of(url: &Url) -> Option<Self> {
+        let file = url.path().split(['?', '#']).next()?.rsplit('/').next()?;
+        let (stem, extension) = file.rsplit_once('.')?;
+        if stem.trim_matches('.').is_empty() {
+            return None;
+        }
+        match extension.to_ascii_lowercase().as_str() {
+            "epub" => Some(Self::Epub),
+            "txt" => Some(Self::Text),
+            "pdf" => Some(Self::Pdf),
+            "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            _ => None,
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Pdf => MAX_BYTES,
+            Self::Png | Self::Jpeg => IMAGE_LIMIT,
+            Self::Epub | Self::Text => BOOK_LIMIT,
+        }
+    }
+
+    fn prepare(self, name: &str, bytes: Vec<u8>) -> Option<Vec<u8>> {
+        if bytes.is_empty() || bytes.len() > self.limit() {
+            return None;
+        }
+        match self {
+            Self::Text => {
+                let text = std::str::from_utf8(&bytes).ok()?;
+                if text.trim().is_empty()
+                    || text.chars().any(|c| c.is_control() && !c.is_whitespace())
+                    || kobo_browser_core::fetch::sniff(&bytes)
+                        != kobo_browser_core::fetch::Kind::Plain
+                {
+                    return None;
+                }
+            }
+            Self::Epub => {
+                // EPUB requires an uncompressed first mimetype member.
+                let header = bytes.get(..58)?;
+                if !header.starts_with(b"PK\x03\x04")
+                    || header[8..10] != [0, 0]
+                    || header[26..30] != [8, 0, 0, 0]
+                    || &header[30..] != b"mimetypeapplication/epub+zip"
+                {
+                    return None;
+                }
+                let archive = kobo_doc::zip::Archive::open(&bytes).ok()?;
+                if !archive.names().any(|name| name == "meta-inf/container.xml")
+                    || !archive.names().any(|name| has_extension(name, "opf"))
+                {
+                    return None;
+                }
+            }
+            Self::Png | Self::Jpeg => {
+                let png = self == Self::Png;
+                let format = if png {
+                    image::ImageFormat::Png
+                } else {
+                    image::ImageFormat::Jpeg
+                };
+                if image::guess_format(&bytes).ok()? != format {
+                    return None;
+                }
+                kobo_image::decode(&bytes).ok()?;
+                return kobo_doc::epub::write_picture(name, bytes, png).ok();
+            }
+            Self::Pdf => return None, // PDFs stream to the shelf.
+        }
+        Some(bytes)
+    }
+}
+
+fn has_extension(name: &str, extension: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(extension))
+}
+
+pub fn supported(url: &Url) -> bool {
+    Format::of(url).is_some()
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Phase {
@@ -64,6 +160,12 @@ fn filename_seed(url: &Url, salt: u64) -> String {
         .filter(|(_, e)| !e.is_empty() && e.len() <= 8)
         .unwrap_or((&stem, ""));
     let base = &base[..base.len().min(24)];
+    let ext = match Format::of(url) {
+        Some(Format::Png | Format::Jpeg | Format::Epub) => "epub",
+        Some(Format::Pdf) => "pdf",
+        Some(Format::Text) => "txt",
+        None => ext,
+    };
     format!(
         "download-{base}-{hash:016x}{}{}",
         if ext.is_empty() { "" } else { "." },
@@ -75,10 +177,12 @@ impl Transfer {
         // Separate attempts never overwrite or remove an earlier completed download.
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |v| v.as_nanos());
+            .map_or(0, |v| {
+                v.as_secs().rotate_left(32) ^ u64::from(v.subsec_nanos())
+            });
         let key = filename_seed(
             &url,
-            stamp as u64 ^ SERIAL.fetch_add(1, Ordering::Relaxed).rotate_left(32),
+            stamp ^ SERIAL.fetch_add(1, Ordering::Relaxed).rotate_left(32),
         );
         Self {
             key,
@@ -140,24 +244,90 @@ impl Transfer {
         self.phase = Phase::Cancelled;
         self.buffered = 0;
     }
+    fn title(&self) -> &str {
+        self.key
+            .strip_prefix("download-")
+            .and_then(|s| s.rsplit_once('-'))
+            .map_or(self.key.as_str(), |(title, _)| title)
+    }
     pub fn screen(&self) -> ScreenBuilder {
         let mut s = ScreenBuilder::new("browser-download")
             .top_bar("Download")
             .owns_back(true)
-            .text(&self.key);
+            .text(self.title());
         if self.url.host() != "downloads.invalid" {
-            s = s.secondary(self.url.to_string());
+            s = s.secondary(self.url.host());
         }
         match &self.phase {
-            Phase::Confirm=>s=s.heading("Save this file?").text("Files are saved in the designated Cobalt Downloads directory. Nothing opens automatically.")
-                .secondary("Maximum 32 MiB. Only download files you trust.").button("download-start","Download").button("download-cancel","Cancel"),
-            Phase::Reserving=>s=s.heading("Checking storage").secondary("Checking available space before the download starts.").button("download-cancel","Cancel"),
-            Phase::Fetching|Phase::Saving=>s=s.heading("Downloading").text(format!("{} KiB saved. Total size not yet known.",self.done/1024)).button("download-cancel","Cancel download"),
-            Phase::Complete=>s=s.heading("Download saved").text(format!("{} bytes saved.",self.done)).button("download-open","Open in Cobalt reader").button("download-done","Done"),
-            Phase::OpenFailed(reason)=>s=s.heading("File saved, reader could not open it").text(reason).button("download-open","Try opening again").button("download-done","Back to page"),
-            Phase::Failed(reason)=>s=s.heading("Download not saved").text(reason).button("download-retry","Try again").button("download-done","Back to page"),
-            Phase::Removing=>s=s.heading("Cancelling download").secondary("Removing the incomplete file."),
-            Phase::Cancelled=>s=s.heading("Download cancelled").text("The incomplete file was removed.").button("download-done","Back to page"),
+            Phase::Confirm => {
+                let detail = match Format::of(&self.url) {
+                    Some(Format::Pdf) => {
+                        "PDF up to 32 MiB. Books lists PDFs but cannot display them."
+                    }
+                    Some(Format::Png | Format::Jpeg) => {
+                        "Images up to 2 MiB are saved as a one-page EPUB for Books."
+                    }
+                    _ => "EPUB or plain text up to 4 MiB. Open Books to find the download.",
+                };
+                s = s
+                    .heading("Save to Books?")
+                    .text(detail)
+                    .button("download-start", "Save")
+                    .button("download-cancel", "Cancel");
+            }
+            Phase::Reserving => {
+                s = s
+                    .heading("Checking storage")
+                    .secondary("Checking available space before the download starts.")
+                    .button("download-cancel", "Cancel");
+            }
+            Phase::Fetching | Phase::Saving => {
+                s = s
+                    .heading("Downloading")
+                    .text(format!(
+                        "{} KiB saved. Total size not yet known.",
+                        self.done / 1024
+                    ))
+                    .button("download-cancel", "Cancel download");
+            }
+            Phase::Complete if has_extension(&self.key, "pdf") => {
+                s = s
+                    .heading("PDF saved")
+                    .text("Listed in Books. PDF viewing is unavailable.")
+                    .button("download-done", "Done");
+            }
+            Phase::Complete => {
+                s = s
+                    .heading("Download saved")
+                    .text(format!("{} bytes saved.", self.done))
+                    .button("download-open", "Open in Cobalt reader")
+                    .button("download-done", "Done");
+            }
+            Phase::OpenFailed(reason) => {
+                s = s
+                    .heading("File saved, reader could not open it")
+                    .text(reason)
+                    .button("download-open", "Try opening again")
+                    .button("download-done", "Done");
+            }
+            Phase::Failed(reason) => {
+                s = s
+                    .heading("Download not saved")
+                    .text(reason)
+                    .button("download-retry", "Try again")
+                    .button("download-done", "Done");
+            }
+            Phase::Removing => {
+                s = s
+                    .heading("Cancelling download")
+                    .secondary("Removing the incomplete file.");
+            }
+            Phase::Cancelled => {
+                s = s
+                    .heading("Download cancelled")
+                    .text("The incomplete file was removed.")
+                    .button("download-done", "Done");
+            }
         }
         s
     }
@@ -165,6 +335,49 @@ impl Transfer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_epubs_and_image_books_open_in_the_reader() {
+        let book = kobo_doc::epub::write(
+            "Harbour",
+            None,
+            &[kobo_doc::epub::Chapter {
+                title: "Pier".into(),
+                body: "Morning tide".into(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            Format::Epub.prepare("harbour.epub", book.clone()).unwrap(),
+            book
+        );
+        let pixels = kobo_image::encode_png_grey(2, 2, &[0, 85, 170, 255]).unwrap();
+        assert!(Format::Jpeg.prepare("cover.jpg", pixels.clone()).is_none());
+        let picture = Format::Png.prepare("cover.png", pixels).unwrap();
+        assert_eq!(kobo_doc::epub::parse(&picture).unwrap().images.len(), 1);
+    }
+
+    #[test]
+    fn refuse_disguised_files_and_over_limit_text() {
+        for path in [
+            "tool.exe",
+            "manual.pdf.html",
+            "file.zip",
+            "download?name=x.epub",
+        ] {
+            assert!(!supported(
+                &Url::parse(&format!("https://example.com/{path}")).unwrap()
+            ));
+        }
+        assert!(Format::Epub
+            .prepare("broken.epub", b"PK\x03\x04".to_vec())
+            .is_none());
+        assert!(Format::Text.prepare("binary.txt", vec![0, 1, 2]).is_none());
+        assert!(Format::Text
+            .prepare("large.txt", vec![b'a'; BOOK_LIMIT + 1])
+            .is_none());
+    }
+
     fn transfer() -> Transfer {
         let mut t =
             Transfer::new(Url::parse("https://archive.org/download/book/book.epub").unwrap());
@@ -190,11 +403,11 @@ mod tests {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b)));
         }
-        assert!(transfer().key.ends_with(".epub"));
+        assert!(has_extension(&transfer().key, "epub"));
         assert_ne!(transfer().key, transfer().key);
         assert!(transfer().key.len() <= 64);
         let long = Url::parse(&format!("https://example.org/{}.epub", "a".repeat(100))).unwrap();
-        assert!(filename(&long).ends_with(".epub"));
+        assert!(has_extension(&filename(&long), "epub"));
     }
     #[test]
     fn chunk_acknowledgement_controls_progress_and_publication() {
@@ -241,6 +454,10 @@ mod tests {
 
 /// Runtime wiring is kept separate from the pure acknowledgement state above.
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "list, viewer and transfer states can change independently"
+)]
 pub struct Downloads {
     pub transfer: Option<Transfer>,
     task: Option<kobo_sdk::TaskId>,
@@ -254,6 +471,9 @@ pub struct Downloads {
     retry_wait: bool,
     chunk_retries: u8,
     total_retries: u8,
+    incoming: Vec<u8>,
+    upload: Option<kobo_sdk::ShelfUpload>,
+    pdf_tail: Vec<u8>,
 }
 impl Downloads {
     pub fn list(&mut self, c: &mut kobo_sdk::Context) {
@@ -266,12 +486,29 @@ impl Downloads {
         if let kobo_sdk::StoreResult::Shelf(files) = result {
             self.files = files
                 .iter()
-                .filter(|(name, _)| name.starts_with("download-"))
+                .filter(|(name, _)| {
+                    name.starts_with("download-")
+                        && [".epub", ".txt", ".pdf"]
+                            .iter()
+                            .any(|ext| name.ends_with(ext))
+                })
                 .cloned()
                 .collect();
         }
     }
+    pub fn busy(&self) -> bool {
+        self.opening
+            || self.transfer.as_ref().is_some_and(|t| {
+                matches!(
+                    t.phase,
+                    Phase::Reserving | Phase::Fetching | Phase::Saving | Phase::Removing
+                )
+            })
+    }
     pub fn offer(&mut self, url: Url) {
+        if !supported(&url) || self.busy() {
+            return;
+        }
         self.transfer = Some(Transfer::new(url));
         self.visible = true;
         self.listing = false;
@@ -282,8 +519,8 @@ impl Downloads {
         };
         self.task = c.spawn(kobo_sdk::Task::Fetch {
             url: t.url.to_string(),
-            offset: t.done as u32,
-            max_bytes: CHUNK as u32,
+            offset: u32::try_from(t.done + self.incoming.len()).expect("bounded by MAX_BYTES"),
+            max_bytes: u32::try_from(CHUNK).expect("chunk fits the fetch limit"),
             credential: None,
             headers: Vec::new(),
         });
@@ -291,7 +528,13 @@ impl Downloads {
             self.fail(c, "The download could not start. Try again.");
         }
     }
+    fn clear_buffers(&mut self) {
+        self.incoming = Vec::new();
+        self.upload = None;
+        self.pdf_tail.clear();
+    }
     fn fail(&mut self, c: &mut kobo_sdk::Context, reason: &str) {
+        self.clear_buffers();
         if let Some(t) = &mut self.transfer {
             c.shelf().remove(t.key.clone());
             t.fail(reason);
@@ -323,9 +566,50 @@ impl Downloads {
                     return true;
                 };
                 self.chunk_retries = 0;
+                let Some(kind) = Format::of(&t.url) else {
+                    self.fail(c, "Unsupported file type.");
+                    return true;
+                };
+                if bytes.len() > CHUNK || t.done + self.incoming.len() + bytes.len() > kind.limit()
+                {
+                    self.fail(c, "This file is too large.");
+                    return true;
+                }
+                if kind != Format::Pdf {
+                    self.incoming.extend_from_slice(bytes);
+                    if bytes.len() == CHUNK {
+                        self.fetch(c);
+                    } else if let Some(data) =
+                        kind.prepare(t.title(), std::mem::take(&mut self.incoming))
+                    {
+                        t.phase = Phase::Saving;
+                        let mut upload = kobo_sdk::ShelfUpload::new(t.key.clone(), data);
+                        upload.start(c);
+                        self.upload = Some(upload);
+                    } else {
+                        self.fail(c, "This file does not match its format.");
+                    }
+                    return true;
+                }
+                if t.done == 0 && !bytes.starts_with(b"%PDF-") {
+                    self.fail(c, "This file is not a PDF.");
+                    return true;
+                }
+                self.pdf_tail
+                    .extend_from_slice(&bytes[bytes.len().saturating_sub(1024)..]);
+                if bytes.len() < CHUNK && !self.pdf_tail.windows(5).any(|w| w == b"%%EOF") {
+                    self.fail(c, "The PDF is incomplete.");
+                    return true;
+                }
+                self.pdf_tail
+                    .drain(..self.pdf_tail.len().saturating_sub(1024));
                 if t.received(bytes.len()) {
-                    c.shelf()
-                        .write(t.key.clone(), t.done as u32, bytes.clone(), t.is_last());
+                    c.shelf().write(
+                        t.key.clone(),
+                        u32::try_from(t.done).expect("bounded by MAX_BYTES"),
+                        bytes.clone(),
+                        t.is_last(),
+                    );
                 } else {
                     c.shelf().remove(t.key.clone());
                 }
@@ -352,11 +636,15 @@ impl Downloads {
                 "The download failed. Check the connection and try again.",
             ),
             kobo_sdk::TaskOutcome::Cancelled => {
-                self.fail(c, "The download stopped before it was saved.")
+                self.fail(c, "The download stopped before it was saved.");
             }
         }
         true
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep the download action dispatch in one place"
+    )]
     pub fn action(&mut self, c: &mut kobo_sdk::Context, a: kobo_sdk::ActionId) -> bool {
         use kobo_sdk::action_id;
         if !self.visible {
@@ -405,7 +693,7 @@ impl Downloads {
                 Some(kobo_read::Outcome::Close) => self.book.close(c),
                 Some(kobo_read::Outcome::Light(level)) => c.device().set_frontlight(level),
                 None if a == kobo_sdk::ActionId::BACK || a == action_id("back") => {
-                    self.book.close(c)
+                    self.book.close(c);
                 }
                 _ => {}
             }
@@ -413,27 +701,29 @@ impl Downloads {
         }
         if a == action_id("download-start") || a == action_id("download-retry") {
             if !self.transfer.as_ref().is_some_and(|t| matches!((&t.phase,a), (Phase::Confirm,id) if id==action_id("download-start")) || matches!((&t.phase,a),(Phase::Failed(_),id) if id==action_id("download-retry"))){return true;}
+            self.clear_buffers();
             if let Some(t) = &self.transfer {
+                if !supported(&t.url) {
+                    return true;
+                }
                 let url = t.url.clone();
                 self.transfer = Some(Transfer::new(url));
             }
             if let Some(t) = &mut self.transfer {
-                // This base's shelf has no reserve request, so there is no
-                // reservation to wait for: the transfer starts at once and the
-                // write reports whether the shelf took it. A full disk is
-                // refused at the write, where it used to be refused here.
                 t.reserve();
-                t.reserved();
                 self.chunk_retries = 0;
                 self.total_retries = 0;
                 self.retry_wait = false;
+                t.reserved();
             }
             self.fetch(c);
             return true;
         }
         if a == action_id("download-open") {
             if let Some(t) = &self.transfer {
-                if matches!(t.phase, Phase::Complete | Phase::OpenFailed(_)) {
+                if matches!(t.phase, Phase::Complete | Phase::OpenFailed(_))
+                    && (has_extension(&t.key, "epub") || has_extension(&t.key, "txt"))
+                {
                     if self.opening {
                         return true;
                     }
@@ -449,11 +739,12 @@ impl Downloads {
             || a == action_id("back")
             || a == kobo_sdk::ActionId::BACK
         {
+            self.clear_buffers();
             if let Some(task) = self.task.take() {
                 c.cancel(task);
             }
             if let Some(t) = &mut self.transfer {
-                if !matches!(
+                if matches!(
                     t.phase,
                     Phase::Complete
                         | Phase::OpenFailed(_)
@@ -461,10 +752,10 @@ impl Downloads {
                         | Phase::Cancelled
                         | Phase::Failed(_)
                 ) {
+                    self.visible = false;
+                } else {
                     c.shelf().remove(t.key.clone());
                     t.phase = Phase::Removing;
-                } else {
-                    self.visible = false;
                 }
             }
             self.local = None;
@@ -498,16 +789,31 @@ impl Downloads {
         if name != t.key {
             return name.starts_with("download-");
         }
+        if let Some(upload) = &mut self.upload {
+            match upload.advance(c, result) {
+                kobo_sdk::ShelfProgress::Done => {
+                    if let kobo_sdk::StoreResult::ShelfWritten { size, .. } = result {
+                        let t = self.transfer.as_mut().unwrap();
+                        t.done = *size as usize;
+                        t.phase = Phase::Complete;
+                    }
+                    self.upload = None;
+                }
+                kobo_sdk::ShelfProgress::Failed(_) => {
+                    self.fail(c, "Could not save this book. Check the available space.");
+                }
+                _ => {}
+            }
+            return true;
+        }
         if let Some(local) = &mut self.local {
             match local.advance(c, result) {
                 kobo_sdk::ShelfProgress::Done => {
                     let bytes = self.local.take().unwrap().take();
                     self.opening = false;
                     let key = self.transfer.as_ref().unwrap().key.clone();
-                    if ![".epub", ".txt", ".md", ".markdown", ".html", ".htm"]
-                        .iter()
-                        .any(|ext| key.ends_with(ext))
-                        || (key.ends_with(".epub") && !bytes.starts_with(b"PK\x03\x04"))
+                    if ![".epub", ".txt"].iter().any(|ext| key.ends_with(ext))
+                        || (has_extension(&key, "epub") && !bytes.starts_with(b"PK\x03\x04"))
                         || self
                             .book
                             .open_bytes(c, &key, &bytes, kobo_read::Memory::default())
@@ -549,7 +855,7 @@ impl Downloads {
                 .top_bar("Downloads")
                 .owns_back(true)
                 .top_bar_action("download-done", "Done")
-                .secondary("Saved in the designated Cobalt Downloads directory.");
+                .secondary("Open Books to find your downloads.");
             if self.files.is_empty() {
                 s = s.text("No downloads saved yet.");
             }

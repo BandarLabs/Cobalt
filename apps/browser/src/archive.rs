@@ -138,11 +138,12 @@ impl Page {
                     }
                     count += 1;
                     let label = size.map_or("size unknown".into(), |n| {
-                        format!("{:.1} MiB", n as f64 / 1048576.0)
+                        let tenths = (u128::from(n) * 10 + 524_288) / 1_048_576;
+                        format!("{}.{} MiB", tenths / 10, tenths % 10)
                     });
-                    if size.is_some_and(|n| n > super::downloads::MAX_BYTES as u64) {
+                    if size.is_some_and(|n| n > super::downloads::BOOK_LIMIT as u64) {
                         out.push_str(&format!(
-                            "<p>{}: {}. Above the 32 MiB download limit.</p>",
+                            "<p>{}: {}. Above the 4 MiB download limit.</p>",
                             escape(name),
                             label
                         ));
@@ -195,9 +196,10 @@ mod tests {
     #[test]
     fn private_and_oversize_files_are_not_download_links() {
         let p = Page::Item("book".into());
-        let html=String::from_utf8(p.render(br#"{"metadata":{"title":"Book"},"files":[{"name":"ok.epub","size":"30238894"},{"name":"private.epub","private":true},{"name":"big.epub","size":"999999999"}]}"#).unwrap()).unwrap();
+        let html=String::from_utf8(p.render(br#"{"metadata":{"title":"Book"},"files":[{"name":"ok.epub","size":"4194304"},{"name":"over.epub","size":"4194305"},{"name":"private.epub","private":true},{"name":"big.epub","size":"999999999"}]}"#).unwrap()).unwrap();
         assert!(html.contains("Download EPUB: ok.epub"));
         assert!(!html.contains("private.epub"));
+        assert!(!html.contains("Download EPUB: over.epub"));
         assert!(!html.contains("Download EPUB: big.epub"));
     }
 }

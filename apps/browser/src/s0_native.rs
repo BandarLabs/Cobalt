@@ -1,6 +1,6 @@
 //! S0 characterisation (evidence only, never an expectation): the test-producer
-//! app path (NativeFontAdapter, AtkinsonHyperlegible-Regular, paint_single_text_page,
-//! no sheets). Writes glyph layout rects to $S0_OUT when set. Asserts nothing about layout.
+//! app path (`NativeFontAdapter`, AtkinsonHyperlegible-Regular, `paint_single_text_page`,
+//! no sheets). Writes glyph layout rects to $`S0_OUT` when set. Asserts nothing about layout.
 use crate::native_font_adapter::NativeFontAdapter;
 use kobo_web_document::box_tree::BoxTree;
 use kobo_web_document::css_text_page::{paint_single_text_page, FontProvider};
@@ -92,9 +92,9 @@ fn s0_native_variants_characterise() {
                     })
                     .collect();
                 let first = runs.first().copied();
-                let last = runs.last().copied();
+                let final_run = runs.last().copied();
                 out.push_str(&format!(
-                    "{name}: ACCEPTED glyphs={} first={first:?} last={last:?}\n",
+                    "{name}: ACCEPTED glyphs={} first={first:?} last={final_run:?}\n",
                     runs.len()
                 ));
             }

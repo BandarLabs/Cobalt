@@ -507,7 +507,7 @@ mod wrap_diag {
         assert_eq!(pair.snapshot().first_error, None);
     }
 
-    /// Independent mixed-face wrap oracle. `words` are (word, bold, space_bold):
+    /// Independent mixed-face wrap oracle. `words` are (word, bold, `space_bold)`:
     /// `space_bold` is the face of the space BEFORE the word. A space inside a
     /// `<b>` run is bold; a space outside it (including the ones touching the
     /// tags) is regular. (My first oracle used a regular space everywhere and
@@ -666,7 +666,7 @@ mod wrap_diag {
         let c = Counting {
             inner: &pair,
             advance: Cell::new(0),
-            chars: Default::default(),
+            chars: std::cell::RefCell::default(),
             metrics: Cell::new(0),
             raster: Cell::new(0),
         };
@@ -678,7 +678,7 @@ mod wrap_diag {
         let n = Counting {
             inner: &pair,
             advance: Cell::new(0),
-            chars: Default::default(),
+            chars: std::cell::RefCell::default(),
             metrics: Cell::new(0),
             raster: Cell::new(0),
         };

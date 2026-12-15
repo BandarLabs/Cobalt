@@ -289,9 +289,11 @@ fn the_census_resolves_dedupes_filters_and_skips_hidden_images() {
 
 #[test]
 fn the_census_honours_its_limit() {
-    let imgs: String = (0..40)
-        .map(|i| format!("<img src=\"/i{i}.png\">"))
-        .collect();
+    use std::fmt::Write as _;
+    let mut imgs = String::new();
+    for i in 0..40 {
+        write!(imgs, "<img src=\"/i{i}.png\">").unwrap();
+    }
     let html = format!("<!doctype html><html><body>{imgs}</body></html>");
     let base = Url::parse("https://example.test/").unwrap();
     let found =
@@ -399,7 +401,7 @@ fn page_view_fetches_external_images_and_repaints_with_them() {
         .view
         .raster_page_rgb(0);
     for (task, work) in &fetches {
-        let body = if url_of(work).ends_with(".png") {
+        let body = if url_of(work).to_ascii_lowercase().ends_with(".png") {
             PNG.to_vec()
         } else {
             JPEG.to_vec()
@@ -416,7 +418,7 @@ fn page_view_fetches_external_images_and_repaints_with_them() {
     assert_eq!(runner.app().images.in_flight(), 0);
 }
 
-/// Writes every page of the corpus page `cut-short` through the shipped PageMode route, once with no
+/// Writes every page of the corpus page `cut-short` through the shipped `PageMode` route, once with no
 /// external bodies and once with real downloaded thumbnails. `KOBO_DUMP_IMG_DIR=<dir holding kindle.jpg and
 /// calibre.png>`, `KOBO_DUMP_OUT=<dir>`; ignored by default.
 #[test]

@@ -1,7 +1,6 @@
 //! Browse: a reader's web browser for Cobalt.
 //!
-//! Pages are turned, not scrolled. This first build reads only the sample
-//! pages it ships with; loading from the network comes next.
+//! Read pages locally or request a static snapshot from a paired computer.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -43,6 +42,7 @@ mod page_mode;
 #[allow(dead_code)] // Page view compiles ahead of the view switch that installs it.
 mod page_view;
 mod pictures;
+mod renderer;
 #[cfg(test)]
 mod s0_native;
 mod saved;
@@ -83,6 +83,8 @@ fn sample(url: &Url) -> Option<&'static str> {
         .map(|(_, html)| *html)
 }
 
+type ReadingAnchor = (usize, usize, u32);
+
 /// A document on screen.
 struct Loaded {
     page_source: Option<Vec<u8>>,
@@ -91,8 +93,8 @@ struct Loaded {
     linked_images: page_images::External,
     styling_limited: bool,
     paint_requested: bool,
-    reader_return_place: Option<(u16, u32, Option<(usize, usize, u32)>)>,
-    style_anchor: Option<(usize, usize, u32)>,
+    reader_return_place: Option<(u16, u32, Option<ReadingAnchor>)>,
+    style_anchor: Option<ReadingAnchor>,
     style_scroll: Option<u32>,
     painted: Option<page_mode::PageMode>,
     paint_refused: bool,
@@ -150,10 +152,11 @@ struct Pending {
 struct Browser {
     history: History,
     downloads: downloads::Downloads,
+    companion: renderer::Companion,
     optional_font: Option<kobo_sdk::ShelfDownload>,
     library: Library,
     library_loaded: bool,
-    browser_menu: bool,
+    menu_open: bool,
     zoom_panel: bool,
     home_page: Option<Url>,
     zoom: u16,
@@ -211,15 +214,16 @@ impl Default for Browser {
     fn default() -> Self {
         Self {
             history: History::new(),
-            downloads: Default::default(),
+            downloads: downloads::Downloads::default(),
+            companion: renderer::Companion::default(),
             optional_font: None,
             library: Library::default(),
             library_loaded: false,
-            browser_menu: false,
+            menu_open: false,
             zoom_panel: false,
             home_page: None,
             zoom: 100,
-            scroll_places: Default::default(),
+            scroll_places: BTreeMap::default(),
             loaded: None,
             view: View::Page,
             address: InlineField::new(kobo_ui::FieldKind::Text),
@@ -271,18 +275,19 @@ impl Browser {
     }
 
     fn open(&mut self, context: &mut Context, url: &Url) {
-        if url
-            .path()
-            .split(['?', '#'])
-            .next()
-            .is_some_and(|p| p.to_ascii_lowercase().ends_with(".epub"))
-        {
+        if self.downloads.busy() {
+            return;
+        }
+        if downloads::supported(url) {
+            if self.pending.is_some() || self.reading.is_some() {
+                self.stop(context);
+            }
             self.downloads.offer(url.clone());
             self.show(context);
             return;
         }
         self.zoom_panel = false;
-        self.browser_menu = false;
+        self.menu_open = false;
         if self.pending.is_some() || self.reading.is_some() {
             self.stop(context);
         }
@@ -336,13 +341,14 @@ impl Browser {
             }
         }
         if let Some(pending) = self.pending.take() {
+            self.companion.cancel(context);
             context.cancel(pending.task);
             if let Some(position) = pending.stepped_from {
                 self.history.return_to(position);
             }
         }
         self.zoom_panel = false;
-        self.browser_menu = false;
+        self.menu_open = false;
         self.view = if self.loaded.is_some() {
             View::Page
         } else {
@@ -361,9 +367,23 @@ impl Browser {
 
     /// Asks the runtime for a page. One at a time: a new request replaces
     /// the one in flight.
+    fn direct(context: &mut Context, url: &Url) -> Option<TaskId> {
+        context.spawn(Task::Fetch {
+            url: archive::Page::for_url(url).map_or_else(
+                || url.without_fragment().to_string(),
+                |page| page.endpoint(),
+            ),
+            offset: 0,
+            max_bytes: fetch::MAX_PAGE_BYTES,
+            credential: None,
+            headers: vec![Header::new("Accept", fetch::ACCEPT)],
+        })
+    }
+
     fn fetch(&mut self, context: &mut Context, url: &Url, stepped_from: Option<usize>) {
         self.forget_reading();
         if let Some(pending) = self.pending.take() {
+            self.companion.cancel(context);
             context.cancel(pending.task);
         }
         // Navigation retires the frame when it starts, not when the next
@@ -373,16 +393,13 @@ impl Browser {
         self.images.clear(context);
         self.image_owner = None;
         self.sheet_owner = None;
-        let task = context.spawn(Task::Fetch {
-            url: archive::Page::for_url(url).map_or_else(
-                || url.without_fragment().to_string(),
-                |page| page.endpoint(),
-            ),
-            offset: 0,
-            max_bytes: fetch::MAX_PAGE_BYTES,
-            credential: None,
-            headers: vec![Header::new("Accept", fetch::ACCEPT)],
-        });
+        let task = if archive::Page::for_url(url).is_some() {
+            Self::direct(context, url)
+        } else {
+            self.companion
+                .start(context, url, 0)
+                .or_else(|| Self::direct(context, url))
+        };
         match task {
             Some(task) => {
                 self.pending = Some(Pending {
@@ -418,7 +435,7 @@ impl Browser {
 
     fn show_failure(&mut self, url: &Url, failure: Failure, stepped_from: Option<usize>) {
         self.zoom_panel = false;
-        self.browser_menu = false;
+        self.menu_open = false;
         if let Some(position) = stepped_from {
             // Back or Forward moved history onto a page that did not come;
             // the page still on screen is the one history should name.
@@ -454,7 +471,7 @@ impl Browser {
         note: Option<String>,
     ) -> bool {
         self.zoom_panel = false;
-        self.browser_menu = false;
+        self.menu_open = false;
         match fetch::sniff(body) {
             Kind::Unsupported(what) => {
                 if let Some(position) = stepped_from {
@@ -500,6 +517,10 @@ impl Browser {
         self.validate_css(context);
         self.refresh_painted_sheets(context);
         if let StoreResult::Loaded { key, value } = result {
+            if key == kobo_browser_core::chromium::KEY {
+                self.companion.configure(value.as_deref());
+                return;
+            }
             if key == "browser-home" {
                 if self.home_page.is_none() {
                     self.home_page = value
@@ -592,6 +613,10 @@ impl Browser {
         self.show_document_noted(context, url, bytes, None);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep related view transitions together"
+    )]
     fn show_document_noted(
         &mut self,
         context: &mut Context,
@@ -691,7 +716,7 @@ impl Browser {
         self.editing = None;
         self.form_entry.close();
         self.loaded = Some(Loaded {
-            page_source: page_mode::retain_source(bytes),
+            page_source: page_mode::retain_source(bytes, &document),
             linked_sheets: Vec::new(),
             linked_images: page_images::External::new(),
             styling_limited: false,
@@ -737,10 +762,16 @@ impl Browser {
         };
         // Choose the initial presentation before starting native image work.
         self.turn_to_with_native_fetch(context, page, false);
-        // Colour panels should not silently discard authored text/image RGB.
+        // Reader is cheaper for prose. Preserve the layout of link-heavy
+        // indexes on monochrome readers and authored RGB on colour panels.
         // Keep native forms, fragment/history positions and saved-copy notices
         // until those semantics have a matching painted presentation.
-        if self.pictures.colour()
+        if (self.pictures.colour()
+            || (sample(url).is_none()
+                && self
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|page| page.document.links.len() >= 8)))
             && restore == 0
             && url.fragment().is_none()
             && self
@@ -908,7 +939,7 @@ impl Browser {
         }
         match self.sheets.outcome() {
             Some(sheet_supply::Outcome::Ready(bodies)) => {
-                loaded.linked_sheets = bodies.clone();
+                loaded.linked_sheets.clone_from(bodies);
                 // Reader/form/menu/keyboard choice stays untouched. Never force a page-mode switch.
                 if loaded.paint_requested
                     && loaded.url.fragment().is_none()
@@ -919,7 +950,12 @@ impl Browser {
                         loaded
                             .style_scroll
                             .is_none()
-                            .then(|| loaded.painted.as_ref().and_then(|p| p.reading_anchor()))
+                            .then(|| {
+                                loaded
+                                    .painted
+                                    .as_ref()
+                                    .and_then(page_mode::PageMode::reading_anchor)
+                            })
                             .flatten()
                     });
                     if let Some(mut styled) = loaded.page_source.as_deref().and_then(|bytes| {
@@ -985,8 +1021,14 @@ impl Browser {
             return;
         }
         loaded.linked_images = bodies.clone();
-        let anchor = loaded.painted.as_ref().and_then(|p| p.reading_anchor());
-        let top = loaded.painted.as_ref().map(|p| p.scroll_position());
+        let anchor = loaded
+            .painted
+            .as_ref()
+            .and_then(page_mode::PageMode::reading_anchor);
+        let top = loaded
+            .painted
+            .as_ref()
+            .map(page_mode::PageMode::scroll_position);
         if let Some(mut styled) = loaded.page_source.as_deref().and_then(|bytes| {
             page_mode::PageMode::build_zoom_with_resources(
                 bytes,
@@ -1384,6 +1426,10 @@ impl Browser {
         links
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep related view transitions together"
+    )]
     fn form_action(&mut self, context: &Context, action: ActionId) -> bool {
         match self.view {
             View::Forms(page) => {
@@ -1675,7 +1721,7 @@ impl Browser {
         true
     }
 
-    fn show(&self, context: &mut Context) {
+    fn show(&mut self, context: &mut Context) {
         if let Some(screen) = self.downloads.screen() {
             context.set_screen(screen);
             return;
@@ -1688,22 +1734,14 @@ impl Browser {
                         self.pictures.colour(),
                         self.address.is_open().then(|| self.address.keyboard()),
                     ) {
-                        context.set_screen(
-                            browser_chrome::toolbar(
-                                page_screen_with_address(
-                                    &loaded.title,
-                                    self.current_pieces(),
-                                    loaded.page,
-                                    None,
-                                    Some(false),
-                                    &context.metrics(),
-                                    Some(&loaded.url.to_string()),
-                                ),
-                                self.zoom,
-                                false,
-                            )
-                            .build(),
-                        );
+                        if let Some(page) = self.loaded.as_mut() {
+                            page.painted = None;
+                            page.paint_requested = false;
+                            page.paint_refused = true;
+                        }
+                        context.drop_picture(page_mode::HANDLE);
+                        self.fetch_pictures(context);
+                        context.set_screen(self.screen(&context.metrics()).build());
                         return;
                     }
                 }
@@ -1728,7 +1766,7 @@ impl Browser {
                     .painted
                     .as_ref()
                     .filter(|p| p.scroll_position() > 0)
-                    .and_then(|p| p.reading_anchor());
+                    .and_then(page_mode::PageMode::reading_anchor);
                 loaded.style_anchor = anchor;
                 if self.sheet_owner.as_ref().map(|(_, w)| Some(*w))
                     != Some(page_mode::PageMode::css_width(&metrics, self.zoom))
@@ -1894,7 +1932,7 @@ impl Browser {
             }
             // A secret field's saved and refused outcomes cannot arise here:
             // no form field this browser edits is a secret.
-            Some(Typing::Saved) | Some(Typing::Refused(_)) => {}
+            Some(Typing::Saved | Typing::Refused(_)) => {}
             Some(Typing::Changed) | None => {
                 let units = self.form_entry.text().encode_utf16().count();
                 if max.is_some_and(|limit| units > limit && units > before_units) {
@@ -1924,6 +1962,10 @@ impl Browser {
             )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep related view transitions together"
+    )]
     fn browser_toolbar_action(&mut self, context: &mut Context, action: ActionId) -> bool {
         let slider = action
             .0
@@ -1931,22 +1973,22 @@ impl Browser {
             .filter(|value| *value <= 100);
         if action == action_id("browser-zoom") {
             self.zoom_panel = !self.zoom_panel;
-            self.browser_menu = false;
+            self.menu_open = false;
         } else if action == action_id("zoom-done")
             || (self.zoom_panel && (action == action_id("back") || action == ActionId::BACK))
         {
             self.zoom_panel = false;
         } else if action == action_id("browser-more") {
             self.zoom_panel = false;
-            self.browser_menu = !self.browser_menu;
-        } else if self.browser_menu && (action == action_id("back") || action == ActionId::BACK) {
-            self.browser_menu = false;
+            self.menu_open = !self.menu_open;
+        } else if self.menu_open && (action == action_id("back") || action == ActionId::BACK) {
+            self.menu_open = false;
         } else if action == action_id("go-home") {
             if self.pending.is_some() || self.reading.is_some() {
                 self.stop(context);
             }
             self.zoom_panel = false;
-            self.browser_menu = false;
+            self.menu_open = false;
             if let Some(url) = self.home_page.clone() {
                 self.open(context, &url);
             } else {
@@ -1961,7 +2003,7 @@ impl Browser {
                     .store()
                     .save("browser-home", loaded.url.to_string().into_bytes());
             }
-            self.browser_menu = false;
+            self.menu_open = false;
         } else if action == action_id("add-favourite") {
             if let Some(loaded) = &self.loaded {
                 let url = loaded.url.without_fragment();
@@ -1970,7 +2012,7 @@ impl Browser {
                     self.save_library(context);
                 }
             }
-            self.browser_menu = false;
+            self.menu_open = false;
         } else if action == action_id("reload") {
             if let View::Failed(url, _) | View::Unsupported(url, _) = &self.view {
                 let url = url.clone();
@@ -2004,14 +2046,14 @@ impl Browser {
                 .as_ref()
                 .and_then(|l| l.painted.as_ref())
                 .filter(|p| p.scroll_position() > 0)
-                .and_then(|p| p.reading_anchor());
+                .and_then(page_mode::PageMode::reading_anchor);
             if let Some(loaded) = self.loaded.as_ref() {
                 self.scroll_places.remove(&loaded.url.to_string());
             }
             self.zoom = if action == action_id("zoom-reset") {
                 100
             } else if let Some(value) = slider {
-                75 + (value * 125 / 100) as u16
+                75 + u16::try_from(value * 125 / 100).expect("zoom is at most 200%")
             } else if action == action_id("zoom-less") {
                 self.zoom.saturating_sub(25).max(75)
             } else {
@@ -2060,7 +2102,7 @@ impl Browser {
             }
         } else {
             if action == action_id("bookmarks") {
-                self.browser_menu = false;
+                self.menu_open = false;
             }
             return false;
         }
@@ -2071,7 +2113,7 @@ impl Browser {
 
     fn handle_address(&mut self, context: &mut Context, action: ActionId) -> bool {
         if action == action_id("edit-address") && !self.address.is_open() {
-            self.browser_menu = false;
+            self.menu_open = false;
             self.zoom_panel = false;
             let value = if matches!(self.view, View::Start) {
                 String::new()
@@ -2083,7 +2125,7 @@ impl Browser {
             return true;
         }
         if action == action_id("address") {
-            self.browser_menu = false;
+            self.menu_open = false;
             if !self.address.is_open() {
                 self.address.open_with(String::new());
                 self.show(context);
@@ -2117,8 +2159,6 @@ impl Browser {
                 }
                 true
             }
-            // The address field is not a secret, so neither of these can arise.
-            Some(Typing::Saved) | Some(Typing::Refused(_)) => false,
             Some(Typing::Changed | Typing::Cancelled) => {
                 self.show(context);
                 true
@@ -2130,7 +2170,7 @@ impl Browser {
                 }
                 true
             }
-            None => false,
+            None | Some(Typing::Saved | Typing::Refused(_)) => false,
         }
     }
 
@@ -2338,7 +2378,7 @@ impl Browser {
         let owns = self.address.is_open()
             || self.form_entry.is_open()
             || self.zoom_panel
-            || self.browser_menu
+            || self.menu_open
             || (!matches!(self.view, View::Start | View::Page))
             || self.history.position() > 0;
         self.browser_screen(metrics).owns_back(owns)
@@ -2402,27 +2442,15 @@ impl Browser {
                         .button("zoom-reset", "100%")
                         .button("zoom-done", "Done")
                 })
-            } else if self.browser_menu {
+            } else if self.menu_open {
                 builder.popover("browser-more", |menu| {
-                    menu.rows([
-                        (
-                            "navigate",
-                            "Navigate",
-                            "Links, forms, sections and page modes",
-                            Glyph::Note,
-                        ),
-                        (
-                            "forms",
-                            "Forms",
-                            "Current values; page previews original",
-                            Glyph::Terminal,
-                        ),
-                        ("edit-address", "Keyboard", "", Glyph::Keyboard),
-                        ("go-home", "Go Home", "", Glyph::Reader),
-                        ("bookmarks", "Favourites", "", Glyph::Bookmark),
-                        ("add-favourite", "Add to Favourites", "", Glyph::Bookmark),
-                        ("set-home", "Set Page as Home", "", Glyph::Reader),
-                    ])
+                    menu.button("navigate", "Navigate")
+                        .button("forms", "Forms")
+                        .button("edit-address", "Keyboard")
+                        .button("go-home", "Go Home")
+                        .button("bookmarks", "Favourites")
+                        .button("add-favourite", "Add to Favourites")
+                        .button("set-home", "Set Page as Home")
                 })
             } else {
                 builder
@@ -2484,6 +2512,10 @@ impl Browser {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep related view transitions together"
+    )]
     fn browser_content(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
         if self.form_entry.is_open() {
             return self.form_entry_screen();
@@ -2497,6 +2529,7 @@ impl Browser {
                         self.displayed_address(),
                         "Search or enter address",
                     )
+                    .field_kind(kobo_sdk::FieldKind::Address)
                     .secondary("Search the web or enter a website address")
             }
             (View::Start, _) => Self::start_screen(metrics),
@@ -2511,6 +2544,7 @@ impl Browser {
                     },
                     "Search or enter address",
                 )
+                .field_kind(kobo_sdk::FieldKind::Address)
                 .activity("Loading the page", None)
                 .secondary(self.clock.waited_words())
                 .secondary(url.to_string()),
@@ -2523,6 +2557,7 @@ impl Browser {
                         self.displayed_address(),
                         "Search or enter address",
                     )
+                    .field_kind(kobo_sdk::FieldKind::Address)
                     .heading(heading)
                     .text(sentence)
                     .secondary(url.to_string());
@@ -2546,12 +2581,13 @@ impl Browser {
                         self.displayed_address(),
                         "Search or enter address",
                     )
+                    .field_kind(kobo_sdk::FieldKind::Address)
                     .heading("Not a web page")
                     .text(format!(
                         "This address leads to {what}. Browse shows web pages and plain text."
                     ))
                     .secondary(url.to_string())
-                    .button("download-file", "Download file");
+                    .secondary("Save EPUB, PDF, TXT, JPEG or PNG files from direct file links.");
                 if loaded.is_some() {
                     builder.button("return", "Back to the page")
                 } else {
@@ -2659,6 +2695,7 @@ impl KoboApp for Browser {
         Saved::start(context);
         context.store().load("browser-library");
         context.store().load("browser-home");
+        context.store().load(kobo_browser_core::chromium::KEY);
         context.device().read_identity();
         self.view = View::Start;
         let mut font = kobo_sdk::ShelfDownload::new("cjk.ttf").at_most(2 * 1024 * 1024);
@@ -2667,6 +2704,32 @@ impl KoboApp for Browser {
         self.show(context);
     }
 
+    fn on_open_url(&mut self, context: &mut Context, target: &str) {
+        if self.downloads.busy() {
+            return;
+        }
+        if let Ok(url) = Url::parse(target) {
+            if self.downloads.visible {
+                self.downloads.book.close(context);
+                self.downloads = downloads::Downloads::default();
+            }
+            self.address.close();
+            self.form_entry.close();
+            self.menu_open = false;
+            self.zoom_panel = false;
+            self.view = if self.loaded.is_some() {
+                View::Page
+            } else {
+                View::Start
+            };
+            self.open(context, &url.upgraded());
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep related view transitions together"
+    )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
         if action == action_id("downloads") {
             self.downloads.list(context);
@@ -2675,13 +2738,6 @@ impl KoboApp for Browser {
         }
         if self.downloads.action(context, action) {
             self.show(context);
-            return;
-        }
-        if action == action_id("download-file") {
-            if let View::Unsupported(url, _) = &self.view {
-                self.downloads.offer(url.clone());
-                self.show(context);
-            }
             return;
         }
         self.validate_css(context);
@@ -2710,7 +2766,7 @@ impl KoboApp for Browser {
         .into_iter()
         .any(|name| action == action_id(name))
         {
-            self.browser_menu = false;
+            self.menu_open = false;
             self.zoom_panel = false;
         }
         if let Some(value) = action
@@ -2720,12 +2776,14 @@ impl KoboApp for Browser {
         {
             if matches!(self.view, View::Page)
                 && !self.address.is_open()
-                && !self.browser_menu
+                && !self.menu_open
                 && !self.zoom_panel
             {
                 if let Some(loaded) = self.loaded.as_mut() {
                     if let Some(painted) = loaded.painted.as_mut() {
-                        painted.scroll(value as i32 - 100);
+                        painted.scroll(
+                            i32::try_from(value).expect("scroll value is at most 200") - 100,
+                        );
                         let key = loaded.url.to_string();
                         let place = (self.zoom, painted.scroll_position());
                         if self.scroll_places.len() >= 64 && !self.scroll_places.contains_key(&key)
@@ -2750,7 +2808,7 @@ impl KoboApp for Browser {
                 self.stop(context);
             }
             self.zoom_panel = false;
-            self.browser_menu = false;
+            self.menu_open = false;
             self.view = View::Start;
             self.address.close();
             self.show(context);
@@ -2846,13 +2904,13 @@ impl KoboApp for Browser {
                 self.stop(context);
             }
             self.zoom_panel = false;
-            self.browser_menu = false;
+            self.menu_open = false;
             self.stepped_from = Some(self.history.position());
             let go = self.history.forward();
             self.carry_out(context, go);
             return;
         } else if action == action_id("navigate") {
-            self.browser_menu = false;
+            self.menu_open = false;
             self.zoom_panel = false;
             self.view = View::Navigate;
         } else if action == action_id("forms") {
@@ -2954,6 +3012,30 @@ impl KoboApp for Browser {
                 self.show(context);
             }
             return;
+        }
+        if let Some(pending) = &mut self.pending {
+            match self.companion.reply(context, &pending.url, task, &outcome) {
+                renderer::Reply::Ignore | renderer::Reply::Rendered => {}
+                renderer::Reply::Retry(next) => {
+                    pending.task = next;
+                    return;
+                }
+                renderer::Reply::Native => {
+                    if let Some(direct) = Self::direct(context, &pending.url) {
+                        pending.task = direct;
+                    } else if let Some(request) = self.pending.take() {
+                        self.clock.stop(context);
+                        self.failed(
+                            context,
+                            &request.url,
+                            Failure::Unreachable,
+                            request.stepped_from,
+                        );
+                        self.show(context);
+                    }
+                    return;
+                }
+            }
         }
         let Some(pending) = self.pending.take_if(|pending| pending.task == task) else {
             // An answer to a request that was cancelled or replaced.
@@ -3074,10 +3156,7 @@ impl KoboApp for Browser {
         }
         self.validate_css(context);
         self.refresh_painted_sheets(context);
-        if self.address.is_open()
-            || self.form_entry.is_open()
-            || self.zoom_panel
-            || self.browser_menu
+        if self.address.is_open() || self.form_entry.is_open() || self.zoom_panel || self.menu_open
         {
             return;
         }
@@ -3346,14 +3425,23 @@ fn paginator_for(document: &Document, note: Option<&str>) -> (Paginator, usize) 
 /// caret itself; this base does not, and a URL field with no caret at all is
 /// miserable to edit with a keyboard.
 fn address_with_caret(entry: &InlineField) -> String {
-    let text = entry.text();
-    let tail: String = {
-        let chars: Vec<char> = text.chars().collect();
-        let start = chars.len().saturating_sub(19);
-        chars[start..].iter().collect()
-    };
-    format!(
-        "{}{tail}|",
-        if text.chars().count() > 19 { "..." } else { "" }
-    )
+    // Keep the insertion point on screen, including when editing a long URL.
+    const VISIBLE: usize = 19;
+    let len = entry.text().chars().count();
+    let cursor = entry.caret().min(len);
+    let start = cursor
+        .saturating_sub(VISIBLE / 2)
+        .min(len.saturating_sub(VISIBLE));
+    let mut shown = String::new();
+    if start > 0 {
+        shown.push('…');
+    }
+    let mut window = entry.text().chars().skip(start).take(VISIBLE);
+    shown.extend(window.by_ref().take(cursor - start));
+    shown.push('|');
+    shown.extend(window);
+    if start + VISIBLE < len {
+        shown.push('…');
+    }
+    shown
 }

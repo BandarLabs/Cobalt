@@ -1,6 +1,6 @@
 //! Render a page to a raw RGBA buffer for pixel comparison against Chrome.
 //!
-//!   cargo run -p <browser crate> --example render_page_rgba -- page.html width out.rgba [sheet.css ...]
+//!   cargo run -p <browser crate> --example `render_page_rgba` -- page.html width out.rgba [sheet.css ...]
 //!
 //! The Chrome half is `tools/chrome-probe.mjs <page.html> <width> --screenshot chrome.png`; convert
 //! that PNG to RGBA and compare with /downloads/pdiff.py. This exists because the earlier measurement
@@ -73,13 +73,13 @@ impl FontProvider for Face {
         self.0.advance(c, s, b, i)
     }
     fn page_raster(&self, c: char, s: u32, b: bool, i: bool) -> Option<GlyphBitmap> {
-        let g = self.0.raster(c, s, b, i)?;
+        let glyph = self.0.raster(c, s, b, i)?;
         Some(GlyphBitmap {
-            left: g.left,
-            top: g.top,
-            width: g.width,
-            height: g.height,
-            coverage: g.coverage,
+            left: glyph.left,
+            top: glyph.top,
+            width: glyph.width,
+            height: glyph.height,
+            coverage: glyph.coverage,
         })
     }
 }
@@ -92,7 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter()
         .skip(4)
         .filter(|path| !path.starts_with("--"))
-        .map(|path| std::fs::read(path))
+        .map(std::fs::read)
         .collect::<Result<_, _>>()?;
     let session = PageFontSession::bundled()?;
     // The device path folds the media queries at the real width before styling, so the comparison is
@@ -128,8 +128,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(kobo_web_document::MediaContext::new(width).ok_or("viewport")?),
         kobo_web_document::SupplyBudget {
             max_linked_sheets: 16,
-            max_sheet_bytes: 1048576,
-            max_aggregate_bytes: 4194304,
+            max_sheet_bytes: 1_048_576,
+            max_aggregate_bytes: 4_194_304,
         },
     );
     let tree = BoxTree::from_style(&styled);
@@ -156,6 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .bg_image(area, spec, source)
                 .map_err(|e| format!("{e:?}"))?,
             Command::GlyphRun {
+                text: _,
                 bounds,
                 layout,
                 coverage,

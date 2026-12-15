@@ -2,8 +2,8 @@ wait-for Search the web
 tap-id samples
 wait-for samples.browse.invalid
 shot-colour unified-start
-tap-at 350 378
-wait-for 1 of 3
+tap-id link-0
+wait-for 1 of
 shot-colour unified-article
 tap-id back
 wait-for samples.browse.invalid

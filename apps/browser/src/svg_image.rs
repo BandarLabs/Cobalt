@@ -15,7 +15,7 @@ pub struct Raster {
 }
 fn number(s: &str) -> Option<f32> {
     let n = s.parse::<f32>().ok()?;
-    (n.is_finite() && n.abs() <= 100000.0).then_some(n)
+    (n.is_finite() && n.abs() <= 100_000.0).then_some(n)
 }
 fn list(s: &str) -> Option<Vec<f32>> {
     s.split(|c: char| c == ',' || c.is_ascii_whitespace())
@@ -23,6 +23,11 @@ fn list(s: &str) -> Option<Vec<f32>> {
         .map(number)
         .collect()
 }
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "dimensions are positive, finite and bounded before conversion"
+)]
 fn dimensions(root: roxmltree::Node<'_, '_>) -> Option<(u32, u32, [f32; 4])> {
     let vb = root.attribute("viewBox").and_then(list);
     let w = root
@@ -53,6 +58,17 @@ pub fn sniff(bytes: &[u8]) -> bool {
             s.trim_start().starts_with("<svg") || s.trim_start().starts_with("<?xml")
         })
 }
+#[expect(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "the path parser keeps the SVG coordinates and commands together"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "path coordinates and image dimensions are bounded, and alpha is clamped to a byte"
+)]
 pub fn render(bytes: &[u8], target: Option<(u32, u32)>) -> Option<Raster> {
     if !sniff(bytes) {
         return None;
@@ -165,12 +181,12 @@ pub fn render(bytes: &[u8], target: Option<(u32, u32)>) -> Option<Raster> {
                 return None;
             }
             let point = |abs: bool, a: f64, b: f64| -> Option<(f32, f32)> {
-                if !a.is_finite() || !b.is_finite() || a.abs() > 100000.0 || b.abs() > 100000.0 {
+                if !a.is_finite() || !b.is_finite() || a.abs() > 100_000.0 || b.abs() > 100_000.0 {
                     return None;
                 }
                 let (a, b) = (a as f32, b as f32);
                 let (a, b) = if abs { (a, b) } else { (x + a, y + b) };
-                (a.abs() <= 100000.0 && b.abs() <= 100000.0).then_some((a, b))
+                (a.abs() <= 100_000.0 && b.abs() <= 100_000.0).then_some((a, b))
             };
             match segment.ok()? {
                 PathSegment::MoveTo { abs, x: a, y: b } => {
@@ -342,7 +358,9 @@ mod tests {
                 .chunks_exact(4)
                 .flat_map(|p| {
                     let a = u32::from(p[3]);
-                    [0, 1, 2].map(|i| ((u32::from(p[i]) * a + 255 * (255 - a) + 127) / 255) as u8)
+                    [0, 1, 2].map(|i| {
+                        u8::try_from((u32::from(p[i]) * a + 255 * (255 - a) + 127) / 255).unwrap()
+                    })
                 })
                 .collect::<Vec<_>>();
             let png = kobo_image::encode_png_rgb(r.width, r.height, &rgb).unwrap();

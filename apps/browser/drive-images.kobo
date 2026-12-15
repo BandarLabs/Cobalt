@@ -3,10 +3,12 @@ tap-id samples
 wait-for Sample pages
 tap-id link-4
 wait-for Native image sample
+tap-id browser-more
 tap-id navigate
 tap-id page-view
 wait-for-id browser-close
 shot native-image-page
+tap-id browser-more
 tap-id navigate
 tap-id links
 expect links on this page

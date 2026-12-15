@@ -1,3 +1,5 @@
+// Pixel probes inspect rectangles already clipped to their test panels.
+#![allow(clippy::cast_sign_loss, clippy::items_after_statements)]
 use super::*;
 use kobo_sdk::{AppRunner, Chrome, DiagnosticSeverity};
 use kobo_ui::TextScale;
@@ -2335,7 +2337,7 @@ fn native_rgb_spans_render_with_installed_typefaces() {
                 },
             }],
             links: Vec::new(),
-            presentation: Default::default(),
+            presentation: kobo_ui::ParagraphPresentation::default(),
             selection: None,
             formulae: Vec::new(),
         }],
@@ -3043,7 +3045,6 @@ fn native_pre_computed_font_treatments_preserve_raw_utf8_whitespace() {
 }
 
 #[test]
-#[ignore = "picture links are not on this base: page_mode.rs says a link drawn inside a picture is not tappable here and the page's text links carry the navigation. Picture regions are a wire change and their own subject; un-ignore with that PR."]
 fn painted_links_open_by_touch_at_every_zoom() {
     for colour in [false, true] {
         for zoom in [75, 100, 150, 200] {
@@ -3076,7 +3077,7 @@ fn painted_links_open_by_touch_at_every_zoom() {
             let region = layout
                 .nodes
                 .iter()
-                .find(|n| matches!(n.kind, kobo_ui::LayoutKind::InlineLink(_)))
+                .find(|n| matches!(n.kind, kobo_ui::LayoutKind::QuietLink(_)))
                 .expect("visible link has a touch target");
             let x = region.rect.x + region.rect.width / 2;
             let y = region.rect.y + region.rect.height / 2;
@@ -3184,7 +3185,6 @@ fn painted_scroll_is_a_real_offset_clamped_to_content_and_keeps_links() {
 }
 
 #[test]
-#[ignore = "picture links are not on this base: page_mode.rs says a link drawn inside a picture is not tappable here and the page's text links carry the navigation. This half comes back with the picture-regions PR; the Back-restores-scroll half is its own test and keeps running."]
 fn only_visible_scrolled_links_open() {
     let mut runner = runner(TextScale::Default);
     runner.app_mut().pictures.set_colour(true);
@@ -3222,7 +3222,7 @@ fn only_visible_scrolled_links_open() {
     let r = layout
         .nodes
         .iter()
-        .find(|n| matches!(n.kind, kobo_ui::LayoutKind::InlineLink(_)))
+        .find(|n| matches!(n.kind, kobo_ui::LayoutKind::QuietLink(_)))
         .unwrap()
         .rect;
     let action = layout
@@ -3272,7 +3272,8 @@ fn scroll_place_returns_on_back() {
 
 #[test]
 fn native_reader_retires_stored_scroll_offsets() {
-    for action in ["native-reader"] {
+    {
+        let action = "native-reader";
         let mut r = runner(TextScale::Default);
         r.app_mut().pictures.set_colour(true);
         r.action(link_to(&r, "Notes on reading"));
@@ -3309,7 +3310,7 @@ fn zoom_controls_live_in_a_deliberate_panel_not_the_browsing_row() {
         .screen(&m)
         .build()
         .layout_with(&m, &Chrome::measuring(true));
-    // No draggable track on this base: the panel's own controls change zoom.
+    assert!(layout.rect_of_action(action_id("zoom-more")).is_some());
     r.action(action_id("zoom-more"));
     assert_eq!(r.app().zoom, 125);
     r.action(action_id("zoom-done"));
@@ -3378,7 +3379,6 @@ fn runtime_back_closes_inline_keyboard_before_leaving_the_document() {
 }
 
 #[test]
-#[ignore = "depends on 633's address slot (e0f533407), which puts a standalone address field in the title slot when the bar is the browser style and the panel is wide enough. The app branch is based on 630 and does not have it. Un-ignore when the app branch rebases onto 633, and run it first: if it still fails there it is a real layout bug, not this dependency."]
 fn pending_navigation_keeps_the_browser_header_and_exposes_stop_in_the_row() {
     let mut r = runner(TextScale::Default);
     r.action(link_to(&r, "example.com"));
@@ -3584,7 +3584,7 @@ fn pending_page_panels_do_not_survive_into_a_failure_screen() {
         r.action(action_id(panel));
         r.task_outcome(task, TaskOutcome::Failed(TaskError::TimedOut));
         assert!(
-            !r.app().zoom_panel && !r.app().browser_menu,
+            !r.app().zoom_panel && !r.app().menu_open,
             "{panel} survived failure"
         );
         assert!(r
@@ -3869,8 +3869,8 @@ fn textarea_defaults_newlines_save_cancel_and_get_submission() {
     let mut runner = runner(TextScale::Default);
     runner.app_mut().retry = Some(Url::parse("https://example.com/").unwrap());
     runner.action(action_id("retry"));
-    runner.task_outcome(pending_task(&runner),TaskOutcome::Completed(br#"<title>Message</title><form action=/send><label for=note>Message</label><textarea id=note name=note>first
-second &amp; last</textarea><textarea disabled name=ignored>no</textarea><input type=submit value=Send></form>"#.to_vec()));
+    runner.task_outcome(pending_task(&runner),TaskOutcome::Completed(br"<title>Message</title><form action=/send><label for=note>Message</label><textarea id=note name=note>first
+second &amp; last</textarea><textarea disabled name=ignored>no</textarea><input type=submit value=Send></form>".to_vec()));
     let loaded = runner.app().loaded.as_ref().unwrap();
     let form = forms::forms(&loaded.document.blocks);
     assert_eq!(form.len(), 1, "textarea-only forms must be retained");
@@ -4153,9 +4153,9 @@ fn live_sheet_reflow_keeps_source_anchor_menu_and_cancelled_request_ownership() 
         })
         .unwrap();
     r.action(action_id("browser-more"));
-    assert!(r.app().browser_menu);
+    assert!(r.app().menu_open);
     r.task_outcome(sheet3, TaskOutcome::Completed(b"p{margin:30px 0}".to_vec()));
-    assert!(r.app().browser_menu);
+    assert!(r.app().menu_open);
     let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
     let expected = p.view.anchor_top(anchor).unwrap().min(p.view.max_scroll());
     assert!(p.scroll_position().abs_diff(expected) <= 2);
@@ -4180,7 +4180,7 @@ fn live_sheets_history_restores_selected_zoom_after_supply() {
         .scroll_places
         .insert("https://style.invalid/page".into(), (150, 120));
     let task = pending_task(&r);
-    let commands=r.task_outcome(task,TaskOutcome::Completed(br#"<!doctype html><title>Styled</title><link rel=stylesheet href=/page.css><h1>Restored</h1><p>one two three</p>"#.to_vec()));
+    let commands=r.task_outcome(task,TaskOutcome::Completed(br"<!doctype html><title>Styled</title><link rel=stylesheet href=/page.css><h1>Restored</h1><p>one two three</p>".to_vec()));
     assert_eq!(r.app().zoom, 150);
     let sheet = commands
         .iter()
@@ -4228,7 +4228,7 @@ fn sixteen_sheet_queue_preserves_order_and_bounds_total_bytes() {
                             credential,
                             ..
                         },
-                } if url.ends_with(".css") => {
+                } if url.to_ascii_lowercase().ends_with(".css") => {
                     assert!(credential.is_none());
                     assert_eq!(*max_bytes, 512 * 1024);
                     Some((*task, url.clone()))
@@ -4270,7 +4270,7 @@ fn textarea_maxlength_stops_insertions_without_truncating_defaults() {
     r.app_mut().retry = Some(Url::parse("https://form.invalid/").unwrap());
     r.action(action_id("retry"));
     let task = pending_task(&r);
-    r.task_outcome(task,TaskOutcome::Completed(br#"<!doctype html><title>Limit</title><form action=/get><textarea name=note maxlength=3>ab</textarea></form>"#.to_vec()));
+    r.task_outcome(task,TaskOutcome::Completed(br"<!doctype html><title>Limit</title><form action=/get><textarea name=note maxlength=3>ab</textarea></form>".to_vec()));
     r.action(action_id("form-0"));
     r.action(action_id("field-0"));
     r.action(action_id("kb.end"));
@@ -4394,6 +4394,11 @@ fn page_publish_identity_cost_probe() {
 }
 
 #[test]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
+    reason = "compare the exact eight-bit pixel conversion"
+)]
 fn identity_picture_transfer_is_byte_exact_rgb_and_grey() {
     let mut r = runner(TextScale::Default);
     r.action(action_id("page-view"));
@@ -4712,7 +4717,7 @@ fn cancelling_download_waits_for_remove_and_ignores_late_data() {
     assert!(!store.shelf.contains_key(&key));
 }
 #[test]
-fn downloaded_bad_epub_remains_saved_after_open_refusal() {
+fn bad_epub_is_rejected_before_publication() {
     let mut store = Store::default();
     let mut r = runner_with(&mut store);
     r.app_mut()
@@ -4732,9 +4737,9 @@ fn downloaded_bad_epub_remains_saved_after_open_refusal() {
     assert!(!r.app().downloads.book.is_open());
     assert!(matches!(
         r.app().downloads.transfer.as_ref().unwrap().phase,
-        downloads::Phase::OpenFailed(_)
+        downloads::Phase::Failed(_)
     ));
-    assert!(store.shelf.contains_key(&key));
+    assert!(!store.shelf.contains_key(&key));
 }
 #[test]
 fn archive_navigation_fetches_official_api_and_keeps_original_address() {
@@ -4782,7 +4787,7 @@ fn download_list_fits_all_text_sizes_and_keeps_local_urls_private() {
         .map(|i| {
             (
                 format!("download-a-very-long-name-of-the-book-{i:016x}.epub"),
-                33554432,
+                33_554_432,
             )
         })
         .collect();
@@ -5305,4 +5310,31 @@ fn choosing_current_page_view_keeps_existing_layout_without_reparse() {
             .scroll_position(),
         top
     );
+}
+
+#[test]
+fn a_handoff_reuses_the_browser_and_an_unavailable_renderer_falls_back_once() {
+    let mut runner = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+    runner.start();
+    runner.store_result(StoreResult::Loaded {
+        key: "chromium".into(),
+        value: Some(format!("{}\n192.168.1.9:9331", "x".repeat(44)).into_bytes()),
+    });
+    let commands = runner.open_url("http://example.org/page#first");
+    let post = pending_task(&runner);
+    assert!(commands.iter().any(|command|matches!(command,kobo_sdk::Command::Spawn { work: Task::Post { url, body, .. }, .. } if url.ends_with("/browser/render") && !body.contains("#first"))));
+    let retry = runner.task_outcome(post, TaskOutcome::Failed(TaskError::TimedOut));
+    assert_eq!(fetches(&retry).len(), 1);
+    assert_eq!(fetches(&retry)[0].1, "https://example.org/page");
+    let direct = pending_task(&runner);
+    runner.task_outcome(post, TaskOutcome::Completed(b"<html>Late</html>".to_vec()));
+    assert_eq!(pending_task(&runner), direct);
+    runner.task_outcome(
+        direct,
+        TaskOutcome::Completed(b"<html><title>Native</title><p>Hello</p></html>".to_vec()),
+    );
+    assert_eq!(title(&runner), "Native");
+    assert_eq!(runner.app().history.entries().len(), 1);
+    runner.open_url("https://example.org/second");
+    assert_eq!(runner.app().pending.as_ref().unwrap().url.path(), "/second");
 }

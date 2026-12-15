@@ -1,4 +1,4 @@
-//! Opt-in painted pages. The native reader remains available on every screen.
+//! Painted pages with a native Reader fallback.
 use crate::page_view::{PageFontAdapter, PageView};
 use kobo_sdk::keyboard::Keyboard;
 use kobo_sdk::{Context, DisplayMetrics, PictureHandle, ScreenBuilder, TilePicture};
@@ -42,15 +42,59 @@ fn frame(
     // The transport row comes from the browser's own chrome, which replaces
     // whatever this screen sets here; setting one as well is a bar silently
     // lost to the other.
-    builder
+    let builder = builder
         .reading(true)
         .page_turns("previous-page", "next-page")
         .page_position(
-            (page + 1).min(u16::MAX as usize) as u16,
-            pages.max(1).min(u16::MAX as usize) as u16,
+            u16::try_from(page.saturating_add(1)).unwrap_or(u16::MAX),
+            u16::try_from(pages.max(1)).unwrap_or(u16::MAX),
         )
         .field("edit-address", address, "Search or enter address")
-        .unframed_picture(TilePicture::new(HANDLE, width, height), 500)
+        .field_kind(kobo_sdk::FieldKind::Address);
+    let picture = TilePicture::new(HANDLE, width, height);
+    if width > 1 && !typing {
+        builder.full_bleed_picture(picture, 500)
+    } else {
+        builder.unframed_picture(picture, 500)
+    }
+}
+
+// A page border or a solid banner can survive a bad CSS layout while
+// every word and image ends up off screen. Check the existing first raster
+// for detail within rows before replacing the readable document.
+fn has_page_detail(rgb: &[u8], width: u32) -> bool {
+    let row_bytes = width as usize * 3;
+    if row_bytes < 24 {
+        return true;
+    }
+    rgb.chunks_exact(row_bytes)
+        .filter(|row| {
+            row.chunks_exact(3)
+                .zip(row[3..].chunks_exact(3))
+                .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 8))
+                .take(5)
+                .count()
+                >= 5
+        })
+        .take(4)
+        .count()
+        >= 4
+}
+
+#[test]
+fn a_border_and_banner_alone_do_not_make_a_readable_screen() {
+    let mut pixels = vec![255; 30 * 30 * 3];
+    pixels[..270].fill(80);
+    for row in pixels.chunks_exact_mut(90) {
+        row[..3].fill(0);
+        row[87..].fill(0);
+    }
+    assert!(!has_page_detail(&pixels, 30));
+    for row in pixels.chunks_exact_mut(90).skip(10).take(6) {
+        row[12..21].fill(0);
+        row[30..39].fill(0);
+    }
+    assert!(has_page_detail(&pixels, 30));
 }
 
 impl PageMode {
@@ -69,7 +113,7 @@ impl PageMode {
 
     /// CSS pixel width the painter uses at `zoom`; the sheet census must be evaluated at exactly this width.
     pub(crate) fn css_width(metrics: &DisplayMetrics, zoom: u16) -> Option<u32> {
-        let room_width = u32::try_from(metrics.width - 2 * metrics.screen_margin()).ok()?;
+        let room_width = u32::try_from(metrics.width).ok()?;
         (zoom != 0).then(|| room_width * 100 / u32::from(zoom) / 2)
     }
 
@@ -149,22 +193,36 @@ impl PageMode {
         let height = u32::try_from(metrics.height).ok()?;
         // Measure actual chrome, never subtract remembered toolbar dimensions.
         let placeholder = crate::browser_chrome::toolbar(
-            frame(title, width, height, 0, 1, "", false),
+            frame(title, width, height, 0, 2, "", false),
             zoom,
             false,
         )
         .build();
-        let (_, room_height) = kobo_web_layout::picture_box(&placeholder, metrics, HANDLE)?;
-        let room_width = u32::try_from(metrics.width - 2 * metrics.screen_margin()).ok()?;
-        // Refuse before raster allocation when even RGB cannot fit the wire budget.
-        if u64::from(room_width) * u64::from(room_height) * 3 > kobo_sdk::MAX_PICTURE_BYTES as u64 {
+        // Full bleed removes horizontal margins, but the last line and its
+        // links must remain above the page indicator and transport controls.
+        let layout = placeholder.layout_with(metrics, &kobo_ui::Chrome::measuring(true));
+        let picture = layout
+            .nodes
+            .iter()
+            .find(|node| matches!(node.kind, kobo_ui::LayoutKind::Picture(HANDLE)))?
+            .rect;
+        let room_height = u32::try_from(
+            picture
+                .height
+                .min(layout.content.y + layout.content.height - picture.y),
+        )
+        .ok()?;
+        let room_width = u32::try_from(metrics.width).ok()?;
+        // Match the two-device-pixel text grid and bound the temporary RGB raster.
+        let room_height = room_height & !1;
+        if u64::from(room_width) * u64::from(room_height) > 3 * 1024 * 1024 {
             return None;
         }
         #[cfg(debug_assertions)]
         let profile_start = std::time::Instant::now();
         let face = PageFontAdapter::bundled()?;
         let mono = PageFontAdapter::monospace()?;
-        let view = PageView::paint_with_resources(
+        let mut view = PageView::paint_with_resources(
             bytes,
             sheets,
             external,
@@ -180,6 +238,7 @@ impl PageMode {
         if std::env::var_os("KOBO_SIM_FONT_PHASE").is_some() {
             eprintln!("page-font-paint-us={}", profile_start.elapsed().as_micros());
         }
+        view.faces = Some([face, mono]);
         if view.falls_back_to_reader() {
             return None;
         }
@@ -244,8 +303,9 @@ impl PageMode {
     pub(crate) fn scroll(&mut self, amount: i32) {
         self.reading_anchor = None;
         let delta = i64::from(amount) * i64::from(self.view.viewport_height()) / 100;
-        let top =
-            (i64::from(self.top()) + delta).clamp(0, i64::from(self.view.max_scroll())) as u32;
+        let top = u32::try_from(i64::from(self.top()) + delta)
+            .unwrap_or(if delta < 0 { 0 } else { u32::MAX })
+            .min(self.view.max_scroll());
         self.scroll_top = Some(top);
         self.page = self.view.page_at(top);
     }
@@ -282,10 +342,20 @@ impl PageMode {
     ) -> ScreenBuilder {
         let (width, _) = self.viewport;
         let height = self.visible_height(keyboard);
-        // No picture regions on this base: a link drawn inside a picture is not
-        // tappable here, and the page's text links carry the navigation. See
-        // `page_view::picture_links`.
-        let _ = &resolve;
+        let regions = if self.scroll_top.is_some() {
+            self.view
+                .window_links(self.top(), self.bottom(), width, height, self.viewport.1)
+        } else {
+            self.view
+                .picture_links(self.page, width, height, self.viewport.1)
+        };
+        let links: Vec<_> = regions
+            .into_iter()
+            .filter_map(|(mut region, index)| {
+                region.action = resolve(index)?;
+                Some(region)
+            })
+            .collect();
         let screen = frame(
             title,
             width,
@@ -295,9 +365,13 @@ impl PageMode {
             address,
             keyboard.is_some(),
         );
-        screen
+        screen.picture_links(links)
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "luminance weights sum to 256 before the eight-bit shift"
+    )]
     pub(crate) fn publish(
         &self,
         context: &mut Context,
@@ -312,11 +386,16 @@ impl PageMode {
         // picture is then drawn a row short, and what it does draw is a
         // byte-for-byte copy rather than a resampled one.
         let height = self.visible_height(keyboard).min(source_height);
+        let colour = colour
+            && u64::from(width) * u64::from(height) * 3 <= kobo_sdk::MAX_PICTURE_BYTES as u64;
         let source = if self.scroll_top.is_some() {
             self.view.raster_window_rgb(self.top(), self.bottom())
         } else {
             self.view.raster_page_rgb(self.page)
         };
+        if self.top() == 0 && keyboard.is_none() && !has_page_detail(&source, source_width) {
+            return false;
+        }
         // Exact-width transfer is what happens at 100% zoom, and it is a
         // copy: the raster already has the pixel grid the panel wants, and
         // resampling it would only blur the text. A picture shorter than the
@@ -387,20 +466,48 @@ impl PageMode {
     }
 }
 
-pub(crate) fn retain_source(bytes: &[u8]) -> Option<Vec<u8>> {
-    (bytes.len() <= 8 * 1024 * 1024).then(|| bytes.to_vec())
+/// The styled path builds a second tree and measures the entire column on
+/// every resource pass. Keep long documents on the incremental reader path.
+pub(crate) fn retain_source(
+    bytes: &[u8],
+    document: &kobo_web_document::Document,
+) -> Option<Vec<u8>> {
+    use kobo_web_document::Warning;
+    let clipped = document.warnings.iter().any(|warning| {
+        matches!(
+            warning,
+            Warning::InputTruncated
+                | Warning::TooManyNodes
+                | Warning::TextTruncated
+                | Warning::TooManyBlocks
+                | Warning::TooManyLinks
+        )
+    });
+    (bytes.len() <= 512 * 1024 && document.links.len() < 2000 && !clipped).then(|| bytes.to_vec())
+}
+
+#[test]
+fn reading_a_large_or_truncated_document_never_retains_a_second_layout() {
+    let mut doc = kobo_web_document::Document::default();
+    assert!(retain_source(b"<p>Page</p>", &doc).is_some());
+    assert!(retain_source(&vec![0; 512 * 1024 + 1], &doc).is_none());
+    doc.warnings.push(kobo_web_document::Warning::TooManyLinks);
+    assert!(retain_source(b"clipped", &doc).is_none());
 }
 
 /// Pixel-centred bilinear reconstruction. Identity sampling remains byte exact.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "interpolation is a weighted average of bytes"
+)]
 fn sample_rgb(source: &[u8], sw: u32, sh: u32, x: u32, y: u32, dw: u32, dh: u32) -> [u8; 3] {
     fn axis(at: u32, source: u32, dest: u32) -> (usize, usize, u64) {
-        let position =
-            (((u64::from(at) * 2 + 1) * u64::from(source) * 256 / u64::from(dest)) as i64 - 256)
-                .max(0) as u64;
+        let position = ((u64::from(at) * 2 + 1) * u64::from(source) * 256 / u64::from(dest))
+            .saturating_sub(256);
         let left = (position / 512).min(u64::from(source - 1));
         (
-            left as usize,
-            (left + 1).min(u64::from(source - 1)) as usize,
+            usize::try_from(left).expect("bounded by source"),
+            usize::try_from((left + 1).min(u64::from(source - 1))).expect("bounded by source"),
             position % 512,
         )
     }

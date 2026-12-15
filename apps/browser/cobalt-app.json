@@ -3,9 +3,9 @@
   "display_name": "Browse",
   "short_label": "Browse",
   "summary": "Read web pages as pages you turn.",
-  "page_description": "A reader's browser: web pages set as pages that turn, with links you tap, a list of every link on the page, and an address field that also searches. No JavaScript. Pictures are drawn when the page gives their size, in colour on a colour reader. Pages you have read open again without Wi-Fi.",
+  "page_description": "Open links from Cobalt apps, search the web and turn through articles. Switch between Reader and Page view, fill in simple forms, or save a book. A paired computer can load JavaScript pages and send a static copy.",
   "version": "0.1.0",
-  "release_notes": "Open web pages over the network: tap a link or use Go to for an address or a search. Pages that fail say why and offer Try again. Long pages show their first screen at once, and pictures on the screen you are reading are fetched and drawn.",
+  "release_notes": "Browse opens web links and saves EPUB, PDF, TXT, PNG and JPEG downloads to Books. Use More for links and forms, and Zoom to change the page size.",
   "glyph": "reader",
   "capabilities": [
     "network"

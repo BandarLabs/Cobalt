@@ -49,6 +49,10 @@ impl InlineField {
         &self.text
     }
 
+    pub(crate) const fn caret(&self) -> usize {
+        self.caret
+    }
+
     pub(crate) const fn keyboard(&self) -> &Keyboard {
         &self.keys
     }

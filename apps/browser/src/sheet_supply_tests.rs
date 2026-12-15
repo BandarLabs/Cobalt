@@ -5,6 +5,7 @@ use crate::css_stage::CssStage;
 use crate::sheet_supply::{Outcome, Why};
 use kobo_sdk::{AppRunner, Command};
 use kobo_ui::TextScale;
+use std::fmt::Write as _;
 
 const METRICS: DisplayMetrics = DisplayMetrics {
     width: 600,
@@ -45,7 +46,7 @@ fn arrive(runner: &mut AppRunner<Browser>, html: &[u8]) -> Vec<Command> {
     runner.task_outcome(task, TaskOutcome::Completed(html.to_vec()))
 }
 
-/// (task, url, max_bytes, headers, credential-free) for each spawned fetch.
+/// (task, url, `max_bytes`, headers, credential-free) for each spawned fetch.
 fn spawned(commands: &[Command]) -> Vec<(TaskId, String, u32, Vec<Header>)> {
     commands
         .iter()
@@ -95,11 +96,8 @@ fn census(html: &[u8]) -> kobo_web_document::style_tree::HostSheetLinks {
     )
 }
 
-fn started() -> (
-    Context,
-    crate::sheet_supply::SheetSupply,
-    Vec<(TaskId, String, u32, Vec<Header>)>,
-) {
+type Fetch = (TaskId, String, u32, Vec<Header>);
+fn started() -> (Context, crate::sheet_supply::SheetSupply, Vec<Fetch>) {
     let runner = rig(true);
     let mut context = runner.context();
     let mut supply = crate::sheet_supply::SheetSupply::default();
@@ -108,6 +106,10 @@ fn started() -> (
     (context, supply, fetched)
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tests pass temporary task outcomes"
+)]
 fn done(
     supply: &mut crate::sheet_supply::SheetSupply,
     context: &mut Context,
@@ -361,7 +363,7 @@ fn real_seam_spawns(enabled: bool, html: &[u8]) -> (usize, Option<Outcome>, bool
 }
 
 /// REGRESSION (found in review of fl74c): a page whose admission is Refused never starts sheet traffic.
-/// `<link>` is HeadAffectingContent today, so every stylesheet-link page is in this class.
+/// `<link>` is `HeadAffectingContent` today, so every stylesheet-link page is in this class.
 #[test]
 fn a_refused_page_never_starts_sheet_traffic() {
     let (spawns, supply, refused) = real_seam_spawns(true, &page(TWO));
@@ -414,9 +416,10 @@ fn explicit_budget_refuses_seventeenth_sheet_before_traffic() {
     let runner = rig(true);
     let mut c = runner.context();
     let mut supply = crate::sheet_supply::SheetSupply::default();
-    let links = (0..17)
-        .map(|i| format!("<link rel=stylesheet href=/{i}.css>"))
-        .collect::<String>();
+    let mut links = String::new();
+    for i in 0..17 {
+        write!(links, "<link rel=stylesheet href=/{i}.css>").unwrap();
+    }
     supply.begin_with_budget(
         &mut c,
         &census(&page(&links)),

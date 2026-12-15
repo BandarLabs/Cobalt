@@ -1,6 +1,6 @@
 //! Page view: the basic painter's output as paged, device-scale screens.
 //!
-//! The semantic reader stays the default presentation. A Page view paints
+//! Page view paints
 //! the arriving page through `basic_page`, cuts the painted column into
 //! screens at line boundaries, and rasters one screen at a time at the
 //! panel's scale, so a 300 ppi panel gets text at reading size instead of
@@ -49,6 +49,13 @@ pub(crate) struct PageFontAdapter {
     session: std::rc::Rc<PageFontSession>,
 }
 
+// Reflows overlap while a sheet or image replaces the previous layout.
+// Share the live faces, but let them go with the last tab using them.
+thread_local! {
+    static PAGE_FACES: std::cell::RefCell<std::rc::Weak<PageFontSession>> = const {
+        std::cell::RefCell::new(std::rc::Weak::new())
+    };
+}
 thread_local! { static OPTIONAL_FONT:std::cell::RefCell<Option<Vec<u8>>>=const {std::cell::RefCell::new(None)}; }
 pub(crate) fn install_optional_font(bytes: Vec<u8>) -> bool {
     let Some(mut test) = PageFontSession::bundled().ok() else {
@@ -57,6 +64,7 @@ pub(crate) fn install_optional_font(bytes: Vec<u8>) -> bool {
     if !test.add_optional_fallback_bytes(bytes.clone()) {
         return false;
     }
+    PAGE_FACES.with(|slot| *slot.borrow_mut() = std::rc::Weak::new());
     OPTIONAL_FONT.with(|slot| *slot.borrow_mut() = Some(bytes));
     true
 }
@@ -64,6 +72,9 @@ impl PageFontAdapter {
     /// The bundled licensed faces (Atkinson regular and bold). Complex
     /// scripts need a fallback face added on the session first.
     pub(crate) fn bundled() -> Option<Self> {
+        if let Some(session) = PAGE_FACES.with(|slot| slot.borrow().upgrade()) {
+            return Some(Self { session });
+        }
         let mut session = PageFontSession::bundled().ok()?;
         let path = std::env::var_os("KOBO_PAGE_CJK_FONT").map_or_else(
             || std::path::PathBuf::from("/mnt/onboard/.adds/cobalt/data/browser/cjk.ttf"),
@@ -74,9 +85,9 @@ impl PageFontAdapter {
         } else {
             session.add_optional_fallback_file(&path);
         }
-        Some(Self {
-            session: std::rc::Rc::new(session),
-        })
+        let session = std::rc::Rc::new(session);
+        PAGE_FACES.with(|slot| *slot.borrow_mut() = std::rc::Rc::downgrade(&session));
+        Some(Self { session })
     }
 
     fn load_monospace() -> Option<std::rc::Rc<PageFontSession>> {
@@ -124,6 +135,10 @@ impl PageFontAdapter {
 }
 
 impl FontProvider for PageFontAdapter {
+    fn retain_page_text(&self) -> bool {
+        true
+    }
+
     fn page_advance(&self, character: char, size: u32, bold: bool, italic: bool) -> Option<u32> {
         self.session.advance(character, size, bold, italic)
     }
@@ -207,6 +222,7 @@ impl FontProvider for PageFontAdapter {
 
 /// A painted page, laid out once and rastered per screen.
 pub(crate) struct PageView {
+    pub(crate) faces: Option<[PageFontAdapter; 2]>,
     commands: Vec<Command>,
     stats: PartialStats,
     images: std::collections::BTreeMap<usize, (Rgb, Option<kobo_image::Picture>)>,
@@ -373,6 +389,10 @@ impl PageView {
     }
 
     /// Like [`Self::paint_with_sheets`], with fetched external image bodies keyed by authored `src`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the three typefaces and viewport are independent resources"
+    )]
     pub(crate) fn paint_with_resources<F: FontProvider>(
         bytes: &[u8],
         sheets: &[Vec<u8>],
@@ -444,6 +464,7 @@ impl PageView {
         let bg_bitmaps = crate::page_images::bg_bitmaps(&tree, &commands, external, &mut stats);
         let (links, targets) = link_targets(&tree, &mut commands);
         Ok(Self {
+            faces: None,
             commands,
             stats,
             images,
@@ -500,6 +521,17 @@ impl PageView {
     /// intake itself was cut short, or too much of the page never painted.
     pub(crate) fn falls_back_to_reader(&self) -> bool {
         falls_back(&self.stats)
+            || text_overlaps(&self.commands, self.css_width, self.page_height_css)
+            || (self.images.values().all(|(_, picture)| picture.is_none())
+                && self.bg_bitmaps.is_empty()
+                && !self.commands.iter().any(|cmd| {
+                    matches!(cmd,
+                    Command::GlyphRun { bounds, .. } if bounds.height >= 6
+                        && i64::from(bounds.x) < i64::from(self.css_width)
+                        && i64::from(bounds.y) < i64::from(self.page_height_css)
+                        && i64::from(bounds.x) + i64::from(bounds.width) > 0
+                        && i64::from(bounds.y) + i64::from(bounds.height) > 0)
+                }))
     }
 
     /// Rasters one screen as greyscale, one byte per device pixel, white
@@ -578,6 +610,10 @@ impl PageView {
             .partition_point(|cut| *cut <= top)
             .saturating_sub(1)
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "all display commands share one clip stack"
+    )]
     pub(crate) fn raster_window_rgb(&self, top: u32, bottom: u32) -> Vec<u8> {
         let (width, height) = self.screen_device_px();
         let mut buffer = vec![255u8; width as usize * height as usize * 3];
@@ -643,6 +679,7 @@ impl PageView {
                 Command::GlyphRun {
                     bounds,
                     coverage,
+                    text,
                     color,
                     source,
                     ..
@@ -659,6 +696,22 @@ impl PageView {
                     let Some(bounds) = shift(bounds, top, bottom) else {
                         continue;
                     };
+                    if let (Some(faces), Some(run)) = (&self.faces, text) {
+                        let face = &faces[usize::from(run.monospace)];
+                        if paint_device_text(
+                            &mut buffer,
+                            width,
+                            height,
+                            &bounds,
+                            run,
+                            self.scale,
+                            *color,
+                            &clips,
+                            face,
+                        ) {
+                            continue;
+                        }
+                    }
                     paint_glyphs(
                         &mut buffer,
                         width,
@@ -724,33 +777,76 @@ impl PageView {
         }
     }
 
-    /// Regions of a picture that a tap should follow.
-    ///
-    /// Empty on this base. A picture on a page is uploaded to the runtime as
-    /// pixels, so a link inside it is only tappable if the screen carries the
-    /// regions beside the picture, and that is a protocol field this base does
-    /// not have. The page's text links still work; a link that is drawn inside
-    /// a picture does not.
+    /// Visible link regions in source pixels of the uploaded picture. Clip
+    /// before scaling, matching the raster crop and keyboard preview exactly.
     pub(crate) fn picture_links(
         &self,
-        _page: usize,
-        _width: u32,
-        _height: u32,
-        _full_height: u32,
-    ) -> Vec<(u32, u32, u32, u32, usize)> {
-        Vec::new()
+        page: usize,
+        width: u32,
+        height: u32,
+        full_height: u32,
+    ) -> Vec<(kobo_sdk::PictureLink, usize)> {
+        self.window_links(
+            self.page_top(page),
+            self.page_bottom(page),
+            width,
+            height,
+            full_height,
+        )
     }
-
-    /// The same, for the window a scrolled page is showing.
     pub(crate) fn window_links(
         &self,
-        _top: u32,
-        _bottom: u32,
-        _width: u32,
-        _height: u32,
-        _full_height: u32,
-    ) -> Vec<(u32, u32, u32, u32, usize)> {
-        Vec::new()
+        top: u32,
+        bottom: u32,
+        width: u32,
+        height: u32,
+        full_height: u32,
+    ) -> Vec<(kobo_sdk::PictureLink, usize)> {
+        let (sw, sh) = self.screen_device_px();
+        let sx = |n: i64| {
+            u32::try_from(
+                u64::try_from(n.max(0))
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(u64::from(self.scale))
+                    .saturating_mul(u64::from(width))
+                    / u64::from(sw.max(1)),
+            )
+            .unwrap_or(u32::MAX)
+        };
+        let sy = |n: i64| {
+            u32::try_from(
+                u64::try_from(n.max(0))
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(u64::from(self.scale))
+                    .saturating_mul(u64::from(full_height))
+                    / u64::from(sh.max(1)),
+            )
+            .unwrap_or(u32::MAX)
+        };
+        self.targets
+            .iter()
+            .filter_map(|(r, index)| {
+                let x0 = sx(i64::from(r.x).max(0)).min(width);
+                let x1 = sx((i64::from(r.x) + i64::from(r.width)).min(i64::from(self.css_width)))
+                    .min(width);
+                let y0 = sy(i64::from(r.y).max(i64::from(top)) - i64::from(top)).min(height);
+                let y1 = sy(
+                    (i64::from(r.y) + i64::from(r.height)).min(i64::from(bottom)) - i64::from(top),
+                )
+                .min(height);
+                (x1 > x0 && y1 > y0).then_some((
+                    kobo_sdk::PictureLink {
+                        action: kobo_sdk::ActionId(0),
+                        x: x0,
+                        y: y0,
+                        width: x1.saturating_sub(x0),
+                        height: y1.saturating_sub(y0),
+                    },
+                    *index,
+                ))
+            })
+            .take(kobo_sdk::MAX_PICTURE_LINKS)
+            .collect()
     }
 
     /// Link actions with visible geometry on this screen, in paint order.
@@ -820,6 +916,49 @@ fn link_targets(tree: &StyleTree, commands: &mut [Command]) -> (Vec<String>, Vec
         }
     }
     (links, targets)
+}
+
+/// An unresolved absolute position can stack a search field on a logo or
+/// another menu. Only reject a real collision in the first viewport. Ignore
+/// small bearing overhangs and bound the work on dense pages.
+fn text_overlaps(commands: &[Command], width: u32, height: u32) -> bool {
+    let visible = commands.iter().filter_map(|command| {
+        let Command::GlyphRun { bounds, .. } = command else {
+            return None;
+        };
+        let x = i64::from(bounds.x);
+        let y = i64::from(bounds.y);
+        let right = (x + i64::from(bounds.width)).min(i64::from(width));
+        let bottom = (y + i64::from(bounds.height)).min(i64::from(height));
+        let (left, top) = (x.max(0), y.max(0));
+        (right - left >= 8 && bottom - top >= 6).then_some((left, top, right, bottom))
+    });
+    let mut seen = Vec::new();
+    // Over-constrained columns can break a heading into a vertical stack
+    // of one- and two-letter lines. Let Reader reflow these instead.
+    let mut narrow = std::collections::BTreeMap::new();
+    for (x, y, right, bottom) in visible.take(128) {
+        if bottom - y >= 17 && right - x <= 3 * (bottom - y) && width >= 320 {
+            let lines = narrow
+                .entry(x)
+                .or_insert_with(std::collections::BTreeSet::new);
+            lines.insert(y);
+            if lines.len() >= 6 {
+                return true;
+            }
+        }
+        for &(l, t, r, b) in &seen {
+            let shared_width = right.min(r) - x.max(l);
+            let shared_height = bottom.min(b) - y.max(t);
+            if 2 * shared_width >= (right - x).min(r - l)
+                && 2 * shared_height >= (bottom - y).min(b - t)
+            {
+                return true;
+            }
+        }
+        seen.push((x, y, right, bottom));
+    }
+    false
 }
 
 /// The fallback decision on a census alone, so the app can ask before it
@@ -1027,8 +1166,66 @@ fn paint_image(
     }
 }
 
-/// Reconstructs CSS coverage masks with bilinear filtering, not repeated square
-/// pixels. Native-resolution masks remain a separate typography improvement.
+/// Keep line breaks and hit boxes in CSS pixels. Only the visible line's
+/// glyphs are shaped at panel resolution, so a long document never holds
+/// an entire second set of enlarged masks.
+#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "both loops intersect the glyph with the unsigned viewport before indexing"
+)]
+fn paint_device_text(
+    buffer: &mut [u8],
+    width: u32,
+    height: u32,
+    bounds: &Rect,
+    run: &kobo_web_document::display_list::TextRun,
+    scale: u32,
+    color: Rgb,
+    clips: &[Rect],
+    face: &PageFontAdapter,
+) -> bool {
+    let Some((left, top, right, bottom)) = clip_bounds(clips, scale, width, height) else {
+        return true;
+    };
+    let Some(size) = run.size.checked_mul(scale) else {
+        return false;
+    };
+    let Some(clusters) = face.session.shape(&run.text, size, run.bold, run.italic) else {
+        return false;
+    };
+    let pen = |byte| {
+        run.pens
+            .binary_search_by_key(&byte, |entry| entry.0)
+            .ok()
+            .map(|index| run.pens[index].1)
+    };
+    // Decide whether the whole run is usable before drawing the first glyph.
+    if clusters
+        .iter()
+        .any(|c| c.glyph.missing || pen(c.start).is_none())
+    {
+        return false;
+    }
+    let step = i64::from(scale);
+    let baseline = (i64::from(bounds.y) + i64::from(run.baseline)) * step;
+    for cluster in clusters {
+        let glyph = cluster.glyph;
+        let x = (i64::from(bounds.x) + i64::from(pen(cluster.start).unwrap_or_default())) * step
+            + i64::from(glyph.left);
+        let y = baseline + i64::from(glyph.top);
+        for row in top.max(y)..bottom.min(y + i64::from(glyph.height)) {
+            for col in left.max(x)..right.min(x + i64::from(glyph.width)) {
+                let pixel = (row as usize * width as usize + col as usize) * 3;
+                let mask = (row - y) as usize * glyph.width as usize + (col - x) as usize;
+                blend(&mut buffer[pixel..pixel + 3], color, glyph.coverage[mask]);
+            }
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_glyphs(
     buffer: &mut [u8],
@@ -1067,7 +1264,13 @@ fn paint_glyphs(
             let Ok(col) = usize::try_from(x) else {
                 continue;
             };
-            let a = sample_coverage(coverage, mask_w as usize, mask_h as usize, mask_x, mask_y);
+            let a = sample_coverage(
+                coverage,
+                bounds.width as usize,
+                bounds.height as usize,
+                mask_x,
+                mask_y,
+            );
             let at = (row * width as usize + col) * 3;
             blend(&mut buffer[at..at + 3], color, a);
         }
@@ -1077,18 +1280,22 @@ fn paint_glyphs(
 fn sample_coverage(mask: &[u8], width: usize, height: usize, x: i64, y: i64) -> u8 {
     let x0 = x.div_euclid(256);
     let y0 = y.div_euclid(256);
-    let fx = x.rem_euclid(256) as u32;
-    let fy = y.rem_euclid(256) as u32;
+    let fx = u32::from(x.to_le_bytes()[0]);
+    let fy = u32::from(y.to_le_bytes()[0]);
     let at = |x: i64, y: i64| -> u32 {
-        if x < 0 || y < 0 || x >= width as i64 || y >= height as i64 {
+        let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
+            return 0;
+        };
+        if x >= width || y >= height {
             0
         } else {
-            u32::from(mask[y as usize * width + x as usize])
+            u32::from(mask[y * width + x])
         }
     };
     let top = at(x0, y0) * (256 - fx) + at(x0 + 1, y0) * fx;
     let bottom = at(x0, y0 + 1) * (256 - fx) + at(x0 + 1, y0 + 1) * fx;
-    ((top * (256 - fy) + bottom * fy + 32768) / 65536) as u8
+    u8::try_from((top * (256 - fy) + bottom * fy + 32768) / 65536)
+        .expect("weighted average of bytes")
 }
 
 /// Tap targets over a painted column, in CSS px.
@@ -1166,6 +1373,7 @@ mod tests {
 
     fn glyph_line(y: i32, h: u32) -> Command {
         Command::GlyphRun {
+            text: None,
             bounds: Rect {
                 x: 0,
                 y,
@@ -1186,6 +1394,19 @@ mod tests {
                 text_range: None,
             },
         }
+    }
+
+    #[test]
+    fn overlapping_menu_text_is_distinct_from_adjacent_lines() {
+        let check = |y| text_overlaps(&[glyph_line(6, 15), glyph_line(y, 12)], 536, 524);
+        assert!(check(10));
+        assert!(!check(20));
+        assert!(!check(600));
+        assert!(!text_overlaps(
+            &[glyph_line(-30, 15), glyph_line(-30, 12)],
+            536,
+            524
+        ));
     }
 
     #[test]
@@ -1219,10 +1440,11 @@ mod tests {
         let commands = vec![fill(0, 0, 100, 200, None), glyph_line(80, 30)];
         assert_eq!(paginate(&commands, 200, 100), vec![0, 80, 180]);
         let view = PageView {
+            faces: None,
             commands,
             stats: PartialStats::default(),
-            images: Default::default(),
-            bg_bitmaps: Default::default(),
+            images: std::collections::BTreeMap::default(),
+            bg_bitmaps: std::collections::BTreeMap::default(),
             links: vec![],
             targets: vec![],
             content_height: 200,
@@ -1239,10 +1461,11 @@ mod tests {
     #[test]
     fn raster_scales_fills_and_upsizes_the_screen() {
         let view = PageView {
+            faces: None,
             commands: vec![fill(5, 5, 10, 10, None)],
             stats: PartialStats::default(),
-            images: Default::default(),
-            bg_bitmaps: Default::default(),
+            images: std::collections::BTreeMap::default(),
+            bg_bitmaps: std::collections::BTreeMap::default(),
             links: Vec::new(),
             targets: Vec::new(),
             content_height: 100,
@@ -1266,10 +1489,11 @@ mod tests {
     #[test]
     fn raster_translates_the_second_screen() {
         let view = PageView {
+            faces: None,
             commands: vec![fill(0, 60, 20, 10, None)],
             stats: PartialStats::default(),
-            images: Default::default(),
-            bg_bitmaps: Default::default(),
+            images: std::collections::BTreeMap::default(),
+            bg_bitmaps: std::collections::BTreeMap::default(),
             links: Vec::new(),
             targets: Vec::new(),
             content_height: 100,
@@ -1290,10 +1514,11 @@ mod tests {
         assert_eq!(luma(255, 255, 255), 255);
         assert_eq!(luma(0, 0, 0), 0);
         let grey = PageView {
+            faces: None,
             commands: vec![fill(0, 0, 4, 4, None)],
             stats: PartialStats::default(),
-            images: Default::default(),
-            bg_bitmaps: Default::default(),
+            images: std::collections::BTreeMap::default(),
+            bg_bitmaps: std::collections::BTreeMap::default(),
             links: Vec::new(),
             targets: Vec::new(),
             content_height: 10,
@@ -1425,7 +1650,7 @@ mod tests {
     #[test]
     fn authored_colour_survives_regular_bold_italic_code_links_and_backgrounds() {
         let face = PageFontAdapter::bundled().unwrap();
-        let html=br#"<!doctype html><style>body{margin:0;font-size:16px}p{margin:0;color:#cc2040}strong{color:#2070c0}em{color:#208040}code{color:#8040c0}a{color:#d07010}div{background-color:#20c0d0;width:80px;height:12px}</style><p>Regular</p><p><strong>Bold</strong></p><p><em>Italic</em></p><p><code>Code</code></p><p><a href='/target'>Link</a></p><div></div>"#;
+        let html=br"<!doctype html><style>body{margin:0;font-size:16px}p{margin:0;color:#cc2040}strong{color:#2070c0}em{color:#208040}code{color:#8040c0}a{color:#d07010}div{background-color:#20c0d0;width:80px;height:12px}</style><p>Regular</p><p><strong>Bold</strong></p><p><em>Italic</em></p><p><code>Code</code></p><p><a href='/target'>Link</a></p><div></div>";
         let view = PageView::paint(html, 200, 200, 1, &face, &face, &face).unwrap();
         let rgb = view.raster_page_rgb(0);
         for colour in [
@@ -1467,7 +1692,7 @@ mod tests {
     #[test]
     fn unsupported_native_image_is_counted_without_black_marker() {
         let face = PageFontAdapter::bundled().unwrap();
-        let html = br#"<!doctype html><style>body{margin:0}</style><img src='data:image/svg+xml;base64,PHN2Zy8+' width=20 height=20>"#;
+        let html = br"<!doctype html><style>body{margin:0}</style><img src='data:image/svg+xml;base64,PHN2Zy8+' width=20 height=20>";
         let view = PageView::paint(html, 100, 80, 1, &face, &face, &face).unwrap();
         assert_eq!(view.stats.skips.get("native-image-unavailable"), Some(&1));
         assert!(view
@@ -1676,7 +1901,7 @@ mod tests {
                 .count(),
             1
         );
-        let html = br#"<!doctype html><img src='data:image/jpeg;base64,AQID' width=20 height=20 alt='Fallback'>"#;
+        let html = br"<!doctype html><img src='data:image/jpeg;base64,AQID' width=20 height=20 alt='Fallback'>";
         let view = PageView::paint(html, 100, 80, 1, &face, &face, &face).unwrap();
         assert_eq!(view.stats.skips.get("native-image-unavailable"), Some(&1));
         assert!(view.images.values().all(|(_, image)| image.is_none()));
@@ -1725,7 +1950,12 @@ mod tests {
         let face = PageFontAdapter::bundled().unwrap();
         for (w, h, count, good, bad) in [(800, 800, 2, 1, 1), (1025, 1024, 1, 0, 1)] {
             let pixels = vec![160; w * h * 3];
-            let png = kobo_image::encode_png_rgb(w as u32, h as u32, &pixels).unwrap();
+            let png = kobo_image::encode_png_rgb(
+                u32::try_from(w).unwrap(),
+                u32::try_from(h).unwrap(),
+                &pixels,
+            )
+            .unwrap();
             let uri = format!("data:image/png;base64,{}", test_base64(&png));
             let image = format!("<img src='{uri}' width=20 height=20>");
             let html = format!(
@@ -1764,7 +1994,7 @@ mod tests {
         let h = rgb.len() / 3 / w as usize;
         std::fs::write(
             "/tmp/bgproof.png",
-            kobo_image::encode_png_rgb(w, h as u32, &rgb).unwrap(),
+            kobo_image::encode_png_rgb(w, u32::try_from(h).unwrap(), &rgb).unwrap(),
         )
         .unwrap();
         assert!(rgb.chunks_exact(3).any(|p| p == [0, 100, 0]));
@@ -1783,7 +2013,7 @@ mod tests {
                 image::ImageFormat::Png,
             )
             .unwrap();
-        let html=br##"<style>body{margin:0}div{width:30px;height:30px;background-color:#0000ff;background-repeat:no-repeat}.a{background-image:url('/icon.svg')}.b{background-image:url('/alpha.png')}</style><div class=a></div><div class=b></div>"##;
+        let html=br"<style>body{margin:0}div{width:30px;height:30px;background-color:#0000ff;background-repeat:no-repeat}.a{background-image:url('/icon.svg')}.b{background-image:url('/alpha.png')}</style><div class=a></div><div class=b></div>";
         let mut external = crate::page_images::External::new();
         external.insert("/icon.svg".into(), svg.to_vec());
         external.insert("/alpha.png".into(), data);
@@ -1935,9 +2165,10 @@ mod picture_region_tests {
     #[test]
     fn page_cuts_scale_and_keyboard_crop_keep_links_on_visible_pixels() {
         let view = PageView {
+            faces: None,
             commands: Vec::new(),
-            images: Default::default(),
-            bg_bitmaps: Default::default(),
+            images: std::collections::BTreeMap::default(),
+            bg_bitmaps: std::collections::BTreeMap::default(),
             targets: vec![
                 (
                     Rect {
@@ -1964,19 +2195,16 @@ mod picture_region_tests {
             page_height_css: 100,
             cuts: vec![0, 100],
             scale: 2,
-            stats: Default::default(),
+            stats: PartialStats::default(),
         };
-        // This base carries no picture regions with a screen, so a tap inside
-        // a picture cannot follow its link. The regions are computed here as
-        // empty rather than computed and dropped, so the limitation is a
-        // tested fact rather than a comment.
-        for page in 0..2 {
-            assert!(
-                view.picture_links(page, 400, 400, 400).is_empty(),
-                "page {page}: picture regions are not carried on this base"
-            );
-        }
-        assert!(view.window_links(0, 400, 400, 200, 400).is_empty());
+        let regions = view.picture_links(1, 400, 200, 400);
+        assert_eq!(regions.len(), 1);
+        let (r, index) = regions[0];
+        assert_eq!(index, 0);
+        assert_eq!((r.x, r.y, r.width, r.height), (40, 0, 120, 80));
+        let regions = view.picture_links(0, 400, 400, 400);
+        assert_eq!(regions.len(), 1);
+        assert_eq!((regions[0].0.y, regions[0].0.height), (360, 40));
     }
 }
 

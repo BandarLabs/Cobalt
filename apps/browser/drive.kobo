@@ -1,7 +1,7 @@
 wait-for Search the web
 tap-id samples
 wait-for Sample pages
-expect 1 of
+wait-for-id link-0
 clean
 shot browser-index
 tap-id link-0
@@ -13,6 +13,7 @@ tap-at 1000,800
 expect 2 of
 clean
 shot browser-article-page-2
+tap-id browser-more
 tap-id navigate
 tap-id links
 expect links on this page
@@ -32,6 +33,7 @@ shot browser-fragment
 tap-id back
 tap-id link-2
 expect A page of many links
+tap-id browser-more
 tap-id navigate
 tap-id links
 expect on this page

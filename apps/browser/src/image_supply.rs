@@ -14,6 +14,7 @@
 //!   `Accept` header only. The net layer owns redirects (at most five, never a downgrade to http, same-origin header
 //!   forwarding) and its connect, header and body timeouts; it keeps no cookie jar, so no cookie is sent to any
 //!   third party. Redirect count/TLS upgrade and stalled cancellation are covered by `kobo-net/tests/image_transport_limits.rs`; the idle timeout boundary has a unit test.
+//!
 //! Pixel budget (1 Mpx across the page) and decode refusal are applied later by `page_images`.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -161,14 +162,11 @@ impl ImageSupply {
                 credential: None,
                 headers: vec![Header::new("Accept", ACCEPT)],
             };
-            match context.spawn(work) {
-                Some(task) => {
-                    self.by_task.insert(task, src);
-                }
-                None => {
-                    self.counts.no_slot += 1 + self.pending.len();
-                    self.pending.clear();
-                }
+            if let Some(task) = context.spawn(work) {
+                self.by_task.insert(task, src);
+            } else {
+                self.counts.no_slot += 1 + self.pending.len();
+                self.pending.clear();
             }
         }
         self.settle_if_done();

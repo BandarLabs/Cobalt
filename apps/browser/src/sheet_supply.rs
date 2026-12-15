@@ -148,10 +148,8 @@ impl SheetSupply {
         if self.settled.is_some() {
             return;
         }
-        let max_bytes = self
-            .budget
-            .map_or(0, |b| b.max_sheet_bytes)
-            .min(u32::MAX as usize) as u32;
+        let max_bytes =
+            u32::try_from(self.budget.map_or(0, |b| b.max_sheet_bytes)).unwrap_or(u32::MAX);
         while context.tasks_in_flight() < kobo_sdk::MAX_TASKS_IN_FLIGHT {
             let Some((index, url)) = self.pending.pop_front() else {
                 break;

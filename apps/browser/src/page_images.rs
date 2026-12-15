@@ -375,7 +375,7 @@ mod tests {
                 );
                 let decoded = decode_uri(&uri, 1);
                 if low == 0 {
-                    assert_eq!(decoded, Some(vec![byte as u8]));
+                    assert_eq!(decoded, Some(vec![u8::try_from(byte).unwrap()]));
                 } else {
                     assert!(decoded.is_none());
                 }
@@ -391,7 +391,10 @@ mod tests {
                 );
                 let decoded = decode_uri(&uri, 2);
                 if low == 0 {
-                    assert_eq!(decoded, Some(vec![(pair >> 8) as u8, pair as u8]));
+                    assert_eq!(
+                        decoded,
+                        Some(u16::try_from(pair).unwrap().to_be_bytes().to_vec())
+                    );
                 } else {
                     assert!(decoded.is_none());
                 }

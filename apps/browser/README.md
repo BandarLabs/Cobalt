@@ -13,70 +13,67 @@ Read web pages the way you read a book: laid out in pages, turned with a tap.
 </tr>
 </table>
 
-## Features
+## Reading and navigation
 
-- Pages are cut to fit the screen and the type size, and turned with a tap on
-  either side. The position is shown at the bottom.
-- Headings, paragraphs, lists, quotations, code and tables are kept. Supported
-  inline CSS is parsed. Scripts, frames, video and active content are dropped.
-- Pages load over the network. A page that fails to arrive says why, and
-  offers Try again when that could help.
-- Tap a link to follow it. **Links** lists every link in the page, the ones on
-  the page you are reading first.
-- **Back** and **Forward** return to where you were, on the same page.
-- **Go to** takes an address, or words to search for.
-- A link to a section opens on the page that section starts on.
+Open **Browse** from Cobalt or follow an HTTP or HTTPS link from an app that
+uses Cobalt’s link handler. Tap the address bar to search or edit a URL. Home,
+End and the arrow keys move the insertion point. The bottom row holds Back,
+Forward, Reload, Zoom and More. Reload becomes Stop while loading.
 
-## Limits
+Use **More → Navigate** for Reader, Page view, sections and links.
+Reader paginates text and uses native controls. Page view preserves supported
+styles and images. Tap a link on the page or choose it from Links. Use the
+page edges to turn pages and the Zoom panel to increase, decrease or reset
+the size. GET forms can submit data. POST forms stop at review.
 
-There is no JavaScript. Page view draws bounded PNG/JPEG base64 data images;
-bounded HTTPS PNG/JPEG external images also load. Progressive and other non-sequential JPEG frames are refused until the decoder has a work budget. Baseline JPEG remains supported. SVG images are unavailable. Linked images remain available in
-Navigate > Links, not by tapping inside the painted picture. The native
-reader keeps its image/link fallback. Pages are read up to 2 MB. The runtime
-reports only the body of a response, so relative links on a page that was redirected are resolved from
-the address that was asked for, unless the page names its own base.
+Page view uses two panel pixels per CSS pixel at 100%. It draws text at panel
+resolution and sends only the visible page. Colour screens and link-heavy
+indexes can open directly in Page view. Forms, saved copies, fragment links
+and large or truncated documents use Reader. Browse also switches to Reader
+when the first layout has no readable detail or text overlaps.
 
-### Painted Page view prototype
+The app and runtime use protocol 19 for the compact bar, address field and
+picture links. A picture can carry up to 128 visible link rectangles. Earlier
+plain picture frames keep their original encoding.
 
-Navigate > Page view paints the arriving HTML at 2 device pixels per CSS
-pixel and sends only the current screen as a picture. Decoded images can
-trigger one bounded re-layout to fit the actual container width.
-Reader returns to the native reader at its previous place. The count is in
-the title bar so it cannot cover page ink. Page view uses the measured
-picture slot inside the toolbars, not a full-panel picture behind them.
+## Optional JavaScript rendering
 
-Links are listed under Navigate > Links for the painted screen only. Visible
-painted links also respond to taps, including after zooming or settled scrolling.
-Ambiguous hit regions remain inert. Form controls open native form screens,
-including forms discovered while reading Page view. Truncated or substantially skipped
-paint also keeps Reader. Supported fresh pages on confirmed Colour panels
-open in Page view to preserve authored RGB. BW keeps its Reader-first default.
-Forms, saved-copy notices and restored/fragment positions retain native Reader.
-On confirmed Colour profiles, native Reader carries supported same-DOM authored
-RGB foreground/background through prose, links, headings, quotes, preformatted
-text, table cells and explicit control titles. Preformatted blocks use the embedded
-fixed-pitch face, with reading-size measurement and painting, including long-token
-wrapping, indentation and blank lines. Inline code in prose also uses the fixed-pitch
-face, with mixed-run wrapping and link geometry. Code inside headings, quotes
-and table cells still uses each block's face. Same-DOM native Colour prose also
-maps computed bold/italic treatments and normal resets onto synthetic glyph
-styles, not authored font-file selection. Late identity refresh retains
-edited form values, notices and native place when retained source is available.
-This is not a claim that all CSS, fonts or image formats are supported.
-Bounded external stylesheets load over the network and can update the painted
-page after its first render. SVG, painted form controls,
-positions across app restarts, and physical-device memory measurements remain
-follow-up work.
-Data-image preparation caps each page at 4 MiB compressed bytes and 1,048,576
-decoded pixels, with separate lower DOM resource-attribute retention limits.
-Image geometry remains a counted approximation, with nearest sampling.
-`drive-images.kobo` covers decoded and narrow-container images, scoped image
-links and navigation to the target article.
+A paired computer can run an installed Chromium-based browser and send back
+a static snapshot. Scripts run on the computer. The snapshot has no live
+JavaScript interactions. Only public HTTPS URLs without a query or explicit
+port are eligible. Search queries, form submissions and downloads stay on
+the reader. Each paired endpoint gets six seconds. If none responds with a
+usable snapshot, Browse loads the page directly and waits 30 seconds before
+trying the helper again.
 
-`drive-page.kobo` covers Page view, scoped links, link navigation and Back,
-page turns and the Reader switch. Run with the current checkout's simulator
-on `clara-bw-391` and `clara-colour-393`. The normal `drive.kobo` continues
-to cover the native reader. No live network is required for either script.
+## Downloads
+
+Open a direct file link and choose **Save**. Books lists the completed files
+in Cobalt’s library. The browser checks the extension and contents before
+publishing a file.
+
+| Format | Limit | How it opens |
+| --- | ---: | --- |
+| EPUB or UTF-8 TXT | 4 MiB | Cobalt reader |
+| JPEG or PNG | 2 MiB | One-page EPUB in Books |
+| PDF | 32 MiB | Listed for the Kobo reader. Browse cannot display PDFs. |
+
+The PDF check looks for the header and end marker. EPUB checks cover the
+mimetype and package entries. These checks cannot guarantee that a book is
+well formed. The runtime can report insufficient storage during a write.
+
+## Limits and verification
+
+Pages are read up to 2 MiB. Relative links after a redirect use the requested
+address unless the page supplies a base. Page view accepts a bounded set of
+CSS rules and images. External images use HTTPS, with up to 16 sources, 1 MiB
+per body and 4 MiB of retained compressed bytes. Unsupported images may
+appear as text. Interactive sites, logins and complex layouts can fail.
+
+Run `python3 scripts/check-apps-sim.py --all-routes browser` from the repository
+root. The routes exercise the address field, forms, menus, zoom, links, page
+turns and navigation history. The browser unit tests also cover cropped and
+zoomed link targets on monochrome and colour profiles.
 
 ### Native colour coverage, November 24, 2026
 
@@ -85,9 +82,7 @@ to cover the native reader. No live network is required for either script.
 
 These are actual Clara Colour simulator captures, ideal RGB rather than
 calibrated physical-panel appearance. The page and the form remain native
-controls. Matching protocol-20 app and runtime required for all shown paths;
-the runtime still reads versions11-19, and old plain-node wire bytes are kept.
-Older peers refuse colour payloads they cannot read instead of misreading them.
+controls. These captures came from an earlier development build.
 
 - Text colour is tied to the same parsed DOM source, not matched by words.
 - Native headings, quotes and table cells retain inline bold/slant treatments;
@@ -98,90 +93,10 @@ Older peers refuse colour payloads they cannot read instead of misreading them.
 - Control colours apply to the actual authored title source. Generated labels
   and details stay neutral. Nested multicolour labels, per-option and editable
   value styling are not complete authored-control styling.
-- More than256 native colour spans are simplified with a visible note, keeping
+- More than 256 native colour spans are simplified with a visible note, keeping
   text. Heavy heading/quote/table fragmentation can use plain text to preserve
   the tail and following content within the layout budget.
 
 Physical colour quality, device RSS/latency, complete font/CSS fidelity and
 unsupported formats remain unverified or unsupported. These captures do not
 close the Nickel-equivalence or hardware-readiness gates.
-
-### Start page and address field
-
-Launch opens a local search-first start page, not the sample document. Tap
-Search or enter address to type a query or URL. Search uses the existing
-HTML search provider; the start page does not contact a site until you submit.
-Sample pages remain available from the start page, along with Bookmarks and
-History. Navigate > Start returns there.
-
-Native pages and Page view retain a URL field above content. Tap it to edit
-the current URL. The bottom Go to action starts a fresh query. Both page
-measurement paths reserve the address field before pagination or raster,
-so it cannot hide the last line. The keyboard edits the field inline, with caret movement and number/symbol
-layouts. No animation, script, or refresh timer was added. `drive-start.kobo` exercises
-the start field, samples, Page view's address field, and its editor.
-
-
-`drive-colour.kobo` captures authored heading/text/link colours and PNG images
-with `shot-colour` on a Colour profile. Ordinary `shot` is greyscale even on
-that profile. Colour captures are ideal RGB, not calibrated panel appearance.
-`drive-forms.kobo` covers explicit GET submit-button choices and POST's
-review-only refusal. Only the visible chosen GET button contributes its value.
-
-### Painted-link touch checkpoint
-
-Visible painted links now respond directly to a tap, including zoomed pages.
-A bounded source-pixel region list follows the uploaded raster; ambiguous
-clusters stay inert rather than opening the wrong destination. Use Navigate >
-Links for the full list. Protocol23 is required for interactive pictures, with
-older plain picture bytes unchanged. `drive-painted-touch.kobo` reproduces a
-Clara Colour link tap, article arrival and Back. This fixes interaction, not the
-remaining compact-chrome/scrolling or full-web compatibility gaps.
-
-### Unified browsing header
-
-The address now shares one top strip with Back and Close rather than sitting
-under a separate title row. Navigate is under the bottom More menu. Keyboard
-editing stays inline and page position is visible above the bottom toolbar.
-The draggable zoom control remains available. Protocol24 carries the explicit
-unified-browser style; old styles retain their wire values. This is a smaller
-frame, not smooth scrolling or a full-web compatibility claim.
-
-### Settled scrolling in Page view
-
-Drag a painted page up or down to move by the distance of the drag. It redraws
-once when you lift your finger, rather than animating on every motion event.
-Links keep their positions in the visible window; a tiny tap still opens one,
-and a drag does not accidentally open the link at release. Address editing
-keeps the current offset. Back/Forward restore bounded in-session offsets, not
-offsets across app restarts. Native Reader and forms remain paginated.
-Protocol25 is required for scroll-enabled pictures. `drive-scroll.kobo` replays
-an article drag and inline keyboard. Device input uses the same recognizer as
-the simulator, but hardware responsiveness and panel quality are not measured.
-
-### Zoom without a permanent track
-
-The main row has Back, Forward, Reload, Zoom and More. Zoom opens a panel with a
-continuous track, current percentage, +/- buttons, 100% reset and Done. Tap
-outside or Back to close it. Address editing and navigation close the panel.
-The track is a real shared runtime slider, not a set of disguised buttons.
-Protocol26 is required for the compact row and standalone slider. The replay
-`drive-zoom-panel.kobo` includes an actual drag, reset and inline typing.
-
-### Page fonts and memory, November 29, 2026
-
-Page view uses real DejaVu Sans Mono regular and bold cuts for code. The UI
-and Page view share the regular outline geometry. The bold cut builds outlines
-on demand, with a 256-glyph, 1 MiB accounted-outline cache; cache metadata and
-source font bytes are additional. This does not remove glyphs or fake bold.
-Full regular/bold glyph raster parity is tested at four sizes. The vendored
-fontdue 0.9.3 changes and its original licenses are in `vendor/fontdue`.
-Host and ARM emulation checks are recorded in `verification/qualification-reports`.
-They do not replace device RSS, latency or physical-panel qualification.
-POST remains review-only and cannot send a request.
-
-External Page-view images use at most 16 sources, 1 MiB per body and 4 MiB
-retained compressed bytes per page, plus the decoder pixel budget. Known SVG
-paths are skipped, and other unsupported formats are refused by byte signature.
-Requests have no credentials or cookies. HTTP source URLs are not requested;
-HTTP redirect locations are upgraded to TLS rather than fetched in plaintext.

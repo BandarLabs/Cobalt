@@ -1,10 +1,9 @@
 wait-for Search the web
 tap-id samples
-tap-at 350 378
-wait-for 1 of 3
-input pointer down 700 1000
-input pointer move 700 700
-input pointer up 700 500
+tap-id link-0
+wait-for 1 of
+tap-id next-page
+wait-for 2 of
 shot-colour place-before
 tap-id browser-zoom
 tap-id zoom-more

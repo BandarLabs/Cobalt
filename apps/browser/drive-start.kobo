@@ -11,9 +11,10 @@ tap-id kb.layer
 tap-id kb.cancel
 tap-id samples
 expect Sample pages
+tap-id browser-more
 tap-id navigate
 tap-id page-view
-expect Sample pages
+expect samples.browse.invalid
 shot page-address-bar
 tap-id edit-address
 expect browse.invalid/|
@@ -27,10 +28,12 @@ tap-id kb.end
 tap-id kb.r0c0
 expect browse.invalid/q|
 tap-id kb.cancel
-expect Sample pages
+expect samples.browse.invalid
 shot page-keyboard-dismissed
+tap-id browser-zoom
 tap-id zoom-more
-expect Sample pages
+tap-id zoom-done
+expect samples.browse.invalid
 shot page-zoomed
 tap-id browser-more
 expect Set Page as Home
@@ -48,5 +51,5 @@ expect /..com:
 shot url-keyboard
 tap-id kb.cancel
 tap-id reload
-expect Sample pages
+expect samples.browse.invalid
 shot page-reloaded

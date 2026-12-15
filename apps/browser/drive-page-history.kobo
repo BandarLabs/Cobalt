@@ -1,7 +1,7 @@
 wait-for Search the web
 tap-id samples
-tap-at 350 378
-wait-for 1 of 3
+tap-id link-0
+wait-for 1 of
 tap-id browser-zoom
 tap-id zoom-more
 tap-id zoom-done

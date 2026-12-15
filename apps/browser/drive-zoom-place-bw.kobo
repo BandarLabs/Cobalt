@@ -8,9 +8,8 @@ tap-id browser-more
 tap-id navigate
 tap-id page-view
 wait-for-id browser-close
-input pointer down 700 1000
-input pointer move 700 700
-input pointer up 700 500
+tap-id next-page
+wait-for 2 of
 shot-colour bw-place-before
 tap-id browser-zoom
 tap-id zoom-more

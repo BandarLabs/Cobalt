@@ -1,4 +1,4 @@
-//! Real-page dumps through the shipped PageMode route. Ignored by default.
+//! Real-page dumps through the shipped `PageMode` route. Ignored by default.
 use crate::page_mode::PageMode;
 
 /// `KOBO_DUMP_DIR` holds page.html and sheet-N.css; `KOBO_DUMP_OUT` is the PNG prefix.
