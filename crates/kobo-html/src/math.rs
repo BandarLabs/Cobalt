@@ -110,7 +110,9 @@ pub fn render(element: &str) -> String {
 /// Short on purpose. This is not a LaTeX reader -- it exists for the fragments
 /// `LaTeXML` declines to render, which are lone operators and relations, and a
 /// command missing from here simply leaves the rendering as it was.
-const COMMANDS: [(&str, &str); 16] = [
+const COMMANDS: [(&str, &str); 18] = [
+    ("\\leqslant", "≤"),
+    ("\\geqslant", "≥"),
     ("\\times", "\u{d7}"),
     ("\\sim", "~"),
     ("\\approx", "\u{2248}"),
@@ -157,7 +159,14 @@ fn from_source(element: &str) -> String {
         let tail = &rest[at..];
         let Some((command, replacement)) = COMMANDS
             .iter()
-            .filter(|(command, _)| tail.starts_with(command))
+            .filter(|(command, _)| {
+                tail.strip_prefix(command).is_some_and(|suffix| {
+                    // A control word ends at the first non-letter. Never
+                    // paste an unknown command's suffix onto an operator.
+                    !command.ends_with(|c: char| c.is_ascii_alphabetic())
+                        || !suffix.starts_with(|c: char| c.is_ascii_alphabetic())
+                })
+            })
             // The longest match, so that `\rightarrow` is not read as `\r`.
             .max_by_key(|(command, _)| command.len())
         else {
@@ -592,6 +601,18 @@ fn letterlike(character: char) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::render;
+    #[test]
+    fn control_words_do_not_leave_a_suffix_in_the_equation() {
+        assert_eq!(
+            render(r"<math><mo>⩽</mo><annotation>\leqslant</annotation></math>"),
+            "≤"
+        );
+        assert_eq!(
+            render(r"<math><mo>≥</mo><annotation>\geqother</annotation></math>"),
+            "≥"
+        );
+    }
+
     #[test]
     fn linear_notation_keeps_operator_direction_and_norm_bars() {
         assert_eq!(

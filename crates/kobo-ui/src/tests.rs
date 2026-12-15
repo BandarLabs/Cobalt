@@ -520,6 +520,35 @@ fn validation_reports_truncation_and_clamps_grid_targets() {
 /// size it was handed over, and the words underneath it are not drawn
 /// twice.
 #[test]
+fn reading_fractions_keep_their_aspect_ratio_inside_one_line() {
+    let formula = InlineFormula {
+        start: 0,
+        end: 1,
+        handle: PictureHandle(3),
+        source: (180, 120),
+    };
+    assert_eq!(inline_formula_size(&formula, 64, Face::Reading), (96, 64));
+    assert_eq!(
+        inline_formula_size(&formula, 128, Face::Reading),
+        (180, 120)
+    );
+}
+
+#[test]
+fn reading_margins_and_shelf_columns_fit_the_effective_panel_scale() {
+    let clara = DisplayMetrics::for_panel(1072, 1448, 300, TextScale::Default);
+    let libra = DisplayMetrics::for_panel(1264, 1680, 300, TextScale::Default);
+    assert_eq!(clara.page_gutter(Face::Reading), 71);
+    for (panel, expected) in [(clara, 3), (libra, 4)] {
+        assert_eq!(panel.grid_columns(TileShape::Portrait), expected);
+        assert_eq!(
+            panel.grid_columns_for_width(TileShape::Portrait, panel.content_width()),
+            expected
+        );
+    }
+}
+
+#[test]
 fn a_formula_in_a_sentence_is_drawn_in_place_of_the_words_it_stands_for() {
     let text = "the constant K_G is small.";
     let start = text.find("K_G").expect("the formula's words");

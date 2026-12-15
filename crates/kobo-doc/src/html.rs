@@ -744,7 +744,12 @@ impl State {
             // that file was, which only the format assembling the book does.
             if let Some(source) = attribute(inside, "src") {
                 self.flush();
+                // LaTeXML gives every panel of a figure the same placeholder.
+                // Keep the image and its real caption, even when offline.
                 let alt = attribute(inside, "alt")
+                    .filter(|alt| {
+                        alt.trim() != "Refer to caption" || !has_class(inside, &["ltx_graphics"])
+                    })
                     .map(decode_entities)
                     .unwrap_or_default();
                 self.builder.push(Block::Picture {
@@ -2979,6 +2984,18 @@ mod tests {
                 Block::Paragraph("after.".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn repeated_figure_placeholders_do_not_displace_the_caption() {
+        let doc = parse(
+            r#"<figure><img class="ltx_graphics" alt="Refer to caption" src="a.png"><img class="ltx_graphics" alt="Temperature" src="b.png"><figcaption>July and August</figcaption></figure>"#,
+        );
+        assert!(
+            matches!(&doc.blocks[0],Block::Picture{name,alt,..} if name=="a.png" && alt.is_empty())
+        );
+        assert!(matches!(&doc.blocks[1],Block::Picture{alt,..} if alt=="Temperature"));
+        assert_eq!(doc.blocks[2].text(), Some("July and August"));
     }
 
     #[test]
