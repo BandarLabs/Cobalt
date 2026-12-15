@@ -1394,6 +1394,58 @@ impl ScreenBuilder {
         self
     }
 
+    /// The transport row of a browser: back, forward, reload, zoom, more.
+    ///
+    /// Built from the control row that already travels rather than from a bar
+    /// style of its own, so the row costs no protocol byte. The cost is that it
+    /// sits at the foot of the content rather than pinned to the panel, and its
+    /// marks are drawn from the set that already exists: a browser that wants
+    /// its own house and star needs those two glyphs on the wire first.
+    #[must_use]
+    pub fn compact_browser_bar(self) -> Self {
+        self.controls(
+            5,
+            [
+                ("back", "Back", kobo_ui::Glyph::Previous),
+                ("forward", "Forward", kobo_ui::Glyph::Next),
+                ("reload", "Reload", kobo_ui::Glyph::Refresh),
+                ("browser-zoom", "Zoom", kobo_ui::Glyph::Search),
+                ("browser-more", "More", kobo_ui::Glyph::More),
+            ],
+        )
+    }
+
+    /// Pending navigation keeps the transport row, with Reload become Stop.
+    #[must_use]
+    pub fn loading_browser_bar(self) -> Self {
+        self.controls(
+            5,
+            [
+                ("back", "Back", kobo_ui::Glyph::Previous),
+                ("forward", "Forward", kobo_ui::Glyph::Next),
+                ("cancel-load", "Stop", kobo_ui::Glyph::Close),
+                ("browser-zoom", "Zoom", kobo_ui::Glyph::Search),
+                ("browser-more", "More", kobo_ui::Glyph::More),
+            ],
+        )
+    }
+
+    /// Recovery actions, which refer to the page that failed rather than to the
+    /// one before it: there is nothing to reload back to.
+    #[must_use]
+    pub fn recovery_browser_bar(self) -> Self {
+        self.controls(
+            5,
+            [
+                ("back", "Back", kobo_ui::Glyph::Previous),
+                ("forward", "Forward", kobo_ui::Glyph::Next),
+                ("reload", "Retry", kobo_ui::Glyph::Refresh),
+                ("edit-address", "Address", kobo_ui::Glyph::Keyboard),
+                ("go-home", "Home", kobo_ui::Glyph::Reader),
+            ],
+        )
+    }
+
     /// Pins the verbs belonging to this screen to the bottom band.
     ///
     /// The other half of [`Self::nav_bar`], and the reason that one should now
