@@ -38,7 +38,16 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+#[cfg(feature = "diagnostic-font-session")]
+pub mod bundled_face_pair;
+// Internal font-session capability; compiled when explicitly selected by the app. Compilation does not enable
+// preparation or rendering. Snapshot and limit APIs remain diagnostic and define no device or production policy.
+#[cfg(feature = "native-font-session")]
+pub mod diagnostic_font_session;
+
+pub mod page_font_session;
 
 use fontdue::{Font, FontSettings};
 use kobo_ui::{BreakOpportunity, DisplayMetrics, Face, FontSize, Typesetter};
@@ -49,6 +58,32 @@ use unicode_segmentation::UnicodeSegmentation;
 ///
 /// See `fonts/LICENSE-DejaVu.txt`, which travels with it.
 pub const MONO_FONT: &[u8] = include_bytes!("../fonts/DejaVuSansMono.ttf");
+/// The true bold mono cut, shared by Page font admission and construction.
+pub static MONO_BOLD_FONT: &[u8] = include_bytes!("../fonts/DejaVuSansMono-Bold.ttf");
+
+/// Share only the exact embedded mono regular face. A weak slot never keeps the
+/// geometry alive after its last owner is dropped. Other font bytes stay private.
+fn shared_font(bytes: &[u8]) -> Result<Arc<Font>, &'static str> {
+    static MONO: OnceLock<Mutex<Weak<Font>>> = OnceLock::new();
+    #[cfg(debug_assertions)]
+    if std::env::var("KOBO_SIM_UNSHARED_MONO").as_deref() == Ok("1") {
+        return Font::from_bytes(bytes, FontSettings::default()).map(Arc::new);
+    }
+    if bytes == MONO_FONT {
+        let mut slot = MONO
+            .get_or_init(|| Mutex::new(Weak::new()))
+            .lock()
+            .map_err(|_| "mono shared face lock poisoned")?;
+        if let Some(font) = slot.upgrade() {
+            return Ok(font);
+        }
+        let font = Arc::new(Font::from_bytes(bytes, FontSettings::default())?);
+        *slot = Arc::downgrade(&font);
+        Ok(font)
+    } else {
+        Font::from_bytes(bytes, FontSettings::default()).map(Arc::new)
+    }
+}
 
 /// Faces to look for on the device, best first.
 ///
