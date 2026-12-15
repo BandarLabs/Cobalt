@@ -381,4 +381,3 @@ fn oversize_gate_isolates_on_the_truncated_flag_independent_of_box_count() {
         0
     );
 }
-

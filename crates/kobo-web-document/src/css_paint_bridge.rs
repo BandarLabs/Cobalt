@@ -7,7 +7,10 @@
 //! an unverified tree by hand: unknown declarations set its `unsupported` flag.
 
 // The bridge emits CSS-px rectangles that the rasterizer treats as device px.
-const _: () = assert!(crate::DEVICE_PX_PER_CSS_PX == 1, "bridge geometry assumes 1 CSS px = 1 device px");
+const _: () = assert!(
+    crate::DEVICE_PX_PER_CSS_PX == 1,
+    "bridge geometry assumes 1 CSS px = 1 device px"
+);
 
 use crate::box_tree::{BoxKind, BoxTree, UsedHeightPass, VerticalPass, WidthPass};
 use crate::computed_style::{BoxSizing, Clip};
@@ -183,6 +186,7 @@ pub fn paint_content_rectangles(
 }
 
 #[allow(clippy::too_many_lines)] // Proven geometry validation and rectangle construction share one path.
+#[expect(clippy::similar_names, clippy::too_many_arguments)]
 fn paint_rectangles(
     tree: &BoxTree,
     widths: &WidthPass,
@@ -235,13 +239,15 @@ fn paint_rectangles(
     // VerticalPass has a deliberately narrow domain. Do not turn its output
     // into paint if styles carry edges this bridge has not implemented.
     if tree.boxes.iter().any(|node| {
-        !matches!(node.kind, BoxKind::Block | BoxKind::ListItem | BoxKind::Flex)
-            || (area == PaintArea::Content
-                && (node.style.box_sizing != BoxSizing::ContentBox
-                    || node.style.padding_left != 0
-                    || node.style.padding_right != 0
-                    || node.style.padding_top != 0
-                    || node.style.padding_bottom != 0))
+        !matches!(
+            node.kind,
+            BoxKind::Block | BoxKind::ListItem | BoxKind::Flex
+        ) || (area == PaintArea::Content
+            && (node.style.box_sizing != BoxSizing::ContentBox
+                || node.style.padding_left != 0
+                || node.style.padding_right != 0
+                || node.style.padding_top != 0
+                || node.style.padding_bottom != 0))
     }) {
         return Err(BridgeError::Unsupported);
     }
@@ -278,9 +284,15 @@ fn paint_rectangles(
     }
     // FL28: a visible outline needs an explicit colour (currentcolor is not resolved here) and a tree with no positioned box
     // (outline paint phase order against positioned layers is not modelled).
-    if tree.boxes.iter().any(|n| n.style.paints_outline() && n.style.outline_color.is_none())
+    if tree
+        .boxes
+        .iter()
+        .any(|n| n.style.paints_outline() && n.style.outline_color.is_none())
         || (tree.boxes.iter().any(|n| n.style.paints_outline())
-            && tree.boxes.iter().any(|n| n.style.positioned.position != crate::computed_style::Position::Static))
+            && tree
+                .boxes
+                .iter()
+                .any(|n| n.style.positioned.position != crate::computed_style::Position::Static))
     {
         return Err(BridgeError::Unsupported);
     }
@@ -424,23 +436,45 @@ fn paint_rectangles(
         if let (Some(shadow), true) = (node.style.box_shadow, area == PaintArea::Decorated) {
             // Border box = content grown by `padding_*` (padding plus border). Only the part of the shadow shape outside it
             // is painted, below this box's own background and border, in this box's turn of the paint order.
-            let bx0 = content.x.checked_sub(i32::try_from(node.style.padding_left).map_err(|_| BridgeError::InvalidGeometry)?);
-            let by0 = content.y.checked_sub(i32::try_from(node.style.padding_top).map_err(|_| BridgeError::InvalidGeometry)?);
-            let bw = i64::from(content.width) + i64::from(node.style.padding_left) + i64::from(node.style.padding_right);
-            let bh = i64::from(content.height) + i64::from(node.style.padding_top) + i64::from(node.style.padding_bottom);
-            let (bx0, by0) = (i64::from(bx0.ok_or(BridgeError::InvalidGeometry)?), i64::from(by0.ok_or(BridgeError::InvalidGeometry)?));
+            let bx0 = content.x.checked_sub(
+                i32::try_from(node.style.padding_left).map_err(|_| BridgeError::InvalidGeometry)?,
+            );
+            let by0 = content.y.checked_sub(
+                i32::try_from(node.style.padding_top).map_err(|_| BridgeError::InvalidGeometry)?,
+            );
+            let bw = i64::from(content.width)
+                + i64::from(node.style.padding_left)
+                + i64::from(node.style.padding_right);
+            let bh = i64::from(content.height)
+                + i64::from(node.style.padding_top)
+                + i64::from(node.style.padding_bottom);
+            let (bx0, by0) = (
+                i64::from(bx0.ok_or(BridgeError::InvalidGeometry)?),
+                i64::from(by0.ok_or(BridgeError::InvalidGeometry)?),
+            );
             if bw == 0 || bh == 0 {
                 return Err(BridgeError::Unsupported);
             }
             let (bx1, by1) = (bx0 + bw, by0 + bh);
             let spread = i64::from(shadow.spread);
-            let (sx0, sy0) = (bx0 - spread + i64::from(shadow.dx), by0 - spread + i64::from(shadow.dy));
-            let (sx1, sy1) = (bx1 + spread + i64::from(shadow.dx), by1 + spread + i64::from(shadow.dy));
+            let (sx0, sy0) = (
+                bx0 - spread + i64::from(shadow.dx),
+                by0 - spread + i64::from(shadow.dy),
+            );
+            let (sx1, sy1) = (
+                bx1 + spread + i64::from(shadow.dx),
+                by1 + spread + i64::from(shadow.dy),
+            );
             let (ix0, ix1, iy0, iy1) = (sx0.max(bx0), sx1.min(bx1), sy0.max(by0), sy1.min(by1));
             let parts: Vec<(i64, i64, i64, i64)> = if ix0 >= ix1 || iy0 >= iy1 {
                 vec![(sx0, sy0, sx1, sy1)]
             } else {
-                vec![(sx0, sy0, sx1, iy0), (sx0, iy1, sx1, sy1), (sx0, iy0, ix0, iy1), (ix1, iy0, sx1, iy1)]
+                vec![
+                    (sx0, sy0, sx1, iy0),
+                    (sx0, iy1, sx1, sy1),
+                    (sx0, iy0, ix0, iy1),
+                    (ix1, iy0, sx1, iy1),
+                ]
             };
             let rgb = Rgb(
                 u8::try_from((shadow.rgb >> 16) & 0xff).unwrap_or(0),
@@ -459,7 +493,11 @@ fn paint_rectangles(
                         height: u32::try_from(y1 - y0).map_err(|_| BridgeError::InvalidGeometry)?,
                     },
                     rgb,
-                    Source { node: node.source, action: None, text_range: None,},
+                    Source {
+                        node: node.source,
+                        action: None,
+                        text_range: None,
+                    },
                 )
                 .map_err(|error| match error {
                     DisplayError::TooManyCommands => BridgeError::TooManyCommands,
@@ -520,18 +558,27 @@ fn paint_rectangles(
             if !node.style.paints_outline() {
                 continue;
             }
-            let width = widths.widths[index].ok_or(BridgeError::InvalidGeometry)?.content;
+            let width = widths.widths[index]
+                .ok_or(BridgeError::InvalidGeometry)?
+                .content;
             let height = proven_heights.heights[index].ok_or(BridgeError::InvalidGeometry)?;
             let x = widths.content_x[index].ok_or(BridgeError::InvalidGeometry)?;
             let y = vertical.content_y[index].ok_or(BridgeError::InvalidGeometry)?;
             let bx0 = x - i64::from(node.style.padding_left);
             let by0 = y - i64::from(node.style.padding_top);
-            let bw = i64::from(width) + i64::from(node.style.padding_left) + i64::from(node.style.padding_right);
-            let bh = i64::from(height) + i64::from(node.style.padding_top) + i64::from(node.style.padding_bottom);
+            let bw = i64::from(width)
+                + i64::from(node.style.padding_left)
+                + i64::from(node.style.padding_right);
+            let bh = i64::from(height)
+                + i64::from(node.style.padding_top)
+                + i64::from(node.style.padding_bottom);
             if bw == 0 || bh == 0 {
                 return Err(BridgeError::Unsupported);
             }
-            let (t, o) = (i64::from(node.style.outline_width), i64::from(node.style.outline_offset));
+            let (t, o) = (
+                i64::from(node.style.outline_width),
+                i64::from(node.style.outline_offset),
+            );
             let (ox0, oy0, ow, oh) = (bx0 - o - t, by0 - o - t, bw + 2 * (o + t), bh + 2 * (o + t));
             let rgb = node.style.outline_color.ok_or(BridgeError::Unsupported)?;
             let colour = Rgb(
@@ -539,7 +586,12 @@ fn paint_rectangles(
                 u8::try_from((rgb >> 8) & 0xff).unwrap_or(0),
                 u8::try_from(rgb & 0xff).unwrap_or(0),
             );
-            for (rx, ry, rw, rh) in [(ox0, oy0, ow, t), (ox0, oy0 + oh - t, ow, t), (ox0, oy0 + t, t, oh - 2 * t), (ox0 + ow - t, oy0 + t, t, oh - 2 * t)] {
+            for (rx, ry, rw, rh) in [
+                (ox0, oy0, ow, t),
+                (ox0, oy0 + oh - t, ow, t),
+                (ox0, oy0 + t, t, oh - 2 * t),
+                (ox0 + ow - t, oy0 + t, t, oh - 2 * t),
+            ] {
                 if rw <= 0 || rh <= 0 {
                     continue;
                 }
@@ -551,7 +603,11 @@ fn paint_rectangles(
                         height: u32::try_from(rh).map_err(|_| BridgeError::InvalidGeometry)?,
                     },
                     colour,
-                    Source { node: node.source, action: None, text_range: None,},
+                    Source {
+                        node: node.source,
+                        action: None,
+                        text_range: None,
+                    },
                 )
                 .map_err(|error| match error {
                     DisplayError::TooManyCommands => BridgeError::TooManyCommands,

@@ -24,7 +24,8 @@ const MAX_RULES: usize = 4096;
 /// (default on). Exists only so differential tests can prove the filter
 /// changes no computed style.
 #[doc(hidden)]
-pub static NECESSARY_FILTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static NECESSARY_FILTER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
 
 /// Ext-entry prefilter candidate keys for one element, normalized EXACTLY as
 /// the matcher compares (css.rs): tag folded ASCII-lowercase, attribute names
@@ -43,7 +44,9 @@ fn ext_element_keys(nodes: &[Node], handle: Handle) -> Vec<css::PrefilterKey> {
             keys.push(key);
         }
     };
-    push(css::PrefilterKey::Tag((&*name.local).to_ascii_lowercase()));
+    push(css::PrefilterKey::Tag(
+        AsRef::<str>::as_ref(&name.local).to_ascii_lowercase(),
+    ));
     if let Some(id) = css::attribute(nodes, handle, "id") {
         push(css::PrefilterKey::Id(id.to_owned()));
     }
@@ -59,7 +62,7 @@ fn ext_element_keys(nodes: &[Node], handle: Handle) -> Vec<css::PrefilterKey> {
         // so no selector can name such a class - proven by oracle). Over-
         // inclusion is harmless: the matcher still decides the match.
         for token in class
-            .split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\u{c}' | '\r'))
+            .split([' ', '\t', '\n', '\u{c}', '\r'])
             .chain(class.split_whitespace())
         {
             if !token.is_empty() {
@@ -69,7 +72,7 @@ fn ext_element_keys(nodes: &[Node], handle: Handle) -> Vec<css::PrefilterKey> {
     }
     for (attr_name, _) in attrs {
         push(css::PrefilterKey::AttrName(
-            (&**attr_name).to_ascii_lowercase(),
+            AsRef::<str>::as_ref(attr_name).to_ascii_lowercase(),
         ));
     }
     keys
@@ -138,6 +141,10 @@ pub struct StyledNode {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These CSS features vary independently."
+)]
 pub struct StyleTree {
     pub diagnostics: StyleDiagnostics,
     pub nodes: Vec<StyledNode>,
@@ -149,7 +156,7 @@ pub struct StyleTree {
     /// The HTML parser selected full or limited quirks mode.
     pub quirks: bool,
     /// CANDIDATE-local API growth (disclosed): true only when this tree came from the extended-CSS opt-in entry. It gates
-    /// BoxTree geometry that is only admitted there (stretch and margin:auto centring of absolute leaves).
+    /// `BoxTree` geometry that is only admitted there (stretch and margin:auto centring of absolute leaves).
     pub ext: bool,
     /// Host-path stylesheet links the engine claimed while walking the
     /// document with its live link classifier (media fit, `disabled`, retained
@@ -161,7 +168,7 @@ pub struct StyleTree {
     /// Retention only (FL50 increment 1): nothing consumes the lists yet. `None` for a default-constructed tree.
     pub families: Option<crate::font_family::FamilyView>,
     /// BASIC-LANE generated content: declarations (and whole rules) skipped
-    /// by the tight ::before/::after enrollment allowlist. Counted, never
+    /// by the tight `::before/::after` enrollment allowlist. Counted, never
     /// refused, so existing parse behavior is unchanged; the basic painter
     /// folds this into its skip census.
     pub generated_pseudo_skips: usize,
@@ -357,6 +364,11 @@ impl StyleTree {
     }
 
     #[allow(clippy::too_many_lines)] // One bounded tree walk retains parentage and cascade.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        clippy::too_many_arguments,
+        reason = "These CSS features vary independently."
+    )]
     pub(crate) fn from_dom_with(
         nodes: &[Node],
         sheets: &[Vec<u8>],
@@ -369,8 +381,16 @@ impl StyleTree {
         page_tables: bool,
     ) -> Self {
         Self::from_dom_recording_sources(
-            nodes, sheets, media, budget, ext_selectors, text_deco, family_bind,
-            snapshot, page_tables, None,
+            nodes,
+            sheets,
+            media,
+            budget,
+            ext_selectors,
+            text_deco,
+            family_bind,
+            snapshot,
+            page_tables,
+            None,
         )
     }
 
@@ -386,13 +406,25 @@ impl StyleTree {
     ) -> (Self, Vec<Option<Handle>>) {
         let mut sources = Vec::new();
         let tree = Self::from_dom_recording_sources(
-            nodes, sheets, media, SupplyBudget::CANONICAL, true, true, false,
-            None, true, Some(&mut sources),
+            nodes,
+            sheets,
+            media,
+            SupplyBudget::CANONICAL,
+            true,
+            true,
+            false,
+            None,
+            true,
+            Some(&mut sources),
         );
         (tree, sources)
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "These CSS features vary independently."
+    )]
     fn from_dom_recording_sources(
         nodes: &[Node],
         sheets: &[Vec<u8>],
@@ -405,8 +437,15 @@ impl StyleTree {
         page_tables: bool,
         mut sources: Option<&mut Vec<Option<Handle>>>,
     ) -> Self {
-        let mut tree = Self::default();
-        tree.ext = ext_selectors;
+        const GENERATED: usize = usize::MAX / 2;
+        const MAX_GENERATED: usize = 64;
+        type Key = (bool, (u16, u16, u16), u32);
+        type Hit<T> = (T, bool, (u16, u16, u16), u32);
+
+        let mut tree = Self {
+            ext: ext_selectors,
+            ..Self::default()
+        };
         let mut fam = crate::font_family::FamilyTable::new();
         bg_urls_reset();
         let (mut rules, deferred_table, incomplete, claimed, pseudo_skips) = matched_rules(
@@ -427,25 +466,42 @@ impl StyleTree {
         // Memory is bounded by active rule keys, not document key cardinality.
         // Exact-painter entries retain their existing work/refusal accounting.
         if page_tables {
-            let mut absent: std::collections::HashSet<css::PrefilterKey> = rules.iter()
-                .flat_map(|rule| rule.selector.required_compound_keys()).collect();
+            let mut absent: std::collections::HashSet<css::PrefilterKey> = rules
+                .iter()
+                .flat_map(|rule| rule.selector.required_compound_keys())
+                .collect();
             for handle in 0..nodes.len() {
-                for key in ext_element_keys(nodes, handle) { absent.remove(&key); }
-                if absent.is_empty() { break; }
+                for key in ext_element_keys(nodes, handle) {
+                    absent.remove(&key);
+                }
+                if absent.is_empty() {
+                    break;
+                }
             }
-            rules.retain(|rule| !rule.selector.required_compound_keys().iter().any(|key| absent.contains(key)));
+            rules.retain(|rule| {
+                !rule
+                    .selector
+                    .required_compound_keys()
+                    .iter()
+                    .any(|key| absent.contains(key))
+            });
         }
         let use_filter = NECESSARY_FILTER.load(std::sync::atomic::Ordering::Relaxed);
         // Page-view-only per-element negative filter (see necessary_keys).
         let necessary: Vec<(Vec<css::PrefilterKey>, Vec<css::PrefilterKey>)> = if page_tables {
-            rules.iter().map(|rule| rule.selector.necessary_keys()).collect()
+            rules
+                .iter()
+                .map(|rule| rule.selector.necessary_keys())
+                .collect()
         } else {
             Vec::new()
         };
         tree.generated_pseudo_skips = pseudo_skips;
         tree.host_sheets_claimed = (!incomplete).then_some(claimed);
         tree.diagnostics.expanded_declarations = rules.len();
-        if incomplete { tree.refuse(); }
+        if incomplete {
+            tree.refuse();
+        }
         let mut stack = vec![(
             DOCUMENT,
             None::<usize>,
@@ -513,16 +569,7 @@ impl StyleTree {
         // Stack placement (LIFO) decides child position: a pending entry pushed
         // BEFORE the real children pops AFTER them (LAST child, ::after); one
         // pushed AFTER the real children pops FIRST (FIRST child, ::before).
-        const GENERATED: usize = usize::MAX / 2;
-        const MAX_GENERATED: usize = 64;
         let mut pending: Vec<(bool, Computed)> = Vec::new();
-        // Set when any rule refused an element on the oversize-sibling gate.
-        // Applied to `tree.truncated` only AFTER the walk, so the delivered
-        // tree keeps the invariant consumers rely on (a MatchWork refusal on
-        // the tree means the page is flagged incomplete) while the walk
-        // itself evaluates EVERY candidate for EVERY element: exact per-pair
-        // diagnostics, no unrelated rule lost.
-        let mut oversize_dropped = false;
         // Per-DOM-parent visit counters: (children visited, ELEMENT children
         // visited). Children are pushed in reverse and popped in child order,
         // so when an element pops, its counters ARE its O(1) position: raw
@@ -626,17 +673,20 @@ impl StyleTree {
             });
             let mut declarations = Vec::new();
             let mut local_deferred: Vec<Deferred> = Vec::new();
-            let mut inline_hits: Vec<(u32, bool, (u16, u16, u16), u32)> = Vec::new();
+            let mut inline_hits: Vec<Hit<u32>> = Vec::new();
             // (deferred index, important, specificity, source order) of matched
             // custom property definitions and var()-bearing declarations.
-            let mut hits: Vec<(u32, bool, (u16, u16, u16), u32)> = Vec::new();
+            let mut hits: Vec<Hit<u32>> = Vec::new();
             // Candidates in ascending global collection order (sorted+deduped),
             // so test order, charge order and the declaration-cap trip points are
             // identical to the flat scan; only guaranteed-false tests are
             // skipped, which is the intended ext accounting delta. Bounded
             // allocation: one reused Vec of at most MAX_RULES indices per
             // element; no DOM data retained.
-            let (elem_keys, anc_keys): (std::collections::HashSet<css::PrefilterKey>, std::collections::HashSet<css::PrefilterKey>) = if page_tables {
+            let (elem_keys, anc_keys): (
+                std::collections::HashSet<css::PrefilterKey>,
+                std::collections::HashSet<css::PrefilterKey>,
+            ) = if page_tables {
                 let own = ext_element_keys(nodes, handle).into_iter().collect();
                 let mut anc = std::collections::HashSet::new();
                 let mut up = nodes[handle].parent;
@@ -646,7 +696,10 @@ impl StyleTree {
                 }
                 (own, anc)
             } else {
-                (Default::default(), Default::default())
+                (
+                    std::collections::HashSet::new(),
+                    std::collections::HashSet::new(),
+                )
             };
             let candidate_slice: &[u32] = if let Some(prefilter) = &prefilter {
                 candidates.clear();
@@ -710,12 +763,6 @@ impl StyleTree {
                     // no skipped candidates, every other rule unaffected.
                     Err(crate::css::MatchRefusal::OversizeSiblings) => {
                         tree.diagnostics.record(RefusalReason::MatchWork);
-                        // A potentially-matching rule was DROPPED for this
-                        // element: flag the page incomplete AFTER the walk
-                        // (see oversize_dropped), so diagnostics stay exact
-                        // and unrelated rules still compute, while the
-                        // all-or-nothing painter confinement stays intact.
-                        oversize_dropped = true;
                         continue;
                     }
                     // Fuel exhaustion stays a global work guard: truncate.
@@ -802,16 +849,13 @@ impl StyleTree {
                 match outcome {
                     Err(crate::css::MatchRefusal::OversizeSiblings) => {
                         tree.diagnostics.record(RefusalReason::MatchWork);
-                        // Same deferred page-completeness flag as the
-                        // element pass.
-                        oversize_dropped = true;
                         continue;
                     }
                     Err(crate::css::MatchRefusal::Fuel) => {
                         tree.diagnostics.record(RefusalReason::MatchWork);
                         break;
                     }
-                    Ok(None) | Ok(Some(false)) => {}
+                    Ok(None | Some(false)) => {}
                     Ok(Some(true)) => {
                         let is_before = rule.selector.pseudo == crate::css::Pseudo::Before;
                         if is_before {
@@ -837,11 +881,10 @@ impl StyleTree {
                         // case), EITHER lane. A span-admitted rule is confined
                         // to the tight basic declaration allowlist below;
                         // block-container ext rules keep full declarations.
-                        || (true
-                            && matches!(
+                        || matches!(
                                 &nodes[handle].data,
                                 Data::Element { name, .. } if AsRef::<str>::as_ref(&name.local) == "span"
-                            ));
+                            );
                         let block_allowed = matches!(
                             &nodes[handle].data,
                             Data::Element { name, .. }
@@ -934,7 +977,9 @@ impl StyleTree {
                 if refused {
                     tree.diagnostics.record(RefusalReason::CssDeclaration);
                 }
-                if refused { tree.refuse(); }
+                if refused {
+                    tree.refuse();
+                }
                 if declarations.len() + parsed.len() > MAX_DECLARATIONS_PER_ELEMENT {
                     tree.diagnostics.record(RefusalReason::InlineDeclarations);
                     break;
@@ -983,7 +1028,8 @@ impl StyleTree {
                 if let Some(raw) = css::attribute(nodes, handle, "width") {
                     let raw = raw.trim();
                     let digits = raw.strip_suffix('%').unwrap_or(raw);
-                    if (1..=4).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    if (1..=4).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+                    {
                         if let Ok(n) = digits.parse::<u32>() {
                             let width = if raw.ends_with('%') {
                                 Length::Percent(n * 100)
@@ -1003,17 +1049,26 @@ impl StyleTree {
                 }
             }
             // Page-only legacy cell valign hint. Low priority preserves authored CSS.
-            if page_tables && matches!(AsRef::<str>::as_ref(&name.local), "td"|"th") {
-                if let Some(raw)=css::attribute(nodes,handle,"valign") {
+            if page_tables && matches!(AsRef::<str>::as_ref(&name.local), "td" | "th") {
+                if let Some(raw) = css::attribute(nodes, handle, "valign") {
                     use crate::computed_style::VerticalAlign;
-                    let align=match raw.trim().to_ascii_lowercase().as_str(){
-                        "top"=>Some(VerticalAlign::Top),"middle"=>Some(VerticalAlign::Middle),
-                        "bottom"=>Some(VerticalAlign::Bottom),"baseline"=>Some(VerticalAlign::Baseline),_=>None,
+                    let align = match raw.trim().to_ascii_lowercase().as_str() {
+                        "top" => Some(VerticalAlign::Top),
+                        "middle" => Some(VerticalAlign::Middle),
+                        "bottom" => Some(VerticalAlign::Bottom),
+                        "baseline" => Some(VerticalAlign::Baseline),
+                        _ => None,
                     };
-                    if let Some(align)=align {declarations.push(Declaration{
-                        property:Property::VerticalAlign,value:Value::VerticalAlign(align),
-                        origin:Origin::UserAgent,important:false,specificity:(0,0,0),source_order:0,
-                    });}
+                    if let Some(align) = align {
+                        declarations.push(Declaration {
+                            property: Property::VerticalAlign,
+                            value: Value::VerticalAlign(align),
+                            origin: Origin::UserAgent,
+                            important: false,
+                            specificity: (0, 0, 0),
+                            source_order: 0,
+                        });
+                    }
                 }
             }
             // CANDIDATE (extended-CSS opt-in entry only). The HTML user-agent sheet underlines `a[href]`, `u` and
@@ -1243,14 +1298,13 @@ impl StyleTree {
             let mut vars_now = Rc::clone(&inherited_vars);
             let mut var_refused = false;
             if !hits.is_empty() || !inline_hits.is_empty() {
-                let mut all: Vec<(&Deferred, bool, (u16, u16, u16), u32)> = Vec::new();
+                let mut all: Vec<Hit<&Deferred>> = Vec::new();
                 for &(i, imp, sp, ord) in &hits {
                     all.push((&deferred_table[i as usize], imp, sp, ord));
                 }
                 for &(i, imp, sp, ord) in &inline_hits {
                     all.push((&local_deferred[i as usize], imp, sp, ord));
                 }
-                type Key = (bool, (u16, u16, u16), u32);
                 let mut winners: BTreeMap<&str, (Key, &str)> = BTreeMap::new();
                 for &(d, imp, sp, ord) in &all {
                     if !d.custom {
@@ -1263,44 +1317,60 @@ impl StyleTree {
                 }
                 let mut local = BTreeMap::new();
                 for (name, (_, value)) in &winners {
-                    match custom_props::classify(value) {
-                        Ok(def) => {
-                            local.insert((*name).to_owned(), def);
+                    if let Ok(def) = custom_props::classify(value) {
+                        local.insert((*name).to_owned(), def);
+                    } else {
+                        if std::env::var_os("KOBO_DUMP_VAR").is_some() {
+                            println!("VARREF CLASSIFY name={name} value={value}");
                         }
-                        Err(_) => { if std::env::var_os("KOBO_DUMP_VAR").is_some() { println!("VARREF CLASSIFY name={} value={}", name, value); } var_refused = true; },
+                        var_refused = true;
                     }
                 }
                 if std::env::var_os("KOBO_DUMP_MATCH").is_some()
                     && matches!(&nodes[handle].data, Data::Element { name, .. } if AsRef::<str>::as_ref(&name.local) == "span")
-                    && css::attribute(nodes, handle, "class").unwrap_or("").contains("vector-icon")
+                    && css::attribute(nodes, handle, "class")
+                        .unwrap_or("")
+                        .contains("vector-icon")
                 {
-                    println!("  custom_local={:?}", local);
-                    println!("  inherited_medium={:?}", inherited_vars.get("--font-size-medium"));
+                    println!("  custom_local={local:?}");
+                    println!(
+                        "  inherited_medium={:?}",
+                        inherited_vars.get("--font-size-medium")
+                    );
                 }
                 if !var_refused {
-                    match custom_props::compute_map(&inherited_vars, &local) {
-                        Ok(map) => {
-                            var_map_bytes =
-                                var_map_bytes.saturating_add(custom_props::map_bytes(&map));
-                            if var_map_bytes > var_map_limit {
-                                // Resource bound, NOT a correctness verdict: flag it and keep the
-                                // page measurable. Only a runaway past the hard multiple refuses.
-                                tree.diagnostics.resource_limited = true;
-                                if var_map_bytes
-                                    > var_map_limit.saturating_mul(VAR_MAP_BYTES_HARD_MULTIPLE)
-                                {
-                                    var_refused = true;
-                                }
-                            }
-                            vars_now = Rc::new(map);
-                            if std::env::var_os("KOBO_DUMP_VAR").is_some() {
-                                if let Some(v) = vars_now.get("--font-size-medium") {
-                                    let tag = match &nodes[handle].data { Data::Element { name, .. } => name.local.to_string(), _ => String::new() };
-                                    println!("PROP_SET tag={} class={:?} medium={}", tag, css::attribute(nodes, handle, "class").unwrap_or(""), v);
-                                }
+                    if let Ok(map) = custom_props::compute_map(&inherited_vars, &local) {
+                        var_map_bytes = var_map_bytes.saturating_add(custom_props::map_bytes(&map));
+                        if var_map_bytes > var_map_limit {
+                            // Resource bound, NOT a correctness verdict: flag it and keep the
+                            // page measurable. Only a runaway past the hard multiple refuses.
+                            tree.diagnostics.resource_limited = true;
+                            if var_map_bytes
+                                > var_map_limit.saturating_mul(VAR_MAP_BYTES_HARD_MULTIPLE)
+                            {
+                                var_refused = true;
                             }
                         }
-                        Err(_) => { if std::env::var_os("KOBO_DUMP_VAR").is_some() { println!("VARREF COMPUTE_MAP handle={}", handle); } var_refused = true; },
+                        vars_now = Rc::new(map);
+                        if std::env::var_os("KOBO_DUMP_VAR").is_some() {
+                            if let Some(v) = vars_now.get("--font-size-medium") {
+                                let tag = match &nodes[handle].data {
+                                    Data::Element { name, .. } => name.local.to_string(),
+                                    _ => String::new(),
+                                };
+                                println!(
+                                    "PROP_SET tag={} class={:?} medium={}",
+                                    tag,
+                                    css::attribute(nodes, handle, "class").unwrap_or(""),
+                                    v
+                                );
+                            }
+                        }
+                    } else {
+                        if std::env::var_os("KOBO_DUMP_VAR").is_some() {
+                            println!("VARREF COMPUTE_MAP handle={handle}");
+                        }
+                        var_refused = true;
                     }
                 }
                 let _: Option<&Def> = None;
@@ -1311,85 +1381,91 @@ impl StyleTree {
                             continue;
                         }
                         let mut lookup = |n: &str| Ok(vars_now.get(n).cloned());
-                        match custom_props::substitute(&d.value, &mut lookup, 0) {
-                            Ok(sub) => {
-                                substituted_total = substituted_total.saturating_add(sub.len());
-                                if substituted_total > MAX_SUBSTITUTED_BYTES_PER_ELEMENT {
-                                    { if std::env::var_os("KOBO_DUMP_VAR").is_some() { println!("VARREF SUBST_BYTES handle={} total={}", handle, substituted_total); } var_refused = true; }
-                                    break;
-                                }
-                                let text = format!(
-                                    "{}:{}{}",
-                                    d.name,
-                                    sub,
-                                    if imp { " !important" } else { "" }
-                                );
-                                let (typed, bad) = properties_with(
-                                    &text,
-                                    text_deco,
-                                    family_bind,
-                                    ext_selectors,
-                                    root_font_px,
-                                    &mut fam,
-                                );
-                                var_refused |= bad;
-                                for (property, value, important) in typed {
-                                    declarations.push(Declaration {
-                                        property,
-                                        value,
-                                        origin: Origin::Author,
-                                        important,
-                                        specificity: sp,
-                                        source_order: ord,
-                                    });
-                                }
-                            }
-                            Err(_) => {
-                                // CSS Custom Properties Level 1: a var() that cannot be resolved
-                                // makes THIS declaration invalid at computed-value time. Invalid at
-                                // computed-value time means the property behaves as `unset`: it
-                                // still wins the cascade, so a lower-priority declaration does NOT
-                                // get to apply. That is why this pushes `unset` with the same
-                                // specificity and order rather than dropping the declaration.
-                                let (typed, bad) = properties_with(
-                                    &format!("{}:unset", d.name),
-                                    text_deco,
-                                    family_bind,
-                                    ext_selectors,
-                                    root_font_px,
-                                    &mut fam,
-                                );
-                                if bad {
-                                    // The property itself is not modelled: that stays a refusal.
+                        if let Ok(sub) = custom_props::substitute(&d.value, &mut lookup, 0) {
+                            substituted_total = substituted_total.saturating_add(sub.len());
+                            if substituted_total > MAX_SUBSTITUTED_BYTES_PER_ELEMENT {
+                                {
+                                    if std::env::var_os("KOBO_DUMP_VAR").is_some() {
+                                        println!(
+                                            "VARREF SUBST_BYTES handle={handle} total={substituted_total}"
+                                        );
+                                    }
                                     var_refused = true;
                                 }
-                                // Counted, not refused: this is the one place the page-level flag
-                                // is deliberately NOT set for a failed substitution, so the count
-                                // is what a test pins and what a regression shows up in.
-                                tree.diagnostics.unresolved_var_invalidated_declarations = tree
-                                    .diagnostics
-                                    .unresolved_var_invalidated_declarations
-                                    .saturating_add(1);
-                                for (property, value, important) in typed {
-                                    declarations.push(Declaration {
-                                        property,
-                                        value,
-                                        origin: Origin::Author,
-                                        important,
-                                        specificity: sp,
-                                        source_order: ord,
-                                    });
-                                }
-                                if std::env::var_os("KOBO_DUMP_VAR").is_some() {
-                                    println!("VAR_UNSET_DECL decl={} value={}", d.name, d.value);
-                                }
+                                break;
+                            }
+                            let text = format!(
+                                "{}:{}{}",
+                                d.name,
+                                sub,
+                                if imp { " !important" } else { "" }
+                            );
+                            let (typed, bad) = properties_with(
+                                &text,
+                                text_deco,
+                                family_bind,
+                                ext_selectors,
+                                root_font_px,
+                                &mut fam,
+                            );
+                            var_refused |= bad;
+                            for (property, value, important) in typed {
+                                declarations.push(Declaration {
+                                    property,
+                                    value,
+                                    origin: Origin::Author,
+                                    important,
+                                    specificity: sp,
+                                    source_order: ord,
+                                });
+                            }
+                        } else {
+                            // CSS Custom Properties Level 1: a var() that cannot be resolved
+                            // makes THIS declaration invalid at computed-value time. Invalid at
+                            // computed-value time means the property behaves as `unset`: it
+                            // still wins the cascade, so a lower-priority declaration does NOT
+                            // get to apply. That is why this pushes `unset` with the same
+                            // specificity and order rather than dropping the declaration.
+                            let (typed, bad) = properties_with(
+                                &format!("{}:unset", d.name),
+                                text_deco,
+                                family_bind,
+                                ext_selectors,
+                                root_font_px,
+                                &mut fam,
+                            );
+                            if bad {
+                                // The property itself is not modelled: that stays a refusal.
+                                var_refused = true;
+                            }
+                            // Counted, not refused: this is the one place the page-level flag
+                            // is deliberately NOT set for a failed substitution, so the count
+                            // is what a test pins and what a regression shows up in.
+                            tree.diagnostics.unresolved_var_invalidated_declarations = tree
+                                .diagnostics
+                                .unresolved_var_invalidated_declarations
+                                .saturating_add(1);
+                            for (property, value, important) in typed {
+                                declarations.push(Declaration {
+                                    property,
+                                    value,
+                                    origin: Origin::Author,
+                                    important,
+                                    specificity: sp,
+                                    source_order: ord,
+                                });
+                            }
+                            if std::env::var_os("KOBO_DUMP_VAR").is_some() {
+                                println!("VAR_UNSET_DECL decl={} value={}", d.name, d.value);
                             }
                         }
                     }
                 }
             }
             if var_refused {
-                if std::env::var_os("KOBO_DUMP_MATCH").is_some() { println!("  !! var_refused on this element"); }
+                if std::env::var_os("KOBO_DUMP_MATCH").is_some() {
+                    println!("  !! var_refused on this element");
+                }
                 tree.diagnostics.record(RefusalReason::ComputedValue);
                 tree.refuse();
             }
@@ -1425,7 +1501,9 @@ impl StyleTree {
                     "cite" | "dfn" | "var" => Some(&[Property::FontStyle]),
                     // Unmodelled UA defaults. The list lives in `style_diagnostics` so the refusal
                     // and its per-element tally cannot drift apart.
-                    _ if crate::style_diagnostics::unmodelled_default_tag(tag_name).is_some() => None,
+                    _ if crate::style_diagnostics::unmodelled_default_tag(tag_name).is_some() => {
+                        None
+                    }
                     _ => Some(&[]),
                 };
                 if required.is_none() {
@@ -1483,7 +1561,11 @@ impl StyleTree {
                         && css::attribute(nodes, handle, "class").unwrap_or("").contains("vector-icon"))
                     || AsRef::<str>::as_ref(&name.local) == "html");
             if dump_match {
-                println!("DUMP-MATCH span class={:?} declarations={}", css::attribute(nodes, handle, "class").unwrap_or(""), declarations.len());
+                println!(
+                    "DUMP-MATCH span class={:?} declarations={}",
+                    css::attribute(nodes, handle, "class").unwrap_or(""),
+                    declarations.len()
+                );
                 for d in &declarations {
                     if matches!(d.property, Property::MaskImage) {
                         println!("  MASK prop={:?} value={:?}", d.property, d.value);
@@ -1491,9 +1573,16 @@ impl StyleTree {
                 }
             }
             let style = Computed::cascade(Some(inherited), &declarations);
-            if dump_match { println!("  -> computed display={:?} width={:?} mask_image={} font_size={:?}", style.display, style.width, style.mask_image, style.font_size); }
+            if dump_match {
+                println!(
+                    "  -> computed display={:?} width={:?} mask_image={} font_size={:?}",
+                    style.display, style.width, style.mask_image, style.font_size
+                );
+            }
 
-            if style.white_space_pre || style.unicode_bidi != crate::computed_style::UnicodeBidi::Normal {
+            if style.white_space_pre
+                || style.unicode_bidi != crate::computed_style::UnicodeBidi::Normal
+            {
                 tree.refuse();
             }
             if parent.is_none() {
@@ -1520,30 +1609,36 @@ impl StyleTree {
             if refused {
                 tree.diagnostics.record(RefusalReason::ComputedValue);
             }
-            if refused { tree.refuse(); }
+            if refused {
+                tree.refuse();
+            }
             // CANDIDATE (FL46, soundness): three presentational HTML attributes change the used style through the UA sheet and were
             // ignored (Chrome oracle private-evidence ul1/at65 w01/w08/w15: the box painted although Chrome hides it, or a child sat at
             // the wrong side). `hidden` (any value but `until-found`, which only sets content-visibility) and `popover` are display:none
             // in the UA sheet; `dir` other than `ltr` sets `direction`. This build models none of them, so the page refuses (all entries).
-            let attr_refused = attrs.iter().any(|(attr, value)| match AsRef::<str>::as_ref(&attr) {
-                "hidden" => !value.trim().eq_ignore_ascii_case("until-found"),
-                "popover" => true,
-                "dir" => !value.trim().eq_ignore_ascii_case("ltr"),
-                // CANDIDATE (FL47, soundness): presentational hints. `align` maps to text-align (-webkit-center/right on a div centres or
-                // right-aligns BLOCK children too: ul1/bg66 b1,b2,b3,c5,c7 differed by 200 px); refused on every element (a few tags ignore
-                // it, e.g. section d1, but this build does not model which). On `body` the legacy colour/margin attributes set the canvas or
-                // body background, text colour and margins (a1,a2,c9,c1,c2 differed). Author declarations beat hints, so a body that
-                // overrides them with an explicit style would match (c8), but that is not modelled either: refuse.
-                "align" => true,
-                "bgcolor" | "background" | "text" | "link" | "vlink" | "alink" | "leftmargin"
-                | "rightmargin" | "topmargin" | "bottommargin" | "marginwidth" | "marginheight" => {
-                    AsRef::<str>::as_ref(&name.local) == "body"
-                }
-                _ => false,
-            });
+            let attr_refused =
+                attrs
+                    .iter()
+                    .any(|(attr, value)| match AsRef::<str>::as_ref(&attr) {
+                        "hidden" => !value.trim().eq_ignore_ascii_case("until-found"),
+                        "dir" => !value.trim().eq_ignore_ascii_case("ltr"),
+                        // CANDIDATE (FL47, soundness): presentational hints. `align` maps to text-align (-webkit-center/right on a div centres or
+                        // right-aligns BLOCK children too: ul1/bg66 b1,b2,b3,c5,c7 differed by 200 px); refused on every element (a few tags ignore
+                        // it, e.g. section d1, but this build does not model which). On `body` the legacy colour/margin attributes set the canvas or
+                        // body background, text colour and margins (a1,a2,c9,c1,c2 differed). Author declarations beat hints, so a body that
+                        // overrides them with an explicit style would match (c8), but that is not modelled either: refuse.
+                        "popover" | "align" => true,
+                        "bgcolor" | "background" | "text" | "link" | "vlink" | "alink"
+                        | "leftmargin" | "rightmargin" | "topmargin" | "bottommargin"
+                        | "marginwidth" | "marginheight" => {
+                            AsRef::<str>::as_ref(&name.local) == "body"
+                        }
+                        _ => false,
+                    });
             if attr_refused {
                 if std::env::var_os("KOBO_DUMP_VAR").is_some() {
-                    let names: Vec<String> = attrs.iter().map(|(a, v)| format!("{}={}", a, v)).collect();
+                    let names: Vec<String> =
+                        attrs.iter().map(|(a, v)| format!("{a}={v}")).collect();
                     println!("ATTR_REFUSED tag={} attrs={:?}", name.local, names);
                 }
                 tree.diagnostics.record(RefusalReason::DroppedAttributes);
@@ -1558,15 +1653,19 @@ impl StyleTree {
                     AsRef::<str>::as_ref(&name.local),
                     "span" | "b" | "strong" | "em" | "i" | "code" | "a"
                 ) && attrs.iter().all(|(attr, _)| {
-                    matches!(AsRef::<str>::as_ref(&attr), "id" | "class" | "style" | "title")
-                        || (AsRef::<str>::as_ref(&name.local) == "a" && AsRef::<str>::as_ref(&attr) == "href")
+                    matches!(
+                        AsRef::<str>::as_ref(&attr),
+                        "id" | "class" | "style" | "title"
+                    ) || (AsRef::<str>::as_ref(&name.local) == "a"
+                        && AsRef::<str>::as_ref(&attr) == "href")
                 }),
                 // Legacy direct single-text inline shapes ignored inert attrs.
                 // Keep that contract except event/editing behavior deliberately
                 // excluded from this picture-only proposal. New nested shapes
                 // still require the strict inline_phrase allowlist above.
                 inline_attributes: attrs.iter().all(|(attr, _)| {
-                    !AsRef::<str>::as_ref(&attr).starts_with("on") && AsRef::<str>::as_ref(&attr) != "contenteditable"
+                    !AsRef::<str>::as_ref(&attr).starts_with("on")
+                        && AsRef::<str>::as_ref(&attr) != "contenteditable"
                 }),
                 parent,
                 children: Vec::new(),
@@ -1693,13 +1792,14 @@ impl StyleTree {
                 stack.push((gen, Some(index), pstyle, Rc::clone(&vars_now)));
             }
         }
-        // Delivered-tree invariant: any oversize-sibling refusal during the
-        // walk flags the WHOLE page incomplete (truncated), so no consumer
-        // can present a page with a dropped potential match as complete.
-        if oversize_dropped {
-        }
         if std::env::var_os("KOBO_DUMP_VAR").is_some() {
-            println!("VAR_TOTALS bytes={} nodes={} limit={} resource_limited={}", var_map_bytes, tree.nodes.len(), var_map_limit, tree.diagnostics.resource_limited);
+            println!(
+                "VAR_TOTALS bytes={} nodes={} limit={} resource_limited={}",
+                var_map_bytes,
+                tree.nodes.len(),
+                var_map_limit,
+                tree.diagnostics.resource_limited
+            );
         }
         tree.diagnostics.retained_nodes = tree.nodes.len();
         tree.diagnostics.match_attempts = match_work;
@@ -1711,7 +1811,7 @@ impl StyleTree {
 
 /// MEASUREMENT-ONLY rem lengths and `font-size` rem against the root computed font size,
 /// shared by element declarations and matched `::after` declarations. Returns true when a
-/// value is not representable (refused as ComputedValue).
+/// value is not representable (refused as `ComputedValue`).
 fn normalize_rem(declarations: &mut [Declaration], root_font_px: u32) -> bool {
     let mut rem_refused = false;
     for declaration in declarations.iter_mut() {
@@ -1995,22 +2095,22 @@ fn pseudo_basic_entry_admitted(property: Property, value: &Value, deferred: bool
         return false;
     }
     match (property, value) {
+        (Property::Width, Value::Width(crate::computed_style::Length::Percent(percent))) => {
+            percent & crate::computed_style::LENGTH_EM_FLAG == 0
+        }
         (
             Property::Content,
             Value::Content(
                 crate::computed_style::Content::Empty | crate::computed_style::Content::Normal,
             ),
-        ) => true,
-        (Property::Width, Value::Width(crate::computed_style::Length::Px(_))) => true,
-        (Property::Width, Value::Width(crate::computed_style::Length::Percent(percent))) => {
-            percent & crate::computed_style::LENGTH_EM_FLAG == 0
-        }
-        (Property::Height, Value::Height(crate::computed_style::Length::Px(_))) => true,
-        (
+        )
+        | (Property::Width, Value::Width(crate::computed_style::Length::Px(_)))
+        | (Property::Height, Value::Height(crate::computed_style::Length::Px(_)))
+        | (
             Property::BackgroundColor,
             Value::BackgroundColor(_) | Value::BackgroundCurrentColor | Value::Inherit,
-        ) => true,
-        (
+        )
+        | (
             Property::BackgroundClip
             | Property::BackgroundLayers
             | Property::BackgroundImageUrl
@@ -2018,19 +2118,19 @@ fn pseudo_basic_entry_admitted(property: Property, value: &Value, deferred: bool
             | Property::BackgroundPosition
             | Property::BackgroundRepeat,
             Value::Initial,
-        ) => true,
-        (
-            Property::Position,
-            Value::Position(crate::computed_style::Position::Absolute),
-        ) => true,
-        (
+        )
+        | (Property::Position, Value::Position(crate::computed_style::Position::Absolute))
+        | (
             Property::Top | Property::Right | Property::Bottom | Property::Left,
-            Value::Offset(crate::computed_style::Margin::Px(_) | crate::computed_style::Margin::Auto),
+            Value::Offset(
+                crate::computed_style::Margin::Px(_) | crate::computed_style::Margin::Auto,
+            ),
         ) => true,
         _ => false,
     }
 }
 
+#[expect(clippy::too_many_arguments, clippy::too_many_lines)]
 fn matched_rules(
     nodes: &[Node],
     sheets: &[Vec<u8>],
@@ -2115,8 +2215,7 @@ fn matched_rules(
                             budget
                                 .max_sheet_bytes
                                 .min(crate::data_stylesheet::MAX_DATA_SHEET_BYTES),
-                        )
-                        {
+                        ) {
                             Ok(sheet) => {
                                 linked += 1;
                                 Some(sheet)
@@ -2383,16 +2482,16 @@ fn fold_px_calc(value: &str, root_font_px: u32) -> Option<String> {
             // `Npx` as written, or `Nrem` resolved against the root font size (the same rewrite
             // `normalize_rem` does for a bare `<n>rem`, which cannot see inside a calc).
             let px = if let Some(digits) = tok.strip_suffix("px") {
-                if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|b| b.is_ascii_digit())
+                if digits.is_empty()
+                    || digits.len() > 6
+                    || !digits.bytes().all(|b| b.is_ascii_digit())
                 {
                     return None;
                 }
                 i64::from(digits.parse::<u32>().ok()?)
             } else if let Some(number) = tok.strip_suffix("rem") {
                 let ten_thousandths = parse_ten_thousandths(number)?;
-                i64::from(ten_thousandths)
-                    .checked_mul(i64::from(root_font_px))?
-                    / 10_000
+                i64::from(ten_thousandths).checked_mul(i64::from(root_font_px))? / 10_000
             } else {
                 return None;
             };
@@ -2407,7 +2506,7 @@ fn fold_px_calc(value: &str, root_font_px: u32) -> Option<String> {
         }
         expect_term = !expect_term;
     }
-    if expect_term || terms < 2 || total < 0 || total > 1_000_000 {
+    if expect_term || terms < 2 || !(0..=1_000_000).contains(&total) {
         return None;
     }
     Some(format!("{total}px"))
@@ -2430,6 +2529,7 @@ pub(crate) fn properties(body: &str) -> (Vec<(Property, Value, bool)>, bool) {
 /// `em_font` (CANDIDATE, only the extended-CSS opt-in entry passes true) accepts `<number>em` for
 /// `font-size` as the exact parent-relative multiplier already used for percentages; every other
 /// entry, including the default, keeps `em` unrecognized there.
+#[expect(clippy::too_many_lines)]
 pub(crate) fn properties_with(
     body: &str,
     text_deco: bool,
@@ -3049,86 +3149,82 @@ pub(crate) fn properties_with(
                 // `pinned_family_list` are retained as the explicit generic
                 // SansSerif without the whole-render refusal. Painting still
                 // requires the family-bound painter with proven face hashes.
-                match fam.intern(value) {
-                    Some(key) => Some((
+                if let Some(key) = fam.intern(value) {
+                    Some((
                         Property::FontFamily,
                         Value::FontFamily(
                             Some(crate::computed_style::GenericFamily::SansSerif),
                             Some(key),
                         ),
-                    )),
-                    None => {
-                        unsupported = true; // handle capacity exhausted: refuse, never wrap
-                        None
-                    }
+                    ))
+                } else {
+                    unsupported = true; // handle capacity exhausted: refuse, never wrap
+                    None
                 }
             }
             "font-family" => {
                 // Retention is not provider binding. The existing whole-render
                 // refusal stays for every value except the one narrow ext-entry
                 // admission below.
-                match parse_keyword(value) {
-                    Some(v) => {
-                        unsupported = true;
-                        Some((Property::FontFamily, v))
-                    }
-                    None => {
-                        let mut return_family = None;
-                        let generic = match value {
-                            "serif" => Some(crate::computed_style::GenericFamily::Serif),
-                            "sans-serif" => Some(crate::computed_style::GenericFamily::SansSerif),
-                            "monospace" => Some(crate::computed_style::GenericFamily::Monospace),
-                            _ => None,
-                        };
-                        // Interned retention of the (lowercased, trimmed) declared list. Only values that
-                        // already produced a FontFamily value before keep producing one (no new acceptance).
-                        let produced = generic.map(|g| {
-                            (
-                                Property::FontFamily,
-                                Value::FontFamily(Some(g), fam.intern(value)),
-                            )
-                        });
-                        // CANDIDATE (ext entries only: em_font == ext_selectors at
-                        // both block_entries call sites): exactly the generic
-                        // `sans-serif` keyword with successful internment drops the
-                        // refusal. Intern failure keeps BOTH the old produced value
-                        // (key None) AND the refusal - that corner is unchanged.
-                        // Named families, multi-item lists, global keywords, serif
-                        // and monospace keep the existing refusal. Painting is
-                        // untouched: retained families still paint only through the
-                        // family-bound painter with proven face hashes.
-                        unsupported = !matches!(
-                            (em_font, generic, &produced),
-                            (
-                                true,
-                                Some(crate::computed_style::GenericFamily::SansSerif),
-                                Some((_, Value::FontFamily(_, Some(_))))
-                            )
-                        );
-                        // CANDIDATE (ext entries only): a NAMED list whose first honorable
-                        // entry is sans-serif or monospace per `font_family::device_generic`
-                        // (named entries before it must be known-absent on the basic painter;
-                        // see that function for every refusal). Intern failure keeps the
-                        // refusal. The painter maps the generic to its own sans/mono face.
-                        if em_font && generic.is_none() {
-                            if let Ok(g) = crate::font_family::device_generic(value) {
-                                if let Some(key) = fam.intern(value) {
-                                    unsupported = false;
-                                    let g = match g {
-                                        crate::font_family::Generic::Monospace => {
-                                            crate::computed_style::GenericFamily::Monospace
-                                        }
-                                        _ => crate::computed_style::GenericFamily::SansSerif,
-                                    };
-                                    return_family = Some((
-                                        Property::FontFamily,
-                                        Value::FontFamily(Some(g), Some(key)),
-                                    ));
-                                }
+                if let Some(v) = parse_keyword(value) {
+                    unsupported = true;
+                    Some((Property::FontFamily, v))
+                } else {
+                    let mut return_family = None;
+                    let generic = match value {
+                        "serif" => Some(crate::computed_style::GenericFamily::Serif),
+                        "sans-serif" => Some(crate::computed_style::GenericFamily::SansSerif),
+                        "monospace" => Some(crate::computed_style::GenericFamily::Monospace),
+                        _ => None,
+                    };
+                    // Interned retention of the (lowercased, trimmed) declared list. Only values that
+                    // already produced a FontFamily value before keep producing one (no new acceptance).
+                    let produced = generic.map(|g| {
+                        (
+                            Property::FontFamily,
+                            Value::FontFamily(Some(g), fam.intern(value)),
+                        )
+                    });
+                    // CANDIDATE (ext entries only: em_font == ext_selectors at
+                    // both block_entries call sites): exactly the generic
+                    // `sans-serif` keyword with successful internment drops the
+                    // refusal. Intern failure keeps BOTH the old produced value
+                    // (key None) AND the refusal - that corner is unchanged.
+                    // Named families, multi-item lists, global keywords, serif
+                    // and monospace keep the existing refusal. Painting is
+                    // untouched: retained families still paint only through the
+                    // family-bound painter with proven face hashes.
+                    unsupported = !matches!(
+                        (em_font, generic, &produced),
+                        (
+                            true,
+                            Some(crate::computed_style::GenericFamily::SansSerif),
+                            Some((_, Value::FontFamily(_, Some(_))))
+                        )
+                    );
+                    // CANDIDATE (ext entries only): a NAMED list whose first honorable
+                    // entry is sans-serif or monospace per `font_family::device_generic`
+                    // (named entries before it must be known-absent on the basic painter;
+                    // see that function for every refusal). Intern failure keeps the
+                    // refusal. The painter maps the generic to its own sans/mono face.
+                    if em_font && generic.is_none() {
+                        if let Ok(g) = crate::font_family::device_generic(value) {
+                            if let Some(key) = fam.intern(value) {
+                                unsupported = false;
+                                let g = match g {
+                                    crate::font_family::Generic::Monospace => {
+                                        crate::computed_style::GenericFamily::Monospace
+                                    }
+                                    _ => crate::computed_style::GenericFamily::SansSerif,
+                                };
+                                return_family = Some((
+                                    Property::FontFamily,
+                                    Value::FontFamily(Some(g), Some(key)),
+                                ));
                             }
                         }
-                        return_family.or(produced)
                     }
+                    return_family.or(produced)
                 }
             }
             "font-size" => parse_keyword(value)
@@ -3243,7 +3339,7 @@ pub(crate) fn properties_with(
                 Some(l @ Length::Px(n)) if n > 0 => {
                     Some((Property::MinHeight, Value::MinHeight(l)))
                 }
-                Some(Length::Auto) | Some(Length::Px(0)) => {
+                Some(Length::Auto | Length::Px(0)) => {
                     Some((Property::MinHeight, Value::MinHeight(Length::Auto)))
                 }
                 _ => parse_rem(value).map(|tt| (Property::MinHeight, Value::MinHeightRem(tt))),
@@ -3276,11 +3372,14 @@ pub(crate) fn properties_with(
                         let mut it = two.split_whitespace();
                         match (it.next(), it.next()) {
                             (Some(a), Some(b))
-                                if matches!(a, "hidden" | "auto") && matches!(b, "hidden" | "auto") =>
+                                if matches!(a, "hidden" | "auto")
+                                    && matches!(b, "hidden" | "auto") =>
                             {
                                 Some(Value::OverflowHidden(true))
                             }
-                            (Some("visible"), Some("visible")) => Some(Value::OverflowHidden(false)),
+                            (Some("visible"), Some("visible")) => {
+                                Some(Value::OverflowHidden(false))
+                            }
                             _ => None,
                         }
                     }
@@ -3458,13 +3557,23 @@ pub(crate) fn properties_with(
                     _ => None,
                 })
                 .map(|v| (Property::TextDecoration, v)),
-            "vertical-align" if em_font =>parse_keyword(value).or(match value {
-                "top"=>Some(Value::VerticalAlign(crate::computed_style::VerticalAlign::Top)),
-                "middle"=>Some(Value::VerticalAlign(crate::computed_style::VerticalAlign::Middle)),
-                "bottom"=>Some(Value::VerticalAlign(crate::computed_style::VerticalAlign::Bottom)),
-                "baseline"=>Some(Value::VerticalAlign(crate::computed_style::VerticalAlign::Baseline)),
-                _=>None,
-            }).map(|v|(Property::VerticalAlign,v)),
+            "vertical-align" if em_font => parse_keyword(value)
+                .or(match value {
+                    "top" => Some(Value::VerticalAlign(
+                        crate::computed_style::VerticalAlign::Top,
+                    )),
+                    "middle" => Some(Value::VerticalAlign(
+                        crate::computed_style::VerticalAlign::Middle,
+                    )),
+                    "bottom" => Some(Value::VerticalAlign(
+                        crate::computed_style::VerticalAlign::Bottom,
+                    )),
+                    "baseline" => Some(Value::VerticalAlign(
+                        crate::computed_style::VerticalAlign::Baseline,
+                    )),
+                    _ => None,
+                })
+                .map(|v| (Property::VerticalAlign, v)),
             "text-align" => parse_keyword(value)
                 .or(match value {
                     "left" => Some(Value::TextAlign(TextAlign::Left)),
@@ -3518,15 +3627,29 @@ pub(crate) fn properties_with(
             "margin-bottom" => parse_keyword(value)
                 .or_else(|| parse_margin_value(value))
                 .map(|value| (Property::MarginBottom, value)),
-            "unicode-bidi" => parse_keyword(value).or(match value {
-                "normal" => Some(Value::UnicodeBidi(crate::computed_style::UnicodeBidi::Normal)),
-                "embed" => Some(Value::UnicodeBidi(crate::computed_style::UnicodeBidi::Embed)),
-                "bidi-override" => Some(Value::UnicodeBidi(crate::computed_style::UnicodeBidi::Override)),
-                "isolate" => Some(Value::UnicodeBidi(crate::computed_style::UnicodeBidi::Isolate)),
-                "isolate-override" => Some(Value::UnicodeBidi(crate::computed_style::UnicodeBidi::IsolateOverride)),
-                "plaintext" => Some(Value::UnicodeBidi(crate::computed_style::UnicodeBidi::Plaintext)),
-                _ => None,
-            }).map(|v| (Property::UnicodeBidi,v)),
+            "unicode-bidi" => parse_keyword(value)
+                .or(match value {
+                    "normal" => Some(Value::UnicodeBidi(
+                        crate::computed_style::UnicodeBidi::Normal,
+                    )),
+                    "embed" => Some(Value::UnicodeBidi(
+                        crate::computed_style::UnicodeBidi::Embed,
+                    )),
+                    "bidi-override" => Some(Value::UnicodeBidi(
+                        crate::computed_style::UnicodeBidi::Override,
+                    )),
+                    "isolate" => Some(Value::UnicodeBidi(
+                        crate::computed_style::UnicodeBidi::Isolate,
+                    )),
+                    "isolate-override" => Some(Value::UnicodeBidi(
+                        crate::computed_style::UnicodeBidi::IsolateOverride,
+                    )),
+                    "plaintext" => Some(Value::UnicodeBidi(
+                        crate::computed_style::UnicodeBidi::Plaintext,
+                    )),
+                    _ => None,
+                })
+                .map(|v| (Property::UnicodeBidi, v)),
             "direction" => parse_keyword(value)
                 .or(match value {
                     "ltr" => Some(Value::Direction(Direction::Ltr)),
@@ -3617,7 +3740,7 @@ fn pinned_family_list(value: &str) -> bool {
     )
 }
 
-/// `<whole>.<3..5 decimals>` with whole in 0..=99, value > 0, as number * 100_000 (own `Value::LineHeightPrecise` domain).
+/// `<whole>.<3..5 decimals>` with whole in 0..=99, value > 0, as number * `100_000` (own `Value::LineHeightPrecise` domain).
 fn unitless_number_3_to_5_decimals(value: &str) -> Option<u32> {
     let (whole, frac) = value.split_once('.')?;
     if whole.is_empty()
@@ -3629,7 +3752,7 @@ fn unitless_number_3_to_5_decimals(value: &str) -> Option<u32> {
         return None;
     }
     let n = whole.parse::<u32>().ok()? * 100_000
-        + frac.parse::<u32>().ok()? * 10u32.pow(5 - frac.len() as u32);
+        + frac.parse::<u32>().ok()? * 10u32.pow(5 - u32::try_from(frac.len()).ok()?);
     (n > 0).then_some(n)
 }
 
@@ -3721,6 +3844,10 @@ fn parse_margin(value: &str) -> Option<Margin> {
 /// Alpha, system colors, relative colors and space-separated functional
 /// syntax remain unsupported until compositing and Color 4 are implemented.
 /// FL26: parse `none` or one hard shadow; see the `box-shadow` arm. Returns `Some(None)` for `none`.
+#[expect(
+    clippy::option_option,
+    reason = "An unavailable result and a known absence have different meanings here."
+)]
 fn parse_hard_shadow(value: &str) -> Option<Option<Shadow>> {
     if value == "none" {
         return Some(None);
@@ -3812,6 +3939,10 @@ fn parse_outline_width(value: &str) -> Option<u32> {
 }
 
 /// FL28: `Some(None)` is `currentcolor` (the initial value); `Some(Some(rgb))` an explicit opaque colour.
+#[expect(
+    clippy::option_option,
+    reason = "An unavailable result and a known absence have different meanings here."
+)]
 fn parse_outline_colour(value: &str) -> Option<Option<u32>> {
     if value == "currentcolor" {
         return Some(None);
@@ -3923,7 +4054,8 @@ mod tests {
         // Known gap, pinned so it cannot regress silently: a `rem` inside `calc()` resolves
         // against the initial 16px, not a styled root, because the fold runs before the root
         // element is cascaded. Chrome would use 20px here and give 44.
-        let scaled = app("<style>html{font-size:20px}div{width:calc(2rem + 4px)}</style><div>a</div>");
+        let scaled =
+            app("<style>html{font-size:20px}div{width:calc(2rem + 4px)}</style><div>a</div>");
         let div = scaled.nodes.iter().find(|node| node.tag == "div").unwrap();
         assert_eq!(format!("{:?}", div.style.width), "Px(36)");
     }
@@ -3953,9 +4085,20 @@ mod tests {
             "<style>.icon{--size:var(--size,1rem);--other:2rem;width:calc(var(--size,1rem) + 4px);height:var(--other)}</style><span class=icon>x</span>",
         );
         let span = styled.nodes.iter().find(|node| node.tag == "span").unwrap();
-        assert_eq!(format!("{:?}", span.style.width), "Px(20)", "cyclic var falls back");
-        assert_eq!(format!("{:?}", span.style.height), "Px(32)", "sibling property survives");
-        assert!(!styled.unsupported, "a custom-property cycle must not mark the page unsupported");
+        assert_eq!(
+            format!("{:?}", span.style.width),
+            "Px(20)",
+            "cyclic var falls back"
+        );
+        assert_eq!(
+            format!("{:?}", span.style.height),
+            "Px(32)",
+            "sibling property survives"
+        );
+        assert!(
+            !styled.unsupported,
+            "a custom-property cycle must not mark the page unsupported"
+        );
     }
 
     #[test]
@@ -3967,27 +4110,45 @@ mod tests {
         let nodes = parser.one("<!doctype html><style>div::before{content:''}</style><!-- gap --><div><p style='color:red'>same</p><p style='color:blue'>same</p></div>").into_nodes();
         let (tree, sources) = StyleTree::from_dom_with_sources(&nodes, &[], None);
         assert_eq!(sources.len(), tree.nodes.len());
-        let ordinary = StyleTree::from_dom_with(&nodes,&[],None,SupplyBudget::CANONICAL,
-            true,true,false,None,true);
+        let ordinary = StyleTree::from_dom_with(
+            &nodes,
+            &[],
+            None,
+            SupplyBudget::CANONICAL,
+            true,
+            true,
+            false,
+            None,
+            true,
+        );
         assert_eq!(format!("{:?}", tree.nodes), format!("{:?}", ordinary.nodes));
-        assert_eq!(tree.truncated,ordinary.truncated);
-        assert_eq!(tree.unsupported,ordinary.unsupported);
-        let same: Vec<_> = tree.nodes.iter().enumerate()
-            .filter(|(_,n)|n.text.as_deref()==Some("same"))
-            .map(|(i,n)|(i,sources[i].unwrap(),n.style.color))
+        assert_eq!(tree.truncated, ordinary.truncated);
+        assert_eq!(tree.unsupported, ordinary.unsupported);
+        let same: Vec<_> = tree
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.text.as_deref() == Some("same"))
+            .map(|(i, n)| (i, sources[i].unwrap(), n.style.color))
             .collect();
-        assert_eq!(same.len(),2);
-        assert_ne!(same[0].1,same[1].1);
-        assert_eq!(same[0].2,0xff0000);
-        assert_eq!(same[1].2,0x0000ff);
-        assert!(same.iter().any(|(i,dom,_)|i!=dom));
-        assert!(tree.nodes.iter().enumerate().any(|(i,n)|n.tag=="::before" && sources[i].is_none()));
+        assert_eq!(same.len(), 2);
+        assert_ne!(same[0].1, same[1].1);
+        assert_eq!(same[0].2, 0x00ff_0000);
+        assert_eq!(same[1].2, 0x0000_00ff);
+        assert!(same.iter().any(|(i, dom, _)| i != dom));
+        assert!(tree
+            .nodes
+            .iter()
+            .enumerate()
+            .any(|(i, n)| n.tag == "::before" && sources[i].is_none()));
         for (styled, source) in tree.nodes.iter().zip(&sources) {
-            let Some(handle) = source else {continue};
+            let Some(handle) = source else { continue };
             match &nodes[*handle].data {
-                Data::Text(text)=>assert_eq!(styled.text.as_deref(),Some(text.as_str())),
-                Data::Element{name,..}=>assert_eq!(styled.tag,AsRef::<str>::as_ref(&name.local)),
-                _=>panic!("retained style source must be element or text"),
+                Data::Text(text) => assert_eq!(styled.text.as_deref(), Some(text.as_str())),
+                Data::Element { name, .. } => {
+                    assert_eq!(styled.tag, AsRef::<str>::as_ref(&name.local));
+                }
+                _ => panic!("retained style source must be element or text"),
             }
         }
     }
@@ -3999,13 +4160,25 @@ mod tests {
             html5ever::ParseOpts::default(),
         );
         let nodes=parser.one("<!doctype html><div style='display:none'><p>hidden</p></div><p style='color:red'>kept</p>").into_nodes();
-        let (tree,sources)=StyleTree::from_dom_with_sources(&nodes,&[],None);
-        assert_eq!(sources.len(),tree.nodes.len());
-        for (i,node) in tree.nodes.iter().enumerate().filter(|(_,n)|n.text.is_some()) {
-            assert!(matches!(&nodes[sources[i].unwrap()].data,Data::Text(text) if Some(text)==node.text.as_ref()));
+        let (tree, sources) = StyleTree::from_dom_with_sources(&nodes, &[], None);
+        assert_eq!(sources.len(), tree.nodes.len());
+        for (i, node) in tree
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.text.is_some())
+        {
+            assert!(
+                matches!(&nodes[sources[i].unwrap()].data,Data::Text(text) if Some(text)==node.text.as_ref())
+            );
         }
-        let (i,node)=tree.nodes.iter().enumerate().find(|(_,n)|n.text.as_deref()==Some("kept")).unwrap();
-        assert_eq!(node.style.color,0xff0000);
+        let (i, node) = tree
+            .nodes
+            .iter()
+            .enumerate()
+            .find(|(_, n)| n.text.as_deref() == Some("kept"))
+            .unwrap();
+        assert_eq!(node.style.color, 0x00ff_0000);
         assert!(matches!(&nodes[sources[i].unwrap()].data,Data::Text(text) if text=="kept"));
     }
 
@@ -4658,10 +4831,24 @@ mod tests {
         );
         let refused = tree(&(long_href + "<p>Text</p>"), &[]);
         assert!(refused.unsupported);
-        let all: Vec<_> = RefusalReason::ALL.iter().filter(|r| refused.diagnostics.count(**r) > 0).map(|r| format!("{r:?}={}", refused.diagnostics.count(*r))).collect();
-        assert_eq!(refused.diagnostics.count(RefusalReason::DataSheetBytes), 1, "{all:?}");
-        assert_eq!(refused.diagnostics.count(RefusalReason::MissingStylesheet), 0);
-        assert_eq!(refused.diagnostics.count(RefusalReason::DroppedAttributes), 0);
+        let all: Vec<_> = RefusalReason::ALL
+            .iter()
+            .filter(|r| refused.diagnostics.count(**r) > 0)
+            .map(|r| format!("{r:?}={}", refused.diagnostics.count(*r)))
+            .collect();
+        assert_eq!(
+            refused.diagnostics.count(RefusalReason::DataSheetBytes),
+            1,
+            "{all:?}"
+        );
+        assert_eq!(
+            refused.diagnostics.count(RefusalReason::MissingStylesheet),
+            0
+        );
+        assert_eq!(
+            refused.diagnostics.count(RefusalReason::DroppedAttributes),
+            0
+        );
     }
 
     #[test]
@@ -5059,6 +5246,7 @@ mod em_font_size_tests {
     }
 
     #[test]
+    #[expect(clippy::many_single_char_names)]
     fn em_resolves_against_the_parent_not_the_root() {
         // parent 20px, root 16px: 1.4em is 28 (parent-relative); 1.4rem is 22.4 and refuses.
         let t = ext("<!doctype html><section style='font-size:20px'><p style='font-size:1.4em'>a</p></section>");
@@ -5285,6 +5473,7 @@ mod em_font_size_tests {
 mod percentage_font_size_tests {
     use crate::{parse_style_tree, Limits};
     #[test]
+    #[expect(clippy::many_single_char_names)]
     fn rem_font_size_resolves_against_root_and_refuses_subpixel() {
         let t = |h: &str| parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT);
         let size = |tr: &crate::style_tree::StyleTree, tag: &str| {
@@ -5659,7 +5848,6 @@ fn split_bg_layers(value: &str) -> Vec<&str> {
     for (at, ch) in value.char_indices() {
         match (quote, ch) {
             (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(ch),
             (None, '(') => depth += 1,
             (None, ')') => depth = depth.saturating_sub(1),
@@ -5693,7 +5881,8 @@ fn parse_url_item(item: &str) -> Option<&str> {
         }
         _ => inner,
     };
-    let bad = |c: char| c == '\\' || c.is_control() || c.is_whitespace() && !target.starts_with("data:");
+    let bad =
+        |c: char| c == '\\' || c.is_control() || c.is_whitespace() && !target.starts_with("data:");
     (!target.is_empty() && target.len() <= MAX_BG_URL_LEN && !target.chars().any(bad))
         .then_some(target)
 }
@@ -5781,7 +5970,6 @@ fn split_bg_tokens(value: &str) -> Vec<&str> {
         start.get_or_insert(at);
         match (quote, ch) {
             (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(ch),
             (None, '(') => depth += 1,
             (None, ')') => depth = depth.saturating_sub(1),
@@ -5823,7 +6011,10 @@ fn background_shorthand_image(authored: &str) -> Option<Declared> {
                 }
                 gradient = true;
             } else if token == "/"
-                || matches!(lower.as_str(), "repeat" | "repeat-x" | "repeat-y" | "no-repeat")
+                || matches!(
+                    lower.as_str(),
+                    "repeat" | "repeat-x" | "repeat-y" | "no-repeat"
+                )
                 || parse_bg_pos_token(&lower).is_some()
                 || parse_bg_dim(&lower).is_some()
                 || matches!(lower.as_str(), "cover" | "contain")
@@ -5856,7 +6047,7 @@ fn background_shorthand_image(authored: &str) -> Option<Declared> {
 }
 
 /// `background:` with one `url()` layer: image, repeat, position, `/ size` and
-/// colour. Anything else (extra layers, gradients, var(), attachment, origin,
+/// colour. Anything else (extra layers, gradients, `var()`, attachment, origin,
 /// clip, stray tokens) is `None`, so the declaration stays unsupported.
 fn shorthand_url_layer(authored: &str, allow_color: bool) -> Option<Declared> {
     let (mut url, mut color, mut slash) = (None, None, false);
@@ -5872,11 +6063,17 @@ fn shorthand_url_layer(authored: &str, allow_color: bool) -> Option<Declared> {
             if url.replace(parse_url_item(token)?).is_some() {
                 return None;
             }
-        } else if slash && size.len() < 2 && (parse_bg_dim(&lower).is_some() || matches!(lower.as_str(), "cover" | "contain")) {
+        } else if slash
+            && size.len() < 2
+            && (parse_bg_dim(&lower).is_some() || matches!(lower.as_str(), "cover" | "contain"))
+        {
             size.push(lower);
         } else if slash && size.is_empty() {
             return None;
-        } else if matches!(lower.as_str(), "repeat" | "repeat-x" | "repeat-y" | "no-repeat") {
+        } else if matches!(
+            lower.as_str(),
+            "repeat" | "repeat-x" | "repeat-y" | "no-repeat"
+        ) {
             repeat.push(lower);
         } else if !slash && parse_bg_pos_token(&lower).is_some() {
             pos.push(lower);
@@ -5904,10 +6101,16 @@ fn shorthand_url_layer(authored: &str, allow_color: bool) -> Option<Declared> {
     }
     if !pos.is_empty() {
         let (x, y) = parse_bg_position(&pos.join(" "))?;
-        out.push((Property::BackgroundPosition, Value::BackgroundPosition(x, y)));
+        out.push((
+            Property::BackgroundPosition,
+            Value::BackgroundPosition(x, y),
+        ));
     }
     if !size.is_empty() {
-        out.push((Property::BackgroundSize, Value::BackgroundSize(parse_bg_size(&size.join(" "))?)));
+        out.push((
+            Property::BackgroundSize,
+            Value::BackgroundSize(parse_bg_size(&size.join(" "))?),
+        ));
     }
     if let Some(color) = color {
         out.push((Property::BackgroundColor, color));
@@ -5921,7 +6124,11 @@ fn parse_bg_dim(token: &str) -> Option<crate::bg_image::Dim> {
         return Some(Dim::Auto);
     }
     if let Some(p) = token.strip_suffix('%') {
-        return p.parse::<u32>().ok().filter(|p| *p <= 10_000).map(Dim::Percent);
+        return p
+            .parse::<u32>()
+            .ok()
+            .filter(|p| *p <= 10_000)
+            .map(Dim::Percent);
     }
     if token == "0" {
         return Some(Dim::Px(0));
@@ -5940,7 +6147,10 @@ fn parse_bg_size(value: &str) -> Option<crate::bg_image::Size> {
     match tokens.as_slice() {
         ["cover"] => Some(Size::Cover),
         ["contain"] => Some(Size::Contain),
-        [one] => Some(Size::Explicit(parse_bg_dim(one)?, crate::bg_image::Dim::Auto)),
+        [one] => Some(Size::Explicit(
+            parse_bg_dim(one)?,
+            crate::bg_image::Dim::Auto,
+        )),
         [a, b] => Some(Size::Explicit(parse_bg_dim(a)?, parse_bg_dim(b)?)),
         _ => None,
     }
@@ -5957,7 +6167,10 @@ fn parse_bg_pos_token(token: &str) -> Option<(u8, crate::bg_image::Pos)> {
         "center" => (2, Pos::Percent(50)),
         _ => {
             if let Some(p) = token.strip_suffix('%') {
-                (2, Pos::Percent(p.parse::<i32>().ok().filter(|p| p.abs() <= 10_000)?))
+                (
+                    2,
+                    Pos::Percent(p.parse::<i32>().ok().filter(|p| p.abs() <= 10_000)?),
+                )
             } else if token == "0" {
                 (2, Pos::Px(0))
             } else {
@@ -6018,7 +6231,7 @@ fn parse_bg_repeat(value: &str) -> Option<(bool, bool)> {
 }
 
 /// A per-layer comma list for size, position or repeat. Which layer holds the
-/// url() is decided by a different declaration, so a list is accepted only
+/// `url()` is decided by a different declaration, so a list is accepted only
 /// when every entry parses to the same value (any index then agrees).
 fn bg_list_agree<T: PartialEq>(value: &str, parse: fn(&str) -> Option<T>) -> Option<T> {
     let items = split_bg_layers(value);
@@ -6045,13 +6258,15 @@ fn background_layers(name: &str, value: &str, authored: &str) -> Option<Declared
         }
         "background-position" => {
             return bg_list_agree(value, parse_bg_position).map(|(x, y)| {
-                vec![(Property::BackgroundPosition, Value::BackgroundPosition(x, y))]
+                vec![(
+                    Property::BackgroundPosition,
+                    Value::BackgroundPosition(x, y),
+                )]
             });
         }
         "background-repeat" => {
-            return bg_list_agree(value, parse_bg_repeat).map(|(x, y)| {
-                vec![(Property::BackgroundRepeat, Value::BackgroundRepeat(x, y))]
-            });
+            return bg_list_agree(value, parse_bg_repeat)
+                .map(|(x, y)| vec![(Property::BackgroundRepeat, Value::BackgroundRepeat(x, y))]);
         }
         _ => {}
     }
@@ -6388,6 +6603,7 @@ fn parse_padding(value: &str) -> Option<u32> {
 }
 
 /// MEASUREMENT-ONLY: margin side value, `<n>rem` (signed, exact ten-thousandths) or the existing margin forms.
+#[expect(clippy::many_single_char_names)]
 fn parse_flex_shorthand(value: &str) -> Option<(u32, u32, Length)> {
     let tokens: Vec<&str> = value.split_ascii_whitespace().collect();
     let number = |t: &str| -> Option<u32> {
@@ -6445,7 +6661,7 @@ fn parse_margin_value(value: &str) -> Option<Value> {
 
 #[cfg(test)]
 mod custom_property_tests {
-    //! CANDIDATE: custom properties and var(). Expected values follow CSS
+    //! CANDIDATE: custom properties and `var()`. Expected values follow CSS
     //! Custom Properties Level 1; the same cases must also be probed in real Chrome.
     use super::*;
     use crate::{parse_style_tree, Limits};
@@ -6475,7 +6691,8 @@ mod custom_property_tests {
         // --Foo is a different property from --foo, so var(--foo) cannot resolve. That makes the
         // DECLARATION invalid at computed-value time (colour falls back to inherited black), not
         // the page refused. The case sensitivity itself is what this asserts.
-        let case_only = p_color("<!doctype html><style>html{--Foo:#ff0000}p{color:var(--foo)}</style><p>x</p>");
+        let case_only =
+            p_color("<!doctype html><style>html{--Foo:#ff0000}p{color:var(--foo)}</style><p>x</p>");
         assert_ne!(case_only, Some(0xff_00_00), "--foo must not pick up --Foo");
         assert_eq!(
             p_color("<!doctype html><style>html{--Foo:#00ff00;--foo:#0000ff}p{color:var(--Foo)}</style><p>x</p>"),
@@ -6679,7 +6896,11 @@ mod custom_property_tests {
     #[test]
     fn custom_property_work_is_bounded() {
         // 300 distinct definitions in one element refuse (rule/declaration caps) rather than allocate unboundedly.
-        let defs: String = (0..300).map(|i| format!("--v{i}:1;")).collect();
+        let defs: String = (0..300).fold(String::new(), |mut output, i| {
+            use std::fmt::Write as _;
+            write!(output, "--v{i}:1;").unwrap();
+            output
+        });
         assert!(refused(&format!(
             "<!doctype html><style>html{{{defs}}}</style><p>x</p>"
         )));
@@ -6693,7 +6914,11 @@ mod custom_property_tests {
     #[test]
     fn tree_wide_custom_property_budget_trips_without_unbounded_allocation() {
         let v = "a".repeat(1000);
-        let defs: String = (0..200).map(|i| format!("--v{i}:{v};")).collect();
+        let defs: String = (0..200).fold(String::new(), |mut output, i| {
+            use std::fmt::Write as _;
+            write!(output, "--v{i}:{v};").unwrap();
+            output
+        });
         let divs: String = (0..2000).map(|_| "<div style='--z:1'>x</div>").collect();
         let html = format!("<!doctype html><style>html{{{defs}}}</style><body>{divs}");
         let t = style(&html);
@@ -6823,9 +7048,14 @@ mod custom_property_tests {
         // A cycle member referenced WITHOUT a fallback: the declaration is invalid at
         // computed-value time, so the colour falls back to inherited black and the page renders.
         // (This was the KNOWN GAP; the undefined-var path now matches it.)
-        let no_fallback = "<!doctype html><style>html{--a:var(--a,red)}p{color:var(--a)}</style><p>x</p>";
+        let no_fallback =
+            "<!doctype html><style>html{--a:var(--a,red)}p{color:var(--a)}</style><p>x</p>";
         assert!(!refused(no_fallback));
-        assert_ne!(p_color(no_fallback), Some(0xff_00_00), "the fallback must not apply here");
+        assert_ne!(
+            p_color(no_fallback),
+            Some(0xff_00_00),
+            "the fallback must not apply here"
+        );
         // The fallback on the cycle member is what a var() with a fallback resolves to.
         assert_eq!(
             p_color("<!doctype html><style>html{--a:var(--b);--b:var(--a)}p{color:var(--a,red)}</style><p>x</p>"),
@@ -6834,6 +7064,7 @@ mod custom_property_tests {
     }
 
     #[test]
+    #[expect(clippy::many_single_char_names)]
     fn float_clear_cascade_var_and_non_inheritance() {
         use crate::computed_style::{Clear, Float};
         let t = style("<!doctype html><style>html{--f:left}.a{float:var(--f);clear:both}</style><div class=a><p>x</p></div><p class=b>y</p>");
@@ -7618,11 +7849,10 @@ mod before_after_tests {
         format!("<!doctype html><html><head><style>{css}</style></head><body>{body}</body></html>")
     }
     fn child_tags(t: &StyleTree, tag: &str) -> Vec<String> {
-        let (i, n) = t
+        let n = t
             .nodes
             .iter()
-            .enumerate()
-            .find(|(_, n)| n.tag == tag)
+            .find(|n| n.tag == tag)
             .expect("parent retained");
         n.children.iter().map(|&c| t.nodes[c].tag.clone()).collect()
     }
@@ -7793,7 +8023,10 @@ mod before_after_tests {
         assert!(!t.unsupported);
         assert_eq!(t.generated_pseudo_skips, 1);
         assert!(t.nodes.iter().any(|n| n.tag == "::before"));
-        let h = sheet("span::before{content:\"\";width:var(--w)}", "<div><span>x</span></div>");
+        let h = sheet(
+            "span::before{content:\"\";width:var(--w)}",
+            "<div><span>x</span></div>",
+        );
         let t = ext(&h);
         assert!(!t.unsupported);
         assert!(t.generated_pseudo_skips >= 1);
@@ -7805,10 +8038,7 @@ mod before_after_tests {
 
         // 6. Deferred var() declarations never enroll through the hook:
         // skipped and counted, no refusal.
-        let h = sheet(
-            "div::before{content:\"\";width:var(--w)}",
-            "<div>x</div>",
-        );
+        let h = sheet("div::before{content:\"\";width:var(--w)}", "<div>x</div>");
         let d = parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT);
         assert!(!d.unsupported);
         assert!(d.generated_pseudo_skips >= 1);

@@ -70,8 +70,8 @@ pub(crate) fn has_data_text_css_prefix(value: &str) -> bool {
 /// MEASUREMENT-ONLY scratch (isolated copy, not for adoption): drop log and a
 /// per-(element,attribute) length exemption. Defaults are off and identical to head7.
 pub mod measure {
-    use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
     pub static LOG: Mutex<Vec<(String, String, usize, bool)>> = Mutex::new(Vec::new());
     /// 0 = off. Otherwise link[href], img[src], source[srcset] may be up to this many bytes.
     pub static EXEMPT_CAP: AtomicUsize = AtomicUsize::new(0);
@@ -83,7 +83,7 @@ pub struct Sink {
     text_bytes: Cell<usize>,
     exempt_bytes: Cell<usize>,
     /// Barrier-B opt-in per-parse retention of oversize resource-reference values
-    /// (see RESOURCE_ATTR_PER_VALUE); (0, 0) is off and byte-identical to default.
+    /// (see `RESOURCE_ATTR_PER_VALUE`); (0, 0) is off and byte-identical to default.
     resource_attr: Cell<(usize, usize)>,
     res_attr_bytes: Cell<usize>,
     max_text_bytes: usize,
@@ -299,16 +299,18 @@ impl Sink {
                         existing.len() >= MAX_ATTRIBUTES,
                     ));
                 }
-                if tag != "(merge)" && existing.len() < MAX_ATTRIBUTES
+                if tag != "(merge)"
+                    && existing.len() < MAX_ATTRIBUTES
                     && attribute.name.local.len() > 5
                     && attribute.name.local.as_bytes()[..5].eq_ignore_ascii_case(b"data-")
                 {
                     // Only a `data-*` value can be lost inertly: nothing in the style or layout
                     // pipeline reads it. Every other dropped attribute stays a refusal, so it is
                     // counted in `losses` alone and never in the inert tally.
-                    self.inert_drops.set(self.inert_drops.get().saturating_add(1));
+                    self.inert_drops
+                        .set(self.inert_drops.get().saturating_add(1));
                     let mut names = self.inert_names.borrow_mut();
-                    let lower = (&*attribute.name.local).to_ascii_lowercase();
+                    let lower = AsRef::<str>::as_ref(&attribute.name.local).to_ascii_lowercase();
                     if !names.contains(&lower) && names.len() < 64 {
                         names.push(lower);
                     } else if !names.contains(&lower) {
@@ -319,8 +321,11 @@ impl Sink {
                 losses.set(losses.get().saturating_add(1));
                 continue;
             }
-            self.retained_attr_bytes
-                .set(self.retained_attr_bytes.get().saturating_add(attribute.value.len()));
+            self.retained_attr_bytes.set(
+                self.retained_attr_bytes
+                    .get()
+                    .saturating_add(attribute.value.len()),
+            );
             existing.push((attribute.name.local, attribute.value.to_string()));
         }
     }

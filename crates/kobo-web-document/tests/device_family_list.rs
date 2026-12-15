@@ -23,7 +23,12 @@ fn page(value: &str) -> String {
     format!("<!doctype html><style>div{{font-family:{value}}}</style><div>x</div>")
 }
 fn family(t: &kobo_web_document::style_tree::StyleTree) -> Option<GenericFamily> {
-    t.nodes.iter().find(|n| n.tag == "div").unwrap().style.font_family
+    t.nodes
+        .iter()
+        .find(|n| n.tag == "div")
+        .unwrap()
+        .style
+        .font_family
 }
 fn css_decl(t: &kobo_web_document::style_tree::StyleTree) -> usize {
     t.diagnostics.count(RefusalReason::CssDeclaration)
@@ -38,7 +43,10 @@ fn corpus_lists_are_admitted_and_resolve_to_their_generic() {
         (PY_SANS, GenericFamily::SansSerif),
         (PY_MONO, GenericFamily::Monospace),
         ("MENLO, Consolas, MONOSPACE", GenericFamily::Monospace),
-        ("\"Menlo\", 'Courier New', monospace", GenericFamily::Monospace),
+        (
+            "\"Menlo\", 'Courier New', monospace",
+            GenericFamily::Monospace,
+        ),
         ("arial, sans-serif", GenericFamily::SansSerif),
         ("menlo, monospace !important", GenericFamily::Monospace),
         // The first generic wins, as in CSS fallback; later entries are never consulted.
@@ -53,7 +61,11 @@ fn corpus_lists_are_admitted_and_resolve_to_their_generic() {
 
 #[test]
 fn every_other_list_keeps_the_refusal() {
-    let sixteen_plus: String = (0..17).map(|i| format!("menlo{i}")).collect::<Vec<_>>().join(", ") + ", monospace";
+    let sixteen_plus: String = (0..17)
+        .map(|i| format!("menlo{i}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+        + ", monospace";
     let long_name = format!("{}, monospace", "a".repeat(260));
     for v in [
         // a name outside the absent set is undecidable (could be a face the bundle answers to)
@@ -101,7 +113,12 @@ fn every_other_list_keeps_the_refusal() {
 #[test]
 fn bare_generics_keep_their_existing_refusal() {
     // No named entry: unchanged, including the retained-but-refused family value.
-    for v in ["monospace", "serif", "monospace, monospace", "sans-serif, sans-serif"] {
+    for v in [
+        "monospace",
+        "serif",
+        "monospace, monospace",
+        "sans-serif, sans-serif",
+    ] {
         let t = ext(&page(v));
         assert!(t.unsupported, "{v}");
         assert_eq!(css_decl(&t), 1, "{v}");
@@ -131,9 +148,18 @@ fn resolver_reports_why_it_refuses() {
     assert_eq!(device_generic("monospace"), Err(Refusal::Undecidable));
     assert_eq!(device_generic("foo, monospace"), Err(Refusal::Undecidable));
     assert_eq!(device_generic("menlo, serif"), Err(Refusal::Undecidable));
-    assert_eq!(device_generic("menlo, cursive"), Err(Refusal::UnsupportedGeneric));
-    assert_eq!(device_generic("menlo, consolas"), Err(Refusal::NothingAvailable));
-    assert_eq!(device_generic("menlo, inherit"), Err(Refusal::CssWideKeyword));
+    assert_eq!(
+        device_generic("menlo, cursive"),
+        Err(Refusal::UnsupportedGeneric)
+    );
+    assert_eq!(
+        device_generic("menlo, consolas"),
+        Err(Refusal::NothingAvailable)
+    );
+    assert_eq!(
+        device_generic("menlo, inherit"),
+        Err(Refusal::CssWideKeyword)
+    );
     assert_eq!(device_generic("var(--m), monospace"), Err(Refusal::Syntax));
 }
 

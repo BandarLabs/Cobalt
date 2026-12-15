@@ -27,7 +27,7 @@ pub struct Source {
     /// Index in the producer's action table, if any.
     pub action: Option<usize>,
     /// UTF-8 byte range in the retained text run for this source node, when supplied.
-    pub text_range: Option<(usize,usize)>,
+    pub text_range: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -229,7 +229,12 @@ impl DisplayList {
     /// # Errors
     /// Fails on an open clip stack, oversized surface, or allocation.
     pub fn rasterize(&self, width: u32, height: u32, background: Rgb) -> Result<Vec<u8>, Error> {
-        self.rasterize_with_bitmaps(width, height, background, &std::collections::BTreeMap::new())
+        self.rasterize_with_bitmaps(
+            width,
+            height,
+            background,
+            &std::collections::BTreeMap::new(),
+        )
     }
 
     /// As [`DisplayList::rasterize`], compositing `Command::BgImage` with the

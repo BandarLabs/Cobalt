@@ -61,9 +61,9 @@ pub fn link_of(action: &str) -> Option<usize> {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Run {
     pub text: String,
-    pub code:bool,
-    pub foreground: Option<[u8;3]>,
-    pub background: Option<[u8;3]>,
+    pub code: bool,
+    pub foreground: Option<[u8; 3]>,
+    pub background: Option<[u8; 3]>,
     pub strong: bool,
     pub emphasis: bool,
     /// Index into [`Document::links`].
@@ -79,7 +79,7 @@ pub enum Piece {
     Heading {
         level: u8,
         text: String,
-        spans:Vec<RichTextSpan>,
+        spans: Vec<RichTextSpan>,
         links: Vec<usize>,
     },
     Prose(Vec<Run>),
@@ -87,11 +87,14 @@ pub enum Piece {
     Quote {
         depth: u8,
         text: String,
-        spans:Vec<RichTextSpan>,
+        spans: Vec<RichTextSpan>,
         links: Vec<usize>,
     },
     Preformatted(String),
-    ColouredPreformatted {text:String,spans:Vec<RichTextSpan>},
+    ColouredPreformatted {
+        text: String,
+        spans: Vec<RichTextSpan>,
+    },
     /// `links` holds, for each row, the links its cells carry.
     Table {
         rows: Vec<TableRow>,
@@ -395,16 +398,41 @@ fn append_at_reading_scale(
 ) -> ScreenBuilder {
     for piece in pieces {
         builder = match piece {
-            Piece::Heading { level, text, spans, .. } => {
-                if spans.is_empty(){builder.heading_at_level(*level,text)}
-                else {builder.coloured_heading_at_level(*level,text,spans.clone())}
-            },
+            Piece::Heading {
+                level, text, spans, ..
+            } => {
+                if spans.is_empty() {
+                    builder.heading_at_level(*level, text)
+                } else {
+                    builder.coloured_heading_at_level(*level, text, spans.clone())
+                }
+            }
             Piece::Prose(runs) => prose(builder, runs),
-            Piece::Quote { depth, text, spans, .. } => {
-                if spans.is_empty(){builder.quote(*depth,text)}else{builder.coloured_quote(*depth,text,spans.clone())}
-            },
-            Piece::Preformatted(text) => builder.rich_text(text,Vec::new(),ParagraphPresentation{monospaced:true,..Default::default()}),
-            Piece::ColouredPreformatted{text,spans}=>builder.rich_text(text,spans.clone(),ParagraphPresentation{monospaced:true,..Default::default()}),
+            Piece::Quote {
+                depth, text, spans, ..
+            } => {
+                if spans.is_empty() {
+                    builder.quote(*depth, text)
+                } else {
+                    builder.coloured_quote(*depth, text, spans.clone())
+                }
+            }
+            Piece::Preformatted(text) => builder.rich_text(
+                text,
+                Vec::new(),
+                ParagraphPresentation {
+                    monospaced: true,
+                    ..Default::default()
+                },
+            ),
+            Piece::ColouredPreformatted { text, spans } => builder.rich_text(
+                text,
+                spans.clone(),
+                ParagraphPresentation {
+                    monospaced: true,
+                    ..Default::default()
+                },
+            ),
             Piece::Table { rows, .. } => browser_table(builder, rows, metrics),
             Piece::Note(text) => builder.secondary(text),
             Piece::Form { index, label } => builder.button(format!("form-{index}"), label),
@@ -487,14 +515,19 @@ fn prose(builder: ScreenBuilder, runs: &[Run]) -> ScreenBuilder {
         if start == end {
             continue;
         }
-        if run.code || run.strong || run.emphasis || run.foreground.is_some() || run.background.is_some() {
+        if run.code
+            || run.strong
+            || run.emphasis
+            || run.foreground.is_some()
+            || run.background.is_some()
+        {
             spans.push(RichTextSpan {
                 start,
                 end,
                 presentation: TextPresentation {
-                    foreground:run.foreground,
-                    background:run.background,
-                    code:run.code,
+                    foreground: run.foreground,
+                    background: run.background,
+                    code: run.code,
                     strong: run.strong,
                     emphasis: run.emphasis,
 
@@ -529,19 +562,49 @@ pub fn pieces(document: &Document) -> (Vec<Piece>, Vec<(String, usize)>) {
         flat.out.push(Piece::Note(note));
     }
     flat.blocks(&document.blocks, 0);
-    let mut reduced=false;let mut prose_reduced=false;
-    let mut bound=|spans:&mut Vec<RichTextSpan>|{
-        if spans.len()>kobo_ui::MAX_RICH_TEXT_SPANS{spans.truncate(kobo_ui::MAX_RICH_TEXT_SPANS);reduced=true;}
+    let mut reduced = false;
+    let mut prose_reduced = false;
+    let mut bound = |spans: &mut Vec<RichTextSpan>| {
+        if spans.len() > kobo_ui::MAX_RICH_TEXT_SPANS {
+            spans.truncate(kobo_ui::MAX_RICH_TEXT_SPANS);
+            reduced = true;
+        }
     };
-    for piece in &mut flat.out{
-        match piece{
-            Piece::Heading{spans,..}|Piece::Quote{spans,..}|Piece::ColouredPreformatted{spans,..}=>bound(spans),
-            Piece::Table{rows,..}=>for row in rows{for spans in &mut row.spans{bound(spans);}},
-            Piece::Prose(runs)=>{if runs.iter().filter(|r|r.code||r.strong||r.emphasis||r.foreground.is_some()||r.background.is_some()).count()>kobo_ui::MAX_RICH_TEXT_SPANS{prose_reduced=true;}},
-            _=>{}
+    for piece in &mut flat.out {
+        match piece {
+            Piece::Heading { spans, .. }
+            | Piece::Quote { spans, .. }
+            | Piece::ColouredPreformatted { spans, .. } => bound(spans),
+            Piece::Table { rows, .. } => {
+                for row in rows {
+                    for spans in &mut row.spans {
+                        bound(spans);
+                    }
+                }
+            }
+            Piece::Prose(runs) => {
+                if runs
+                    .iter()
+                    .filter(|r| {
+                        r.code
+                            || r.strong
+                            || r.emphasis
+                            || r.foreground.is_some()
+                            || r.background.is_some()
+                    })
+                    .count()
+                    > kobo_ui::MAX_RICH_TEXT_SPANS
+                {
+                    prose_reduced = true;
+                }
+            }
+            _ => {}
         }
     }
-    if reduced||prose_reduced{flat.out.push(Piece::Note("Some text colours simplified.".into()));}
+    if reduced || prose_reduced {
+        flat.out
+            .push(Piece::Note("Some text colours simplified.".into()));
+    }
     (flat.out, flat.anchors)
 }
 
@@ -599,6 +662,7 @@ impl Flattener {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     fn block(&mut self, block: &Block, quote: u8, marker: Option<String>) {
         match block {
             Block::Heading {
@@ -612,7 +676,7 @@ impl Flattener {
                     self.out.push(Piece::Heading {
                         level: (*level).clamp(1, 6),
                         text: text.trim().to_owned(),
-                        spans:heading_spans(content),
+                        spans: heading_spans(content),
                         links: links_in(content),
                     });
                 }
@@ -658,10 +722,16 @@ impl Flattener {
                     self.out.push(Piece::Preformatted(drawable(text)));
                 }
             }
-            Block::ColouredPreformatted(content)=>{
-                let mut runs=Vec::new();inline_runs(content,Style::default(),&mut runs);
-                let text:String=runs.iter().map(|run|run.text.as_str()).collect();
-                if !text.is_empty(){self.out.push(Piece::ColouredPreformatted{text,spans:spans_from_runs(&runs)});}
+            Block::ColouredPreformatted(content) => {
+                let mut runs = Vec::new();
+                inline_runs(content, Style::default(), &mut runs);
+                let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                if !text.is_empty() {
+                    self.out.push(Piece::ColouredPreformatted {
+                        text,
+                        spans: spans_from_runs(&runs),
+                    });
+                }
             }
             Block::Table(table) => self.table(table),
             Block::Image(image) => {
@@ -729,7 +799,7 @@ impl Flattener {
             self.out.push(Piece::Quote {
                 depth: quote,
                 text,
-                spans:spans_from_runs(&runs),
+                spans: spans_from_runs(&runs),
                 links,
             });
             return;
@@ -749,7 +819,14 @@ impl Flattener {
             .enumerate()
             .map(|(index, row)| TableRow {
                 header: table.header && index == 0,
-                spans:{let spans:Vec<_>=row.iter().map(|cell|heading_spans(cell)).collect();if spans.iter().all(Vec::is_empty){Vec::new()}else{spans}},
+                spans: {
+                    let spans: Vec<_> = row.iter().map(|cell| heading_spans(cell)).collect();
+                    if spans.iter().all(Vec::is_empty) {
+                        Vec::new()
+                    } else {
+                        spans
+                    }
+                },
                 cells: row
                     .iter()
                     .map(|cell| plain(cell).trim().to_owned())
@@ -793,7 +870,9 @@ impl Flattener {
 
 fn form_note(form: &Form) -> String {
     let label = form.fields.iter().find_map(|field| match field {
-        Field::Select { label, .. } | Field::Checkbox { label, .. } | Field::TextArea { label, .. } => Some(label.clone()),
+        Field::Select { label, .. }
+        | Field::Checkbox { label, .. }
+        | Field::TextArea { label, .. } => Some(label.clone()),
         Field::Text { label, search, .. } if *search || !label.is_empty() => {
             Some(if label.is_empty() {
                 "Search".to_owned()
@@ -851,17 +930,26 @@ fn inline_runs(content: &[Inline], style: Style, out: &mut Vec<Run>) {
         match inline {
             Inline::Text(text) | Inline::Code(text) => out.push(Run {
                 text: drawable(text),
-                code:matches!(inline,Inline::Code(_)),
+                code: matches!(inline, Inline::Code(_)),
                 foreground: None,
                 background: None,
                 strong: style.strong,
                 emphasis: style.emphasis,
                 link: style.link,
             }),
-            Inline::ColouredText{text,foreground,background,code} => out.push(Run {
-                code:*code,
-                text:drawable(text),foreground:Some(*foreground),background:*background,
-                strong:style.strong,emphasis:style.emphasis,link:style.link,
+            Inline::ColouredText {
+                text,
+                foreground,
+                background,
+                code,
+            } => out.push(Run {
+                code: *code,
+                text: drawable(text),
+                foreground: Some(*foreground),
+                background: *background,
+                strong: style.strong,
+                emphasis: style.emphasis,
+                link: style.link,
             }),
             Inline::Emphasis(inner) => inline_runs(
                 inner,
@@ -912,7 +1000,8 @@ fn tidy(runs: Vec<Run>) -> Vec<Run> {
         }
         match out.last_mut() {
             Some(last)
-                if last.code==run.code && last.strong == run.strong
+                if last.code == run.code
+                    && last.strong == run.strong
                     && last.emphasis == run.emphasis
                     && last.link == run.link
                     && last.foreground == run.foreground
@@ -970,18 +1059,31 @@ fn links_in(content: &[Inline]) -> Vec<usize> {
     links
 }
 
-fn heading_spans(content:&[Inline])->Vec<RichTextSpan> {
-    let mut runs=Vec::new();inline_runs(content,Style::default(),&mut runs);
+fn heading_spans(content: &[Inline]) -> Vec<RichTextSpan> {
+    let mut runs = Vec::new();
+    inline_runs(content, Style::default(), &mut runs);
     spans_from_runs(&tidy(runs))
 }
 
-fn spans_from_runs(runs:&[Run])->Vec<RichTextSpan> {
-    let mut at=0;let mut spans=Vec::new();
+fn spans_from_runs(runs: &[Run]) -> Vec<RichTextSpan> {
+    let mut at = 0;
+    let mut spans = Vec::new();
     for run in runs {
-        let start=at;at+=run.text.len();
-        if run.strong||run.emphasis||run.foreground.is_some()||run.background.is_some(){spans.push(RichTextSpan{
-            start,end:at,presentation:TextPresentation{foreground:run.foreground,background:run.background,
-                strong:run.strong,emphasis:run.emphasis,..Default::default()}});}
+        let start = at;
+        at += run.text.len();
+        if run.strong || run.emphasis || run.foreground.is_some() || run.background.is_some() {
+            spans.push(RichTextSpan {
+                start,
+                end: at,
+                presentation: TextPresentation {
+                    foreground: run.foreground,
+                    background: run.background,
+                    strong: run.strong,
+                    emphasis: run.emphasis,
+                    ..Default::default()
+                },
+            });
+        }
     }
     spans
 }
@@ -1304,7 +1406,9 @@ fn cut(
 fn text_of(piece: &Piece) -> Option<String> {
     match piece {
         Piece::Prose(runs) => Some(runs.iter().map(|run| run.text.as_str()).collect()),
-        Piece::Quote { text, .. } | Piece::Preformatted(text) | Piece::ColouredPreformatted{text,..} => Some(text.clone()),
+        Piece::Quote { text, .. }
+        | Piece::Preformatted(text)
+        | Piece::ColouredPreformatted { text, .. } => Some(text.clone()),
         _ => None,
     }
 }
@@ -1317,7 +1421,7 @@ fn cut_points(piece: &Piece) -> Vec<usize> {
             let header = usize::from(rows.first().is_some_and(|row| row.header));
             (header + 1..rows.len()).collect()
         }
-        Piece::Preformatted(text) | Piece::ColouredPreformatted{text,..} => text
+        Piece::Preformatted(text) | Piece::ColouredPreformatted { text, .. } => text
             .match_indices('\n')
             .map(|(at, _)| at + 1)
             .filter(|&at| at < text.len())
@@ -1350,11 +1454,19 @@ fn char_points(piece: &Piece) -> Vec<usize> {
         .unwrap_or_default()
 }
 
-fn slice_spans(spans:&[RichTextSpan],start:usize,end:usize)->Vec<RichTextSpan> {
-    spans.iter().filter_map(|span|{
-        let from=span.start.max(start);let to=span.end.min(end);
-        (from<to).then_some(RichTextSpan{start:from.saturating_sub(start),end:to.saturating_sub(start),presentation:span.presentation})
-    }).collect()
+fn slice_spans(spans: &[RichTextSpan], start: usize, end: usize) -> Vec<RichTextSpan> {
+    spans
+        .iter()
+        .filter_map(|span| {
+            let from = span.start.max(start);
+            let to = span.end.min(end);
+            (from < to).then_some(RichTextSpan {
+                start: from.saturating_sub(start),
+                end: to.saturating_sub(start),
+                presentation: span.presentation,
+            })
+        })
+        .collect()
 }
 
 fn split_at(piece: &Piece, at: usize) -> (Piece, Piece) {
@@ -1388,24 +1500,37 @@ fn split_at(piece: &Piece, at: usize) -> (Piece, Piece) {
             ),
             Piece::Preformatted(text[at..].to_owned()),
         ),
-        Piece::ColouredPreformatted{text,spans}=>{
-            let head=text[..at].strip_suffix('\n').unwrap_or(&text[..at]);
-            (Piece::ColouredPreformatted{text:head.to_owned(),spans:slice_spans(spans,0,head.len())},
-             Piece::ColouredPreformatted{text:text[at..].to_owned(),spans:slice_spans(spans,at,text.len())})
+        Piece::ColouredPreformatted { text, spans } => {
+            let head = text[..at].strip_suffix('\n').unwrap_or(&text[..at]);
+            (
+                Piece::ColouredPreformatted {
+                    text: head.to_owned(),
+                    spans: slice_spans(spans, 0, head.len()),
+                },
+                Piece::ColouredPreformatted {
+                    text: text[at..].to_owned(),
+                    spans: slice_spans(spans, at, text.len()),
+                },
+            )
         }
         // Both halves offer the quote's links: which half a link's words fell
         // in is not tracked, and a link offered twice is better than one lost.
-        Piece::Quote { depth, text, spans, links } => (
+        Piece::Quote {
+            depth,
+            text,
+            spans,
+            links,
+        } => (
             Piece::Quote {
                 depth: *depth,
                 text: text[..at].trim_end().to_owned(),
-                spans:slice_spans(spans,0,text[..at].trim_end().len()),
+                spans: slice_spans(spans, 0, text[..at].trim_end().len()),
                 links: links.clone(),
             },
             Piece::Quote {
                 depth: *depth,
                 text: text[at..].to_owned(),
-                spans:slice_spans(spans,at,text.len()),
+                spans: slice_spans(spans, at, text.len()),
                 links: links.clone(),
             },
         ),

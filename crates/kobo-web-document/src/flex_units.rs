@@ -31,6 +31,11 @@ fn bounded(v: i64) -> bool {
     v.abs() <= LIMIT
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "Reproduce the reference rounding in floating point before returning to layout units."
+)]
 fn share(mode: Mode, rem: i128, w: i128, t: i128) -> Option<i128> {
     if t == 0 {
         return Some(0);
@@ -51,12 +56,15 @@ fn share(mode: Mode, rem: i128, w: i128, t: i128) -> Option<i128> {
 
 /// Resolve one row; returns (left, border-box width) per item in 1/64 px, or None (refuse).
 #[must_use]
+#[expect(clippy::too_many_lines)]
 pub fn resolve(mode: Mode, container: i64, items: &[Item]) -> Option<Vec<(i64, i64)>> {
     if items.is_empty() || !bounded(container) {
         return None;
     }
     for i in items {
-        if ![i.base, i.min, i.padb, i.ml, i.mr].iter().all(|&v| bounded(v))
+        if ![i.base, i.min, i.padb, i.ml, i.mr]
+            .iter()
+            .all(|&v| bounded(v))
             || i.max.is_some_and(|m| !bounded(m))
             || i.base < 0
             || i.min < 0
@@ -75,12 +83,22 @@ pub fn resolve(mode: Mode, container: i64, items: &[Item]) -> Option<Vec<(i64, i
         };
         v.max(i128::from(items[k].min))
     };
-    let hyp: Vec<i128> = (0..n).map(|k| clamp(k, i128::from(items[k].base))).collect();
-    let outer = |k: usize, size: i128| size + i128::from(items[k].padb) + i128::from(items[k].ml) + i128::from(items[k].mr);
+    let hyp: Vec<i128> = (0..n)
+        .map(|k| clamp(k, i128::from(items[k].base)))
+        .collect();
+    let outer = |k: usize, size: i128| {
+        size + i128::from(items[k].padb) + i128::from(items[k].ml) + i128::from(items[k].mr)
+    };
     let grow = i128::from(container) - (0..n).map(|k| outer(k, hyp[k])).sum::<i128>() >= 0;
     let w: Vec<i128> = items
         .iter()
-        .map(|i| if grow { i128::from(i.grow) } else { i128::from(i.shrink) * i128::from(i.base) })
+        .map(|i| {
+            if grow {
+                i128::from(i.grow)
+            } else {
+                i128::from(i.shrink) * i128::from(i.base)
+            }
+        })
         .collect();
     let mut frozen = vec![false; n];
     let mut size = hyp.clone();
@@ -96,7 +114,18 @@ pub fn resolve(mode: Mode, container: i64, items: &[Item]) -> Option<Vec<(i64, i
             break;
         }
         let free = i128::from(container)
-            - (0..n).map(|k| outer(k, if frozen[k] { size[k] } else { i128::from(items[k].base) })).sum::<i128>();
+            - (0..n)
+                .map(|k| {
+                    outer(
+                        k,
+                        if frozen[k] {
+                            size[k]
+                        } else {
+                            i128::from(items[k].base)
+                        },
+                    )
+                })
+                .sum::<i128>();
         let mut t: i128 = unf.iter().map(|&k| w[k]).sum();
         let mut rem = free;
         let mut tgt = vec![0_i128; n];
@@ -147,23 +176,65 @@ pub fn resolve(mode: Mode, container: i64, items: &[Item]) -> Option<Vec<(i64, i
 mod tests {
     use super::*;
     fn it(base: i64, grow: u32, shrink: u32) -> Item {
-        Item { base, min: 0, max: None, grow, shrink, padb: 0, ml: 0, mr: 0 }
+        Item {
+            base,
+            min: 0,
+            max: None,
+            grow,
+            shrink,
+            padb: 0,
+            ml: 0,
+            mr: 0,
+        }
     }
     #[test]
     fn three_equal_flex_one_in_100px_chrome_units() {
         // art51/art53 observation: 33.328125 / 33.34375 / 33.328125 px = 2133/2134/2133 units
-        let r = resolve(Mode::Chrome, 100 * 64, &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)]).unwrap();
-        assert_eq!(r.iter().map(|x| x.1).collect::<Vec<_>>(), vec![2133, 2134, 2133]);
+        let r = resolve(
+            Mode::Chrome,
+            100 * 64,
+            &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)],
+        )
+        .unwrap();
+        assert_eq!(
+            r.iter().map(|x| x.1).collect::<Vec<_>>(),
+            vec![2133, 2134, 2133]
+        );
     }
     #[test]
     fn exact_px_mode_refuses_fractional_share() {
-        assert_eq!(resolve(Mode::ExactPx, 100 * 64, &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)]), None);
-        let r = resolve(Mode::ExactPx, 300 * 64, &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)]).unwrap();
-        assert_eq!(r, vec![(0, 100 * 64), (100 * 64, 100 * 64), (200 * 64, 100 * 64)]);
+        assert_eq!(
+            resolve(
+                Mode::ExactPx,
+                100 * 64,
+                &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)]
+            ),
+            None
+        );
+        let r = resolve(
+            Mode::ExactPx,
+            300 * 64,
+            &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)],
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            vec![(0, 100 * 64), (100 * 64, 100 * 64), (200 * 64, 100 * 64)]
+        );
     }
     #[test]
     fn bounds_refuse() {
         assert_eq!(resolve(Mode::Chrome, LIMIT + 1, &[it(0, 1, 1)]), None);
-        assert_eq!(resolve(Mode::Chrome, 100, &[Item { ml: -1, ..it(0, 1, 1) }]), None);
+        assert_eq!(
+            resolve(
+                Mode::Chrome,
+                100,
+                &[Item {
+                    ml: -1,
+                    ..it(0, 1, 1)
+                }]
+            ),
+            None
+        );
     }
 }

@@ -26,7 +26,10 @@ impl MediaContext {
         if viewport_width_px == 0 {
             None
         } else {
-            Some(Self { viewport_width_px, light_scheme: false })
+            Some(Self {
+                viewport_width_px,
+                light_scheme: false,
+            })
         }
     }
     #[must_use]
@@ -377,10 +380,19 @@ mod calc_prelude_tests {
         ] {
             let fit = evaluate(prelude, Some(media));
             eprintln!("PRELUDE {prelude} -> {fit:?}");
-            assert!(matches!(fit, MediaFit::Screen), "{prelude} must be true at 489, got {fit:?}");
+            assert!(
+                matches!(fit, MediaFit::Screen),
+                "{prelude} must be true at 489, got {fit:?}"
+            );
         }
         let wide = MediaContext::new(1024).expect("media").with_light_scheme();
-        assert!(matches!(evaluate("screen and (max-width: calc(639px))", Some(wide)), MediaFit::Skip), "must not match at 1024");
+        assert!(
+            matches!(
+                evaluate("screen and (max-width: calc(639px))", Some(wide)),
+                MediaFit::Skip
+            ),
+            "must not match at 1024"
+        );
     }
 }
 
@@ -393,15 +405,42 @@ mod calc_arithmetic_tests {
         let narrow = Some(MediaContext::new(489).unwrap());
         let wide = Some(MediaContext::new(641).unwrap());
         // Wikipedia's real breakpoint: `calc(640px - 1px)` is 639px.
-        assert_eq!(evaluate("screen and (max-width: calc(640px - 1px))", narrow), crate::style_syntax::MediaFit::Screen);
-        assert_eq!(evaluate("screen and (max-width: calc(640px - 1px))", wide), crate::style_syntax::MediaFit::Skip);
-        assert_eq!(evaluate("screen and (min-width: calc(600px + 40px))", wide), crate::style_syntax::MediaFit::Screen);
-        assert_eq!(evaluate("screen and (min-width: calc(600px + 40px))", narrow), crate::style_syntax::MediaFit::Skip);
+        assert_eq!(
+            evaluate("screen and (max-width: calc(640px - 1px))", narrow),
+            crate::style_syntax::MediaFit::Screen
+        );
+        assert_eq!(
+            evaluate("screen and (max-width: calc(640px - 1px))", wide),
+            crate::style_syntax::MediaFit::Skip
+        );
+        assert_eq!(
+            evaluate("screen and (min-width: calc(600px + 40px))", wide),
+            crate::style_syntax::MediaFit::Screen
+        );
+        assert_eq!(
+            evaluate("screen and (min-width: calc(600px + 40px))", narrow),
+            crate::style_syntax::MediaFit::Skip
+        );
         // Anything else inside calc still refuses rather than guessing.
-        assert_eq!(evaluate("screen and (max-width: calc(100% - 2px))", narrow), crate::style_syntax::MediaFit::Unknown);
-        assert_eq!(evaluate("screen and (max-width: calc(640px * 2))", narrow), crate::style_syntax::MediaFit::Unknown);
+        assert_eq!(
+            evaluate("screen and (max-width: calc(100% - 2px))", narrow),
+            crate::style_syntax::MediaFit::Unknown
+        );
+        assert_eq!(
+            evaluate("screen and (max-width: calc(640px * 2))", narrow),
+            crate::style_syntax::MediaFit::Unknown
+        );
         // Mixed units are still exact: 640px - 2em is 608px at the initial 16px font size.
-        assert_eq!(evaluate("screen and (max-width: calc(640px - 2em))", narrow), crate::style_syntax::MediaFit::Screen);
-        assert_eq!(evaluate("screen and (max-width: calc(640px - 2em))", Some(MediaContext::new(609).unwrap())), crate::style_syntax::MediaFit::Skip);
+        assert_eq!(
+            evaluate("screen and (max-width: calc(640px - 2em))", narrow),
+            crate::style_syntax::MediaFit::Screen
+        );
+        assert_eq!(
+            evaluate(
+                "screen and (max-width: calc(640px - 2em))",
+                Some(MediaContext::new(609).unwrap())
+            ),
+            crate::style_syntax::MediaFit::Skip
+        );
     }
 }

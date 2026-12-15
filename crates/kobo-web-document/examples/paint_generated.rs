@@ -30,9 +30,15 @@ fn main() {
                 "FILL x={} y={} w={} h={} rgb=({},{},{})",
                 rect.x, rect.y, rect.width, rect.height, color.0, color.1, color.2
             );
-            for y in rect.y.max(0)..(rect.y + rect.height as i32).min(height as i32) {
-                for x in rect.x.max(0)..(rect.x + rect.width as i32).min(width as i32) {
-                    let o = ((y as u32 * width + x as u32) * 3) as usize;
+            for y in rect.y.max(0)
+                ..(rect.y + i32::try_from(rect.height).unwrap()).min(i32::try_from(height).unwrap())
+            {
+                for x in rect.x.max(0)
+                    ..(rect.x + i32::try_from(rect.width).unwrap())
+                        .min(i32::try_from(width).unwrap())
+                {
+                    let o = ((u32::try_from(y).unwrap() * width + u32::try_from(x).unwrap()) * 3)
+                        as usize;
                     img[o] = color.0;
                     img[o + 1] = color.1;
                     img[o + 2] = color.2;
@@ -41,6 +47,6 @@ fn main() {
         }
     }
     let mut f = std::fs::File::create(out_path).expect("create");
-    write!(f, "P6\n{} {}\n255\n", width, height).expect("header");
+    write!(f, "P6\n{width} {height}\n255\n").expect("header");
     f.write_all(&img).expect("pixels");
 }

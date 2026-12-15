@@ -237,7 +237,7 @@ fn place_sourced_runs_normal<'a>(
 
 // ---- PROTOTYPE (host research; not wired to FontProvider or any painter) ----
 /// One shaped glyph cluster. Indices are Unicode scalar (char) indices into the
-/// run text, NOT HarfBuzz byte offsets: the provider boundary converts. The
+/// run text, NOT `HarfBuzz` byte offsets: the provider boundary converts. The
 /// prototype admits only 1:1 clusters (`char_len == 1`) because the current
 /// raster is per char and cannot draw a ligature. `units` is in the rule's sub-pixel unit (tests use 64; the recommended minimum is 1024 per px).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -302,6 +302,7 @@ pub fn place_runs_shaped(
     .map(Placed::Legacy)
 }
 
+#[expect(clippy::type_complexity)]
 fn shaped_attempt(
     runs: &[(&str, bool, usize)],
     max_width: u32,
@@ -314,10 +315,10 @@ fn shaped_attempt(
     }
     // ASCII-only block (graphic + ASCII whitespace); U+00A0 and everything
     // else defers to the legacy path.
-    if runs
-        .iter()
-        .any(|(t, _, _)| t.chars().any(|c| !(c.is_ascii_graphic() || c.is_ascii_whitespace())))
-    {
+    if runs.iter().any(|(t, _, _)| {
+        t.chars()
+            .any(|c| !(c.is_ascii_graphic() || c.is_ascii_whitespace()))
+    }) {
         return None;
     }
     // Mirror of place_sourced_runs_normal's tokenization: words with the
@@ -392,19 +393,15 @@ fn shaped_attempt(
         }
     }
     let limit = max_width.checked_mul(fit.unit)?.checked_add(fit.slack)?;
-    let lines = place_sourced_runs_normal(
-        runs.iter().copied(),
-        limit,
-        |ch, bold| {
-            if ch == ' ' {
-                let (flag, adv) = spaces.pop_front()?;
-                (flag == bold).then_some(adv)
-            } else {
-                let (expected, flag, adv) = letters.pop_front()?;
-                (expected == ch && flag == bold).then_some(adv)
-            }
-        },
-    )
+    let lines = place_sourced_runs_normal(runs.iter().copied(), limit, |ch, bold| {
+        if ch == ' ' {
+            let (flag, adv) = spaces.pop_front()?;
+            (flag == bold).then_some(adv)
+        } else {
+            let (expected, flag, adv) = letters.pop_front()?;
+            (expected == ch && flag == bold).then_some(adv)
+        }
+    })
     .ok()?;
     (letters.is_empty() && spaces.is_empty()).then_some(lines)
 }
@@ -475,7 +472,10 @@ pub fn shaped_block_lines(
             leaf: g.leaf,
         });
     }
-    let lines = Lines { glyphs, count: units.count };
+    let lines = Lines {
+        glyphs,
+        count: units.count,
+    };
     let natural = line_height(size)?;
     let height = node.style.used_line_height(natural).filter(|&v| v > 0)?;
     let content_height = lines.count.checked_mul(height)?;
@@ -487,10 +487,6 @@ pub fn shaped_block_lines(
     })
 }
 // ---- END PROTOTYPE ----
-
-
-
-
 
 /// Measured lines for one directly contained text node. Multiple inline
 /// children, nested spans, anonymous blocks and other inline contexts need a
@@ -816,7 +812,7 @@ pub enum GlyphPaintError {
 /// baseline may lie outside a short CSS line after negative half-leading.
 /// The caller validates the natural font baseline and combines this list
 /// with backgrounds only after the *whole page* is proven paintable.
-/// `color` maps a leaf index (0..text.leaves.len()) to that leaf's own
+/// `color` maps a leaf index (`0..text.leaves.len()`) to that leaf's own
 /// resolved colour; every glyph paints its own leaf's colour (delta10). The
 /// caller derives the map from the actual leaf styles - there is no fallback
 /// or substituted colour.
@@ -1019,7 +1015,8 @@ mod tests {
                 coverage: vec![255, 128, 64, 0],
             })
         };
-        let list = paint_direct_glyphs(&text, 3, 4, 20, 16, 12, 6, |_| Rgb(0, 0, 0), raster).unwrap();
+        let list =
+            paint_direct_glyphs(&text, 3, 4, 20, 16, 12, 6, |_| Rgb(0, 0, 0), raster).unwrap();
         assert!(matches!(
             &list.commands()[0],
             crate::display_list::Command::GlyphRun {
@@ -1042,29 +1039,47 @@ mod tests {
         assert_eq!(at(6, 7), &[0, 0, 0, 255]);
         assert_eq!(at(7, 7), &[127, 127, 127, 255]);
         assert_eq!(at(5, 7), &[255, 255, 255, 255]);
-        let overflow = paint_direct_glyphs(&text, 3, 4, 20, 16, 12, 6, |_| Rgb(0, 0, 0), |_, _, _| {
-            Some(GlyphBitmap {
-                left: 1,
-                top: -7,
-                width: 2,
-                height: 2,
-                coverage: vec![255, 128, 64, 0],
-            })
-        })
+        let overflow = paint_direct_glyphs(
+            &text,
+            3,
+            4,
+            20,
+            16,
+            12,
+            6,
+            |_| Rgb(0, 0, 0),
+            |_, _, _| {
+                Some(GlyphBitmap {
+                    left: 1,
+                    top: -7,
+                    width: 2,
+                    height: 2,
+                    coverage: vec![255, 128, 64, 0],
+                })
+            },
+        )
         .unwrap();
         assert!(
             matches!(&overflow.commands()[0], crate::display_list::Command::GlyphRun { bounds, .. } if bounds.y == 3)
         );
         assert_eq!(
-            paint_direct_glyphs(&text, 3, 4, 20, 16, 12, 6, |_| Rgb(0, 0, 0), |_, _, _| Some(
-                GlyphBitmap {
+            paint_direct_glyphs(
+                &text,
+                3,
+                4,
+                20,
+                16,
+                12,
+                6,
+                |_| Rgb(0, 0, 0),
+                |_, _, _| Some(GlyphBitmap {
                     left: 1,
                     top: -3,
                     width: 2,
                     height: 2,
                     coverage: vec![255]
-                }
-            ))
+                })
+            )
             .err(),
             Some(GlyphPaintError::InvalidBitmap)
         );
@@ -1181,7 +1196,9 @@ mod punctuation_tests {
         );
         // Post bug-1: attached punctuation, so a wrap at the space succeeds.
         assert_eq!(
-            place_ascii_normal("a,b c.d", 20, |_| Some(3)).unwrap().count,
+            place_ascii_normal("a,b c.d", 20, |_| Some(3))
+                .unwrap()
+                .count,
             2
         );
         assert_eq!(
@@ -1225,7 +1242,12 @@ mod sentence_wrap_tests {
         assert_eq!(lines.count, 2); // "a-b" whole (zero-width join), "cd."
         let lines = place_ascii_normal("a-b cd", 6, |_| Some(3)).unwrap();
         assert_eq!(lines.count, 3); // "a-", "b", "cd"
-        let b0: String = lines.glyphs.iter().filter(|g| g.line == 0).map(|g| g.character).collect();
+        let b0: String = lines
+            .glyphs
+            .iter()
+            .filter(|g| g.line == 0)
+            .map(|g| g.character)
+            .collect();
         assert_eq!(b0, "a-");
         let lines = place_ascii_normal("a/b cd", 6, |_| Some(3)).unwrap();
         assert_eq!(lines.count, 3); // "a/", "b", "cd"
@@ -1341,13 +1363,7 @@ mod bracket_word_tests {
     }
     #[test]
     fn unmatched_nested_and_multiword_brackets_still_refuse() {
-        for text in [
-            "(ab cd.",
-            "ab) cd.",
-            "[ab) cd.",
-            "((ab)) cd.",
-            "() abc.",
-        ] {
+        for text in ["(ab cd.", "ab) cd.", "[ab) cd.", "((ab)) cd.", "() abc."] {
             // Post bug-1: brackets attach; wrapping happens at the space.
             let lines = place_ascii_normal(text, 18, |_| Some(3)).unwrap();
             assert_eq!(lines.count, 2, "{text}");
@@ -1645,15 +1661,25 @@ mod leaf_source_tests {
         place_runs_text(&tree, p, width, |_, _, _| Some(5), |_| Some(20)).unwrap()
     }
     fn paint(text: &DirectTextLines, width: u32) -> DisplayList {
-        paint_direct_glyphs(text, 0, 0, width, 16, 20, 15, |_| Rgb(0, 0, 0), |_, _, _| {
-            Some(GlyphBitmap {
-                left: 0,
-                top: -1,
-                width: 1,
-                height: 1,
-                coverage: vec![255],
-            })
-        })
+        paint_direct_glyphs(
+            text,
+            0,
+            0,
+            width,
+            16,
+            20,
+            15,
+            |_| Rgb(0, 0, 0),
+            |_, _, _| {
+                Some(GlyphBitmap {
+                    left: 0,
+                    top: -1,
+                    width: 1,
+                    height: 1,
+                    coverage: vec![255],
+                })
+            },
+        )
         .unwrap()
     }
     #[test]
@@ -1769,11 +1795,20 @@ mod leaf_source_tests {
                 _ => text.source = usize::MAX,
             }
             let calls = Cell::new(0);
-            let result =
-                paint_direct_glyphs(&text, 0, 0, 100, 16, 20, 15, |_| Rgb(0, 0, 0), |_, _, _| {
+            let result = paint_direct_glyphs(
+                &text,
+                0,
+                0,
+                100,
+                16,
+                20,
+                15,
+                |_| Rgb(0, 0, 0),
+                |_, _, _| {
                     calls.set(calls.get() + 1);
                     None
-                });
+                },
+            );
             assert!(matches!(result, Err(GlyphPaintError::InvalidMetrics)));
             assert_eq!(calls.get(), 0);
         }
@@ -1956,6 +1991,10 @@ mod nested_inline_tests {
 mod break_opportunity_tests {
     use super::*;
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "The mock must match the provider callback signature."
+    )]
     fn adv(ch: char) -> Option<u32> {
         Some(if ch == ' ' { 4 } else { 8 })
     }
@@ -1963,12 +2002,23 @@ mod break_opportunity_tests {
     // A hyphenated word that does not fit wraps AFTER the hyphen instead of
     // failing closed (was: Err(UnsupportedText) -> greedy hard-break).
     #[test]
+    #[expect(clippy::similar_names)]
     fn hyphenated_word_breaks_after_hyphen() {
         // "return-position": pieces "return-" (56) and "position" (64).
         let lines = place_runs_normal(&[("return-position", false)], 100, |ch, _| adv(ch)).unwrap();
         assert_eq!(lines.count, 2);
-        let line0: String = lines.glyphs.iter().filter(|g| g.line == 0).map(|g| g.character).collect();
-        let line1: String = lines.glyphs.iter().filter(|g| g.line == 1).map(|g| g.character).collect();
+        let line0: String = lines
+            .glyphs
+            .iter()
+            .filter(|g| g.line == 0)
+            .map(|g| g.character)
+            .collect();
+        let line1: String = lines
+            .glyphs
+            .iter()
+            .filter(|g| g.line == 1)
+            .map(|g| g.character)
+            .collect();
         assert_eq!(line0, "return-");
         assert_eq!(line1, "position");
         // Zero-width join: 'p' starts at x=0 on the new line; no space glyph anywhere.
@@ -1977,10 +2027,16 @@ mod break_opportunity_tests {
 
     // Same for the solidus.
     #[test]
+    #[expect(clippy::similar_names)]
     fn slashed_word_breaks_after_solidus() {
         let lines = place_runs_normal(&[("and/or", false)], 34, |ch, _| adv(ch)).unwrap();
         assert_eq!(lines.count, 2);
-        let line0: String = lines.glyphs.iter().filter(|g| g.line == 0).map(|g| g.character).collect();
+        let line0: String = lines
+            .glyphs
+            .iter()
+            .filter(|g| g.line == 0)
+            .map(|g| g.character)
+            .collect();
         assert_eq!(line0, "and/");
     }
 
@@ -1995,10 +2051,16 @@ mod break_opportunity_tests {
 
     // Other punctuation stays attached to its word: no internal break.
     #[test]
+    #[expect(clippy::similar_names)]
     fn hard_punctuation_stays_attached_to_word() {
         let lines = place_runs_normal(&[("xx a(b)", false)], 40, |ch, _| adv(ch)).unwrap();
         assert_eq!(lines.count, 2);
-        let line1: String = lines.glyphs.iter().filter(|g| g.line == 1).map(|g| g.character).collect();
+        let line1: String = lines
+            .glyphs
+            .iter()
+            .filter(|g| g.line == 1)
+            .map(|g| g.character)
+            .collect();
         assert_eq!(line1, "a(b)");
     }
 
@@ -2018,11 +2080,18 @@ mod break_opportunity_tests {
 
     // Mixed sentence: hyphen break mid-paragraph, spaces keep their advance.
     #[test]
+    #[expect(clippy::similar_names)]
     fn paragraph_wraps_at_spaces_and_hyphens() {
-        let lines = place_runs_normal(&[("the return-position impl", false)], 100, |ch, _| adv(ch)).unwrap();
+        let lines = place_runs_normal(&[("the return-position impl", false)], 100, |ch, _| adv(ch))
+            .unwrap();
         // line 0: "the return-" (3+4+56=... "the"=24, sp=4, "return-"=56 -> 84 <= 100; +sp+"position"=4+64 -> 152 > 100)
         assert_eq!(lines.count, 2);
-        let line1: String = lines.glyphs.iter().filter(|g| g.line == 1).map(|g| g.character).collect();
+        let line1: String = lines
+            .glyphs
+            .iter()
+            .filter(|g| g.line == 1)
+            .map(|g| g.character)
+            .collect();
         assert_eq!(line1, "position impl");
     }
 }

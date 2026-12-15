@@ -103,6 +103,7 @@ fn next_occurrence(text: &str, offset: &mut usize, ch: char) -> usize {
 }
 
 #[allow(clippy::too_many_lines)] // Measurement, baseline and mask placement share the same run data.
+#[expect(clippy::type_complexity)]
 pub(crate) fn paint<F: FontProvider>(
     runs: &[Run],
     font: &F,
@@ -194,8 +195,16 @@ pub(crate) fn paint<F: FontProvider>(
         let byte = next_occurrence(&runs[leaf].0, &mut measure_offsets[leaf], ch);
         // A space collapsed from a newline or tab is measured and painted as
         // a real space, never as the shaped control-character cluster.
-        let collapsed_space = ch == ' ' && runs[leaf].0[byte..].chars().next().is_some_and(|c| c != ' ');
-        if let Some(clusters) = collapsed_space.then_some(&None).unwrap_or(&shaped[leaf]) {
+        let collapsed_space = ch == ' '
+            && runs[leaf].0[byte..]
+                .chars()
+                .next()
+                .is_some_and(|c| c != ' ');
+        if let Some(clusters) = if collapsed_space {
+            &None
+        } else {
+            &shaped[leaf]
+        } {
             if let Some(cluster) = clusters
                 .get(clusters.partition_point(|c| c.end <= byte))
                 .filter(|c| c.start <= byte && c.end > byte)
@@ -228,8 +237,9 @@ pub(crate) fn paint<F: FontProvider>(
         let size = size_of(g.leaf);
         let (height, baseline) = face_of(g.leaf)
             .page_character_metrics(g.character, size, g.bold, runs[g.leaf].4)
-            .map(|m| (m.height, m.baseline))
-            .unwrap_or((size + 4, i32::try_from(size).unwrap_or(16)));
+            .map_or((size + 4, i32::try_from(size).unwrap_or(16)), |m| {
+                (m.height, m.baseline)
+            });
         let baseline = u32::try_from(baseline).unwrap_or(size).min(height);
         let strut = &mut struts[g.line as usize];
         strut.0 = strut.0.max(baseline);
@@ -276,14 +286,16 @@ pub(crate) fn paint<F: FontProvider>(
             TextAlign::Initial if style.direction == Direction::Rtl => available,
             _ => 0,
         };
-        let mut text_start=usize::MAX;let mut text_end=0;
+        let mut text_start = usize::MAX;
+        let mut text_end = 0;
         let bitmaps: Vec<_> = glyphs
             .iter()
             .enumerate()
             .map(|(local_index, g)| {
                 let byte =
                     next_occurrence(&runs[g.leaf].0, &mut paint_offsets[g.leaf], g.character);
-                text_start=text_start.min(byte);text_end=text_end.max(byte+g.character.len_utf8());
+                text_start = text_start.min(byte);
+                text_end = text_end.max(byte + g.character.len_utf8());
                 if mirrored[from + local_index] {
                     if let Some(ch) = unicode_bidi_mirroring::get_mirrored(g.character) {
                         if let Some(bitmap) =
@@ -294,10 +306,19 @@ pub(crate) fn paint<F: FontProvider>(
                     }
                 }
                 if g.character == ' '
-                    && runs[g.leaf].0[byte..].chars().next().is_some_and(|c| c != ' ')
+                    && runs[g.leaf].0[byte..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c != ' ')
                 {
                     // Collapsed newline or tab: a space has no ink.
-                    return GlyphBitmap { left: 0, top: 0, width: 0, height: 0, coverage: Vec::new() };
+                    return GlyphBitmap {
+                        left: 0,
+                        top: 0,
+                        width: 0,
+                        height: 0,
+                        coverage: Vec::new(),
+                    };
                 }
                 if let Some(clusters) = &shaped[g.leaf] {
                     if let Some(cluster) = clusters
@@ -451,7 +472,7 @@ pub(crate) fn paint<F: FontProvider>(
                 source: Source {
                     node: runs[first.leaf].6,
                     action: None,
-                    text_range: Some((text_start,text_end)),
+                    text_range: Some((text_start, text_end)),
                 },
             });
         }
@@ -487,7 +508,7 @@ pub(crate) fn paint<F: FontProvider>(
         chips,
         chips_padded,
         inline_family,
-        struts.first().map(|s|i64::from(s.0)),
+        struts.first().map(|s| i64::from(s.0)),
     ))
 }
 
@@ -525,15 +546,21 @@ mod tests {
 
     #[test]
     fn chromatic_text_keeps_authored_rgb_even_above_neutral_floor() {
-        for colour in [0xd07010, 0xffff00, 0x00ffff, 0xffaabb, 0xff00ff] {
-            assert_eq!(contrast_floor(colour, 0xffffff), colour);
+        for colour in [
+            0x00d0_7010,
+            0x00ff_ff00,
+            0x0000_ffff,
+            0x00ff_aabb,
+            0x00ff_00ff,
+        ] {
+            assert_eq!(contrast_floor(colour, 0x00ff_ffff), colour);
         }
     }
 
     #[test]
     fn light_text_on_light_paper_is_darkened() {
-        assert!(contrast_floor(0xaaaaaa, 0xffffff) <= 0x007f_7f7f);
-        assert_eq!(contrast_floor(0x112233, 0xffffff), 0x112233);
-        assert_eq!(contrast_floor(0xffffff, 0x111111), 0xffffff);
+        assert!(contrast_floor(0x00aa_aaaa, 0x00ff_ffff) <= 0x007f_7f7f);
+        assert_eq!(contrast_floor(0x0011_2233, 0x00ff_ffff), 0x0011_2233);
+        assert_eq!(contrast_floor(0x00ff_ffff, 0x0011_1111), 0x00ff_ffff);
     }
 }

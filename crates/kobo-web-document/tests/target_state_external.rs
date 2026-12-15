@@ -1,25 +1,24 @@
 //! External (public-API-only) enrollment test for the :target lane's caller
 //! guarantees. `TargetState` is re-exported at the crate root so callers
-//! outside the crate can assert the accepted SnapshotState target contracts.
+//! outside the crate can assert the accepted `SnapshotState` target contracts.
 //! Standards-mode fixtures (doctype) so cascade/paint claims are not
 //! quirks-mode observations.
 //!
-//! Amendment 1 (review gap close): FragmentFreeCapture and the no-guarantee
+//! Amendment 1 (review gap close): `FragmentFreeCapture` and the no-guarantee
 //! path are asserted DISTINCT through the public surface - enrollment
 //! (unsupported == false, no selector refusal) vs fail-closed at enrollment
-//! (unsupported == true, exactly one CssSelector refusal). The identity test
+//! (unsupported == true, exactly one `CssSelector` refusal). The identity test
 //! compares the full public retained tree state (all nodes, all computed
 //! properties, flags, diagnostics counts), not one color of one node.
 use kobo_web_document::style_diagnostics::RefusalReason;
 use kobo_web_document::style_tree::StyleTree;
 use kobo_web_document::{
-    parse_style_tree_with_state, Limits, SnapshotState, SupplyBudget,
-    TargetState,
+    parse_style_tree_with_state, Limits, SnapshotState, SupplyBudget, TargetState,
 };
 
 const HTML: &str = "<!DOCTYPE html><html><head><style>a:target{background-color:#ff0000} a{background-color:#0000ff}</style></head><body><a id=t href=x>x</a></body></html>";
-const RED: u32 = 0xff0000;
-const BLUE: u32 = 0x0000ff;
+const RED: u32 = 0x00ff_0000;
+const BLUE: u32 = 0x0000_00ff;
 
 fn tree_with(snapshot: &SnapshotState) -> StyleTree {
     parse_style_tree_with_state(
@@ -60,7 +59,7 @@ fn fragment_asserted_matching_paints_target_rule() {
     assert_eq!(tree.diagnostics.count(RefusalReason::CssSelector), 0);
 }
 
-/// FragmentFreeCapture is a VALID assertion: the :target rule ENROLLS
+/// `FragmentFreeCapture` is a VALID assertion: the :target rule ENROLLS
 /// (unsupported stays false, zero selector refusals) but the contract
 /// guarantees no target elements, so the match set is empty and the plain
 /// rule paints. Provably distinct from the no-guarantee path below.
@@ -86,7 +85,10 @@ fn fragment_free_capture_enrolls_but_matches_nothing() {
 fn no_guarantee_fails_closed() {
     let tree = tree_with(&snap(None));
     assert_eq!(anchor_bg(&tree), Some(BLUE));
-    assert!(tree.unsupported, "refused-at-enrollment must flag unsupported");
+    assert!(
+        tree.unsupported,
+        "refused-at-enrollment must flag unsupported"
+    );
     assert_eq!(
         tree.diagnostics.count(RefusalReason::CssSelector),
         1,

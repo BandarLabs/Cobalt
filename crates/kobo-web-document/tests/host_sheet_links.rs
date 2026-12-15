@@ -19,7 +19,7 @@ fn urls(html: &str) -> Vec<Option<String>> {
     census(html)
         .links
         .iter()
-        .map(|u| u.as_ref().map(|u| u.to_string()))
+        .map(|u| u.as_ref().map(std::string::ToString::to_string))
         .collect()
 }
 /// Supplying exactly the census count satisfies the handshake; one fewer is a missing-sheet refusal.

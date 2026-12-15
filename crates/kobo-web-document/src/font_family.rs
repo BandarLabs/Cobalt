@@ -76,7 +76,9 @@ fn is_ident_char(c: char) -> bool {
 }
 fn is_ident(word: &str) -> bool {
     let mut chars = word.chars();
-    let Some(first) = chars.next() else { return false };
+    let Some(first) = chars.next() else {
+        return false;
+    };
     let ok_start = if first == '-' {
         // `-` followed by an identifier start; `--x` (custom-property style), bare `-` and `-1` refuse.
         matches!(chars.clone().next(), Some(c) if is_ident_start(c))
@@ -149,15 +151,27 @@ pub fn parse_family_list(value: &str) -> Result<Vec<Entry>, Refusal> {
         // Conservative: a CSS-wide keyword or `default` in ANY position of an unquoted sequence
         // refuses (each unquoted word must be a valid <custom-ident>, which excludes them).
         if words.iter().any(|w| {
-            matches!(*w, "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default")
+            matches!(
+                *w,
+                "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default"
+            )
         }) {
             return Err(Refusal::CssWideKeyword);
         }
-        if words.len() == 1 {
-            match words[0] {
-                "serif" => { entries.push(Entry::Generic(Generic::Serif)); continue; }
-                "sans-serif" => { entries.push(Entry::Generic(Generic::SansSerif)); continue; }
-                "monospace" => { entries.push(Entry::Generic(Generic::Monospace)); continue; }
+        if let [word] = words.as_slice() {
+            match *word {
+                "serif" => {
+                    entries.push(Entry::Generic(Generic::Serif));
+                    continue;
+                }
+                "sans-serif" => {
+                    entries.push(Entry::Generic(Generic::SansSerif));
+                    continue;
+                }
+                "monospace" => {
+                    entries.push(Entry::Generic(Generic::Monospace));
+                    continue;
+                }
                 "cursive" | "fantasy" | "system-ui" | "ui-serif" | "ui-sans-serif"
                 | "ui-monospace" | "ui-rounded" | "emoji" | "math" | "fangsong" => {
                     entries.push(Entry::UnsupportedGeneric);
@@ -177,7 +191,10 @@ pub fn parse_family_list(value: &str) -> Result<Vec<Entry>, Refusal> {
 ///
 /// # Errors
 /// A [`Refusal`]; never a guessed face.
-pub fn resolve_family(value: &str, catalog: &(impl FaceCatalog + ?Sized)) -> Result<FamilyId, Refusal> {
+pub fn resolve_family(
+    value: &str,
+    catalog: &(impl FaceCatalog + ?Sized),
+) -> Result<FamilyId, Refusal> {
     for entry in parse_family_list(value)? {
         match entry {
             Entry::Generic(g) => return catalog.generic(g).ok_or(Refusal::Undecidable),
@@ -196,15 +213,32 @@ pub fn resolve_family(value: &str, catalog: &(impl FaceCatalog + ?Sized)) -> Res
 /// faces (serif, sans, mono) and performs no host font lookup, so a name outside its bundle can
 /// never match a face there; it is `Absent` for that renderer. This says nothing about any browser
 /// host (a Chrome host may well have Menlo or Helvetica); the corpus has no Chrome reference.
-/// Names the bundle might answer to (Atkinson Hyperlegible, DejaVu, Noto*, KoboPage*) and every
+/// Names the bundle might answer to (Atkinson Hyperlegible, `DejaVu`, Noto*, `KoboPage`*) and every
 /// webfont-style name (declared by `@font-face` or unknown) are deliberately NOT listed: they refuse.
 const DEVICE_ABSENT: &[&str] = &[
     // Sans system stack
-    "-apple-system", "blinkmacsystemfont", "avenir next", "avenir", "segoe ui", "helvetica neue",
-    "helvetica", "cantarell", "ubuntu", "roboto", "noto", "arial",
+    "-apple-system",
+    "blinkmacsystemfont",
+    "avenir next",
+    "avenir",
+    "segoe ui",
+    "helvetica neue",
+    "helvetica",
+    "cantarell",
+    "ubuntu",
+    "roboto",
+    "noto",
+    "arial",
     // Monospace system stack
-    "menlo", "consolas", "monaco", "liberation mono", "lucida console", "courier new", "courier",
-    "sf mono", "sfmono-regular",
+    "menlo",
+    "consolas",
+    "monaco",
+    "liberation mono",
+    "lucida console",
+    "courier new",
+    "courier",
+    "sf mono",
+    "sfmono-regular",
 ];
 
 /// Resolve a lowercased `font-family` LIST to the generic the basic painter can honor.
@@ -226,9 +260,8 @@ pub fn device_generic(value: &str) -> Result<Generic, Refusal> {
     for entry in entries {
         match entry {
             Entry::Named(name) if DEVICE_ABSENT.contains(&name.as_str()) => {}
-            Entry::Named(_) => return Err(Refusal::Undecidable),
             Entry::Generic(g @ (Generic::SansSerif | Generic::Monospace)) => return Ok(g),
-            Entry::Generic(Generic::Serif) => return Err(Refusal::Undecidable),
+            Entry::Named(_) | Entry::Generic(Generic::Serif) => return Err(Refusal::Undecidable),
             Entry::UnsupportedGeneric => return Err(Refusal::UnsupportedGeneric),
         }
     }
@@ -253,7 +286,14 @@ pub enum RunRefusal {
 
 /// Single-face-per-run selection: resolve the FIRST CSS-available family, then require it to cover EVERY
 /// character of `text`. No fallback to a later listed face when the first covers only part of the run.
-pub fn select_run_family(value: &str, catalog: &dyn FaceCoverage, text: &str, bold: bool) -> Result<FamilyId, RunRefusal> {
+/// # Errors
+/// Returns a refusal if the family cannot be resolved or coverage is incomplete or unknown.
+pub fn select_run_family(
+    value: &str,
+    catalog: &dyn FaceCoverage,
+    text: &str,
+    bold: bool,
+) -> Result<FamilyId, RunRefusal> {
     let id = resolve_family(value, catalog).map_err(RunRefusal::Family)?;
     for ch in text.chars() {
         match catalog.covers(id, ch, bold) {
@@ -308,10 +348,16 @@ impl FamilyTable {
         let token = NEXT_TABLE_TOKEN
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |t| t.checked_add(1))
             .ok();
-        FamilyTable { token, items: Vec::new(), seen: HashMap::new(), limit: u32::MAX }
+        FamilyTable {
+            token,
+            items: Vec::new(),
+            seen: HashMap::new(),
+            limit: u32::MAX,
+        }
     }
 
     #[cfg(test)]
+    #[must_use]
     pub fn with_limit(limit: u32) -> Self {
         let mut t = Self::new();
         t.limit = limit;
@@ -334,24 +380,32 @@ impl FamilyTable {
         Some(FamilyKey { table, index })
     }
 
+    #[must_use]
     pub fn get(&self, key: FamilyKey) -> Option<&str> {
         if Some(key.table) != self.token {
             return None;
         }
-        self.items.get(usize::try_from(key.index).ok()?).map(|b| &**b)
+        self.items
+            .get(usize::try_from(key.index).ok()?)
+            .map(|b| &**b)
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
     /// Consume the builder into an immutable, cheaply clonable view.
+    #[must_use]
     pub fn freeze(self) -> FamilyView {
-        FamilyView { inner: Arc::new((self.token, self.items)) }
+        FamilyView {
+            inner: Arc::new((self.token, self.items)),
+        }
     }
 }
 
@@ -362,17 +416,23 @@ pub struct FamilyView {
 }
 
 impl FamilyView {
+    #[must_use]
     pub fn get(&self, key: FamilyKey) -> Option<&str> {
         if Some(key.table) != self.inner.0 {
             return None;
         }
-        self.inner.1.get(usize::try_from(key.index).ok()?).map(|b| &**b)
+        self.inner
+            .1
+            .get(usize::try_from(key.index).ok()?)
+            .map(|b| &**b)
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.inner.1.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.inner.1.is_empty()
     }
@@ -411,6 +471,7 @@ mod table_tests {
     }
 
     #[test]
+    #[expect(clippy::many_single_char_names)]
     fn view_clones_share_immutable_data_and_resolve_same_keys() {
         let mut t = FamilyTable::new();
         let k = t.intern("serif").unwrap();

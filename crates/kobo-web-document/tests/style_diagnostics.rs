@@ -30,7 +30,12 @@ fn attribute_loss_precedes_missing_resource_and_records_both() {
         "<link rel='stylesheet' href='data:text/css;base64,{}'><p>x</p>",
         "A".repeat(100_000)
     ));
-    assert_eq!(t.diagnostics.count(R::DataSheetBytes), 1, "{:?}", t.diagnostics.first_reason());
+    assert_eq!(
+        t.diagnostics.count(R::DataSheetBytes),
+        1,
+        "{:?}",
+        t.diagnostics.first_reason()
+    );
     assert_eq!(t.diagnostics.dropped_attributes, 0);
     assert_eq!(t.diagnostics.count(R::MissingStylesheet), 0);
     assert_eq!(t.diagnostics.expanded_declarations, 0);

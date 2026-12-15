@@ -7,7 +7,7 @@
 //! parent value, `var()` takes a fallback that may contain commas and nested
 //! `var()`. Every form not implemented here REFUSES instead of being accepted
 //! wrongly: strings (except simple quoted definitions via `valid_definition_with_strings`, ext entry only), `url(`, escapes, braces, `!`, `revert`/`revert-layer`,
-//! var() glued to adjacent tokens (substitution is token-level, textual
+//! `var()` glued to adjacent tokens (substitution is token-level, textual
 //! concatenation would merge tokens), CSS-wide keywords arriving through a
 //! substituted value, dependency cycles, and any invalid-at-computed-value
 //! case (the spec would make the declaration `unset`; refusing is stricter).
@@ -99,7 +99,12 @@ pub(crate) fn valid_definition_with_strings(value: &str) -> bool {
                     closed = true;
                     break;
                 }
-                if !(d.is_ascii_alphanumeric() || matches!(d, ' ' | '.' | '-' | '_' | '/' | ':' | '+' | '#' | '%' | '@' | '~' | '=')) {
+                if !(d.is_ascii_alphanumeric()
+                    || matches!(
+                        d,
+                        ' ' | '.' | '-' | '_' | '/' | ':' | '+' | '#' | '%' | '@' | '~' | '='
+                    ))
+                {
                     return false;
                 }
             }
@@ -173,7 +178,12 @@ pub(crate) fn find_vars(value: &str) -> Option<Vec<VarRef<'_>>> {
             if !valid_name(name) {
                 return None;
             }
-            out.push(VarRef { start: i, end: j, name, fallback });
+            out.push(VarRef {
+                start: i,
+                end: j,
+                name,
+                fallback,
+            });
             if out.len() > MAX_VARS_PER_VALUE {
                 return None;
             }
@@ -267,6 +277,7 @@ pub(crate) fn map_bytes(map: &Map) -> usize {
 
 /// Computed custom-property map of one element from the parent's map and the
 /// winning local definitions (cascade already applied by the caller).
+#[expect(clippy::too_many_lines)]
 pub(crate) fn compute_map(parent: &Map, local: &BTreeMap<String, Def>) -> Result<Map, Fail> {
     struct Ctx<'a> {
         parent: &'a Map,
@@ -313,7 +324,9 @@ pub(crate) fn compute_map(parent: &Map, local: &BTreeMap<String, Def>) -> Result
         if let Def::Value(raw) = def {
             if has_var(raw) {
                 if let Err(err) = referenced_names(raw, 0, &mut names) {
-                    if std::env::var_os("KOBO_DUMP_VAR").is_some() { println!("MAP_REFNAMES {} value={} err={:?}", name, raw, err); }
+                    if std::env::var_os("KOBO_DUMP_VAR").is_some() {
+                        println!("MAP_REFNAMES {name} value={raw} err={err:?}");
+                    }
                     return Err(err);
                 }
             }
@@ -349,7 +362,7 @@ pub(crate) fn compute_map(parent: &Map, local: &BTreeMap<String, Def>) -> Result
                 match state.get(target).copied().unwrap_or(0) {
                     1 => {
                         if std::env::var_os("KOBO_DUMP_VAR").is_some() {
-                            println!("MAP_CYCLE {} -> {}", node, target);
+                            println!("MAP_CYCLE {node} -> {target}");
                         }
                         let mut record = false;
                         for (name, _) in &stack {
@@ -379,7 +392,12 @@ pub(crate) fn compute_map(parent: &Map, local: &BTreeMap<String, Def>) -> Result
         .filter(|(name, _)| !cyclic.contains(name.as_str()))
         .map(|(name, def)| (name.clone(), def.clone()))
         .collect();
-    let mut ctx = Ctx { parent, local: &local, done: BTreeMap::new(), visiting: Vec::new() };
+    let mut ctx = Ctx {
+        parent,
+        local: &local,
+        done: BTreeMap::new(),
+        visiting: Vec::new(),
+    };
     let mut map = parent.clone();
     // A cyclic custom property is invalid at computed-value time on THIS element, which also
     // stops it inheriting: the parent's value must not survive. Wikipedia's header depends on
@@ -402,7 +420,9 @@ pub(crate) fn compute_map(parent: &Map, local: &BTreeMap<String, Def>) -> Result
         }
     }
     if map.len() > MAX_PROPS {
-        if std::env::var_os("KOBO_DUMP_VAR").is_some() { println!("MAP_TOO_BIG {} > {}", map.len(), MAX_PROPS); }
+        if std::env::var_os("KOBO_DUMP_VAR").is_some() {
+            println!("MAP_TOO_BIG {} > {}", map.len(), MAX_PROPS);
+        }
         return Err(Fail::Refuse);
     }
     Ok(map)
@@ -413,7 +433,10 @@ mod tests {
     use super::*;
 
     fn sub(value: &str, pairs: &[(&str, &str)]) -> Result<String, Fail> {
-        let map: Map = pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        let map: Map = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
         substitute(value, &mut |n| Ok(map.get(n).cloned()), 0)
     }
 
@@ -427,10 +450,16 @@ mod tests {
     fn fallback_may_contain_commas_and_nested_var() {
         assert_eq!(sub("var(--a, 1px, 2px)", &[]).as_deref(), Ok("1px, 2px"));
         assert_eq!(sub("var(--a, var(--b, red))", &[]).as_deref(), Ok("red"));
-        assert_eq!(sub("var(--a, var(--b))", &[("--b", "blue")]).as_deref(), Ok("blue"));
+        assert_eq!(
+            sub("var(--a, var(--b))", &[("--b", "blue")]).as_deref(),
+            Ok("blue")
+        );
         assert_eq!(sub("var(--a, )", &[]).as_deref(), Ok(""));
         // A defined value ignores the fallback entirely.
-        assert_eq!(sub("var(--a, red)", &[("--a", "blue")]).as_deref(), Ok("blue"));
+        assert_eq!(
+            sub("var(--a, red)", &[("--a", "blue")]).as_deref(),
+            Ok("blue")
+        );
     }
 
     #[test]
@@ -442,7 +471,10 @@ mod tests {
     fn substitution_is_token_level_never_glued() {
         assert_eq!(sub("var(--n)px", &[("--n", "10")]), Err(Fail::Refuse));
         assert_eq!(sub("1var(--n)", &[("--n", "0")]), Err(Fail::Refuse));
-        assert_eq!(sub("0 var(--n) 2px", &[("--n", "1px")]).as_deref(), Ok("0 1px 2px"));
+        assert_eq!(
+            sub("0 var(--n) 2px", &[("--n", "1px")]).as_deref(),
+            Ok("0 1px 2px")
+        );
         assert_eq!(sub("a,var(--n)", &[("--n", "b")]).as_deref(), Ok("a,b"));
     }
 
@@ -465,7 +497,11 @@ mod tests {
     fn budgets_refuse() {
         let many = "var(--a) ".repeat(MAX_VARS_PER_VALUE + 1);
         assert_eq!(sub(&many, &[("--a", "1")]), Err(Fail::Refuse));
-        let deep = format!("{}red{}", "var(--x, ".repeat(MAX_DEPTH + 2), ")".repeat(MAX_DEPTH + 2));
+        let deep = format!(
+            "{}red{}",
+            "var(--x, ".repeat(MAX_DEPTH + 2),
+            ")".repeat(MAX_DEPTH + 2)
+        );
         assert_eq!(sub(&deep, &[]), Err(Fail::Refuse));
     }
 
@@ -474,7 +510,9 @@ mod tests {
         assert!(valid_definition(""));
         assert!(valid_definition("rgb(1, 2, 3)"));
         assert!(valid_definition("var(--x, 1px)"));
-        for bad in ["\"s\"", "url(x)", "a\\b", "{a}", "a;b", "a !b", "(", "a)", "[a)"] {
+        for bad in [
+            "\"s\"", "url(x)", "a\\b", "{a}", "a;b", "a !b", "(", "a)", "[a)",
+        ] {
             assert!(!valid_definition(bad), "{bad}");
         }
         assert!(!valid_definition(&"a".repeat(MAX_VALUE_BYTES + 1)));
@@ -487,12 +525,25 @@ mod tests {
             assert!(valid_definition_with_strings(ok), "{ok}");
         }
         for bad in [
-            "\"abc", "'abc", "\"a'b\"c'", "'a\"b'c\"", "\"a\\b\"", "\"a(b\"", "\"a,b\"", "\"a;b\"",
-            "\"a\" var(--x)", "var(--x, \"a\")", "\"a\" url(x)", "\"caf\u{e9}\"",
+            "\"abc",
+            "'abc",
+            "\"a'b\"c'",
+            "'a\"b'c\"",
+            "\"a\\b\"",
+            "\"a(b\"",
+            "\"a,b\"",
+            "\"a;b\"",
+            "\"a\" var(--x)",
+            "var(--x, \"a\")",
+            "\"a\" url(x)",
+            "\"caf\u{e9}\"",
         ] {
             assert!(!valid_definition_with_strings(bad), "{bad}");
         }
-        assert!(!valid_definition_with_strings(&format!("\"{}\"", "a".repeat(MAX_VALUE_BYTES))));
+        assert!(!valid_definition_with_strings(&format!(
+            "\"{}\"",
+            "a".repeat(MAX_VALUE_BYTES)
+        )));
         // Without a quote it is exactly valid_definition.
         for v in ["rgb(1, 2, 3)", "a)", "(", "a;b"] {
             assert_eq!(valid_definition_with_strings(v), valid_definition(v), "{v}");
@@ -500,7 +551,10 @@ mod tests {
     }
 
     fn local(pairs: &[(&str, Def)]) -> BTreeMap<String, Def> {
-        pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), v.clone()))
+            .collect()
     }
 
     #[test]
@@ -513,7 +567,10 @@ mod tests {
         // A local redefinition is what a same-element reference sees.
         let m = compute_map(
             &parent,
-            &local(&[("--a", Def::Value("blue".into())), ("--b", Def::Value("var(--a)".into()))]),
+            &local(&[
+                ("--a", Def::Value("blue".into())),
+                ("--b", Def::Value("var(--a)".into())),
+            ]),
         )
         .unwrap();
         assert_eq!(m.get("--b").map(String::as_str), Some("blue"));
@@ -532,18 +589,34 @@ mod tests {
         // `.vector-icon{--font-size-medium:var(--font-size-medium,1rem)}`.
         // Decision 2026-12-14: adopt spec-accurate partial invalidation.
         let p = Map::new();
-        let cyc = local(&[("--a", Def::Value("var(--b)".into())), ("--b", Def::Value("var(--a)".into()))]);
+        let cyc = local(&[
+            ("--a", Def::Value("var(--b)".into())),
+            ("--b", Def::Value("var(--a)".into())),
+        ]);
         let m = compute_map(&p, &cyc).unwrap();
-        assert!(!m.contains_key("--a") && !m.contains_key("--b"), "cycle members are invalid");
+        assert!(
+            !m.contains_key("--a") && !m.contains_key("--b"),
+            "cycle members are invalid"
+        );
         let selfref = local(&[
             ("--a", Def::Value("var(--a, 1)".into())),
             ("--b", Def::Value("2".into())),
         ]);
         let m = compute_map(&p, &selfref).unwrap();
-        assert!(!m.contains_key("--a"), "a self reference is invalid even with a fallback");
-        assert_eq!(m.get("--b").map(String::as_str), Some("2"), "a non-cyclic sibling still computes");
+        assert!(
+            !m.contains_key("--a"),
+            "a self reference is invalid even with a fallback"
+        );
+        assert_eq!(
+            m.get("--b").map(String::as_str),
+            Some("2"),
+            "a non-cyclic sibling still computes"
+        );
         // Fallback edges are dependencies too, so these remain cycles; only the members go.
-        let fb = local(&[("--x", Def::Value("1".into())), ("--a", Def::Value("var(--x, var(--a))".into()))]);
+        let fb = local(&[
+            ("--x", Def::Value("1".into())),
+            ("--a", Def::Value("var(--x, var(--a))".into())),
+        ]);
         let m = compute_map(&p, &fb).unwrap();
         assert!(!m.contains_key("--a"));
         assert_eq!(m.get("--x").map(String::as_str), Some("1"));
@@ -556,7 +629,11 @@ mod tests {
         assert!(!m.contains_key("--a") && !m.contains_key("--b"));
         assert_eq!(m.get("--x").map(String::as_str), Some("1"));
         // A diamond is not a cycle.
-        let dia = local(&[("--a", Def::Value("1".into())), ("--b", Def::Value("var(--a)".into())), ("--c", Def::Value("var(--a) var(--b)".into()))]);
+        let dia = local(&[
+            ("--a", Def::Value("1".into())),
+            ("--b", Def::Value("var(--a)".into())),
+            ("--c", Def::Value("var(--a) var(--b)".into())),
+        ]);
         assert!(compute_map(&p, &dia).is_ok());
         // Unresolvable values that are NOT cycles keep refusing exactly as before.
         let missing = local(&[("--a", Def::Value("var(--zz)".into()))]);

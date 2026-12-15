@@ -143,7 +143,13 @@ fn visual_lab_sources_keep_rendering_without_replacing_wpt() {
 // 2.99px->2px, 0.01px->1px, 1.99px->1px, 49.75px->49px.
 #[test]
 fn fractional_border_widths_snap_like_blink_floor_min_one() {
-    for (decl, w) in [("1.5px", 1u32), ("0.5px", 1), ("2.99px", 2), ("0.01px", 1), ("1.99px", 1)] {
+    for (decl, w) in [
+        ("1.5px", 1u32),
+        ("0.5px", 1),
+        ("2.99px", 2),
+        ("0.01px", 1),
+        ("1.99px", 1),
+    ] {
         let list = paint(
             &format!("div{{width:20px;height:10px;border:{decl} solid blue}}"),
             "<html><body><div></div></body></html>",
@@ -151,12 +157,21 @@ fn fractional_border_widths_snap_like_blink_floor_min_one() {
         .unwrap();
         // The snapped ring is w px thick: pixel at (w-1, 0) is border, (w, w) is content.
         assert_eq!(rgb(&list, w as usize - 1, 0), [0, 0, 255], "{decl}");
-        assert_eq!(rgb(&list, w as usize, w as usize), [255, 255, 255], "{decl}");
+        assert_eq!(
+            rgb(&list, w as usize, w as usize),
+            [255, 255, 255],
+            "{decl}"
+        );
     }
 }
 #[test]
 fn fractional_lengths_other_than_border_width_still_refuse() {
-    for extra in ["width:20.5px", "height:10.5px", "padding:1.5px", "margin:1.5px"] {
+    for extra in [
+        "width:20.5px",
+        "height:10.5px",
+        "padding:1.5px",
+        "margin:1.5px",
+    ] {
         assert!(
             paint(
                 &format!("div{{width:20px;height:10px;border:2px solid blue;{extra}}}"),
@@ -173,7 +188,9 @@ fn fractional_lengths_other_than_border_width_still_refuse() {
 // quirks-mode unitless), but this patch deliberately refuses them instead of guessing.
 #[test]
 fn unsupported_fractional_border_spellings_still_refuse() {
-    for decl in ["1.555px", ".5px", "1e1px", "-1.5px", "-1px", "1.5", "1.5em", "1..5px"] {
+    for decl in [
+        "1.555px", ".5px", "1e1px", "-1.5px", "-1px", "1.5", "1.5em", "1..5px",
+    ] {
         assert!(
             paint(
                 &format!("div{{width:20px;height:10px;border:{decl} solid blue}}"),

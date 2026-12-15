@@ -1,6 +1,16 @@
 //! Bounded, fail-closed CSS visibility subset for static article rendering.
 //! No URLs, imports, pseudo selectors, font downloads or script are evaluated.
+#![cfg_attr(
+    test,
+    expect(
+        clippy::many_single_char_names,
+        reason = "The selector fixtures name DOM handles after their short HTML IDs."
+    )
+)]
 use crate::dom::{Data, Handle, Node};
+
+/// No target snapshot, a snapshot without a match, or a matching node.
+type ResolvedTarget = Option<Option<Handle>>;
 
 const MAX_SHEETS: usize = 8;
 const MAX_BYTES: usize = 64 * 1024;
@@ -132,6 +142,10 @@ pub(crate) enum StatePseudo {
     FocusWithin,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These CSS features vary independently."
+)]
 struct Simple {
     tag: Option<String>,
     id: Option<String>,
@@ -155,7 +169,7 @@ struct Simple {
     /// Shared occurrence budget for structural/enablement/target pseudos and
     /// bounded :not tokens. Repeated :first-child counts twice. :not tokens
     /// consume budget but their specificity is replaced by the argument's
-    /// (ext_specificity subtracts their own count before adding arguments).
+    /// (`ext_specificity` subtracts their own count before adding arguments).
     structural_n: u8,
     /// Extended grammar only: `:nth-child(An+B)` arguments, conjunctive.
     nth: Vec<(i64, i64)>,
@@ -538,7 +552,9 @@ pub(crate) fn referenced_attribute_names(css: &str) -> std::collections::BTreeSe
         let mut at = 0;
         while let Some(open) = prelude[at..].find('[') {
             let start = at + open + 1;
-            let end = prelude[start..].find(']').map_or(prelude.len(), |e| start + e);
+            let end = prelude[start..]
+                .find(']')
+                .map_or(prelude.len(), |e| start + e);
             let name: String = prelude[start..end]
                 .chars()
                 .take_while(|c| *c != '=' && !c.is_ascii_whitespace())
@@ -641,22 +657,23 @@ pub(crate) fn selector(input: &str) -> Option<Selector> {
 /// attribute selectors, `*`, combinators other than descendant/child),
 /// a `:root` step (the one pseudo-class the shared grammar accepts),
 /// single-colon forms, and other pseudo-elements. The returned selector
-/// keeps `ext: false`; it never matches an element itself - style_tree
+/// keeps `ext: false`; it never matches an element itself - `style_tree`
 /// enrolls it through the existing pseudo pass with a tight declaration
 /// allowlist.
 pub(crate) fn selector_basic_pseudo(input: &str) -> Option<Selector> {
     let (base, pseudo) = input
         .strip_suffix("::before")
         .map(|base| (base, Pseudo::Before))
-        .or_else(|| input.strip_suffix("::after").map(|base| (base, Pseudo::After)))?;
+        .or_else(|| {
+            input
+                .strip_suffix("::after")
+                .map(|base| (base, Pseudo::After))
+        })?;
     let parsed = selector(base)?;
     if parsed.steps.iter().any(|(step, _)| step.root) {
         return None;
     }
-    Some(Selector {
-        pseudo,
-        ..parsed
-    })
+    Some(Selector { pseudo, ..parsed })
 }
 
 fn simple(part: &str) -> Option<Simple> {
@@ -718,11 +735,12 @@ fn simple(part: &str) -> Option<Simple> {
 
 fn ident_ok(token: &str) -> bool {
     let b = token.as_bytes();
-    !b.is_empty()
-        && b.iter()
+    !(b.is_empty()
+        || !b
+            .iter()
             .all(|c| c.is_ascii_alphanumeric() || *c == b'-' || *c == b'_')
-        && !b[0].is_ascii_digit()
-        && !(b[0] == b'-' && b.get(1).is_some_and(u8::is_ascii_digit))
+        || b[0].is_ascii_digit()
+        || b[0] == b'-' && b.get(1).is_some_and(u8::is_ascii_digit))
         && token != "-"
 }
 fn take_ident(s: &str, at: usize) -> (&str, usize) {
@@ -829,7 +847,7 @@ fn an_plus_b(arg: &str) -> Option<(i64, i64)> {
     // Exactly one `n`, and no other alphabetic characters anywhere.
     if lower[n_at + 1..].contains('n')
         || t.bytes()
-            .any(|c| c.is_ascii_alphabetic() && c.to_ascii_lowercase() != b'n')
+            .any(|c| c.is_ascii_alphabetic() && !c.eq_ignore_ascii_case(&b'n'))
     {
         return None;
     }
@@ -910,26 +928,23 @@ fn attr_selector(s: &str, mut at: usize) -> Option<(AttrSel, usize)> {
         }
         _ => return None,
     };
-    let _ = value;
+    let () = value;
     at = skip_ws(b, at);
-    let text = match *b.get(at)? {
-        q @ (b'"' | b'\'') => {
-            let close = b[at + 1..].iter().position(|c| *c == q)? + at + 1;
-            let inner = &s[at + 1..close];
-            if inner.contains(['\\', '\n', '\r', '\u{c}']) {
-                return None;
-            }
-            at = close + 1;
-            inner
+    let text = if let q @ (b'"' | b'\'') = *b.get(at)? {
+        let close = b[at + 1..].iter().position(|c| *c == q)? + at + 1;
+        let inner = &s[at + 1..close];
+        if inner.contains(['\\', '\n', '\r', '\u{c}']) {
+            return None;
         }
-        _ => {
-            let (word, next) = take_ident(s, at);
-            if !ident_ok(word) {
-                return None;
-            }
-            at = next;
-            word
+        at = close + 1;
+        inner
+    } else {
+        let (word, next) = take_ident(s, at);
+        if !ident_ok(word) {
+            return None;
         }
+        at = next;
+        word
     };
     at = skip_ws(b, at);
     // `i` / `s` case flags are not supported.
@@ -954,7 +969,7 @@ fn single_class_only(s: &Simple) -> bool {
         return false;
     };
     plain.ext = true;
-    plain.classes = s.classes.clone();
+    plain.classes.clone_from(&s.classes);
     *s == plain
 }
 fn self_class_selector(class: String) -> Option<Selector> {
@@ -979,13 +994,14 @@ fn typed_class_only(s: &Simple) -> bool {
         return false;
     };
     plain.ext = true;
-    plain.tag = s.tag.clone();
-    plain.classes = s.classes.clone();
+    plain.tag.clone_from(&s.tag);
+    plain.classes.clone_from(&s.classes);
     *s == plain
 }
 fn compound_ext(s: &str, at: usize) -> Option<(Simple, usize)> {
     compound_ext_in(s, at, true, true, true)
 }
+#[expect(clippy::too_many_lines)]
 fn compound_ext_in(
     s: &str,
     mut at: usize,
@@ -1019,7 +1035,7 @@ fn compound_ext_in(
     let start = at;
     if b.get(at) == Some(&b'*') {
         at += 1;
-    } else if b.get(at).is_some_and(|c| c.is_ascii_alphabetic()) {
+    } else if b.get(at).is_some_and(u8::is_ascii_alphabetic) {
         let (tag, next) = take_ident(s, at);
         if !ident_ok(tag) {
             return None;
@@ -1161,7 +1177,7 @@ fn compound_ext_in(
                         let bare = single_class_only(&arg) && b.get(arg_start) == Some(&b'.');
                         let typed = is_has
                             && typed_class_only(&arg)
-                            && b.get(arg_start).is_some_and(|c| c.is_ascii_alphabetic());
+                            && b.get(arg_start).is_some_and(u8::is_ascii_alphabetic);
                         if simple.structural_n > 6
                             || !(bare || typed)
                             || (is_has
@@ -1172,8 +1188,7 @@ fn compound_ext_in(
                         }
                         let next_start = skip_ws(b, end + 1);
                         if (bare && b.get(next_start) != Some(&b'.'))
-                            || (typed
-                                && !b.get(next_start).is_some_and(|c| c.is_ascii_alphabetic()))
+                            || (typed && !b.get(next_start).is_some_and(u8::is_ascii_alphabetic))
                         {
                             return None;
                         }
@@ -1642,7 +1657,7 @@ impl AttrSel {
         // document, also on SVG elements (`[viewbox]` matches `viewBox`).
         let found = attrs
             .iter()
-            .find(|(key, _)| (&**key).eq_ignore_ascii_case(&self.name));
+            .find(|(key, _)| AsRef::<str>::as_ref(key).eq_ignore_ascii_case(&self.name));
         let Some((_, actual)) = found else {
             return false;
         };
@@ -1679,6 +1694,10 @@ fn element_siblings(nodes: &[Node], handle: Handle) -> Option<&[Handle]> {
 }
 /// Checked EXT resolution: Some(None) is detached, None is invalid.
 /// Legacy bool helpers deliberately retain their original malformed limitation.
+#[expect(
+    clippy::option_option,
+    reason = "An unavailable result and a known absence have different meanings here."
+)]
 fn checked_siblings(nodes: &[Node], handle: Handle) -> Option<Option<&[Handle]>> {
     let node = nodes.get(handle)?;
     if !matches!(node.data, Data::Element { .. }) {
@@ -1801,12 +1820,24 @@ impl Selector {
     /// A mandatory positive key from each top-level compound. Wrapper
     /// arguments are deliberately excluded: :not/:is/:has keys need not exist.
     pub(crate) fn required_compound_keys(&self) -> Vec<PrefilterKey> {
-        self.steps.iter().filter_map(|(simple, _)| {
-            if let Some(id) = &simple.id { return Some(PrefilterKey::Id(id.clone())); }
-            if let Some(class) = simple.classes.first() { return Some(PrefilterKey::Class(class.clone())); }
-            if let Some(attr) = simple.attrs.first() { return Some(PrefilterKey::AttrName(attr.name.to_ascii_lowercase())); }
-            simple.tag.as_ref().map(|tag| PrefilterKey::Tag(tag.to_ascii_lowercase()))
-        }).collect()
+        self.steps
+            .iter()
+            .filter_map(|(simple, _)| {
+                if let Some(id) = &simple.id {
+                    return Some(PrefilterKey::Id(id.clone()));
+                }
+                if let Some(class) = simple.classes.first() {
+                    return Some(PrefilterKey::Class(class.clone()));
+                }
+                if let Some(attr) = simple.attrs.first() {
+                    return Some(PrefilterKey::AttrName(attr.name.to_ascii_lowercase()));
+                }
+                simple
+                    .tag
+                    .as_ref()
+                    .map(|tag| PrefilterKey::Tag(tag.to_ascii_lowercase()))
+            })
+            .collect()
     }
 
     /// Page-view-only per-element negative filter keys. `subject`: every
@@ -1819,16 +1850,26 @@ impl Selector {
     pub(crate) fn necessary_keys(&self) -> (Vec<PrefilterKey>, Vec<PrefilterKey>) {
         fn keys(simple: &Simple) -> Vec<PrefilterKey> {
             let mut out = Vec::new();
-            if let Some(id) = &simple.id { out.push(PrefilterKey::Id(id.clone())); }
-            for class in &simple.classes { out.push(PrefilterKey::Class(class.clone())); }
-            for attr in &simple.attrs { out.push(PrefilterKey::AttrName(attr.name.to_ascii_lowercase())); }
-            if let Some(tag) = &simple.tag { out.push(PrefilterKey::Tag(tag.to_ascii_lowercase())); }
+            if let Some(id) = &simple.id {
+                out.push(PrefilterKey::Id(id.clone()));
+            }
+            for class in &simple.classes {
+                out.push(PrefilterKey::Class(class.clone()));
+            }
+            for attr in &simple.attrs {
+                out.push(PrefilterKey::AttrName(attr.name.to_ascii_lowercase()));
+            }
+            if let Some(tag) = &simple.tag {
+                out.push(PrefilterKey::Tag(tag.to_ascii_lowercase()));
+            }
             out
         }
         let subject = self.steps.first().map(|(s, _)| keys(s)).unwrap_or_default();
         let mut ancestor = Vec::new();
         for i in 1..self.steps.len() {
-            if !matches!(self.steps[i - 1].1, Relation::Descendant | Relation::Child) { break; }
+            if !matches!(self.steps[i - 1].1, Relation::Descendant | Relation::Child) {
+                break;
+            }
             ancestor.extend(keys(&self.steps[i].0));
         }
         (subject, ancestor)
@@ -1873,9 +1914,11 @@ impl Selector {
     /// sibling list): the caller must refuse, never treat it as a mismatch.
     /// Callers that must distinguish the refusal cause (rule-scoped versus
     /// tree-truncating) use `matches_checked_scoped` instead.
+    #[cfg(test)]
     pub(crate) fn matches_checked(&self, nodes: &[Node], handle: Handle) -> Option<bool> {
         self.matches_checked_scoped(nodes, handle).unwrap_or(None)
     }
+    #[cfg(test)]
     pub(crate) fn matches_checked_scoped(
         &self,
         nodes: &[Node],
@@ -1884,20 +1927,21 @@ impl Selector {
         let mut fuel = EXT_FUEL;
         self.matches_checked_scoped_budget(nodes, handle, &mut fuel, None, None)
     }
-    /// Budgeted form: the caller supplies the per-match fuel (EXT_FUEL) and
+    /// Budgeted form: the caller supplies the per-match fuel (`EXT_FUEL`) and
     /// reads back what the match actually consumed (steps + every visited
     /// sibling in a scan), charging its own global work budget. `position`
     /// is the walk's O(1) knowledge of the RIGHTMOST element's place in its
     /// parent's child list: (raw child index, 1-based index among ELEMENT
     /// siblings). Supplying it makes a rightmost `:nth-child` test and the
     /// first sibling-combinator transition O(1) - no rescan per rule.
+    #[cfg(test)]
     pub(crate) fn matches_checked_scoped_budget(
         &self,
         nodes: &[Node],
         handle: Handle,
         fuel: &mut u32,
         position: Option<(u32, u32)>,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
     ) -> Result<Option<bool>, MatchRefusal> {
         if self.pseudo != Pseudo::None {
             return Ok(Some(false));
@@ -1905,7 +1949,7 @@ impl Selector {
         self.matches_originating_checked_scoped_budget(nodes, handle, fuel, position, target)
     }
     /// `:target`-aware checked match: resolves the target element under the
-    /// caller-asserted TargetState (charged, verbatim 7.4.6.4 algorithm) and
+    /// caller-asserted `TargetState` (charged, verbatim 7.4.6.4 algorithm) and
     /// matches with it. No assertion is represented by NOT calling this: the
     /// plain checked entries carry no resolution and `:target` answers
     /// UNRESOLVED (None), never a guess.
@@ -1913,6 +1957,7 @@ impl Selector {
     /// budgets per call). Current consumers are the tests and the
     /// once-per-tree sheet walk only; a future per-selector consumer would
     /// multiply resolution work and must be budget-reviewed first.
+    #[cfg(test)]
     pub(crate) fn matches_checked_target(
         &self,
         nodes: &[Node],
@@ -1940,6 +1985,7 @@ impl Selector {
                     .any(Selector::has_state)
         })
     }
+    #[cfg(test)]
     fn has_context_wrapper(&self) -> bool {
         self.steps.iter().any(|(s, _)| {
             !s.where_args.is_empty()
@@ -1955,7 +2001,8 @@ impl Selector {
     // only explicit context; never let an ordinary false predicate bypass
     // missing state in a where/has-bearing selector. Production preflights the
     // actual same SnapshotState before matching.
-    fn raw_dependencies_satisfied(&self, target: Option<Option<Handle>>) -> bool {
+    #[cfg(test)]
+    fn raw_dependencies_satisfied(&self, target: ResolvedTarget) -> bool {
         self.steps.iter().all(|(s, _)| {
             s.state.is_none()
                 && (!s.target || target.is_some())
@@ -2024,30 +2071,14 @@ impl Selector {
             }
         })
     }
-    /// For a `::after` selector: does the ORIGINATING element match the steps?
-    pub(crate) fn matches_originating_checked(
-        &self,
-        nodes: &[Node],
-        handle: Handle,
-    ) -> Option<bool> {
-        self.matches_originating_checked_scoped(nodes, handle)
-            .unwrap_or(None)
-    }
-    pub(crate) fn matches_originating_checked_scoped(
-        &self,
-        nodes: &[Node],
-        handle: Handle,
-    ) -> Result<Option<bool>, MatchRefusal> {
-        let mut fuel = EXT_FUEL;
-        self.matches_originating_checked_scoped_budget(nodes, handle, &mut fuel, None, None)
-    }
+    #[cfg(test)]
     pub(crate) fn matches_originating_checked_scoped_budget(
         &self,
         nodes: &[Node],
         handle: Handle,
         fuel: &mut u32,
         position: Option<(u32, u32)>,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
     ) -> Result<Option<bool>, MatchRefusal> {
         if !self.ext {
             return Ok(Some(self.matches(nodes, handle)));
@@ -2065,7 +2096,7 @@ impl Selector {
         handle: Handle,
         fuel: &mut u32,
         position: Option<(u32, u32)>,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
         snapshot: Option<&SnapshotState>,
     ) -> Result<Option<bool>, MatchRefusal> {
         if self.pseudo != Pseudo::None {
@@ -2076,6 +2107,7 @@ impl Selector {
         )
     }
     /// Whether this selector came from the extended (opt-in) grammar.
+    #[cfg(test)]
     pub(crate) fn is_extended(&self) -> bool {
         self.ext
     }
@@ -2086,7 +2118,7 @@ impl Selector {
         handle: Handle,
         fuel: &mut u32,
         position: Option<(u32, u32)>,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
         snapshot: Option<&SnapshotState>,
     ) -> Result<Option<bool>, MatchRefusal> {
         if !self.ext {
@@ -2105,7 +2137,7 @@ impl Selector {
         nodes: &[Node],
         anchor: Handle,
         fuel: &mut u32,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
         state_enrolled: bool,
     ) -> Result<Option<bool>, MatchRefusal> {
         let Some(Node {
@@ -2145,13 +2177,13 @@ impl Selector {
     }
     /// Stackless DFS over validated element edges. Ascending rescans the
     /// borrowed parent slice, deliberately O(n²) worst case, with every visit
-    /// charged. No DOM recursion, allocated stack, or max_depth assumption.
+    /// charged. No DOM recursion, allocated stack, or `max_depth` assumption.
     fn matches_descendant_charged(
         &self,
         nodes: &[Node],
         anchor: Handle,
         fuel: &mut u32,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
         state_enrolled: bool,
     ) -> Result<Option<bool>, MatchRefusal> {
         if !matches!(
@@ -2297,7 +2329,7 @@ impl Selector {
         nodes: &[Node],
         anchor: Handle,
         fuel: &mut u32,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
         state_enrolled: bool,
     ) -> Result<Option<bool>, MatchRefusal> {
         if !matches!(
@@ -2340,7 +2372,7 @@ impl Selector {
         nodes: &[Node],
         anchor: Handle,
         fuel: &mut u32,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
         state_enrolled: bool,
     ) -> Result<Option<bool>, MatchRefusal> {
         let Some(Node {
@@ -2403,6 +2435,10 @@ impl Selector {
     }
     /// Borrowed membership + following scan. The same original anchor and
     /// parent are carried across both fixed legs to exclude corrupt identities.
+    #[expect(
+        clippy::option_option,
+        reason = "An unavailable result and a known absence have different meanings here."
+    )]
     fn following_adjacent_handle(
         nodes: &[Node],
         current: Handle,
@@ -2449,7 +2485,7 @@ impl Selector {
         nodes: &[Node],
         anchor: Handle,
         fuel: &mut u32,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
         state_enrolled: bool,
     ) -> Result<Option<bool>, MatchRefusal> {
         let Some(siblings) = checked_siblings(nodes, anchor) else {
@@ -2477,7 +2513,7 @@ impl Selector {
         nodes: &[Node],
         anchor: Handle,
         fuel: &mut u32,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
         state_enrolled: bool,
     ) -> Result<Option<bool>, MatchRefusal> {
         let Some(siblings) = checked_siblings(nodes, anchor) else {
@@ -2509,6 +2545,7 @@ impl Selector {
         };
         tail.ext_match(nodes, last, 0, fuel, None, target, state_enrolled, true)
     }
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
     fn ext_match(
         &self,
         nodes: &[Node],
@@ -2516,7 +2553,7 @@ impl Selector {
         index: usize,
         fuel: &mut u32,
         position: Option<(u32, u32)>,
-        target: Option<Option<Handle>>,
+        target: ResolvedTarget,
         state_enrolled: bool,
         charged_argument: bool,
     ) -> Result<Option<bool>, MatchRefusal> {
@@ -2715,7 +2752,7 @@ impl Selector {
                                 target,
                                 state_enrolled,
                             ),
-                            _ => return Ok(None),
+                            Relation::LaterSibling => return Ok(None),
                         }
                     }
                 }
@@ -2842,34 +2879,31 @@ impl Selector {
                 // The walk knows the rightmost element's raw child index
                 // O(1); any deeper step scans, with every visited sibling
                 // charged to fuel.
-                let at = match position.filter(|_| index == 0) {
-                    Some((raw_index, _)) => {
-                        let at = raw_index as usize;
-                        if siblings.get(at) != Some(&node) {
+                let at = if let Some((raw_index, _)) = position.filter(|_| index == 0) {
+                    let at = raw_index as usize;
+                    if siblings.get(at) != Some(&node) {
+                        return Ok(None);
+                    }
+                    at
+                } else {
+                    let mut found = None;
+                    for (at, &n) in siblings.iter().enumerate() {
+                        if *fuel == 0 {
+                            return Err(MatchRefusal::Fuel);
+                        }
+                        *fuel -= 1;
+                        if checked_sibling_element(nodes, node, n).is_none() {
                             return Ok(None);
                         }
-                        at
-                    }
-                    None => {
-                        let mut found = None;
-                        for (at, &n) in siblings.iter().enumerate() {
-                            if *fuel == 0 {
-                                return Err(MatchRefusal::Fuel);
-                            }
-                            *fuel -= 1;
-                            if checked_sibling_element(nodes, node, n).is_none() {
-                                return Ok(None);
-                            }
-                            if n == node {
-                                found = Some(at);
-                                break;
-                            }
+                        if n == node {
+                            found = Some(at);
+                            break;
                         }
-                        let Some(found) = found else {
-                            return Ok(None);
-                        };
-                        found
                     }
+                    let Some(found) = found else {
+                        return Ok(None);
+                    };
+                    found
                 };
                 let mut unknown = false;
                 for &earlier in siblings[..at].iter().rev() {
@@ -2960,7 +2994,7 @@ fn link_href(nodes: &[Node], handle: Handle) -> bool {
     }
     attrs
         .iter()
-        .any(|(key, _)| (&**key).eq_ignore_ascii_case("href"))
+        .any(|(key, _)| AsRef::<str>::as_ref(key).eq_ignore_ascii_case("href"))
 }
 /// Engine-observable focus-guarantee gate: does any element in the document
 /// carry an `autofocus` attribute? Autofocus focuses the element on load
@@ -2970,12 +3004,12 @@ pub(crate) fn has_autofocus(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match &node.data {
         Data::Element { attrs, .. } => attrs
             .iter()
-            .any(|(key, _)| (&**key).eq_ignore_ascii_case("autofocus")),
+            .any(|(key, _)| AsRef::<str>::as_ref(key).eq_ignore_ascii_case("autofocus")),
         _ => false,
     })
 }
 /// Negation arguments deliberately charge actual byte/iteration work, unlike
-/// the legacy bounded compares in matches_inner. No blanket multipliers and
+/// the legacy bounded compares in `matches_inner`. No blanket multipliers and
 /// no allocation: borrowed byte comparisons and token ranges only. Each
 /// loop charges BEFORE the operation; predicate failure short-circuits.
 fn not_charge(fuel: &mut u32) -> Result<(), MatchRefusal> {
@@ -3166,6 +3200,10 @@ impl Simple {
     }
 }
 impl Simple {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Selector component counts are bounded by the parser before computing specificity."
+    )]
     fn ext_specificity(&self) -> (u16, u16, u16) {
         let own = (
             u16::from(self.id.is_some()),
@@ -3240,7 +3278,7 @@ impl Simple {
                 if self.ext {
                     // Extended grammar: class tokens split on ASCII whitespace only.
                     value
-                        .split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\u{c}' | '\r'))
+                        .split([' ', '\t', '\n', '\u{c}', '\r'])
                         .any(|word| word == class)
                 } else {
                     value.split_whitespace().any(|word| word == class)
@@ -3326,7 +3364,7 @@ fn has_disabled_attr(nodes: &[Node], handle: Handle) -> bool {
     match &nodes[handle].data {
         Data::Element { attrs, .. } => attrs
             .iter()
-            .any(|(key, _)| (&**key).eq_ignore_ascii_case("disabled")),
+            .any(|(key, _)| AsRef::<str>::as_ref(key).eq_ignore_ascii_case("disabled")),
         _ => false,
     }
 }
@@ -3396,14 +3434,14 @@ fn disabled_by_ancestor_fieldset(
 /// literally (URL Standard percent-decode).
 /// UTF-8 decode WITHOUT BOM with lossy replacement, built in two passes:
 /// pass 1 computes the EXACT output length (O(L), no allocation), pass 2
-/// builds into String::with_capacity(exact_len) - a single exact-capacity
+/// builds into `String::with_capacity(exact_len)` - a single exact-capacity
 /// allocation. Replacement semantics are byte-identical to
-/// String::from_utf8_lossy (same std Utf8Error walk: valid prefix kept,
-/// one U+FFFD per error, advance by error_len / rest-on-incomplete), which
+/// `String::from_utf8_lossy` (same std `Utf8Error` walk: valid prefix kept,
+/// one U+FFFD per error, advance by `error_len` / rest-on-incomplete), which
 /// is the 7.4.6.4 "UTF-8 decode without BOM" behavior. This is what makes
 /// the decode charge honest BY CONSTRUCTION: capacity is exact, with zero
 /// reliance on Vec growth, reallocation transients, or allocator behavior.
-/// (with_capacity promises AT LEAST the requested capacity; allocator
+/// (`with_capacity` promises AT LEAST the requested capacity; allocator
 /// rounding is possible, so no exact heap-peak claim is made anywhere.)
 fn utf8_lossy_exact(bytes: &[u8]) -> String {
     let mut len = 0usize;
@@ -3476,18 +3514,18 @@ fn percent_decode(input: &str) -> Vec<u8> {
 /// Charge `cost` against the budget (u64 math; shortfall zeroes and
 /// refuses - fail-closed, never a silent truncation).
 fn charge(fuel: &mut u32, cost: u64) -> Result<(), MatchRefusal> {
-    if cost > *fuel as u64 {
+    if cost > u64::from(*fuel) {
         *fuel = 0;
         return Err(MatchRefusal::Fuel);
     }
-    *fuel -= cost as u32;
+    *fuel -= u32::try_from(cost).map_err(|_| MatchRefusal::Fuel)?;
     Ok(())
 }
 /// One charged preorder traversal over the engine-parsed tree. Every
 /// visited element costs 1 fuel; when the element carries `attr`, its
 /// BYTE LENGTH is charged before the equality probe - a conservative
 /// pre-charge for the compare work, since str equality compares at most
-/// min(fragment.len(), attr.len()) <= attr.len() bytes. This makes the
+/// `min(fragment.len()`, `attr.len()`) <= `attr.len()` bytes. This makes the
 /// raw and decoded scans' comparison cost explicitly budgeted instead of
 /// relying on the engine's finite input as an implicit proof. The
 /// explicit stack is proportional to tree breadth/depth (bounded by the
@@ -3536,24 +3574,24 @@ fn find_potential_indicated(
 /// Logical-work accounting per input byte: percent-decode scan+write ~2,
 /// exact-length validation pass 1, build pass <= 3 (lossy expansion) -
 /// 6 covers the total with the per-element visit/compare charges handled
-/// separately in find_first_by_attr. Capacity BY CONSTRUCTION: the
-/// percent-decode Vec is with_capacity(L) exactly and the decoded String
-/// is with_capacity(exact computed length <= 3L) exactly; with_capacity
+/// separately in `find_first_by_attr`. Capacity BY CONSTRUCTION: the
+/// percent-decode Vec is `with_capacity(L)` exactly and the decoded String
+/// is `with_capacity(exact` computed length <= 3L) exactly; `with_capacity`
 /// promises AT LEAST the request and allocator rounding is possible, so
 /// this bounds logical work and requested capacity - NO exact heap-peak
 /// claim is made. The caller-supplied fragment String has no engine-input
 /// limit; this charge is what makes its decoding bounded and fail-closed:
 /// exhaustion refuses (Err(Fuel) => truncated walk => no paint), never a
-/// silent truncation, and no default/caps value changes (EXT_FUEL itself
+/// silent truncation, and no default/caps value changes (`EXT_FUEL` itself
 /// is untouched).
 const DECODE_FUEL_PER_BYTE: u32 = 6;
 fn charge_decode(fragment: &str, fuel: &mut u32) -> Result<(), MatchRefusal> {
     charge(
         fuel,
-        (fragment.len() as u64) * (DECODE_FUEL_PER_BYTE as u64),
+        (fragment.len() as u64) * u64::from(DECODE_FUEL_PER_BYTE),
     )
 }
-/// Resolve the Document's target element under a caller-asserted TargetState
+/// Resolve the Document's target element under a caller-asserted `TargetState`
 /// per the VERBATIM HTML 7.4.6.4 algorithm on THIS engine-parsed DOM
 /// (select the indicated part + find a potential indicated element):
 /// raw-string ID lookup first (literal `%74op` / `top` IDs WIN), then
@@ -3867,9 +3905,11 @@ mod tests {
             assert_eq!(parsed.pseudo, pseudo, "pseudo:{input}");
             assert!(!parsed.is_extended(), "basic-lane:{input}");
             // The base is exactly what the shared grammar parses.
-            let base = selector(input.strip_suffix("::before").unwrap_or_else(|| {
-                input.strip_suffix("::after").expect("suffix")
-            }))
+            let base = selector(
+                input
+                    .strip_suffix("::before")
+                    .unwrap_or_else(|| input.strip_suffix("::after").expect("suffix")),
+            )
             .expect("base parses");
             assert_eq!(parsed.steps, base.steps, "steps:{input}");
             assert_eq!(parsed.specificity, base.specificity, "specificity:{input}");
@@ -3879,21 +3919,21 @@ mod tests {
     #[test]
     fn basic_pseudo_hook_refuses_everything_else() {
         for input in [
-            "::before",              // empty base
+            "::before", // empty base
             "::after",
-            ":root::before",         // the one pseudo-class the shared grammar takes
-            "a:hover::before",       // pseudo-class in the base
-            "a::first-line",         // other pseudo-element
-            "a::before:hover",       // pseudo-class after the hook
-            "a::before::after",      // stacked pseudo-elements
-            "a[hidden]::before",     // attribute selector in the base
-            "*::before",             // universal selector
-            "a + b::before",         // sibling combinator
-            "a ~ b::after",          // sibling combinator
-            "a:before",              // single-colon form
-            "a::BEFORE",             // case stays fail-closed
-            "a::before extra",       // trailing junk
-            "",                      // empty
+            ":root::before",     // the one pseudo-class the shared grammar takes
+            "a:hover::before",   // pseudo-class in the base
+            "a::first-line",     // other pseudo-element
+            "a::before:hover",   // pseudo-class after the hook
+            "a::before::after",  // stacked pseudo-elements
+            "a[hidden]::before", // attribute selector in the base
+            "*::before",         // universal selector
+            "a + b::before",     // sibling combinator
+            "a ~ b::after",      // sibling combinator
+            "a:before",          // single-colon form
+            "a::BEFORE",         // case stays fail-closed
+            "a::before extra",   // trailing junk
+            "",                  // empty
         ] {
             assert!(selector_basic_pseudo(input).is_none(), "refuse:{input}");
         }
@@ -3902,7 +3942,6 @@ mod tests {
         assert!(selector("span::before").is_none());
         assert!(selector(".a > span::after").is_none());
     }
-
 
     use crate::{parse_styled_document, Limits, Url};
     fn visible(html: &str) -> String {
@@ -4084,12 +4123,14 @@ mod link_matcher_pin {
     }
 }
 
+#[cfg(test)]
 mod selector_control {
     //! Control harness (ignored by default): prints, per selector, the preorder
     //! element indices the extended matcher selects, for comparison with Chrome's
-    //! `querySelectorAll` on the same document. Env: SEL_HTML, SEL_LIST, SEL_OUT.
-    use super::*;
+    //! `querySelectorAll` on the same document. Env: `SEL_HTML`, `SEL_LIST`, `SEL_OUT`.
+    use super::{selector_ext, Data, Handle, Node};
     use html5ever::tendril::TendrilSink;
+
     fn preorder(nodes: &[Node], at: Handle, out: &mut Vec<Handle>) {
         if matches!(nodes[at].data, Data::Element { .. }) {
             out.push(at);
@@ -4194,22 +4235,22 @@ mod ext_selector_tests {
     #[test]
     fn attribute_operators_follow_selectors_semantics() {
         let cases: &[(&str, &str, bool)] = &[
-            (r#"[a=b]"#, r#"a=b"#, true),
-            (r#"[a=B]"#, r#"a=b"#, false),
-            (r#"[a~=b]"#, r#"a="x b y""#, true),
+            (r"[a=b]", r"a=b", true),
+            (r"[a=B]", r"a=b", false),
+            (r"[a~=b]", r#"a="x b y""#, true),
             (r#"[a~=""]"#, r#"a="x b y""#, false),
             (r#"[a~="x b"]"#, r#"a="x b y""#, false),
-            (r#"[a|=en]"#, r#"a="en-GB""#, true),
-            (r#"[a|=en]"#, r#"a="eng""#, false),
-            (r#"[a^=x]"#, r#"a="xy""#, true),
+            (r"[a|=en]", r#"a="en-GB""#, true),
+            (r"[a|=en]", r#"a="eng""#, false),
+            (r"[a^=x]", r#"a="xy""#, true),
             (r#"[a^=""]"#, r#"a="xy""#, false),
-            (r#"[a$=y]"#, r#"a="xy""#, true),
+            (r"[a$=y]", r#"a="xy""#, true),
             (r#"[a*="x y"]"#, r#"a="x y z""#, true),
             (r#"[a*=""]"#, r#"a="x""#, false),
             // `type` compares ASCII case-insensitively on HTML elements.
-            (r#"[type=text]"#, r#"type="TEXT""#, true),
-            (r#"[data-t=text]"#, r#"data-t="TEXT""#, false),
-            (r#"[A]"#, r#"a="x""#, true),
+            (r"[type=text]", r#"type="TEXT""#, true),
+            (r"[data-t=text]", r#"data-t="TEXT""#, false),
+            (r"[A]", r#"a="x""#, true),
         ];
         for (selector, attributes, expected) in cases {
             let html = format!(
@@ -4713,7 +4754,7 @@ mod ext_selector_tests {
         let nodes = vec![super::Node {
             data: super::Data::Element {
                 name: QualName::new(None, ns!(html), LocalName::from("p")),
-                attrs: Default::default(),
+                attrs: Vec::new(),
                 template: None,
             },
             parent: None,
@@ -4917,10 +4958,7 @@ mod attribution_harness {
                     i = j;
                 }
                 b'[' => {
-                    let end = compound[i..]
-                        .find(']')
-                        .map(|k| i + k)
-                        .unwrap_or(compound.len());
+                    let end = compound[i..].find(']').map_or(compound.len(), |k| i + k);
                     let inner = &compound[i + 1..end];
                     let flag =
                         inner.contains(" i]") || inner.ends_with(" i") || inner.ends_with(" s");
@@ -5005,7 +5043,7 @@ mod attribution_harness {
             let Ok(data) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            let mut histogram: std::collections::BTreeMap<String, usize> = Default::default();
+            let mut histogram = std::collections::BTreeMap::<String, usize>::new();
             let mut n = 0;
             for line in data.lines().filter(|l| !l.is_empty()) {
                 let (_, verdict) = attribute(line);
@@ -5065,7 +5103,7 @@ mod enablement_oracle_replay_tests {
                 let mut t = name.local.to_string().to_uppercase();
                 if attrs
                     .iter()
-                    .any(|(k, _)| (&**k).eq_ignore_ascii_case("disabled"))
+                    .any(|(k, _)| AsRef::<str>::as_ref(k).eq_ignore_ascii_case("disabled"))
                 {
                     t.push_str("[disabled]");
                 }
@@ -5346,6 +5384,7 @@ mod target_tests {
         );
     }
     #[test]
+    #[expect(clippy::too_many_lines)]
     fn target_resolution_is_charged_and_refuses_on_exhaustion() {
         // NEGATIVE CONTROL: resolution scans charge one fuel per visited
         // element per scan; a starved budget refuses (never a partial scan).
@@ -5403,8 +5442,8 @@ mod target_tests {
             })
             .sum();
         assert_eq!(
-            (EXT_FUEL - fuel) as u64,
-            2 * nelem + id_bytes + name_bytes + (DECODE_FUEL_PER_BYTE as u64) * 9,
+            u64::from(EXT_FUEL - fuel),
+            2 * nelem + id_bytes + name_bytes + u64::from(DECODE_FUEL_PER_BYTE) * 9,
             "visits + conservative compared-byte pre-charge + charged decode"
         );
         // NEGATIVE CONTROL: decode refuses BEFORE any allocation when the
@@ -6203,7 +6242,9 @@ mod of_type_bounded_tests {
         };
         assert_eq!(
             EXT_FUEL - fuel,
-            ns[parent].children.len() as u32 + name.ns.len() as u32 + name.local.len() as u32
+            u32::try_from(ns[parent].children.len()).unwrap()
+                + u32::try_from(name.ns.len()).unwrap()
+                + u32::try_from(name.local.len()).unwrap()
         );
         let mut modified = nodes("<!doctype html><div><!--comment-->text<p id=x></p></div>");
         let x = id(&modified, "x");
@@ -6382,11 +6423,15 @@ mod reverse_child_bounded_tests {
         let n = ns[parent].children.len();
         let mut fuel = EXT_FUEL;
         assert_eq!(nth_last_index_charged(&ns, x, &mut fuel), Ok(Some(2)));
-        assert_eq!(EXT_FUEL - fuel, n as u32, "all raw visits charged");
+        assert_eq!(
+            EXT_FUEL - fuel,
+            u32::try_from(n).unwrap(),
+            "all raw visits charged"
+        );
         ns[parent].children.retain(|&h| h != x);
         let mut fuel = EXT_FUEL;
         assert_eq!(nth_last_index_charged(&ns, x, &mut fuel), Ok(None));
-        assert_eq!(EXT_FUEL - fuel, (n - 1) as u32);
+        assert_eq!(EXT_FUEL - fuel, u32::try_from(n - 1).unwrap());
         assert_eq!(
             selector_ext(":not(:nth-last-child(1))")
                 .unwrap()
@@ -6780,7 +6825,10 @@ mod empty_bounded_tests {
                 .matches_checked_scoped_budget(&ns, h, &mut f, None, None),
             Ok(Some(true))
         );
-        assert_eq!(EXT_FUEL - f, 1 + ns[h].children.len() as u32);
+        assert_eq!(
+            EXT_FUEL - f,
+            1 + u32::try_from(ns[h].children.len()).unwrap()
+        );
     }
     #[test]
     fn synthetic_empty_text_other_detached_namespace_invalid_none_and_oversize() {
@@ -6850,16 +6898,18 @@ mod empty_bounded_tests {
         let n = 150;
         let html = format!(
             "<!doctype html>{}<p id=sentinel>SENTINEL</p><aside id=leaf></aside>{}",
-            (0..n)
-                .map(|i| format!("<div id=d{}>", i))
-                .collect::<String>(),
+            (0..n).fold(String::new(), |mut output, i| {
+                use std::fmt::Write as _;
+                write!(output, "<div id=d{i}>").unwrap();
+                output
+            }),
             "</div>".repeat(n)
         );
         let ns = nodes(&html);
         let mut at = id(&ns, "sentinel");
         for i in (0..n).rev() {
             at = ns[at].parent.unwrap();
-            assert_eq!(at, id(&ns, &format!("d{}", i)));
+            assert_eq!(at, id(&ns, &format!("d{i}")));
             assert_eq!(
                 selector_ext(":empty").unwrap().matches_checked(&ns, at),
                 Some(false)
@@ -7121,7 +7171,10 @@ mod child_has_bounded_tests {
                 .matches_checked_scoped_budget(&ns, a, &mut f, None, None),
             Ok(Some(false))
         );
-        assert_eq!(EXT_FUEL - f, 1 + ns[a].children.len() as u32);
+        assert_eq!(
+            EXT_FUEL - f,
+            1 + u32::try_from(ns[a].children.len()).unwrap()
+        );
         let o = ns[a].children[0];
         ns[a].children = vec![o; EXT_MAX_SIBLINGS + 1];
         let mut f = EXT_FUEL;
@@ -7416,7 +7469,10 @@ mod desc_has_bounded_tests {
                 .matches_checked_scoped_budget(&ns, a, &mut f, None, None),
             Ok(Some(false))
         );
-        assert_eq!(EXT_FUEL - f, 1 + ns[a].children.len() as u32);
+        assert_eq!(
+            EXT_FUEL - f,
+            1 + u32::try_from(ns[a].children.len()).unwrap()
+        );
         let o = ns[a].children[0];
         ns[a].children = vec![o; EXT_MAX_SIBLINGS + 1];
         let mut f = EXT_FUEL;
@@ -7599,12 +7655,12 @@ mod desc_has_ascent_refusal_tests {
                 .matches_descendant_charged(&n, a, &mut f, None, true),
             Ok(Some(false))
         );
-        assert_eq!(10000 - f, EXT_MAX_SIBLINGS as u32);
+        assert_eq!(10000 - f, u32::try_from(EXT_MAX_SIBLINGS).unwrap());
         let mut f = 10000;
         assert_eq!(Selector::descendant_resume(&n, c, &mut f), Ok(None));
         assert_eq!(
             10000 - f,
-            1 + EXT_MAX_SIBLINGS as u32,
+            1 + u32::try_from(EXT_MAX_SIBLINGS).unwrap(),
             "ascent+everyrawmissingmembership"
         );
         n[a].children.push(t);
@@ -7919,7 +7975,7 @@ mod checked_structural_correction_tests {
         n.iter().position(|n|matches!(&n.data,Data::Element{attrs,..}if attrs.iter().any(|(k,v)|&**k=="id" && v==s))).unwrap()
     }
     #[test]
-    fn original_panic_now_unknown_S_skips_tail_nested_oversize() {
+    fn original_panic_now_unknown_s_skips_tail_nested_oversize() {
         let mut n = nodes("<!doctype html><div id=a><section id=m><p></p></section></div>");
         let a = id(&n, "a");
         let m = id(&n, "m");
@@ -8922,7 +8978,7 @@ mod two_descendant_has_tests {
         n[a].children = vec![text; EXT_MAX_SIBLINGS];
         let mut c = (a, 0);
         let mut u = false;
-        let mut f = EXT_MAX_SIBLINGS as u32;
+        let mut f = u32::try_from(EXT_MAX_SIBLINGS).unwrap();
         assert_eq!(
             Selector::pair_descendant_next(&n, a, a, &mut c, &mut u, &mut f),
             Ok(None)
@@ -8934,7 +8990,7 @@ mod two_descendant_has_tests {
         n[text].parent = Some(b);
         let mut c = (b, 0);
         let mut u = false;
-        let mut f = EXT_MAX_SIBLINGS as u32;
+        let mut f = u32::try_from(EXT_MAX_SIBLINGS).unwrap();
         assert_eq!(
             Selector::pair_descendant_next(&n, b, a, &mut c, &mut u, &mut f),
             Ok(None)
@@ -9326,8 +9382,10 @@ mod not_class_pair_tests {
     use super::*;
     fn nodes(h: &str) -> Vec<Node> {
         use html5ever::tendril::TendrilSink;
-        let mut p =
-            html5ever::parse_document(crate::dom::Sink::new(64 * 1024 * 1024), Default::default());
+        let mut p = html5ever::parse_document(
+            crate::dom::Sink::new(64 * 1024 * 1024),
+            html5ever::ParseOpts::default(),
+        );
         p.process(h.to_string().into());
         p.finish().into_nodes()
     }
@@ -9480,8 +9538,10 @@ mod not_class_pair_oracle_tests {
     #[test]
     fn actual_browser147_truths() {
         use html5ever::tendril::TendrilSink;
-        let mut p =
-            html5ever::parse_document(crate::dom::Sink::new(64 * 1024 * 1024), Default::default());
+        let mut p = html5ever::parse_document(
+            crate::dom::Sink::new(64 * 1024 * 1024),
+            html5ever::ParseOpts::default(),
+        );
         p.process(
             include_str!("../tests/fixtures/not_class_pair_oracle.html")
                 .to_string()
@@ -9547,9 +9607,9 @@ mod not_class_pair_splitter_tests {
         let mut seed = 9u64;
         for _ in 0..5000 {
             let mut s = String::new();
-            for _ in 0..(seed as usize % 120) {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-                s.push((32 + (seed >> 33) % 95) as u8 as char);
+            for _ in 0..usize::try_from(seed % 120).unwrap() {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                s.push(u8::try_from(32 + (seed >> 33) % 95).unwrap() as char);
             }
             same(&s);
         }
@@ -9603,8 +9663,10 @@ mod has_class_pair_tests {
     use super::*;
     fn nodes(h: &str) -> Vec<Node> {
         use html5ever::tendril::TendrilSink;
-        let mut p =
-            html5ever::parse_document(crate::dom::Sink::new(64 * 1024 * 1024), Default::default());
+        let mut p = html5ever::parse_document(
+            crate::dom::Sink::new(64 * 1024 * 1024),
+            html5ever::ParseOpts::default(),
+        );
         p.process(h.to_string().into());
         p.finish().into_nodes()
     }
@@ -9763,7 +9825,7 @@ mod has_class_pair_tests {
         assert_eq!(
             selector_ext(":has(.absent,.b)")
                 .unwrap()
-                .matches_checked_scoped_budget(&n, id(&n, "s"), &mut EXT_FUEL, None, None),
+                .matches_checked_scoped_budget(&n, id(&n, "s"), &mut { EXT_FUEL }, None, None),
             Err(MatchRefusal::Fuel),
             "encounterederrornotrescuedbyB"
         );
@@ -9775,8 +9837,10 @@ mod has_class_pair_oracle_tests {
     #[test]
     fn browser182_origin_truths_and_actual_pseudo_rank() {
         use html5ever::tendril::TendrilSink;
-        let mut p =
-            html5ever::parse_document(crate::dom::Sink::new(64 * 1024 * 1024), Default::default());
+        let mut p = html5ever::parse_document(
+            crate::dom::Sink::new(64 * 1024 * 1024),
+            html5ever::ParseOpts::default(),
+        );
         p.process(
             include_str!("../tests/fixtures/has_class_pair_oracle.html")
                 .to_string()
@@ -9827,8 +9891,10 @@ mod has_class_pair_extra_tests {
     #[test]
     fn actual_firsttrue_skips_second_fuel_error_and_full_rescans_charged() {
         use html5ever::tendril::TendrilSink;
-        let mut p =
-            html5ever::parse_document(crate::dom::Sink::new(64 * 1024 * 1024), Default::default());
+        let mut p = html5ever::parse_document(
+            crate::dom::Sink::new(64 * 1024 * 1024),
+            html5ever::ParseOpts::default(),
+        );
         p.process(
             "<!doctype html><div id=s><b id=b class=a></b></div>"
                 .to_string()
@@ -9877,8 +9943,10 @@ mod has_typed_pair_tests {
     use super::*;
     fn nodes(h: &str) -> Vec<Node> {
         use html5ever::tendril::TendrilSink;
-        let mut p =
-            html5ever::parse_document(crate::dom::Sink::new(64 * 1024 * 1024), Default::default());
+        let mut p = html5ever::parse_document(
+            crate::dom::Sink::new(64 * 1024 * 1024),
+            html5ever::ParseOpts::default(),
+        );
         p.process(h.to_string().into());
         p.finish().into_nodes()
     }
@@ -10017,25 +10085,25 @@ mod has_typed_pair_tests {
         assert_eq!(
             selector_ext(":has(article.a,article.absent)")
                 .unwrap()
-                .matches_checked_scoped_budget(&n, s, &mut EXT_FUEL, None, None),
+                .matches_checked_scoped_budget(&n, s, &mut { EXT_FUEL }, None, None),
             Ok(Some(true))
         );
         assert_eq!(
             selector_ext(":has(article.absent)")
                 .unwrap()
-                .matches_checked_scoped_budget(&n, s, &mut EXT_FUEL, None, None),
+                .matches_checked_scoped_budget(&n, s, &mut { EXT_FUEL }, None, None),
             Err(MatchRefusal::Fuel)
         );
         assert_eq!(
             selector_ext(":has(article.absent,article.a)")
                 .unwrap()
-                .matches_checked_scoped_budget(&n, s, &mut EXT_FUEL, None, None),
+                .matches_checked_scoped_budget(&n, s, &mut { EXT_FUEL }, None, None),
             Err(MatchRefusal::Fuel)
         );
         assert_eq!(
             selector_ext(":has(div.absent,p.absent)")
                 .unwrap()
-                .matches_checked_scoped_budget(&n, s, &mut EXT_FUEL, None, None),
+                .matches_checked_scoped_budget(&n, s, &mut { EXT_FUEL }, None, None),
             Ok(Some(false)),
             "type mismatch skips expensive class compare"
         );
@@ -10067,8 +10135,10 @@ mod is_five_tests {
     use super::*;
     fn nodes(h: &str) -> Vec<Node> {
         use html5ever::tendril::TendrilSink;
-        let mut p =
-            html5ever::parse_document(crate::dom::Sink::new(64 * 1024 * 1024), Default::default());
+        let mut p = html5ever::parse_document(
+            crate::dom::Sink::new(64 * 1024 * 1024),
+            html5ever::ParseOpts::default(),
+        );
         p.process(h.to_string().into());
         p.finish().into_nodes()
     }
@@ -10200,7 +10270,7 @@ mod is_five_tests {
             selector_ext(Q).unwrap().matches_checked_scoped_budget(
                 &n,
                 h,
-                &mut EXT_FUEL,
+                &mut { EXT_FUEL },
                 None,
                 None
             ),
@@ -10209,7 +10279,7 @@ mod is_five_tests {
         assert_eq!(
             selector_ext(":is(.absent,.a,.c,.d,.e)")
                 .unwrap()
-                .matches_checked_scoped_budget(&n, h, &mut EXT_FUEL, None, None),
+                .matches_checked_scoped_budget(&n, h, &mut { EXT_FUEL }, None, None),
             Err(MatchRefusal::Fuel)
         );
         for q in [
@@ -10225,7 +10295,7 @@ mod is_five_tests {
         assert_eq!(
             selector_ext(":has(.no):is(.absent,.b,.c,.d,.e)")
                 .unwrap()
-                .matches_checked_scoped_budget(&n, h, &mut EXT_FUEL, None, None),
+                .matches_checked_scoped_budget(&n, h, &mut { EXT_FUEL }, None, None),
             Ok(Some(false))
         );
     }
@@ -10313,8 +10383,10 @@ mod is_five_additional_tests {
     #[test]
     fn every_newbranch_dependency_walk_and_oldfamily_order() {
         use html5ever::tendril::TendrilSink;
-        let mut p =
-            html5ever::parse_document(crate::dom::Sink::new(64 * 1024 * 1024), Default::default());
+        let mut p = html5ever::parse_document(
+            crate::dom::Sink::new(64 * 1024 * 1024),
+            html5ever::ParseOpts::default(),
+        );
         p.process("<!doctype html><p id=x class=a>x</p>".to_string().into());
         let mut n = p.finish().into_nodes();
         let h=n.iter().position(|n|matches!(&n.data,Data::Element{attrs,..}if attrs.iter().any(|(k,v)|&**k=="id"&&v=="x"))).unwrap();
@@ -10344,7 +10416,7 @@ mod is_five_additional_tests {
                 selector_ext(q).unwrap().matches_checked_scoped_budget(
                     &n,
                     h,
-                    &mut EXT_FUEL,
+                    &mut { EXT_FUEL },
                     None,
                     None
                 ),
@@ -10354,7 +10426,7 @@ mod is_five_additional_tests {
         assert_eq!(
             selector_ext(":is(.absent,.b,.c,.d,.e):not(.a)")
                 .unwrap()
-                .matches_checked_scoped_budget(&n, h, &mut EXT_FUEL, None, None),
+                .matches_checked_scoped_budget(&n, h, &mut { EXT_FUEL }, None, None),
             Err(MatchRefusal::Fuel),
             "newis beforeoldnot, oldrelativeorderretained"
         );

@@ -560,9 +560,13 @@ mod numeric_dot_regression {
         for input in ["https://14886589259623../", "https://127../"] {
             assert_eq!(Url::parse(input), Err(UrlError::InvalidHost));
         }
-        for input in ["https://example.com../", "https://127.0.0.1./", "https://127/"] {
-            let url=Url::parse(input).unwrap();
-            assert_eq!(Url::parse(&url.to_string()),Ok(url));
+        for input in [
+            "https://example.com../",
+            "https://127.0.0.1./",
+            "https://127/",
+        ] {
+            let url = Url::parse(input).unwrap();
+            assert_eq!(Url::parse(&url.to_string()), Ok(url));
         }
     }
 }

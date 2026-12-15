@@ -55,7 +55,12 @@ fn img_src_retained_in_full_under_budget() {
     let t = parse(&format!(
         "<!doctype html><p>x</p><img src=\"data:image/png;base64,{v}\">"
     ));
-    assert_eq!((dropped(&t), retained(&t)), (0, 70_022), "{:?}", reasons(&t));
+    assert_eq!(
+        (dropped(&t), retained(&t)),
+        (0, 70_022),
+        "{:?}",
+        reasons(&t)
+    );
     // A value within the ordinary 64 KiB cap needs no budget and uses none.
     let v = big('A', 2000);
     let t = parse(&format!(
@@ -107,7 +112,12 @@ fn link_href_non_stylesheet_data_retained() {
     let t = parse(&format!(
         "<!doctype html><link rel=icon href=\"data:image/svg+xml;base64,{v}\"><p>x</p>"
     ));
-    assert_eq!((dropped(&t), retained(&t)), (0, 70_026), "{:?}", reasons(&t));
+    assert_eq!(
+        (dropped(&t), retained(&t)),
+        (0, 70_026),
+        "{:?}",
+        reasons(&t)
+    );
 }
 
 #[test]
@@ -132,7 +142,8 @@ fn data_text_css_href_never_uses_the_resource_budget() {
     ));
     assert_eq!((dropped(&t), retained(&t)), (0, 0), "{:?}", reasons(&t));
     assert_eq!(
-        t.diagnostics.count(kobo_web_document::style_diagnostics::RefusalReason::DataSheetBytes),
+        t.diagnostics
+            .count(kobo_web_document::style_diagnostics::RefusalReason::DataSheetBytes),
         1,
         "{:?}",
         reasons(&t)
@@ -166,7 +177,11 @@ fn deferred_classes_still_drop_and_taint() {
 fn count_cap_still_applies_to_a_budget_eligible_value() {
     // 32 filler attributes first; img[src] is the 33rd and must drop even though
     // the value itself is within the resource budget (pin P1: count cap always).
-    let attrs: String = (0..32).map(|i| format!(" data-{i}=1")).collect();
+    let attrs: String = (0..32).fold(String::new(), |mut output, i| {
+        use std::fmt::Write as _;
+        write!(output, " data-{i}=1").unwrap();
+        output
+    });
     let v = big('A', 3000);
     let t = parse(&format!(
         "<!doctype html><p>x</p><img{attrs} src=\"data:image/png;base64,{v}\">"

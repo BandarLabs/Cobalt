@@ -64,6 +64,7 @@ fn controls(scope: Scope) -> (&'static str, &'static str) {
     }
 }
 
+#[expect(clippy::too_many_lines)]
 pub(crate) fn reorder_scoped(
     lines: &mut Lines,
     runs: &[(&str, bool)],

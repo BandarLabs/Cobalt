@@ -426,13 +426,12 @@ fn caption_paints_before_native_grid_without_forcing_a_stack() {
     assert_eq!(stats.text_blocks_painted, 3);
     let caption_bottom = commands
         .iter()
-        .filter_map(|command| match command {
+        .find_map(|command| match command {
             Command::GlyphRun { bounds, .. } => {
                 Some(bounds.y + i32::try_from(bounds.height).unwrap())
             }
             _ => None,
         })
-        .next()
         .unwrap();
     let cells: Vec<_> = commands
         .iter()
@@ -831,10 +830,13 @@ fn table_outer_padding_reserves_space_inside_border_without_stacking() {
     assert_eq!(cells.len(), 2);
     assert_eq!(cells[0].x, outer.x + 13);
     assert_eq!(cells[0].y, outer.y + 13);
-    assert_eq!(cells[1].x + cells[1].width as i32, outer.x + 207);
     assert_eq!(
-        cells[0].y + cells[0].height as i32 + 13,
-        outer.y + outer.height as i32
+        cells[1].x + i32::try_from(cells[1].width).unwrap(),
+        outer.x + 207
+    );
+    assert_eq!(
+        cells[0].y + i32::try_from(cells[0].height).unwrap() + 13,
+        outer.y + i32::try_from(outer.height).unwrap()
     );
 }
 
@@ -867,7 +869,11 @@ fn declared_cell_content_height_reserves_vertical_edges() {
             .collect();
         assert_eq!(cells.len(), 4);
         assert_eq!(cells[0].height, expected, "{sizing}");
-        assert_eq!(cells[2].y, cells[0].y + expected as i32 + 2, "{sizing}");
+        assert_eq!(
+            cells[2].y,
+            cells[0].y + i32::try_from(expected).unwrap() + 2,
+            "{sizing}"
+        );
     }
 }
 
@@ -932,7 +938,11 @@ fn cell_pixel_min_height_constrains_shared_rows_with_box_sizing() {
             .collect();
         assert_eq!(cells.len(), 4);
         assert_eq!(cells[0].height, expected, "{sizing}");
-        assert_eq!(cells[2].y, cells[0].y + expected as i32 + 2, "{sizing}");
+        assert_eq!(
+            cells[2].y,
+            cells[0].y + i32::try_from(expected).unwrap() + 2,
+            "{sizing}"
+        );
         assert_eq!(stats.approximations.get("table-cell-min-height"), Some(&4));
     }
 }
@@ -954,7 +964,11 @@ fn story_table_nested_in_a_layout_table_keeps_rank_vote_and_title_on_one_row() {
         paint_basic_page(&BoxTree::from_style(&style), 600, 500, &Face).unwrap();
     // A block inside an inline link is a separate known limit: the empty vote box is counted and
     // skipped, exactly as before. Nothing else may be skipped.
-    assert!(stats.skips.keys().all(|k| *k == "other-kind"), "{:?}", stats.skips);
+    assert!(
+        stats.skips.keys().all(|k| *k == "other-kind"),
+        "{:?}",
+        stats.skips
+    );
     assert!(
         !stats.approximations.contains_key("table-stacked-fallback"),
         "{:?}",
@@ -976,10 +990,13 @@ fn story_table_nested_in_a_layout_table_keeps_rank_vote_and_title_on_one_row() {
     assert!(ranks[1].y > ranks[0].y);
     assert!(ranks[1].y - ranks[0].y < 40, "{ranks:?}");
     // The story rows stay inside the outer table's 85% width.
-    assert!(ranks[0].x + (ranks[0].width as i32) < 600);
+    assert!(ranks[0].x + i32::try_from(ranks[0].width).unwrap() < 600);
 }
 
-fn normalized_fills_and_glyphs(html: &[u8], width: u32) -> (Vec<kobo_web_document::display_list::Rect>, Vec<i32>) {
+fn normalized_fills_and_glyphs(
+    html: &[u8],
+    width: u32,
+) -> (Vec<kobo_web_document::display_list::Rect>, Vec<i32>) {
     let ((bytes, _), _, _) = kobo_web_document::basic_page::normalize_for_basic_full(html, 800);
     let style = kobo_web_document::parse_basic_style_tree(
         &bytes,
@@ -989,11 +1006,16 @@ fn normalized_fills_and_glyphs(html: &[u8], width: u32) -> (Vec<kobo_web_documen
         SupplyBudget::CANONICAL,
         None,
     );
-    let (commands, _, _) = paint_basic_page(&BoxTree::from_style(&style), width, 500, &Face).unwrap();
+    let (commands, _, _) =
+        paint_basic_page(&BoxTree::from_style(&style), width, 500, &Face).unwrap();
     let fills = commands
         .iter()
         .filter_map(|c| match c {
-            Command::Fill { rect, color: Rgb(0x12, 0x34, 0x56), .. } => Some(*rect),
+            Command::Fill {
+                rect,
+                color: Rgb(0x12, 0x34, 0x56),
+                ..
+            } => Some(*rect),
             _ => None,
         })
         .collect();
@@ -1010,11 +1032,26 @@ fn normalized_fills_and_glyphs(html: &[u8], width: u32) -> (Vec<kobo_web_documen
 #[test]
 fn legacy_table_width_attribute_sets_the_table_width() {
     let css = "<style>body{margin:0}table{background:#123456}</style>";
-    let (wide, _) = normalized_fills_and_glyphs(format!("{css}<table width=\"50%\"><tr><td>x</td></tr></table>").as_bytes(), 400);
-    let (px, _) = normalized_fills_and_glyphs(format!("{css}<table width=\"120\"><tr><td>x</td></tr></table>").as_bytes(), 400);
-    let (plain, _) = normalized_fills_and_glyphs(format!("{css}<table><tr><td>x</td></tr></table>").as_bytes(), 400);
-    let (full, _) = normalized_fills_and_glyphs(format!("{css}<table width=\"100%\"><tr><td>x</td></tr></table>").as_bytes(), 400);
-    assert!(full[0].width > 100 && wide[0].width * 2 == full[0].width, "{wide:?} {full:?}");
+    let (wide, _) = normalized_fills_and_glyphs(
+        format!("{css}<table width=\"50%\"><tr><td>x</td></tr></table>").as_bytes(),
+        400,
+    );
+    let (px, _) = normalized_fills_and_glyphs(
+        format!("{css}<table width=\"120\"><tr><td>x</td></tr></table>").as_bytes(),
+        400,
+    );
+    let (plain, _) = normalized_fills_and_glyphs(
+        format!("{css}<table><tr><td>x</td></tr></table>").as_bytes(),
+        400,
+    );
+    let (full, _) = normalized_fills_and_glyphs(
+        format!("{css}<table width=\"100%\"><tr><td>x</td></tr></table>").as_bytes(),
+        400,
+    );
+    assert!(
+        full[0].width > 100 && wide[0].width * 2 == full[0].width,
+        "{wide:?} {full:?}"
+    );
     assert_eq!(px[0].width, 120);
     assert!(plain[0].width < 40, "{plain:?}");
 }
@@ -1022,9 +1059,18 @@ fn legacy_table_width_attribute_sets_the_table_width() {
 #[test]
 fn legacy_cell_align_attribute_aligns_text_and_stylesheet_text_align_applies() {
     let css = "<style>body{margin:0}table{width:200px}td.r{text-align:right}</style>";
-    let (_, left) = normalized_fills_and_glyphs(format!("{css}<table><tr><td>ab</td></tr></table>").as_bytes(), 400);
-    let (_, attr) = normalized_fills_and_glyphs(format!("{css}<table><tr><td align=\"right\">ab</td></tr></table>").as_bytes(), 400);
-    let (_, sheet) = normalized_fills_and_glyphs(format!("{css}<table><tr><td class=r>ab</td></tr></table>").as_bytes(), 400);
+    let (_, left) = normalized_fills_and_glyphs(
+        format!("{css}<table><tr><td>ab</td></tr></table>").as_bytes(),
+        400,
+    );
+    let (_, attr) = normalized_fills_and_glyphs(
+        format!("{css}<table><tr><td align=\"right\">ab</td></tr></table>").as_bytes(),
+        400,
+    );
+    let (_, sheet) = normalized_fills_and_glyphs(
+        format!("{css}<table><tr><td class=r>ab</td></tr></table>").as_bytes(),
+        400,
+    );
     assert!(attr[0] > left[0] + 100, "{left:?} {attr:?}");
     assert_eq!(attr[0], sheet[0]);
 }
@@ -1034,14 +1080,27 @@ fn block_cell_background_spans_the_whole_row() {
     let html = b"<style>body{margin:0}.b{background:#123456}</style><table><tr><td class=b><div style=\"padding:1px\">one</div></td><td><div>a</div><div>b</div><div>c</div></td></tr></table>";
     let (fills, _) = normalized_fills_and_glyphs(html, 400);
     // The one-line cell shares a row with a three-line neighbour (60px or more of text).
-    assert!(fills.iter().map(|r| r.height).max().unwrap() >= 60, "{fills:?}");
+    assert!(
+        fills.iter().map(|r| r.height).max().unwrap() >= 60,
+        "{fills:?}"
+    );
 }
 
 #[test]
 fn legacy_table_width_survives_unrelated_inline_style_but_explicit_width_wins() {
     let css = "<style>body{margin:0}table{background:#123456}</style>";
-    let (hint, _) = normalized_fills_and_glyphs(format!("{css}<table width='100%' style='padding:2px'><tr><td>x</td></tr></table>").as_bytes(), 400);
-    let (explicit, _) = normalized_fills_and_glyphs(format!("{css}<table width='100%' style='width:120px;padding:2px'><tr><td>x</td></tr></table>").as_bytes(), 400);
+    let (hint, _) = normalized_fills_and_glyphs(
+        format!("{css}<table width='100%' style='padding:2px'><tr><td>x</td></tr></table>")
+            .as_bytes(),
+        400,
+    );
+    let (explicit, _) = normalized_fills_and_glyphs(
+        format!(
+            "{css}<table width='100%' style='width:120px;padding:2px'><tr><td>x</td></tr></table>"
+        )
+        .as_bytes(),
+        400,
+    );
     assert!(hint[0].width > 350, "{hint:?}");
     assert!(explicit[0].width < 150, "{explicit:?}");
 }
@@ -1056,161 +1115,454 @@ fn legacy_table_width_loses_to_author_mobile_rule() {
 #[test]
 fn table_inline_cells_align_top_middle_bottom_inside_row_height() {
     let html=br"<style>body{margin:0}td{height:100px;padding:4px;background:#123456} .t{vertical-align:top}.m{vertical-align:middle}.b{vertical-align:bottom}</style><table><tr><td class=t>A</td><td class=m>B</td><td class=b>C</td></tr></table>";
-    let ((bytes,_),_,_)=kobo_web_document::basic_page::normalize_for_basic_full(html, 800);
-    let style=kobo_web_document::parse_basic_style_tree(&bytes,&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-    let (commands,stats,_)=paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap();
-    assert!(stats.skips.is_empty(),"{:?}",stats.skips);
-    assert!(!stats.approximations.contains_key("table-cell-top-align"),"{:?}",stats.approximations);
-    let ys:Vec<_>=commands.iter().filter_map(|c|match c{Command::GlyphRun{layout,..}=>Some(layout.y),_=>None}).collect();
-    assert_eq!(ys.len(),3);
-    assert_eq!(ys[1]-ys[0],40,"{ys:?}");
-    assert_eq!(ys[2]-ys[0],80,"{ys:?}");
-    let fills:Vec<_>=commands.iter().filter_map(|c|match c{Command::Fill{rect,color:Rgb(0x12,0x34,0x56),..}=>Some(rect),_=>None}).collect();
-    assert_eq!(fills.len(),3);
-    assert!(fills.iter().all(|r|r.y==fills[0].y&&r.height==108));
+    let ((bytes, _), _, _) = kobo_web_document::basic_page::normalize_for_basic_full(html, 800);
+    let style = kobo_web_document::parse_basic_style_tree(
+        &bytes,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    let (commands, stats, _) =
+        paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap();
+    assert!(stats.skips.is_empty(), "{:?}", stats.skips);
+    assert!(
+        !stats.approximations.contains_key("table-cell-top-align"),
+        "{:?}",
+        stats.approximations
+    );
+    let ys: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::GlyphRun { layout, .. } => Some(layout.y),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ys.len(), 3);
+    assert_eq!(ys[1] - ys[0], 40, "{ys:?}");
+    assert_eq!(ys[2] - ys[0], 80, "{ys:?}");
+    let fills: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::Fill {
+                rect,
+                color: Rgb(0x12, 0x34, 0x56),
+                ..
+            } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills.len(), 3);
+    assert!(fills.iter().all(|r| r.y == fills[0].y && r.height == 108));
 }
 
 #[test]
 fn baseline_table_cells_keep_honest_alignment_fallback() {
     let html=br"<table><tr><td><div style='position:relative;padding:2px'>A</div></td><td>C</td></tr></table>";
-    let ((bytes,_),_,_)=kobo_web_document::basic_page::normalize_for_basic_full(html, 800);
-    let style=kobo_web_document::parse_basic_style_tree(&bytes,&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-    let (_,stats,_)=paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap();
-    assert_eq!(stats.approximations.get("table-cell-top-align"),Some(&1));
+    let ((bytes, _), _, _) = kobo_web_document::basic_page::normalize_for_basic_full(html, 800);
+    let style = kobo_web_document::parse_basic_style_tree(
+        &bytes,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    let (_, stats, _) = paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap();
+    assert_eq!(stats.approximations.get("table-cell-top-align"), Some(&1));
 }
 
 #[test]
 fn vertical_align_is_noninherited_and_exact_consumers_refuse_noninitial_value() {
     use kobo_web_document::computed_style::VerticalAlign;
     let html=br"<style>table{vertical-align:bottom} .x{vertical-align:inherit}.y{vertical-align:initial}</style><table><tr><td>A</td></tr></table><div style='vertical-align:bottom'><span class=x>X</span><span class=y>Y</span></div>";
-    let style=kobo_web_document::parse_basic_style_tree(html,&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-    assert_eq!(style.nodes.iter().find(|n|n.tag=="td").unwrap().style.vertical_align,VerticalAlign::Baseline);
-    let spans:Vec<_>=style.nodes.iter().filter(|n|n.tag=="span").map(|n|n.style.vertical_align).collect();
-    assert_eq!(spans,vec![VerticalAlign::Bottom,VerticalAlign::Baseline]);
+    let style = kobo_web_document::parse_basic_style_tree(
+        html,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    assert_eq!(
+        style
+            .nodes
+            .iter()
+            .find(|n| n.tag == "td")
+            .unwrap()
+            .style
+            .vertical_align,
+        VerticalAlign::Baseline
+    );
+    let spans: Vec<_> = style
+        .nodes
+        .iter()
+        .filter(|n| n.tag == "span")
+        .map(|n| n.style.vertical_align)
+        .collect();
+    assert_eq!(spans, vec![VerticalAlign::Bottom, VerticalAlign::Baseline]);
     assert!(BoxTree::from_style(&style).unsupported);
 }
 
 #[test]
 fn block_border_box_edges_are_reserved_and_painted_once() {
-    for (sizing,w,h) in [("content-box",124,104),("border-box",100,80)] {
+    for (sizing, w, h) in [("content-box", 124, 104), ("border-box", 100, 80)] {
         let html=format!("<style>body{{margin:0}}.box{{box-sizing:{sizing};width:100px;height:80px;padding:10px;border:2px solid #456789;background:#123456}}</style><div class=box>A</div><p>Z</p>");
-        let style=kobo_web_document::parse_basic_style_tree(html.as_bytes(),&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-        let (commands,stats,_)=paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap();
-        assert!(stats.skips.is_empty(),"{:?}",stats.skips);
-        let background=commands.iter().find_map(|c|match c{Command::Fill{rect,color:Rgb(0x12,0x34,0x56),..}=>Some(*rect),_=>None}).unwrap();
-        assert_eq!((background.width,background.height),(w,h),"{sizing} {background:?}");
-        let borders:Vec<_>=commands.iter().filter_map(|c|match c{Command::Fill{rect,color:Rgb(0x45,0x67,0x89),..}=>Some(*rect),_=>None}).collect();
-        assert_eq!(borders.len(),4);
-        let bg_index=commands.iter().position(|c|matches!(c,Command::Fill{color:Rgb(0x12,0x34,0x56),..})).unwrap();
-        assert!(commands.iter().enumerate().all(|(i,c)|!matches!(c,Command::Fill{color:Rgb(0x45,0x67,0x89),..})||i>bg_index));
-        assert!(borders.iter().all(|r|r.x>=background.x&&r.y>=background.y&&r.x+r.width as i32<=background.x+w as i32&&r.y+r.height as i32<=background.y+h as i32),"{borders:?}");
-        let glyph=commands.iter().find_map(|c|match c{Command::GlyphRun{layout,..}=>Some(layout),_=>None}).unwrap();
-        assert_eq!((glyph.x-background.x,glyph.y-background.y),(12,12));
+        let style = kobo_web_document::parse_basic_style_tree(
+            html.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            SupplyBudget::CANONICAL,
+            None,
+        );
+        let (commands, stats, _) =
+            paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap();
+        assert!(stats.skips.is_empty(), "{:?}", stats.skips);
+        let background = commands
+            .iter()
+            .find_map(|c| match c {
+                Command::Fill {
+                    rect,
+                    color: Rgb(0x12, 0x34, 0x56),
+                    ..
+                } => Some(*rect),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            (background.width, background.height),
+            (w, h),
+            "{sizing} {background:?}"
+        );
+        let borders: Vec<_> = commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::Fill {
+                    rect,
+                    color: Rgb(0x45, 0x67, 0x89),
+                    ..
+                } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(borders.len(), 4);
+        let bg_index = commands
+            .iter()
+            .position(|c| {
+                matches!(
+                    c,
+                    Command::Fill {
+                        color: Rgb(0x12, 0x34, 0x56),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(commands.iter().enumerate().all(|(i, c)| !matches!(
+            c,
+            Command::Fill {
+                color: Rgb(0x45, 0x67, 0x89),
+                ..
+            }
+        ) || i > bg_index));
+        assert!(
+            borders.iter().all(|r| r.x >= background.x
+                && r.y >= background.y
+                && r.x + i32::try_from(r.width).unwrap()
+                    <= background.x + i32::try_from(w).unwrap()
+                && r.y + i32::try_from(r.height).unwrap()
+                    <= background.y + i32::try_from(h).unwrap()),
+            "{borders:?}"
+        );
+        let glyph = commands
+            .iter()
+            .find_map(|c| match c {
+                Command::GlyphRun { layout, .. } => Some(layout),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!((glyph.x - background.x, glyph.y - background.y), (12, 12));
     }
 }
 
 #[test]
 fn block_cell_alignment_moves_children_not_row_decoration() {
-    let render=|align:&str|{
+    let render = |align: &str| {
         let html=format!("<style>body{{margin:0}}td{{height:140px;width:120px;padding:4px;border:2px solid #456789;background:#123456;vertical-align:{align}}} .child{{margin:0;background:#abcdef}}</style><table><tr><td><div class=child>A</div><div>B</div></td></tr></table>");
-        let style=kobo_web_document::parse_basic_style_tree(html.as_bytes(),&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-        paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap()
+        let style = kobo_web_document::parse_basic_style_tree(
+            html.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            SupplyBudget::CANONICAL,
+            None,
+        );
+        paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap()
     };
-    let (top,ts,th)=render("top");
-    let glyphs=|cmd:&Vec<Command>|->Vec<i32>{cmd.iter().filter_map(|c|match c{Command::GlyphRun{layout,..}=>Some(layout.y),_=>None}).collect()};
-    let rects=|cmd:&Vec<Command>,rgb:Rgb|->Vec<kobo_web_document::display_list::Rect>{cmd.iter().filter_map(|c|match c{Command::Fill{rect,color,..} if *color==rgb=>Some(*rect),_=>None}).collect()};
-    assert_eq!(glyphs(&top).len(),2);
-    for (align,offset) in [("middle",50),("bottom",100)] {
-        let (commands,stats,height)=render(align);
-        assert!(stats.skips.is_empty(),"{:?}",stats.skips);
+    let (top, ts, th) = render("top");
+    let glyphs = |cmd: &Vec<Command>| -> Vec<i32> {
+        cmd.iter()
+            .filter_map(|c| match c {
+                Command::GlyphRun { layout, .. } => Some(layout.y),
+                _ => None,
+            })
+            .collect()
+    };
+    let rects = |cmd: &Vec<Command>, rgb: Rgb| -> Vec<kobo_web_document::display_list::Rect> {
+        cmd.iter()
+            .filter_map(|c| match c {
+                Command::Fill { rect, color, .. } if *color == rgb => Some(*rect),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(glyphs(&top).len(), 2);
+    for (align, offset) in [("middle", 50), ("bottom", 100)] {
+        let (commands, stats, height) = render(align);
+        assert!(stats.skips.is_empty(), "{:?}", stats.skips);
         assert!(!stats.approximations.contains_key("table-cell-top-align"));
-        assert_eq!(height,th);
-        assert_eq!(stats.blocks_painted,ts.blocks_painted);
-        assert_eq!(rects(&commands,Rgb(0x12,0x34,0x56)),rects(&top,Rgb(0x12,0x34,0x56)));
-        assert_eq!(rects(&commands,Rgb(0x45,0x67,0x89)),rects(&top,Rgb(0x45,0x67,0x89)));
-        for (a,b) in glyphs(&commands).iter().zip(glyphs(&top)){assert_eq!(*a-b,offset);}
-        assert_eq!(rects(&commands,Rgb(0xab,0xcd,0xef))[0].y-rects(&top,Rgb(0xab,0xcd,0xef))[0].y,offset);
+        assert_eq!(height, th);
+        assert_eq!(stats.blocks_painted, ts.blocks_painted);
+        assert_eq!(
+            rects(&commands, Rgb(0x12, 0x34, 0x56)),
+            rects(&top, Rgb(0x12, 0x34, 0x56))
+        );
+        assert_eq!(
+            rects(&commands, Rgb(0x45, 0x67, 0x89)),
+            rects(&top, Rgb(0x45, 0x67, 0x89))
+        );
+        for (a, b) in glyphs(&commands).iter().zip(glyphs(&top)) {
+            assert_eq!(*a - b, offset);
+        }
+        assert_eq!(
+            rects(&commands, Rgb(0xab, 0xcd, 0xef))[0].y - rects(&top, Rgb(0xab, 0xcd, 0xef))[0].y,
+            offset
+        );
     }
 }
 
 #[test]
 fn inline_table_cell_baselines_share_measured_line_baseline() {
     let html=br"<style>body{margin:0}td{vertical-align:baseline;padding:4px;background:#123456}.big{font-size:32px}.small{font-size:16px}</style><table><tr><td class=big>A</td><td class=small>B</td></tr></table>";
-    let style=kobo_web_document::parse_basic_style_tree(html,&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-    let (commands,stats,_)=paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap();
-    assert!(stats.skips.is_empty(),"{:?}",stats.skips);
+    let style = kobo_web_document::parse_basic_style_tree(
+        html,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    let (commands, stats, _) =
+        paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap();
+    assert!(stats.skips.is_empty(), "{:?}", stats.skips);
     assert!(!stats.approximations.contains_key("table-cell-top-align"));
-    let glyphs:Vec<_>=commands.iter().filter_map(|c|match c{Command::GlyphRun{bounds,..}=>Some(*bounds),_=>None}).collect();
-    assert_eq!(glyphs.len(),2);
+    let glyphs: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::GlyphRun { bounds, .. } => Some(*bounds),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(glyphs.len(), 2);
     // Face bitmap ink has top=-size and no descender: ink bottom is the baseline.
-    assert_eq!(glyphs[0].y+glyphs[0].height as i32,glyphs[1].y+glyphs[1].height as i32,"{glyphs:?}");
-    assert!(glyphs[1].y>glyphs[0].y);
+    assert_eq!(
+        glyphs[0].y + i32::try_from(glyphs[0].height).unwrap(),
+        glyphs[1].y + i32::try_from(glyphs[1].height).unwrap(),
+        "{glyphs:?}"
+    );
+    assert!(glyphs[1].y > glyphs[0].y);
 }
 
 #[test]
 fn legacy_cell_valign_is_low_priority_and_survives_unrelated_inline_style() {
     use kobo_web_document::computed_style::VerticalAlign;
     let html=br"<style>.override{vertical-align:top}</style><table><tr><td valign=' BOTTOM ' style='padding:4px'>A</td><th valign=middle>B</th><td valign=bottom class=override>C</td><td valign=bottom style='vertical-align:middle'>D</td><td valign=garbage>E</td></tr></table>";
-    let style=kobo_web_document::parse_basic_style_tree(html,&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-    let cells:Vec<_>=style.nodes.iter().filter(|n|matches!(n.tag.as_str(),"td"|"th")).map(|n|n.style.vertical_align).collect();
-    assert_eq!(cells,vec![VerticalAlign::Bottom,VerticalAlign::Middle,VerticalAlign::Top,VerticalAlign::Middle,VerticalAlign::Baseline]);
+    let style = kobo_web_document::parse_basic_style_tree(
+        html,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    let cells: Vec<_> = style
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.tag.as_str(), "td" | "th"))
+        .map(|n| n.style.vertical_align)
+        .collect();
+    assert_eq!(
+        cells,
+        vec![
+            VerticalAlign::Bottom,
+            VerticalAlign::Middle,
+            VerticalAlign::Top,
+            VerticalAlign::Middle,
+            VerticalAlign::Baseline
+        ]
+    );
 }
 
 #[test]
 fn block_cell_baseline_uses_first_line_in_static_block_flow() {
     let html=br"<style>body{margin:0}td{vertical-align:baseline;padding:4px;background:#123456}.big{font-size:32px}.small{font-size:16px}.child{margin-top:7px}</style><table><tr><td class=big><div class=child>A</div><div>Second</div></td><td class=small>B</td></tr></table>";
-    let style=kobo_web_document::parse_basic_style_tree(html,&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-    let (commands,stats,_)=paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap();
-    assert!(stats.skips.is_empty(),"{:?}",stats.skips);
+    let style = kobo_web_document::parse_basic_style_tree(
+        html,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    let (commands, stats, _) =
+        paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap();
+    assert!(stats.skips.is_empty(), "{:?}", stats.skips);
     assert!(!stats.approximations.contains_key("table-cell-top-align"));
-    let glyphs:Vec<_>=commands.iter().filter_map(|c|match c{Command::GlyphRun{bounds,..}=>Some(*bounds),_=>None}).collect();
-    assert_eq!(glyphs.len(),3);
-    assert_eq!(glyphs[0].y+glyphs[0].height as i32,glyphs[2].y+glyphs[2].height as i32,"{glyphs:?}");
+    let glyphs: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::GlyphRun { bounds, .. } => Some(*bounds),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(glyphs.len(), 3);
+    assert_eq!(
+        glyphs[0].y + i32::try_from(glyphs[0].height).unwrap(),
+        glyphs[2].y + i32::try_from(glyphs[2].height).unwrap(),
+        "{glyphs:?}"
+    );
 }
 
 #[test]
 fn nested_table_exposes_its_first_row_baseline_not_measurement_or_second_row() {
     let html=br"<style>body{margin:0}td{vertical-align:baseline;padding:4px;background:#123456}.big{font-size:32px}.small{font-size:16px}</style><table><tr><td><table><tr><td class=big>A</td></tr><tr><td>Second</td></tr></table></td><td class=small>B</td></tr></table>";
-    let style=kobo_web_document::parse_basic_style_tree(html,&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-    let (commands,stats,_)=paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap();
-    assert!(stats.skips.is_empty(),"{:?}",stats.skips);
-    assert!(!stats.approximations.contains_key("table-cell-top-align"),"{:?}",stats.approximations);
-    let glyphs:Vec<_>=commands.iter().filter_map(|c|match c{Command::GlyphRun{bounds,..}=>Some(*bounds),_=>None}).collect();
-    assert_eq!(glyphs.len(),3);
-    assert_eq!(glyphs[0].y+glyphs[0].height as i32,glyphs[2].y+glyphs[2].height as i32,"{glyphs:?}");
+    let style = kobo_web_document::parse_basic_style_tree(
+        html,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    let (commands, stats, _) =
+        paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap();
+    assert!(stats.skips.is_empty(), "{:?}", stats.skips);
+    assert!(
+        !stats.approximations.contains_key("table-cell-top-align"),
+        "{:?}",
+        stats.approximations
+    );
+    let glyphs: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::GlyphRun { bounds, .. } => Some(*bounds),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(glyphs.len(), 3);
+    assert_eq!(
+        glyphs[0].y + i32::try_from(glyphs[0].height).unwrap(),
+        glyphs[2].y + i32::try_from(glyphs[2].height).unwrap(),
+        "{glyphs:?}"
+    );
 }
 
 #[test]
 fn missing_nested_baseline_does_not_capture_a_later_sibling_line() {
     let html=br"<table><tr><td><table><tr><td><div style='position:relative;padding:2px'>A</div></td></tr></table><div>Later</div></td><td>B</td></tr></table>";
-    let style=kobo_web_document::parse_basic_style_tree(html,&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-    let (_,stats,_)=paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap();
+    let style = kobo_web_document::parse_basic_style_tree(
+        html,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    let (_, stats, _) = paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap();
     assert!(stats.approximations.contains_key("table-cell-top-align"));
 }
 
 #[test]
 fn empty_cell_baseline_is_its_bottom_content_edge() {
     let html=br"<style>body{margin:0}td{vertical-align:baseline;padding:4px;background:#123456}.empty{height:40px}</style><table><tr><td class=empty></td><td>B</td></tr></table>";
-    let style=kobo_web_document::parse_basic_style_tree(html,&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-    let (commands,stats,_)=paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap();
+    let style = kobo_web_document::parse_basic_style_tree(
+        html,
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+        None,
+    );
+    let (commands, stats, _) =
+        paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap();
     assert!(!stats.approximations.contains_key("table-cell-top-align"));
-    let ink=commands.iter().find_map(|c|match c{Command::GlyphRun{bounds,..}=>Some(bounds),_=>None}).unwrap();
-    let fill=commands.iter().find_map(|c|match c{Command::Fill{rect,color:Rgb(0x12,0x34,0x56),..}=>Some(rect),_=>None}).unwrap();
-    assert_eq!(ink.y+ink.height as i32,fill.y+44);
+    let ink = commands
+        .iter()
+        .find_map(|c| match c {
+            Command::GlyphRun { bounds, .. } => Some(bounds),
+            _ => None,
+        })
+        .unwrap();
+    let fill = commands
+        .iter()
+        .find_map(|c| match c {
+            Command::Fill {
+                rect,
+                color: Rgb(0x12, 0x34, 0x56),
+                ..
+            } => Some(rect),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(ink.y + i32::try_from(ink.height).unwrap(), fill.y + 44);
 }
 
 #[test]
 fn nested_row_without_baseline_cells_uses_lowest_content_edge() {
-    for alignment in ["top","middle","bottom"] {
+    for alignment in ["top", "middle", "bottom"] {
         let html=format!("<style>body{{margin:0}}td{{padding:4px;background:#123456}}.inner td{{vertical-align:{alignment}}}.inner tr{{height:80px}}.edge{{background:#abcdef}}</style><table><tr><td><table class=inner><tr><td><div class=edge>A</div></td></tr></table></td><td>B</td></tr></table>");
-        let style=kobo_web_document::parse_basic_style_tree(html.as_bytes(),&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-        let (commands,stats,_)=paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap();
-        assert!(stats.skips.is_empty(),"{:?}",stats.skips);
-        assert!(!stats.approximations.contains_key("table-cell-top-align"),"{alignment} {:?}",stats.approximations);
-        let edge=commands.iter().find_map(|c|match c{Command::Fill{rect,color:Rgb(0xab,0xcd,0xef),..}=>Some(rect),_=>None}).unwrap();
-        let glyphs:Vec<_>=commands.iter().filter_map(|c|match c{Command::GlyphRun{bounds,..}=>Some(bounds),_=>None}).collect();
-        assert_eq!(glyphs.len(),2);
-        assert_eq!(glyphs[1].y+glyphs[1].height as i32,edge.y+edge.height as i32,"{alignment} {glyphs:?} {edge:?}");
+        let style = kobo_web_document::parse_basic_style_tree(
+            html.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            SupplyBudget::CANONICAL,
+            None,
+        );
+        let (commands, stats, _) =
+            paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap();
+        assert!(stats.skips.is_empty(), "{:?}", stats.skips);
+        assert!(
+            !stats.approximations.contains_key("table-cell-top-align"),
+            "{alignment} {:?}",
+            stats.approximations
+        );
+        let edge = commands
+            .iter()
+            .find_map(|c| match c {
+                Command::Fill {
+                    rect,
+                    color: Rgb(0xab, 0xcd, 0xef),
+                    ..
+                } => Some(rect),
+                _ => None,
+            })
+            .unwrap();
+        let glyphs: Vec<_> = commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::GlyphRun { bounds, .. } => Some(bounds),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(glyphs.len(), 2);
+        assert_eq!(
+            glyphs[1].y + i32::try_from(glyphs[1].height).unwrap(),
+            edge.y + i32::try_from(edge.height).unwrap(),
+            "{alignment} {glyphs:?} {edge:?}"
+        );
     }
 }
 
@@ -1218,16 +1570,44 @@ fn nested_row_without_baseline_cells_uses_lowest_content_edge() {
 fn no_baseline_row_uses_lowest_of_multiple_cells_and_keeps_height_guard() {
     for extra in ["", "height:60px"] {
         let html=format!("<style>body{{margin:0}}td{{padding:4px}}.inner td{{vertical-align:top}}.edge{{background:#abcdef}}</style><table><tr><td><table class=inner><tr><td>X</td><td style='{extra}'><div>First</div><div class=edge>Second</div></td></tr></table></td><td>B</td></tr></table>");
-        let style=kobo_web_document::parse_basic_style_tree(html.as_bytes(),&[],&Limits::DEFAULT,None,SupplyBudget::CANONICAL,None);
-        let (commands,stats,_)=paint_basic_page(&BoxTree::from_style(&style),400,500,&Face).unwrap();
-        assert!(stats.skips.is_empty(),"{:?}",stats.skips);
+        let style = kobo_web_document::parse_basic_style_tree(
+            html.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            SupplyBudget::CANONICAL,
+            None,
+        );
+        let (commands, stats, _) =
+            paint_basic_page(&BoxTree::from_style(&style), 400, 500, &Face).unwrap();
+        assert!(stats.skips.is_empty(), "{:?}", stats.skips);
         if !extra.is_empty() {
             assert!(stats.approximations.contains_key("table-cell-top-align"));
             continue;
         }
         assert!(!stats.approximations.contains_key("table-cell-top-align"));
-        let edge=commands.iter().find_map(|c|match c{Command::Fill{rect,color:Rgb(0xab,0xcd,0xef),..}=>Some(rect),_=>None}).unwrap();
-        let last=commands.iter().filter_map(|c|match c{Command::GlyphRun{bounds,..}=>Some(bounds),_=>None}).last().unwrap();
-        assert_eq!(last.y+last.height as i32,edge.y+edge.height as i32);
+        let edge = commands
+            .iter()
+            .find_map(|c| match c {
+                Command::Fill {
+                    rect,
+                    color: Rgb(0xab, 0xcd, 0xef),
+                    ..
+                } => Some(rect),
+                _ => None,
+            })
+            .unwrap();
+        let last = commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::GlyphRun { bounds, .. } => Some(bounds),
+                _ => None,
+            })
+            .last()
+            .unwrap();
+        assert_eq!(
+            last.y + i32::try_from(last.height).unwrap(),
+            edge.y + i32::try_from(edge.height).unwrap()
+        );
     }
 }

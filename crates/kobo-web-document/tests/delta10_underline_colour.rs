@@ -15,20 +15,47 @@ use kobo_web_document::{
 };
 struct Face;
 impl FontProvider for Face {
-    fn face_sha256_hex(&self) -> Option<String> { Some(UnderlineProfile::ChromeLiberationSerif156.face_sha256_hex().to_owned()) }
-    fn advance(&self, _: char, _: u32, _: bool) -> Option<u32> { Some(2) }
-    fn line_height(&self, _: u32, _: bool) -> Option<u32> { Some(10) }
-    fn baseline_offset(&self, _: u32, _: bool) -> Option<i32> { Some(7) }
+    fn face_sha256_hex(&self) -> Option<String> {
+        Some(
+            UnderlineProfile::ChromeLiberationSerif156
+                .face_sha256_hex()
+                .to_owned(),
+        )
+    }
+    fn advance(&self, _: char, _: u32, _: bool) -> Option<u32> {
+        Some(2)
+    }
+    fn line_height(&self, _: u32, _: bool) -> Option<u32> {
+        Some(10)
+    }
+    fn baseline_offset(&self, _: u32, _: bool) -> Option<i32> {
+        Some(7)
+    }
     fn raster(&self, ch: char, _: u32, _: bool) -> Option<GlyphBitmap> {
-        Some(GlyphBitmap { left: 0, top: -3, width: u32::from(ch != ' '), height: if ch == ' ' { 0 } else { 2 },
-            coverage: if ch == ' ' { vec![] } else { vec![255; 2] } })
+        Some(GlyphBitmap {
+            left: 0,
+            top: -3,
+            width: u32::from(ch != ' '),
+            height: if ch == ' ' { 0 } else { 2 },
+            coverage: if ch == ' ' { vec![] } else { vec![255; 2] },
+        })
     }
 }
 const P: UnderlineProfile = UnderlineProfile::ChromeLiberationSerif156;
 fn ul(html: &str) -> Result<DisplayList, ()> {
     let s = parse_style_tree_with_text_decoration(
-        format!("<!doctype html><style>body{{margin:0}}p{{margin:0}}</style>{html}").as_bytes(), &[], &Limits::DEFAULT);
-    paint_direct_text_blocks_underline(&BoxTree::from_style_with_text_decoration(&s), 100, 100, &Face, P).map_err(|_| ())
+        format!("<!doctype html><style>body{{margin:0}}p{{margin:0}}</style>{html}").as_bytes(),
+        &[],
+        &Limits::DEFAULT,
+    );
+    paint_direct_text_blocks_underline(
+        &BoxTree::from_style_with_text_decoration(&s),
+        100,
+        100,
+        &Face,
+        P,
+    )
+    .map_err(|_| ())
 }
 #[test]
 fn decorated_block_with_divergent_inline_colour_refuses_the_page() {
@@ -54,11 +81,19 @@ fn ua_underlined_blue_link_in_a_black_container_refuses_the_page() {
         "<div style='font-size:16px;line-height:16px;color:#010203'>x <u>t</u></div>",
     ] {
         let s = parse_style_tree_with_inline_sheets_and_selectors(
-            format!("<!doctype html><style>body{{margin:0}}</style>{h}").as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL);
+            format!("<!doctype html><style>body{{margin:0}}</style>{h}").as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            SupplyBudget::CANONICAL,
+        );
         assert!(!s.unsupported, "style tree admits {h}");
         let bt = BoxTree::from_style_with_text_decoration(&s);
         assert!(!bt.unsupported, "box tree admits {h}");
-        assert!(paint_direct_text_blocks_underline(&bt, 100, 100, &Face, P).is_err(), "underline entry refuses {h}");
+        assert!(
+            paint_direct_text_blocks_underline(&bt, 100, 100, &Face, P).is_err(),
+            "underline entry refuses {h}"
+        );
     }
 }
 #[test]
@@ -66,15 +101,31 @@ fn admitted_shape_fill_colour_is_the_establishing_elements_colour() {
     // Admitted shape: the decorating block has direct text only, so the establishing element
     // IS the block. Pin the actual fill colour, not just rect geometry.
     let d = ul("<p style='font-size:16px;text-decoration:underline;color:#010203'>AB</p>").unwrap();
-    let underlines: Vec<Rgb> = d.commands().iter().filter_map(|c| match c {
-        Command::Fill { rect, color, .. } if rect.height <= 3 => Some(*color),
-        _ => None,
-    }).collect();
-    assert_eq!(underlines, vec![Rgb(1, 2, 3)], "underline fill carries the establishing element's resolved colour");
+    let underlines: Vec<Rgb> = d
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Fill { rect, color, .. } if rect.height <= 3 => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        underlines,
+        vec![Rgb(1, 2, 3)],
+        "underline fill carries the establishing element's resolved colour"
+    );
     let d = ul("<p style='font-size:16px;text-decoration:underline;color:#0000ee'>AB</p>").unwrap();
-    let underlines: Vec<Rgb> = d.commands().iter().filter_map(|c| match c {
-        Command::Fill { rect, color, .. } if rect.height <= 3 => Some(*color),
-        _ => None,
-    }).collect();
-    assert_eq!(underlines, vec![Rgb(0, 0, 238)], "a blue establishing element paints a blue underline");
+    let underlines: Vec<Rgb> = d
+        .commands()
+        .iter()
+        .filter_map(|c| match c {
+            Command::Fill { rect, color, .. } if rect.height <= 3 => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        underlines,
+        vec![Rgb(0, 0, 238)],
+        "a blue establishing element paints a blue underline"
+    );
 }

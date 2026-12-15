@@ -31,7 +31,7 @@ impl FontProvider for Face {
     fn raster(&self, c: char, s: u32, _: bool) -> Option<GlyphBitmap> {
         c.is_ascii().then(|| GlyphBitmap {
             left: 0,
-            top: -(s as i32),
+            top: -i32::try_from(s).unwrap(),
             width: s / 2,
             height: s,
             coverage: vec![255; (s * s / 2) as usize],
@@ -82,12 +82,19 @@ fn a_url_background_paints_one_image_command_with_authored_case_and_placement() 
 
 #[test]
 fn the_image_sits_above_the_box_colour_and_below_its_text() {
-    let (_tree, commands) = page(
-        "<div style=\"width:100px;background:#00ff00;background-image:url(a.png)\">hi</div>",
-    );
+    let (_tree, commands) =
+        page("<div style=\"width:100px;background:#00ff00;background-image:url(a.png)\">hi</div>");
     let fill = commands
         .iter()
-        .position(|c| matches!(c, Command::Fill { color: Rgb(0, 255, 0), .. }))
+        .position(|c| {
+            matches!(
+                c,
+                Command::Fill {
+                    color: Rgb(0, 255, 0),
+                    ..
+                }
+            )
+        })
         .expect("the colour fill");
     let image = commands
         .iter()
@@ -170,7 +177,11 @@ fn rebuild(commands: &[Command]) -> DisplayList {
     let mut list = DisplayList::default();
     for command in commands {
         match command {
-            Command::Fill { rect, color, source } => list.fill(*rect, *color, *source).unwrap(),
+            Command::Fill {
+                rect,
+                color,
+                source,
+            } => list.fill(*rect, *color, *source).unwrap(),
             Command::BgImage { area, spec, source } => {
                 list.bg_image(*area, *spec, *source).unwrap();
             }
@@ -227,9 +238,8 @@ fn shorthand_decor(style: &str) -> (Option<kobo_web_document::style_tree::StyleT
 
 #[test]
 fn shorthand_one_layer_sets_image_repeat_position_size_and_colour() {
-    let (tree, bad) = shorthand_decor(
-        "background:#ff0000 URL(Img/A.png) no-repeat 10px 20px/8px 4px",
-    );
+    let (tree, bad) =
+        shorthand_decor("background:#ff0000 URL(Img/A.png) no-repeat 10px 20px/8px 4px");
     let tree = tree.unwrap();
     assert!(!bad);
     assert_eq!(tree.bg_urls, vec!["Img/A.png".to_owned()]);
@@ -244,13 +254,20 @@ fn shorthand_one_layer_sets_image_repeat_position_size_and_colour() {
 
 #[test]
 fn shorthand_defaults_slash_forms_and_data_urls() {
-    let (tree, bad) = shorthand_decor("background:url(data:image/svg+xml;base64,AB/C=) center/cover");
+    let (tree, bad) =
+        shorthand_decor("background:url(data:image/svg+xml;base64,AB/C=) center/cover");
     let tree = tree.unwrap();
     assert!(!bad);
-    assert_eq!(tree.bg_urls, vec!["data:image/svg+xml;base64,AB/C=".to_owned()]);
+    assert_eq!(
+        tree.bg_urls,
+        vec!["data:image/svg+xml;base64,AB/C=".to_owned()]
+    );
     let p = tree.nodes.iter().find(|n| n.tag == "p").unwrap();
     assert_eq!(p.style.decor.bg.size, Size::Cover);
-    assert_eq!((p.style.decor.bg.x, p.style.decor.bg.y), (Pos::Percent(50), Pos::Percent(50)));
+    assert_eq!(
+        (p.style.decor.bg.x, p.style.decor.bg.y),
+        (Pos::Percent(50), Pos::Percent(50))
+    );
     assert!(p.style.decor.bg.repeat_x && p.style.decor.bg.repeat_y);
     // image alone; a later shorthand without it resets everything
     let (tree, bad) = shorthand_decor("background:url(a.png);background:red");
@@ -302,7 +319,9 @@ fn unresolvable_var_in_a_shorthand_is_invalid_at_computed_value_time_not_a_page_
     assert_eq!(p.style.background_color, None);
 }
 
-fn node_p(tree: &kobo_web_document::style_tree::StyleTree) -> &kobo_web_document::style_tree::StyledNode {
+fn node_p(
+    tree: &kobo_web_document::style_tree::StyleTree,
+) -> &kobo_web_document::style_tree::StyledNode {
     tree.nodes.iter().find(|n| n.tag == "p").unwrap()
 }
 
@@ -334,7 +353,9 @@ fn shorthand_url_plus_transparent_gradient_layers() {
     assert_eq!((spec.repeat_x, spec.repeat_y), (false, false));
     assert_eq!((spec.x, spec.y), (Pos::Px(2), Pos::Px(3)));
     assert_eq!(spec.size, Size::Explicit(Dim::Px(10), Dim::Px(12)));
-    let (tree, bad) = shorthand_decor("background:linear-gradient(transparent,transparent) repeat-x, url(b.svg) center");
+    let (tree, bad) = shorthand_decor(
+        "background:linear-gradient(transparent,transparent) repeat-x, url(b.svg) center",
+    );
     assert!(!bad);
     assert_ne!(node_p(&tree.unwrap()).style.decor.image, 0);
 }

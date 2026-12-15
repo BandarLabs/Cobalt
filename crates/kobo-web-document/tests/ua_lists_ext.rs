@@ -32,7 +32,10 @@ fn node<'a>(
 #[test]
 fn flat_lists_get_chrome_ua_defaults() {
     let t = ext("", "<ul><li>a</li></ul><ol><li>b</li></ol>");
-    assert!(!t.unsupported, "bare ul/ol admitted under ext after UA supply");
+    assert!(
+        !t.unsupported,
+        "bare ul/ol admitted under ext after UA supply"
+    );
     let (ul, ol) = (node(&t, "ul"), node(&t, "ol"));
     assert_eq!(
         (
@@ -44,7 +47,11 @@ fn flat_lists_get_chrome_ua_defaults() {
         (Display::Block, Margin::Px(16), Margin::Px(16), 40)
     );
     assert_eq!(
-        (ol.style.margin_top, ol.style.margin_bottom, ol.style.padding_left),
+        (
+            ol.style.margin_top,
+            ol.style.margin_bottom,
+            ol.style.padding_left
+        ),
         (Margin::Px(16), Margin::Px(16), 40)
     );
     // 20px context: margins are 1em of the element's own (inherited) 20px, not a constant 16px.
@@ -73,7 +80,11 @@ fn nested_lists_get_zero_margins() {
     assert_eq!(uls[0].style.margin_top, Margin::Px(16));
     for u in &uls[1..] {
         assert_eq!(
-            (u.style.margin_top, u.style.margin_bottom, u.style.padding_left),
+            (
+                u.style.margin_top,
+                u.style.margin_bottom,
+                u.style.padding_left
+            ),
             (Margin::Px(0), Margin::Px(0), 40)
         );
     }
@@ -81,7 +92,10 @@ fn nested_lists_get_zero_margins() {
     let t = ext("", "<ul><li>a<ol><li>b</li></ol></li></ul>");
     assert!(!t.unsupported);
     assert_eq!(
-        (node(&t, "ol").style.margin_top, node(&t, "ol").style.padding_left),
+        (
+            node(&t, "ol").style.margin_top,
+            node(&t, "ol").style.padding_left
+        ),
         (Margin::Px(0), 40)
     );
 }
@@ -92,7 +106,10 @@ fn author_font_size_scales_ua_em_margins() {
     let t = ext("ul{font-size:24px}", "<ul><li>a</li></ul>");
     assert!(!t.unsupported);
     assert_eq!(
-        (node(&t, "ul").style.margin_top, node(&t, "ul").style.margin_bottom),
+        (
+            node(&t, "ul").style.margin_top,
+            node(&t, "ul").style.margin_bottom
+        ),
         (Margin::Px(24), Margin::Px(24))
     );
 }
@@ -103,7 +120,10 @@ fn author_margin_overrides_per_property() {
     let t = ext("ul{margin-top:5px}", "<ul><li>a</li></ul>");
     assert!(!t.unsupported);
     assert_eq!(
-        (node(&t, "ul").style.margin_top, node(&t, "ul").style.margin_bottom),
+        (
+            node(&t, "ul").style.margin_top,
+            node(&t, "ul").style.margin_bottom
+        ),
         (Margin::Px(5), Margin::Px(16))
     );
 }
@@ -144,10 +164,16 @@ fn author_satisfied_lists_unchanged() {
         (Margin::Px(3), Margin::Px(7), 9)
     );
     // author revert returns the modelled UA value
-    let t = ext("ul{margin-top:revert;padding-left:revert}", "<ul><li>a</li></ul>");
+    let t = ext(
+        "ul{margin-top:revert;padding-left:revert}",
+        "<ul><li>a</li></ul>",
+    );
     assert!(!t.unsupported);
     assert_eq!(
-        (node(&t, "ul").style.margin_top, node(&t, "ul").style.padding_left),
+        (
+            node(&t, "ul").style.margin_top,
+            node(&t, "ul").style.padding_left
+        ),
         (Margin::Px(16), 40)
     );
 }
@@ -161,7 +187,10 @@ fn dl_and_lists_zero_each_other() {
     let t = ext("", "<dl><dd><ul><li>a</li></ul></dd></dl>");
     assert!(!t.unsupported);
     assert_eq!(
-        (node(&t, "ul").style.margin_top, node(&t, "ul").style.padding_left),
+        (
+            node(&t, "ul").style.margin_top,
+            node(&t, "ul").style.padding_left
+        ),
         (Margin::Px(0), 40)
     );
 }

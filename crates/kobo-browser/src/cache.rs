@@ -324,19 +324,22 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod separator_regression {
     use super::*;
     #[test]
     fn carriage_return_address_is_refused_without_changing_the_index() {
-        let mut index=Index::default();
-        index.insert("https://cache.invalid/kept",1,0).unwrap();
-        let before=index.clone();
-        for url in ["\r","https://cache.invalid/path\r","https://cache.invalid/\rnext"] {
-            assert!(index.insert(url,1,0).is_none());
-            assert_eq!(index,before);
+        let mut index = Index::default();
+        index.insert("https://cache.invalid/kept", 1, 0).unwrap();
+        let before = index.clone();
+        for url in [
+            "\r",
+            "https://cache.invalid/path\r",
+            "https://cache.invalid/\rnext",
+        ] {
+            assert!(index.insert(url, 1, 0).is_none());
+            assert_eq!(index, before);
         }
-        assert_eq!(Index::decode(&index.encode()),index);
+        assert_eq!(Index::decode(&index.encode()), index);
     }
 }

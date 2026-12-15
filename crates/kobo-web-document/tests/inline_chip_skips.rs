@@ -1,12 +1,8 @@
 //! Pins the inline-chip skip counters: a painted border refuses the chip (counted once per
 //! element) and a background on a further inline ancestor is dropped (counted once per element).
 use kobo_web_document::{
-    basic_page::paint_basic_page,
-    box_tree::BoxTree,
-    css_text_page::FontProvider,
-    display_list::Command,
-    inline_lines::GlyphBitmap,
-    Limits, SupplyBudget,
+    basic_page::paint_basic_page, box_tree::BoxTree, css_text_page::FontProvider,
+    display_list::Command, inline_lines::GlyphBitmap, Limits, SupplyBudget,
 };
 struct Face;
 impl FontProvider for Face {
@@ -25,7 +21,7 @@ impl FontProvider for Face {
     fn raster(&self, c: char, s: u32, _: bool) -> Option<GlyphBitmap> {
         c.is_ascii().then(|| GlyphBitmap {
             left: 0,
-            top: -(s as i32),
+            top: -i32::try_from(s).unwrap(),
             width: s / 2,
             height: s,
             coverage: vec![255; (s * s / 2) as usize],
@@ -63,7 +59,11 @@ fn chip_skips(body: &str) -> (usize, usize) {
     )
 }
 fn chip_fills(body: &str) -> usize {
-    paint(body).0.iter().filter(|c| matches!(c, Command::Fill { .. })).count()
+    paint(body)
+        .0
+        .iter()
+        .filter(|c| matches!(c, Command::Fill { .. }))
+        .count()
 }
 
 #[test]
@@ -79,7 +79,8 @@ fn painted_border_refuses_the_chip_and_counts_bordered_once_per_element() {
     assert_eq!(chip_skips(one), (1, 0));
     assert_eq!(chip_fills(one), 0, "refused chip paints no fill");
     // Two text leaves under the same bordered element (an inner <b> splits the run) count once.
-    let split = "<p>a <span style=\"background:#ffff00;border:1px solid #000\">x <b>y</b> z</span> b</p>";
+    let split =
+        "<p>a <span style=\"background:#ffff00;border:1px solid #000\">x <b>y</b> z</span> b</p>";
     assert_eq!(chip_skips(split), (1, 0));
     // Two separate bordered elements count twice.
     let two = "<p><span style=\"background:#ffff00;border:1px solid #000\">x</span> \

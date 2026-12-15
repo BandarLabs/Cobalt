@@ -310,7 +310,6 @@ fn multipart_form_is_modelled_but_marked_as_not_urlencoded() {
     assert!(!form.urlencoded);
 }
 
-
 #[test]
 fn disabled_option_groups_do_not_supply_select_choices() {
     use kobo_web_document::{Block, Field};
@@ -327,7 +326,6 @@ fn disabled_option_groups_do_not_supply_select_choices() {
         matches!(&form.fields[0],Field::Select{options,chosen:Some(0),..} if options.len()==1 && options[0].value=="good")
     );
 }
-
 
 #[test]
 fn disabled_fieldset_keeps_only_controls_inside_its_first_legend() {
@@ -352,7 +350,6 @@ fn disabled_fieldset_keeps_only_controls_inside_its_first_legend() {
     assert_eq!(names, vec!["allowed", "outside"]);
 }
 
-
 #[test]
 fn disabled_attribute_on_neutral_wrapper_does_not_disable_controls() {
     use kobo_web_document::{Block, Field};
@@ -372,21 +369,82 @@ fn disabled_attribute_on_neutral_wrapper_does_not_disable_controls() {
 fn textarea_is_a_bounded_successful_control() {
     use kobo_web_document::{Block, Field};
     let parsed=parse_document(b"<form><textarea name=note>first\nsecond &amp; third</textarea><textarea disabled name=skip>no</textarea></form>",&Url::parse(BASE).unwrap(),&Limits::DEFAULT);
-    let form=parsed.blocks.iter().find_map(|b|if let Block::Form(f)=b {Some(f)} else {None}).expect("textarea-only form retained");
-    assert_eq!(form.fields.len(),1);
-    assert!(matches!(&form.fields[0],Field::TextArea{name,value,..} if name=="note" && value=="first\nsecond & third"));
-    let html=format!("<form><textarea name=huge>{}</textarea><input name=ok></form>","x".repeat(513));
-    let parsed=parse_document(html.as_bytes(),&Url::parse(BASE).unwrap(),&Limits::DEFAULT);
-    let form=parsed.blocks.iter().find_map(|b|if let Block::Form(f)=b {Some(f)} else {None}).unwrap();
-    assert_eq!(form.fields.len(),1,"oversized textarea is not silently truncated into a different value");
+    let form = parsed
+        .blocks
+        .iter()
+        .find_map(|b| {
+            if let Block::Form(f) = b {
+                Some(f)
+            } else {
+                None
+            }
+        })
+        .expect("textarea-only form retained");
+    assert_eq!(form.fields.len(), 1);
+    assert!(
+        matches!(&form.fields[0],Field::TextArea{name,value,..} if name=="note" && value=="first\nsecond & third")
+    );
+    let html = format!(
+        "<form><textarea name=huge>{}</textarea><input name=ok></form>",
+        "x".repeat(513)
+    );
+    let parsed = parse_document(
+        html.as_bytes(),
+        &Url::parse(BASE).unwrap(),
+        &Limits::DEFAULT,
+    );
+    let form = parsed
+        .blocks
+        .iter()
+        .find_map(|b| {
+            if let Block::Form(f) = b {
+                Some(f)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        form.fields.len(),
+        1,
+        "oversized textarea is not silently truncated into a different value"
+    );
 }
 
 #[test]
-fn maxlength_applies_to_text_but_not_number_input(){
-    use kobo_web_document::{Block,Field};
+fn maxlength_applies_to_text_but_not_number_input() {
+    use kobo_web_document::{Block, Field};
     let d=parse_document(b"<form><input type=text name=t maxlength=0><input type=number name=n maxlength=1><textarea name=a maxlength=-1></textarea></form>",&Url::parse(BASE).unwrap(),&Limits::DEFAULT);
-    let f=d.blocks.iter().find_map(|b|if let Block::Form(f)=b{Some(f)}else{None}).unwrap();
-    assert!(matches!(f.fields[0],Field::Text{maxlength:Some(0),..}));
-    assert!(matches!(f.fields[1],Field::Text{maxlength:None,..}));
-    assert!(matches!(f.fields[2],Field::TextArea{maxlength:None,..}));
+    let f = d
+        .blocks
+        .iter()
+        .find_map(|b| {
+            if let Block::Form(f) = b {
+                Some(f)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(matches!(
+        f.fields[0],
+        Field::Text {
+            maxlength: Some(0),
+            ..
+        }
+    ));
+    assert!(matches!(
+        f.fields[1],
+        Field::Text {
+            maxlength: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        f.fields[2],
+        Field::TextArea {
+            maxlength: None,
+            ..
+        }
+    ));
 }

@@ -337,8 +337,9 @@ fn terminal_sentence_punctuation_wraps_and_internal_punctuation_stays_attached()
     let attached = tree("<html><body><p style='width:10px'>Hi, a.b</p></body></html>");
     assert!(paint_direct_text_blocks(&attached, 100, 100, &TestFace).is_ok());
     // A word wider than the line on its own still fails closed.
-    let unbreakable =
-        tree("<html><body><p style='width:10px'>supercalifragilisticexpialidocious</p></body></html>");
+    let unbreakable = tree(
+        "<html><body><p style='width:10px'>supercalifragilisticexpialidocious</p></body></html>",
+    );
     assert!(paint_direct_text_blocks(&unbreakable, 100, 100, &TestFace).is_err());
 }
 
@@ -1304,21 +1305,33 @@ fn percent_float32_hole_is_refused_by_the_text_painter() {
     let page = |w: &str| {
         tree(&format!("<html><body style='width:250px'><p style='width:{w};background-color:#abcdef'>ab cd ef</p></body></html>"))
     };
-    assert!(paint_direct_text_blocks(&page("65.2%"), 300, 100, &TestFace).is_err(), "65.2% of 250");
-    assert!(paint_direct_text_blocks(&page("50%"), 300, 100, &TestFace).is_ok(), "50% of 250 = 125 exact");
+    assert!(
+        paint_direct_text_blocks(&page("65.2%"), 300, 100, &TestFace).is_err(),
+        "65.2% of 250"
+    );
+    assert!(
+        paint_direct_text_blocks(&page("50%"), 300, 100, &TestFace).is_ok(),
+        "50% of 250 = 125 exact"
+    );
     let h = |v: &str| {
         tree(&format!("<html style='height:100px'><body style='height:100px'><p style='height:{v};background-color:#abcdef'>ab</p></body></html>"))
     };
-    assert!(paint_direct_text_blocks(&h("12.5%"), 300, 100, &TestFace).is_err(), "12.5px height");
-    assert!(paint_direct_text_blocks(&h("50%"), 300, 100, &TestFace).is_ok(), "50px height");
+    assert!(
+        paint_direct_text_blocks(&h("12.5%"), 300, 100, &TestFace).is_err(),
+        "12.5px height"
+    );
+    assert!(
+        paint_direct_text_blocks(&h("50%"), 300, 100, &TestFace).is_ok(),
+        "50px height"
+    );
 }
 
 /// Consumer-entry coverage (private percent-guard candidate, UNREVIEWED): the public
-/// paint/text entries that take a BoxTree refuse the float32-hole percent width
+/// paint/text entries that take a `BoxTree` refuse the float32-hole percent width
 /// (250px * 65.2%) and admit the exact control (250px * 50%). Entries covered:
-/// paint_padding_rectangles, paint_content_rectangles (bridge recomputes its own passes),
-/// paint_single_text_page, paint_direct_text_blocks. NOT covered here: _shaped/_underline
-/// (they share paint_direct_text_blocks_inner / need a pinned face profile).
+/// `paint_padding_rectangles`, `paint_content_rectangles` (bridge recomputes its own passes),
+/// `paint_single_text_page`, `paint_direct_text_blocks`. NOT covered here: _shaped/_underline
+/// (they share `paint_direct_text_blocks_inner` / need a pinned face profile).
 #[test]
 fn percent_float32_hole_is_refused_by_covered_bridge_entries() {
     use kobo_web_document::box_tree::{VerticalPass, WidthPass};
@@ -1341,15 +1354,32 @@ fn percent_float32_hole_is_refused_by_covered_bridge_entries() {
 #[test]
 fn percent_float32_hole_is_refused_by_the_text_entries() {
     let text = |w: &str| {
-        tree(&format!("<html><body style='margin:0;width:250px'><p style='width:{w}'>ab</p></body></html>"))
+        tree(&format!(
+            "<html><body style='margin:0;width:250px'><p style='width:{w}'>ab</p></body></html>"
+        ))
     };
-    for w in ["65.2%"] {
-        assert!(paint_direct_text_blocks(&text(w), 300, 100, &TestFace).is_err(), "direct {w}");
-        assert!(kobo_web_document::css_text_page::paint_single_text_page(&text(w), 300, 100, &TestFace).is_err(), "single {w}");
+    {
+        let w = "65.2%";
+        assert!(
+            paint_direct_text_blocks(&text(w), 300, 100, &TestFace).is_err(),
+            "direct {w}"
+        );
+        assert!(
+            kobo_web_document::css_text_page::paint_single_text_page(&text(w), 300, 100, &TestFace)
+                .is_err(),
+            "single {w}"
+        );
     }
     // Same-group positive control: 250px * 50% = 125px exact, must be admitted by both entries.
-    assert!(paint_direct_text_blocks(&text("50%"), 300, 100, &TestFace).is_ok(), "direct 50% control");
-    assert!(kobo_web_document::css_text_page::paint_single_text_page(&text("50%"), 300, 100, &TestFace).is_ok(), "single 50% control");
+    assert!(
+        paint_direct_text_blocks(&text("50%"), 300, 100, &TestFace).is_ok(),
+        "direct 50% control"
+    );
+    assert!(
+        kobo_web_document::css_text_page::paint_single_text_page(&text("50%"), 300, 100, &TestFace)
+            .is_ok(),
+        "single 50% control"
+    );
 }
 
 // ---- delta10 (Part E frozen, reviewer watch items): per-run colour support ----
@@ -1383,12 +1413,16 @@ fn e_c1_per_run_colour_paints_each_leaf_in_its_own_resolved_colour() {
 fn e_c1_named_and_hex_blue_are_the_same_resolved_colour() {
     let named = paint_direct_text_blocks(
         &tree("<p style='color:#010203'>x <span style='color:blue'>y</span></p>"),
-        800, 600, &TestFace,
+        800,
+        600,
+        &TestFace,
     )
     .unwrap();
     let hexed = paint_direct_text_blocks(
         &tree("<p style='color:#010203'>x <span style='color:#00f'>y</span></p>"),
-        800, 600, &TestFace,
+        800,
+        600,
+        &TestFace,
     )
     .unwrap();
     assert_eq!(glyph_colors(&named), glyph_colors(&hexed));
@@ -1406,7 +1440,8 @@ fn e_c1_uncoloured_inline_inherits_owner_colour() {
 
 #[test]
 fn e_c2_mixed_bold_and_coloured_runs_paint_whole_block() {
-    let boxes = tree("<p style='color:#010203'>one <b>two</b> <span style='color:#00f'>three</span></p>");
+    let boxes =
+        tree("<p style='color:#010203'>one <b>two</b> <span style='color:#00f'>three</span></p>");
     let list = paint_direct_text_blocks(&boxes, 800, 600, &TestFace).unwrap();
     let colors = glyph_colors(&list);
     // 'one'=3, 'two'=3 (bold, owner colour), 'three'=5 at #00f; spaces uninked.

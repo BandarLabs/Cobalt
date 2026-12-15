@@ -1,4 +1,4 @@
-//! v3 (adds Mode::ChromeGuarded: refuses exact/near ties; v1 and v2 files unchanged). v2 of art67 flex_units (v1 file kept unchanged next to it): Mode::ExactPx now mirrors the integer engine's refusal control flow
+//! v3 (adds `Mode::ChromeGuarded`: refuses exact/near ties; v1 and v2 files unchanged). v2 of art67 `flex_units` (v1 file kept unchanged next to it): `Mode::ExactPx` now mirrors the integer engine's refusal control flow
 //! (strict growing test, freeze only on a zero flex FACTOR, refuse when free-space sign disagrees with the mode or the unfrozen weight sum is 0).
 //! Scratch (art67, unadopted; NOT wired into any engine path): CSS Flexbox 9.7 for a single-line row in 1/64 px
 //! units. `Mode::ExactPx` reproduces the integer engine's contract (every share must be an exact whole pixel,
@@ -36,16 +36,22 @@ fn bounded(v: i64) -> bool {
 }
 
 /// True when rem*w/t is within 1e-9 of a half-integer (exact integer arithmetic, i128).
+#[must_use]
 pub fn near_tie(rem: i128, w: i128, t: i128) -> bool {
     if t == 0 {
         return false;
     }
     let num = (rem * w).abs();
     let r = num % t; // fractional part is r/t
-    // |r/t - 1/2| <= 1e-9  <=>  |2r - t| * 1e9 <= 2t
+                     // |r/t - 1/2| <= 1e-9  <=>  |2r - t| * 1e9 <= 2t
     ((2 * r - t).abs()) * 1_000_000_000 <= 2 * t
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "Reproduce the reference rounding in floating point before returning to layout units."
+)]
 fn share(mode: Mode, rem: i128, w: i128, t: i128) -> Option<i128> {
     if t == 0 {
         return Some(0);
@@ -69,12 +75,15 @@ fn share(mode: Mode, rem: i128, w: i128, t: i128) -> Option<i128> {
 
 /// Resolve one row; returns (left, border-box width) per item in 1/64 px, or None (refuse).
 #[must_use]
+#[expect(clippy::too_many_lines)]
 pub fn resolve(mode: Mode, container: i64, items: &[Item]) -> Option<Vec<(i64, i64)>> {
     if items.is_empty() || !bounded(container) {
         return None;
     }
     for i in items {
-        if ![i.base, i.min, i.padb, i.ml, i.mr].iter().all(|&v| bounded(v))
+        if ![i.base, i.min, i.padb, i.ml, i.mr]
+            .iter()
+            .all(|&v| bounded(v))
             || i.max.is_some_and(|m| !bounded(m))
             || i.base < 0
             || i.min < 0
@@ -93,20 +102,34 @@ pub fn resolve(mode: Mode, container: i64, items: &[Item]) -> Option<Vec<(i64, i
         };
         v.max(i128::from(items[k].min))
     };
-    let hyp: Vec<i128> = (0..n).map(|k| clamp(k, i128::from(items[k].base))).collect();
-    let outer = |k: usize, size: i128| size + i128::from(items[k].padb) + i128::from(items[k].ml) + i128::from(items[k].mr);
+    let hyp: Vec<i128> = (0..n)
+        .map(|k| clamp(k, i128::from(items[k].base)))
+        .collect();
+    let outer = |k: usize, size: i128| {
+        size + i128::from(items[k].padb) + i128::from(items[k].ml) + i128::from(items[k].mr)
+    };
     let free0 = i128::from(container) - (0..n).map(|k| outer(k, hyp[k])).sum::<i128>();
     let legacy = mode == Mode::ExactPx;
     let grow = if legacy { free0 > 0 } else { free0 >= 0 };
     let w: Vec<i128> = items
         .iter()
-        .map(|i| if grow { i128::from(i.grow) } else { i128::from(i.shrink) * i128::from(i.base) })
+        .map(|i| {
+            if grow {
+                i128::from(i.grow)
+            } else {
+                i128::from(i.shrink) * i128::from(i.base)
+            }
+        })
         .collect();
     let mut frozen = vec![false; n];
     let mut size = hyp.clone();
     for k in 0..n {
         let b = i128::from(items[k].base);
-        let factor0 = if grow { items[k].grow == 0 } else { items[k].shrink == 0 };
+        let factor0 = if grow {
+            items[k].grow == 0
+        } else {
+            items[k].shrink == 0
+        };
         let inflexible = if legacy { factor0 } else { w[k] == 0 };
         if inflexible || (grow && b > hyp[k]) || (!grow && b < hyp[k]) {
             frozen[k] = true;
@@ -118,7 +141,18 @@ pub fn resolve(mode: Mode, container: i64, items: &[Item]) -> Option<Vec<(i64, i
             break;
         }
         let free = i128::from(container)
-            - (0..n).map(|k| outer(k, if frozen[k] { size[k] } else { i128::from(items[k].base) })).sum::<i128>();
+            - (0..n)
+                .map(|k| {
+                    outer(
+                        k,
+                        if frozen[k] {
+                            size[k]
+                        } else {
+                            i128::from(items[k].base)
+                        },
+                    )
+                })
+                .sum::<i128>();
         let mut t: i128 = unf.iter().map(|&k| w[k]).sum();
         if legacy && free != 0 && ((grow && free < 0) || (!grow && free > 0) || t == 0) {
             return None;
@@ -172,23 +206,65 @@ pub fn resolve(mode: Mode, container: i64, items: &[Item]) -> Option<Vec<(i64, i
 mod tests {
     use super::*;
     fn it(base: i64, grow: u32, shrink: u32) -> Item {
-        Item { base, min: 0, max: None, grow, shrink, padb: 0, ml: 0, mr: 0 }
+        Item {
+            base,
+            min: 0,
+            max: None,
+            grow,
+            shrink,
+            padb: 0,
+            ml: 0,
+            mr: 0,
+        }
     }
     #[test]
     fn three_equal_flex_one_in_100px_chrome_units() {
         // art51/art53 observation: 33.328125 / 33.34375 / 33.328125 px = 2133/2134/2133 units
-        let r = resolve(Mode::Chrome, 100 * 64, &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)]).unwrap();
-        assert_eq!(r.iter().map(|x| x.1).collect::<Vec<_>>(), vec![2133, 2134, 2133]);
+        let r = resolve(
+            Mode::Chrome,
+            100 * 64,
+            &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)],
+        )
+        .unwrap();
+        assert_eq!(
+            r.iter().map(|x| x.1).collect::<Vec<_>>(),
+            vec![2133, 2134, 2133]
+        );
     }
     #[test]
     fn exact_px_mode_refuses_fractional_share() {
-        assert_eq!(resolve(Mode::ExactPx, 100 * 64, &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)]), None);
-        let r = resolve(Mode::ExactPx, 300 * 64, &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)]).unwrap();
-        assert_eq!(r, vec![(0, 100 * 64), (100 * 64, 100 * 64), (200 * 64, 100 * 64)]);
+        assert_eq!(
+            resolve(
+                Mode::ExactPx,
+                100 * 64,
+                &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)]
+            ),
+            None
+        );
+        let r = resolve(
+            Mode::ExactPx,
+            300 * 64,
+            &[it(0, 1, 1), it(0, 1, 1), it(0, 1, 1)],
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            vec![(0, 100 * 64), (100 * 64, 100 * 64), (200 * 64, 100 * 64)]
+        );
     }
     #[test]
     fn bounds_refuse() {
         assert_eq!(resolve(Mode::Chrome, LIMIT + 1, &[it(0, 1, 1)]), None);
-        assert_eq!(resolve(Mode::Chrome, 100, &[Item { ml: -1, ..it(0, 1, 1) }]), None);
+        assert_eq!(
+            resolve(
+                Mode::Chrome,
+                100,
+                &[Item {
+                    ml: -1,
+                    ..it(0, 1, 1)
+                }]
+            ),
+            None
+        );
     }
 }

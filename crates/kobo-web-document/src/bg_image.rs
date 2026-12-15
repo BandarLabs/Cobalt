@@ -151,7 +151,12 @@ pub fn composite(
     spec: &Spec,
     bitmap: &Bitmap,
 ) {
-    if !bitmap.is_valid() || scale == 0 || !(bytes_per_pixel == 3 || bytes_per_pixel == 4) {
+    let bytes_per_pixel = match bytes_per_pixel {
+        3 => 3_i64,
+        4 => 4_i64,
+        _ => return,
+    };
+    if !bitmap.is_valid() || scale == 0 {
         return;
     }
     let Some(tile) = tile_size(spec.size, (area.2, area.3), (bitmap.width, bitmap.height)) else {
@@ -186,14 +191,12 @@ pub fn composite(
             let sx = tx * bw / tile_w;
             let (Ok(si), Ok(di)) = (
                 usize::try_from((sy * bw + sx) * 4),
-                usize::try_from((y * i64::from(stride) + x) * bytes_per_pixel as i64),
+                usize::try_from((y * i64::from(stride) + x) * bytes_per_pixel),
             ) else {
                 continue;
             };
-            let (Some(px), Some(dst)) = (
-                bitmap.rgba.get(si..si + 4),
-                out.get_mut(di..di + 3),
-            ) else {
+            let (Some(px), Some(dst)) = (bitmap.rgba.get(si..si + 4), out.get_mut(di..di + 3))
+            else {
                 continue;
             };
             let a = u32::from(px[3]);
@@ -262,7 +265,16 @@ mod tests {
             repeat_x: false,
             repeat_y: false,
         };
-        composite(&mut out, 10, 3, (0, 0, 10, 10), 1, (0, 0, 10, 10), &spec, &solid(4, 3, [255, 0, 0, 255]));
+        composite(
+            &mut out,
+            10,
+            3,
+            (0, 0, 10, 10),
+            1,
+            (0, 0, 10, 10),
+            &spec,
+            &solid(4, 3, [255, 0, 0, 255]),
+        );
         assert_eq!(px(&out, 10, 6, 2), [255, 0, 0]);
         assert_eq!(px(&out, 10, 9, 4), [255, 0, 0]);
         assert_eq!(px(&out, 10, 5, 2), [255, 255, 255]);
@@ -275,7 +287,16 @@ mod tests {
         let mut out = surface(10, 10);
         let spec = Spec::INITIAL;
         // Area is x 2..8, y 2..8; clip cuts it further to x < 6.
-        composite(&mut out, 10, 3, (0, 0, 6, 10), 1, (2, 2, 6, 6), &spec, &solid(2, 2, [0, 0, 255, 255]));
+        composite(
+            &mut out,
+            10,
+            3,
+            (0, 0, 6, 10),
+            1,
+            (2, 2, 6, 6),
+            &spec,
+            &solid(2, 2, [0, 0, 255, 255]),
+        );
         assert_eq!(px(&out, 10, 2, 2), [0, 0, 255]);
         assert_eq!(px(&out, 10, 5, 7), [0, 0, 255]);
         assert_eq!(px(&out, 10, 6, 2), [255, 255, 255]);
@@ -291,8 +312,21 @@ mod tests {
             height: 1,
             rgba: vec![0, 0, 0, 128, 0, 0, 0, 0],
         };
-        let spec = Spec { repeat_x: false, repeat_y: false, ..Spec::INITIAL };
-        composite(&mut out, 2, 3, (0, 0, 2, 1), 1, (0, 0, 2, 1), &spec, &bitmap);
+        let spec = Spec {
+            repeat_x: false,
+            repeat_y: false,
+            ..Spec::INITIAL
+        };
+        composite(
+            &mut out,
+            2,
+            3,
+            (0, 0, 2, 1),
+            1,
+            (0, 0, 2, 1),
+            &spec,
+            &bitmap,
+        );
         assert_eq!(px(&out, 2, 0, 0), [127, 127, 127]);
         assert_eq!(px(&out, 2, 1, 0), [255, 255, 255]);
     }
@@ -306,12 +340,34 @@ mod tests {
             repeat_y: false,
             ..Spec::INITIAL
         };
-        composite(&mut out, 8, 3, (0, 0, 8, 8), 2, (0, 0, 2, 2), &spec, &solid(1, 1, [0, 255, 0, 255]));
+        composite(
+            &mut out,
+            8,
+            3,
+            (0, 0, 8, 8),
+            2,
+            (0, 0, 2, 2),
+            &spec,
+            &solid(1, 1, [0, 255, 0, 255]),
+        );
         assert_eq!(px(&out, 8, 3, 3), [0, 255, 0]);
         assert_eq!(px(&out, 8, 4, 0), [255, 255, 255]);
         let before = out.clone();
-        let broken = Bitmap { width: 2, height: 2, rgba: vec![0; 3] };
-        composite(&mut out, 8, 3, (0, 0, 8, 8), 1, (0, 0, 8, 8), &spec, &broken);
+        let broken = Bitmap {
+            width: 2,
+            height: 2,
+            rgba: vec![0; 3],
+        };
+        composite(
+            &mut out,
+            8,
+            3,
+            (0, 0, 8, 8),
+            1,
+            (0, 0, 8, 8),
+            &spec,
+            &broken,
+        );
         assert_eq!(out, before);
     }
 }

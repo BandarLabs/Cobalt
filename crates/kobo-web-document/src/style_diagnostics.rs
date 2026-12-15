@@ -17,7 +17,10 @@ pub const UNMODELLED_DEFAULT_TAGS: [&str; 35] = [
 /// static literal rather than the node's own string.
 #[must_use]
 pub fn unmodelled_default_tag(tag: &str) -> Option<&'static str> {
-    UNMODELLED_DEFAULT_TAGS.iter().find(|name| **name == tag).copied()
+    UNMODELLED_DEFAULT_TAGS
+        .iter()
+        .find(|name| **name == tag)
+        .copied()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,32 +115,32 @@ impl RefusalReason {
     /// INCOMPLETE is about the INPUT, never about us: only a document we did not fully see belongs
     /// there. Everything else is a modelling shortfall on a document we did see.
     pub const STATES: [RenderStatus; 26] = [
-        RenderStatus::Incomplete,   // InputBytes: the document was cut off
-        RenderStatus::Incomplete,   // DomNodes: the node cap stopped the parse
-        RenderStatus::Approximate,  // DroppedAttributes
-        RenderStatus::Approximate,  // DroppedText
-        RenderStatus::Incomplete,   // Encoding: the bytes could not be verified
-        RenderStatus::Approximate,  // Quirks
-        RenderStatus::Approximate,  // MissingStylesheet
-        RenderStatus::Approximate,  // StylesheetCount
-        RenderStatus::Approximate,  // StylesheetMedia
-        RenderStatus::Approximate,  // StylesheetEncoding
-        RenderStatus::Approximate,  // CssScanBudget
-        RenderStatus::Approximate,  // CssMalformed
-        RenderStatus::Approximate,  // CssAtRule
-        RenderStatus::Approximate,  // CssCondition
-        RenderStatus::Approximate,  // CssSelector
-        RenderStatus::Approximate,  // CssSelectorGroup
-        RenderStatus::Approximate,  // CssDeclaration
-        RenderStatus::Approximate,  // ExpandedRules
-        RenderStatus::Approximate,  // MatchWork
-        RenderStatus::Approximate,  // MatchedDeclarations
-        RenderStatus::Approximate,  // InlineDeclarations
-        RenderStatus::Approximate,  // RetainedNodes
-        RenderStatus::Approximate,  // ComputedValue
-        RenderStatus::Approximate,  // SupplyAggregate
-        RenderStatus::Approximate,  // DataSheetBytes
-        RenderStatus::Approximate,  // UnmodelledElementDefault
+        RenderStatus::Incomplete,  // InputBytes: the document was cut off
+        RenderStatus::Incomplete,  // DomNodes: the node cap stopped the parse
+        RenderStatus::Approximate, // DroppedAttributes
+        RenderStatus::Approximate, // DroppedText
+        RenderStatus::Incomplete,  // Encoding: the bytes could not be verified
+        RenderStatus::Approximate, // Quirks
+        RenderStatus::Approximate, // MissingStylesheet
+        RenderStatus::Approximate, // StylesheetCount
+        RenderStatus::Approximate, // StylesheetMedia
+        RenderStatus::Approximate, // StylesheetEncoding
+        RenderStatus::Approximate, // CssScanBudget
+        RenderStatus::Approximate, // CssMalformed
+        RenderStatus::Approximate, // CssAtRule
+        RenderStatus::Approximate, // CssCondition
+        RenderStatus::Approximate, // CssSelector
+        RenderStatus::Approximate, // CssSelectorGroup
+        RenderStatus::Approximate, // CssDeclaration
+        RenderStatus::Approximate, // ExpandedRules
+        RenderStatus::Approximate, // MatchWork
+        RenderStatus::Approximate, // MatchedDeclarations
+        RenderStatus::Approximate, // InlineDeclarations
+        RenderStatus::Approximate, // RetainedNodes
+        RenderStatus::Approximate, // ComputedValue
+        RenderStatus::Approximate, // SupplyAggregate
+        RenderStatus::Approximate, // DataSheetBytes
+        RenderStatus::Approximate, // UnmodelledElementDefault
     ];
 
     #[must_use]
@@ -299,7 +302,10 @@ mod render_status_tests {
     fn every_reason_has_a_state() {
         assert_eq!(RefusalReason::STATES.len(), RefusalReason::ALL.len());
         for (index, reason) in RefusalReason::ALL.iter().enumerate() {
-            assert_eq!(*reason as usize, index, "ALL order must match the state table");
+            assert_eq!(
+                *reason as usize, index,
+                "ALL order must match the state table"
+            );
         }
     }
 

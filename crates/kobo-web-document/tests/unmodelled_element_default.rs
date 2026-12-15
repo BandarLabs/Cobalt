@@ -3,14 +3,20 @@
 //! reason and its own per-element tally: the count has to say which defaults are worth modelling
 //! next ("324 sup, 70 tr, 59 td, 29 img"), not one undifferentiated total. Where the audit really
 //! does ask whether an author declaration replaced a UA default (h1/h4/blockquote/code families),
-//! CssDeclaration is still the honest reason and these tests pin both sides of that line.
+//! `CssDeclaration` is still the honest reason and these tests pin both sides of that line.
 use kobo_web_document::{
-    parse_style_tree_with_inline_sheets_and_selectors as ext, style_diagnostics::RefusalReason as R,
-    style_diagnostics::RenderStatus, Limits, SupplyBudget,
+    parse_style_tree_with_inline_sheets_and_selectors as ext,
+    style_diagnostics::RefusalReason as R, style_diagnostics::RenderStatus, Limits, SupplyBudget,
 };
 
 fn parse(html: &str) -> kobo_web_document::style_tree::StyleTree {
-    ext(html.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL)
+    ext(
+        html.as_bytes(),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+    )
 }
 
 #[test]
@@ -19,8 +25,15 @@ fn an_unmodelled_element_default_is_named_after_the_element() {
     let t = parse("<!doctype html><p>x</p><q>y</q>");
     assert!(t.unsupported);
     assert_eq!(t.diagnostics.count(R::UnmodelledElementDefault), 1);
-    assert_eq!(t.diagnostics.count(R::CssDeclaration), 0, "no declaration is involved");
-    assert_eq!(t.diagnostics.unmodelled_element_default_counts(), vec![("q", 1)]);
+    assert_eq!(
+        t.diagnostics.count(R::CssDeclaration),
+        0,
+        "no declaration is involved"
+    );
+    assert_eq!(
+        t.diagnostics.unmodelled_element_default_counts(),
+        vec![("q", 1)]
+    );
     assert_eq!(t.status(), RenderStatus::Approximate);
     assert_eq!(
         t.approximation_counts(),
@@ -31,9 +44,8 @@ fn an_unmodelled_element_default_is_named_after_the_element() {
 
 #[test]
 fn the_tally_groups_by_element_most_frequent_first() {
-    let t = parse(
-        "<!doctype html><p>x</p><sup>1</sup><sup>2</sup><sup>3</sup><img src=\"data:,a\">",
-    );
+    let t =
+        parse("<!doctype html><p>x</p><sup>1</sup><sup>2</sup><sup>3</sup><img src=\"data:,a\">");
     assert_eq!(t.diagnostics.count(R::UnmodelledElementDefault), 4);
     assert_eq!(
         t.unmodelled_element_default_counts(),

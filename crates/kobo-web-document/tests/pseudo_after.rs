@@ -2,7 +2,7 @@
 // page is APPROXIMATE with its counts rather than INCOMPLETE. `truncated` now means only that the
 // input was cut off; these cases used it as their "a bound was hit" signal.
 //! EXPERIMENTAL, UNREVIEWED, opt-in: `::after` generated boxes on the extended-CSS
-//! entry only. Narrow: `content:""`/normal/none, no var(), no rem values; every other
+//! entry only. Narrow: `content:""`/normal/none, no `var()`, no rem values; every other
 //! pseudo-element or content value refuses. Not adopted.
 use kobo_web_document::{
     box_tree::BoxTree,
@@ -31,7 +31,7 @@ fn legacy(css: &str, body: &str) -> StyleTree {
 }
 const GOV: &str = ".p::after{content:\"\";display:block;clear:both}";
 const BODY: &str = "<div class=p><div class=f>t</div></div><div class=m></div>";
-fn node<'a>(t: &'a StyleTree, tag: &str) -> usize {
+fn node(t: &StyleTree, tag: &str) -> usize {
     t.nodes.iter().position(|n| n.tag == tag).expect(tag)
 }
 
@@ -47,14 +47,28 @@ fn generated_box_is_the_last_child_with_its_own_cascaded_style() {
     assert_eq!(t.nodes[last].parent, Some(p));
     assert!(t.nodes[last].children.is_empty());
     // Index follows the originating element's whole subtree (the text child).
-    assert!(t.nodes.iter().enumerate().filter(|(_, n)| n.parent == Some(p)).all(|(i, _)| i <= last));
+    assert!(t
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.parent == Some(p))
+        .all(|(i, _)| i <= last));
     let s = t.nodes[last].style;
     assert_eq!(s.display, kobo_web_document::computed_style::Display::Block);
-    assert_eq!(s.positioned.clear, kobo_web_document::computed_style::Clear::Both);
+    assert_eq!(
+        s.positioned.clear,
+        kobo_web_document::computed_style::Clear::Both
+    );
     // Inherited from the originating element; the clear is NOT applied to the element.
     assert_eq!(s.color, 0xff_00_00);
-    assert_eq!(t.nodes[p].style.positioned.clear, kobo_web_document::computed_style::Clear::None);
-    assert_eq!(t.nodes[p].style.display, kobo_web_document::computed_style::Display::Block);
+    assert_eq!(
+        t.nodes[p].style.positioned.clear,
+        kobo_web_document::computed_style::Clear::None
+    );
+    assert_eq!(
+        t.nodes[p].style.display,
+        kobo_web_document::computed_style::Display::Block
+    );
     assert_eq!(t.nodes.iter().filter(|n| n.tag == "::after").count(), 1);
 }
 
@@ -65,7 +79,10 @@ fn specificity_and_source_order_cascade_inside_the_pseudo_element() {
     let a = ext(&format!(".p::after{{display:none}}{GOV}"), BODY);
     assert!(a.nodes.iter().any(|n| n.tag == "::after"));
     let b = ext(&format!("div.p::after{{display:none}}{GOV}"), BODY);
-    assert!(b.nodes.iter().all(|n| n.tag != "::after"), "specific display:none wins");
+    assert!(
+        b.nodes.iter().all(|n| n.tag != "::after"),
+        "specific display:none wins"
+    );
 }
 
 #[test]
@@ -115,14 +132,21 @@ fn legacy_entry_admits_tight_after_and_counts_skips() {
     assert_eq!(t.generated_pseudo_skips, 2);
     assert!(t.nodes.iter().any(|n| n.tag == "::after"));
     let d = legacy(".p{content:\"\"}", BODY);
-    assert!(d.unsupported, "content stays unknown outside the extended entry");
+    assert!(
+        d.unsupported,
+        "content stays unknown outside the extended entry"
+    );
 }
 
 fn pixel(list: &DisplayList, x: i32, y: i32) -> Option<Rgb> {
     let mut hit = None;
     for c in list.commands() {
         if let Command::Fill { rect, color, .. } = c {
-            if x >= rect.x && x < rect.x + rect.width as i32 && y >= rect.y && y < rect.y + rect.height as i32 {
+            if x >= rect.x
+                && x < rect.x + i32::try_from(rect.width).unwrap()
+                && y >= rect.y
+                && y < rect.y + i32::try_from(rect.height).unwrap()
+            {
                 hit = Some(*color);
             }
         }
@@ -205,8 +229,8 @@ fn generated_before_boxes_stay_closed_to_both_painters() {
     );
 }
 
-/// Kernel-B pixel evidence: the generated-block entry paints [::before, real,
-/// ::after] in tree order with exact integer rect offsets and colors.
+/// Kernel-B pixel evidence: the generated-block entry paints [`::before`, real,
+/// `::after`] in tree order with exact integer rect offsets and colors.
 #[test]
 fn generated_block_entry_paints_before_real_after_in_order() {
     let t = ext(
@@ -342,7 +366,7 @@ fn generated_block_entry_refusal_pins() {
     );
 }
 
-/// Chrome 156 floatkernel-e2/ctx a1-a6 (whole-image, 0 diffs) and b6 (4px ::after).
+/// Chrome 156 floatkernel-e2/ctx a1-a6 (whole-image, 0 diffs) and b6 (4px `::after`).
 #[test]
 fn explicit_painter_draws_the_clearfix_pseudo_element_layout() {
     let colors = ".p{width:400px;background:#ccc}.f{float:left;width:100px;height:50px;background:#f00}.m{width:400px;height:20px;background:#880}";
@@ -351,9 +375,20 @@ fn explicit_painter_draws_the_clearfix_pseudo_element_layout() {
     let bt = BoxTree::from_style(&t);
     let list = paint_backgrounds_float_kernel(&bt, 785, 600).expect("pseudo clearfix");
     assert_eq!(pixel(&list, 10, 49), Some(Rgb(255, 0, 0)));
-    assert_eq!(pixel(&list, 300, 49), Some(Rgb(204, 204, 204)), "parent holds the float");
-    assert_eq!(pixel(&list, 300, 50), Some(Rgb(136, 136, 0)), "next block at y50");
-    assert!(paint_backgrounds(&bt, 785, 600).is_err(), "default painter stays closed");
+    assert_eq!(
+        pixel(&list, 300, 49),
+        Some(Rgb(204, 204, 204)),
+        "parent holds the float"
+    );
+    assert_eq!(
+        pixel(&list, 300, 50),
+        Some(Rgb(136, 136, 0)),
+        "next block at y50"
+    );
+    assert!(
+        paint_backgrounds(&bt, 785, 600).is_err(),
+        "default painter stays closed"
+    );
     // Without the pseudo-element the float escapes the parent: not a kernel, refused.
     let no = ext(colors, body);
     assert!(paint_backgrounds_float_kernel(&BoxTree::from_style(&no), 785, 600).is_err());
@@ -368,7 +403,11 @@ fn explicit_painter_draws_the_clearfix_pseudo_element_layout() {
     // A nonzero-height pseudo box (b6) lays out as the nonzero cleared kernel.
     let h = ext(&format!("{colors}{GOV}.p::after{{height:4px}}"), body);
     let list = paint_backgrounds_float_kernel(&BoxTree::from_style(&h), 785, 600).expect("b6");
-    assert_eq!(pixel(&list, 300, 54), Some(Rgb(136, 136, 0)), "parent 54 tall");
+    assert_eq!(
+        pixel(&list, 300, 54),
+        Some(Rgb(136, 136, 0)),
+        "parent 54 tall"
+    );
     assert_eq!(pixel(&list, 300, 53), Some(Rgb(204, 204, 204)));
     // clear:none on the pseudo box is not a kernel (uncleared zero height): refused.
     let n = ext(&format!("{colors}{GOV}.p::after{{clear:none}}"), body);
@@ -420,7 +459,10 @@ fn review_counterexamples_replaced_rem_and_ordinary_painters() {
         "div{width:400px;height:10px;background:#ccc}div::after{content:\"\";display:block;width:100px;height:50px;background:#f00}",
         "<div></div>",
     );
-    assert!(!k && !d, "generated ordinary block is not paintable by any painter");
+    assert!(
+        !k && !d,
+        "generated ordinary block is not paintable by any painter"
+    );
     // 3. rem margin on the pseudo box is resolved by the shared element path, never left
     //    unresolved: either whole-px resolved (16px) or refused; never auto-like.
     let t = ext(
@@ -440,7 +482,9 @@ fn review_counterexamples_replaced_rem_and_ordinary_painters() {
         assert!(ext(css, BODY).unsupported, "{css}");
     }
     // 5. declaration bound: a pseudo rule set above the element bound fails closed.
-    let many: String = (0..300).map(|_| ".p::after{content:\"\";display:block;clear:both;width:1px}").collect();
+    let many: String = (0..300)
+        .map(|_| ".p::after{content:\"\";display:block;clear:both;width:1px}")
+        .collect();
     // A bound being hit is APPROXIMATE, not a cut-off input.
     assert_ne!(
         ext(&many, BODY).status(),
@@ -454,7 +498,11 @@ fn review_counterexamples_replaced_rem_and_ordinary_painters() {
 #[test]
 fn pseudo_rem_resolves_like_the_equivalent_px_and_unrepresentable_refuses() {
     let k = "content:\"\";display:block;clear:both;";
-    let pairs = [("margin-left:1rem", "margin-left:16px"), ("padding-top:2rem", "padding-top:32px"), ("font-size:1.5rem", "font-size:24px")];
+    let pairs = [
+        ("margin-left:1rem", "margin-left:16px"),
+        ("padding-top:2rem", "padding-top:32px"),
+        ("font-size:1.5rem", "font-size:24px"),
+    ];
     for (rem, px) in pairs {
         let a = ext(&format!(".p::after{{{k}{rem}}}"), BODY);
         let b = ext(&format!(".p::after{{{k}{px}}}"), BODY);
@@ -463,8 +511,15 @@ fn pseudo_rem_resolves_like_the_equivalent_px_and_unrepresentable_refuses() {
         let sb = &b.nodes[node(&b, "::after")].style;
         assert_eq!(format!("{sa:?}"), format!("{sb:?}"), "{rem} == {px}");
     }
-    for bad in ["margin-left:1.55rem", "padding-top:1.55rem", "font-size:1.55rem"] {
-        assert!(ext(&format!(".p::after{{{k}{bad}}}"), BODY).unsupported, "{bad}");
+    for bad in [
+        "margin-left:1.55rem",
+        "padding-top:1.55rem",
+        "font-size:1.55rem",
+    ] {
+        assert!(
+            ext(&format!(".p::after{{{k}{bad}}}"), BODY).unsupported,
+            "{bad}"
+        );
     }
 }
 
@@ -472,11 +527,37 @@ fn pseudo_rem_resolves_like_the_equivalent_px_and_unrepresentable_refuses() {
 /// declaration refuses, the 255th is accepted) and match work is charged once per rule.
 #[test]
 fn pseudo_budget_contracts_match_the_element_path() {
-    let decl = |n: usize| (0..n).map(|i| format!("{}:1px;", ["width", "height", "margin-left", "margin-top", "margin-right", "margin-bottom", "padding-left", "padding-top"][i % 8])).collect::<String>();
+    let decl = |n: usize| {
+        (0..n).fold(String::new(), |mut output, i| {
+            use std::fmt::Write as _;
+            write!(
+                output,
+                "{}:1px;",
+                [
+                    "width",
+                    "height",
+                    "margin-left",
+                    "margin-top",
+                    "margin-right",
+                    "margin-bottom",
+                    "padding-left",
+                    "padding-top"
+                ][i % 8]
+            )
+            .unwrap();
+            output
+        })
+    };
     // n declarations in ONE rule per path.
     for n in [255_usize, 256] {
         let el = ext(&format!(".m{{{}}}", decl(n)), BODY);
-        let ps = ext(&format!(".p::after{{content:\"\";display:block;clear:both;{}}}", decl(n - 3)), BODY);
+        let ps = ext(
+            &format!(
+                ".p::after{{content:\"\";display:block;clear:both;{}}}",
+                decl(n - 3)
+            ),
+            BODY,
+        );
         // pseudo carries content+display+clear (3) plus n-3 = n declarations.
         // The declaration cap is a modelling bound, so the observable is the status rather than
         // the truncated flag, which now means only that the input was cut off.
@@ -490,9 +571,17 @@ fn pseudo_budget_contracts_match_the_element_path() {
     // Match work is charged per expanded declaration-rule per element, identically for a
     // pseudo declaration and an ordinary one (3 declarations: same increment, no double charge).
     let base = ext("", BODY).diagnostics.match_attempts;
-    let ord = ext(".zz{width:1px;height:1px;margin-left:1px}", BODY).diagnostics.match_attempts;
-    let pse = ext(".q::after{content:\"\";display:block;clear:both}", BODY).diagnostics.match_attempts;
-    assert_eq!(ord - base, pse - base, "3 ordinary vs 3 pseudo declarations");
+    let ord = ext(".zz{width:1px;height:1px;margin-left:1px}", BODY)
+        .diagnostics
+        .match_attempts;
+    let pse = ext(".q::after{content:\"\";display:block;clear:both}", BODY)
+        .diagnostics
+        .match_attempts;
+    assert_eq!(
+        ord - base,
+        pse - base,
+        "3 ordinary vs 3 pseudo declarations"
+    );
 }
 
 /// Private percent-guard candidate (UNREVIEWED): default entry + default background
@@ -504,7 +593,16 @@ fn default_background_painter_percent_guard() {
         let t = parse_style_tree(html.as_bytes(), &[], &Limits::DEFAULT);
         paint_backgrounds(&BoxTree::from_style(&t), 785, 600).is_ok()
     };
-    for (b, w) in [(201, "50%"), (333, "50%"), (500, "0.5%"), (641, "0.5%"), (785, "12.5%"), (250, "65.2%"), (400, "66.67%"), (400, "66.6667%")] {
+    for (b, w) in [
+        (201, "50%"),
+        (333, "50%"),
+        (500, "0.5%"),
+        (641, "0.5%"),
+        (785, "12.5%"),
+        (250, "65.2%"),
+        (400, "66.67%"),
+        (400, "66.6667%"),
+    ] {
         assert!(!case(b, w), "{b} {w} refused");
     }
     for (b, w) in [(200, "50%"), (400, "25%"), (800, "12.5%"), (400, "100%")] {
@@ -512,14 +610,23 @@ fn default_background_painter_percent_guard() {
     }
 }
 
-/// Variant D's own whole-px test is exact-rational only; the shared WidthPass audit must
+/// Variant D's own whole-px test is exact-rational only; the shared `WidthPass` audit must
 /// also refuse the float32 hole (250px * 65.2% = 162.984375 in Chrome) for the kernel.
 #[test]
 fn float_kernel_percent_hole_refused_exact_admitted() {
     let k = |basis: u32, w: &str| {
         let html = format!("<!doctype html><style>body{{margin:0}}.p{{width:{basis}px;background:#ccc}}.f{{float:left;width:{w};height:50px;background:#f00}}.m{{width:{basis}px;height:20px;background:#880}}</style><div class=p><div class=f></div></div><div class=m></div>");
-        let full = html.replace("<style>", "<style>.p::after{content:\"\";display:block;clear:both}");
-        let t = parse_style_tree_with_inline_sheets_and_selectors(full.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL);
+        let full = html.replace(
+            "<style>",
+            "<style>.p::after{content:\"\";display:block;clear:both}",
+        );
+        let t = parse_style_tree_with_inline_sheets_and_selectors(
+            full.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            SupplyBudget::CANONICAL,
+        );
         paint_backgrounds_float_kernel(&BoxTree::from_style(&t), 785, 600).is_ok()
     };
     assert!(!k(250, "65.2%"), "float32 hole refused");
@@ -545,7 +652,8 @@ fn flex_and_absolute_percent_are_currently_refused_by_the_default_background_pai
     // asserted below rather than only "it paints".
     let html = "<!doctype html><style>body{margin:0}.f{display:flex;width:400px}.i{height:10px;background:#f00;width:50%}.j{height:10px;width:100px;background:#00f}</style><div class=f><div class=i></div><div class=j></div></div>";
     let t = parse_style_tree(html.as_bytes(), &[], &Limits::DEFAULT);
-    let list = paint_backgrounds(&BoxTree::from_style(&t), 785, 600).expect("a percent flex item paints");
+    let list =
+        paint_backgrounds(&BoxTree::from_style(&t), 785, 600).expect("a percent flex item paints");
     let fills: Vec<(i32, i32, u32, u32)> = list
         .commands()
         .iter()
@@ -557,7 +665,13 @@ fn flex_and_absolute_percent_are_currently_refused_by_the_default_background_pai
     assert_eq!(fills, vec![(0, 0, 200, 10), (200, 0, 100, 10)]);
     // Still refused, and each for its own reason: the percent min/max clamp, the percent basis, and
     // the percent margin all need a resolution this painter does not do.
-    for item in ["max-width:50%", "min-width:50%", "max-width:100px", "flex-basis:50%", "margin-left:25%"] {
+    for item in [
+        "max-width:50%",
+        "min-width:50%",
+        "max-width:100px",
+        "flex-basis:50%",
+        "margin-left:25%",
+    ] {
         assert!(!flex(item), "{item}");
     }
     // CORRECTED (reviewer 07:47): the earlier version asserted absolute boxes refuse, using
@@ -573,7 +687,10 @@ fn flex_and_absolute_percent_are_currently_refused_by_the_default_background_pai
         let t = parse_style_tree(html.as_bytes(), &[], &Limits::DEFAULT);
         paint_backgrounds(&BoxTree::from_style(&t), 785, 600).is_ok()
     };
-    assert!(abs("100px"), "positive control: px absolute paints beside a normal block");
+    assert!(
+        abs("100px"),
+        "positive control: px absolute paints beside a normal block"
+    );
     for w in ["25%", "50%", "100%", "65.2%", "0%"] {
         assert!(!abs(w), "abs {w}");
     }

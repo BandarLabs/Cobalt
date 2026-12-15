@@ -3,18 +3,26 @@
 //! Engine Fill rects only (no Chrome/stored-pixel comparison here; the Chrome comparison is in private-evidence ul1/vs52).
 use kobo_web_document::{
     box_tree::BoxTree, css_background::paint_backgrounds, display_list::Command, parse_style_tree,
-    parse_style_tree_with_inline_sheets_and_selectors, parse_style_tree_with_media, parse_style_tree_with_pinned_font_family,
-    Limits, MediaContext, SupplyBudget,
+    parse_style_tree_with_inline_sheets_and_selectors, parse_style_tree_with_media,
+    parse_style_tree_with_pinned_font_family, Limits, MediaContext, SupplyBudget,
 };
 const CSS: &str = ".c{background:#cde}.d{background:#fda}";
 fn page(body: &str) -> String {
     format!("<!doctype html><style>{CSS}</style><body style='margin:0'>{body}")
 }
 fn ext(h: &str) -> kobo_web_document::style_tree::StyleTree {
-    parse_style_tree_with_inline_sheets_and_selectors(h.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL)
+    parse_style_tree_with_inline_sheets_and_selectors(
+        h.as_bytes(),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+    )
 }
+type Fill = (i32, i32, u32, u32, u8);
+
 /// None = refused at style or tree level; Some(fills) = admitted.
-fn fills(h: &str) -> Option<Vec<(i32, i32, u32, u32, u8)>> {
+fn fills(h: &str) -> Option<Vec<Fill>> {
     let t = ext(h);
     if t.unsupported {
         return None;
@@ -24,7 +32,18 @@ fn fills(h: &str) -> Option<Vec<(i32, i32, u32, u32, u8)>> {
         return None;
     }
     let l = paint_backgrounds(&bt, 800, 600).ok()?;
-    Some(l.commands().iter().filter_map(|c| if let Command::Fill { rect, color, .. } = c { Some((rect.x as i32, rect.y as i32, rect.width as u32, rect.height as u32, color.0)) } else { None }).collect())
+    Some(
+        l.commands()
+            .iter()
+            .filter_map(|c| {
+                if let Command::Fill { rect, color, .. } = c {
+                    Some((rect.x, rect.y, rect.width, rect.height, color.0))
+                } else {
+                    None
+                }
+            })
+            .collect(),
+    )
 }
 fn count(h: &str) -> usize {
     fills(h).unwrap_or_else(|| panic!("refused: {h}")).len()
@@ -32,7 +51,8 @@ fn count(h: &str) -> usize {
 #[test]
 fn hidden_box_keeps_space_and_paints_nothing() {
     let hid = page("<div class=c style='height:30px;visibility:hidden'></div><div class=d style='height:10px'></div>");
-    let vis = page("<div class=c style='height:30px'></div><div class=d style='height:10px'></div>");
+    let vis =
+        page("<div class=c style='height:30px'></div><div class=d style='height:10px'></div>");
     let h = fills(&hid).unwrap();
     let v = fills(&vis).unwrap();
     assert_eq!(h.len() + 1, v.len());
@@ -44,11 +64,24 @@ fn hidden_box_keeps_space_and_paints_nothing() {
 #[test]
 fn inherited_by_descendants_and_explicit_forms() {
     let one = "<div style='visibility:hidden'><div class=c style='height:30px'><div class=d style='height:10px'></div></div></div><div class=d style='height:10px'></div>";
-    assert_eq!(count(&page(one)), count(&page("<div class=d style='height:10px'></div>")));
+    assert_eq!(
+        count(&page(one)),
+        count(&page("<div class=d style='height:10px'></div>"))
+    );
     // inherit / hidden repeated / visible on a visible parent are admitted
     assert!(fills(&page("<div style='visibility:hidden'><div class=c style='height:30px;visibility:inherit'></div></div>")).is_some());
-    assert_eq!(count(&page("<div class=c style='height:30px;visibility:hidden;visibility:visible'></div>")), count(&page("<div class=c style='height:30px'></div>")));
-    assert_eq!(count(&page("<div class=c style='height:30px;visibility:visible'></div>")), count(&page("<div class=c style='height:30px'></div>")));
+    assert_eq!(
+        count(&page(
+            "<div class=c style='height:30px;visibility:hidden;visibility:visible'></div>"
+        )),
+        count(&page("<div class=c style='height:30px'></div>"))
+    );
+    assert_eq!(
+        count(&page(
+            "<div class=c style='height:30px;visibility:visible'></div>"
+        )),
+        count(&page("<div class=c style='height:30px'></div>"))
+    );
 }
 #[test]
 fn hidden_non_inherit_reset_and_visible_child_refuse() {
@@ -76,15 +109,30 @@ fn other_paint_sources_refuse() {
         assert!(fills(&page(b)).is_none(), "{b}");
     }
     // border-style:none / zero width is no border and admitted
-    assert!(fills(&page("<div class=c style='height:30px;visibility:hidden;border:0 solid #000'></div>")).is_some());
-    assert!(fills(&page("<div class=c style='height:30px;visibility:hidden;border:3px none #000'></div>")).is_some());
+    assert!(fills(&page(
+        "<div class=c style='height:30px;visibility:hidden;border:0 solid #000'></div>"
+    ))
+    .is_some());
+    assert!(fills(&page(
+        "<div class=c style='height:30px;visibility:hidden;border:3px none #000'></div>"
+    ))
+    .is_some());
 }
 #[test]
 fn html_and_body_hidden_refuse() {
-    assert!(fills("<!doctype html><style>html{visibility:hidden;background:#cde}</style><body>").is_none());
+    assert!(
+        fills("<!doctype html><style>html{visibility:hidden;background:#cde}</style><body>")
+            .is_none()
+    );
     assert!(fills("<!doctype html><style>body{visibility:hidden;background:#cde}</style><div style='height:5px'></div>").is_none());
-    assert!(fills("<!doctype html><style>body{visibility:hidden}</style><div style='height:5px'></div>").is_none());
-    assert!(fills("<!doctype html><style>html{visibility:hidden}</style><div style='height:5px'></div>").is_none());
+    assert!(fills(
+        "<!doctype html><style>body{visibility:hidden}</style><div style='height:5px'></div>"
+    )
+    .is_none());
+    assert!(fills(
+        "<!doctype html><style>html{visibility:hidden}</style><div style='height:5px'></div>"
+    )
+    .is_none());
 }
 #[test]
 fn no_box_and_empty_inline_shapes() {
@@ -93,12 +141,26 @@ fn no_box_and_empty_inline_shapes() {
     // conservative: a visible display:none child of a hidden parent still refuses (the box exists in the tree)
     assert!(fills(&page("<div style='visibility:hidden'><div style='display:none;visibility:visible'></div></div><div class=d style='height:10px'></div>")).is_none());
     // zero-height hidden box keeps a zero-size gap and paints nothing
-    assert_eq!(fills(&page("<div class=c style='visibility:hidden'></div><div class=d style='height:10px'></div>")).is_some(), fills(&page("<div class=c></div><div class=d style='height:10px'></div>")).is_some());
+    assert_eq!(
+        fills(&page(
+            "<div class=c style='visibility:hidden'></div><div class=d style='height:10px'></div>"
+        ))
+        .is_some(),
+        fills(&page(
+            "<div class=c></div><div class=d style='height:10px'></div>"
+        ))
+        .is_some()
+    );
     // hidden positioned (absolute) child: not painted, others unchanged
     assert_eq!(count(&page("<div class=c style='position:absolute;top:5px;left:5px;width:20px;height:20px;visibility:hidden'></div><div class=d style='height:10px'></div>")), count(&page("<div class=d style='height:10px'></div>")));
     // hidden inline-level empty span with background: still refused or unpainted, never painted
-    if let Some(f) = fills(&page("<div class=d style='height:10px'><span class=c style='visibility:hidden'></span></div>")) {
-        assert_eq!(f.len(), count(&page("<div class=d style='height:10px'></div>")));
+    if let Some(f) = fills(&page(
+        "<div class=d style='height:10px'><span class=c style='visibility:hidden'></span></div>",
+    )) {
+        assert_eq!(
+            f.len(),
+            count(&page("<div class=d style='height:10px'></div>"))
+        );
     }
 }
 #[test]
@@ -107,8 +169,25 @@ fn other_entries_keep_refusing() {
     let v = page("<div class=c style='height:30px;visibility:visible'></div>");
     for s in [&h, &v] {
         assert!(parse_style_tree(s.as_bytes(), &[], &Limits::DEFAULT).unsupported);
-        assert!(parse_style_tree_with_pinned_font_family(s.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL).unsupported);
-        assert!(parse_style_tree_with_media(s.as_bytes(), &[], &Limits::DEFAULT, MediaContext::new(785).unwrap()).unsupported);
+        assert!(
+            parse_style_tree_with_pinned_font_family(
+                s.as_bytes(),
+                &[],
+                &Limits::DEFAULT,
+                None,
+                SupplyBudget::CANONICAL
+            )
+            .unsupported
+        );
+        assert!(
+            parse_style_tree_with_media(
+                s.as_bytes(),
+                &[],
+                &Limits::DEFAULT,
+                MediaContext::new(785).unwrap()
+            )
+            .unsupported
+        );
     }
 }
 #[test]
@@ -126,7 +205,10 @@ fn display_none_child_under_hidden_parent_is_not_a_box() {
     // (visible or hidden) is refused by the pre-existing painter, which is the real refusing layer there. With a height on the
     // parent, a display:none child (visible or not) creates no box, so the tree is admitted and paints like the plain page.
     let base = count(&page("<div class=d style='height:10px'></div>"));
-    for inner in ["<div style='display:none;visibility:visible'></div>", "<div style='display:none'></div>"] {
+    for inner in [
+        "<div style='display:none;visibility:visible'></div>",
+        "<div style='display:none'></div>",
+    ] {
         let h = format!("<div style='height:5px;visibility:hidden'>{inner}</div><div class=d style='height:10px'></div>");
         assert_eq!(count(&page(&h)), base, "{inner}");
     }

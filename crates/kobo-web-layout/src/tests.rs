@@ -19,7 +19,7 @@ fn text_of_piece(piece: &Piece) -> String {
         Piece::Heading { text, .. }
         | Piece::Quote { text, .. }
         | Piece::Preformatted(text)
-        | Piece::ColouredPreformatted{text,..}
+        | Piece::ColouredPreformatted { text, .. }
         | Piece::Note(text) => text.clone(),
         Piece::Prose(runs) => runs.iter().map(|run| run.text.as_str()).collect(),
         Piece::Table { rows, .. } => rows
@@ -445,14 +445,31 @@ fn code_panels() -> Vec<(DisplayMetrics, String)> {
 }
 
 fn code_nodes(screen: &Screen, metrics: &DisplayMetrics, marker: &str) -> Vec<Vec<String>> {
-    let layout=screen.layout_with(metrics,&Chrome::measuring(true));
-    let Some(first)=layout.nodes.iter().find(|n|matches!(n.kind,kobo_ui::LayoutKind::RichText(p) if p.code)&&n.text_lines.iter().any(|line|line.contains(marker)))else{return Vec::new()};
-    let mut rows=Vec::<String>::new();
-    for n in layout.nodes.iter().filter(|n|n.id==first.id&&matches!(n.kind,kobo_ui::LayoutKind::RichText(p) if p.code)&&!n.text_lines.is_empty()) {
-        let index=((n.rect.y-first.rect.y)/n.rect.height.max(1))as usize;
-        rows.resize(rows.len().max(index+1),String::new());
+    let layout = screen.layout_with(metrics, &Chrome::measuring(true));
+    let Some(first) = layout.nodes.iter().find(|n| {
+        matches!(n.kind,kobo_ui::LayoutKind::RichText(p) if p.code)
+            && n.text_lines.iter().any(|line| line.contains(marker))
+    }) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::<String>::new();
+    for n in layout.nodes.iter().filter(|n| {
+        n.id == first.id
+            && matches!(n.kind,kobo_ui::LayoutKind::RichText(p) if p.code)
+            && !n.text_lines.is_empty()
+    }) {
+        let index = usize::try_from((n.rect.y - first.rect.y) / n.rect.height.max(1)).unwrap();
+        rows.resize(rows.len().max(index + 1), String::new());
         rows[index].push_str(&n.text_lines[0]);
-        assert_eq!(n.rect.width,kobo_ui::with_text_scale(metrics.text_scale,||kobo_ui::measure_text_in(&n.text_lines[0],kobo_ui::FontSize::Body,kobo_ui::Face::Mono).0));
+        assert_eq!(
+            n.rect.width,
+            kobo_ui::with_text_scale(metrics.text_scale, || kobo_ui::measure_text_in(
+                &n.text_lines[0],
+                kobo_ui::FontSize::Body,
+                kobo_ui::Face::Mono
+            )
+            .0)
+        );
     }
     vec![rows]
 }
@@ -529,7 +546,14 @@ fn browser_code_has_exactly_one_mono_line_height_per_source_line() {
         let browser = page_screen_with_metrics("Code", &pieces, 0, Some(1), None, &metrics).build();
         let plain = kobo_ui::with_reading_scale(metrics.text_scale, || {
             page_screen_with_metrics("Code", &[], 0, Some(1), None, &metrics)
-                .rich_text(code,Vec::new(),ParagraphPresentation{monospaced:true,..Default::default()})
+                .rich_text(
+                    code,
+                    Vec::new(),
+                    ParagraphPresentation {
+                        monospaced: true,
+                        ..Default::default()
+                    },
+                )
                 .build()
         });
         let height = |screen: &Screen| {
@@ -572,12 +596,12 @@ fn browser_fitting_tables_stay_in_the_prose_measure_and_wide_tables_keep_room() 
                 TableRow {
                     header: true,
                     cells: vec!["Mode".into(), "Speed".into()],
-                    spans:Vec::new(),
+                    spans: Vec::new(),
                 },
                 TableRow {
                     header: false,
                     cells: vec!["Full".into(), "Slow".into()],
-                    spans:Vec::new(),
+                    spans: Vec::new(),
                 },
             ];
             let pieces = [
@@ -620,7 +644,7 @@ fn browser_fitting_tables_stay_in_the_prose_measure_and_wide_tables_keep_room() 
                     "A long unbroken sentence taking more than the prose measure".repeat(3),
                     "Second cell".into(),
                 ],
-                spans:Vec::new(),
+                spans: Vec::new(),
             }];
             let screen = page_screen_with_metrics(
                 "Wide",
@@ -700,135 +724,381 @@ fn a_forced_cut_drops_the_unicode_space_it_leaves_at_the_next_line() {
 
 #[test]
 fn quote_colour_spans_follow_utf8_splits_and_link_identity() {
-    let piece=Piece::Quote{depth:2,text:"é red blue".into(),links:vec![7],spans:vec![RichTextSpan{start:0,end:6,presentation:TextPresentation{foreground:Some([200,0,0]),..Default::default()}},RichTextSpan{start:6,end:11,presentation:TextPresentation{background:Some([0,0,200]),..Default::default()}}]};
-    let (left,right)=split_at(&piece,7);
-    let Piece::Quote{text,spans,links,..}=left else{panic!()};
-    assert_eq!(text,"é red");assert_eq!(links,vec![7]);assert_eq!(spans[0].end,text.len());assert_eq!(spans.len(),1);
-    let Piece::Quote{text,spans,links,..}=right else{panic!()};
-    assert_eq!(text,"blue");assert_eq!(links,vec![7]);assert_eq!(spans[0].start,0);assert_eq!(spans[0].end,4);
+    let piece = Piece::Quote {
+        depth: 2,
+        text: "é red blue".into(),
+        links: vec![7],
+        spans: vec![
+            RichTextSpan {
+                start: 0,
+                end: 6,
+                presentation: TextPresentation {
+                    foreground: Some([200, 0, 0]),
+                    ..Default::default()
+                },
+            },
+            RichTextSpan {
+                start: 6,
+                end: 11,
+                presentation: TextPresentation {
+                    background: Some([0, 0, 200]),
+                    ..Default::default()
+                },
+            },
+        ],
+    };
+    let (left, right) = split_at(&piece, 7);
+    let Piece::Quote {
+        text, spans, links, ..
+    } = left
+    else {
+        panic!()
+    };
+    assert_eq!(text, "é red");
+    assert_eq!(links, vec![7]);
+    assert_eq!(spans[0].end, text.len());
+    assert_eq!(spans.len(), 1);
+    let Piece::Quote {
+        text, spans, links, ..
+    } = right
+    else {
+        panic!()
+    };
+    assert_eq!(text, "blue");
+    assert_eq!(links, vec![7]);
+    assert_eq!(spans[0].start, 0);
+    assert_eq!(spans[0].end, 4);
 }
 
 #[test]
 fn long_coloured_quote_pagination_keeps_rgb_and_words() {
-    let html=format!("<blockquote><p style='color:red'>{}</p></blockquote>","é quoted words ".repeat(160));
-    let doc=kobo_web_document::parse_coloured_document(html.as_bytes(),&Url::parse("https://fixtures.example/").unwrap(),&Limits::DEFAULT);
-    let flat=pieces(&doc).0;let pages=paginate(&doc,budget(220));
-    assert!(pages.pages.len()>3);assert_eq!(words(&flat),words(&pages.pages.iter().flatten().cloned().collect::<Vec<_>>()));
-    for piece in pages.pages.iter().flatten(){if let Piece::Quote{text,spans,..}=piece {
-        assert!(!spans.is_empty());assert_eq!(spans[0].start,0);assert_eq!(spans.last().unwrap().end,text.len());
-        assert!(spans.iter().all(|s|s.presentation.foreground==Some([255,0,0])));
-    }}
+    let html = format!(
+        "<blockquote><p style='color:red'>{}</p></blockquote>",
+        "é quoted words ".repeat(160)
+    );
+    let doc = kobo_web_document::parse_coloured_document(
+        html.as_bytes(),
+        &Url::parse("https://fixtures.example/").unwrap(),
+        &Limits::DEFAULT,
+    );
+    let flat = pieces(&doc).0;
+    let pages = paginate(&doc, budget(220));
+    assert!(pages.pages.len() > 3);
+    assert_eq!(
+        words(&flat),
+        words(&pages.pages.iter().flatten().cloned().collect::<Vec<_>>())
+    );
+    for piece in pages.pages.iter().flatten() {
+        if let Piece::Quote { text, spans, .. } = piece {
+            assert!(!spans.is_empty());
+            assert_eq!(spans[0].start, 0);
+            assert_eq!(spans.last().unwrap().end, text.len());
+            assert!(spans
+                .iter()
+                .all(|s| s.presentation.foreground == Some([255, 0, 0])));
+        }
+    }
 }
 
 #[test]
 fn pre_colour_keeps_raw_spaces_blank_lines_and_split_ranges() {
     let html=b"<pre>\n<span style='color:red'>  red  x\n\n</span><span style='color:blue'>    blue y</span>  \n</pre>";
-    let url=Url::parse("https://fixtures.example/").unwrap();
-    let plain=parse_document(html,&url,&Limits::DEFAULT);
-    let colour=kobo_web_document::parse_coloured_document(html,&url,&Limits::DEFAULT);
-    assert_eq!(plain.visible_text(),colour.visible_text());
-    let flat=pieces(&colour).0;
-    let Piece::ColouredPreformatted{text,spans}=&flat[0] else {panic!()};
-    assert_eq!(text,"  red  x\n\n    blue y");assert_eq!(spans.len(),2);
-    let (head,tail)=split_at(&flat[0],10);
-    let Piece::ColouredPreformatted{text:head,spans:hs}=head else{panic!()};
-    let Piece::ColouredPreformatted{text:tail,spans:ts}=tail else{panic!()};
-    assert_eq!(format!("{head}\n{tail}"),*text);
-    assert_eq!(hs.last().unwrap().end,head.len());assert_eq!(ts[0].start,0);
-    assert!(ts[0].presentation.foreground==Some([0,0,255]));
+    let url = Url::parse("https://fixtures.example/").unwrap();
+    let plain = parse_document(html, &url, &Limits::DEFAULT);
+    let colour = kobo_web_document::parse_coloured_document(html, &url, &Limits::DEFAULT);
+    assert_eq!(plain.visible_text(), colour.visible_text());
+    let flat = pieces(&colour).0;
+    let Piece::ColouredPreformatted { text, spans } = &flat[0] else {
+        panic!()
+    };
+    assert_eq!(text, "  red  x\n\n    blue y");
+    assert_eq!(spans.len(), 2);
+    let (head, tail) = split_at(&flat[0], 10);
+    let Piece::ColouredPreformatted {
+        text: head,
+        spans: hs,
+    } = head
+    else {
+        panic!()
+    };
+    let Piece::ColouredPreformatted {
+        text: tail,
+        spans: ts,
+    } = tail
+    else {
+        panic!()
+    };
+    assert_eq!(format!("{head}\n{tail}"), *text);
+    assert_eq!(hs.last().unwrap().end, head.len());
+    assert_eq!(ts[0].start, 0);
+    assert!(ts[0].presentation.foreground == Some([0, 0, 255]));
 }
 
 #[test]
-fn coloured_table_repeats_header_spans_across_pages(){
-    let mut html=String::from("<table><tr><th style='color:red'>Name</th><th>Value</th></tr>");
-    for _ in 0..30{html.push_str("<tr><td style='color:blue'>Item</td><td>42</td></tr>");}html.push_str("</table>");
-    let doc=kobo_web_document::parse_coloured_document(html.as_bytes(),&Url::parse("https://fixtures.example/").unwrap(),&Limits::DEFAULT);
-    let pages=paginate(&doc,|pieces|pieces.iter().map(|p|match p{Piece::Table{rows,..}=>rows.len(),_=>1}).sum::<usize>()<=5);assert!(pages.pages.len()>2);
-    for piece in pages.pages.iter().flatten(){if let Piece::Table{rows,..}=piece{
-        assert!(rows[0].header);assert_eq!(rows[0].spans[0][0].presentation.foreground,Some([255,0,0]));
-        for row in &rows[1..]{assert_eq!(row.spans[0][0].presentation.foreground,Some([0,0,255]));}
-    }}
+fn coloured_table_repeats_header_spans_across_pages() {
+    let mut html = String::from("<table><tr><th style='color:red'>Name</th><th>Value</th></tr>");
+    for _ in 0..30 {
+        html.push_str("<tr><td style='color:blue'>Item</td><td>42</td></tr>");
+    }
+    html.push_str("</table>");
+    let doc = kobo_web_document::parse_coloured_document(
+        html.as_bytes(),
+        &Url::parse("https://fixtures.example/").unwrap(),
+        &Limits::DEFAULT,
+    );
+    let pages = paginate(&doc, |pieces| {
+        pieces
+            .iter()
+            .map(|p| match p {
+                Piece::Table { rows, .. } => rows.len(),
+                _ => 1,
+            })
+            .sum::<usize>()
+            <= 5
+    });
+    assert!(pages.pages.len() > 2);
+    for piece in pages.pages.iter().flatten() {
+        if let Piece::Table { rows, .. } = piece {
+            assert!(rows[0].header);
+            assert_eq!(
+                rows[0].spans[0][0].presentation.foreground,
+                Some([255, 0, 0])
+            );
+            for row in &rows[1..] {
+                assert_eq!(row.spans[0][0].presentation.foreground, Some([0, 0, 255]));
+            }
+        }
+    }
 }
 
 #[test]
-fn excessive_colour_runs_keep_text_and_have_bounded_payloads(){
-    let inner=(0..600).map(|i|format!("<span style='color:{}'>w{i} </span>",if i%2==0{"red"}else{"blue"})).collect::<String>();
-    for tag in ["p","h1","pre","blockquote","th"]{
-        let html=if tag=="th"{format!("<table><tr><th>{inner}</th></tr></table>")}else{format!("<{tag}>{inner}</{tag}>")};
-        let doc=kobo_web_document::parse_coloured_document(html.as_bytes(),&Url::parse("https://fixtures.example/").unwrap(),&Limits::DEFAULT);
-        let (flat,_)=pieces(&doc);let all=flat.iter().map(|p|match p{Piece::Table{rows,..}=>rows.iter().flat_map(|r|r.cells.iter().map(String::as_str)).collect::<String>(),_=>text_of_piece(p)}).collect::<String>();assert!(all.contains("w599"),"{tag}");
-        for piece in &flat{match piece{
-            Piece::Prose(_)=>{let screen=append(ScreenBuilder::new("bounded"),std::slice::from_ref(piece)).build();assert!(screen.nodes.iter().all(|n|!matches!(n,kobo_ui::Node::RichText{spans,..} if spans.len()>kobo_ui::MAX_RICH_TEXT_SPANS)));},
-            Piece::Heading{spans,..}|Piece::Quote{spans,..}|Piece::ColouredPreformatted{spans,..}=>assert!(spans.len()<=kobo_ui::MAX_RICH_TEXT_SPANS),
-            Piece::Table{rows,..}=>assert!(rows.iter().flat_map(|r|&r.spans).all(|s|s.len()<=kobo_ui::MAX_RICH_TEXT_SPANS)),_=>{}
-        }}
+fn excessive_colour_runs_keep_text_and_have_bounded_payloads() {
+    let inner = (0..600).fold(String::new(), |mut output, i| {
+        use std::fmt::Write as _;
+        write!(
+            output,
+            "<span style='color:{}'>w{i} </span>",
+            if i % 2 == 0 { "red" } else { "blue" }
+        )
+        .unwrap();
+        output
+    });
+    for tag in ["p", "h1", "pre", "blockquote", "th"] {
+        let html = if tag == "th" {
+            format!("<table><tr><th>{inner}</th></tr></table>")
+        } else {
+            format!("<{tag}>{inner}</{tag}>")
+        };
+        let doc = kobo_web_document::parse_coloured_document(
+            html.as_bytes(),
+            &Url::parse("https://fixtures.example/").unwrap(),
+            &Limits::DEFAULT,
+        );
+        let (flat, _) = pieces(&doc);
+        let all = flat
+            .iter()
+            .map(|p| match p {
+                Piece::Table { rows, .. } => rows
+                    .iter()
+                    .flat_map(|r| r.cells.iter().map(String::as_str))
+                    .collect::<String>(),
+                _ => text_of_piece(p),
+            })
+            .collect::<String>();
+        assert!(all.contains("w599"), "{tag}");
+        for piece in &flat {
+            match piece {
+                Piece::Prose(_) => {
+                    let screen =
+                        append(ScreenBuilder::new("bounded"), std::slice::from_ref(piece)).build();
+                    assert!(screen.nodes.iter().all(|n|!matches!(n,kobo_ui::Node::RichText{spans,..} if spans.len()>kobo_ui::MAX_RICH_TEXT_SPANS)));
+                }
+                Piece::Heading { spans, .. }
+                | Piece::Quote { spans, .. }
+                | Piece::ColouredPreformatted { spans, .. } => {
+                    assert!(spans.len() <= kobo_ui::MAX_RICH_TEXT_SPANS);
+                }
+                Piece::Table { rows, .. } => assert!(rows
+                    .iter()
+                    .flat_map(|r| &r.spans)
+                    .all(|s| s.len() <= kobo_ui::MAX_RICH_TEXT_SPANS)),
+                _ => {}
+            }
+        }
     }
 }
 
 #[test]
 fn mono_unbroken_tokens_wrap_inside_the_same_measured_page() {
     kobo_text::install(kobo_ui::CLARA_BW_METRICS).unwrap();
-    for (metrics,name) in code_panels(){
-        let text="i".repeat(160);
-        let screen=page_screen_with_metrics("Code",&[Piece::Preformatted(text.clone())],0,Some(1),None,&metrics).build();
-        let layout=screen.layout_with(&metrics,&Chrome::measuring(true));
-        let runs:Vec<_>=layout.nodes.iter().filter(|n|matches!(n.kind,kobo_ui::LayoutKind::RichText(p) if p.code)&&!n.text_lines.is_empty()).collect();
-        assert!(runs.len()>1,"{name}");
+    for (metrics, name) in code_panels() {
+        let text = "i".repeat(160);
+        let screen = page_screen_with_metrics(
+            "Code",
+            &[Piece::Preformatted(text.clone())],
+            0,
+            Some(1),
+            None,
+            &metrics,
+        )
+        .build();
+        let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+        let runs: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(n.kind,kobo_ui::LayoutKind::RichText(p) if p.code)
+                    && !n.text_lines.is_empty()
+            })
+            .collect();
+        assert!(runs.len() > 1, "{name}");
         // The paragraph's bounds node draws nothing, so beta gives it the
         // default presentation rather than the run's: find it by its id and
         // its emptiness, not by the code flag.
-        let boundary=layout.nodes.iter().find(|n|n.id==runs[0].id&&n.text_lines.is_empty()&&matches!(n.kind,kobo_ui::LayoutKind::RichText(_))).unwrap();
-        assert!(runs.iter().all(|n|n.rect.x+n.rect.width<=boundary.rect.x+boundary.rect.width),"{name}: forced wrap escaped mono measure");
-        assert_eq!(runs.iter().map(|n|n.text_lines[0].as_str()).collect::<String>(),text,"{name}");
+        let boundary = layout
+            .nodes
+            .iter()
+            .find(|n| {
+                n.id == runs[0].id
+                    && n.text_lines.is_empty()
+                    && matches!(n.kind, kobo_ui::LayoutKind::RichText(_))
+            })
+            .unwrap();
+        assert!(
+            runs.iter()
+                .all(|n| n.rect.x + n.rect.width <= boundary.rect.x + boundary.rect.width),
+            "{name}: forced wrap escaped mono measure"
+        );
+        assert_eq!(
+            runs.iter()
+                .map(|n| n.text_lines[0].as_str())
+                .collect::<String>(),
+            text,
+            "{name}"
+        );
     }
 }
 
 #[test]
-fn inline_code_keeps_mono_face_rgb_and_link_geometry_when_wrapped(){
+fn inline_code_keeps_mono_face_rgb_and_link_geometry_when_wrapped() {
     kobo_text::install(kobo_ui::CLARA_BW_METRICS).unwrap();
-    let url=Url::parse("https://fixtures.example/code").unwrap();
-    let html=format!("<p>before <a href='/next'><code>{}</code></a> after</p>","i".repeat(160));
-    let doc=parse_document(html.as_bytes(),&url,&Limits::DEFAULT);
-    for (metrics,name) in code_panels(){
-        let items=pieces(&doc).0;
-        assert!(items.iter().any(|p|matches!(p,Piece::Prose(runs) if runs.iter().any(|r|r.code))));
-        let screen=page_screen_with_metrics("Code",&items,0,Some(1),None,&metrics).build();
-        let layout=screen.layout_with(&metrics,&Chrome::measuring(true));
-        let runs:Vec<_>=layout.nodes.iter().filter(|n|matches!(n.kind,kobo_ui::LayoutKind::RichText(p) if p.code)&&!n.text_lines.is_empty()).collect();
-        assert!(runs.len()>1,"{name}");
-        let bound=layout.nodes.iter().find(|n|n.id==runs[0].id&&n.text_lines.is_empty()&&matches!(n.kind,kobo_ui::LayoutKind::RichText(_))).unwrap();
-        assert!(runs.iter().all(|n|n.rect.x+n.rect.width<=bound.rect.x+bound.rect.width),"{name}");
-        assert_eq!(runs.iter().map(|n|n.text_lines[0].as_str()).collect::<String>(),"i".repeat(160));
+    let url = Url::parse("https://fixtures.example/code").unwrap();
+    let html = format!(
+        "<p>before <a href='/next'><code>{}</code></a> after</p>",
+        "i".repeat(160)
+    );
+    let doc = parse_document(html.as_bytes(), &url, &Limits::DEFAULT);
+    for (metrics, name) in code_panels() {
+        let items = pieces(&doc).0;
+        assert!(items
+            .iter()
+            .any(|p| matches!(p,Piece::Prose(runs) if runs.iter().any(|r|r.code))));
+        let screen = page_screen_with_metrics("Code", &items, 0, Some(1), None, &metrics).build();
+        let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+        let runs: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(n.kind,kobo_ui::LayoutKind::RichText(p) if p.code)
+                    && !n.text_lines.is_empty()
+            })
+            .collect();
+        assert!(runs.len() > 1, "{name}");
+        let bound = layout
+            .nodes
+            .iter()
+            .find(|n| {
+                n.id == runs[0].id
+                    && n.text_lines.is_empty()
+                    && matches!(n.kind, kobo_ui::LayoutKind::RichText(_))
+            })
+            .unwrap();
+        assert!(
+            runs.iter()
+                .all(|n| n.rect.x + n.rect.width <= bound.rect.x + bound.rect.width),
+            "{name}"
+        );
+        assert_eq!(
+            runs.iter()
+                .map(|n| n.text_lines[0].as_str())
+                .collect::<String>(),
+            "i".repeat(160)
+        );
         for run in &runs {
-            let width=kobo_ui::with_text_scale(metrics.text_scale,||kobo_ui::measure_text_in(&run.text_lines[0],kobo_ui::FontSize::Body,kobo_ui::Face::Mono).0);
-            assert_eq!(run.rect.width,width,"{name}");
-            assert!(layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::InlineLink(_))&&n.rect==run.rect),"{name}: link must cover actual mono run");
+            let width = kobo_ui::with_text_scale(metrics.text_scale, || {
+                kobo_ui::measure_text_in(
+                    &run.text_lines[0],
+                    kobo_ui::FontSize::Body,
+                    kobo_ui::Face::Mono,
+                )
+                .0
+            });
+            assert_eq!(run.rect.width, width, "{name}");
+            assert!(
+                layout
+                    .nodes
+                    .iter()
+                    .any(|n| matches!(n.kind, kobo_ui::LayoutKind::InlineLink(_))
+                        && n.rect == run.rect),
+                "{name}: link must cover actual mono run"
+            );
         }
-        assert!(fits(&screen,&metrics),"{name}");
+        assert!(fits(&screen, &metrics), "{name}");
     }
 }
 
 #[test]
-fn uncoloured_block_spans_keep_authored_emphasis_without_inventing_rgb(){
+fn uncoloured_block_spans_keep_authored_emphasis_without_inventing_rgb() {
     let doc=parse_document(b"<h2><strong>Heading</strong></h2><blockquote><p><em>Quote</em></p></blockquote><table><tr><th>Key</th><th>Value</th></tr><tr><td><strong><em>Cell</em></strong></td><td>42</td></tr></table>",&Url::parse("https://fixtures.example/styles").unwrap(),&Limits::DEFAULT);
-    let (items,_)=pieces(&doc);
-    let mut styles=Vec::new();
-    for p in items {match p {
-        Piece::Heading{spans,..}|Piece::Quote{spans,..}=>styles.extend(spans.iter().map(|s|s.presentation)),
-        Piece::Table{rows,..}=>for r in rows{styles.extend(r.spans.into_iter().flatten().map(|s|s.presentation));},_=>{}
-    }}
-    assert_eq!(styles.len(),3,"{styles:?}");
-    assert!(styles[0].strong);assert!(styles[1].emphasis);assert!(styles[2].strong&&styles[2].emphasis);
-    assert!(styles.iter().all(|s|s.foreground.is_none()&&s.background.is_none()));
+    let (items, _) = pieces(&doc);
+    let mut styles = Vec::new();
+    for p in items {
+        match p {
+            Piece::Heading { spans, .. } | Piece::Quote { spans, .. } => {
+                styles.extend(spans.iter().map(|s| s.presentation));
+            }
+            Piece::Table { rows, .. } => {
+                for r in rows {
+                    styles.extend(r.spans.into_iter().flatten().map(|s| s.presentation));
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(styles.len(), 3, "{styles:?}");
+    assert!(styles[0].strong);
+    assert!(styles[1].emphasis);
+    assert!(styles[2].strong && styles[2].emphasis);
+    assert!(styles
+        .iter()
+        .all(|s| s.foreground.is_none() && s.background.is_none()));
 }
 
 #[test]
-fn too_many_uncoloured_code_spans_show_a_simplification_note(){
-    let html=format!("<p>{}</p>","<code>i</code> x ".repeat(600));
-    let doc=parse_document(html.as_bytes(),&Url::parse("https://fixtures.example/styles").unwrap(),&Limits::DEFAULT);
-    let (items,_)=pieces(&doc);
-    assert!(items.iter().any(|p|matches!(p,Piece::Note(s) if s=="Some text colours simplified.")));
-    assert!(items.iter().filter_map(|p|if let Piece::Prose(runs)=p{Some(runs)}else{None}).flatten().filter(|r|r.code).count()>256);
+fn too_many_uncoloured_code_spans_show_a_simplification_note() {
+    let html = format!("<p>{}</p>", "<code>i</code> x ".repeat(600));
+    let doc = parse_document(
+        html.as_bytes(),
+        &Url::parse("https://fixtures.example/styles").unwrap(),
+        &Limits::DEFAULT,
+    );
+    let (items, _) = pieces(&doc);
+    assert!(items
+        .iter()
+        .any(|p| matches!(p,Piece::Note(s) if s=="Some text colours simplified.")));
+    assert!(
+        items
+            .iter()
+            .filter_map(|p| if let Piece::Prose(runs) = p {
+                Some(runs)
+            } else {
+                None
+            })
+            .flatten()
+            .filter(|r| r.code)
+            .count()
+            > 256
+    );
 }
 
 #[test]

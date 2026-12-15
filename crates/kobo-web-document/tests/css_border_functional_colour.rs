@@ -85,7 +85,10 @@ fn spaced_rgb_ring_has_exact_pixels() {
 fn unresolvable_var_invalidates_the_declaration_and_is_counted() {
     let html = "<!doctype html><style>div{width:20px;height:10px}</style><div style='border:3px solid var(--x)'></div>";
     let tree = parse_style_tree(html.as_bytes(), &[], &Limits::DEFAULT);
-    assert!(!tree.unsupported, "an unresolved var must not refuse the page");
+    assert!(
+        !tree.unsupported,
+        "an unresolved var must not refuse the page"
+    );
     assert_eq!(
         tree.diagnostics.unresolved_var_invalidated_declarations, 1,
         "the invalidated declaration must be counted"

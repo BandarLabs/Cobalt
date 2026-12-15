@@ -3,15 +3,21 @@
 //! Engine Fill rects only (no Chrome/stored-pixel comparison here; Chrome comparison is private-evidence ul1/oh59, my own rasteriser).
 use kobo_web_document::{
     box_tree::BoxTree, css_background::paint_backgrounds, display_list::Command, parse_style_tree,
-    parse_style_tree_with_inline_sheets_and_selectors, parse_style_tree_with_media, parse_style_tree_with_pinned_font_family, Limits,
-    MediaContext, SupplyBudget,
+    parse_style_tree_with_inline_sheets_and_selectors, parse_style_tree_with_media,
+    parse_style_tree_with_pinned_font_family, Limits, MediaContext, SupplyBudget,
 };
 type F = (i32, i32, u32, u32, u8);
 fn page(body: &str) -> String {
     format!("<!doctype html><style>.c{{background:#cde}}.d{{background:#fda}}.e{{background:#aed}}.h{{background:#eee;overflow:hidden}}</style><body style='margin:0'>{body}")
 }
 fn run(h: &str) -> Option<Vec<F>> {
-    let t = parse_style_tree_with_inline_sheets_and_selectors(h.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL);
+    let t = parse_style_tree_with_inline_sheets_and_selectors(
+        h.as_bytes(),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+    );
     if t.unsupported {
         return None;
     }
@@ -20,7 +26,18 @@ fn run(h: &str) -> Option<Vec<F>> {
         return None;
     }
     let l = paint_backgrounds(&bt, 800, 600).ok()?;
-    Some(l.commands().iter().filter_map(|c| if let Command::Fill { rect, color, .. } = c { Some((rect.x, rect.y, rect.width, rect.height, color.0)) } else { None }).collect())
+    Some(
+        l.commands()
+            .iter()
+            .filter_map(|c| {
+                if let Command::Fill { rect, color, .. } = c {
+                    Some((rect.x, rect.y, rect.width, rect.height, color.0))
+                } else {
+                    None
+                }
+            })
+            .collect(),
+    )
 }
 fn ok(b: &str) -> Vec<F> {
     run(&page(b)).unwrap_or_else(|| panic!("refused: {b}"))
@@ -41,7 +58,7 @@ fn fitting_children_admit_and_equal_the_visible_twin() {
         // twin: same page, hidden box NOT overflow:hidden (a background-only paint is identical when nothing overflows)
         let vis = ok(&format!("<div style='background:#eee;height:{h}px'>{kids}</div><div class=e style='height:10px'></div>"));
         assert_eq!(hid, vis, "{kids}");
-        assert!(hid.contains(&(0, i32::try_from(h).unwrap(), 800, 10, 0xaa)) || hid.iter().any(|f| f.1 == i32::try_from(h).unwrap()), "next block follows the explicit height");
+        assert!(hid.contains(&(0, h, 800, 10, 0xaa)) || hid.iter().any(|f| f.1 == h), "next block follows the explicit height");
     }
 }
 #[test]
@@ -80,7 +97,22 @@ fn padding_counts_in_child_bound_but_not_in_hidden_box_height() {
 #[test]
 fn other_entries_keep_refusing() {
     let h = page("<div class=h style='height:50px'><div class=c style='height:30px'></div></div>");
-    for tree in [parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT), parse_style_tree_with_pinned_font_family(h.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL), parse_style_tree_with_media(h.as_bytes(), &[], &Limits::DEFAULT, MediaContext::new(785).unwrap())] {
+    for tree in [
+        parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT),
+        parse_style_tree_with_pinned_font_family(
+            h.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            SupplyBudget::CANONICAL,
+        ),
+        parse_style_tree_with_media(
+            h.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            MediaContext::new(785).unwrap(),
+        ),
+    ] {
         let admitted = !tree.unsupported && {
             let bt = BoxTree::from_style(&tree);
             !bt.unsupported && paint_backgrounds(&bt, 800, 600).is_ok()

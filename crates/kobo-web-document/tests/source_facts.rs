@@ -338,7 +338,10 @@ fn both_attribute_paths_feed_existing_style_loss_diagnostics() {
     // Over the ordinary 64 KiB attribute cap (2048 when this was written), so the loss is real.
     for html in [
         format!("<!doctype html><div fresh='{}'>x</div>", "x".repeat(70_000)),
-        format!("<!doctype html><body><body fresh='{}'>x", "x".repeat(70_000)),
+        format!(
+            "<!doctype html><body><body fresh='{}'>x",
+            "x".repeat(70_000)
+        ),
     ] {
         let tree = parse_style_tree(html.as_bytes(), &[], &Limits::DEFAULT);
         assert_eq!(tree.diagnostics.dropped_attributes, 1);

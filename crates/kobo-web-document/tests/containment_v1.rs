@@ -29,13 +29,16 @@ struct Pass {
 
 fn run(t: &StyleTree) -> Pass {
     let bt = BoxTree::from_style(t);
-    let h = UsedHeightPass::from_boxes_with_direct_text(&bt, 800, 600, |_, _, _| Some(8), |_| {
-        Some(18)
-    });
+    let h =
+        UsedHeightPass::from_boxes_with_direct_text(&bt, 800, 600, |_, _, _| Some(8), |_| Some(18));
     let tags = bt
         .boxes
         .iter()
-        .map(|b| b.source.map(|s| t.nodes[s].tag.to_string()).unwrap_or_default())
+        .map(|b| {
+            b.source
+                .map(|s| t.nodes[s].tag.to_string())
+                .unwrap_or_default()
+        })
         .collect();
     Pass { bt, h, tags }
 }
@@ -54,7 +57,8 @@ impl Pass {
     fn assert_derived_bool(&self, seed: bool) {
         let any = self.h.refusals.iter().any(|r| !r.is_empty());
         assert_eq!(
-            self.h.unsupported, seed || any,
+            self.h.unsupported,
+            seed || any,
             "unsupported must derive as seed || any refusal bit"
         );
     }
@@ -65,7 +69,10 @@ fn f1_clean_baseline_no_flags() {
     let p = run(&ext("<section>alpha</section><article>bravo</article>"));
     p.assert_derived_bool(false);
     assert!(!p.h.unsupported, "F1: clean tree must not refuse");
-    assert!(p.h.refusals.iter().all(|r| r.is_empty()), "F1: no refusal bits");
+    assert!(
+        p.h.refusals.iter().all(|r| r.is_empty()),
+        "F1: no refusal bits"
+    );
     assert_eq!(p.h.heights[p.idx("section")], Some(18));
     assert_eq!(p.h.heights[p.idx("article")], Some(18));
 }
@@ -81,7 +88,10 @@ fn f2_v2_colour_supported_sibling_measures() {
         "<section>alpha</section><article>bravo <span style='color:#00f'>blue</span></article>",
     ));
     p.assert_derived_bool(false);
-    assert!(!p.h.unsupported, "F2v2: colour difference alone is supported");
+    assert!(
+        !p.h.unsupported,
+        "F2v2: colour difference alone is supported"
+    );
     assert!(p.h.refusals.iter().all(|r| r.is_empty()));
     let (a, b) = (p.idx("section"), p.idx("article"));
     assert_eq!(p.h.heights[a], Some(18));
@@ -112,12 +122,11 @@ fn f3_no_inline_owner_sibling_isolated() {
     assert_eq!(p.h.refusals[a], HeightRefusal::NONE);
     assert_eq!(p.h.heights[b], None);
     assert_eq!(p.h.refusals[b], HeightRefusal::COMPOSITION_UNRESOLVED);
-    let loose = p
-        .bt
-        .boxes
-        .iter()
-        .position(|bx| bx.text.as_deref() == Some("loose"))
-        .expect("loose text node");
+    let loose =
+        p.bt.boxes
+            .iter()
+            .position(|bx| bx.text.as_deref() == Some("loose"))
+            .expect("loose text node");
     assert_eq!(p.h.refusals[loose], HeightRefusal::NO_INLINE_OWNER);
 }
 
@@ -128,10 +137,13 @@ fn f4_inline_block_stays_whole_pass() {
     ));
     // SQ3 (frozen): InlineBlock remains a whole-pass refusal in v1; the bool
     // refuses the tree even though the IB sits in one subtree.
-    assert!(p.h.unsupported, "F4: whole-tree refuse preserved for InlineBlock");
+    assert!(
+        p.h.unsupported,
+        "F4: whole-tree refuse preserved for InlineBlock"
+    );
     p.assert_derived_bool(true); // WidthPass InlineBlock poison reaches the seed.
-    // Composition still runs (the deleted early-return): the clean sibling's
-    // height resolves, invisibly to consumers that gate on the bool first.
+                                 // Composition still runs (the deleted early-return): the clean sibling's
+                                 // height resolves, invisibly to consumers that gate on the bool first.
     assert_eq!(p.h.heights[p.idx("section")], Some(18));
     assert_eq!(p.h.refusals[p.idx("section")], HeightRefusal::NONE);
 }
@@ -162,12 +174,18 @@ fn f6_missing_stylesheet_stays_tree_wide() {
         &[],
         &Limits::DEFAULT,
     );
-    assert!(t.unsupported, "F6 fixture must carry the MissingStylesheet seed");
+    assert!(
+        t.unsupported,
+        "F6 fixture must carry the MissingStylesheet seed"
+    );
     let p = run(&t);
     // SQ1 (frozen): cascade/parse-global kinds refuse whole-tree forever;
     // they have no per-node bit in the type, so this can never silently
     // become subtree-containment.
-    assert!(p.h.unsupported, "F6: whole-tree refuse preserved for tree-global kinds");
+    assert!(
+        p.h.unsupported,
+        "F6: whole-tree refuse preserved for tree-global kinds"
+    );
     assert_eq!(p.h.heights[p.idx("section")], None);
     assert_eq!(p.h.heights[p.idx("article")], None);
 }
@@ -182,7 +200,6 @@ fn height_refusal_bit_ops() {
     assert!(HeightRefusal::NONE.is_empty());
 }
 
-
 // ---- delta9: VerticalPass per-node consumption (frozen TEST-MATRIX.md Part D) ----
 use kobo_web_document::box_tree::{VerticalPass, VerticalRefusal};
 
@@ -194,13 +211,16 @@ struct VPass {
 
 fn vrun(t: &StyleTree) -> VPass {
     let bt = BoxTree::from_style(t);
-    let v = VerticalPass::from_boxes_with_direct_text(&bt, 800, 600, |_, _, _| Some(8), |_| {
-        Some(18)
-    });
+    let v =
+        VerticalPass::from_boxes_with_direct_text(&bt, 800, 600, |_, _, _| Some(8), |_| Some(18));
     let tags = bt
         .boxes
         .iter()
-        .map(|b| b.source.map(|s| t.nodes[s].tag.to_string()).unwrap_or_default())
+        .map(|b| {
+            b.source
+                .map(|s| t.nodes[s].tag.to_string())
+                .unwrap_or_default()
+        })
         .collect();
     VPass { bt, v, tags }
 }
@@ -259,13 +279,18 @@ fn v5_v2_colour_supported_vertical_composes() {
 
 #[test]
 fn v3_no_inline_owner_attribution() {
-    let p = vrun(&ext("<section>alpha</section><article><div>block</div>loose</article>"));
+    let p = vrun(&ext(
+        "<section>alpha</section><article><div>block</div>loose</article>",
+    ));
     assert!(p.v.unsupported);
     p.assert_all_y_none();
     assert_eq!(p.v.refusals[p.idx("section")], VerticalRefusal::NONE);
     assert_eq!(p.v.refusals[p.text_idx("block")], VerticalRefusal::NONE);
     assert_eq!(p.v.refusals[p.idx("article")], VerticalRefusal::NO_HEIGHT);
-    assert_eq!(p.v.refusals[p.text_idx("loose")], VerticalRefusal::KIND_NOT_ADMITTED);
+    assert_eq!(
+        p.v.refusals[p.text_idx("loose")],
+        VerticalRefusal::KIND_NOT_ADMITTED
+    );
 }
 
 #[test]
@@ -276,7 +301,10 @@ fn v4_inline_block_whole_pass_attribution() {
     assert!(p.v.unsupported);
     p.assert_all_y_none();
     assert_eq!(p.v.refusals[p.idx("section")], VerticalRefusal::NONE);
-    assert_eq!(p.v.refusals[p.idx("span")], VerticalRefusal::KIND_NOT_ADMITTED);
+    assert_eq!(
+        p.v.refusals[p.idx("span")],
+        VerticalRefusal::KIND_NOT_ADMITTED
+    );
     assert_eq!(p.v.refusals[p.idx("article")], VerticalRefusal::NO_HEIGHT);
 }
 
@@ -291,7 +319,10 @@ fn v5_owner_poison_attribution() {
     p.assert_all_y_none();
     assert_eq!(p.v.refusals[p.idx("section")], VerticalRefusal::NONE);
     assert_eq!(p.v.refusals[p.idx("article")], VerticalRefusal::NO_HEIGHT);
-    assert_eq!(p.v.refusals[p.text_idx("clean")], VerticalRefusal::KIND_NOT_ADMITTED);
+    assert_eq!(
+        p.v.refusals[p.text_idx("clean")],
+        VerticalRefusal::KIND_NOT_ADMITTED
+    );
 }
 
 #[test]

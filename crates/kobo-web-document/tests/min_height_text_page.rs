@@ -10,16 +10,34 @@ use kobo_web_document::{
 };
 struct Face;
 impl FontProvider for Face {
-    fn advance(&self, _: char, _: u32, _: bool) -> Option<u32> { Some(2) }
-    fn line_height(&self, _: u32, _: bool) -> Option<u32> { Some(10) }
-    fn baseline_offset(&self, _: u32, _: bool) -> Option<i32> { Some(7) }
+    fn advance(&self, _: char, _: u32, _: bool) -> Option<u32> {
+        Some(2)
+    }
+    fn line_height(&self, _: u32, _: bool) -> Option<u32> {
+        Some(10)
+    }
+    fn baseline_offset(&self, _: u32, _: bool) -> Option<i32> {
+        Some(7)
+    }
     fn raster(&self, ch: char, _: u32, _: bool) -> Option<GlyphBitmap> {
-        Some(GlyphBitmap { left: 0, top: -3, width: u32::from(ch != ' '), height: if ch == ' ' { 0 } else { 2 }, coverage: if ch == ' ' { vec![] } else { vec![255; 2] } })
+        Some(GlyphBitmap {
+            left: 0,
+            top: -3,
+            width: u32::from(ch != ' '),
+            height: if ch == ' ' { 0 } else { 2 },
+            coverage: if ch == ' ' { vec![] } else { vec![255; 2] },
+        })
     }
 }
 fn first_aside_row(css: &str) -> Option<usize> {
     let h = format!("<!doctype html><style>body{{margin:0}}div,section,aside{{margin:0;padding:0}}{css}</style><div><section>ab</section><aside style='height:7px;background-color:#f00'></aside></div>");
-    let t = parse_style_tree_with_inline_sheets_and_selectors(h.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL);
+    let t = parse_style_tree_with_inline_sheets_and_selectors(
+        h.as_bytes(),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+    );
     if t.unsupported {
         return None;
     }
@@ -30,7 +48,15 @@ fn first_aside_row(css: &str) -> Option<usize> {
 }
 #[test]
 fn min_height_dominates_a_stub_text_block_and_pushes_the_next_block() {
-    assert_eq!(first_aside_row(""), Some(10), "anchor: without min-height the 10px stub line ends at 10");
+    assert_eq!(
+        first_aside_row(""),
+        Some(10),
+        "anchor: without min-height the 10px stub line ends at 10"
+    );
     assert_eq!(first_aside_row("section{min-height:50px}"), Some(50));
-    assert_eq!(first_aside_row("section{min-height:6px}"), Some(10), "content (10) > min (6)");
+    assert_eq!(
+        first_aside_row("section{min-height:6px}"),
+        Some(10),
+        "content (10) > min (6)"
+    );
 }

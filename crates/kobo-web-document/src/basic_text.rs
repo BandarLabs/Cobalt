@@ -185,7 +185,9 @@ mod tests {
     use super::place;
 
     fn pre_count(text: &str) -> u32 {
-        place(&[(text, false)], 100, true, |_, _| Some(1)).unwrap().count
+        place(&[(text, false)], 100, true, |_, _| Some(1))
+            .unwrap()
+            .count
     }
 
     #[test]

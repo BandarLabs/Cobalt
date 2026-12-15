@@ -1,4 +1,4 @@
-//! `<img>` is a real box kind (BoxKind::Image), not an intake byte rewrite.
+//! `<img>` is a real box kind (`BoxKind::Image`), not an intake byte rewrite.
 //! The box carries marker geometry (padding-top = scaled intrinsic height,
 //! sentinel background the harness swaps for decoded pixels) and its alt
 //! text as the pre-blit paint; `images_in_order` feeds the blit step.
@@ -28,7 +28,7 @@ impl FontProvider for Face {
     fn raster(&self, c: char, s: u32, _: bool) -> Option<GlyphBitmap> {
         c.is_ascii().then(|| GlyphBitmap {
             left: 0,
-            top: -(s as i32),
+            top: -i32::try_from(s).unwrap(),
             width: s / 2,
             height: s,
             coverage: vec![255; (s * s / 2) as usize],
@@ -131,7 +131,6 @@ fn image_box_paints_the_sentinel_fill_for_the_blit_step() {
         }
     )));
 }
-
 
 #[test]
 fn extreme_image_attributes_are_bounded_without_overflow() {

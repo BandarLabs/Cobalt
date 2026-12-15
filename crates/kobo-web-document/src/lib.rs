@@ -17,16 +17,15 @@
 /// silently keeping a 1x rule.
 pub const DEVICE_PX_PER_CSS_PX: u32 = 1;
 
+mod basic_bidi;
 pub mod basic_page;
-pub mod bg_image;
-pub mod bg_requests;
 pub mod basic_text;
 mod basic_text_paint;
-mod basic_bidi;
+pub mod bg_image;
+pub mod bg_requests;
 pub mod box_tree;
 pub mod computed_style;
 mod convert;
-mod source_text;
 mod css;
 pub mod css_background;
 mod css_border;
@@ -41,6 +40,7 @@ pub mod flex_units;
 pub mod flex_units_v2;
 pub mod flex_units_v3;
 pub mod font_family;
+mod source_text;
 pub use dom::measure;
 mod host;
 pub mod inline_lines;
@@ -183,12 +183,13 @@ pub struct ImageRef {
 
 /// A form reduced to what the browser can submit.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[expect(clippy::type_complexity)]
 pub struct Form {
     pub action: Url,
     pub method: Method,
     pub fields: Vec<Field>,
     /// Computed style of the authored source naming each control. Generated labels have none.
-    pub field_colours: Vec<Option<([u8;3],Option<[u8;3]>)>>,
+    pub field_colours: Vec<Option<([u8; 3], Option<[u8; 3]>)>>,
     /// True when this form was declared as multipart or plain text and
     /// therefore cannot be sent as URL-encoded data by this browser.
     pub urlencoded: bool,
@@ -203,7 +204,13 @@ pub enum Method {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Field {
     /// A bounded multiline value; line breaks remain meaningful.
-    TextArea { name: String, value: String, label: String, readonly: bool, maxlength: Option<usize> },
+    TextArea {
+        name: String,
+        value: String,
+        label: String,
+        readonly: bool,
+        maxlength: Option<usize>,
+    },
     Text {
         name: String,
         value: String,
@@ -373,10 +380,16 @@ pub fn parse_styled_document(bytes: &[u8], url: &Url, limits: &Limits) -> Docume
 /// their existing semantic model. Linked stylesheets are not fetched here.
 #[must_use]
 pub fn parse_coloured_document(bytes: &[u8], url: &Url, limits: &Limits) -> Document {
-    parse_with_styles(bytes,url,limits,true,true)
+    parse_with_styles(bytes, url, limits, true, true)
 }
 
-fn parse_with_styles(bytes: &[u8], url: &Url, limits: &Limits, styled: bool, coloured: bool) -> Document {
+fn parse_with_styles(
+    bytes: &[u8],
+    url: &Url,
+    limits: &Limits,
+    styled: bool,
+    coloured: bool,
+) -> Document {
     let mut warnings = Vec::new();
     let input = if bytes.len() > limits.max_input_bytes {
         warnings.push(Warning::InputTruncated);
@@ -571,11 +584,11 @@ pub fn parse_style_tree_with_inline_sheets_and_selectors(
 /// a fresh profile / no prior navigation) enrolls only `:link`;
 /// `InputState::QuiescentCapture` (the caller's written assertion that no
 /// pointer is over the viewport, no key is held or activating, and no touch
-/// contact exists) enrolls only `:hover`/`:active`. Under FreshNoHistory,
+/// contact exists) enrolls only `:hover`/`:active`. Under `FreshNoHistory`,
 /// `:link` matches an HTML-namespace `a`/`area` that has an `href` attribute
 /// (any value, including empty); SVG `a` is narrowed out in v1 because the
 /// DOM flattens `xlink:href` to the local name `href`. Under
-/// QuiescentCapture, `:hover` and `:active` never match - the correct CSS
+/// `QuiescentCapture`, `:hover` and `:active` never match - the correct CSS
 /// semantic for a quiescent capture. `FocusState::UnfocusedInitial` (the
 /// caller's written assertion of a fragment-free capture URL, fresh profile,
 /// no history navigation or bfcache restore, no input dispatch and no
@@ -657,7 +670,7 @@ pub fn parse_style_tree_with_supply_and_text_decoration(
 /// CANDIDATE, opt-in, unadopted (EXPERIMENTAL, private research): like
 /// [`parse_style_tree_with_supply`] but retains exactly `font-family: sans-serif` and
 /// `font-family: "GDS Transport", arial, sans-serif` (see `pinned_family_list`) as the explicit
-/// generic SansSerif instead of refusing the whole render. Every other family value still
+/// generic `SansSerif` instead of refusing the whole render. Every other family value still
 /// refuses. Painting a tree from this entry needs
 /// [`css_text_page::paint_direct_text_blocks_family_bound`]. The other TEXT painters refuse any
 /// text or run that carries a family (`collect_inline_runs`); trees whose family sits only on
@@ -741,6 +754,12 @@ pub fn parse_basic_style_tree(
     )
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "These CSS features vary independently."
+)]
 fn parse_style_tree_in(
     bytes: &[u8],
     sheets: &[Vec<u8>],
@@ -809,15 +828,24 @@ fn parse_style_tree_in(
     let quirks = sink.quirks_mode.get();
     if std::env::var_os("KOBO_DUMP_VAR").is_some() {
         let log = dom::measure::LOG.lock().unwrap();
-        println!("ATTR_LOG len={} first={:?}", log.len(), log.iter().take(8).collect::<Vec<_>>());
-        println!("ATTR_COUNTS dropped={} merged={} inert={}", sink.dropped_attributes.get(), sink.merged_attributes_dropped.get(), sink.inert_drops.get());
+        println!(
+            "ATTR_LOG len={} first={:?}",
+            log.len(),
+            log.iter().take(8).collect::<Vec<_>>()
+        );
+        println!(
+            "ATTR_COUNTS dropped={} merged={} inert={}",
+            sink.dropped_attributes.get(),
+            sink.merged_attributes_dropped.get(),
+            sink.inert_drops.get()
+        );
     }
     let retained_attr_bytes = sink.retained_attr_bytes.get();
     let nodes = sink.into_nodes();
     // Document-level attribute BYTES, scaled per node like the custom-property budget. Evaluated
     // here because the node count is only final after parsing.
-    let attr_byte_allowance = dom::ATTR_BYTES_BASE
-        .saturating_add(dom::ATTR_BYTES_PER_NODE.saturating_mul(nodes.len()));
+    let attr_byte_allowance =
+        dom::ATTR_BYTES_BASE.saturating_add(dom::ATTR_BYTES_PER_NODE.saturating_mul(nodes.len()));
     if retained_attr_bytes > attr_byte_allowance {
         diagnostics.record(style_diagnostics::RefusalReason::DroppedAttributes);
         diagnostics.dropped_attributes = diagnostics.dropped_attributes.saturating_add(1);
@@ -1158,7 +1186,10 @@ mod mention_tests {
             "span[data-mw]{color:red} p[DATA-X=a]{} .a:not([data-y]){} p{content:attr(data-z)}",
         );
         assert!(names.contains("data-mw"));
-        assert!(names.contains("data-x"), "attribute names fold to lower case");
+        assert!(
+            names.contains("data-x"),
+            "attribute names fold to lower case"
+        );
         assert!(names.contains("data-y"), "inside :not() is still a read");
         assert!(names.contains("data-z"), "attr() in a value is a read");
         assert!(!names.contains("data-w"));

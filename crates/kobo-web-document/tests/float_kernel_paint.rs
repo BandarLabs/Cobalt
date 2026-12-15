@@ -36,9 +36,18 @@ fn pixel(list: &DisplayList, x: i32, y: i32) -> Option<Rgb> {
 /// the blue block (pixel 10,12 red). Default painters refuse; only the explicit float-kernel painter draws the float last.
 #[test]
 fn default_painters_still_refuse_float_layout() {
-    for extra in ["", ".p{height:10px}", ".p{height:59px}", ".p{height:60px}", ".p{height:300px}"] {
+    for extra in [
+        "",
+        ".p{height:10px}",
+        ".p{height:59px}",
+        ".p{height:60px}",
+        ".p{height:300px}",
+    ] {
         let t = tree(&format!("{BASE}{COLORS}{extra}"), BODY);
-        assert!(paint_backgrounds(&t, 800, 600).is_err(), "default painter drew: {extra}");
+        assert!(
+            paint_backgrounds(&t, 800, 600).is_err(),
+            "default painter drew: {extra}"
+        );
     }
 }
 
@@ -50,10 +59,26 @@ fn default_painters_still_refuse_float_layout() {
 fn explicit_float_kernel_painter_draws_float_above_overflowed_sibling_background() {
     let t = tree(&format!("{BASE}{COLORS}.p{{height:10px}}"), BODY);
     let list = paint_backgrounds_float_kernel(&t, 800, 600).expect("kernel painter");
-    assert_eq!(pixel(&list, 10, 12), Some(Rgb(255, 0, 0)), "float above blue block");
-    assert_eq!(pixel(&list, 150, 12), Some(Rgb(0, 0, 255)), "blue visible beside float");
-    assert_eq!(pixel(&list, 10, 45), Some(Rgb(255, 0, 0)), "float below the parent box");
-    assert_eq!(pixel(&list, 10, 55), Some(Rgb(0, 255, 0)), "cleared block starts at y50");
+    assert_eq!(
+        pixel(&list, 10, 12),
+        Some(Rgb(255, 0, 0)),
+        "float above blue block"
+    );
+    assert_eq!(
+        pixel(&list, 150, 12),
+        Some(Rgb(0, 0, 255)),
+        "blue visible beside float"
+    );
+    assert_eq!(
+        pixel(&list, 10, 45),
+        Some(Rgb(255, 0, 0)),
+        "float below the parent box"
+    );
+    assert_eq!(
+        pixel(&list, 10, 55),
+        Some(Rgb(0, 255, 0)),
+        "cleared block starts at y50"
+    );
     assert_eq!(pixel(&list, 150, 12), Some(Rgb(0, 0, 255)));
 }
 
@@ -67,9 +92,15 @@ fn explicit_painter_fitting_parent_and_other_shapes() {
     // the explicit entry does not admit anything outside the kernel
     for (css, body) in [
         (format!("{BASE}{COLORS}.f{{float:inline-start}}"), BODY),
-        (format!("{BASE}{COLORS}"), "<div class=p><div class=f></div></div><div class=n></div>"),
+        (
+            format!("{BASE}{COLORS}"),
+            "<div class=p><div class=f></div></div><div class=n></div>",
+        ),
     ] {
-        assert!(paint_backgrounds_float_kernel(&tree(&css, body), 800, 600).is_err(), "{css}");
+        assert!(
+            paint_backgrounds_float_kernel(&tree(&css, body), 800, 600).is_err(),
+            "{css}"
+        );
     }
     // plain page paints the same through both entries
     let plain = tree(
@@ -78,7 +109,9 @@ fn explicit_painter_fitting_parent_and_other_shapes() {
     );
     assert_eq!(
         paint_backgrounds(&plain, 800, 600).unwrap().commands(),
-        paint_backgrounds_float_kernel(&plain, 800, 600).unwrap().commands()
+        paint_backgrounds_float_kernel(&plain, 800, 600)
+            .unwrap()
+            .commands()
     );
 }
 
@@ -104,9 +137,16 @@ fn variant_b_explicit_painter_pixels() {
     assert_eq!(pixel(&list, 10, 3), Some(Rgb(255, 0, 0)), "float above n");
     assert_eq!(pixel(&list, 150, 3), Some(Rgb(0, 0, 255)), "n beside float");
     assert_eq!(pixel(&list, 10, 20), Some(Rgb(255, 0, 0)), "float above m");
-    assert_eq!(pixel(&list, 150, 20), Some(Rgb(136, 136, 0)), "m starts at y7");
+    assert_eq!(
+        pixel(&list, 150, 20),
+        Some(Rgb(136, 136, 0)),
+        "m starts at y7"
+    );
     assert_eq!(pixel(&list, 150, 40), None, "nothing below m");
-    assert!(paint_backgrounds(&t, 785, 600).is_err(), "default painter stays closed");
+    assert!(
+        paint_backgrounds(&t, 785, 600).is_err(),
+        "default painter stays closed"
+    );
 }
 
 /// Variant C: float:right (Chrome 156, floatkernel-c/ctx r1-r7, whole-image 0 diffs).
@@ -114,29 +154,65 @@ fn variant_b_explicit_painter_pixels() {
 fn variant_c_right_float_explicit_painter_pixels() {
     let t = tree(&BASE_B.replace("float:left", "float:right"), BODY_B);
     let list = paint_backgrounds_float_kernel(&t, 785, 600).expect("variant C");
-    assert_eq!(pixel(&list, 350, 3), Some(Rgb(255, 0, 0)), "right float above n");
-    assert_eq!(pixel(&list, 299, 3), Some(Rgb(0, 0, 255)), "n left of float");
-    assert_eq!(pixel(&list, 10, 3), Some(Rgb(0, 0, 255)), "left edge is n, not float");
+    assert_eq!(
+        pixel(&list, 350, 3),
+        Some(Rgb(255, 0, 0)),
+        "right float above n"
+    );
+    assert_eq!(
+        pixel(&list, 299, 3),
+        Some(Rgb(0, 0, 255)),
+        "n left of float"
+    );
+    assert_eq!(
+        pixel(&list, 10, 3),
+        Some(Rgb(0, 0, 255)),
+        "left edge is n, not float"
+    );
     assert_eq!(pixel(&list, 350, 20), Some(Rgb(255, 0, 0)), "float above m");
-    assert_eq!(pixel(&list, 10, 20), Some(Rgb(136, 136, 0)), "m under left edge");
+    assert_eq!(
+        pixel(&list, 10, 20),
+        Some(Rgb(136, 136, 0)),
+        "m under left edge"
+    );
     assert_eq!(pixel(&list, 400, 3), None, "nothing right of the parent");
-    assert!(paint_backgrounds(&t, 785, 600).is_err(), "default painter stays closed");
+    assert!(
+        paint_backgrounds(&t, 785, 600).is_err(),
+        "default painter stays closed"
+    );
     // A margin on a right float is refused by the explicit painter too.
-    let m = tree(&format!("{}.f{{margin-left:5px}}", BASE_B.replace("float:left", "float:right")), BODY_B);
+    let m = tree(
+        &format!(
+            "{}.f{{margin-left:5px}}",
+            BASE_B.replace("float:left", "float:right")
+        ),
+        BODY_B,
+    );
     assert!(paint_backgrounds_float_kernel(&m, 785, 600).is_err());
 }
 
 fn right_pixels_ok(css: &str) {
     let t = tree(css, BODY_B);
     let list = paint_backgrounds_float_kernel(&t, 785, 600).expect("right float");
-    assert_eq!(pixel(&list, 350, 3), Some(Rgb(255, 0, 0)), "float at the right edge");
-    assert_eq!(pixel(&list, 10, 3), Some(Rgb(0, 0, 255)), "n at the left edge");
-    assert!(paint_backgrounds(&t, 785, 600).is_err(), "default painter stays closed");
+    assert_eq!(
+        pixel(&list, 350, 3),
+        Some(Rgb(255, 0, 0)),
+        "float at the right edge"
+    );
+    assert_eq!(
+        pixel(&list, 10, 3),
+        Some(Rgb(0, 0, 255)),
+        "n at the left edge"
+    );
+    assert!(
+        paint_backgrounds(&t, 785, 600).is_err(),
+        "default painter stays closed"
+    );
 }
 
-/// Reviewer evidence 5:55 (Chrome 156 var-right/var-fallback-right, 0 diffs): var()
+/// Reviewer evidence 5:55 (Chrome 156 var-right/var-fallback-right, 0 diffs): `var()`
 /// reaches the same kernel through the normal cascade. Right is a global INTAKE
-/// expansion (incl. var()); only the explicit painter draws it, defaults stay closed.
+/// expansion (incl. `var()`); only the explicit painter draws it, defaults stay closed.
 #[test]
 fn variant_c_var_right_and_fallback_reach_the_kernel() {
     let plain = BASE_B.replace("float:left;", "");
@@ -148,9 +224,21 @@ fn variant_c_var_right_and_fallback_reach_the_kernel() {
 /// not blocked by float geometry. An unparsed value does NOT reset: it is refused.
 #[test]
 fn variant_c_float_none_reset_and_unparsed_value_are_not_kernels() {
-    let reset = tree(&format!("{}.f{{float:none}}", BASE_B.replace("float:left", "float:right")), BODY_B);
+    let reset = tree(
+        &format!(
+            "{}.f{{float:none}}",
+            BASE_B.replace("float:left", "float:right")
+        ),
+        BODY_B,
+    );
     assert!(paint_backgrounds(&reset, 785, 600).is_ok());
-    let bad = tree(&format!("{}.f{{float:var(--x,inline-start)}}", BASE_B.replace("float:left;", "")), BODY_B);
+    let bad = tree(
+        &format!(
+            "{}.f{{float:var(--x,inline-start)}}",
+            BASE_B.replace("float:left;", "")
+        ),
+        BODY_B,
+    );
     assert!(paint_backgrounds_float_kernel(&bad, 785, 600).is_err());
 }
 
@@ -162,18 +250,44 @@ fn variant_d_whole_px_percent_float_width() {
     let base = BASE_B.replace("width:100px", "width:50%");
     let t = tree(&base, BODY_B);
     let list = paint_backgrounds_float_kernel(&t, 785, 600).expect("50% of 400 = 200");
-    assert_eq!(pixel(&list, 199, 3), Some(Rgb(255, 0, 0)), "float covers 200px");
-    assert_eq!(pixel(&list, 200, 3), Some(Rgb(0, 0, 255)), "n visible past 200px");
-    assert!(paint_backgrounds(&t, 785, 600).is_err(), "default painter stays closed");
-    let r = tree(&base.replace("float:left", "float:right").replace("50%", "75%"), BODY_B);
+    assert_eq!(
+        pixel(&list, 199, 3),
+        Some(Rgb(255, 0, 0)),
+        "float covers 200px"
+    );
+    assert_eq!(
+        pixel(&list, 200, 3),
+        Some(Rgb(0, 0, 255)),
+        "n visible past 200px"
+    );
+    assert!(
+        paint_backgrounds(&t, 785, 600).is_err(),
+        "default painter stays closed"
+    );
+    let r = tree(
+        &base
+            .replace("float:left", "float:right")
+            .replace("50%", "75%"),
+        BODY_B,
+    );
     let list = paint_backgrounds_float_kernel(&r, 785, 600).expect("75% right");
-    assert_eq!(pixel(&list, 100, 3), Some(Rgb(255, 0, 0)), "right float starts at x100");
+    assert_eq!(
+        pixel(&list, 100, 3),
+        Some(Rgb(255, 0, 0)),
+        "right float starts at x100"
+    );
     assert_eq!(pixel(&list, 99, 3), Some(Rgb(0, 0, 255)));
     let zero = tree(&base.replace(".p{width:400px}", ".p{width:0px}"), BODY_B);
-    assert!(paint_backgrounds_float_kernel(&zero, 785, 600).is_err(), "0px parent, 50% float");
+    assert!(
+        paint_backgrounds_float_kernel(&zero, 785, 600).is_err(),
+        "0px parent, 50% float"
+    );
     for bad in ["25.001%", "66.6667%", "101%", "0%"] {
         let t = tree(&BASE_B.replace("100px", bad), BODY_B);
-        assert!(paint_backgrounds_float_kernel(&t, 785, 600).is_err(), "{bad}");
+        assert!(
+            paint_backgrounds_float_kernel(&t, 785, 600).is_err(),
+            "{bad}"
+        );
     }
 }
 
@@ -185,7 +299,18 @@ fn variant_e1_zero_height_clear_pixels() {
     let t = tree(css, body);
     let list = paint_backgrounds_float_kernel(&t, 785, 600).expect("E1");
     assert_eq!(pixel(&list, 10, 49), Some(Rgb(255, 0, 0)), "float rows");
-    assert_eq!(pixel(&list, 300, 49), Some(Rgb(204, 204, 204)), "parent holds the float: 50 tall");
-    assert_eq!(pixel(&list, 300, 50), Some(Rgb(136, 136, 0)), "next block starts at y50");
-    assert!(paint_backgrounds(&t, 785, 600).is_err(), "default painter stays closed");
+    assert_eq!(
+        pixel(&list, 300, 49),
+        Some(Rgb(204, 204, 204)),
+        "parent holds the float: 50 tall"
+    );
+    assert_eq!(
+        pixel(&list, 300, 50),
+        Some(Rgb(136, 136, 0)),
+        "next block starts at y50"
+    );
+    assert!(
+        paint_backgrounds(&t, 785, 600).is_err(),
+        "default painter stays closed"
+    );
 }

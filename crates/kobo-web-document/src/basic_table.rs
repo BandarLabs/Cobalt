@@ -36,18 +36,27 @@ impl<F: FontProvider> Painter<'_, F> {
 
     /// Capture a first line through ordinary static flow and nested tables.
     /// Flex/replaced/positioned subtrees still need their own baseline rules.
-    fn cell_baseline_stack_admitted(&self, cell:usize)->bool {
-        let mut stack=self.tree.boxes[cell].children.clone();
-        let mut visits=0;
-        while let Some(index)=stack.pop(){
-            visits+=1;
-            if visits>4096{return false;}
-            let node=&self.tree.boxes[index];
-            if node.kind==BoxKind::Table {continue;}
-            if !matches!(node.kind,BoxKind::Block|BoxKind::AnonymousBlock|BoxKind::Inline|BoxKind::Text)
-                || node.style.positioned.position!=crate::computed_style::Position::Static
-                || node.style.positioned.float!=crate::computed_style::Float::None
-                || node.style.positioned.hidden {return false;}
+    fn cell_baseline_stack_admitted(&self, cell: usize) -> bool {
+        let mut stack = self.tree.boxes[cell].children.clone();
+        let mut visits = 0;
+        while let Some(index) = stack.pop() {
+            visits += 1;
+            if visits > 4096 {
+                return false;
+            }
+            let node = &self.tree.boxes[index];
+            if node.kind == BoxKind::Table {
+                continue;
+            }
+            if !matches!(
+                node.kind,
+                BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::Inline | BoxKind::Text
+            ) || node.style.positioned.position != crate::computed_style::Position::Static
+                || node.style.positioned.float != crate::computed_style::Float::None
+                || node.style.positioned.hidden
+            {
+                return false;
+            }
             stack.extend_from_slice(&node.children);
         }
         true
@@ -110,7 +119,7 @@ impl<F: FontProvider> Painter<'_, F> {
             {
                 return Err("table-cell-content");
             }
-            children = node.children.clone();
+            children.clone_from(&node.children);
         }
         Err("table-cell-wrapper-bound")
     }
@@ -161,7 +170,11 @@ impl<F: FontProvider> Painter<'_, F> {
             match node.kind {
                 BoxKind::Inline if node.children.is_empty() => {
                     // A replaced image the painter does not draw still reserves its authored width.
-                    let width = if let Length::Px(width) = cs.width { width } else { 0 };
+                    let width = if let Length::Px(width) = cs.width {
+                        width
+                    } else {
+                        0
+                    };
                     parts.push((width, width));
                 }
                 BoxKind::Inline => parts.push(self.block_intrinsic(child, depth + 1)?),
@@ -182,8 +195,8 @@ impl<F: FontProvider> Painter<'_, F> {
                         .checked_add(cs.padding_right)
                         .and_then(|v| v.checked_add(border[1]))
                         .and_then(|v| v.checked_add(border[3]))
-                        .and_then(|v| v.checked_add(ml as u32))
-                        .and_then(|v| v.checked_add(mr as u32))
+                        .and_then(|v| v.checked_add(u32::try_from(ml).ok()?))
+                        .and_then(|v| v.checked_add(u32::try_from(mr).ok()?))
                         .ok_or("table-cell-edges")?;
                     let (mut lo, mut hi) = self.block_intrinsic(child, depth + 1)?;
                     if let Length::Px(width) = cs.width {
@@ -213,7 +226,7 @@ impl<F: FontProvider> Painter<'_, F> {
             return Err("table-measure-nesting");
         }
         let before = self.stats.clone();
-        let baseline_capture=self.cell_baseline_capture.take();
+        let baseline_capture = self.cell_baseline_capture.take();
         let visits = self.visits;
         self.table_measure_depth += 1;
         let mut widths = [0_u32; 2];
@@ -230,7 +243,7 @@ impl<F: FontProvider> Painter<'_, F> {
         }
         self.table_measure_depth -= 1;
         self.stats = before;
-        self.cell_baseline_capture=baseline_capture;
+        self.cell_baseline_capture = baseline_capture;
         self.visits = visits;
         outcome?;
         Ok((widths[0], widths[1].max(widths[0])))
@@ -382,8 +395,8 @@ impl<F: FontProvider> Painter<'_, F> {
         top: i64,
         available: u32,
         commands: &mut Vec<Command>,
-        _origin: (i64, i64),
-    ) -> Result<(i64,Option<i64>), &'static str> {
+        origin: (i64, i64),
+    ) -> Result<(i64, Option<i64>), &'static str> {
         let style = self.tree.boxes[table].style;
         if style.direction != Direction::Ltr
             || style.positioned.position != Position::Static
@@ -487,7 +500,7 @@ impl<F: FontProvider> Painter<'_, F> {
                 return Err("table-caption-without-grid");
             }
             self.table_outer_width = 0;
-            return Ok((0,None));
+            return Ok((0, None));
         };
         for row in &grid {
             let mut column = 0;
@@ -639,8 +652,8 @@ impl<F: FontProvider> Painter<'_, F> {
         let entry = commands.len();
         let mut y = top + i64::from(style.padding_top) + 2;
         let mut group_extents: Vec<(usize, i64, i64)> = Vec::new();
-        let mut first_row_baseline=None;
-        let mut alignment_fallback=false;
+        let mut first_row_baseline = None;
+        let mut alignment_fallback = false;
         for (row_number, row) in grid.iter().enumerate() {
             let row_entry = commands.len();
             let mut cell_x = grid_x + 2;
@@ -673,33 +686,36 @@ impl<F: FontProvider> Painter<'_, F> {
                     .and_then(|value| value.checked_sub(cs.padding_right))
                     .ok_or("table-cell-padding")?;
                 let mut ink = Vec::new();
-                let block_cell = matches!(
-                    self.table_inline_children(cell),
-                    Err("table-cell-content")
-                );
+                let block_cell =
+                    matches!(self.table_inline_children(cell), Err("table-cell-content"));
                 let children = if block_cell {
                     Vec::new()
                 } else {
                     self.table_inline_children(cell)?
                 };
-                let mut baseline=None;
+                let mut baseline = None;
                 let text_height = if block_cell {
                     // Measure child content without the cell's declared height or decoration.
                     // The row pass owns its background and border, even when content shifts.
-                    let outer_capture=self.cell_baseline_capture.take();
-                    let capture=self.cell_baseline_stack_admitted(cell);
-                    self.cell_baseline_capture=capture.then_some(None);
+                    let outer_capture = self.cell_baseline_capture.take();
+                    let capture = self.cell_baseline_stack_admitted(cell);
+                    self.cell_baseline_capture = capture.then_some(None);
                     self.table_stack_depth += 1;
                     let height =
-                        self.layout_block_contents(cell, cell_x, y, width, &mut ink, _origin, true);
+                        self.layout_block_contents(cell, cell_x, y, width, &mut ink, origin, true);
                     self.table_stack_depth -= 1;
-                    baseline=self.cell_baseline_capture.take().flatten().filter(|value|*value!=i64::MIN).map(|value|value-y);
-                    self.cell_baseline_capture=outer_capture;
+                    baseline = self
+                        .cell_baseline_capture
+                        .take()
+                        .flatten()
+                        .filter(|value| *value != i64::MIN)
+                        .map(|value| value - y);
+                    self.cell_baseline_capture = outer_capture;
                     height - i64::from(cs.padding_top) - i64::from(cs.padding_bottom)
                 } else if children.is_empty() {
                     0
                 } else {
-                    let measured=self.paint_text_block_metrics(
+                    let measured = self.paint_text_block_metrics(
                         cell,
                         &children,
                         cell_x + i64::from(cs.padding_left),
@@ -707,7 +723,7 @@ impl<F: FontProvider> Painter<'_, F> {
                         inner_width,
                         &mut ink,
                     )?;
-                    baseline=measured.1.map(|v|v+i64::from(cs.padding_top));
+                    baseline = measured.1.map(|v| v + i64::from(cs.padding_top));
                     measured.0
                 };
                 let natural =
@@ -739,55 +755,105 @@ impl<F: FontProvider> Painter<'_, F> {
                 // its bottom content edge. Only proven empty inline cells;
                 // unknown baseline-bearing structures keep their fallback.
                 if !block_cell && baseline.is_none() && children.is_empty() {
-                    baseline=Some(natural.max(declared).max(minimum)-i64::from(cs.padding_bottom));
+                    baseline =
+                        Some(natural.max(declared).max(minimum) - i64::from(cs.padding_bottom));
                 }
                 height = height.max(natural.max(declared).max(minimum));
-                painted_cells.push((cell, cell_x, width, ink, block_cell,natural,baseline));
+                painted_cells.push((cell, cell_x, width, ink, block_cell, natural, baseline));
                 cell_x += i64::from(width) + 2;
             }
             // Inline-content cells expose their actual first-line baseline.
-            let row_baseline=painted_cells.iter().filter_map(|(cell,_,_,_,_,_,baseline)|
-                (self.tree.boxes[*cell].style.vertical_align==crate::computed_style::VerticalAlign::Baseline).then_some(*baseline).flatten()).max();
-            if let Some(target)=row_baseline {
-                for (cell,_,_,_,_,natural,baseline) in &painted_cells {
-                    if self.tree.boxes[*cell].style.vertical_align==crate::computed_style::VerticalAlign::Baseline {
-                        if let Some(b)=baseline{height=height.max(natural+target-b);}
+            let row_baseline = painted_cells
+                .iter()
+                .filter_map(|(cell, _, _, _, _, _, baseline)| {
+                    (self.tree.boxes[*cell].style.vertical_align
+                        == crate::computed_style::VerticalAlign::Baseline)
+                        .then_some(*baseline)
+                        .flatten()
+                })
+                .max();
+            if let Some(target) = row_baseline {
+                for (cell, _, _, _, _, natural, baseline) in &painted_cells {
+                    if self.tree.boxes[*cell].style.vertical_align
+                        == crate::computed_style::VerticalAlign::Baseline
+                    {
+                        if let Some(b) = baseline {
+                            height = height.max(natural + target - b);
+                        }
                     }
                 }
             }
             // Unknown baseline-bearing structures remain a disclosed fallback.
-            if painted_cells.iter().any(|(cell,_,_,_,_,_,baseline)|{
-                let align=self.tree.boxes[*cell].style.vertical_align;
-                align==crate::computed_style::VerticalAlign::Baseline && baseline.is_none()
-            }) {alignment_fallback=true;}
-            if row_number==0 && !painted_cells.iter().any(|(cell,_,_,_,_,_,baseline)|
-                self.tree.boxes[*cell].style.vertical_align==crate::computed_style::VerticalAlign::Baseline && baseline.is_none()) {
-                first_row_baseline=row_baseline.map(|b|y+b);
+            if painted_cells.iter().any(|(cell, _, _, _, _, _, baseline)| {
+                let align = self.tree.boxes[*cell].style.vertical_align;
+                align == crate::computed_style::VerticalAlign::Baseline && baseline.is_none()
+            }) {
+                alignment_fallback = true;
+            }
+            if row_number == 0
+                && !painted_cells.iter().any(|(cell, _, _, _, _, _, baseline)| {
+                    self.tree.boxes[*cell].style.vertical_align
+                        == crate::computed_style::VerticalAlign::Baseline
+                        && baseline.is_none()
+                })
+            {
+                first_row_baseline = row_baseline.map(|b| y + b);
                 // CSS2.2: without baseline-aligned cells the row baseline is
                 // the bottom content edge of the lowest positioned cell.
-                if row_baseline.is_none() && !painted_cells.is_empty()
-                    && painted_cells.iter().all(|(cell,_,_,_,_,_,_)| {
-                        let cs=self.tree.boxes[*cell].style;
-                        cs.height==Length::Auto && cs.min_height==Length::Auto
-                    }) {
-                    first_row_baseline=painted_cells.iter().map(|(cell,_,_,_,_,natural,_)| {
-                        let cs=self.tree.boxes[*cell].style;
-                        let dy=match cs.vertical_align {
-                            crate::computed_style::VerticalAlign::Middle=>(height-natural).max(0)/2,
-                            crate::computed_style::VerticalAlign::Bottom=>(height-natural).max(0),
-                            _=>0,
-                        };
-                        y+natural+dy-i64::from(cs.padding_bottom)
-                    }).max();
+                if row_baseline.is_none()
+                    && !painted_cells.is_empty()
+                    && painted_cells.iter().all(|(cell, _, _, _, _, _, _)| {
+                        let cs = self.tree.boxes[*cell].style;
+                        cs.height == Length::Auto && cs.min_height == Length::Auto
+                    })
+                {
+                    first_row_baseline = painted_cells
+                        .iter()
+                        .map(|(cell, _, _, _, _, natural, _)| {
+                            let cs = self.tree.boxes[*cell].style;
+                            let dy = match cs.vertical_align {
+                                crate::computed_style::VerticalAlign::Middle => {
+                                    (height - natural).max(0) / 2
+                                }
+                                crate::computed_style::VerticalAlign::Bottom => {
+                                    (height - natural).max(0)
+                                }
+                                _ => 0,
+                            };
+                            y + natural + dy - i64::from(cs.padding_bottom)
+                        })
+                        .max();
                 }
             }
-            for (cell, cell_x, width, mut ink, _block_cell,natural,baseline) in painted_cells {
-                let align=self.tree.boxes[cell].style.vertical_align;
-                let dy=match align{crate::computed_style::VerticalAlign::Middle=>(height-natural).max(0)/2,crate::computed_style::VerticalAlign::Bottom=>(height-natural).max(0),crate::computed_style::VerticalAlign::Baseline=>row_baseline.zip(baseline).map_or(0,|(target,b)|(target-b).max(0)),_=>0};
-                if dy>0 {for command in &mut ink {
-                    let shift=|r:&mut crate::display_list::Rect|->Result<(),&'static str>{r.y=i32::try_from(i64::from(r.y)+dy).map_err(|_|"table-cell-vertical-overflow")?;Ok(())};
-                    match command{Command::Fill{rect,..}|Command::PushClip(rect)=>shift(rect)?,Command::BgImage{area,..}=>shift(area)?,Command::GlyphRun{bounds,layout,..}=>{shift(bounds)?;shift(layout)?;},Command::PopClip=>{}}
-                }}
+            for (cell, cell_x, width, mut ink, _block_cell, natural, baseline) in painted_cells {
+                let align = self.tree.boxes[cell].style.vertical_align;
+                let dy = match align {
+                    crate::computed_style::VerticalAlign::Middle => (height - natural).max(0) / 2,
+                    crate::computed_style::VerticalAlign::Bottom => (height - natural).max(0),
+                    crate::computed_style::VerticalAlign::Baseline => row_baseline
+                        .zip(baseline)
+                        .map_or(0, |(target, b)| (target - b).max(0)),
+                    crate::computed_style::VerticalAlign::Top => 0,
+                };
+                if dy > 0 {
+                    for command in &mut ink {
+                        let shift =
+                            |r: &mut crate::display_list::Rect| -> Result<(), &'static str> {
+                                r.y = i32::try_from(i64::from(r.y) + dy)
+                                    .map_err(|_| "table-cell-vertical-overflow")?;
+                                Ok(())
+                            };
+                        match command {
+                            Command::Fill { rect, .. } | Command::PushClip(rect) => shift(rect)?,
+                            Command::BgImage { area, .. } => shift(area)?,
+                            Command::GlyphRun { bounds, layout, .. } => {
+                                shift(bounds)?;
+                                shift(layout)?;
+                            }
+                            Command::PopClip => {}
+                        }
+                    }
+                }
                 if let Some(color) = self.tree.boxes[cell].style.used_background_color() {
                     table_fill(
                         commands,
@@ -801,12 +867,21 @@ impl<F: FontProvider> Painter<'_, F> {
                     )?;
                     self.stats.fills += 1;
                 }
-                let cs=self.tree.boxes[cell].style;
-                if cs.decor.image!=0 {
-                    commands.push(Command::BgImage{
-                        area:crate::display_list::Rect{x:i32::try_from(cell_x).map_err(|_|"table-cell-position")?,y:i32::try_from(y).map_err(|_|"table-cell-position")?,width,height:u32::try_from(height).map_err(|_|"table-cell-height")?},
-                        spec:cs.decor.bg,
-                        source:crate::display_list::Source{node:self.tree.boxes[cell].source,action:None,text_range:None},
+                let cs = self.tree.boxes[cell].style;
+                if cs.decor.image != 0 {
+                    commands.push(Command::BgImage {
+                        area: crate::display_list::Rect {
+                            x: i32::try_from(cell_x).map_err(|_| "table-cell-position")?,
+                            y: i32::try_from(y).map_err(|_| "table-cell-position")?,
+                            width,
+                            height: u32::try_from(height).map_err(|_| "table-cell-height")?,
+                        },
+                        spec: cs.decor.bg,
+                        source: crate::display_list::Source {
+                            node: self.tree.boxes[cell].source,
+                            action: None,
+                            text_range: None,
+                        },
                     });
                     self.stats.approx("background-image-placed");
                 }
@@ -881,11 +956,13 @@ impl<F: FontProvider> Painter<'_, F> {
                 self.tree.boxes[table].source,
             )?;
         }
-        if alignment_fallback{self.stats.approx("table-cell-top-align");}
+        if alignment_fallback {
+            self.stats.approx("table-cell-top-align");
+        }
         self.table_box_border(table, x, top, outer_width, y - top, commands)?;
         self.stats.blocks_painted += 1;
         self.table_outer_width = outer_width;
-        Ok((y - top + caption_height,first_row_baseline))
+        Ok((y - top + caption_height, first_row_baseline))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -957,7 +1034,11 @@ fn table_fill(
                 height: u32::try_from(height).map_err(|_| "table-height")?,
             },
             color: rgb(color),
-            source: Source { node, action: None, text_range: None,},
+            source: Source {
+                node,
+                action: None,
+                text_range: None,
+            },
         },
     );
     Ok(())

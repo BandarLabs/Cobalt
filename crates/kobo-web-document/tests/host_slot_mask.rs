@@ -45,7 +45,8 @@ fn linked_sheet_prefilter_folds_offcanvas_drawer() {
 
 #[test]
 fn prefilter_keeps_rules_for_unquoted_spaced_and_uppercase_attributes() {
-    let html = b"<html><body><div class=a1 ID = b2><span CLASS = 'c3 d4'>x</span></div></body></html>";
+    let html =
+        b"<html><body><div class=a1 ID = b2><span CLASS = 'c3 d4'>x</span></div></body></html>";
     for sel in [".a1", "#b2", ".c3", ".d4"] {
         let css = format!("{sel}{{color:red}}");
         let (_, stats) = prefilter_linked_sheet_for_basic(html, css.as_bytes(), 800);

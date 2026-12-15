@@ -279,10 +279,10 @@ pub enum Position {
     Absolute,
     /// CANDIDATE (ext entry only): all-auto offsets, no overlap-capable feature on the page.
     Relative,
-    /// CANDIDATE (FL32, ext entry only): `position:fixed`. The BoxTree conversion maps it to `Absolute` only when no ancestor is
+    /// CANDIDATE (FL32, ext entry only): `position:fixed`. The `BoxTree` conversion maps it to `Absolute` only when no ancestor is
     /// positioned (then the containing block is the initial containing block, as for fixed at scroll offset 0); otherwise refuses.
     Fixed,
-    /// CANDIDATE (FL35, ext entry only): `position:sticky`. The BoxTree conversion maps it to `Relative` (all-auto offsets) only when its
+    /// CANDIDATE (FL35, ext entry only): `position:sticky`. The `BoxTree` conversion maps it to `Relative` (all-auto offsets) only when its
     /// offsets are all auto or exactly `top:0` (a sticky box never moves at scroll offset 0 then); anything else refuses.
     Sticky,
 }
@@ -483,7 +483,7 @@ pub enum Value {
     LineHeight(Option<u32>),
     /// Unitless number in hundredths, inherited before multiplying font size.
     LineHeightNumber(u32),
-    /// CANDIDATE (ext entry only): 3-5 decimal unitless multiplier as number * 100_000, kept in its own domain so it never
+    /// CANDIDATE (ext entry only): 3-5 decimal unitless multiplier as number * `100_000`, kept in its own domain so it never
     /// aliases `LineHeightNumber` hundredths.
     LineHeightPrecise(u32),
     /// Percentage of this element's font size, computed before inheritance.
@@ -519,7 +519,7 @@ pub enum BoxSizing {
 
 /// MEASUREMENT-ONLY padding-em carrier: high bit set, low bits are ten-thousandths of an em.
 pub const PADDING_EM_FLAG: u32 = 1 << 31;
-/// Inexact em padding: never a real px value; the style tree refuses it (ComputedValue).
+/// Inexact em padding: never a real px value; the style tree refuses it (`ComputedValue`).
 /// MEASUREMENT-ONLY padding-rem carrier (bit 30): ten-thousandths of a rem, resolved by the style tree.
 /// CANDIDATE FL37 (ext only): bit 31 of a `Length::Percent` payload marks `<n>em` (ten-thousandths) on width/height until the end of
 /// the cascade resolves it against the element's own font size; an unresolved carrier makes the style tree refuse the page.
@@ -568,7 +568,14 @@ pub enum Direction {
 
 /// CSS inline bidi control. Not inherited.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UnicodeBidi { Normal, Embed, Override, Isolate, IsolateOverride, Plaintext }
+pub enum UnicodeBidi {
+    Normal,
+    Embed,
+    Override,
+    Isolate,
+    IsolateOverride,
+    Plaintext,
+}
 
 /// Direction-relative initial value is preserved for inheritance/initial.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -580,8 +587,13 @@ pub enum TextAlign {
 }
 
 /// Table-cell alignment subset. Inline vertical-align remains unmodelled.
-#[derive(Clone,Copy,Debug,Eq,PartialEq)]
-pub enum VerticalAlign { Baseline, Top, Middle, Bottom }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VerticalAlign {
+    Baseline,
+    Top,
+    Middle,
+    Bottom,
+}
 
 /// EXPERIMENTAL: the parser accepts only `none` and `underline`. `Unpainted` (candidate-local pub growth, ext entry)
 /// exists ONLY as the user-agent value of `s`/`strike`/`del` (line-through) and `abbr[title]`/`acronym[title]` (dotted
@@ -640,6 +652,10 @@ pub struct Declaration {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These CSS features vary independently."
+)]
 pub struct Computed {
     /// A mask image is present and cannot be evaluated, so this element's own background is
     /// suppressed: an unloadable mask makes the masked area transparent (CSS Masking).
@@ -672,9 +688,9 @@ pub struct Computed {
     pub direction: Direction,
     pub unicode_bidi: UnicodeBidi,
     pub text_align: TextAlign,
-    pub vertical_align:VerticalAlign,
+    pub vertical_align: VerticalAlign,
     /// Inherited. `true` only for an explicit `list-style-type: none` (no marker); `false` keeps the
-    /// default marker, which no painter models, so a list-item box stays a refused ListItem.
+    /// default marker, which no painter models, so a list-item box stays a refused `ListItem`.
     pub list_style_none: bool,
     /// CANDIDATE (ext entry only): computed `white-space: nowrap`; inherited. Admitted only for texts without a break opportunity.
     pub white_space_nowrap: bool,
@@ -762,8 +778,8 @@ impl Computed {
         font_style: FontStyle::Normal,
         line_height: None,
         line_height_number: None,
-            line_height_precise: None,
-            line_height_centipx: None,
+        line_height_precise: None,
+        line_height_centipx: None,
         background_color: None,
         background_current_color: false,
         padding_left: 0,
@@ -795,13 +811,18 @@ impl Computed {
             }
             let n = u64::from(n);
             let exact64 = u64::from(self.font_size).checked_mul(n)?.checked_mul(64)? / 100_000;
-            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss
+            )]
             let chrome64 = {
                 let pct = (n as f64 / 100_000.0 * 100.0) as f32;
                 let v = pct * self.font_size as f32;
                 ((v / 100.0) * 64.0).floor() as u64
             };
-            return (exact64 == chrome64 && exact64 % 64 == 0).then_some(u32::try_from(exact64 / 64).ok()?);
+            return (exact64 == chrome64 && exact64 % 64 == 0)
+                .then_some(u32::try_from(exact64 / 64).ok()?);
         }
         if let Some(number) = self.line_height_number {
             let product = self.font_size.checked_mul(number)?;
@@ -834,62 +855,62 @@ impl Computed {
     /// mask-image was lost after it had already reached the property match. Keep it in sync: the
     /// test `every_property_is_cascaded_or_decor` pins the union against the variant count.
     const CASCADED: [Property; 52] = [
-            Property::Display,
-            Property::Position,
-            Property::Float,
-            Property::Clear,
-            Property::Content,
-            Property::Top,
-            Property::Right,
-            Property::Bottom,
-            Property::Left,
-            Property::Color,
-            Property::Width,
-            Property::Height,
-            Property::BoxSizing,
-            Property::FlexGrow,
-            Property::FlexShrink,
-            Property::FlexBasis,
-            Property::MinWidth,
-            Property::MinHeight,
-            Property::MaxHeight,
-            Property::OverflowHidden,
-            Property::BoxShadow,
-            Property::OutlineSolid,
-            Property::OutlineWidth,
-            Property::OutlineColor,
-            Property::OutlineOffset,
-            Property::ColumnGap,
-            Property::MaxWidth,
-            Property::JustifyContent,
-            Property::AlignItems,
-            Property::MarginLeft,
-            Property::MarginRight,
-            Property::MarginTop,
-            Property::MarginBottom,
-            Property::Direction,
-            Property::UnicodeBidi,
-            Property::TextAlign,
-            Property::VerticalAlign,
-            Property::ListStyleType,
-            Property::Visibility,
-            Property::WhiteSpace,
-            Property::TextDecoration,
-            Property::FontFamily,
-            Property::FontSize,
-            Property::FontWeight,
-            Property::FontStyle,
-            Property::LineHeight,
-            Property::BackgroundColor,
-            // The cascade only considers properties named in this list; a parsed declaration for a
-            // property missing here is silently ignored, which is how mask-image was being lost
-            // after it had already reached the property match.
-            Property::MaskImage,
-            Property::PaddingLeft,
-            Property::PaddingRight,
-            Property::PaddingTop,
-            Property::PaddingBottom,
-        ];
+        Property::Display,
+        Property::Position,
+        Property::Float,
+        Property::Clear,
+        Property::Content,
+        Property::Top,
+        Property::Right,
+        Property::Bottom,
+        Property::Left,
+        Property::Color,
+        Property::Width,
+        Property::Height,
+        Property::BoxSizing,
+        Property::FlexGrow,
+        Property::FlexShrink,
+        Property::FlexBasis,
+        Property::MinWidth,
+        Property::MinHeight,
+        Property::MaxHeight,
+        Property::OverflowHidden,
+        Property::BoxShadow,
+        Property::OutlineSolid,
+        Property::OutlineWidth,
+        Property::OutlineColor,
+        Property::OutlineOffset,
+        Property::ColumnGap,
+        Property::MaxWidth,
+        Property::JustifyContent,
+        Property::AlignItems,
+        Property::MarginLeft,
+        Property::MarginRight,
+        Property::MarginTop,
+        Property::MarginBottom,
+        Property::Direction,
+        Property::UnicodeBidi,
+        Property::TextAlign,
+        Property::VerticalAlign,
+        Property::ListStyleType,
+        Property::Visibility,
+        Property::WhiteSpace,
+        Property::TextDecoration,
+        Property::FontFamily,
+        Property::FontSize,
+        Property::FontWeight,
+        Property::FontStyle,
+        Property::LineHeight,
+        Property::BackgroundColor,
+        // The cascade only considers properties named in this list; a parsed declaration for a
+        // property missing here is silently ignored, which is how mask-image was being lost
+        // after it had already reached the property match.
+        Property::MaskImage,
+        Property::PaddingLeft,
+        Property::PaddingRight,
+        Property::PaddingTop,
+        Property::PaddingBottom,
+    ];
 
     #[must_use]
     #[allow(clippy::too_many_lines)] // Per-property cascade over a bounded declaration list.
@@ -898,7 +919,10 @@ impl Computed {
         let mut computed = Self {
             mask_image: false,
             display: initial.display,
-            positioned: Positioned { hidden: parent.unwrap_or(initial).positioned.hidden, ..initial.positioned },
+            positioned: Positioned {
+                hidden: parent.unwrap_or(initial).positioned.hidden,
+                ..initial.positioned
+            },
             color: parent.unwrap_or(initial).color,
             width: initial.width,
             height: initial.height,
@@ -993,20 +1017,32 @@ impl Computed {
                 Property::MarginTop => Value::Margin(initial.margin_top),
                 Property::MarginBottom => Value::Margin(initial.margin_bottom),
                 Property::UnicodeBidi => Value::UnicodeBidi(parent.unwrap_or(initial).unicode_bidi),
-        Property::Direction => Value::Direction(parent.unwrap_or(initial).direction),
+                Property::Direction => Value::Direction(parent.unwrap_or(initial).direction),
                 Property::TextAlign => Value::TextAlign(parent.unwrap_or(initial).text_align),
                 Property::VerticalAlign => Value::VerticalAlign(initial.vertical_align),
-                Property::ListStyleType => Value::ListStyleNone(parent.unwrap_or(initial).list_style_none),
-                Property::Visibility => Value::Visibility(parent.unwrap_or(initial).positioned.hidden),
-                Property::WhiteSpace => if parent.unwrap_or(initial).white_space_pre { Value::WhiteSpacePre } else { Value::WhiteSpaceNowrap(parent.unwrap_or(initial).white_space_nowrap) },
+                Property::ListStyleType => {
+                    Value::ListStyleNone(parent.unwrap_or(initial).list_style_none)
+                }
+                Property::Visibility => {
+                    Value::Visibility(parent.unwrap_or(initial).positioned.hidden)
+                }
+                Property::WhiteSpace => {
+                    if parent.unwrap_or(initial).white_space_pre {
+                        Value::WhiteSpacePre
+                    } else {
+                        Value::WhiteSpaceNowrap(parent.unwrap_or(initial).white_space_nowrap)
+                    }
+                }
                 Property::TextDecoration => Value::TextDecoration(initial.text_decoration),
-                Property::FontFamily => Value::FontFamily(parent.unwrap_or(initial).font_family, parent.unwrap_or(initial).font_family_list),
+                Property::FontFamily => Value::FontFamily(
+                    parent.unwrap_or(initial).font_family,
+                    parent.unwrap_or(initial).font_family_list,
+                ),
                 Property::FontSize => Value::FontSize(parent.unwrap_or(initial).font_size),
                 Property::FontWeight => Value::FontWeight(parent.unwrap_or(initial).font_weight),
                 Property::FontStyle => Value::FontStyle(parent.unwrap_or(initial).font_style),
                 Property::LineHeight => parent.unwrap_or(initial).computed_line_height(),
                 Property::BackgroundColor => Value::BackgroundColor(initial.background_color),
-        Property::MaskImage => Value::MaskImage(false),
                 Property::MaskImage => Value::MaskImage(false),
                 Property::PaddingLeft => Value::Padding(initial.padding_left),
                 Property::PaddingRight => Value::Padding(initial.padding_right),
@@ -1059,22 +1095,42 @@ impl Computed {
                 Value::Color(color) if property == Property::Color => computed.color = color,
                 Value::Width(width) if property == Property::Width => computed.width = width,
                 Value::Height(height) if property == Property::Height => computed.height = height,
-                Value::FlexGrow(grow) if property == Property::FlexGrow => computed.flex_grow = grow,
-                Value::FlexShrink(v) if property == Property::FlexShrink => computed.flex_shrink = v,
+                Value::FlexGrow(grow) if property == Property::FlexGrow => {
+                    computed.flex_grow = grow;
+                }
+                Value::FlexShrink(v) if property == Property::FlexShrink => {
+                    computed.flex_shrink = v;
+                }
                 Value::FlexBasis(v) if property == Property::FlexBasis => computed.flex_basis = v,
                 Value::MinWidth(v) if property == Property::MinWidth => computed.min_width = v,
                 Value::MinHeight(v) if property == Property::MinHeight => computed.min_height = v,
-                Value::MaxHeight(v) if property == Property::MaxHeight => computed.positioned.max_height = v,
-                Value::OverflowHidden(v) if property == Property::OverflowHidden => computed.overflow_hidden = v,
+                Value::MaxHeight(v) if property == Property::MaxHeight => {
+                    computed.positioned.max_height = v;
+                }
+                Value::OverflowHidden(v) if property == Property::OverflowHidden => {
+                    computed.overflow_hidden = v;
+                }
                 Value::BoxShadow(v) if property == Property::BoxShadow => computed.box_shadow = v,
-                Value::OutlineSolid(v) if property == Property::OutlineSolid => computed.outline_solid = v,
-                Value::OutlineWidth(v) if property == Property::OutlineWidth => computed.outline_width = v,
-                Value::OutlineColor(v) if property == Property::OutlineColor => computed.outline_color = v,
-                Value::OutlineOffset(v) if property == Property::OutlineOffset => computed.outline_offset = v,
+                Value::OutlineSolid(v) if property == Property::OutlineSolid => {
+                    computed.outline_solid = v;
+                }
+                Value::OutlineWidth(v) if property == Property::OutlineWidth => {
+                    computed.outline_width = v;
+                }
+                Value::OutlineColor(v) if property == Property::OutlineColor => {
+                    computed.outline_color = v;
+                }
+                Value::OutlineOffset(v) if property == Property::OutlineOffset => {
+                    computed.outline_offset = v;
+                }
                 Value::ColumnGap(v) if property == Property::ColumnGap => computed.column_gap = v,
                 Value::MaxWidth(v) if property == Property::MaxWidth => computed.max_width = v,
-                Value::JustifyContent(v) if property == Property::JustifyContent => computed.justify_content = v,
-                Value::AlignItems(v) if property == Property::AlignItems => computed.align_items = v,
+                Value::JustifyContent(v) if property == Property::JustifyContent => {
+                    computed.justify_content = v;
+                }
+                Value::AlignItems(v) if property == Property::AlignItems => {
+                    computed.align_items = v;
+                }
                 Value::BoxSizing(sizing) if property == Property::BoxSizing => {
                     computed.box_sizing = sizing;
                 }
@@ -1090,11 +1146,15 @@ impl Computed {
                 Value::Margin(margin) if property == Property::MarginBottom => {
                     computed.margin_bottom = margin;
                 }
-                Value::VerticalAlign(align) if property==Property::VerticalAlign=>{computed.vertical_align=align;}
+                Value::VerticalAlign(align) if property == Property::VerticalAlign => {
+                    computed.vertical_align = align;
+                }
                 Value::TextAlign(align) if property == Property::TextAlign => {
                     computed.text_align = align;
                 }
-                Value::Visibility(hidden) if property == Property::Visibility => computed.positioned.hidden = hidden,
+                Value::Visibility(hidden) if property == Property::Visibility => {
+                    computed.positioned.hidden = hidden;
+                }
                 Value::ListStyleNone(none) if property == Property::ListStyleType => {
                     computed.list_style_none = none;
                 }
@@ -1109,7 +1169,9 @@ impl Computed {
                 Value::TextDecoration(d) if property == Property::TextDecoration => {
                     computed.text_decoration = d;
                 }
-                Value::UnicodeBidi(mode) if property == Property::UnicodeBidi => { computed.unicode_bidi = mode; }
+                Value::UnicodeBidi(mode) if property == Property::UnicodeBidi => {
+                    computed.unicode_bidi = mode;
+                }
                 Value::Direction(direction) if property == Property::Direction => {
                     computed.direction = direction;
                 }
@@ -1127,14 +1189,24 @@ impl Computed {
                 Value::FontSizeRem(_) if property == Property::FontSize => computed.font_size = 0,
                 // Unresolved rem width/height never reaches a real tree (rewritten or refused before the cascade);
                 // an absurd percentage keeps any downstream use refusing instead of reading 0.
-                Value::WidthRem(_) if property == Property::Width => computed.width = Length::Percent(u32::MAX),
-                Value::HeightRem(_) if property == Property::Height => computed.height = Length::Percent(u32::MAX),
+                Value::WidthRem(_) if property == Property::Width => {
+                    computed.width = Length::Percent(u32::MAX);
+                }
+                Value::HeightRem(_) if property == Property::Height => {
+                    computed.height = Length::Percent(u32::MAX);
+                }
                 // Unresolved rem min/max never reaches a real tree (rewritten or refused before the
                 // cascade); the absurd-percentage marker is NOT width-clamp-admitted (Px only) and
                 // trips the stray gates, keeping any downstream use refusing.
-                Value::MaxWidthRem(_) if property == Property::MaxWidth => computed.max_width = Length::Percent(u32::MAX),
-                Value::MinWidthRem(_) if property == Property::MinWidth => computed.min_width = Length::Percent(u32::MAX),
-                Value::MinHeightRem(_) if property == Property::MinHeight => computed.min_height = Length::Percent(u32::MAX),
+                Value::MaxWidthRem(_) if property == Property::MaxWidth => {
+                    computed.max_width = Length::Percent(u32::MAX);
+                }
+                Value::MinWidthRem(_) if property == Property::MinWidth => {
+                    computed.min_width = Length::Percent(u32::MAX);
+                }
+                Value::MinHeightRem(_) if property == Property::MinHeight => {
+                    computed.min_height = Length::Percent(u32::MAX);
+                }
                 Value::MarginRem(_) => {
                     // Unresolved rem never reaches a real tree (the style tree rewrites or refuses it);
                     // keep the inexact-em marker so downstream geometry refuses instead of using 0.
@@ -1262,7 +1334,8 @@ impl Computed {
                 // Unresolved rem carrier (the style tree resolves it before the cascade): never a px value.
                 *padding = PADDING_UNREPRESENTABLE;
             } else if *padding != PADDING_UNREPRESENTABLE && *padding & PADDING_EM_FLAG != 0 {
-                let product = u64::from(computed.font_size) * u64::from(*padding & !PADDING_EM_FLAG);
+                let product =
+                    u64::from(computed.font_size) * u64::from(*padding & !PADDING_EM_FLAG);
                 *padding = if product % 10_000 == 0 {
                     u32::try_from(product / 10_000)
                         .ok()
@@ -1289,6 +1362,10 @@ fn precedence(origin: Origin, important: bool) -> u8 {
 }
 
 #[allow(clippy::too_many_lines)] // Explicit per-property initial/inherited values and origin rollback.
+#[expect(
+    clippy::large_types_passed_by_value,
+    reason = "Keep the existing by-value computed style interface."
+)]
 fn resolve(
     value: Value,
     property: Property,
@@ -1337,7 +1414,13 @@ fn resolve(
         Property::VerticalAlign => Value::VerticalAlign(initial.vertical_align),
         Property::ListStyleType => Value::ListStyleNone(initial.list_style_none),
         Property::Visibility => Value::Visibility(initial.positioned.hidden),
-        Property::WhiteSpace => if initial.white_space_pre { Value::WhiteSpacePre } else { Value::WhiteSpaceNowrap(initial.white_space_nowrap) },
+        Property::WhiteSpace => {
+            if initial.white_space_pre {
+                Value::WhiteSpacePre
+            } else {
+                Value::WhiteSpaceNowrap(initial.white_space_nowrap)
+            }
+        }
         Property::TextDecoration => Value::TextDecoration(initial.text_decoration),
         Property::FontFamily => Value::FontFamily(initial.font_family, initial.font_family_list),
         Property::FontSize => Value::FontSize(initial.font_size),
@@ -1371,7 +1454,9 @@ fn resolve(
         Property::MinWidth => Value::MinWidth(parent.unwrap_or(initial).min_width),
         Property::MinHeight => Value::MinHeight(parent.unwrap_or(initial).min_height),
         Property::MaxHeight => Value::MaxHeight(parent.unwrap_or(initial).positioned.max_height),
-        Property::OverflowHidden => Value::OverflowHidden(parent.unwrap_or(initial).overflow_hidden),
+        Property::OverflowHidden => {
+            Value::OverflowHidden(parent.unwrap_or(initial).overflow_hidden)
+        }
         Property::BoxShadow => Value::BoxShadow(parent.unwrap_or(initial).box_shadow),
         Property::OutlineSolid => Value::OutlineSolid(parent.unwrap_or(initial).outline_solid),
         Property::OutlineWidth => Value::OutlineWidth(parent.unwrap_or(initial).outline_width),
@@ -1379,7 +1464,9 @@ fn resolve(
         Property::OutlineOffset => Value::OutlineOffset(parent.unwrap_or(initial).outline_offset),
         Property::ColumnGap => Value::ColumnGap(parent.unwrap_or(initial).column_gap),
         Property::MaxWidth => Value::MaxWidth(parent.unwrap_or(initial).max_width),
-        Property::JustifyContent => Value::JustifyContent(parent.unwrap_or(initial).justify_content),
+        Property::JustifyContent => {
+            Value::JustifyContent(parent.unwrap_or(initial).justify_content)
+        }
         Property::AlignItems => Value::AlignItems(parent.unwrap_or(initial).align_items),
         Property::MarginLeft => Value::Margin(parent.unwrap_or(initial).margin_left),
         Property::MarginRight => Value::Margin(parent.unwrap_or(initial).margin_right),
@@ -1391,9 +1478,20 @@ fn resolve(
         Property::VerticalAlign => Value::VerticalAlign(parent.unwrap_or(initial).vertical_align),
         Property::ListStyleType => Value::ListStyleNone(parent.unwrap_or(initial).list_style_none),
         Property::Visibility => Value::Visibility(parent.unwrap_or(initial).positioned.hidden),
-        Property::WhiteSpace => if parent.unwrap_or(initial).white_space_pre { Value::WhiteSpacePre } else { Value::WhiteSpaceNowrap(parent.unwrap_or(initial).white_space_nowrap) },
-        Property::TextDecoration => Value::TextDecoration(parent.unwrap_or(initial).text_decoration),
-        Property::FontFamily => Value::FontFamily(parent.unwrap_or(initial).font_family, parent.unwrap_or(initial).font_family_list),
+        Property::WhiteSpace => {
+            if parent.unwrap_or(initial).white_space_pre {
+                Value::WhiteSpacePre
+            } else {
+                Value::WhiteSpaceNowrap(parent.unwrap_or(initial).white_space_nowrap)
+            }
+        }
+        Property::TextDecoration => {
+            Value::TextDecoration(parent.unwrap_or(initial).text_decoration)
+        }
+        Property::FontFamily => Value::FontFamily(
+            parent.unwrap_or(initial).font_family,
+            parent.unwrap_or(initial).font_family_list,
+        ),
         Property::FontSize => Value::FontSize(parent.unwrap_or(initial).font_size),
         Property::FontWeight => Value::FontWeight(parent.unwrap_or(initial).font_weight),
         Property::FontStyle => Value::FontStyle(parent.unwrap_or(initial).font_style),
@@ -1490,6 +1588,12 @@ fn origin_rank(origin: Origin) -> u8 {
     }
 }
 
+/// True when a width/height still carries an unresolved em marker (inexact or overflowing product).
+#[must_use]
+pub fn length_em_unresolved(length: Length) -> bool {
+    matches!(length, Length::Percent(v) if v & LENGTH_EM_FLAG != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1506,6 +1610,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines)]
     fn display_is_not_inherited_but_color_is() {
         let parent = Computed {
             mask_image: false,
@@ -1535,13 +1640,13 @@ mod tests {
             margin_top: Margin::Px(0),
             margin_bottom: Margin::Px(0),
             direction: Direction::Ltr,
-        unicode_bidi: UnicodeBidi::Normal,
+            unicode_bidi: UnicodeBidi::Normal,
             text_align: TextAlign::Initial,
             vertical_align: VerticalAlign::Baseline,
-        list_style_none: false,
-        white_space_nowrap: false,
-        white_space_pre: false,
-        text_decoration: TextDecoration::None,
+            list_style_none: false,
+            white_space_nowrap: false,
+            white_space_pre: false,
+            text_decoration: TextDecoration::None,
             font_weight: 400,
             font_style: FontStyle::Normal,
             font_size: 16,
@@ -1589,13 +1694,13 @@ mod tests {
                 margin_top: Margin::Px(0),
                 margin_bottom: Margin::Px(0),
                 direction: Direction::Ltr,
-        unicode_bidi: UnicodeBidi::Normal,
+                unicode_bidi: UnicodeBidi::Normal,
                 text_align: TextAlign::Initial,
                 vertical_align: VerticalAlign::Baseline,
-        list_style_none: false,
-        white_space_nowrap: false,
-        white_space_pre: false,
-        text_decoration: TextDecoration::None,
+                list_style_none: false,
+                white_space_nowrap: false,
+                white_space_pre: false,
+                text_decoration: TextDecoration::None,
                 font_weight: 400,
                 font_style: FontStyle::Normal,
                 font_size: 16,
@@ -1603,8 +1708,8 @@ mod tests {
                 font_family_list: None,
                 line_height: None,
                 line_height_number: None,
-            line_height_precise: None,
-            line_height_centipx: None,
+                line_height_precise: None,
+                line_height_centipx: None,
                 background_color: None,
                 background_current_color: false,
                 padding_left: 0,
@@ -1729,17 +1834,26 @@ mod tests {
         const VARIANTS: usize = 70;
         let union = Computed::CASCADED.len() + Property::DECOR.len();
         assert_eq!(
-            union, VARIANTS,
+            union,
+            VARIANTS,
             "CASCADED ({}) + DECOR ({}) must cover every Property variant ({VARIANTS})",
             Computed::CASCADED.len(),
             Property::DECOR.len()
         );
         // No duplicates: a property listed twice would hide a missing one.
-        let mut all: Vec<Property> = Computed::CASCADED.iter().copied().chain(Property::DECOR).collect();
+        let mut all: Vec<Property> = Computed::CASCADED
+            .iter()
+            .copied()
+            .chain(Property::DECOR)
+            .collect();
         let total = all.len();
         all.sort_by_key(|p| format!("{p:?}"));
         all.dedup();
-        assert_eq!(all.len(), total, "a property appears in both CASCADED and DECOR");
+        assert_eq!(
+            all.len(),
+            total,
+            "a property appears in both CASCADED and DECOR"
+        );
     }
 
     #[test]
@@ -1753,11 +1867,19 @@ mod tests {
             source_order: 0,
         }];
         let computed = Computed::cascade(None, &rules);
-        eprintln!("CASCADE mask_image={} bg={:?}", computed.mask_image, computed.used_background_color());
-        assert!(computed.mask_image, "a MaskImage declaration must set the flag");
+        eprintln!(
+            "CASCADE mask_image={} bg={:?}",
+            computed.mask_image,
+            computed.used_background_color()
+        );
+        assert!(
+            computed.mask_image,
+            "a MaskImage declaration must set the flag"
+        );
     }
 
     #[test]
+    #[expect(clippy::too_many_lines)]
     fn css_wide_keywords_resolve_per_property() {
         let parent = Computed {
             mask_image: false,
@@ -1787,13 +1909,13 @@ mod tests {
             margin_top: Margin::Px(0),
             margin_bottom: Margin::Px(0),
             direction: Direction::Ltr,
-        unicode_bidi: UnicodeBidi::Normal,
+            unicode_bidi: UnicodeBidi::Normal,
             text_align: TextAlign::Initial,
             vertical_align: VerticalAlign::Baseline,
-        list_style_none: false,
-        white_space_nowrap: false,
-        white_space_pre: false,
-        text_decoration: TextDecoration::None,
+            list_style_none: false,
+            white_space_nowrap: false,
+            white_space_pre: false,
+            text_decoration: TextDecoration::None,
             font_weight: 400,
             font_style: FontStyle::Normal,
             font_size: 16,
@@ -1850,13 +1972,13 @@ mod tests {
                     margin_top: Margin::Px(0),
                     margin_bottom: Margin::Px(0),
                     direction: Direction::Ltr,
-        unicode_bidi: UnicodeBidi::Normal,
+                    unicode_bidi: UnicodeBidi::Normal,
                     text_align: TextAlign::Initial,
                     vertical_align: VerticalAlign::Baseline,
-        list_style_none: false,
-        white_space_nowrap: false,
-        white_space_pre: false,
-        text_decoration: TextDecoration::None,
+                    list_style_none: false,
+                    white_space_nowrap: false,
+                    white_space_pre: false,
+                    text_decoration: TextDecoration::None,
                     font_weight: 400,
                     font_style: FontStyle::Normal,
                     font_size: 16,
@@ -1864,8 +1986,8 @@ mod tests {
                     font_family_list: None,
                     line_height: None,
                     line_height_number: None,
-            line_height_precise: None,
-            line_height_centipx: None,
+                    line_height_precise: None,
+                    line_height_centipx: None,
                     background_color: None,
                     background_current_color: false,
                     padding_left: 0,
@@ -1893,10 +2015,4 @@ mod tests {
         ];
         assert_eq!(Computed::cascade(None, &rules).color, 0x22_22_22);
     }
-}
-
-/// True when a width/height still carries an unresolved em marker (inexact or overflowing product).
-#[must_use]
-pub fn length_em_unresolved(length: Length) -> bool {
-    matches!(length, Length::Percent(v) if v & LENGTH_EM_FLAG != 0)
 }

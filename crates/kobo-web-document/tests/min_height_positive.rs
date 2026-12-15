@@ -4,12 +4,20 @@
 //! output is the used-height pass; no Chrome/stored-pixel comparison. Last-child bottom margin with a min-height block is
 //! REFUSED (Chrome absorbs it when content < min and lets it escape otherwise: height-dependent, not modelled).
 use kobo_web_document::box_tree::{BoxTree, UsedHeightPass, VerticalPass};
-use kobo_web_document::{parse_style_tree, parse_style_tree_with_inline_sheets_and_selectors, Limits, SupplyBudget};
+use kobo_web_document::{
+    parse_style_tree, parse_style_tree_with_inline_sheets_and_selectors, Limits, SupplyBudget,
+};
 fn ext(body: &str) -> kobo_web_document::style_tree::StyleTree {
     let h = format!("<!doctype html><style>body{{margin:0}}div,section,article,aside,nav{{margin:0;padding:0}}</style><div>{body}</div>");
-    parse_style_tree_with_inline_sheets_and_selectors(h.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL)
+    parse_style_tree_with_inline_sheets_and_selectors(
+        h.as_bytes(),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+    )
 }
-/// (tag, content_y relative to the first div's content top, height) for the four handle tags, from the engine.
+/// (tag, `content_y` relative to the first div's content top, height) for the four handle tags, from the engine.
 fn geom(body: &str) -> Option<Vec<(String, i64, u32)>> {
     let t = ext(body);
     if t.unsupported {
@@ -24,11 +32,17 @@ fn geom(body: &str) -> Option<Vec<(String, i64, u32)>> {
     if h.unsupported || v.unsupported {
         return None;
     }
-    let root = bt.boxes.iter().position(|b| b.source.is_some_and(|s| t.nodes[s].tag == "div"))?;
+    let root = bt
+        .boxes
+        .iter()
+        .position(|b| b.source.is_some_and(|s| t.nodes[s].tag == "div"))?;
     let base = v.content_y[root]?;
     let mut out = vec![];
     for (i, b) in bt.boxes.iter().enumerate() {
-        let tag = b.source.map(|s| t.nodes[s].tag.to_string()).unwrap_or_default();
+        let tag = b
+            .source
+            .map(|s| t.nodes[s].tag.to_string())
+            .unwrap_or_default();
         if matches!(tag.as_str(), "section" | "article" | "aside" | "nav") && b.text.is_none() {
             out.push((tag, v.content_y[i]? - base, h.heights[i]?));
         }
@@ -36,7 +50,9 @@ fn geom(body: &str) -> Option<Vec<(String, i64, u32)>> {
     Some(out)
 }
 fn g(v: &[(&str, i64, u32)]) -> Vec<(String, i64, u32)> {
-    v.iter().map(|(t, y, h)| ((*t).to_owned(), *y, *h)).collect()
+    v.iter()
+        .map(|(t, y, h)| ((*t).to_owned(), *y, *h))
+        .collect()
 }
 #[test]
 fn positive_min_height_matches_chrome_fixture_numbers() {
@@ -91,5 +107,8 @@ fn inadmissible_positions_refuse() {
         }
     }
     let h = "<!doctype html><style>div{min-height:10px}</style><div>t</div>";
-    assert!(parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT).unsupported, "default entry refuses");
+    assert!(
+        parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT).unsupported,
+        "default entry refuses"
+    );
 }

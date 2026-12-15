@@ -10,12 +10,12 @@
 //! container still stacks. No Chrome cross-check on this box: geometry is
 //! pinned directly.
 use kobo_web_document::{
-    Limits, SupplyBudget,
-    basic_page::{PartialStats, normalize_for_basic, paint_basic_page},
+    basic_page::{normalize_for_basic, paint_basic_page, PartialStats},
     box_tree::BoxTree,
     css_text_page::FontProvider,
     display_list::{Command, Rect, Rgb},
     inline_lines::GlyphBitmap,
+    Limits, SupplyBudget,
 };
 
 struct Face;
@@ -57,7 +57,7 @@ fn paint(body: &str) -> (Vec<Command>, PartialStats, i64) {
 }
 
 fn fills(commands: &[Command], color: u32) -> Vec<Rect> {
-    let [r, g, b] = [(color >> 16) as u8, (color >> 8) as u8, color as u8];
+    let [_, r, g, b] = color.to_be_bytes();
     commands
         .iter()
         .filter_map(|command| match command {
@@ -109,14 +109,22 @@ fn nested_rows_share_one_line() {
         "{:?}",
         stats.approximations
     );
-    let label = fills(&commands, 0x111111);
-    let logo = fills(&commands, 0x222222);
-    let form = fills(&commands, 0x333333);
+    let label = fills(&commands, 0x0011_1111);
+    let logo = fills(&commands, 0x0022_2222);
+    let form = fills(&commands, 0x0033_3333);
     assert_eq!(label.len(), 1, "{label:?}");
     assert_eq!(logo.len(), 1, "{logo:?}");
     assert_eq!(form.len(), 1, "{form:?}");
-    assert_eq!((label[0].x, label[0].y), (0, 0), "the label starts the line");
-    assert_eq!((logo[0].x, logo[0].y), (40, 0), "the logo slot follows the 40px label");
+    assert_eq!(
+        (label[0].x, label[0].y),
+        (0, 0),
+        "the label starts the line"
+    );
+    assert_eq!(
+        (logo[0].x, logo[0].y),
+        (40, 0),
+        "the logo slot follows the 40px label"
+    );
     // What this case is about is that every item paints on ONE line, in order, with no gap and no
     // stacking, so the assertion is the invariant rather than a text-metric constant. Chrome 156 on
     // this exact fixture, body margin 0, 600 wide, default font: label 40x40 at 0, logo 28 wide at
@@ -144,8 +152,8 @@ fn whitespace_children_take_no_slot() {
         "{:?}",
         stats.approximations
     );
-    let a = fills(&commands, 0x99ccff);
-    let b = fills(&commands, 0xffcc99);
+    let a = fills(&commands, 0x0099_ccff);
+    let b = fills(&commands, 0x00ff_cc99);
     assert_eq!(a.len(), 1, "{a:?}");
     assert_eq!(b.len(), 1, "{b:?}");
     assert_eq!((a[0].x, a[0].y, a[0].width), (0, 0, 100));
@@ -176,7 +184,7 @@ fn pure_inline_child_measured_by_content() {
     // own text model for 4 characters at 8px each. The layout claim is the adjacency - the sibling
     // starts exactly where the inline child ends - and the difference is the text metric, not the
     // row. The old expectation of 40 was that same model plus a slack the row no longer adds.
-    let b = fills(&commands, 0xffcc99);
+    let b = fills(&commands, 0x00ff_cc99);
     assert_eq!(b.len(), 1, "{b:?}");
     assert_eq!((b[0].x, b[0].y), (32, 0));
 }
@@ -257,14 +265,14 @@ fn unshrinkable_nested_overflow_spills_like_chrome() {
         "nothing stacks: {:?}",
         stats.approximations
     );
-    let item = fills(&commands, 0x111111);
+    let item = fills(&commands, 0x0011_1111);
     assert_eq!(item.len(), 1, "{item:?}");
     assert_eq!((item[0].x, item[0].y), (0, 0));
     assert!(
         item[0].width > 120,
         "the unshrinkable item keeps its content width past the container: {item:?}"
     );
-    let sibling = fills(&commands, 0xeeeeee);
+    let sibling = fills(&commands, 0x00ee_eeee);
     assert!(
         sibling.is_empty(),
         "the 50px sibling shrinks to nothing, as Chrome paints it: {sibling:?}"
@@ -294,7 +302,7 @@ fn decorated_empty_item_paints() {
         "{:?}",
         stats.approximations
     );
-    let bar = fills(&commands, 0x112233);
+    let bar = fills(&commands, 0x0011_2233);
     assert_eq!(bar.len(), 1, "{bar:?}");
     assert_eq!(bar[0].height, 2, "{bar:?}");
     assert!(bar[0].width > 0, "{bar:?}");
@@ -311,7 +319,12 @@ fn growing_inline_child_takes_share() {
     // The growing inline item is handled exactly now, so the `flex-row-inline-grow` approximation
     // this case used to require is gone and asserting it would be asserting a crutch that is not
     // there any more.
-    assert_eq!(stats.approximations.get("flex-row-inline-grow"), None, "{:?}", stats.approximations);
+    assert_eq!(
+        stats.approximations.get("flex-row-inline-grow"),
+        None,
+        "{:?}",
+        stats.approximations
+    );
     // Chrome 156 on this fixture at this test's own width (tools/chrome-probe.mjs, 800 wide, body
     // margin 0): the h1 takes flex:1 from x=100 to x=800, a 700px share, and its centred 16px "Title"
     // starts around x=431. The engine starts at 430. The bound below accepts that and rejects the
@@ -345,10 +358,10 @@ fn stretch_extends_item_backgrounds() {
         "{:?}",
         stats.approximations
     );
-    let stretched = fills(&commands, 0xabcdef);
+    let stretched = fills(&commands, 0x00ab_cdef);
     assert_eq!(stretched.len(), 1, "{stretched:?}");
     assert_eq!(stretched[0].height, 40, "{stretched:?}");
-    let definite = fills(&commands, 0xfedcba);
+    let definite = fills(&commands, 0x00fe_dcba);
     assert_eq!(definite.len(), 1, "{definite:?}");
     assert_eq!(definite[0].height, 20, "{definite:?}");
 }
@@ -366,14 +379,14 @@ fn center_shifts_items_vertically() {
         "{:?}",
         stats.approximations
     );
-    let centered = fills(&commands, 0xabcdef);
+    let centered = fills(&commands, 0x00ab_cdef);
     assert_eq!(centered.len(), 1, "{centered:?}");
     assert_eq!(centered[0].y, 15, "{centered:?}");
 }
 
 /// Alignment measurement stays bounded at any nesting depth: each box
 /// is measured at most once per width (cache) and rows deeper than
-/// MAX_FLEX_MEASURE_DEPTH skip measurement entirely (counted), so
+/// `MAX_FLEX_MEASURE_DEPTH` skip measurement entirely (counted), so
 /// depth-12 nesting neither truncates the page nor multiplies work.
 #[test]
 fn deeply_nested_rows_stay_bounded() {
@@ -395,7 +408,7 @@ fn deeply_nested_rows_stay_bounded() {
         "{:?}",
         stats.approximations
     );
-    let bar = fills(&commands, 0x112233);
+    let bar = fills(&commands, 0x0011_2233);
     assert_eq!(bar.len(), 1, "{bar:?}");
     assert_eq!((bar[0].width, bar[0].height), (10, 10), "{bar:?}");
 }

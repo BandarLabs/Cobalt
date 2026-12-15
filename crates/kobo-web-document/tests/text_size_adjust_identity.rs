@@ -1,18 +1,29 @@
 //! PRIVATE, unadopted candidate: `text-size-adjust: 100%|none` accepted as an identity declaration
 //! ONLY by the extended-CSS opt-in entry. Whole computed style must equal the page without it.
 use kobo_web_document::{
-    parse_style_tree, parse_style_tree_with_inline_sheets_and_selectors, parse_style_tree_with_media,
-    parse_style_tree_with_pinned_font_family, Limits, MediaContext, SupplyBudget,
+    parse_style_tree, parse_style_tree_with_inline_sheets_and_selectors,
+    parse_style_tree_with_media, parse_style_tree_with_pinned_font_family, Limits, MediaContext,
+    SupplyBudget,
 };
 
 fn page(css: &str) -> String {
     format!("<!doctype html><style>{css}</style><div class=a><p>x</p></div>")
 }
 fn ext(css: &str) -> kobo_web_document::style_tree::StyleTree {
-    parse_style_tree_with_inline_sheets_and_selectors(page(css).as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL)
+    parse_style_tree_with_inline_sheets_and_selectors(
+        page(css).as_bytes(),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+    )
 }
 fn dump(t: &kobo_web_document::style_tree::StyleTree) -> String {
-    t.nodes.iter().map(|n| format!("{}:{:?}", n.tag, n.style)).collect::<Vec<_>>().join("|")
+    t.nodes
+        .iter()
+        .map(|n| format!("{}:{:?}", n.tag, n.style))
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 #[test]
@@ -53,15 +64,35 @@ fn other_values_and_spellings_stay_refused() {
 fn other_entries_keep_refusing() {
     let h = page(".a{text-size-adjust:100%}");
     assert!(parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT).unsupported);
-    assert!(parse_style_tree_with_pinned_font_family(h.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL).unsupported);
-    assert!(parse_style_tree_with_media(h.as_bytes(), &[], &Limits::DEFAULT, MediaContext::new(785).unwrap()).unsupported);
+    assert!(
+        parse_style_tree_with_pinned_font_family(
+            h.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            SupplyBudget::CANONICAL
+        )
+        .unsupported
+    );
+    assert!(
+        parse_style_tree_with_media(
+            h.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            MediaContext::new(785).unwrap()
+        )
+        .unsupported
+    );
 }
 
 #[test]
 fn cascade_paths_conflict_inheritance_var() {
     // Inheritance/ancestor placement: identity on an ancestor changes nothing for descendants.
     let base = ext(".a{margin:3px}");
-    assert_eq!(dump(&ext("body{text-size-adjust:none}.a{margin:3px}")), dump(&base));
+    assert_eq!(
+        dump(&ext("body{text-size-adjust:none}.a{margin:3px}")),
+        dump(&base)
+    );
     // Conflict: an identity value followed (or preceded) by a refused value still refuses; the
     // identity does not mask the later/earlier `auto` in the same rule or across rules.
     assert!(ext(".a{text-size-adjust:100%;text-size-adjust:auto}").unsupported);
@@ -78,8 +109,15 @@ fn cascade_paths_conflict_inheritance_var() {
     assert!(ext("html{--t:auto}.a{text-size-adjust:var(--t)}").unsupported);
     assert!(ext(".a{text-size-adjust:var(--missing)}").unsupported);
     // Inline style attribute path.
-    let inline = |v: &str| parse_style_tree_with_inline_sheets_and_selectors(
-        format!("<!doctype html><p style='text-size-adjust:{v}'>x</p>").as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL);
+    let inline = |v: &str| {
+        parse_style_tree_with_inline_sheets_and_selectors(
+            format!("<!doctype html><p style='text-size-adjust:{v}'>x</p>").as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            SupplyBudget::CANONICAL,
+        )
+    };
     assert!(!inline("100%").unsupported);
     assert!(inline("auto").unsupported);
 }

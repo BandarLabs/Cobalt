@@ -10,7 +10,7 @@
 //! about its available faces and are not verified here. Face identity is bound by hashes (regular and bold) between
 //! catalog and provider; the FL48 odd-leading proof is per attested face/version and is NOT inherited: a provider
 //! returning `normal_line_gap == None` for a resolved face keeps odd explicit leading refused. `covers` replaces only the
-//! has_glyph check; style/weight/ASCII/whitespace gates run before it. Existing entries are untouched; `FontProvider::face_catalog()==None` never reaches this module.
+//! `has_glyph` check; style/weight/ASCII/whitespace gates run before it. Existing entries are untouched; `FontProvider::face_catalog()==None` never reaches this module.
 use crate::box_tree::{BoxKind, BoxTree};
 use crate::computed_style::FontStyle;
 use crate::css_text_page::{paint_direct_text_blocks, FontProvider, NormalLineMetrics, PageError};
@@ -107,6 +107,8 @@ fn probe(ch: char) -> Option<char> {
 
 /// Select the single family for the whole page and return it with the family-less twin (same guards as the
 /// family-bound twin: normal style, weight 400|700, ASCII/whitespace only, per-char provider coverage).
+/// # Errors
+/// Returns a refusal if the tree cannot use one supported family for all text.
 pub fn select_uniform_family(
     tree: &BoxTree,
     views: &FamilyView,
@@ -128,7 +130,10 @@ pub fn select_uniform_family(
         let key = st.font_family_list.ok_or(PageRefusal::MissingKey)?;
         let list = views.get(key).ok_or(PageRefusal::ForeignKey)?;
         // The strut belongs to the containing box: its list must be the same one the text inherited.
-        let parent_ok = node.parent.and_then(|p| tree.boxes.get(p)).is_some_and(|p| p.style.font_family_list == Some(key));
+        let parent_ok = node
+            .parent
+            .and_then(|p| tree.boxes.get(p))
+            .is_some_and(|p| p.style.font_family_list == Some(key));
         if !parent_ok {
             return Err(PageRefusal::ParentMismatch);
         }
@@ -151,9 +156,13 @@ pub fn select_uniform_family(
     }
     let id = chosen.ok_or(PageRefusal::NoText)?;
     // Identity agreement: the provider handed to the painter must be the face the catalog describes.
-    let (reg, bold_h) = catalog.face_hashes(id).ok_or(PageRefusal::FaceDisagreement)?;
+    let (reg, bold_h) = catalog
+        .face_hashes(id)
+        .ok_or(PageRefusal::FaceDisagreement)?;
     let face = catalog.face(id).ok_or(PageRefusal::FaceDisagreement)?;
-    if face.face_sha256_hex().as_deref() != Some(reg.as_str()) || face.bold_face_sha256_hex().as_deref() != Some(bold_h.as_str()) {
+    if face.face_sha256_hex().as_deref() != Some(reg.as_str())
+        || face.bold_face_sha256_hex().as_deref() != Some(bold_h.as_str())
+    {
         return Err(PageRefusal::FaceDisagreement);
     }
     for node in tree.boxes.iter().filter(|n| n.kind == BoxKind::Text) {
@@ -183,7 +192,8 @@ pub fn paint_uniform_family_page(
     viewport_height: u32,
     catalog: &dyn FamilyFaces,
 ) -> Result<DisplayList, PageError> {
-    let (id, twin) = select_uniform_family(tree, views, catalog).map_err(|_| PageError::Unsupported)?;
+    let (id, twin) =
+        select_uniform_family(tree, views, catalog).map_err(|_| PageError::Unsupported)?;
     let face = catalog.face(id).ok_or(PageError::Unsupported)?;
     paint_direct_text_blocks(&twin, viewport_width, viewport_height, &DynFace(face))
 }

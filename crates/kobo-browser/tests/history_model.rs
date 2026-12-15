@@ -206,6 +206,9 @@ fn history_capacity_and_branch_replacement_match_the_model() {
 
 /// Shared with the isolated proptest package. Each action compares actual
 /// effects and state against this test-only model, without a runtime hook.
+///
+/// # Panics
+/// Panics if a navigation step diverges from the reference model.
 pub fn check_trace(actions: &[usize]) {
     let urls = urls();
     let mut history = History::new();

@@ -4,7 +4,7 @@
 //! 2026-11-09 design review, corrections D1-D3 + CV1-6): candidate subsetting
 //! must be observationally identical to the flat scan (same matched set, same
 //! source-order test sequence, same cap trip points); the ONLY intended delta
-//! is fewer charged match_work units in the ext entry. Default entry never
+//! is fewer charged `match_work` units in the ext entry. Default entry never
 //! builds or consults the index.
 use kobo_web_document::{
     parse_style_tree, parse_style_tree_with_inline_sheets_and_selectors as ext,
@@ -30,7 +30,7 @@ fn color_of(t: &StyleTree, tag: &str) -> u32 {
 #[test]
 fn duplicate_class_tokens_single_charge() {
     let t = parse("<style>.a{color:rgb(1,2,3)}</style><p class=\"a a\">x</p>");
-    assert_eq!(color_of(&t, "p"), 0x010203);
+    assert_eq!(color_of(&t, "p"), 0x0001_0203);
     assert_eq!(t.diagnostics.match_attempts, 1);
     assert!(!t.truncated);
 }
@@ -42,7 +42,7 @@ fn svg_camelcase_tag_key_folds() {
     let t = parse(
         "<style>lineargradient{color:rgb(4,5,6)}</style><svg><linearGradient id=g></linearGradient></svg>",
     );
-    assert_eq!(color_of(&t, "linearGradient"), 0x040506);
+    assert_eq!(color_of(&t, "linearGradient"), 0x0004_0506);
 }
 
 // D2/CV1+CV2: attribute names compare ASCII case-insensitively ALWAYS (also
@@ -55,7 +55,7 @@ fn attr_key_fold_and_missing_attr_ops() {
         "<style>[viewbox]{color:rgb(7,8,9)}[data-z$=\"\"]{color:rgb(9,9,9)}[data-z*=\"\"]{color:rgb(8,8,8)}[data-z^=\"\"]{color:rgb(7,7,7)}</style>\
          <svg viewBox=\"0 0 1 1\"></svg><p>a</p><q data-z=\"\">b</q>",
     );
-    assert_eq!(color_of(&t, "svg"), 0x070809);
+    assert_eq!(color_of(&t, "svg"), 0x0007_0809);
     // p has no data-z: never a candidate for the three data-z rules.
     assert_eq!(color_of(&t, "p"), 0);
     // q HAS data-z (empty value): candidate, but every empty-`want` op is false.
@@ -73,7 +73,7 @@ fn quirks_document_class_stays_case_sensitive() {
     assert!(t.quirks, "no doctype should land in quirks mode");
     let mut it = t.nodes.iter().filter(|n| n.tag == "p");
     assert_eq!(it.next().unwrap().style.color, 0);
-    assert_eq!(it.next().unwrap().style.color, 0x010203);
+    assert_eq!(it.next().unwrap().style.color, 0x0001_0203);
 }
 
 // Cap order: 300 single-declaration rules all matching one element exceed
@@ -146,7 +146,7 @@ fn default_entry_unchanged() {
     // Base grammar supports .a; duplicate tokens do not change the result.
     assert_eq!(
         t.nodes.iter().find(|n| n.tag == "p").unwrap().style.color,
-        0x010203
+        0x0001_0203
     );
     assert!(!t.truncated);
 }
@@ -199,7 +199,7 @@ fn base_grammar_unicode_ws_class_matches() {
     );
     assert_eq!(
         t.nodes.iter().find(|n| n.tag == "p").unwrap().style.color,
-        0x010203
+        0x0001_0203
     );
     assert!(!t.truncated);
 }

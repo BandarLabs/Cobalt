@@ -182,7 +182,7 @@ mod unicode_storage_regression {
             let raw = format!("https://library-storage.invalid/{}", "é".repeat(count));
             assert!(raw.len() <= 1000);
             stored.push(b'B');
-            stored.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            stored.extend_from_slice(&u32::try_from(raw.len()).unwrap().to_le_bytes());
             stored.extend_from_slice(&0u32.to_le_bytes());
             stored.extend_from_slice(raw.as_bytes());
         }

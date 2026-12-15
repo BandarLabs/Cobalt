@@ -19,7 +19,13 @@ impl FontProvider for Face {
         Some(15)
     }
     fn raster(&self, _: char, _: u32, _: bool) -> Option<GlyphBitmap> {
-        Some(GlyphBitmap { left: 0, top: -1, width: 1, height: 1, coverage: vec![255] })
+        Some(GlyphBitmap {
+            left: 0,
+            top: -1,
+            width: 1,
+            height: 1,
+            coverage: vec![255],
+        })
     }
 }
 /// Every char advances `units` (1/1024 px).
@@ -32,12 +38,19 @@ impl RunShaper for Uniform {
         Some(
             text.chars()
                 .enumerate()
-                .map(|(i, _)| ShapedCluster { first_char: i as u32, char_len: 1, units: self.0 })
+                .map(|(i, _)| ShapedCluster {
+                    first_char: u32::try_from(i).unwrap(),
+                    char_len: 1,
+                    units: self.0,
+                })
                 .collect(),
         )
     }
 }
-const FIT: FitRule = FitRule { unit: 1024, slack: 0 };
+const FIT: FitRule = FitRule {
+    unit: 1024,
+    slack: 0,
+};
 fn page(style: &str, body: &str) -> BoxTree {
     BoxTree::from_style(&parse_style_tree(
         format!("<!doctype html><style>html,body,p,div{{margin:0}}p{{width:100px;line-height:20px;{style}}}</style>{body}<div style='width:10px;height:10px;background:blue'></div>").as_bytes(),
@@ -49,7 +62,10 @@ const TEXT: &str = "<p>the quick brown fox jumps over the lazy dog again and aga
 type R = Result<Vec<Command>, kobo_web_document::css_text_page::PageError>;
 fn both_r(t: &BoxTree, units: u32, ok: bool) -> (R, R) {
     let s = Uniform(units, ok);
-    let sh = TextShaping { shaper: &s, fit: FIT };
+    let sh = TextShaping {
+        shaper: &s,
+        fit: FIT,
+    };
     (
         paint_direct_text_blocks(t, 100, 200, &Face).map(|d| d.commands().to_vec()),
         paint_direct_text_blocks_shaped(t, 100, 200, &Face, &sh).map(|d| d.commands().to_vec()),
@@ -82,12 +98,19 @@ fn non_left_alignment_is_whole_page_legacy() {
 struct Selective;
 impl RunShaper for Selective {
     fn shape_run(&self, text: &str, s: u32, b: bool) -> Option<Vec<ShapedCluster>> {
-        if text.contains("lait") { None } else { Uniform(7168, true).shape_run(text, s, b) }
+        if text.contains("lait") {
+            None
+        } else {
+            Uniform(7168, true).shape_run(text, s, b)
+        }
     }
 }
 #[test]
 fn one_ineligible_block_makes_whole_page_legacy() {
-    let sh = TextShaping { shaper: &Selective, fit: FIT };
+    let sh = TextShaping {
+        shaper: &Selective,
+        fit: FIT,
+    };
     let t = page("", &format!("{TEXT}<p>cafe au lait is ineligible here</p>"));
     let legacy = paint_direct_text_blocks(&t, 100, 300, &Face).unwrap();
     let shaped = paint_direct_text_blocks_shaped(&t, 100, 300, &Face, &sh).unwrap();
@@ -115,12 +138,21 @@ fn cumulative_x_is_rounded_once_not_summed_pre_rounded() {
     // 5.4px per glyph: pre-rounded sum would give 5k, cumulative gives round(5.4k).
     let t = page("width:400px", "<p>aaaaaaaaaa</p>");
     let s = Uniform(5530, true); // 5.400390625 px
-    let sh = TextShaping { shaper: &s, fit: FIT };
+    let sh = TextShaping {
+        shaper: &s,
+        fit: FIT,
+    };
     let dl = paint_direct_text_blocks_shaped(&t, 400, 100, &Face, &sh).unwrap();
     let xs: Vec<u32> = dl
         .commands()
         .iter()
-        .filter_map(|c| if let Command::GlyphRun { layout, .. } = c { Some(layout.x as u32) } else { None })
+        .filter_map(|c| {
+            if let Command::GlyphRun { layout, .. } = c {
+                Some(u32::try_from(layout.x).unwrap())
+            } else {
+                None
+            }
+        })
         .collect();
     let want: Vec<u32> = (0..10_u32).map(|k| (k * 5530 + 512) / 1024).collect();
     assert_eq!(xs, want);
@@ -135,7 +167,10 @@ fn eligible_shaped_pages_are_never_silently_legacy() {
             let body = format!("<p>{}</p>", "ab cd ".repeat(n));
             let t = page("", &body);
             let s = Uniform(units, true);
-            let sh = TextShaping { shaper: &s, fit: FIT };
+            let sh = TextShaping {
+                shaper: &s,
+                fit: FIT,
+            };
             let shaped = paint_direct_text_blocks_shaped(&t, 100, 4000, &Face, &sh).unwrap();
             let legacy = paint_direct_text_blocks(&t, 100, 4000, &Face).unwrap();
             if units != 5120 && n > 7 {

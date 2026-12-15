@@ -57,7 +57,11 @@ fn the_url() -> Url {
     Url::parse("http://b").unwrap()
 }
 fn entry(url: &Url) -> Entry {
-    Entry { url: url.clone(), page: kani::any(), place: kani::any() }
+    Entry {
+        url: url.clone(),
+        page: kani::any(),
+        place: kani::any(),
+    }
 }
 /// Any two-entry history with an in-range cursor.
 fn history2_at(url: &Url, current: usize) -> History {
@@ -125,7 +129,11 @@ fn populated_return_to_is_ignored_out_of_range() {
     let to: usize = kani::any();
     h.return_to(to);
     assert!(well_formed(&h));
-    if to < 2 { assert_eq!(h.current, to); } else { assert_eq!(h.current, before); }
+    if to < 2 {
+        assert_eq!(h.current, to);
+    } else {
+        assert_eq!(h.current, before);
+    }
 }
 
 #[kani::proof]
@@ -176,7 +184,9 @@ fn navigate_check(cur: usize) {
 #[kani::stub(kobo_web_document::url::Url::same_document, stub_same_document)]
 #[kani::stub(<Url as PartialEq>::eq, stub_url_eq)]
 #[kani::unwind(10)]
-fn populated_navigate_cursor0() { navigate_check(0); }
+fn populated_navigate_cursor0() {
+    navigate_check(0);
+}
 #[kani::proof]
 #[kani::stub(kobo_web_document::url::clean, stub_clean)]
 #[kani::stub(kobo_web_document::url::parse_authority, stub_authority)]
@@ -185,4 +195,6 @@ fn populated_navigate_cursor0() { navigate_check(0); }
 #[kani::stub(kobo_web_document::url::Url::same_document, stub_same_document)]
 #[kani::stub(<Url as PartialEq>::eq, stub_url_eq)]
 #[kani::unwind(10)]
-fn populated_navigate_cursor1() { navigate_check(1); }
+fn populated_navigate_cursor1() {
+    navigate_check(1);
+}

@@ -13,6 +13,10 @@ pub(crate) fn opposite_only(widths: [u32; 4]) -> bool {
     !((nz(0) && nz(1)) || (nz(1) && nz(2)) || (nz(2) && nz(3)) || (nz(3) && nz(0)))
 }
 
+#[expect(
+    clippy::large_types_passed_by_value,
+    reason = "Keep the existing by-value computed style interface."
+)]
 pub(crate) fn supported(style: Computed, ext: bool) -> bool {
     let widths = style.decor.used_border();
     let nonzero = widths.iter().filter(|&&width| width > 0).count();
@@ -67,6 +71,11 @@ pub(crate) fn supported(style: Computed, ext: bool) -> bool {
 /// `content` is proven content geometry. padding_* already includes borders.
 /// The outer ring is partitioned into nonoverlapping strips of one colour;
 /// unequal widths and zero-width sides are exact, with no double painting.
+#[expect(
+    clippy::large_types_passed_by_value,
+    clippy::too_many_lines,
+    reason = "Keep the existing by-value computed style interface."
+)]
 pub(crate) fn paint(
     list: &mut DisplayList,
     content: Rect,
@@ -110,8 +119,7 @@ pub(crate) fn paint(
         .ok_or(Error::InvalidSurface)?;
     if ext && widths.iter().filter(|&&w| w > 0).count() == 2 && opposite_only(widths) {
         // FL45: opposite pair, each side alone with its own style and colour.
-        for side in 0..4 {
-            let thickness = widths[side];
+        for (side, &thickness) in widths.iter().enumerate() {
             if thickness == 0 {
                 continue;
             }
@@ -120,14 +128,28 @@ pub(crate) fn paint(
                 BorderColor::CurrentColor => style.color,
                 BorderColor::Opaque(rgb) => rgb,
             };
-            let rgb = Rgb(u8::try_from((c >> 16) & 255).unwrap_or(0), u8::try_from((c >> 8) & 255).unwrap_or(0), u8::try_from(c & 255).unwrap_or(0));
+            let rgb = Rgb(
+                u8::try_from((c >> 16) & 255).unwrap_or(0),
+                u8::try_from((c >> 8) & 255).unwrap_or(0),
+                u8::try_from(c & 255).unwrap_or(0),
+            );
             let kind = style.decor.border_style[side];
             if kind == BorderStyle::Solid {
                 let (rx, ry, rw, rh) = match side {
                     0 => (x, y, width, thickness),
-                    2 => (x, y + i64::from(height) - i64::from(thickness), width, thickness),
+                    2 => (
+                        x,
+                        y + i64::from(height) - i64::from(thickness),
+                        width,
+                        thickness,
+                    ),
                     3 => (x, y, thickness, height),
-                    _ => (x + i64::from(width) - i64::from(thickness), y, thickness, height),
+                    _ => (
+                        x + i64::from(width) - i64::from(thickness),
+                        y,
+                        thickness,
+                        height,
+                    ),
                 };
                 if rw == 0 || rh == 0 {
                     continue;
@@ -143,7 +165,9 @@ pub(crate) fn paint(
                     source,
                 )?;
             } else {
-                paint_pattern(list, x, y, width, height, side, thickness, kind, rgb, source)?;
+                paint_pattern(
+                    list, x, y, width, height, side, thickness, kind, rgb, source,
+                )?;
             }
         }
         return Ok(());
@@ -176,7 +200,11 @@ pub(crate) fn paint(
             BorderColor::CurrentColor => style.color,
             BorderColor::Opaque(rgb) => rgb,
         };
-        Some(Rgb(u8::try_from((c >> 16) & 255).unwrap_or(0), u8::try_from((c >> 8) & 255).unwrap_or(0), u8::try_from(c & 255).unwrap_or(0)))
+        Some(Rgb(
+            u8::try_from((c >> 16) & 255).unwrap_or(0),
+            u8::try_from((c >> 8) & 255).unwrap_or(0),
+            u8::try_from(c & 255).unwrap_or(0),
+        ))
     };
     let middle = height
         .checked_sub(top)

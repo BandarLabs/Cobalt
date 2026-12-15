@@ -24,7 +24,7 @@ impl FontProvider for Face {
     fn raster(&self, c: char, s: u32, _: bool) -> Option<GlyphBitmap> {
         c.is_ascii().then(|| GlyphBitmap {
             left: 0,
-            top: -(s as i32),
+            top: -i32::try_from(s).unwrap(),
             width: s / 2,
             height: s,
             coverage: vec![255; (s * s / 2) as usize],

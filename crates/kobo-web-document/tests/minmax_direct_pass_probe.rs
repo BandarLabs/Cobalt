@@ -1,6 +1,10 @@
 //! art84: direct pass constructors (public) must report unsupported for stray min/max-width, and not for flex-item min/max.
-use kobo_web_document::{box_tree::{BoxTree, HeightPass, VerticalPass, WidthPass, UsedHeightPass}, parse_style_tree, Limits};
+use kobo_web_document::{
+    box_tree::{BoxTree, HeightPass, UsedHeightPass, VerticalPass, WidthPass},
+    parse_style_tree, Limits,
+};
 #[test]
+#[expect(clippy::many_single_char_names)]
 fn direct_passes() {
     let f = |i: &str| format!("<!doctype html><html><body style='margin:0'>{i}</body></html>");
     for (n, h, want) in [

@@ -17,7 +17,7 @@
 //! - Page view uses a source-preserving scalar line breaker; complex-script
 //!   shaping and bidi are not implemented. Missing glyphs draw placeholders.
 //!
-//! Bounds: node visits are capped (MAX_VISITS); emitted commands are NOT
+//! Bounds: node visits are capped (`MAX_VISITS`); emitted commands are NOT
 //! display-list budgeted - the caller replays the command vec into bounded
 //! display lists (e.g. per strip) for rasterization. `output_truncated` is
 //! set only when the visit cap stops the walk.
@@ -96,7 +96,7 @@ struct Painter<'a, F: FontProvider> {
     flex_measure_depth: usize,
     /// Rows that skipped alignment measurement for nesting too deep,
     /// as box indices (deduplicated: a deep row is visited by several
-    /// measurement passes but skips once). Kept outside PartialStats
+    /// measurement passes but skips once). Kept outside `PartialStats`
     /// because the skips happen inside rolled-back measurement passes;
     /// folded into the stats once, at the top level after layout.
     measure_depth_skips: std::collections::HashSet<usize>,
@@ -106,6 +106,10 @@ struct Painter<'a, F: FontProvider> {
     /// down nested rows.
     measure_cache: std::collections::HashMap<(usize, u32), i64>,
     /// Scoped first-line baseline capture for admitted normal-flow cell stacks.
+    #[expect(
+        clippy::option_option,
+        reason = "An unavailable result and a known absence have different meanings here."
+    )]
     cell_baseline_capture: Option<Option<i64>>,
 }
 
@@ -135,7 +139,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
     }
 }
 
-impl<'a, F: FontProvider> Painter<'a, F> {
+impl<F: FontProvider> Painter<'_, F> {
     #[allow(clippy::wrong_self_convention)]
     fn font_size(&self, index: usize) -> u32 {
         let mut i = Some(index);
@@ -187,8 +191,8 @@ impl<'a, F: FontProvider> Painter<'a, F> {
     /// restricted CSS 2.2 §10.3.3 resolver, with the one extension the
     /// resolver refuses: a `max-width` cap, applied by re-running with
     /// the cap as the used width so auto margins split the leftover
-    /// (`.mw7.center` and friends). Returns (margin_left, layout_width,
-    /// margin_right) where layout_width is the border-box width the
+    /// (`.mw7.center` and friends). Returns (`margin_left`, `layout_width`,
+    /// `margin_right`) where `layout_width` is the border-box width the
     /// painter expects (content + padding + border).
     fn block_child_hgeom(&mut self, child: usize, containing: u32) -> (i64, u32, i64) {
         let cstyle = self.tree.boxes[child].style;
@@ -201,7 +205,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
         };
         let left_edge = pad_or_zero(cstyle.padding_left);
         let right_edge = pad_or_zero(cstyle.padding_right);
-        let mut margin = |s: &mut Self, m: Margin| -> Option<i64> {
+        let margin = |s: &mut Self, m: Margin| -> Option<i64> {
             match m {
                 Margin::Auto => None,
                 other => Some(s.margin_px_el(child, other, containing)),
@@ -209,9 +213,11 @@ impl<'a, F: FontProvider> Painter<'a, F> {
         };
         let ml = margin(self, cstyle.margin_left);
         let mr = margin(self, cstyle.margin_right);
-        let as_content=|length:Length| match (cstyle.box_sizing,length){
-            (crate::computed_style::BoxSizing::BorderBox,Length::Px(px))=>Length::Px(px.saturating_sub(left_edge).saturating_sub(right_edge)),
-            _=>length,
+        let as_content = |length: Length| match (cstyle.box_sizing, length) {
+            (crate::computed_style::BoxSizing::BorderBox, Length::Px(px)) => {
+                Length::Px(px.saturating_sub(left_edge).saturating_sub(right_edge))
+            }
+            _ => length,
         };
         let (geom, capped) = capped_block_width(
             as_content(cstyle.width),
@@ -225,11 +231,11 @@ impl<'a, F: FontProvider> Painter<'a, F> {
         if capped {
             self.stats.approx("max-width-capped");
         }
-        if matches!(cstyle.margin_left, Margin::Auto) || matches!(cstyle.margin_right, Margin::Auto)
+        if (matches!(cstyle.margin_left, Margin::Auto)
+            || matches!(cstyle.margin_right, Margin::Auto))
+            && (geom.margin_left != 0 || geom.margin_right != 0)
         {
-            if geom.margin_left != 0 || geom.margin_right != 0 {
-                self.stats.approx("margin-auto-resolved");
-            }
+            self.stats.approx("margin-auto-resolved");
         }
         (
             geom.margin_left,
@@ -245,7 +251,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
     /// color; the caller maps glyphs back to runs to paint link colors.
     /// Collect runs from a pure-inline child list (Text | Inline only).
     /// `block_color` is the fallback color of the owning block.
-    /// Runs as (text, bold, color, font_size). A text box's own size,
+    /// Runs as (text, bold, color, `font_size`). A text box's own size,
     /// falling back to its ancestors; 0 is impossible after the fallback.
     fn collect_runs_of(
         &mut self,
@@ -284,14 +290,20 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                     let run_size = self.font_size(index);
                     let mut underline = node.style.text_decoration
                         == crate::computed_style::TextDecoration::Underline;
-                    let mut scopes=Vec::new();
+                    let mut scopes = Vec::new();
                     let mut chip_bg: Option<(u32, u32, u32)> = None;
                     let mut chip_refused = false;
                     let mut parent = node.parent;
                     while let Some(p) = parent {
                         let pnode = &self.tree.boxes[p];
-                        let style=pnode.style;
-                        if style.unicode_bidi != crate::computed_style::UnicodeBidi::Normal { scopes.push(crate::basic_bidi::Scope { id:p, mode:style.unicode_bidi, direction:style.direction }); }
+                        let style = pnode.style;
+                        if style.unicode_bidi != crate::computed_style::UnicodeBidi::Normal {
+                            scopes.push(crate::basic_bidi::Scope {
+                                id: p,
+                                mode: style.unicode_bidi,
+                                direction: style.direction,
+                            });
+                        }
                         underline |= style.text_decoration
                             == crate::computed_style::TextDecoration::Underline;
                         // Nearest DOM-sourced inline with an opaque background
@@ -307,11 +319,8 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                                             chip_bordered += 1;
                                         }
                                     } else {
-                                        chip_bg = Some((
-                                            bg,
-                                            style.padding_left,
-                                            style.padding_right,
-                                        ));
+                                        chip_bg =
+                                            Some((bg, style.padding_left, style.padding_right));
                                     }
                                 } else if chip_bg.is_some() && chip_nested_seen.insert(p) {
                                     chip_nested += 1;
@@ -448,7 +457,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
     }
 
     /// Paint one pure-inline text block (or an anonymous inline run group
-    /// of a mixed-content block) at (content_x, top) with `width`.
+    /// of a mixed-content block) at (`content_x`, top) with `width`.
     /// `index` supplies the block style (font size, line height, color);
     /// `children` is the run source. Returns the painted height in px.
     fn paint_text_block(
@@ -460,7 +469,8 @@ impl<'a, F: FontProvider> Painter<'a, F> {
         width: u32,
         list: &mut Vec<Command>,
     ) -> Result<i64, &'static str> {
-        self.paint_text_block_metrics(index, children, content_x, top, width, list).map(|v|v.0)
+        self.paint_text_block_metrics(index, children, content_x, top, width, list)
+            .map(|v| v.0)
     }
 
     fn paint_text_block_metrics(
@@ -471,12 +481,12 @@ impl<'a, F: FontProvider> Painter<'a, F> {
         top: i64,
         width: u32,
         list: &mut Vec<Command>,
-    ) -> Result<(i64,Option<i64>), &'static str> {
+    ) -> Result<(i64, Option<i64>), &'static str> {
         let face = self.face_for(index);
         let node = &self.tree.boxes[index];
         let size = self.font_size(index).clamp(1, 256);
         let mut ancestor = Some(index);
-        let mut background = 0xffffff;
+        let mut background = 0x00ff_ffff;
         while let Some(i) = ancestor {
             if let Some(color) = self.tree.boxes[i].style.used_background_color() {
                 background = color;
@@ -560,10 +570,12 @@ impl<'a, F: FontProvider> Painter<'a, F> {
         self.stats.glyph_runs += commands.len() - usize::try_from(chips).unwrap_or(0);
         self.stats.text_blocks_painted += usize::from(!commands.is_empty());
         list.extend(commands);
-        if let (Some(capture),Some(baseline))=(&mut self.cell_baseline_capture,first_baseline) {
-            if capture.is_none(){*capture=Some(top+baseline);}
+        if let (Some(capture), Some(baseline)) = (&mut self.cell_baseline_capture, first_baseline) {
+            if capture.is_none() {
+                *capture = Some(top + baseline);
+            }
         }
-        Ok((height,first_baseline))
+        Ok((height, first_baseline))
     }
 
     /// Normal-flow stacking walk. Returns the subtree's vertical extent in px
@@ -593,27 +605,32 @@ impl<'a, F: FontProvider> Painter<'a, F> {
         if node_kind == BoxKind::Table {
             let entry = list.len();
             let before = self.stats.clone();
-            let capture=self.cell_baseline_capture.take();
-            let outcome=self.layout_table(index, content_x, top, width, list, abs_origin);
-            self.cell_baseline_capture=capture;
+            let capture = self.cell_baseline_capture.take();
+            let outcome = self.layout_table(index, content_x, top, width, list, abs_origin);
+            self.cell_baseline_capture = capture;
             return match outcome {
-                Ok((height,baseline)) => {
-                    if let Some(capture)=&mut self.cell_baseline_capture {
-                        if capture.is_none(){*capture=Some(baseline.unwrap_or(i64::MIN));}
+                Ok((height, baseline)) => {
+                    if let Some(capture) = &mut self.cell_baseline_capture {
+                        if capture.is_none() {
+                            *capture = Some(baseline.unwrap_or(i64::MIN));
+                        }
                     }
                     height
-                },
+                }
                 Err(reason) => {
-                    if let Some(capture)=&mut self.cell_baseline_capture {
-                        if capture.is_none(){*capture=Some(i64::MIN);}
+                    if let Some(capture) = &mut self.cell_baseline_capture {
+                        if capture.is_none() {
+                            *capture = Some(i64::MIN);
+                        }
                     }
                     list.truncate(entry);
                     self.stats = before;
                     self.stats.approx("table-stacked-fallback");
                     self.stats.approx(reason);
                     self.table_stack_depth += 1;
-                    let height =
-                        self.layout_block_contents(index, content_x, top, width, list, abs_origin, false);
+                    let height = self.layout_block_contents(
+                        index, content_x, top, width, list, abs_origin, false,
+                    );
                     self.table_stack_depth -= 1;
                     height
                 }
@@ -624,6 +641,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
     }
 
     // content_only separates table-cell content from row-sized cell decoration.
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
     fn layout_block_contents(
         &mut self,
         index: usize,
@@ -749,7 +767,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                     }
                     let sub: Vec<usize> = self.tree.boxes[c].children.clone();
                     let mut sub_total = 0i64;
-                    let mut measurable = true;
+                    let measurable = true;
                     for &k in &sub {
                         // Whitespace anonymous items are not rendered;
                         // the parent's own border/background does not
@@ -766,17 +784,16 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                             continue;
                         }
                         let ks = self.tree.boxes[k].style;
-                        let nw = match self.natural_inline_width(k) {
-                            Some(nw) => nw,
-                            None => {
-                                let est = self.estimate_text_width(k, 0);
-                                // Icon-only kids (hamburger, search): a
-                                // small fixed estimate keeps the row.
-                                if est == 0 {
-                                    48
-                                } else {
-                                    est + 8
-                                }
+                        let nw = if let Some(nw) = self.natural_inline_width(k) {
+                            nw
+                        } else {
+                            let est = self.estimate_text_width(k, 0);
+                            // Icon-only kids (hamburger, search): a
+                            // small fixed estimate keeps the row.
+                            if est == 0 {
+                                48
+                            } else {
+                                est + 8
                             }
                         };
                         sub_total += nw
@@ -817,103 +834,98 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                     let cs = self.tree.boxes[c].style;
                     let ml = self.margin_px(cs.margin_left, width);
                     let mr = self.margin_px(cs.margin_right, width);
-                    match self.widths.widths.get(c).copied().flatten() {
-                        Some(w) => {
-                            // The width pass reports a CONTENT width; the
-                            // slot is border-box sized like the block
-                            // path's children and the content-measured
-                            // slots below, so a padded item's own row
-                            // admission sees its true content width (the
-                            // hamburger label keeps 24px, not 8px).
-                            let mut v = i64::from(w.content)
-                                + pad_or_zero(cs.padding_left)
-                                + pad_or_zero(cs.padding_right)
-                                + ml
-                                + mr;
-                            // An UNSHRINKABLE nested row keeps its content width even when the
-                            // width pass handed it the container's: that overflow is what Chrome
-                            // paints, and the shrink pass below takes the space from the shrinkable
-                            // siblings instead.
-                            if cs.flex_shrink == 0 {
-                                if let Some((_, basis)) =
-                                    nested_basis.iter().find(|(b, _)| *b == c)
-                                {
-                                    v = v.max(basis + ml + mr);
-                                }
+                    if let Some(w) = self.widths.widths.get(c).copied().flatten() {
+                        // The width pass reports a CONTENT width; the
+                        // slot is border-box sized like the block
+                        // path's children and the content-measured
+                        // slots below, so a padded item's own row
+                        // admission sees its true content width (the
+                        // hamburger label keeps 24px, not 8px).
+                        let mut v = i64::from(w.content)
+                            + pad_or_zero(cs.padding_left)
+                            + pad_or_zero(cs.padding_right)
+                            + ml
+                            + mr;
+                        // An UNSHRINKABLE nested row keeps its content width even when the
+                        // width pass handed it the container's: that overflow is what Chrome
+                        // paints, and the shrink pass below takes the space from the shrinkable
+                        // siblings instead.
+                        if cs.flex_shrink == 0 {
+                            if let Some((_, basis)) = nested_basis.iter().find(|(b, _)| *b == c) {
+                                v = v.max(basis + ml + mr);
                             }
-                            slots.push(v);
-                            fixed_total += v;
                         }
-                        None => {
-                            // Pure-inline children (nav links etc.):
-                            // measure their natural single-line width and
-                            // treat it as fixed so equal-share columns do
-                            // not wrap single words ("Govern/ance").
-                            let nat = if self.deep_pure_inline(&self.tree.boxes[c].children) {
-                                self.natural_inline_width(c)
-                            } else {
-                                None
-                            };
-                            match nat {
-                                Some(nw) if cs.flex_grow == 0 => {
-                                    // The child keeps its own horizontal
-                                    // padding inside the slot (blog nav
-                                    // li.ph4-ns = 32px/side), so the
-                                    // measured text width must come on
-                                    // top of it, not instead of it.
-                                    let v = nw
-                                        + pad_or_zero(cs.padding_left)
-                                        + pad_or_zero(cs.padding_right)
-                                        + ml
-                                        + mr;
-                                    slots.push(v);
-                                    fixed_total += v;
-                                    self.stats.approx("flex-row-natural-width");
-                                }
-                                Some(_) => {
-                                    // A growing pure-inline child
-                                    // (flex:1 like mdBook's .menu-title)
-                                    // takes a share of what is left so
-                                    // its text-align:center centres
-                                    // across the row, as flex-basis:0 +
-                                    // growth does in a real engine.
-                                    slots.push(-1);
-                                    flex_count += 1;
-                                    self.stats.approx("flex-row-inline-grow");
-                                }
-                                None => {
-                                    // A nested flex child keeps its
-                                    // measured content width as a fixed
-                                    // slot when it does not grow and that
-                                    // width fits; a growing or too-wide
-                                    // (but shrinkable) child takes a
-                                    // share and runs its own admission at
-                                    // that width below.
-                                    let basis =
-                                        nested_basis.iter().find(|(b, _)| *b == c).map(|(_, n)| *n);
-                                    match basis {
-                                        // An unshrinkable nested item keeps its content width even
-                                        // when that overflows: that is what Chrome does, and the
-                                        // row's shrink pass below then takes the space from the
-                                        // shrinkable siblings.
-                                        Some(b)
-                                            if cs.flex_grow == 0
-                                                && (b <= avail || cs.flex_shrink == 0) =>
-                                        {
-                                            let v = b + ml + mr;
-                                            slots.push(v);
-                                            fixed_total += v;
-                                            self.stats.approx("flex-row-nested-natural");
-                                        }
-                                        Some(_) => {
-                                            slots.push(-1);
-                                            flex_count += 1;
-                                            self.stats.approx("flex-row-nested-share");
-                                        }
-                                        None => {
-                                            slots.push(-1);
-                                            flex_count += 1;
-                                        }
+                        slots.push(v);
+                        fixed_total += v;
+                    } else {
+                        // Pure-inline children (nav links etc.):
+                        // measure their natural single-line width and
+                        // treat it as fixed so equal-share columns do
+                        // not wrap single words ("Govern/ance").
+                        let nat = if self.deep_pure_inline(&self.tree.boxes[c].children) {
+                            self.natural_inline_width(c)
+                        } else {
+                            None
+                        };
+                        match nat {
+                            Some(nw) if cs.flex_grow == 0 => {
+                                // The child keeps its own horizontal
+                                // padding inside the slot (blog nav
+                                // li.ph4-ns = 32px/side), so the
+                                // measured text width must come on
+                                // top of it, not instead of it.
+                                let v = nw
+                                    + pad_or_zero(cs.padding_left)
+                                    + pad_or_zero(cs.padding_right)
+                                    + ml
+                                    + mr;
+                                slots.push(v);
+                                fixed_total += v;
+                                self.stats.approx("flex-row-natural-width");
+                            }
+                            Some(_) => {
+                                // A growing pure-inline child
+                                // (flex:1 like mdBook's .menu-title)
+                                // takes a share of what is left so
+                                // its text-align:center centres
+                                // across the row, as flex-basis:0 +
+                                // growth does in a real engine.
+                                slots.push(-1);
+                                flex_count += 1;
+                                self.stats.approx("flex-row-inline-grow");
+                            }
+                            None => {
+                                // A nested flex child keeps its
+                                // measured content width as a fixed
+                                // slot when it does not grow and that
+                                // width fits; a growing or too-wide
+                                // (but shrinkable) child takes a
+                                // share and runs its own admission at
+                                // that width below.
+                                let basis =
+                                    nested_basis.iter().find(|(b, _)| *b == c).map(|(_, n)| *n);
+                                match basis {
+                                    // An unshrinkable nested item keeps its content width even
+                                    // when that overflows: that is what Chrome does, and the
+                                    // row's shrink pass below then takes the space from the
+                                    // shrinkable siblings.
+                                    Some(b)
+                                        if cs.flex_grow == 0
+                                            && (b <= avail || cs.flex_shrink == 0) =>
+                                    {
+                                        let v = b + ml + mr;
+                                        slots.push(v);
+                                        fixed_total += v;
+                                        self.stats.approx("flex-row-nested-natural");
+                                    }
+                                    Some(_) => {
+                                        slots.push(-1);
+                                        flex_count += 1;
+                                        self.stats.approx("flex-row-nested-share");
+                                    }
+                                    None => {
+                                        slots.push(-1);
+                                        flex_count += 1;
                                     }
                                 }
                             }
@@ -981,12 +993,6 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                         })
                         .collect();
                     let weight_sum: i64 = weights.iter().sum();
-                    let shrinkable_total: i64 = slots
-                        .iter()
-                        .enumerate()
-                        .filter(|(k, _)| weights[*k] > 0)
-                        .map(|(_, &v)| v)
-                        .sum();
                     let excess = fixed_total - full;
                     // When the shrinkable slots cannot absorb the whole excess they go to zero and
                     // the rest stays as overflow: the row still lays out and paints past the edge,
@@ -1028,7 +1034,9 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                     // left for an unmeasured child: retry with plain
                     // equal shares (the v1 behavior) so the row stays
                     // horizontal when equal shares still fit text.
-                    let visible_count = slots.iter().filter(|&&v| v != i64::MIN).count() as i64;
+                    let visible_count =
+                        i64::try_from(slots.iter().filter(|&&v| v != i64::MIN).count())
+                            .unwrap_or(i64::MAX);
                     let eq = if visible_count > 0 {
                         avail / visible_count
                     } else {
@@ -1045,19 +1053,17 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                         ));
                         self.stats.approx("flex-row-equal-fallback");
                         self.stats.approx("flex-row-basic");
+                    } else if overflow {
+                        // Equal shares would be too narrow to set text in, and stacking a
+                        // header on a fixed-width panel is worse than painting past the edge:
+                        // keep the measured slots and let the row overflow, counted. Chrome
+                        // spills here too.
+                        self.stats.approx("flex-row-overflow");
+                        flex_row = true;
+                        flex_slots = Some((slots.clone(), 0));
                     } else {
-                        if overflow {
-                            // Equal shares would be too narrow to set text in, and stacking a
-                            // header on a fixed-width panel is worse than painting past the edge:
-                            // keep the measured slots and let the row overflow, counted. Chrome
-                            // spills here too.
-                            self.stats.approx("flex-row-overflow");
-                            flex_row = true;
-                            flex_slots = Some((slots.clone(), 0));
-                        } else {
-                            self.stats.approx("flex-row-refused-narrow");
-                            self.stats.approx("flex-as-block");
-                        }
+                        self.stats.approx("flex-row-refused-narrow");
+                        self.stats.approx("flex-as-block");
                     }
                 }
             } else {
@@ -1145,7 +1151,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
             (content_x, top)
         };
         let node = &self.tree.boxes[index];
-        let pure_inline = self.deep_pure_inline(&self.tree.boxes[index].children);
+        let pure_inline = self.deep_pure_inline(&node.children);
         let mut content_height: i64 = 0;
         if pure_inline {
             let tree = self.tree;
@@ -1154,7 +1160,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                 &tree.boxes[index].children,
                 content_x + pad_left,
                 content_top,
-                (i64::from(width) - pad_left - pad_right).max(0) as u32,
+                u32::try_from(i64::from(width) - pad_left - pad_right).unwrap_or(0),
                 list,
             ) {
                 Ok(h) => content_height = h,
@@ -1177,8 +1183,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
             // height, not the tallest child's.
             let own_floor = flex_stretch_bg
                 .filter(|_| !matches!(style.height, Length::Px(_)))
-                .map(|t| t - pad_top - pad_bot)
-                .unwrap_or(0);
+                .map_or(0, |t| t - pad_top - pad_bot);
             let mut measured: Vec<Option<i64>> = vec![None; kids.len()];
             let mut measured_row_h = 0i64;
             // Measurement cost is bounded three ways: a (box, width)
@@ -1200,20 +1205,18 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                     let ml = self.margin_px(cs.margin_left, width);
                     let mr = self.margin_px(cs.margin_right, width);
                     let slot = if slots[k] >= 0 { slots[k] } else { share };
-                    let cw = (slot - ml - mr).max(0) as u32;
+                    let cw = u32::try_from((slot - ml - mr).max(0)).unwrap_or(u32::MAX);
                     x += ml;
-                    let h = match self.measure_cache.get(&(c, cw)) {
-                        Some(&h) => h,
-                        None => {
-                            let entry = list.len();
-                            let before = self.stats.clone();
-                            let h =
-                                self.layout_block(c, x, content_top, cw, list, child_abs_origin);
-                            list.truncate(entry);
-                            self.stats = before;
-                            self.measure_cache.insert((c, cw), h);
-                            h
-                        }
+                    let h = if let Some(&h) = self.measure_cache.get(&(c, cw)) {
+                        h
+                    } else {
+                        let entry = list.len();
+                        let before = self.stats.clone();
+                        let h = self.layout_block(c, x, content_top, cw, list, child_abs_origin);
+                        list.truncate(entry);
+                        self.stats = before;
+                        self.measure_cache.insert((c, cw), h);
+                        h
                     };
                     measured[k] = Some(h);
                     measured_row_h = measured_row_h.max(h);
@@ -1235,7 +1238,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                 let ml = self.margin_px(cs.margin_left, width);
                 let mr = self.margin_px(cs.margin_right, width);
                 let slot = if slots[k] >= 0 { slots[k] } else { share };
-                let cw = (slot - ml - mr).max(0) as u32;
+                let cw = u32::try_from((slot - ml - mr).max(0)).unwrap_or(u32::MAX);
                 x += ml;
                 let mut item_top = content_top;
                 if let (true, Some(h0)) = (
@@ -1267,7 +1270,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
         } else {
             let mut cursor = content_top;
             let mut prev_mb = 0i64;
-            let child_width = (i64::from(width) - pad_left - pad_right).max(0) as u32;
+            let child_width = u32::try_from(i64::from(width) - pad_left - pad_right).unwrap_or(0);
             let mut anon: Vec<usize> = Vec::new();
             macro_rules! flush_anon {
                 ($cursor:ident) => {
@@ -1312,8 +1315,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                     let mr = self.margin_px(cstyle.margin_right, child_width);
                     let cw = match cstyle.width {
                         Length::Px(value) => value,
-                        _ => u32::try_from((i64::from(child_width) - ml - mr).max(0))
-                            .unwrap_or(0),
+                        _ => u32::try_from((i64::from(child_width) - ml - mr).max(0)).unwrap_or(0),
                     };
                     (ml, cw, mr)
                 } else if ckind == BoxKind::Table {
@@ -1365,10 +1367,12 @@ impl<'a, F: FontProvider> Painter<'a, F> {
         // The painter receives a border-box width. Height declarations use
         // the authored sizing box, with folded padding+border edges once.
         if let (false, Length::Px(h)) = (content_only, style.height) {
-            let floor=if style.box_sizing==crate::computed_style::BoxSizing::BorderBox {
-                (i64::from(h)-pad_top-pad_bot).max(0)
-            }else{i64::from(h)};
-            content_height=content_height.max(floor);
+            let floor = if style.box_sizing == crate::computed_style::BoxSizing::BorderBox {
+                (i64::from(h) - pad_top - pad_bot).max(0)
+            } else {
+                i64::from(h)
+            };
+            content_height = content_height.max(floor);
         }
         // align-items:stretch grows an auto-height flex item's used
         // height to the line's cross size (CSS Flexbox 1 sec 9.4), so
@@ -1535,7 +1539,9 @@ impl<'a, F: FontProvider> Painter<'a, F> {
                 self.stats.skip("positioned-offscreen");
             }
         }
-        if !content_only { self.stats.blocks_painted += 1; }
+        if !content_only {
+            self.stats.blocks_painted += 1;
+        }
         if out_of_flow {
             return 0;
         }
@@ -1550,6 +1556,7 @@ impl<'a, F: FontProvider> Painter<'a, F> {
 /// BASIC intake retains HTML tables for Page-view grid layout. Unsupported
 /// grids use the counted stacked fallback; presentational bgcolor and form
 /// control rewriting remain intake approximations.
+#[expect(clippy::too_many_lines)]
 fn normalize_tables_and_presentational(input: &[u8]) -> (Vec<u8>, usize, usize) {
     let mut out = Vec::with_capacity(input.len());
     let table_rows_flexed = 0usize;
@@ -1645,7 +1652,10 @@ fn normalize_tables_and_presentational(input: &[u8]) -> (Vec<u8>, usize, usize) 
             }
             if tag.len() >= 7
                 && tag[1..].starts_with(b"select")
-                && matches!(tag.get(7), None | Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>'))
+                && matches!(
+                    tag.get(7),
+                    None | Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>')
+                )
             {
                 let close = find_close(input, tag_end, b"select");
                 let inner = &input[tag_end + 1..close];
@@ -1672,7 +1682,7 @@ fn normalize_tables_and_presentational(input: &[u8]) -> (Vec<u8>, usize, usize) 
             let name = &input[name_start..k];
             let bounded =
                 k >= tag_end || matches!(input[k], b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/');
-            let lower: Vec<u8> = name.iter().map(|b| b.to_ascii_lowercase()).collect();
+            let lower: Vec<u8> = name.iter().map(u8::to_ascii_lowercase).collect();
             // <form>/<button>/<fieldset>/<legend> keep their children;
             // the tags themselves become neutral containers/phrases.
             let is_form_tag = bounded
@@ -1747,16 +1757,21 @@ fn normalize_tables_and_presentational(input: &[u8]) -> (Vec<u8>, usize, usize) 
 /// then the data-sheet rule prefilter. Both are BASIC-mode intake
 /// approximations. CSS is NO LONGER byte-folded here: `:link`/`:visited`
 /// are handled by the state-aware parse entry (`:link` matches an
-/// href-present hyperlink under the caller's FreshNoHistory guarantee,
+/// href-present hyperlink under the caller's `FreshNoHistory` guarantee,
 /// `:visited` never matches), and `pt` lengths are parsed by the length
 /// parser (1pt = 4/3px in the existing fixed-point contract).
+#[must_use]
 pub fn normalize_for_basic(input: &[u8], viewport_width_px: u32) -> Vec<u8> {
     normalize_for_basic_stats(input, viewport_width_px).0
 }
 
 /// [`normalize_for_basic`] with the prefilter counts exposed for the
 /// harness census line.
-pub fn normalize_for_basic_stats(input: &[u8], viewport_width_px: u32) -> (Vec<u8>, PrefilterStats) {
+#[must_use]
+pub fn normalize_for_basic_stats(
+    input: &[u8],
+    viewport_width_px: u32,
+) -> (Vec<u8>, PrefilterStats) {
     normalize_for_basic_full(input, viewport_width_px).0
 }
 
@@ -1764,6 +1779,7 @@ pub fn normalize_for_basic_stats(input: &[u8], viewport_width_px: u32) -> (Vec<u
 /// table-row counter (now zero), and the form-chrome rewrite counter. Image payloads travel with the box tree
 /// now (`BoxTree::images_in_order`); the harness pairs them with the
 /// sentinel rectangles in the raster.
+#[must_use]
 pub fn normalize_for_basic_full(
     input: &[u8],
     viewport_width_px: u32,
@@ -1776,8 +1792,10 @@ pub fn normalize_for_basic_full(
 /// Sentinel background colour for image marker div number `idx`
 /// (document order). rgb(1, hi, lo) is astronomically unlikely as author
 /// content and survives the engine's integer colour path.
+#[must_use]
 pub fn image_sentinel(idx: usize) -> (u8, u8, u8) {
-    (1, (idx >> 8) as u8, (idx & 0xff) as u8)
+    let bytes = idx.to_le_bytes();
+    (1, bytes[1], bytes[0])
 }
 
 /// Counts from [`prefilter_data_sheets_for_basic`].
@@ -1814,6 +1832,7 @@ struct Census {
     ids: BTreeSet<Vec<u8>>,
 }
 
+#[expect(clippy::many_single_char_names)]
 fn census_of(html: &[u8]) -> Census {
     let mut c = Census {
         tags: BTreeSet::new(),
@@ -1837,10 +1856,7 @@ fn census_of(html: &[u8]) -> Census {
                 while j < html.len() && html[j].is_ascii_alphanumeric() {
                     j += 1;
                 }
-                let tag: Vec<u8> = html[i + 1..j]
-                    .iter()
-                    .map(|b| b.to_ascii_lowercase())
-                    .collect();
+                let tag: Vec<u8> = html[i + 1..j].iter().map(u8::to_ascii_lowercase).collect();
                 if !tag.is_empty() {
                     c.tags.insert(tag);
                 }
@@ -1871,11 +1887,16 @@ fn census_of(html: &[u8]) -> Census {
 /// Collect attribute values (class splits on whitespace, id whole). Attribute names match case-insensitively,
 /// whitespace is allowed around `=`, and quoted and unquoted values both count: missing a key here would let the
 /// prefilter drop a rule that does match, so every form HTML allows is read.
+#[expect(clippy::many_single_char_names)]
 fn collect_attr_tokens(span: &[u8], attr: &[u8], set: &mut BTreeSet<Vec<u8>>) {
     let n = attr.len();
     let mut i = 0usize;
     while i + n < span.len() {
-        let boundary = i == 0 || matches!(span[i - 1], b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'"' | b'\'');
+        let boundary = i == 0
+            || matches!(
+                span[i - 1],
+                b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'"' | b'\''
+            );
         if boundary && span[i..i + n].eq_ignore_ascii_case(attr) {
             let mut j = i + n;
             while j < span.len() && span[j].is_ascii_whitespace() {
@@ -1905,7 +1926,7 @@ fn collect_attr_tokens(span: &[u8], attr: &[u8], set: &mut BTreeSet<Vec<u8>>) {
                 };
                 let value = &span[start..end];
                 if attr == b"class" {
-                    for tok in value.split(|b| b.is_ascii_whitespace()) {
+                    for tok in value.split(u8::is_ascii_whitespace) {
                         if !tok.is_empty() {
                             set.insert(tok.to_vec());
                         }
@@ -1951,12 +1972,16 @@ pub fn prefilter_linked_sheet_for_basic(
 /// cannot be extracted cleanly keeps the whole rule. Cuts the pinned
 /// match-work budget's rule list without touching the engine.
 /// BASIC-mode intake approximation; drops are counted.
-pub fn prefilter_data_sheets_for_basic(input: &[u8], viewport_width_px: u32) -> (Vec<u8>, PrefilterStats) {
+#[must_use]
+pub fn prefilter_data_sheets_for_basic(
+    input: &[u8],
+    viewport_width_px: u32,
+) -> (Vec<u8>, PrefilterStats) {
+    const MARK: &[u8] = b"data:text/css";
     let census = census_of(input);
     let mut out = Vec::with_capacity(input.len());
     let mut stats = PrefilterStats::default();
     let mut i = 0usize;
-    const MARK: &[u8] = b"data:text/css";
     while i < input.len() {
         if input[i] == b'd'
             && input[i..].len() >= MARK.len()
@@ -1990,7 +2015,7 @@ pub fn prefilter_data_sheets_for_basic(input: &[u8], viewport_width_px: u32) -> 
                     stats.media_blocks_dropped += md;
                     if dropped > 0 || off > 0 || vh > 0 || md > 0 {
                         stats.sheets_touched += 1;
-                        out.extend_from_slice(&input[i..j + 1]);
+                        out.extend_from_slice(&input[i..=j]);
                         out.extend_from_slice(&b64_encode(&filtered));
                         i = k;
                         continue;
@@ -2007,6 +2032,7 @@ pub fn prefilter_data_sheets_for_basic(input: &[u8], viewport_width_px: u32) -> 
 /// Filter one stylesheet: drop provably unmatchable plain rules, recurse
 /// into @media/@supports/@layer, copy everything else verbatim
 /// (comments, @keyframes, @font-face, strings all preserved).
+#[expect(clippy::too_many_lines)]
 fn prefilter_css(
     css: &[u8],
     census: &Census,
@@ -2116,7 +2142,7 @@ fn prefilter_css(
             e += 1;
         }
         let block = &css[j + 1..e.saturating_sub(1).max(j + 1)];
-        let head: Vec<u8> = prelude.iter().map(|b| b.to_ascii_lowercase()).collect();
+        let head: Vec<u8> = prelude.iter().map(u8::to_ascii_lowercase).collect();
         let head_trim: Vec<u8> = head
             .iter()
             .copied()
@@ -2228,7 +2254,7 @@ fn media_block_can_never_match(prelude: &[u8], viewport_width_px: u32) -> bool {
 fn has_visually_hidden_pattern(block: &[u8]) -> bool {
     let lower: Vec<u8> = block
         .iter()
-        .map(|b| b.to_ascii_lowercase())
+        .map(u8::to_ascii_lowercase)
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
     let has = |needle: &[u8]| lower.windows(needle.len()).any(|w| w == needle);
@@ -2241,20 +2267,6 @@ fn has_visually_hidden_pattern(block: &[u8]) -> bool {
 /// drawers/menus; with no transform support the element would paint
 /// over the page, so the caller demotes it to static flow.
 fn has_offcanvas_transform(block: &[u8]) -> bool {
-    let lower: Vec<u8> = block
-        .iter()
-        .map(|b| b.to_ascii_lowercase())
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    let positioned = lower
-        .windows(b"position:fixed".len())
-        .any(|w| w == b"position:fixed".as_slice())
-        || lower
-            .windows(b"position:absolute".len())
-            .any(|w| w == b"position:absolute".as_slice());
-    if !positioned {
-        return false;
-    }
     const PATTERNS: &[&[u8]] = &[
         b"translatex(calc(-100%",
         b"translatex(-100%",
@@ -2269,6 +2281,20 @@ fn has_offcanvas_transform(block: &[u8]) -> bool {
         b"translate3d(calc(100%",
         b"translate3d(100%",
     ];
+    let lower: Vec<u8> = block
+        .iter()
+        .map(u8::to_ascii_lowercase)
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    let positioned = lower
+        .windows(b"position:fixed".len())
+        .any(|w| w == b"position:fixed".as_slice())
+        || lower
+            .windows(b"position:absolute".len())
+            .any(|w| w == b"position:absolute".as_slice());
+    if !positioned {
+        return false;
+    }
     PATTERNS
         .iter()
         .any(|p| lower.windows(p.len()).any(|w| w == *p))
@@ -2295,10 +2321,7 @@ fn rule_droppable(prelude: &[u8], census: &Census) -> bool {
         }
     }
     parts.push(&prelude[start..]);
-    if parts
-        .iter()
-        .any(|p| p.iter().all(|b| b.is_ascii_whitespace()))
-    {
+    if parts.iter().any(|p| p.iter().all(u8::is_ascii_whitespace)) {
         return false; // an empty part: malformed, keep
     }
     parts.iter().all(|p| match rightmost_key(p) {
@@ -2319,6 +2342,7 @@ enum Key {
 /// selector part. None means unknown (keep the rule). Pseudos with parens
 /// (:not/:is/:where/:has), namespaces, escapes and combinators inside the
 /// compound all yield None.
+#[expect(clippy::too_many_lines)]
 fn rightmost_key(part: &[u8]) -> Option<Key> {
     let mut part = part;
     while let Some((&b, rest)) = part.split_first() {
@@ -2428,12 +2452,7 @@ fn rightmost_key(part: &[u8]) -> Option<Key> {
         while idx < clean.len() && (clean[idx].is_ascii_alphanumeric() || clean[idx] == b'-') {
             idx += 1;
         }
-        tag = Some(
-            clean[s..idx]
-                .iter()
-                .map(|b| b.to_ascii_lowercase())
-                .collect(),
-        );
+        tag = Some(clean[s..idx].iter().map(u8::to_ascii_lowercase).collect());
     } else if clean[0] == b'*' {
         idx += 1;
     }
@@ -2495,7 +2514,11 @@ fn b64_decode(input: &[u8]) -> Option<Vec<u8>> {
             }
             return None;
         }
-        let pad = chunk.iter().filter(|&&b| b == b'=').count();
+        let pad = chunk
+            .iter()
+            .copied()
+            .map(|b| usize::from(b == b'='))
+            .sum::<usize>();
         if pad > 2 || (pad > 0 && !chunk[4 - pad..].iter().all(|&b| b == b'=')) {
             return None;
         }
@@ -2504,12 +2527,13 @@ fn b64_decode(input: &[u8]) -> Option<Vec<u8>> {
             let v = if b == b'=' { 0 } else { sextet(b)? };
             acc |= u32::from(v) << (18 - 6 * pos);
         }
-        out.push((acc >> 16) as u8);
+        let [_, high, mid, low] = acc.to_be_bytes();
+        out.push(high);
         if pad < 2 {
-            out.push((acc >> 8) as u8);
+            out.push(mid);
         }
         if pad < 1 {
-            out.push(acc as u8);
+            out.push(low);
         }
     }
     Some(out)
@@ -2584,8 +2608,7 @@ pub(crate) fn parse_data_image(uri: &[u8]) -> Option<(u32, u32)> {
             let tag_end = raw[at..]
                 .iter()
                 .position(|c| *c == b'>')
-                .map(|e| at + e)
-                .unwrap_or(raw.len());
+                .map_or(raw.len(), |e| at + e);
             let tag = &raw[at..tag_end];
             let w = extract_attr(tag, b"width").and_then(attr_num);
             let h = extract_attr(tag, b"height").and_then(attr_num);
@@ -2618,8 +2641,8 @@ pub(crate) fn parse_data_image(uri: &[u8]) -> Option<(u32, u32)> {
             }
         } else if kind == b"VP8 " {
             if raw[23] == 0x9D && raw[24] == 0x01 && raw[25] == 0x2A {
-                let w = (u16::from_le_bytes([raw[26], raw[27]]) & 0x3FFF) as u32;
-                let h = (u16::from_le_bytes([raw[28], raw[29]]) & 0x3FFF) as u32;
+                let w = u32::from(u16::from_le_bytes([raw[26], raw[27]]) & 0x3FFF);
+                let h = u32::from(u16::from_le_bytes([raw[28], raw[29]]) & 0x3FFF);
                 if w > 0 && h > 0 {
                     return Some((w, h));
                 }
@@ -2692,27 +2715,53 @@ fn skip_close(input: &[u8], close: usize) -> usize {
 /// Attribute presence, including HTML boolean/empty/unquoted forms.
 /// Walk complete values so attribute-looking text inside quotes is data.
 fn has_html_attribute(tag: &[u8], wanted: &[u8]) -> bool {
-    let mut i=1;
-    while i<tag.len() && !tag[i].is_ascii_whitespace() && tag[i]!=b'>' {i+=1;}
-    while i<tag.len() {
-        while i<tag.len() && (tag[i].is_ascii_whitespace() || tag[i]==b'/') {i+=1;}
-        if i==tag.len() || tag[i]==b'>' {break;}
-        let start=i;
-        while i<tag.len() && !tag[i].is_ascii_whitespace() && !matches!(tag[i],b'='|b'>'|b'/') {i+=1;}
-        let found=tag[start..i].eq_ignore_ascii_case(wanted);
-        while i<tag.len() && tag[i].is_ascii_whitespace() {i+=1;}
-        if i<tag.len() && tag[i]==b'=' {
-            i+=1;
-            while i<tag.len() && tag[i].is_ascii_whitespace() {i+=1;}
-            if i<tag.len() && matches!(tag[i],b'\''|b'"') {
-                let quote=tag[i];i+=1;
-                while i<tag.len() && tag[i]!=quote {i+=1;}
-                if i<tag.len(){i+=1;}
-            } else {
-                while i<tag.len() && !tag[i].is_ascii_whitespace() && tag[i]!=b'>' {i+=1;}
+    let mut i = 1;
+    while i < tag.len() && !tag[i].is_ascii_whitespace() && tag[i] != b'>' {
+        i += 1;
+    }
+    while i < tag.len() {
+        while i < tag.len() && (tag[i].is_ascii_whitespace() || tag[i] == b'/') {
+            i += 1;
+        }
+        if i == tag.len() || tag[i] == b'>' {
+            break;
+        }
+        let start = i;
+        while i < tag.len()
+            && !tag[i].is_ascii_whitespace()
+            && !matches!(tag[i], b'=' | b'>' | b'/')
+        {
+            i += 1;
+        }
+        let found = tag[start..i].eq_ignore_ascii_case(wanted);
+        while i < tag.len() && tag[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < tag.len() && tag[i] == b'=' {
+            i += 1;
+            while i < tag.len() && tag[i].is_ascii_whitespace() {
+                i += 1;
             }
-        } else if start==i {i+=1;}
-        if found{return true;}
+            if i < tag.len() && matches!(tag[i], b'\'' | b'"') {
+                let quote = tag[i];
+                i += 1;
+                while i < tag.len() && tag[i] != quote {
+                    i += 1;
+                }
+                if i < tag.len() {
+                    i += 1;
+                }
+            } else {
+                while i < tag.len() && !tag[i].is_ascii_whitespace() && tag[i] != b'>' {
+                    i += 1;
+                }
+            }
+        } else if start == i {
+            i += 1;
+        }
+        if found {
+            return true;
+        }
     }
     false
 }
@@ -2841,6 +2890,7 @@ fn decode_attr_entities(v: &[u8]) -> Vec<u8> {
     out
 }
 
+#[expect(clippy::many_single_char_names)]
 fn extract_attr<'a>(tag: &'a [u8], attr: &[u8]) -> Option<&'a [u8]> {
     let n = attr.len();
     let mut i = 0usize;
@@ -2973,6 +3023,8 @@ pub fn paint_basic_page_families<F: FontProvider>(
     Ok((list, painter.stats, h))
 }
 
+/// # Errors
+/// Returns an error for an empty viewport or an invalid root.
 pub fn paint_basic_page(
     tree: &BoxTree,
     viewport_width: u32,
@@ -2985,9 +3037,13 @@ pub fn paint_basic_page(
     if tree.roots.len() != 1 || tree.roots[0] >= tree.boxes.len() {
         return Err("root");
     }
-    let mut measure = |character: char, size: u32, bold: bool, _family: Option<crate::computed_style::GenericFamily>| {
-        font.advance(character, size, bold)
-    };
+    let mut measure =
+        |character: char,
+         size: u32,
+         bold: bool,
+         _family: Option<crate::computed_style::GenericFamily>| {
+            font.advance(character, size, bold)
+        };
     let widths = WidthPass::from_boxes_with_measurer(tree, viewport_width, Some(&mut measure));
     let mut painter = Painter {
         tree,
@@ -3178,10 +3234,22 @@ mod media_eval_tests {
 
     #[test]
     fn media_width_verdicts_at_the_supplied_width() {
-        assert_eq!(verdict("@media only screen and (max-width: 700px)", 800), Some(false));
-        assert_eq!(verdict("@media only screen and (max-width: 900px)", 800), Some(true));
-        assert_eq!(verdict("@media screen and (min-width: 45em)", 800), Some(true)); // 720px
-        assert_eq!(verdict("@media screen and (min-width: 60em)", 800), Some(false));
+        assert_eq!(
+            verdict("@media only screen and (max-width: 700px)", 800),
+            Some(false)
+        );
+        assert_eq!(
+            verdict("@media only screen and (max-width: 900px)", 800),
+            Some(true)
+        );
+        assert_eq!(
+            verdict("@media screen and (min-width: 45em)", 800),
+            Some(true)
+        ); // 720px
+        assert_eq!(
+            verdict("@media screen and (min-width: 60em)", 800),
+            Some(false)
+        );
         assert_eq!(
             verdict("@media (min-width: 700px) and (max-width: 900px)", 800),
             Some(true)
@@ -3191,9 +3259,15 @@ mod media_eval_tests {
         // undecidable stays undecidable: the block is kept, the engine refuses it in one place
         assert_eq!(verdict("@media print, (max-width: 900px)", 800), None);
         assert_eq!(verdict("@media (hover: hover)", 800), None);
-        assert_eq!(verdict("@media not screen and (max-width: 700px)", 800), None);
+        assert_eq!(
+            verdict("@media not screen and (max-width: 700px)", 800),
+            None
+        );
         assert_eq!(verdict("@media (400px <= width <= 900px)", 800), None);
-        assert_eq!(verdict("@media screen and (orientation: landscape)", 800), None);
+        assert_eq!(
+            verdict("@media screen and (orientation: landscape)", 800),
+            None
+        );
         assert_eq!(verdict("@media (prefers-color-scheme: dark)", 800), None);
     }
 
@@ -3244,22 +3318,45 @@ mod media_eval_tests {
 #[cfg(test)]
 #[test]
 fn selected_option_boolean_presence_is_quote_aware() {
-    for attr in ["selected", "selected=selected", "selected=''", "selected=\"\"", "SeLeCtEd = 'false'"] {
-        let html=format!("<option>Small</option><option value='large' {attr}>Large</option>");
-        assert_eq!(selected_option_text(html.as_bytes()),Some(b"Large".to_vec()),"{attr}");
+    for attr in [
+        "selected",
+        "selected=selected",
+        "selected=''",
+        "selected=\"\"",
+        "SeLeCtEd = 'false'",
+    ] {
+        let html = format!("<option>Small</option><option value='large' {attr}>Large</option>");
+        assert_eq!(
+            selected_option_text(html.as_bytes()),
+            Some(b"Large".to_vec()),
+            "{attr}"
+        );
     }
-    for attr in ["data-selected", "selectedness", "title=' selected'", "title=\" selected=1\"", "value='x selected y'"] {
-        let html=format!("<option {attr}>Small</option><option selected>Large</option>");
-        assert_eq!(selected_option_text(html.as_bytes()),Some(b"Large".to_vec()),"{attr}");
+    for attr in [
+        "data-selected",
+        "selectedness",
+        "title=' selected'",
+        "title=\" selected=1\"",
+        "value='x selected y'",
+    ] {
+        let html = format!("<option {attr}>Small</option><option selected>Large</option>");
+        assert_eq!(
+            selected_option_text(html.as_bytes()),
+            Some(b"Large".to_vec()),
+            "{attr}"
+        );
     }
-    assert_eq!(selected_option_text(b"<option>Small</option><option>Large</option>"),Some(b"Small".to_vec()));
+    assert_eq!(
+        selected_option_text(b"<option>Small</option><option>Large</option>"),
+        Some(b"Small".to_vec())
+    );
 }
 
 #[cfg(test)]
 #[test]
 fn normalized_select_uses_boolean_selected_not_first_option() {
     let ((normalized,_),_,_)=normalize_for_basic_full(b"<label>Size</label><select><option>Small</option><option selected>Large</option></select>", 800);
-    let text=String::from_utf8(normalized).unwrap();
-    assert!(text.contains("Large"),"{text}");
-    assert!(!text.contains("Small"),"{text}");
+    let text = String::from_utf8(normalized).unwrap();
+    assert!(text.contains("Large"), "{text}");
+    assert!(!text.contains("Small"), "{text}");
 }

@@ -34,5 +34,8 @@ fn inline_flex_is_a_flex_container_whose_outer_axis_is_inline() {
     assert_eq!(Display::InlineFlex.outer(), Display::Inline.outer());
     assert_ne!(Display::InlineFlex.outer(), Display::Flex.outer());
     // And it is not a block that happens to be inline-level: the inner axes agree.
-    assert_ne!(Display::InlineBlock.is_flex_container(), Display::InlineFlex.is_flex_container());
+    assert_ne!(
+        Display::InlineBlock.is_flex_container(),
+        Display::InlineFlex.is_flex_container()
+    );
 }

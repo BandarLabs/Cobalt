@@ -1,14 +1,27 @@
 //! PRIVATE, unadopted candidate: simple quoted strings in custom property DEFINITIONS, ext entry only.
 use kobo_web_document::{
-    parse_style_tree, parse_style_tree_with_inline_sheets_and_selectors, parse_style_tree_with_media,
-    parse_style_tree_with_pinned_font_family, Limits, MediaContext, SupplyBudget,
+    parse_style_tree, parse_style_tree_with_inline_sheets_and_selectors,
+    parse_style_tree_with_media, parse_style_tree_with_pinned_font_family, Limits, MediaContext,
+    SupplyBudget,
 };
-fn page(css: &str) -> String { format!("<!doctype html><style>{css}</style><div class=a><p>x</p></div>") }
+fn page(css: &str) -> String {
+    format!("<!doctype html><style>{css}</style><div class=a><p>x</p></div>")
+}
 fn ext(css: &str) -> kobo_web_document::style_tree::StyleTree {
-    parse_style_tree_with_inline_sheets_and_selectors(page(css).as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL)
+    parse_style_tree_with_inline_sheets_and_selectors(
+        page(css).as_bytes(),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+    )
 }
 fn dump(t: &kobo_web_document::style_tree::StyleTree) -> String {
-    t.nodes.iter().map(|n| format!("{}:{:?}", n.tag, n.style)).collect::<Vec<_>>().join("|")
+    t.nodes
+        .iter()
+        .map(|n| format!("{}:{:?}", n.tag, n.style))
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 #[test]
@@ -68,11 +81,18 @@ fn substitution_of_a_string_value_is_parsed_by_the_receiving_property() {
     assert!(ext(".a::after{content:\"x\"}.a{margin:3px}").unsupported);
     assert!(ext(":root{--s:\"x\"}.a::after{content:var(--s)}.a{margin:3px}").unsupported);
     // Other consumers: each refused, and the same property with the plain literal is also refused.
-    for (prop, lit) in [("margin", "\"x\""), ("color", "\"x\""), ("font-family", "\"x\"")] {
+    for (prop, lit) in [
+        ("margin", "\"x\""),
+        ("color", "\"x\""),
+        ("font-family", "\"x\""),
+    ] {
         let v = ext(&format!(":root{{--s:\"x\"}}.a{{{prop}:var(--s)}}"));
         assert!(v.unsupported, "{prop}");
         if prop != "font-family" {
-            assert!(ext(&format!(".a{{{prop}:{lit}}}")).unsupported, "{prop} literal");
+            assert!(
+                ext(&format!(".a{{{prop}:{lit}}}")).unsupported,
+                "{prop} literal"
+            );
         }
     }
 }
@@ -81,6 +101,23 @@ fn substitution_of_a_string_value_is_parsed_by_the_receiving_property() {
 fn other_entries_keep_refusing_string_definitions() {
     let h = page(":root{--v:\"6.1.0\"}");
     assert!(parse_style_tree(h.as_bytes(), &[], &Limits::DEFAULT).unsupported);
-    assert!(parse_style_tree_with_pinned_font_family(h.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL).unsupported);
-    assert!(parse_style_tree_with_media(h.as_bytes(), &[], &Limits::DEFAULT, MediaContext::new(785).unwrap()).unsupported);
+    assert!(
+        parse_style_tree_with_pinned_font_family(
+            h.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            SupplyBudget::CANONICAL
+        )
+        .unsupported
+    );
+    assert!(
+        parse_style_tree_with_media(
+            h.as_bytes(),
+            &[],
+            &Limits::DEFAULT,
+            MediaContext::new(785).unwrap()
+        )
+        .unsupported
+    );
 }

@@ -8,8 +8,8 @@
 use html5ever::{local_name, ns};
 
 use crate::css::Styles;
-use crate::source_text::collapse_keep_edges;
 use crate::dom::{Data, Handle, Node, DOCUMENT};
+use crate::source_text::collapse_keep_edges;
 use crate::{
     Block, Field, Form, ImageRef, Inline, Limits, Link, Method, OptionValue, Table, Url, UrlError,
     Warning,
@@ -53,10 +53,11 @@ const CONTAINERS: &[&str] = &[
     "menu",
 ];
 
+#[expect(clippy::type_complexity)]
 struct Converter<'a> {
     nodes: &'a [Node],
-    colours: Option<Vec<Option<([u8;3],Option<[u8;3]>)>>>,
-    font_treatments:Option<Vec<Option<(bool,bool)>>>,
+    colours: Option<Vec<Option<([u8; 3], Option<[u8; 3]>)>>>,
+    font_treatments: Option<Vec<Option<(bool, bool)>>>,
     styles: Styles,
     base: Url,
     limits: &'a Limits,
@@ -118,34 +119,65 @@ pub fn convert(
     warnings: Vec<Warning>,
     styles: Styles,
 ) -> crate::Document {
-    convert_with_colours(nodes,url,limits,warnings,styles,None,None)
+    convert_with_colours(nodes, url, limits, warnings, styles, None, None)
 }
 
-pub(crate) fn convert_coloured(nodes:&[Node],url:&Url,limits:&Limits,warnings:Vec<Warning>,styles:Styles)->crate::Document {
-    let (tree,sources)=crate::style_tree::StyleTree::from_dom_with_sources(nodes,&[],None);
-    let mut colours=vec![None;nodes.len()];
-    let mut font_treatments=vec![None;nodes.len()];
+pub(crate) fn convert_coloured(
+    nodes: &[Node],
+    url: &Url,
+    limits: &Limits,
+    warnings: Vec<Warning>,
+    styles: Styles,
+) -> crate::Document {
+    let (tree, sources) = crate::style_tree::StyleTree::from_dom_with_sources(nodes, &[], None);
+    let mut colours = vec![None; nodes.len()];
+    let mut font_treatments = vec![None; nodes.len()];
     // Retain safely computed colour from the supported CSS subset even when
     // unrelated paint/layout properties are unsupported. A truncated walk has
     // no complete mapping and falls back to uncoloured semantic text.
     if !tree.truncated {
-        let rgb=|n:u32|[(n>>16) as u8,(n>>8) as u8,n as u8];
-        let mut backgrounds=Vec::with_capacity(tree.nodes.len());
-        for (styled,source) in tree.nodes.iter().zip(sources) {
-            let background=styled.style.background_color.map(rgb)
-                .or_else(||styled.parent.and_then(|p|backgrounds.get(p).copied().flatten()));
+        let rgb = |n: u32| {
+            let [_, r, g, b] = n.to_be_bytes();
+            [r, g, b]
+        };
+        let mut backgrounds = Vec::with_capacity(tree.nodes.len());
+        for (styled, source) in tree.nodes.iter().zip(sources) {
+            let background = styled.style.background_color.map(rgb).or_else(|| {
+                styled
+                    .parent
+                    .and_then(|p| backgrounds.get(p).copied().flatten())
+            });
             backgrounds.push(background);
-            if let Some(handle)=source {
-                colours[handle]=Some((rgb(styled.style.color),background));
-                font_treatments[handle]=Some((styled.style.font_weight>=600,styled.style.font_style!=crate::computed_style::FontStyle::Normal));
+            if let Some(handle) = source {
+                colours[handle] = Some((rgb(styled.style.color), background));
+                font_treatments[handle] = Some((
+                    styled.style.font_weight >= 600,
+                    styled.style.font_style != crate::computed_style::FontStyle::Normal,
+                ));
             }
         }
     }
-    convert_with_colours(nodes,url,limits,warnings,styles,Some(colours),(!tree.truncated).then_some(font_treatments))
+    convert_with_colours(
+        nodes,
+        url,
+        limits,
+        warnings,
+        styles,
+        Some(colours),
+        (!tree.truncated).then_some(font_treatments),
+    )
 }
 
-fn convert_with_colours(nodes:&[Node],url:&Url,limits:&Limits,warnings:Vec<Warning>,styles:Styles,
-    colours:Option<Vec<Option<([u8;3],Option<[u8;3]>)>>>,font_treatments:Option<Vec<Option<(bool,bool)>>>)->crate::Document {
+#[expect(clippy::type_complexity)]
+fn convert_with_colours(
+    nodes: &[Node],
+    url: &Url,
+    limits: &Limits,
+    warnings: Vec<Warning>,
+    styles: Styles,
+    colours: Option<Vec<Option<([u8; 3], Option<[u8; 3]>)>>>,
+    font_treatments: Option<Vec<Option<(bool, bool)>>>,
+) -> crate::Document {
     let mut converter = Converter {
         nodes,
         colours,
@@ -235,23 +267,58 @@ fn reader_blocks(marks: &[Mark], blocks: &[Block], skip_target: Option<&str>) ->
 }
 
 impl Converter<'_> {
-    fn push_source_text(&self,inlines:&mut Vec<Inline>,text:&str,handle:Handle) {
-        let Some(Some((foreground,background)))=self.colours.as_ref().and_then(|colours|colours.get(handle)) else {
-            push_text(inlines,text); return;
+    fn push_source_text(&self, inlines: &mut Vec<Inline>, text: &str, handle: Handle) {
+        let Some(Some((foreground, background))) = self
+            .colours
+            .as_ref()
+            .and_then(|colours| colours.get(handle))
+        else {
+            push_text(inlines, text);
+            return;
         };
-        let mut text=collapse_keep_edges(text);
-        if text.is_empty(){return;}
-        let (strong,emphasis)=self.font_treatments.as_ref().and_then(|items|items.get(handle)).copied().flatten().unwrap_or_default();
-        if text.starts_with(' ')&&inline_tail_space(inlines){text.remove(0);}
-        if !strong&&!emphasis {
-            if let Some(Inline::ColouredText{text:previous,foreground:fg,background:bg,code:false})=inlines.last_mut() {
-                if fg==foreground&&bg==background {previous.push_str(&text);return;}
+        let mut text = collapse_keep_edges(text);
+        if text.is_empty() {
+            return;
+        }
+        let (strong, emphasis) = self
+            .font_treatments
+            .as_ref()
+            .and_then(|items| items.get(handle))
+            .copied()
+            .flatten()
+            .unwrap_or_default();
+        if text.starts_with(' ') && inline_tail_space(inlines) {
+            text.remove(0);
+        }
+        if !strong && !emphasis {
+            if let Some(Inline::ColouredText {
+                text: previous,
+                foreground: fg,
+                background: bg,
+                code: false,
+            }) = inlines.last_mut()
+            {
+                if fg == foreground && bg == background {
+                    previous.push_str(&text);
+                    return;
+                }
             }
         }
-        if text.is_empty(){return;}
-        let mut run=Inline::ColouredText{text,foreground:*foreground,background:*background,code:false};
-        if emphasis{run=Inline::Emphasis(vec![run]);}
-        if strong{run=Inline::Strong(vec![run]);}
+        if text.is_empty() {
+            return;
+        }
+        let mut run = Inline::ColouredText {
+            text,
+            foreground: *foreground,
+            background: *background,
+            code: false,
+        };
+        if emphasis {
+            run = Inline::Emphasis(vec![run]);
+        }
+        if strong {
+            run = Inline::Strong(vec![run]);
+        }
         inlines.push(run);
     }
 
@@ -367,42 +434,75 @@ impl Converter<'_> {
         out
     }
 
-    fn preformatted_runs(&self,handle:Handle)->Vec<Inline> {
+    fn preformatted_runs(&self, handle: Handle) -> Vec<Inline> {
         // Raw whitespace is source text, never passed through HTML collapse.
         // Keep treatment metadata beside each source slice until edge trimming
         // is complete, then wrap it in the semantic inline representation.
-        let mut runs=Vec::new();let mut stack=vec![handle];
-        while let Some(node)=stack.pop(){
+        let mut runs = Vec::new();
+        let mut stack = vec![handle];
+        while let Some(node) = stack.pop() {
             match &self.nodes[node].data {
-                Data::Text(text)=>{
-                    let colour=self.colours.as_ref().and_then(|items|items.get(node)).copied().flatten();
-                    let treatment=self.font_treatments.as_ref().and_then(|items|items.get(node)).copied().flatten().unwrap_or_default();
-                    runs.push((text.clone(),colour,treatment));
+                Data::Text(text) => {
+                    let colour = self
+                        .colours
+                        .as_ref()
+                        .and_then(|items| items.get(node))
+                        .copied()
+                        .flatten();
+                    let treatment = self
+                        .font_treatments
+                        .as_ref()
+                        .and_then(|items| items.get(node))
+                        .copied()
+                        .flatten()
+                        .unwrap_or_default();
+                    runs.push((text.clone(), colour, treatment));
                 }
-                Data::Element{..}=>{
-                    if self.hidden(node)||self.tag(node).is_some_and(|tag|DROPPED.contains(&tag)){continue;}
-                    if self.tag(node)==Some("br"){runs.push(("\n".into(),None,(false,false)));}
+                Data::Element { .. } => {
+                    if self.hidden(node) || self.tag(node).is_some_and(|tag| DROPPED.contains(&tag))
+                    {
+                        continue;
+                    }
+                    if self.tag(node) == Some("br") {
+                        runs.push(("\n".into(), None, (false, false)));
+                    }
                     stack.extend(self.nodes[node].children.iter().rev());
                 }
-                _=>{}
+                _ => {}
             }
         }
-        let raw:String=runs.iter().map(|(text,_,_)|text.as_str()).collect();
-        let start=usize::from(raw.starts_with('\n'));
-        let end=raw.trim_end().len().max(start);
-        let mut offset=0;
-        runs.into_iter().filter_map(|(text,colour,(strong,emphasis))|{
-            let from=start.max(offset);let to=end.min(offset+text.len());let at=offset;offset+=text.len();
-            if from>=to{return None;}
-            let text=text[from-at..to-at].to_owned();
-            let mut run=match colour {
-                Some((foreground,background))=>Inline::ColouredText{text,foreground,background,code:true},
-                None=>Inline::Text(text),
-            };
-            if emphasis{run=Inline::Emphasis(vec![run]);}
-            if strong{run=Inline::Strong(vec![run]);}
-            Some(run)
-        }).collect()
+        let raw: String = runs.iter().map(|(text, _, _)| text.as_str()).collect();
+        let start = usize::from(raw.starts_with('\n'));
+        let end = raw.trim_end().len().max(start);
+        let mut offset = 0;
+        runs.into_iter()
+            .filter_map(|(text, colour, (strong, emphasis))| {
+                let from = start.max(offset);
+                let to = end.min(offset + text.len());
+                let at = offset;
+                offset += text.len();
+                if from >= to {
+                    return None;
+                }
+                let text = text[from - at..to - at].to_owned();
+                let mut run = match colour {
+                    Some((foreground, background)) => Inline::ColouredText {
+                        text,
+                        foreground,
+                        background,
+                        code: true,
+                    },
+                    None => Inline::Text(text),
+                };
+                if emphasis {
+                    run = Inline::Emphasis(vec![run]);
+                }
+                if strong {
+                    run = Inline::Strong(vec![run]);
+                }
+                Some(run)
+            })
+            .collect()
     }
 
     fn take_anchor(&mut self, handle: Handle) -> Option<String> {
@@ -539,7 +639,7 @@ impl Converter<'_> {
         gather: &mut Gather,
     ) {
         if let Data::Text(text) = &self.nodes[handle].data {
-            self.push_source_text(&mut gather.inlines,text,handle);
+            self.push_source_text(&mut gather.inlines, text, handle);
             return;
         }
         let Some(tag) = self.tag(handle) else { return };
@@ -656,9 +756,14 @@ impl Converter<'_> {
                     .trim_end()
                     .to_owned();
                 if !text.is_empty() {
-                    if self.colours.is_some(){
-                        self.push_block(blocks,Block::ColouredPreformatted(self.preformatted_runs(handle)));
-                    }else{self.push_block(blocks, Block::Preformatted(text));}
+                    if self.colours.is_some() {
+                        self.push_block(
+                            blocks,
+                            Block::ColouredPreformatted(self.preformatted_runs(handle)),
+                        );
+                    } else {
+                        self.push_block(blocks, Block::Preformatted(text));
+                    }
                 }
             }
             "hr" => {
@@ -715,7 +820,7 @@ impl Converter<'_> {
         for index in 0..self.nodes[handle].children.len() {
             let child = self.nodes[handle].children[index];
             match &self.nodes[child].data {
-                Data::Text(text) => self.push_source_text(&mut gather.inlines,text,child),
+                Data::Text(text) => self.push_source_text(&mut gather.inlines, text, child),
                 Data::Element { .. } => self.inline(child, depth + 1, gather),
                 _ => {}
             }
@@ -744,7 +849,11 @@ impl Converter<'_> {
             return;
         }
         match tag.as_str() {
-            "em" | "i" | "cite" | "dfn" | "var" | "strong" | "b" if self.font_treatments.is_some()=>self.inlines_in(handle,depth,gather),
+            "em" | "i" | "cite" | "dfn" | "var" | "strong" | "b"
+                if self.font_treatments.is_some() =>
+            {
+                self.inlines_in(handle, depth, gather);
+            }
             "em" | "i" | "cite" | "dfn" | "var" => {
                 let inner = self.nested(handle, depth, gather);
                 if !inner.is_empty() {
@@ -764,7 +873,7 @@ impl Converter<'_> {
                 gather.inlines.extend(as_code(inner));
             }
             "code" | "kbd" | "samp" | "tt" if self.colours.is_some() => {
-                let inner=self.nested(handle,depth,gather);
+                let inner = self.nested(handle, depth, gather);
                 gather.inlines.extend(as_code(trim_inlines(inner)));
             }
             "code" | "kbd" | "samp" | "tt" => {
@@ -1052,14 +1161,32 @@ impl Converter<'_> {
         false
     }
 
-    fn field_label_colour(&self,form:Handle,field:Handle)->Option<([u8;3],Option<[u8;3]>)> {
-        let source=if self.attr(field,"aria-label").is_some(){Some(field)}else{
-            let id=self.attr(field,"id");let mut stack=vec![form];let mut found=None;
-            while let Some(node)=stack.pop(){
-                if self.tag(node)==Some("label") && ((id.is_some()&&self.attr(node,"for")==id)||self.contains(node,field)) && !self.text_of(node).trim().is_empty(){found=Some(node);break;}
+    fn field_label_colour(
+        &self,
+        form: Handle,
+        field: Handle,
+    ) -> Option<([u8; 3], Option<[u8; 3]>)> {
+        let source = if self.attr(field, "aria-label").is_some() {
+            Some(field)
+        } else {
+            let id = self.attr(field, "id");
+            let mut stack = vec![form];
+            let mut found = None;
+            while let Some(node) = stack.pop() {
+                if self.tag(node) == Some("label")
+                    && ((id.is_some() && self.attr(node, "for") == id)
+                        || self.contains(node, field))
+                    && !self.text_of(node).trim().is_empty()
+                {
+                    found = Some(node);
+                    break;
+                }
                 stack.extend(self.nodes[node].children.iter().rev().copied());
             }
-            found.or_else(||(self.attr(field,"placeholder").is_some()||self.attr(field,"title").is_some()).then_some(field))
+            found.or_else(|| {
+                (self.attr(field, "placeholder").is_some() || self.attr(field, "title").is_some())
+                    .then_some(field)
+            })
         }?;
         self.colours.as_ref()?.get(source).copied().flatten()
     }
@@ -1099,7 +1226,7 @@ impl Converter<'_> {
         let mut chosen = None;
         let mut nodes = vec![node];
         while let Some(option) = nodes.pop() {
-            if self.tag(option) == Some("optgroup") && self.attr(option,"disabled").is_some() {
+            if self.tag(option) == Some("optgroup") && self.attr(option, "disabled").is_some() {
                 continue;
             }
             if self.tag(option) == Some("option") {
@@ -1171,6 +1298,7 @@ impl Converter<'_> {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     fn form(&mut self, handle: Handle) -> Option<Form> {
         let action = self.attr(handle, "action").unwrap_or("");
         let action = if action.trim().is_empty() {
@@ -1186,7 +1314,8 @@ impl Converter<'_> {
         } else {
             Method::Get
         };
-        let mut fields = Vec::new();let mut field_colours=Vec::new();
+        let mut fields = Vec::new();
+        let mut field_colours = Vec::new();
         let mut stack = vec![handle];
         while let Some(node) = stack.pop() {
             if fields.len() >= 64 {
@@ -1195,38 +1324,57 @@ impl Converter<'_> {
             // A disabled fieldset excludes its controls, except those in
             // its first direct legend child. Do not visit later legends or
             // nested fieldsets outside that exception.
-            if self.tag(node) == Some("fieldset") && self.attr(node,"disabled").is_some() {
-                if let Some(legend) = self.nodes[node].children.iter().copied()
-                    .find(|&child| self.tag(child) == Some("legend")) {
+            if self.tag(node) == Some("fieldset") && self.attr(node, "disabled").is_some() {
+                if let Some(legend) = self.nodes[node]
+                    .children
+                    .iter()
+                    .copied()
+                    .find(|&child| self.tag(child) == Some("legend"))
+                {
                     stack.push(legend);
                 }
                 continue;
             }
-            if (matches!(self.tag(node),Some("input" | "select" | "button" | "textarea"))
-                && self.attr(node, "disabled").is_some())
+            if (matches!(
+                self.tag(node),
+                Some("input" | "select" | "button" | "textarea")
+            ) && self.attr(node, "disabled").is_some())
                 || (node != handle && self.tag(node) == Some("form"))
             {
                 continue;
             }
             if self.tag(node) == Some("textarea") {
                 if let Some(name) = self.attr(node, "name").filter(|name| name.len() <= 128) {
-                    let value: String = self.nodes[node].children.iter()
-                        .map(|&child| self.text_of(child)).collect();
+                    let value: String = self.nodes[node]
+                        .children
+                        .iter()
+                        .map(|&child| self.text_of(child))
+                        .collect();
                     if value.chars().count() <= 512 {
                         fields.push(Field::TextArea {
-                            name: name.to_owned(), value,
+                            name: name.to_owned(),
+                            value,
                             label: self.field_label(handle, node, name),
-                            readonly: self.attr(node,"readonly").is_some(),
-                            maxlength: self.attr(node,"maxlength").and_then(|s|{let s=s.trim_start_matches(|c:char|c.is_ascii_whitespace());let s=s.strip_prefix('+').unwrap_or(s);let digits=s.chars().take_while(char::is_ascii_digit).collect::<String>();digits.parse::<usize>().ok()}),
+                            readonly: self.attr(node, "readonly").is_some(),
+                            maxlength: self.attr(node, "maxlength").and_then(|s| {
+                                let s = s.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                                let s = s.strip_prefix('+').unwrap_or(s);
+                                let digits = s
+                                    .chars()
+                                    .take_while(char::is_ascii_digit)
+                                    .collect::<String>();
+                                digits.parse::<usize>().ok()
+                            }),
                         });
-                        field_colours.push(self.field_label_colour(handle,node));
+                        field_colours.push(self.field_label_colour(handle, node));
                     }
                 }
                 continue;
             }
             if self.tag(node) == Some("select") {
                 if let Some(field) = self.select_field(handle, node) {
-                    fields.push(field);field_colours.push(self.field_label_colour(handle,node));
+                    fields.push(field);
+                    field_colours.push(self.field_label_colour(handle, node));
                 }
                 continue;
             }
@@ -1240,7 +1388,7 @@ impl Converter<'_> {
                 if name.as_ref().is_some_and(|n| n.len() > 128) || value.len() > 512 {
                     continue;
                 }
-                let before=fields.len();
+                let before = fields.len();
                 match (kind.as_str(), name) {
                     ("text" | "search" | "email" | "url" | "tel" | "number", Some(name)) => {
                         let label = self.field_label(handle, node, &name);
@@ -1249,8 +1397,21 @@ impl Converter<'_> {
                             value,
                             label,
                             search: kind == "search",
-                            readonly: self.attr(node,"readonly").is_some(),
-                            maxlength: (kind != "number").then(|| self.attr(node,"maxlength").and_then(|s|{let s=s.trim_start_matches(|c:char|c.is_ascii_whitespace());let s=s.strip_prefix('+').unwrap_or(s);let digits=s.chars().take_while(char::is_ascii_digit).collect::<String>();digits.parse::<usize>().ok()})).flatten(),
+                            readonly: self.attr(node, "readonly").is_some(),
+                            maxlength: (kind != "number")
+                                .then(|| {
+                                    self.attr(node, "maxlength").and_then(|s| {
+                                        let s =
+                                            s.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                                        let s = s.strip_prefix('+').unwrap_or(s);
+                                        let digits = s
+                                            .chars()
+                                            .take_while(char::is_ascii_digit)
+                                            .collect::<String>();
+                                        digits.parse::<usize>().ok()
+                                    })
+                                })
+                                .flatten(),
                         });
                     }
                     ("hidden", Some(name)) => fields.push(Field::Hidden { name, value }),
@@ -1277,10 +1438,16 @@ impl Converter<'_> {
                     }),
                     _ => {}
                 }
-                if fields.len()>before{
-                    let colour=if kind=="radio"||kind=="hidden"{None}
-                        else if kind=="submit" {self.attr(node,"value").filter(|s|!s.is_empty()).and_then(|_|self.colours.as_ref()?.get(node).copied().flatten())}
-                        else{self.field_label_colour(handle,node)};
+                if fields.len() > before {
+                    let colour = if kind == "radio" || kind == "hidden" {
+                        None
+                    } else if kind == "submit" {
+                        self.attr(node, "value")
+                            .filter(|s| !s.is_empty())
+                            .and_then(|_| self.colours.as_ref()?.get(node).copied().flatten())
+                    } else {
+                        self.field_label_colour(handle, node)
+                    };
                     field_colours.push(colour);
                 }
             }
@@ -1289,10 +1456,15 @@ impl Converter<'_> {
         let has_control = fields.iter().any(|f| {
             matches!(
                 f,
-                Field::Text { .. } | Field::TextArea { .. } | Field::Select { .. } | Field::Checkbox { .. }
+                Field::Text { .. }
+                    | Field::TextArea { .. }
+                    | Field::Select { .. }
+                    | Field::Checkbox { .. }
             )
         });
-        if self.colours.is_none(){field_colours.clear();}
+        if self.colours.is_none() {
+            field_colours.clear();
+        }
         has_control.then_some(Form {
             action,
             method,
@@ -1307,12 +1479,16 @@ impl Converter<'_> {
 
 /// A collapsed space may belong to a styled or linked source leaf.
 /// Look through semantic wrappers without changing their ranges or identity.
-fn inline_tail_space(inlines:&[Inline])->bool {
-    inlines.last().is_some_and(|inline|match inline {
-        Inline::Text(text)|Inline::Code(text)|Inline::ColouredText{text,..}=>text.ends_with(' '),
-        Inline::Emphasis(inner)|Inline::Strong(inner)|Inline::Inert(inner)=>inline_tail_space(inner),
-        Inline::Link{label,..}=>inline_tail_space(label),
-        Inline::LineBreak=>false,
+fn inline_tail_space(inlines: &[Inline]) -> bool {
+    inlines.last().is_some_and(|inline| match inline {
+        Inline::Text(text) | Inline::Code(text) | Inline::ColouredText { text, .. } => {
+            text.ends_with(' ')
+        }
+        Inline::Emphasis(inner) | Inline::Strong(inner) | Inline::Inert(inner) => {
+            inline_tail_space(inner)
+        }
+        Inline::Link { label, .. } => inline_tail_space(label),
+        Inline::LineBreak => false,
     })
 }
 
@@ -1346,10 +1522,10 @@ fn trim_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
     while matches!(inlines.last(), Some(Inline::LineBreak)) {
         inlines.pop();
     }
-    if let Some(Inline::Text(text) | Inline::ColouredText{text,..}) = inlines.first_mut() {
+    if let Some(Inline::Text(text) | Inline::ColouredText { text, .. }) = inlines.first_mut() {
         *text = text.trim_start().to_owned();
     }
-    if let Some(Inline::Text(text) | Inline::ColouredText{text,..}) = inlines.last_mut() {
+    if let Some(Inline::Text(text) | Inline::ColouredText { text, .. }) = inlines.last_mut() {
         *text = text.trim_end().to_owned();
     }
     inlines.retain(|inline| !matches!(inline, Inline::Text(text) | Inline::ColouredText{text,..} if text.is_empty()));
@@ -1360,7 +1536,9 @@ fn trim_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
 pub fn flatten(inlines: &[Inline], out: &mut String) {
     for inline in inlines {
         match inline {
-            Inline::Text(text) | Inline::Code(text) | Inline::ColouredText{text,..} => out.push_str(text),
+            Inline::Text(text) | Inline::Code(text) | Inline::ColouredText { text, .. } => {
+                out.push_str(text);
+            }
             Inline::Emphasis(inner) | Inline::Strong(inner) | Inline::Inert(inner) => {
                 flatten(inner, out);
             }
@@ -1373,7 +1551,9 @@ pub fn flatten(inlines: &[Inline], out: &mut String) {
 pub fn visible_text(blocks: &[Block], out: &mut String) {
     for block in blocks {
         match block {
-            Block::Heading { content, .. } | Block::Paragraph { content, .. } => {
+            Block::Heading { content, .. }
+            | Block::Paragraph { content, .. }
+            | Block::ColouredPreformatted(content) => {
                 flatten(content, out);
                 out.push('\n');
             }
@@ -1387,7 +1567,6 @@ pub fn visible_text(blocks: &[Block], out: &mut String) {
                 out.push_str(text);
                 out.push('\n');
             }
-            Block::ColouredPreformatted(content)=>{flatten(content,out);out.push('\n');}
             Block::Table(table) => {
                 for row in &table.rows {
                     let cells: Vec<String> = row
@@ -1419,7 +1598,17 @@ fn as_code(inlines: Vec<Inline>) -> Vec<Inline> {
         .map(|inline| match inline {
             Inline::Text(text) if text.trim().is_empty() => Inline::Text(text),
             Inline::Text(text) => Inline::Code(text),
-            Inline::ColouredText{text,foreground,background,..}=>Inline::ColouredText{text,foreground,background,code:true},
+            Inline::ColouredText {
+                text,
+                foreground,
+                background,
+                ..
+            } => Inline::ColouredText {
+                text,
+                foreground,
+                background,
+                code: true,
+            },
             Inline::Link { index, label } => Inline::Link {
                 index,
                 label: as_code(label),

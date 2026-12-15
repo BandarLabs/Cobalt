@@ -1,8 +1,8 @@
-//! U2 re-run of the U1 runner (ADDITIVE copy): writes to $U2_OUT, records natural_unsupported BEFORE any manipulation and has NO bypass.
+//! U2 re-run of the U1 runner (ADDITIVE copy): writes to $`U2_OUT`, records `natural_unsupported` BEFORE any manipulation and has NO bypass.
 //! U1 verification runner (S1 semantic computed + S2 fixed-child box geometry). Engine side only; the Chrome oracle and the
-//! comparison are in private-evidence/ul1/u1impl (chrome_run.py, compare.py). Entry: extended-CSS opt-in (production path).
-//! The required-props audit is INTACT in the S1 dump (CssDeclaration counts include it). S2 clears `unsupported` ONLY when every
-//! refusal reason other than the audit's expected CssDeclaration count is zero (labelled TEST-ONLY audit bypass, not production).
+//! comparison are in private-evidence/ul1/u1impl (`chrome_run.py`, compare.py). Entry: extended-CSS opt-in (production path).
+//! The required-props audit is INTACT in the S1 dump (`CssDeclaration` counts include it). S2 clears `unsupported` ONLY when every
+//! refusal reason other than the audit's expected `CssDeclaration` count is zero (labelled TEST-ONLY audit bypass, not production).
 use kobo_web_document::{
     box_tree::BoxTree,
     computed_style::{Display, Margin},
@@ -103,7 +103,9 @@ fn matrix2() {
                 .count(RefusalReason::CssDeclaration)
                 .saturating_sub(audited);
             out += &format!("S2META audited_elements={audited} extra_cssdecl={extra}\n");
-            if !t.unsupported {
+            if t.unsupported {
+                out += "S2_NOT_RUN natural_unsupported\n";
+            } else {
                 let bt = BoxTree::from_style(&t);
                 if bt.unsupported {
                     out += "BOXTREE_UNSUPPORTED\n";
@@ -128,8 +130,6 @@ fn matrix2() {
                         }
                     }
                 }
-            } else {
-                out += "S2_NOT_RUN natural_unsupported\n";
             }
         }
     }

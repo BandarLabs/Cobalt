@@ -1,9 +1,9 @@
 //! PRIVATE candidate FL37 (ext entry only): `width:<n>em` / `height:<n>em` resolved at the end of the cascade against the element's OWN
-//! computed font size (exact whole px only); inexact products, `0em`, calc() and the default entry refuse. Carrier: a `Length::Percent`
+//! computed font size (exact whole px only); inexact products, `0em`, `calc()` and the default entry refuse. Carrier: a `Length::Percent`
 //! payload with bit 31 set (no new pub variant); an unresolved carrier makes the style tree refuse the page. `parse_width` now refuses a percentage
 //! >= 2^31 hundredths (would collide with the flag): a behaviour change for absurd percentages, disclosed. Provenance: each fixture's engine Fill
-//! list was rasterised over white (private-evidence ul1/em50 cmp.py) and compared with a Chrome 156 headless screenshot at 800x600, dsf 1,
-//! hide-scrollbars: 0 differing pixels (constructed diagnostics, ext entry, MediaContext default, synthetic, text-free).
+//! > list was rasterised over white (private-evidence ul1/em50 cmp.py) and compared with a Chrome 156 headless screenshot at 800x600, dsf 1,
+//! > hide-scrollbars: 0 differing pixels (constructed diagnostics, ext entry, MediaContext default, synthetic, text-free).
 use kobo_web_document::{
     box_tree::BoxTree,
     css_background::paint_backgrounds,
@@ -12,7 +12,13 @@ use kobo_web_document::{
 };
 type F = (i32, i32, u32, u32, u32);
 fn tree(html: &str) -> Option<BoxTree> {
-    let t = parse_style_tree_with_inline_sheets_and_selectors(html.as_bytes(), &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL);
+    let t = parse_style_tree_with_inline_sheets_and_selectors(
+        html.as_bytes(),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        SupplyBudget::CANONICAL,
+    );
     if t.unsupported {
         return None;
     }
@@ -25,30 +31,95 @@ fn fills(html: &str) -> Option<Vec<F>> {
         l.commands()
             .iter()
             .filter_map(|c| match c {
-                Command::Fill { rect, color: Rgb(r, g, b), .. } => Some((rect.x, rect.y, rect.width, rect.height, (u32::from(*r) << 16) | (u32::from(*g) << 8) | u32::from(*b))),
+                Command::Fill {
+                    rect,
+                    color: Rgb(r, g, b),
+                    ..
+                } => Some((
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                    (u32::from(*r) << 16) | (u32::from(*g) << 8) | u32::from(*b),
+                )),
                 _ => None,
             })
             .collect(),
     )
 }
 const CHROME_VERIFIED: &[(&str, &str, &[F])] = &[
-    ("e1", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:10em;height:2em'></div>"####, &[(0, 0, 160, 32, 0xccddee)]),
-    ("e2", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0;font-size:10px'><div class=c style='width:10em;height:2em;margin:1em'></div>"####, &[(10, 10, 100, 20, 0xccddee)]),
-    ("e3", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div style='font-size:20px'><div class=c style='width:5em;height:1em'></div></div>"####, &[(0, 0, 100, 20, 0xccddee)]),
-    ("e4", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:20px;width:5em;height:1.5em'></div>"####, &[(0, 0, 100, 30, 0xccddee)]),
-    ("e5", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:20px;width:5em;height:30px'><div class=d style='height:1em;width:2em'></div></div>"####, &[(0, 0, 100, 30, 0xccddee), (0, 0, 40, 20, 0xffddaa)]),
-    ("e6", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:12px;width:12.5em;height:2.5em'></div>"####, &[(0, 0, 150, 30, 0xccddee)]),
-    ("e7", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><html style='font-size:20px'><body style='margin:0'><div class=c style='width:5em;height:1em'></div>"####, &[(0, 0, 100, 20, 0xccddee)]),
-    ("e8", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:150%;width:10em;height:2em'></div>"####, &[(0, 0, 240, 48, 0xccddee)]),
-    ("e9", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:2rem;width:4em;height:1em'></div>"####, &[(0, 0, 128, 32, 0xccddee)]),
-    ("g1", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:10em;height:2em;position:relative'></div>"####, &[(0, 0, 160, 32, 0xccddee)]),
+    (
+        "e1",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:10em;height:2em'></div>",
+        &[(0, 0, 160, 32, 0x00cc_ddee)],
+    ),
+    (
+        "e2",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0;font-size:10px'><div class=c style='width:10em;height:2em;margin:1em'></div>",
+        &[(10, 10, 100, 20, 0x00cc_ddee)],
+    ),
+    (
+        "e3",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div style='font-size:20px'><div class=c style='width:5em;height:1em'></div></div>",
+        &[(0, 0, 100, 20, 0x00cc_ddee)],
+    ),
+    (
+        "e4",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:20px;width:5em;height:1.5em'></div>",
+        &[(0, 0, 100, 30, 0x00cc_ddee)],
+    ),
+    (
+        "e5",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:20px;width:5em;height:30px'><div class=d style='height:1em;width:2em'></div></div>",
+        &[(0, 0, 100, 30, 0x00cc_ddee), (0, 0, 40, 20, 0x00ff_ddaa)],
+    ),
+    (
+        "e6",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:12px;width:12.5em;height:2.5em'></div>",
+        &[(0, 0, 150, 30, 0x00cc_ddee)],
+    ),
+    (
+        "e7",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><html style='font-size:20px'><body style='margin:0'><div class=c style='width:5em;height:1em'></div>",
+        &[(0, 0, 100, 20, 0x00cc_ddee)],
+    ),
+    (
+        "e8",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:150%;width:10em;height:2em'></div>",
+        &[(0, 0, 240, 48, 0x00cc_ddee)],
+    ),
+    (
+        "e9",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:2rem;width:4em;height:1em'></div>",
+        &[(0, 0, 128, 32, 0x00cc_ddee)],
+    ),
+    (
+        "g1",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:10em;height:2em;position:relative'></div>",
+        &[(0, 0, 160, 32, 0x00cc_ddee)],
+    ),
 ];
 const REFUSED: &[(&str, &str)] = &[
-    ("f1", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:10.3em;height:30px'></div>"####),
-    ("f2", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:200px;height:.3em'></div>"####),
-    ("f3", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:0em;height:30px'></div>"####),
-    ("f4", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:15px;width:1.5em;height:1em'></div>"####),
-    ("g2", r####"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:calc(10em);height:30px'></div>"####),
+    (
+        "f1",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:10.3em;height:30px'></div>",
+    ),
+    (
+        "f2",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:200px;height:.3em'></div>",
+    ),
+    (
+        "f3",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:0em;height:30px'></div>",
+    ),
+    (
+        "f4",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='font-size:15px;width:1.5em;height:1em'></div>",
+    ),
+    (
+        "g2",
+        r"<!doctype html><style>.c{background:#cde}.d{background:#fda}</style><body style='margin:0'><div class=c style='width:calc(10em);height:30px'></div>",
+    ),
 ];
 fn page(style: &str) -> String {
     format!("<!doctype html><style>body{{margin:0}}.c{{background:#cde;{style}}}</style><div class=c></div>")
@@ -64,28 +135,34 @@ fn em_equals_its_resolved_px_twin_using_own_font_size() {
     let a = fills(&page("font-size:20px;width:5em;height:1.5em")).unwrap();
     let b = fills(&page("font-size:20px;width:100px;height:30px")).unwrap();
     assert_eq!(a, b);
-    assert_eq!(a, vec![(0, 0, 100, 30, 0xccddee)]);
+    assert_eq!(a, vec![(0, 0, 100, 30, 0x00cc_ddee)]);
     // font-size declared AFTER width in source order still applies (own computed size, not source order)
     let c = fills(&page("width:5em;height:30px;font-size:20px")).unwrap();
-    assert_eq!(c, vec![(0, 0, 100, 30, 0xccddee)]);
+    assert_eq!(c, vec![(0, 0, 100, 30, 0x00cc_ddee)]);
 }
 #[test]
 fn later_declaration_wins_between_em_rem_and_px() {
     let a = fills(&page("height:20px;width:5em;width:50px")).unwrap();
-    assert_eq!(a, vec![(0, 0, 50, 20, 0xccddee)]);
+    assert_eq!(a, vec![(0, 0, 50, 20, 0x00cc_ddee)]);
     let b = fills(&page("height:20px;width:50px;width:5em")).unwrap();
-    assert_eq!(b, vec![(0, 0, 80, 20, 0xccddee)]);
+    assert_eq!(b, vec![(0, 0, 80, 20, 0x00cc_ddee)]);
     let c = fills(&page("height:20px;width:5em;width:auto")).unwrap();
-    assert_eq!(c, vec![(0, 0, 800, 20, 0xccddee)]);
+    assert_eq!(c, vec![(0, 0, 800, 20, 0x00cc_ddee)]);
     let d = fills(&page("height:20px;width:5em;width:2rem")).unwrap();
-    assert_eq!(d, vec![(0, 0, 32, 20, 0xccddee)]);
+    assert_eq!(d, vec![(0, 0, 32, 20, 0x00cc_ddee)]);
 }
 #[test]
 fn unrepresentable_em_lengths_stay_refused() {
     for (name, html) in REFUSED {
         assert!(fills(html).is_none(), "{name}");
     }
-    for v in ["width:1.55em;height:20px", "height:0.1em;width:20px", "width:-1em;height:20px", "width:5em 5px;height:20px", "width:5EMS;height:20px"] {
+    for v in [
+        "width:1.55em;height:20px",
+        "height:0.1em;width:20px",
+        "width:-1em;height:20px",
+        "width:5em 5px;height:20px",
+        "width:5EMS;height:20px",
+    ] {
         assert!(fills(&page(v)).is_none(), "{v}");
     }
     // inexact on the element's own size even if the parent's would be exact
@@ -100,14 +177,17 @@ fn unresolved_em_on_after_pseudo_refuses() {
 #[test]
 fn percent_width_still_works_and_flag_collision_refuses() {
     let a = fills(&page("width:50%;height:20px")).unwrap();
-    assert_eq!(a, vec![(0, 0, 400, 20, 0xccddee)]);
+    assert_eq!(a, vec![(0, 0, 400, 20, 0x00cc_ddee)]);
     assert!(fills(&page("width:30000000%;height:20px")).is_none());
 }
 #[test]
 fn default_entry_does_not_recognise_em_width_height() {
     for v in ["width:10em", "height:2em"] {
         let html = format!("<!doctype html><style>body{{margin:0}}</style><div style='background:#cde;height:20px;{v}'></div>");
-        assert!(parse_style_tree(html.as_bytes(), &[], &Limits::DEFAULT).unsupported, "{v}");
+        assert!(
+            parse_style_tree(html.as_bytes(), &[], &Limits::DEFAULT).unsupported,
+            "{v}"
+        );
     }
 }
 // ADDITIVE regression tests after reviewer correction of the FL37 mutant claims (V3/V5/V6/V7 were NOT redundant).

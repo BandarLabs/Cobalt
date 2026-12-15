@@ -6,10 +6,14 @@
 //! those boxes, and calls out block-in-inline splitting as unsupported.
 
 use crate::computed_style::{
-    AlignItems, BoxSizing, Clear, Computed, Direction, Display, Float, JustifyContent, Length, Margin, Position,
+    AlignItems, BoxSizing, Clear, Computed, Direction, Display, Float, JustifyContent, Length,
+    Margin, Position,
 };
 use crate::inline_lines::{place_runs_text, shaped_block_lines, DirectTextLines, TextShaping};
 use crate::style_tree::StyleTree;
+
+type Advance<'a> =
+    dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32> + 'a;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoxKind {
@@ -20,7 +24,7 @@ pub enum BoxKind {
     Flex,
     Text,
     AnonymousBlock,
-    /// Replaced `img` content with ImageFacts and block marker geometry.
+    /// Replaced `img` content with `ImageFacts` and block marker geometry.
     /// The basic painter reserves image space; the offline harness replaces
     /// its sentinel fill with decoded pixels. Not native image decoding.
     Image,
@@ -66,7 +70,10 @@ pub struct CssBox {
 /// Dimensions an external image occupies when its bytes were never fetched. Knowable only from
 /// the element itself: attribute width+height, else CSS width+height as used px, else the
 /// replaced-element default 300x150. Never an invented size.
-fn reserved_dims(facts: &crate::style_tree::ImageFacts, style: &crate::computed_style::Computed) -> Option<(u32, u32)> {
+fn reserved_dims(
+    facts: &crate::style_tree::ImageFacts,
+    style: &crate::computed_style::Computed,
+) -> Option<(u32, u32)> {
     let attr = match (facts.attr_width, facts.attr_height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
         _ => None,
@@ -96,7 +103,9 @@ fn image_is_reserved(facts: &crate::style_tree::ImageFacts) -> bool {
 fn image_intrinsic(facts: &crate::style_tree::ImageFacts) -> Option<(u32, u32)> {
     if facts.src_data_uri.is_none() {
         // A host-fetched external image is usable only once the host sized it.
-        let (w, h) = facts.external_dims.filter(|_| facts.src_external.is_some())?;
+        let (w, h) = facts
+            .external_dims
+            .filter(|_| facts.src_external.is_some())?;
         return match (facts.attr_width, facts.attr_height) {
             (Some(aw), Some(ah)) if aw > 0 && ah > 0 => Some((aw, ah)),
             _ => Some((w, h)),
@@ -123,6 +132,10 @@ pub(crate) enum PaintMode {
 }
 
 #[derive(Default, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "These CSS features vary independently."
+)]
 pub struct BoxTree {
     pub boxes: Vec<CssBox>,
     pub roots: Vec<usize>,
@@ -140,7 +153,7 @@ pub struct BoxTree {
     /// Page-view list markers keyed by box index; exact painters ignore these.
     pub page_list_markers: std::collections::BTreeMap<usize, String>,
     /// BASIC-LANE generated content: declarations/rules skipped by the tight
-    /// ::before/::after enrollment allowlist, copied from the style tree so
+    /// `::before/::after` enrollment allowlist, copied from the style tree so
     /// the basic painter can fold them into its skip census.
     pub generated_pseudo_skips: usize,
 }
@@ -163,8 +176,8 @@ pub struct UsedBlockWidth {
 ///  * basis <= 2^24 and q = basis*(h/25) <= 2^24 => `basis*P = q/4` is exact in binary32;
 ///  * `q % 400 == 0` => `(q/4)/100 = q/400` is an exact integer, hence the division and
 ///    the truncation to 1/64 are exact.
-/// Everything else (any fraction, any h not a multiple of 25, large operands) refuses.
-/// Conservative, not maximal. Negative percentages are not covered (refused by callers).
+///    Everything else (any fraction, any h not a multiple of 25, large operands) refuses.
+///    Conservative, not maximal. Negative percentages are not covered (refused by callers).
 #[must_use]
 pub(crate) fn percent_exact_px(basis: u32, hundredths: u32) -> Option<u32> {
     const LIMIT: u64 = 1 << 24;
@@ -172,7 +185,9 @@ pub(crate) fn percent_exact_px(basis: u32, hundredths: u32) -> Option<u32> {
         return None;
     }
     let q = u64::from(basis) * u64::from(hundredths / 25);
-    (q <= LIMIT && q % 400 == 0).then(|| u32::try_from(q / 400).ok()).flatten()
+    (q <= LIMIT && q % 400 == 0)
+        .then(|| u32::try_from(q / 400).ok())
+        .flatten()
 }
 
 /// True when a percent-valued length/margin is absent or admitted by `percent_exact_px`.
@@ -186,7 +201,9 @@ fn length_percent_ok(length: Length, basis: Option<u32>) -> bool {
 
 fn margin_percent_ok(margin: Margin, basis: Option<u32>) -> bool {
     match (margin, basis) {
-        (Margin::Percent(h), Some(b)) => u32::try_from(h).ok().is_some_and(|h| percent_exact_px(b, h).is_some()),
+        (Margin::Percent(h), Some(b)) => u32::try_from(h)
+            .ok()
+            .is_some_and(|h| percent_exact_px(b, h).is_some()),
         (Margin::Percent(_), None) => false,
         _ => true,
     }
@@ -434,6 +451,8 @@ impl MinContentGuard {
 
 /// Evaluate the guard set for one child of a flex item. `Ok(())` means its min-content
 /// contribution is computable by `flex_min_content`.
+/// # Errors
+/// Returns the first guard that prevents measuring the child.
 pub fn min_content_guard(child: &CssBox) -> Result<(), MinContentGuard> {
     if !matches!(
         child.kind,
@@ -695,14 +714,16 @@ impl BoxTree {
     pub(crate) fn is_kernel_cleared(&self, index: usize) -> bool {
         self.boxes.get(index).is_some_and(|b| {
             b.style.positioned.clear == Clear::Both
-                && b.parent.and_then(|p| self.float_kernel(p)).is_some_and(|(_, c)| c == index)
+                && b.parent
+                    .and_then(|p| self.float_kernel(p))
+                    .is_some_and(|(_, c)| c == index)
         })
     }
 
     pub(crate) fn has_float_or_clear(&self) -> bool {
-        self.boxes
-            .iter()
-            .any(|b| b.style.positioned.float != Float::None || b.style.positioned.clear != Clear::None)
+        self.boxes.iter().any(|b| {
+            b.style.positioned.float != Float::None || b.style.positioned.clear != Clear::None
+        })
     }
 
     /// True when every float/clear declaration sits in a valid kernel.
@@ -711,8 +732,16 @@ impl BoxTree {
         // different parents share one block formatting context in Chrome (a float
         // escaping a short parent displaces a later float), which is not modelled
         // (review blocker 4:51: second float at x100 in Chrome, x0 here).
-        let floats = self.boxes.iter().filter(|b| b.style.positioned.float != Float::None).count();
-        let clears = self.boxes.iter().filter(|b| b.style.positioned.clear != Clear::None).count();
+        let floats = self
+            .boxes
+            .iter()
+            .filter(|b| b.style.positioned.float != Float::None)
+            .count();
+        let clears = self
+            .boxes
+            .iter()
+            .filter(|b| b.style.positioned.clear != Clear::None)
+            .count();
         floats <= 1
             && clears <= 1
             && self.boxes.iter().enumerate().all(|(i, b)| {
@@ -741,15 +770,23 @@ impl BoxTree {
     /// sizing, height auto|px, and a px flex base size (flex-basis px, else
     /// px width). Sizes come from the CSS Flexbox 1 sec 9.7 resolution in
     /// `flex_targets`; anything unprovable is refused.
-fn flex_row_items(
+    #[expect(clippy::too_many_lines)]
+    fn flex_row_items(
         &self,
         container: usize,
         content_width: u32,
-        advance: &mut Option<&mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>>,
+        advance: &mut Option<&mut Advance<'_>>,
     ) -> Option<Vec<(usize, UsedBlockWidth, i64)>> {
         let flex_log = std::env::var_os("KOBO_FLEX_LOG").is_some();
-        macro_rules! refuse { ($why:expr) => {{ if flex_log { eprintln!("FLEX container={container} refuse {}", $why); } return None; }} }
-let node = &self.boxes[container];
+        macro_rules! refuse {
+            ($why:expr) => {{
+                if flex_log {
+                    eprintln!("FLEX container={container} refuse {}", $why);
+                }
+                return None;
+            }};
+        }
+        let node = &self.boxes[container];
         // A `position:relative` container is still in flow: its own offsets do not change how it
         // sizes its items, so it is admitted. `absolute`, `fixed` and `sticky` stay refused until
         // their containing-block rules are modelled.
@@ -780,7 +817,12 @@ let node = &self.boxes[container];
             // a nested flex container, or an anonymous text run, which CSS Flexbox wraps in an
             // anonymous block item. All three are sized by `flex_targets`; anything else is refused.
             if !matches!(item.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Text) {
-                if flex_log { eprintln!("FLEX container={container} item={child} refuse kind {:?}", item.kind); }
+                if flex_log {
+                    eprintln!(
+                        "FLEX container={container} item={child} refuse kind {:?}",
+                        item.kind
+                    );
+                }
                 return None;
             }
             // A relatively positioned item stays in flow: its offsets move it at paint time and do
@@ -789,23 +831,54 @@ let node = &self.boxes[container];
                 item.style.positioned.position,
                 Position::Static | Position::Relative
             ) {
-                if flex_log { eprintln!("FLEX container={container} item={child} refuse position {:?}", item.style.positioned.position); }
+                if flex_log {
+                    eprintln!(
+                        "FLEX container={container} item={child} refuse position {:?}",
+                        item.style.positioned.position
+                    );
+                }
                 return None;
             }
             if item.style.direction != Direction::Ltr {
-                if flex_log { eprintln!("FLEX container={container} item={child} refuse direction"); }
+                if flex_log {
+                    eprintln!("FLEX container={container} item={child} refuse direction");
+                }
                 return None;
             }
-            if !matches!(item.style.height, Length::Auto | Length::Px(_) | Length::Percent(_)) {
-                if flex_log { eprintln!("FLEX container={container} item={child} refuse height {:?}", item.style.height); }
+            if !matches!(
+                item.style.height,
+                Length::Auto | Length::Px(_) | Length::Percent(_)
+            ) {
+                if flex_log {
+                    eprintln!(
+                        "FLEX container={container} item={child} refuse height {:?}",
+                        item.style.height
+                    );
+                }
                 return None;
             }
-            if !matches!(item.style.width, Length::Auto | Length::Px(_) | Length::Percent(_)) {
-                if flex_log { eprintln!("FLEX container={container} item={child} refuse width {:?}", item.style.width); }
+            if !matches!(
+                item.style.width,
+                Length::Auto | Length::Px(_) | Length::Percent(_)
+            ) {
+                if flex_log {
+                    eprintln!(
+                        "FLEX container={container} item={child} refuse width {:?}",
+                        item.style.width
+                    );
+                }
                 return None;
             }
-            if !matches!(item.style.flex_basis, Length::Auto | Length::Px(_) | Length::Percent(_)) {
-                if flex_log { eprintln!("FLEX container={container} item={child} refuse basis {:?}", item.style.flex_basis); }
+            if !matches!(
+                item.style.flex_basis,
+                Length::Auto | Length::Px(_) | Length::Percent(_)
+            ) {
+                if flex_log {
+                    eprintln!(
+                        "FLEX container={container} item={child} refuse basis {:?}",
+                        item.style.flex_basis
+                    );
+                }
                 return None;
             }
         }
@@ -816,10 +889,18 @@ let node = &self.boxes[container];
             Length::Auto => 0,
             Length::Percent(_) => refuse!("col-gap-percent"),
         };
-        let gaps_total = col_gap.checked_mul(i64::try_from(node.children.len().saturating_sub(1)).ok()?)?;
-        let Some(avail) = i64::from(content_width).checked_sub(gaps_total).filter(|a| *a >= 0) else { refuse!("gaps-exceed") };
+        let gaps_total =
+            col_gap.checked_mul(i64::try_from(node.children.len().saturating_sub(1)).ok()?)?;
+        let Some(avail) = i64::from(content_width)
+            .checked_sub(gaps_total)
+            .filter(|a| *a >= 0)
+        else {
+            refuse!("gaps-exceed")
+        };
         let avail_u = u32::try_from(avail).ok()?;
-        let Some(targets) = self.flex_targets(container, avail_u, advance) else { refuse!("flex-targets") };
+        let Some(targets) = self.flex_targets(container, avail_u, advance) else {
+            refuse!("flex-targets")
+        };
         if std::env::var_os("KOBO_FLEX_LOG").is_some() {
             eprintln!("FLEXROW container={container} content_width={content_width} avail={avail_u} targets={targets:?}");
         }
@@ -881,7 +962,9 @@ let node = &self.boxes[container];
                 cursor += gap + col_gap;
             }
             let item = &self.boxes[child];
-            let (Margin::Px(ml), Margin::Px(mr)) = (item.style.margin_left, item.style.margin_right) else {
+            let (Margin::Px(ml), Margin::Px(mr)) =
+                (item.style.margin_left, item.style.margin_right)
+            else {
                 return None;
             };
             let width = u32::try_from(targets[position]).ok()?;
@@ -894,7 +977,11 @@ let node = &self.boxes[container];
                 + i64::from(mr);
             out.push((
                 child,
-                UsedBlockWidth { content: width, margin_left: i64::from(ml), margin_right: i64::from(mr) },
+                UsedBlockWidth {
+                    content: width,
+                    margin_left: i64::from(ml),
+                    margin_right: i64::from(mr),
+                },
                 x,
             ));
         }
@@ -905,11 +992,17 @@ let node = &self.boxes[container];
     /// all static blocks with px (or auto, recursive) widths and non-negative
     /// px margins. Anything else (text, inline, flex, percent, auto margins,
     /// border-box, positioned) is unprovable: None.
-fn intrinsic_width(
+    #[expect(clippy::too_many_lines)]
+    fn intrinsic_width(
         &self,
         index: usize,
         depth: usize,
-        advance: &mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>,
+        advance: &mut dyn FnMut(
+            char,
+            u32,
+            bool,
+            Option<crate::computed_style::GenericFamily>,
+        ) -> Option<u32>,
     ) -> Option<(i64, i64)> {
         if depth > 32 {
             return None;
@@ -951,7 +1044,8 @@ fn intrinsic_width(
                 }
                 // An inline box's horizontal padding is part of the line it sits on. Leaving it out
                 // made the personal-tools list 8px narrower than the same face measures.
-                let edges = i64::from(node.style.padding_left) + i64::from(node.style.padding_right);
+                let edges =
+                    i64::from(node.style.padding_left) + i64::from(node.style.padding_right);
                 Some((min + edges, max + edges))
             }
             BoxKind::Block
@@ -959,7 +1053,8 @@ fn intrinsic_width(
             | BoxKind::Flex
             | BoxKind::InlineBlock
             | BoxKind::AnonymousBlock => {
-                let edges = i64::from(node.style.padding_left) + i64::from(node.style.padding_right);
+                let edges =
+                    i64::from(node.style.padding_left) + i64::from(node.style.padding_right);
                 match node.style.width {
                     // A definite px width IS the contribution. Under border-box the specified width
                     // already contains padding and border, so the edges are not added again.
@@ -1011,24 +1106,30 @@ fn intrinsic_width(
             // A reserved image box carries its own size (style width/height were set from the
             // reserved dimensions), so it contributes that size and nothing else.
             BoxKind::Image => match (node.style.width, node.style.height, node.style.padding_top) {
-                (Length::Px(w), Length::Px(h), _) if w > 0 && h > 0 => Some((i64::from(w), i64::from(w))),
+                (Length::Px(w), Length::Px(h), _) if w > 0 && h > 0 => {
+                    Some((i64::from(w), i64::from(w)))
+                }
                 (Length::Px(w), _, pt) if w > 0 && pt > 0 => Some((i64::from(w), i64::from(w))),
                 _ => None,
             },
             _ => {
                 if std::env::var_os("KOBO_FLEX_LOG").is_some() {
-                    eprintln!("INTRINSIC refuse {} on kind {:?}", IntrinsicGuard::Kind.reason(), node.kind);
+                    eprintln!(
+                        "INTRINSIC refuse {} on kind {:?}",
+                        IntrinsicGuard::Kind.reason(),
+                        node.kind
+                    );
                 }
-                return None;
+                None
             }
         }
     }
 
-fn flex_min_content(
+    fn flex_min_content(
         &self,
         index: usize,
         depth: usize,
-        advance: &mut Option<&mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>>,
+        advance: &mut Option<&mut Advance<'_>>,
     ) -> Option<i64> {
         if depth > 32 {
             return None;
@@ -1046,13 +1147,16 @@ fn flex_min_content(
             }
             if let Err(guard) = min_content_guard(c) {
                 if std::env::var_os("KOBO_FLEX_LOG").is_some() {
-                    eprintln!("MINCONTENT parent={index} child={child} kind={:?} refuse {}", c.kind, guard.reason());
+                    eprintln!(
+                        "MINCONTENT parent={index} child={child} kind={:?} refuse {}",
+                        c.kind,
+                        guard.reason()
+                    );
                 }
                 return None;
             }
             let edge = |m: Margin| match m {
                 Margin::Px(v) => i64::from(v),
-                Margin::Auto => 0,
                 _ => 0,
             };
             let (ml, mr) = (edge(c.style.margin_left), edge(c.style.margin_right));
@@ -1068,7 +1172,7 @@ fn flex_min_content(
                 // unresolvable percentage as auto for intrinsic sizing, so it recurses.
                 Length::Auto | Length::Percent(_) if c.kind == BoxKind::Text => {
                     let measure = advance.as_deref_mut()?;
-                    self.text_min_content(c, measure)?
+                    Self::text_min_content(c, measure)?
                 }
                 Length::Auto | Length::Percent(_) => {
                     // An inline box's min-content is the widest unbreakable piece inside it, which
@@ -1088,8 +1192,8 @@ fn flex_min_content(
             let outer = inner
                 + i64::from(c.style.padding_left)
                 + i64::from(c.style.padding_right)
-                + i64::from(ml)
-                + i64::from(mr);
+                + ml
+                + mr;
             widest = widest.max(outer);
         }
         Some(widest)
@@ -1098,9 +1202,13 @@ fn flex_min_content(
     /// Min-content width of one text run: the widest unbreakable segment, measured with the same
     /// faces the painter uses. Not zero, and not the whole run.
     fn text_min_content(
-        &self,
         node: &CssBox,
-        advance: &mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>,
+        advance: &mut dyn FnMut(
+            char,
+            u32,
+            bool,
+            Option<crate::computed_style::GenericFamily>,
+        ) -> Option<u32>,
     ) -> Option<i64> {
         let text = node.text.as_deref()?;
         let size = node.style.font_size;
@@ -1125,7 +1233,7 @@ fn flex_min_content(
         &self,
         index: usize,
         depth: usize,
-        advance: &mut Option<&mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>>,
+        advance: &mut Option<&mut Advance<'_>>,
     ) -> Option<i64> {
         if depth > 32 {
             return None;
@@ -1141,13 +1249,16 @@ fn flex_min_content(
             }
             if let Err(guard) = min_content_guard(c) {
                 if std::env::var_os("KOBO_FLEX_LOG").is_some() {
-                    eprintln!("MINCONTENT-ROW parent={index} child={child} kind={:?} refuse {}", c.kind, guard.reason());
+                    eprintln!(
+                        "MINCONTENT-ROW parent={index} child={child} kind={:?} refuse {}",
+                        c.kind,
+                        guard.reason()
+                    );
                 }
                 return None;
             }
             let edge = |m: Margin| match m {
                 Margin::Px(v) => i64::from(v),
-                Margin::Auto => 0,
                 _ => 0,
             };
             let (ml, mr) = (edge(c.style.margin_left), edge(c.style.margin_right));
@@ -1161,7 +1272,7 @@ fn flex_min_content(
                 Length::Px(w) => i64::from(w),
                 Length::Auto | Length::Percent(_) if c.kind == BoxKind::Text => {
                     let measure = advance.as_deref_mut()?;
-                    self.text_min_content(c, measure)?
+                    Self::text_min_content(c, measure)?
                 }
                 Length::Auto | Length::Percent(_) => {
                     // An inline box's min-content is the widest unbreakable piece inside it, which
@@ -1178,8 +1289,8 @@ fn flex_min_content(
             total += inner
                 + i64::from(c.style.padding_left)
                 + i64::from(c.style.padding_right)
-                + i64::from(ml)
-                + i64::from(mr);
+                + ml
+                + mr;
         }
         Some(total)
     }
@@ -1189,41 +1300,64 @@ fn flex_min_content(
     /// No max-width/height exists, so only min violations occur. Hypothetical
     /// size = max(base, min); min = min(content size suggestion, specified size
     /// suggestion) where the specified suggestion exists only for a px width.
-fn flex_targets(
+    fn flex_targets(
         &self,
         container: usize,
         content_width: u32,
-        mut advance: &mut Option<&mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>>,
+        advance: &mut Option<&mut Advance<'_>>,
     ) -> Option<Vec<i64>> {
         // art76 scratch (UNADOPTED): known-min rows resolve through flex_units_v2 ExactPx; everything else stays legacy.
         if let Some(units) = self.flex_targets_units(container, content_width, advance) {
             use std::sync::atomic::Ordering::Relaxed;
-            if units.is_some() { SHADOW_AA.fetch_add(1, Relaxed); } else { SHADOW_AR.fetch_add(1, Relaxed); }
+            if units.is_some() {
+                SHADOW_AA.fetch_add(1, Relaxed);
+            } else {
+                SHADOW_AR.fetch_add(1, Relaxed);
+            }
             return units;
         }
         SHADOW_SKIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if self.boxes[container].children.iter().any(|&i| self.boxes[i].style.min_width != Length::Auto || self.boxes[i].style.max_width != Length::Auto) {
+        if self.boxes[container].children.iter().any(|&i| {
+            self.boxes[i].style.min_width != Length::Auto
+                || self.boxes[i].style.max_width != Length::Auto
+        }) {
             return None; // legacy loop does not model min/max-width
         }
         self.flex_targets_legacy(container, content_width)
     }
 
     /// Some(result) only when every input is in the modelled family (known min-content, non-negative px margins, px basis); result None = refuse.
-fn flex_targets_units(
+    #[expect(
+        clippy::option_option,
+        clippy::similar_names,
+        reason = "An unavailable result and a known absence have different meanings here."
+    )]
+    fn flex_targets_units(
         &self,
         container: usize,
         content_width: u32,
-        advance: &mut Option<&mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>>,
+        advance: &mut Option<&mut Advance<'_>>,
     ) -> Option<Option<Vec<i64>>> {
         use crate::flex_units_v2::{resolve, Item, Mode};
         let tlog = std::env::var_os("KOBO_FLEX_LOG").is_some();
-        macro_rules! trefuse { ($why:expr) => {{ if tlog { eprintln!("FLEXU container={container} refuse {}", $why); } return None; }} }
+        macro_rules! trefuse {
+            ($why:expr) => {{
+                if tlog {
+                    eprintln!("FLEXU container={container} refuse {}", $why);
+                }
+                return None;
+            }};
+        }
         let mut items = Vec::new();
         let mut pads = Vec::new();
         for &i in &self.boxes[container].children {
             let s = &self.boxes[i].style;
-            let (Margin::Px(ml), Margin::Px(mr)) = (s.margin_left, s.margin_right) else { trefuse!("margin-not-px") };
-            if ml < 0 || mr < 0 { trefuse!("margin-negative") }
+            let (Margin::Px(ml), Margin::Px(mr)) = (s.margin_left, s.margin_right) else {
+                trefuse!("margin-not-px")
+            };
+            if ml < 0 || mr < 0 {
+                trefuse!("margin-negative")
+            }
             let padb = i64::from(s.padding_left) + i64::from(s.padding_right);
             let border_box = s.box_sizing == BoxSizing::BorderBox;
             let resolve_length = |length: Length| -> Option<i64> {
@@ -1233,7 +1367,7 @@ fn flex_targets_units(
                     Length::Percent(p) => {
                         i64::from(content_width).checked_mul(i64::from(p))? / 10_000
                     }
-                    _ => return None,
+                    Length::Auto => return None,
                 };
                 Some(if border_box { used - padb } else { used })
             };
@@ -1257,7 +1391,10 @@ fn flex_targets_units(
                 };
                 let Some(measured) = self.intrinsic_width(i, 0, measure) else {
                     FLEX_INTRINSIC_REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    trefuse!(format!("intrinsic-width item={i} kind={:?} width={:?}", self.boxes[i].kind, s.width))
+                    trefuse!(format!(
+                        "intrinsic-width item={i} kind={:?} width={:?}",
+                        self.boxes[i].kind, s.width
+                    ))
                 };
                 intrinsic = Some(measured);
             }
@@ -1265,59 +1402,52 @@ fn flex_targets_units(
                 (Length::Px(_) | Length::Percent(_), _) => resolve_length(s.flex_basis)?,
                 (Length::Auto, Length::Px(_) | Length::Percent(_)) => resolve_length(s.width)?,
                 (Length::Auto, Length::Auto) => intrinsic.map(|(_, max)| max)?,
-                _ => trefuse!(format!("basis-width-shape basis={:?} width={:?}", s.flex_basis, s.width)),
             };
-            let maxw = match s.max_width { Length::Px(p) => Some(i64::from(p)), _ => None };
-            let m = match s.min_width {
-                Length::Px(p) => i64::from(p),
-                _ => {
-                    let Some(c0) = intrinsic.map_or_else(|| self.flex_min_content(i, 0, advance), |(min, _)| Some(min)) else { trefuse!(format!("min-content item={i}")) };
-                    let c = c0;
-                    let c = match s.width { Length::Px(w) => c.min(i64::from(w)), _ => c };
-                    maxw.map_or(c, |mx| c.min(mx))
-                }
+            let maxw = match s.max_width {
+                Length::Px(p) => Some(i64::from(p)),
+                _ => None,
+            };
+            let m = if let Length::Px(p) = s.min_width {
+                i64::from(p)
+            } else {
+                let Some(c0) = intrinsic.map_or_else(
+                    || self.flex_min_content(i, 0, advance),
+                    |(min, _)| Some(min),
+                ) else {
+                    trefuse!(format!("min-content item={i}"))
+                };
+                let c = c0;
+                let c = match s.width {
+                    Length::Px(w) => c.min(i64::from(w)),
+                    _ => c,
+                };
+                maxw.map_or(c, |mx| c.min(mx))
             };
             if std::env::var_os("KOBO_FLEX_LOG").is_some() {
                 eprintln!("FLEXBASE container={container} item={i} base={b} min={m} width={:?} basis={:?} intrinsic={:?}", s.width, s.flex_basis, intrinsic);
             }
             pads.push(padb);
-            items.push(Item { base: b * 64, min: m * 64, max: maxw.map(|x| x * 64), grow: s.flex_grow as u32, shrink: s.flex_shrink as u32, padb: padb * 64, ml: i64::from(ml) * 64, mr: i64::from(mr) * 64 });
+            items.push(Item {
+                base: b * 64,
+                min: m * 64,
+                max: maxw.map(|x| x * 64),
+                grow: s.flex_grow,
+                shrink: s.flex_shrink,
+                padb: padb * 64,
+                ml: i64::from(ml) * 64,
+                mr: i64::from(mr) * 64,
+            });
         }
         let r = resolve(Mode::ExactPx, i64::from(content_width) * 64, &items);
-        Some(r.map(|r| r.iter().zip(&pads).map(|(&(_, bw), &p)| bw / 64 - p).collect()))
+        Some(r.map(|r| {
+            r.iter()
+                .zip(&pads)
+                .map(|(&(_, bw), &p)| bw / 64 - p)
+                .collect()
+        }))
     }
 
-    /// art68 scratch: test-only shadow check of the 1/64 ExactPx resolver against the legacy loop; never affects the result.
-    fn flex_units_shadow(&self, container: usize, content_width: u32, legacy: &Option<Vec<i64>>) {
-        use crate::flex_units_v3::{resolve, Item, Mode};
-        let mut items = Vec::new();
-        let mut pads = Vec::new();
-        for &i in &self.boxes[container].children {
-            let s = &self.boxes[i].style;
-            let (Margin::Px(ml), Margin::Px(mr)) = (s.margin_left, s.margin_right) else { SHADOW_SKIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed); return };
-            if ml < 0 || mr < 0 { SHADOW_SKIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed); return }
-            let b = match (s.flex_basis, s.width) {
-                (Length::Px(p), _) | (Length::Auto, Length::Px(p)) => i64::from(p),
-                _ => return,
-            };
-            let mut no_measure: Option<&mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>> = None;
-            let Some(c) = self.flex_min_content(i, 0, &mut no_measure) else { return };
-            let m = match s.width { Length::Px(w) => c.min(i64::from(w)), _ => c };
-            let padb = i64::from(s.padding_left) + i64::from(s.padding_right);
-            pads.push(padb);
-            items.push(Item { base: b * 64, min: m * 64, max: None, grow: s.flex_grow as u32, shrink: s.flex_shrink as u32, padb: padb * 64, ml: i64::from(ml) * 64, mr: i64::from(mr) * 64 });
-        }
-        let units = resolve(Mode::ExactPx, i64::from(content_width) * 64, &items);
-        let units_t: Option<Vec<i64>> = units.map(|r| r.iter().zip(&pads).map(|(&(_, bw), &p)| bw / 64 - p).collect());
-        use std::sync::atomic::Ordering::Relaxed;
-        match (legacy, &units_t) {
-            (Some(a), Some(b)) if a == b => { SHADOW_AA.fetch_add(1, Relaxed); }
-            (None, None) => { SHADOW_AR.fetch_add(1, Relaxed); }
-            (None, Some(_)) => { SHADOW_LR.fetch_add(1, Relaxed); }
-            _ => { SHADOW_DIS.fetch_add(1, Relaxed); eprintln!("SHADOW DISAGREE legacy {legacy:?} units {units_t:?}"); }
-        }
-    }
-
+    #[expect(clippy::many_single_char_names, clippy::too_many_lines)]
     fn flex_targets_legacy(&self, container: usize, content_width: u32) -> Option<Vec<i64>> {
         let items = &self.boxes[container].children;
         let n = items.len();
@@ -1338,7 +1468,7 @@ fn flex_targets_units(
             // a px width with basis auto has min <= width = base, so the
             // item can only violate a min while shrinking; that is re-checked
             // below and refuses.
-            let mut no_measure: Option<&mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>> = None;
+            let mut no_measure: Option<&mut Advance<'_>> = None;
             let content_min = self.flex_min_content(i, 0, &mut no_measure);
             let m = match (content_min, s.width, s.flex_basis) {
                 (Some(c), Length::Px(w), _) => c.min(i64::from(w)),
@@ -1354,7 +1484,12 @@ fn flex_targets_units(
             }
             base.push(b);
             min.push(m);
-            extra.push(i64::from(ml) + i64::from(mr) + i64::from(s.padding_left) + i64::from(s.padding_right));
+            extra.push(
+                i64::from(ml)
+                    + i64::from(mr)
+                    + i64::from(s.padding_left)
+                    + i64::from(s.padding_right),
+            );
             grow.push(i64::from(s.flex_grow));
             shrink.push(i64::from(s.flex_shrink));
         }
@@ -1378,14 +1513,22 @@ fn flex_targets_units(
             if frozen.iter().all(|&f| f) {
                 break;
             }
-            let used: i64 = (0..n).map(|k| if frozen[k] { target[k] } else { base[k] } + extra[k]).sum();
+            let used: i64 = (0..n)
+                .map(|k| if frozen[k] { target[k] } else { base[k] } + extra[k])
+                .sum();
             let free = i64::from(content_width) - used;
             let mut proposed = target.clone();
             if free != 0 {
                 if (growing && free < 0) || (!growing && free > 0) {
                     return None; // sign disagrees with the mode: unmodelled
                 }
-                let weight = |k: usize| if growing { factor[k] } else { factor[k] * base[k] };
+                let weight = |k: usize| {
+                    if growing {
+                        factor[k]
+                    } else {
+                        factor[k] * base[k]
+                    }
+                };
                 let total: i64 = (0..n).filter(|&k| !frozen[k]).map(weight).sum();
                 if total == 0 {
                     return None;
@@ -1395,7 +1538,11 @@ fn flex_targets_units(
                     if num % total != 0 {
                         return None;
                     }
-                    proposed[k] = if growing { base[k] + num / total } else { base[k] - num / total };
+                    proposed[k] = if growing {
+                        base[k] + num / total
+                    } else {
+                        base[k] - num / total
+                    };
                 }
             } else {
                 for k in (0..n).filter(|&k| !frozen[k]) {
@@ -1426,8 +1573,8 @@ fn flex_targets_units(
     /// `auto` and resolved by BOTH opposite offsets as `px` (CSS 2.2 10.3.7/10.6.4 stretch). Zero margins and zero border
     /// on the leaf only; padding allowed. box-sizing is NOT checked: with both opposite offsets an auto axis fills the same
     /// box under either value (Chrome st4b/st5, tested). The parent may be Absolute or Relative (tested for both). This
-    /// is shared BoxTree geometry, so it is NOT limited to the background painter: the text painter consumes it too (stub
-    /// font layer-order control in tests/position_stretch_leaf.rs). Returns (stretch_width, stretch_height).
+    /// is shared `BoxTree` geometry, so it is NOT limited to the background painter: the text painter consumes it too (stub
+    /// font layer-order control in `tests/position_stretch_leaf.rs`). Returns (`stretch_width`, `stretch_height`).
     pub(crate) fn stretch_axes(&self, index: usize) -> (bool, bool) {
         let n = &self.boxes[index];
         let ok = self.ext
@@ -1435,19 +1582,29 @@ fn flex_targets_units(
             && n.style.positioned.position == Position::Absolute
             && n.children.is_empty()
             && n.style.direction == Direction::Ltr
-            && [n.style.margin_top, n.style.margin_right, n.style.margin_bottom, n.style.margin_left] == [Margin::Px(0); 4]
+            && [
+                n.style.margin_top,
+                n.style.margin_right,
+                n.style.margin_bottom,
+                n.style.margin_left,
+            ] == [Margin::Px(0); 4]
             && n.style.decor.used_border() == [0; 4]
             && n.parent.is_some_and(|p| {
                 self.boxes[p].kind == BoxKind::Block
-                    && matches!(self.boxes[p].style.positioned.position, Position::Absolute | Position::Relative)
+                    && matches!(
+                        self.boxes[p].style.positioned.position,
+                        Position::Absolute | Position::Relative
+                    )
             });
         if !ok {
             return (false, false);
         }
         let [top, right, bottom, left] = n.style.positioned.offsets;
         (
-            n.style.width == Length::Auto && matches!((left, right), (Margin::Px(_), Margin::Px(_))),
-            n.style.height == Length::Auto && matches!((top, bottom), (Margin::Px(_), Margin::Px(_))),
+            n.style.width == Length::Auto
+                && matches!((left, right), (Margin::Px(_), Margin::Px(_))),
+            n.style.height == Length::Auto
+                && matches!((top, bottom), (Margin::Px(_), Margin::Px(_))),
         )
     }
 
@@ -1464,7 +1621,10 @@ fn flex_targets_units(
             && n.style.direction == Direction::Ltr
             && n.parent.is_some_and(|p| {
                 self.boxes[p].kind == BoxKind::Block
-                    && matches!(self.boxes[p].style.positioned.position, Position::Absolute | Position::Relative)
+                    && matches!(
+                        self.boxes[p].style.positioned.position,
+                        Position::Absolute | Position::Relative
+                    )
             });
         if !ok {
             return (false, false);
@@ -1565,19 +1725,27 @@ fn flex_targets_units(
                     node.style.padding_bottom == 0 && node.style.height == Length::Auto
                 };
             let next = if top {
-                node.children
-                    .iter()
-                    .find(|&&c| matches!(self.boxes[c].style.positioned.position, Position::Static | Position::Relative))
+                node.children.iter().find(|&&c| {
+                    matches!(
+                        self.boxes[c].style.positioned.position,
+                        Position::Static | Position::Relative
+                    )
+                })
             } else {
-                node.children
-                    .iter()
-                    .rev()
-                    .find(|&&c| matches!(self.boxes[c].style.positioned.position, Position::Static | Position::Relative))
+                node.children.iter().rev().find(|&&c| {
+                    matches!(
+                        self.boxes[c].style.positioned.position,
+                        Position::Static | Position::Relative
+                    )
+                })
             };
             match next {
                 Some(&child)
                     if open
-                        && matches!(self.boxes[child].kind, BoxKind::Block | BoxKind::ListItem | BoxKind::Flex) =>
+                        && matches!(
+                            self.boxes[child].kind,
+                            BoxKind::Block | BoxKind::ListItem | BoxKind::Flex
+                        ) =>
                 {
                     current = child;
                 }
@@ -1601,7 +1769,10 @@ impl HeightPass {
     pub fn from_boxes(tree: &BoxTree, viewport_height: u32) -> Self {
         let mut result = Self {
             heights: vec![None; tree.boxes.len()],
-            unsupported: tree.unsupported || tree.stray_min_max_width() || tree.stray_min_height() || tree.stray_overflow_hidden(),
+            unsupported: tree.unsupported
+                || tree.stray_min_max_width()
+                || tree.stray_min_height()
+                || tree.stray_overflow_hidden(),
             truncated: tree.truncated,
         };
         let mut stack: Vec<_> = tree
@@ -1618,7 +1789,10 @@ impl HeightPass {
                 break;
             }
             let node = &tree.boxes[index];
-            if matches!(node.style.height, Length::Percent(_)) && containing.is_some() && !length_percent_ok(node.style.height, containing) {
+            if matches!(node.style.height, Length::Percent(_))
+                && containing.is_some()
+                && !length_percent_ok(node.style.height, containing)
+            {
                 result.unsupported = true;
             }
             let height = match node.kind {
@@ -1680,8 +1854,8 @@ impl HeightPass {
 /// any node refusal` is test-pinned, not a derivation the code relies on.
 /// Subtree-attributable kinds are recorded per node so a clean subtree's
 /// heights compose while a poisoned sibling stays refused; tree-global kinds
-/// (DroppedAttributes, MissingStylesheet, CssDeclaration/CssCondition,
-/// CssScanBudget, Encoding, Quirks, truncations) never appear here - they
+/// (`DroppedAttributes`, `MissingStylesheet`, CssDeclaration/CssCondition,
+/// `CssScanBudget`, Encoding, Quirks, truncations) never appear here - they
 /// remain whole-tree via the seed. InlineBlock/flex/percent stay whole-pass
 /// in v1 by decision (SQ3, census-backed).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1691,7 +1865,7 @@ impl HeightRefusal {
     pub const NONE: Self = Self(0);
     /// Text/Inline node with no font provider and no page layout supplied.
     pub const NO_METRICS_PROVIDER: Self = Self(1);
-    /// Text/Inline node with no pure-inline owner block (inline_owner :1788).
+    /// Text/Inline node with no pure-inline owner block (`inline_owner` :1788).
     pub const NO_INLINE_OWNER: Self = Self(2);
     /// AnonymousBlock/InlineBlock reaching the block composition arm.
     pub const UNSUPPORTED_KIND: Self = Self(4);
@@ -1799,7 +1973,14 @@ impl UsedHeightPass {
         viewport_height: u32,
         layout: &PageTextLayout,
     ) -> Self {
-        Self::calculate(tree, viewport_width, viewport_height, None, None, Some(layout))
+        Self::calculate(
+            tree,
+            viewport_width,
+            viewport_height,
+            None,
+            None,
+            Some(layout),
+        )
     }
 
     #[allow(clippy::too_many_lines)] // Bounded bottom-up height walk and guarded direct-text case.
@@ -1853,7 +2034,9 @@ impl UsedHeightPass {
                 let mut ok = !node.children.is_empty();
                 for &child in &node.children {
                     let item = &tree.boxes[child];
-                    let (Margin::Px(mt), Margin::Px(mb)) = (item.style.margin_top, item.style.margin_bottom) else {
+                    let (Margin::Px(mt), Margin::Px(mb)) =
+                        (item.style.margin_top, item.style.margin_bottom)
+                    else {
                         ok = false;
                         break;
                     };
@@ -1869,7 +2052,7 @@ impl UsedHeightPass {
                             + i64::from(mb),
                     );
                 }
-                let line = match result.heights[index] {
+                let line = match result.heights.get(index).copied().flatten() {
                     Some(definite) if i64::from(definite) >= natural => Some(i64::from(definite)),
                     Some(_) => None, // overflow past a definite height is not modelled
                     None => Some(natural),
@@ -1881,8 +2064,12 @@ impl UsedHeightPass {
                 };
                 for &child in &node.children {
                     let item = &tree.boxes[child];
-                    if item.style.height == Length::Auto && node.style.align_items == AlignItems::Stretch {
-                        let (Margin::Px(mt), Margin::Px(mb)) = (item.style.margin_top, item.style.margin_bottom) else {
+                    if item.style.height == Length::Auto
+                        && node.style.align_items == AlignItems::Stretch
+                    {
+                        let (Margin::Px(mt), Margin::Px(mb)) =
+                            (item.style.margin_top, item.style.margin_bottom)
+                        else {
                             continue;
                         };
                         let stretched = line
@@ -1914,7 +2101,9 @@ impl UsedHeightPass {
             // Variant E1: the kernel's EMPTY cleared block of auto height has used height 0.
             if node.style.height == Length::Auto
                 && node.style.positioned.clear == Clear::Both
-                && node.parent.is_some_and(|p| tree.float_kernel(p).is_some_and(|(_, c)| c == index))
+                && node
+                    .parent
+                    .is_some_and(|p| tree.float_kernel(p).is_some_and(|(_, c)| c == index))
             {
                 result.heights[index] = Some(0);
                 continue;
@@ -1936,22 +2125,27 @@ impl UsedHeightPass {
                     .all(|&child| matches!(tree.boxes[child].kind, BoxKind::Text | BoxKind::Inline))
             {
                 let measured = if let Some(layout) = layout {
-                    layout.blocks.get(index).and_then(Option::as_ref).map(|d| d.content_height)
+                    layout
+                        .blocks
+                        .get(index)
+                        .and_then(Option::as_ref)
+                        .map(|d| d.content_height)
                 } else {
                     advance
-                    .as_deref_mut()
-                    .zip(line_height.as_deref_mut())
-                    .and_then(|(advance, line_height)| {
-                        place_runs_text(tree, index, width, advance, |size| {
-                            line_height(
-                                size,
-                                node.style.line_height.is_none()
-                                    && node.style.line_height_number.is_none() && node.style.line_height_precise.is_none(),
-                            )
+                        .as_deref_mut()
+                        .zip(line_height.as_deref_mut())
+                        .and_then(|(advance, line_height)| {
+                            place_runs_text(tree, index, width, advance, |size| {
+                                line_height(
+                                    size,
+                                    node.style.line_height.is_none()
+                                        && node.style.line_height_number.is_none()
+                                        && node.style.line_height_precise.is_none(),
+                                )
+                            })
+                            .ok()
                         })
-                        .ok()
-                    })
-                    .map(|lines| lines.content_height)
+                        .map(|lines| lines.content_height)
                 };
                 result.heights[index] = measured;
                 if result.heights[index].is_none_or(|height| height == 0) {
@@ -1988,11 +2182,15 @@ impl UsedHeightPass {
                     valid = false;
                     break;
                 };
-                if !matches!(next.kind, BoxKind::Block | BoxKind::ListItem | BoxKind::Flex) {
+                if !matches!(
+                    next.kind,
+                    BoxKind::Block | BoxKind::ListItem | BoxKind::Flex
+                ) {
                     valid = false;
                     break;
                 }
-                let Some(height) = result.heights[child].map(|h| h.max(tree.min_height_px(child))) else {
+                let Some(height) = result.heights[child].map(|h| h.max(tree.min_height_px(child)))
+                else {
                     valid = false;
                     break;
                 };
@@ -2006,7 +2204,10 @@ impl UsedHeightPass {
                         tree.collapsed_margin(prev, false, &widths, viewport_width),
                         top,
                     ]));
-                } else if node.style.padding_top != 0 || node.parent.is_none() || tree.is_flex_root(index) {
+                } else if node.style.padding_top != 0
+                    || node.parent.is_none()
+                    || tree.is_flex_root(index)
+                {
                     // Nothing to collapse with: the margin sits inside.
                     content = content.saturating_add(top);
                 }
@@ -2028,7 +2229,10 @@ impl UsedHeightPass {
                     result.unsupported = true;
                     result.refusals[index] |= HeightRefusal::MIN_HEIGHT_MARGIN_ESCAPE;
                 }
-                if node.style.padding_bottom != 0 || node.parent.is_none() || tree.is_flex_root(index) {
+                if node.style.padding_bottom != 0
+                    || node.parent.is_none()
+                    || tree.is_flex_root(index)
+                {
                     content = content.saturating_add(tree.collapsed_margin(
                         last,
                         false,
@@ -2036,7 +2240,10 @@ impl UsedHeightPass {
                         viewport_width,
                     ));
                 }
-            } else if node.style.padding_top == 0 && node.style.padding_bottom == 0 && node.style.min_height == Length::Auto {
+            } else if node.style.padding_top == 0
+                && node.style.padding_bottom == 0
+                && node.style.min_height == Length::Auto
+            {
                 valid = false; // margin-through empty block
             }
             if valid {
@@ -2067,8 +2274,13 @@ impl UsedHeightPass {
                 (Some((p, ps)), Margin::Px(t), Margin::Px(b)) => {
                     let border = ps.style.decor.used_border();
                     result.heights[p]
-                        .and_then(|h| i64::from(h).checked_add(i64::from(ps.style.padding_top) - i64::from(border[0])))
-                        .and_then(|v| v.checked_add(i64::from(ps.style.padding_bottom) - i64::from(border[2])))
+                        .and_then(|h| {
+                            i64::from(h)
+                                .checked_add(i64::from(ps.style.padding_top) - i64::from(border[0]))
+                        })
+                        .and_then(|v| {
+                            v.checked_add(i64::from(ps.style.padding_bottom) - i64::from(border[2]))
+                        })
                         .and_then(|v| v.checked_sub(i64::from(t)))
                         .and_then(|v| v.checked_sub(i64::from(b)))
                         .and_then(|v| v.checked_sub(i64::from(leaf.style.padding_top)))
@@ -2097,7 +2309,7 @@ impl UsedHeightPass {
 /// only: no consumer reads this field yet. The whole-pass `unsupported` flag
 /// remains IMPERATIVELY MAINTAINED and byte-identical in value; the
 /// equivalence with pre-containment behavior is pinned by the fill-gate below
-/// (any refused node leaves a None content_y, which wipes the whole vector)
+/// (any refused node leaves a None `content_y`, which wipes the whole vector)
 /// plus the Part D fixtures. Structural corruption (parent mismatch, missing
 /// node, bad roots) stays whole-pass with no per-node attribution.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -2157,8 +2369,12 @@ impl VerticalPass {
         viewport_height: u32,
         layout: &PageTextLayout,
     ) -> Self {
-        let heights =
-            UsedHeightPass::from_boxes_with_page_text(tree, viewport_width, viewport_height, layout);
+        let heights = UsedHeightPass::from_boxes_with_page_text(
+            tree,
+            viewport_width,
+            viewport_height,
+            layout,
+        );
         Self::calculate(tree, viewport_width, viewport_height, &heights)
     }
 
@@ -2211,7 +2427,10 @@ impl VerticalPass {
         let count = tree.boxes.len();
         let mut result = Self {
             content_y: vec![None; count],
-            unsupported: tree.unsupported || tree.stray_min_max_width() || tree.stray_min_height() || tree.stray_overflow_hidden(),
+            unsupported: tree.unsupported
+                || tree.stray_min_max_width()
+                || tree.stray_min_height()
+                || tree.stray_overflow_hidden(),
             truncated: tree.truncated,
             refusals: vec![VerticalRefusal::NONE; count],
         };
@@ -2251,8 +2470,10 @@ impl VerticalPass {
                 break;
             }
             let is_inline_kind = matches!(node.kind, BoxKind::Text | BoxKind::Inline);
-            let refusal = if !(matches!(node.kind, BoxKind::Block | BoxKind::ListItem | BoxKind::Flex)
-                || inline_member)
+            let refusal = if !(matches!(
+                node.kind,
+                BoxKind::Block | BoxKind::ListItem | BoxKind::Flex
+            ) || inline_member)
             {
                 VerticalRefusal::KIND_NOT_ADMITTED
             } else if !is_inline_kind
@@ -2309,7 +2530,13 @@ impl VerticalPass {
                 for &child in &node.children {
                     let item = &tree.boxes[child];
                     // Cross-axis offset of the item's margin box inside the line.
-                    let offset = match (node.style.align_items, heights.heights[index], heights.heights[child], item.style.margin_top, item.style.margin_bottom) {
+                    let offset = match (
+                        node.style.align_items,
+                        heights.heights[index],
+                        heights.heights[child],
+                        item.style.margin_top,
+                        item.style.margin_bottom,
+                    ) {
                         (AlignItems::Stretch | AlignItems::FlexStart, ..) => Some(0),
                         (mode, Some(line), Some(h), Margin::Px(mt), Margin::Px(mb)) => {
                             let outer = i64::from(h)
@@ -2379,7 +2606,10 @@ impl VerticalPass {
                             + i64::from(style.padding_top)
                             + i64::from(style.padding_bottom)
                     });
-                    let nested = matches!(node.style.positioned.position, Position::Absolute | Position::Relative);
+                    let nested = matches!(
+                        node.style.positioned.position,
+                        Position::Absolute | Position::Relative
+                    );
                     let cb_height = if nested {
                         let border = node.style.decor.used_border();
                         heights.heights[index].and_then(|height| {
@@ -2400,11 +2630,18 @@ impl VerticalPass {
                     };
                     let [top, _, bottom, _] = style.positioned.offsets;
                     let border_y = match (top, bottom) {
-                        (Margin::Px(top), Margin::Px(bottom)) if tree.centered_axes(child).1 => (|| {
-                            let free = i64::from(cb_height?) - i64::from(top) - i64::from(bottom) - outer?;
-                            if free < 0 || free % 2 != 0 { return None; }
-                            cb_y?.checked_add(i64::from(top))?.checked_add(free / 2)
-                        })(),
+                        (Margin::Px(top), Margin::Px(bottom)) if tree.centered_axes(child).1 => {
+                            (|| {
+                                let free = i64::from(cb_height?)
+                                    - i64::from(top)
+                                    - i64::from(bottom)
+                                    - outer?;
+                                if free < 0 || free % 2 != 0 {
+                                    return None;
+                                }
+                                cb_y?.checked_add(i64::from(top))?.checked_add(free / 2)
+                            })()
+                        }
                         (Margin::Px(top), _) => cb_y.and_then(|y| y.checked_add(i64::from(top))),
                         (Margin::Auto, Margin::Px(bottom)) => outer.and_then(|h| {
                             cb_y?
@@ -2424,7 +2661,10 @@ impl VerticalPass {
                     || {
                         // The first child's margin sits inside a box that
                         // cannot share it: the root, or one with top padding.
-                        if node.parent.is_none() || node.style.padding_top != 0 || tree.is_flex_root(index) {
+                        if node.parent.is_none()
+                            || node.style.padding_top != 0
+                            || tree.is_flex_root(index)
+                        {
                             top
                         } else {
                             0
@@ -2521,9 +2761,12 @@ impl WidthPass {
         index: usize,
         viewport: u32,
     ) -> (Option<u32>, Option<i64>) {
-        let parent = tree.boxes[index]
-            .parent
-            .filter(|&parent| matches!(tree.boxes[parent].style.positioned.position, Position::Absolute | Position::Relative));
+        let parent = tree.boxes[index].parent.filter(|&parent| {
+            matches!(
+                tree.boxes[parent].style.positioned.position,
+                Position::Absolute | Position::Relative
+            )
+        });
         let Some(parent) = parent else {
             return (Some(viewport), Some(0));
         };
@@ -2551,16 +2794,20 @@ impl WidthPass {
     /// given its intrinsic size. Without a measurer such an item is refused and counted in
     /// [`flex_intrinsic_refusals`]; no width is guessed either way.
     #[must_use]
+    #[expect(clippy::too_many_lines)]
     pub fn from_boxes_with_measurer(
         tree: &BoxTree,
         viewport_width: u32,
-        advance: Option<&mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>>,
+        advance: Option<&mut Advance<'_>>,
     ) -> Self {
         let mut advance = advance;
         let mut result = Self {
             widths: vec![None; tree.boxes.len()],
             content_x: vec![None; tree.boxes.len()],
-            unsupported: tree.unsupported || tree.stray_min_max_width() || tree.stray_min_height() || tree.stray_overflow_hidden(),
+            unsupported: tree.unsupported
+                || tree.stray_min_max_width()
+                || tree.stray_min_height()
+                || tree.stray_overflow_hidden(),
             truncated: tree.truncated,
         };
         let mut stack: Vec<_> = tree
@@ -2579,8 +2826,10 @@ impl WidthPass {
             let node = &tree.boxes[index];
             // Percent guard (UNREVIEWED): every percent width/margin resolves against the
             // containing width only in the proven exact-integer subset.
-            if matches!(node.kind, BoxKind::Block | BoxKind::ListItem | BoxKind::AnonymousBlock | BoxKind::Flex)
-                && !(length_percent_ok(node.style.width, containing)
+            if matches!(
+                node.kind,
+                BoxKind::Block | BoxKind::ListItem | BoxKind::AnonymousBlock | BoxKind::Flex
+            ) && !(length_percent_ok(node.style.width, containing)
                 && margin_percent_ok(node.style.margin_left, containing)
                 && margin_percent_ok(node.style.margin_right, containing)
                 && margin_percent_ok(node.style.margin_top, containing)
@@ -2589,10 +2838,15 @@ impl WidthPass {
                 result.unsupported = true;
             }
             if node.kind == BoxKind::Block
-                && node.parent.is_some_and(|p| tree.boxes[p].kind == BoxKind::Flex)
+                && node
+                    .parent
+                    .is_some_and(|p| tree.boxes[p].kind == BoxKind::Flex)
             {
                 // Flex item: width and x were assigned by its container.
-                let (w, x) = (result.widths[index].map(|w| w.content), result.content_x[index]);
+                let (w, x) = (
+                    result.widths[index].map(|w| w.content),
+                    result.content_x[index],
+                );
                 for &child in node.children.iter().rev() {
                     stack.push((child, w, x));
                 }
@@ -2674,9 +2928,16 @@ impl WidthPass {
                             // `solve` takes a content-box width for ContentBox and a border-box width for BorderBox, and min/max
                             // apply to the same box as `width`, so the clamp compares and re-solves in that box (FL31).
                             if tree.width_clamp_admitted(index) {
-                                let edges = node.style.padding_left.saturating_add(node.style.padding_right);
+                                let edges = node
+                                    .style
+                                    .padding_left
+                                    .saturating_add(node.style.padding_right);
                                 let in_box = |content: u32| {
-                                    if node.style.box_sizing == BoxSizing::BorderBox { content.saturating_add(edges) } else { content }
+                                    if node.style.box_sizing == BoxSizing::BorderBox {
+                                        content.saturating_add(edges)
+                                    } else {
+                                        content
+                                    }
                                 };
                                 if let Length::Px(max) = node.style.max_width {
                                     if in_box(used.content) > max {
@@ -2706,8 +2967,14 @@ impl WidthPass {
                                 .and_then(|v| u32::try_from(v).ok()),
                             _ => None,
                         };
-                        if used.is_none() { result.unsupported = true; }
-                        used.map(|content| UsedBlockWidth { content, margin_left: 0, margin_right: 0 })
+                        if used.is_none() {
+                            result.unsupported = true;
+                        }
+                        used.map(|content| UsedBlockWidth {
+                            content,
+                            margin_left: 0,
+                            margin_right: 0,
+                        })
                     } else if node.style.positioned.position == Position::Absolute {
                         cb_width.map(|cb| {
                             used_block_width_sized(
@@ -2740,8 +3007,13 @@ impl WidthPass {
                             let border_x = match (left, right) {
                                 (Margin::Px(left), r) if tree.centered_axes(index).0 => {
                                     let Margin::Px(right) = r else { return None };
-                                    let free = i64::from(cb_width?) - i64::from(left) - i64::from(right) - outer;
-                                    if free < 0 || free % 2 != 0 { return None; }
+                                    let free = i64::from(cb_width?)
+                                        - i64::from(left)
+                                        - i64::from(right)
+                                        - outer;
+                                    if free < 0 || free % 2 != 0 {
+                                        return None;
+                                    }
                                     cb_x?.checked_add(i64::from(left))?.checked_add(free / 2)
                                 }
                                 (Margin::Px(left), _) => cb_x?.checked_add(i64::from(left)),
@@ -2759,7 +3031,9 @@ impl WidthPass {
                     };
                     // Kernel float:right: the float's right margin edge sits on the parent's
                     // content right edge (zero edges, resolved width > 0, fits the parent).
-                    let x = if node.style.positioned.float == Float::Right && tree.is_kernel_float(index) {
+                    let x = if node.style.positioned.float == Float::Right
+                        && tree.is_kernel_float(index)
+                    {
                         match (containing_x, containing, width) {
                             (Some(px), Some(pw), Some(w)) => px
                                 .checked_add(i64::from(pw))
@@ -2813,7 +3087,10 @@ fn collapsed_block_indentation(styled: &StyleTree) -> Vec<bool> {
     // Unknown white-space declarations already mark the tree unsupported.
     let mut collapsed = vec![false; styled.nodes.len()];
     for owner in &styled.nodes {
-        if !matches!(owner.style.display, Display::Block | Display::ListItem | Display::Flex | Display::InlineFlex) {
+        if !matches!(
+            owner.style.display,
+            Display::Block | Display::ListItem | Display::Flex | Display::InlineFlex
+        ) {
             continue;
         }
         let mut has_block = false;
@@ -2824,7 +3101,10 @@ fn collapsed_block_indentation(styled: &StyleTree) -> Vec<bool> {
                 continue;
             }
             if node.text.is_none()
-                && matches!(node.style.display, Display::Block | Display::ListItem | Display::Flex | Display::InlineFlex)
+                && matches!(
+                    node.style.display,
+                    Display::Block | Display::ListItem | Display::Flex | Display::InlineFlex
+                )
             {
                 has_block = true;
             } else if !node.text.as_deref().is_some_and(|text| {
@@ -2952,7 +3232,9 @@ impl BoxTree {
     pub(crate) fn stray_min_max_width(&self) -> bool {
         self.boxes.iter().any(|node| {
             (node.style.min_width != Length::Auto || node.style.max_width != Length::Auto)
-                && !node.parent.is_some_and(|p| self.boxes.get(p).is_some_and(|b| b.kind == BoxKind::Flex))
+                && !node
+                    .parent
+                    .is_some_and(|p| self.boxes.get(p).is_some_and(|b| b.kind == BoxKind::Flex))
                 && !self.width_clamp_admitted_node(node)
         })
     }
@@ -2967,14 +3249,21 @@ impl BoxTree {
             && node.style.positioned.clear == Clear::None
             && node.style.direction == Direction::Ltr
             && node.style.display == Display::Block
-            && matches!(node.style.width, Length::Auto | Length::Px(_) | Length::Percent(_))
+            && matches!(
+                node.style.width,
+                Length::Auto | Length::Px(_) | Length::Percent(_)
+            )
             && matches!(node.style.min_width, Length::Auto | Length::Px(_))
             && matches!(node.style.max_width, Length::Auto | Length::Px(_))
-            && node.parent.is_none_or(|p| self.boxes.get(p).is_some_and(|b| b.kind == BoxKind::Block))
+            && node
+                .parent
+                .is_none_or(|p| self.boxes.get(p).is_some_and(|b| b.kind == BoxKind::Block))
     }
 
     pub(crate) fn width_clamp_admitted(&self, index: usize) -> bool {
-        self.boxes.get(index).is_some_and(|n| self.width_clamp_admitted_node(n))
+        self.boxes
+            .get(index)
+            .is_some_and(|n| self.width_clamp_admitted_node(n))
     }
 
     /// CANDIDATE (ext only). True when some box carries a POSITIVE `min-height` that the height pass cannot prove: only an
@@ -2993,9 +3282,13 @@ impl BoxTree {
                     && node.style.positioned.clear == Clear::None
                     && self.float_kernel(index).is_none()
                     && node.parent.is_some_and(|p| {
-                        self.boxes.get(p).is_some_and(|b| b.kind != BoxKind::Flex) && self.float_kernel(p).is_none()
+                        self.boxes.get(p).is_some_and(|b| b.kind != BoxKind::Flex)
+                            && self.float_kernel(p).is_none()
                     })
-                    && node.children.iter().all(|&c| self.boxes[c].style.positioned.position == Position::Static))
+                    && node
+                        .children
+                        .iter()
+                        .all(|&c| self.boxes[c].style.positioned.position == Position::Static))
         })
     }
 
@@ -3029,14 +3322,21 @@ impl BoxTree {
                     Length::Auto => true,
                     // CANDIDATE (FL43, ext only): an explicit px height is admitted only when a conservative UPPER BOUND of the
                     // children's stacked margin-box extent (sibling margin collapse can only shrink it) fits in that height.
-                    Length::Px(h) => self.ext && self.stacked_extent_bound(index).is_some_and(|e| e <= u64::from(h)),
+                    Length::Px(h) => {
+                        self.ext
+                            && self
+                                .stacked_extent_bound(index)
+                                .is_some_and(|e| e <= u64::from(h))
+                    }
                     Length::Percent(_) => false,
                 }
                 && node.style.min_height == Length::Auto
                 && node.style.box_sizing == BoxSizing::ContentBox
                 && node.style.positioned.position == Position::Static
                 && !node.children.is_empty()
-                && node.parent.is_some_and(|p| self.boxes.get(p).is_some_and(|b| b.kind != BoxKind::Flex));
+                && node
+                    .parent
+                    .is_some_and(|p| self.boxes.get(p).is_some_and(|b| b.kind != BoxKind::Flex));
             if !ok_self {
                 return true;
             }
@@ -3044,8 +3344,18 @@ impl BoxTree {
             while let Some(i) = stack.pop() {
                 let d = &self.boxes[i];
                 let margins_ok = matches!(
-                    (d.style.margin_left, d.style.margin_right, d.style.margin_top, d.style.margin_bottom),
-                    (Margin::Px(0..), Margin::Px(0..), Margin::Px(0..), Margin::Px(0..))
+                    (
+                        d.style.margin_left,
+                        d.style.margin_right,
+                        d.style.margin_top,
+                        d.style.margin_bottom
+                    ),
+                    (
+                        Margin::Px(0..),
+                        Margin::Px(0..),
+                        Margin::Px(0..),
+                        Margin::Px(0..)
+                    )
                 );
                 let height_ok = match d.style.height {
                     Length::Auto => true,
@@ -3073,39 +3383,58 @@ impl BoxTree {
         let mut total = 0_u64;
         for &c in &self.boxes[index].children {
             let d = &self.boxes[c];
-            let (Margin::Px(mt), Margin::Px(mb)) = (d.style.margin_top, d.style.margin_bottom) else { return None };
+            let (Margin::Px(mt), Margin::Px(mb)) = (d.style.margin_top, d.style.margin_bottom)
+            else {
+                return None;
+            };
             let own = u64::from(d.style.padding_top) + u64::from(d.style.padding_bottom);
             let inner = match d.style.height {
                 Length::Px(h) => u64::from(h),
                 Length::Auto => self.stacked_extent_bound(c)?,
                 Length::Percent(_) => return None,
             };
-            total += u64::from(mt.max(0).unsigned_abs()) + u64::from(mb.max(0).unsigned_abs()) + own + inner;
+            total += u64::from(mt.max(0).unsigned_abs())
+                + u64::from(mb.max(0).unsigned_abs())
+                + own
+                + inner;
         }
         Some(total)
     }
 
     /// FL22: after widths are placed, every descendant margin box of an `overflow:hidden` box must lie inside its padding box.
-    fn overflow_hidden_contained(&self, widths: &[Option<UsedBlockWidth>], xs: &[Option<i64>]) -> bool {
+    fn overflow_hidden_contained(
+        &self,
+        widths: &[Option<UsedBlockWidth>],
+        xs: &[Option<i64>],
+    ) -> bool {
         for (h, node) in self.boxes.iter().enumerate() {
             if !node.style.overflow_hidden {
                 continue;
             }
-            let (Some(hw), Some(hx)) = (widths[h], xs[h]) else { return false };
+            let (Some(hw), Some(hx)) = (widths[h], xs[h]) else {
+                return false;
+            };
             // style.padding_* FOLDS border widths in (from_style_inner), so the PADDING box (the clip edge) is the folded
             // padding minus the used border on each side. FL23 fix: FL22 used the border box here and admitted a child in
             // the right border band (reviewer ov7: Chrome clips at the padding edge).
             let hb = node.style.decor.used_border();
             let lo = hx - i64::from(node.style.padding_left.saturating_sub(hb[3]));
-            let hi = hx + i64::from(hw.content) + i64::from(node.style.padding_right.saturating_sub(hb[1]));
+            let hi = hx
+                + i64::from(hw.content)
+                + i64::from(node.style.padding_right.saturating_sub(hb[1]));
             let mut stack: Vec<usize> = node.children.clone();
             while let Some(i) = stack.pop() {
                 let d = &self.boxes[i];
-                let (Some(w), Some(x)) = (widths[i], xs[i]) else { return false };
+                let (Some(w), Some(x)) = (widths[i], xs[i]) else {
+                    return false;
+                };
                 // The descendant's folded padding already includes its own border (FL22 counted it twice: fail-closed
                 // over-refusal, removed in FL23).
                 let left = x - i64::from(d.style.padding_left) - w.margin_left.max(0);
-                let right = x + i64::from(w.content) + i64::from(d.style.padding_right) + w.margin_right.max(0);
+                let right = x
+                    + i64::from(w.content)
+                    + i64::from(d.style.padding_right)
+                    + w.margin_right.max(0);
                 // An over-constrained auto-width/px-width box gets a NEGATIVE used margin-right: the border box still
                 // overflows, so only non-negative margins count toward the right edge.
                 if left < lo || right > hi {
@@ -3125,6 +3454,7 @@ impl BoxTree {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn paint_structure_valid(&self, limit: usize) -> bool {
         self.paint_structure_valid_with(limit, false)
     }
@@ -3132,14 +3462,24 @@ impl BoxTree {
     /// Shared paint gate. `allow_float_kernel` is passed ONLY by the explicit
     /// background float-kernel entry, whose painter orders floats above in-flow
     /// block backgrounds. Every other consumer keeps float/clear fail-closed.
-    pub(crate) fn paint_structure_valid_with(&self, limit: usize, allow_float_kernel: bool) -> bool {
+    #[cfg(test)]
+    pub(crate) fn paint_structure_valid_with(
+        &self,
+        limit: usize,
+        allow_float_kernel: bool,
+    ) -> bool {
         self.paint_structure_valid_layers(limit, allow_float_kernel, false)
     }
 
     /// `allow_relative` is passed by painters with a positioned-layer phase (decorated background painter, text painter) that paint a relative box as a
-    /// positioned layer (App. E). The text painter (css_text_page) and the decorated background painter pass true; every
+    /// positioned layer (App. E). The text painter (`css_text_page`) and the decorated background painter pass true; every
     /// other consumer (the padding/content rectangle primitives) refuses `position:relative` here (fail-closed).
-    pub(crate) fn paint_structure_valid_layers(&self, limit: usize, allow_float_kernel: bool, allow_relative: bool) -> bool {
+    pub(crate) fn paint_structure_valid_layers(
+        &self,
+        limit: usize,
+        allow_float_kernel: bool,
+        allow_relative: bool,
+    ) -> bool {
         let mode = if allow_float_kernel {
             PaintMode::FloatKernel
         } else {
@@ -3203,7 +3543,9 @@ impl BoxTree {
                 || (node.kind != BoxKind::AnonymousBlock && node.source.is_none())
                 || node.parent.is_some_and(|parent| parent >= index)
                 || ((node.style.min_width != Length::Auto || node.style.max_width != Length::Auto)
-                    && !node.parent.is_some_and(|p| self.boxes[p].kind == BoxKind::Flex)
+                    && !node
+                        .parent
+                        .is_some_and(|p| self.boxes[p].kind == BoxKind::Flex)
                     && !self.width_clamp_admitted_node(node))
                 || self.stray_min_height()
                 || self.stray_overflow_hidden()
@@ -3237,7 +3579,6 @@ impl BoxTree {
     /// Data-URI payloads of the image boxes in document order; the harness
     /// pairs them with sentinel rectangles in the raster. Capped at 4096,
     /// the deleted intake rewrite's cap.
-    #[must_use]
     pub fn images_in_order(&self) -> Vec<Vec<u8>> {
         self.boxes
             .iter()
@@ -3251,6 +3592,7 @@ impl BoxTree {
             .collect()
     }
 
+    #[must_use]
     pub fn from_style(styled: &StyleTree) -> Self {
         Self::from_style_inner(styled, false)
     }
@@ -3328,7 +3670,9 @@ impl BoxTree {
                     // An external image we never fetched still occupies space, but only when its
                     // size is knowable: attribute or specified dimensions. Without them nothing
                     // is reserved and the alt text stands in, rather than a guessed 300x150 box.
-                    _ if image_is_reserved(facts) && reserved_dims(facts, &node.style).is_some() => {
+                    _ if image_is_reserved(facts)
+                        && reserved_dims(facts, &node.style).is_some() =>
+                    {
                         Some(BoxKind::Image)
                     }
                     // No usable image and no knowable size: the alt text, exactly the old intake
@@ -3434,7 +3778,8 @@ impl BoxTree {
                 let mut anc: Option<usize> = parent;
                 let mut positioned_ancestor = false;
                 while let Some(p) = anc {
-                    positioned_ancestor |= tree.boxes[p].style.positioned.position != Position::Static;
+                    positioned_ancestor |=
+                        tree.boxes[p].style.positioned.position != Position::Static;
                     anc = tree.boxes[p].parent;
                 }
                 if tree.ext && !positioned_ancestor {
@@ -3449,14 +3794,21 @@ impl BoxTree {
             style.padding_bottom = style.padding_bottom.saturating_add(bottom);
             style.padding_left = style.padding_left.saturating_add(left);
             // Preserve semantic pre formatting and ordered-list numbering for Page view.
-            if style.white_space_pre { tree.unsupported = true; }
+            if style.white_space_pre {
+                tree.unsupported = true;
+            }
             if kind == BoxKind::ListItem {
-                let marker = node.parent.and_then(|p| {
-                    if styled.nodes[p].tag != "ol" { return None; }
-                    let number = page_list_counts.entry(p).or_default();
-                    *number += 1;
-                    Some(format!("{number}. "))
-                }).unwrap_or_else(|| "• ".to_owned());
+                let marker = node
+                    .parent
+                    .and_then(|p| {
+                        if styled.nodes[p].tag != "ol" {
+                            return None;
+                        }
+                        let number = page_list_counts.entry(p).or_default();
+                        *number += 1;
+                        Some(format!("{number}. "))
+                    })
+                    .unwrap_or_else(|| "• ".to_owned());
                 tree.page_list_markers.insert(index, marker);
             }
             tree.boxes.push(CssBox {
@@ -3532,7 +3884,8 @@ impl BoxTree {
                     // slab reads as content and ghosts. Light grey with a thin border instead.
                     // The sentinel colour stays for data-URI images, whose bytes the harness blits.
                     style.background_color = Some(0x00d0_d0d0);
-                    style.decor.border_color = [crate::computed_style::BorderColor::Opaque(0x80_80_80); 4];
+                    style.decor.border_color =
+                        [crate::computed_style::BorderColor::Opaque(0x80_80_80); 4];
                     style.decor.border_style = [crate::computed_style::BorderStyle::Solid; 4];
                     style.decor.border_width = [1; 4];
                 } else {
@@ -3543,30 +3896,30 @@ impl BoxTree {
                 // Alt text is the pre-blit paint for a data-URI image. A reserved box stands in
                 // for the image itself, so its alt text must not be laid out inside or beside it.
                 if !reserved {
-                if let Some(alt) = facts.alt.filter(|a| !a.is_empty()) {
-                    let alt_style = Computed {
-                        display: Display::Inline,
-                        ..Computed::cascade(Some(tree.boxes[index].style), &[])
-                    };
-                    let alt_index = tree.boxes.len();
-                    tree.boxes.push(CssBox {
-                        inline_phrase: false,
-                        inline_attributes: false,
-                        kind: BoxKind::Text,
-                        // A text box sits in the flow of its parent's line or block context; it has
-                        // no box of its own to shrink.
-                        outer: crate::computed_style::Outer::Block,
-                        source: Some(source),
-                        parent: Some(index),
-                        children: Vec::new(),
-                        style: alt_style,
-                        text: Some(alt),
-                        image: None,
-                        table_span: (1, 1),
-                        generated: false,
-                    });
-                    tree.boxes[index].children.push(alt_index);
-                }
+                    if let Some(alt) = facts.alt.filter(|a| !a.is_empty()) {
+                        let alt_style = Computed {
+                            display: Display::Inline,
+                            ..Computed::cascade(Some(tree.boxes[index].style), &[])
+                        };
+                        let alt_index = tree.boxes.len();
+                        tree.boxes.push(CssBox {
+                            inline_phrase: false,
+                            inline_attributes: false,
+                            kind: BoxKind::Text,
+                            // A text box sits in the flow of its parent's line or block context; it has
+                            // no box of its own to shrink.
+                            outer: crate::computed_style::Outer::Block,
+                            source: Some(source),
+                            parent: Some(index),
+                            children: Vec::new(),
+                            style: alt_style,
+                            text: Some(alt),
+                            image: None,
+                            table_span: (1, 1),
+                            generated: false,
+                        });
+                        tree.boxes[index].children.push(alt_index);
+                    }
                 }
             }
             for &child in node.children.iter().rev() {
@@ -3576,7 +3929,12 @@ impl BoxTree {
         // CANDIDATE (FL42, ext only): `clear` is a no-op when the page has no float at all (clearance only exists against a float
         // in the same block formatting context), so every `clear` is reset to none BEFORE the float/clear and margin passes. Any
         // float anywhere in the tree keeps every clear as written (the existing float-kernel rules decide).
-        if tree.ext && tree.boxes.iter().all(|b| b.style.positioned.float == Float::None) {
+        if tree.ext
+            && tree
+                .boxes
+                .iter()
+                .all(|b| b.style.positioned.float == Float::None)
+        {
             for b in &mut tree.boxes {
                 b.style.positioned.clear = Clear::None;
             }
@@ -3592,7 +3950,8 @@ impl BoxTree {
                 .filter(|&i| {
                     let n = &tree.boxes[i];
                     matches!(n.style.height, Length::Px(_))
-                        && (matches!(n.style.min_height, Length::Px(m) if m > 0) || matches!(n.style.positioned.max_height, Length::Px(_)))
+                        && (matches!(n.style.min_height, Length::Px(m) if m > 0)
+                            || matches!(n.style.positioned.max_height, Length::Px(_)))
                         && n.kind == BoxKind::Block
                         && n.style.box_sizing == BoxSizing::ContentBox
                         && n.style.positioned.position == Position::Static
@@ -3602,7 +3961,9 @@ impl BoxTree {
                         && n.parent.is_some_and(|p: usize| {
                             tree.boxes[p].kind != BoxKind::Flex && tree.float_kernel(p).is_none()
                         })
-                        && n.children.iter().all(|&c| tree.boxes[c].style.positioned.position == Position::Static)
+                        && n.children
+                            .iter()
+                            .all(|&c| tree.boxes[c].style.positioned.position == Position::Static)
                 })
                 .collect();
             for i in fold {
@@ -3621,7 +3982,11 @@ impl BoxTree {
                     tree.boxes[i].style.positioned.max_height = Length::Auto;
                 }
             }
-            if tree.boxes.iter().any(|b| b.style.positioned.max_height != Length::Auto) {
+            if tree
+                .boxes
+                .iter()
+                .any(|b| b.style.positioned.max_height != Length::Auto)
+            {
                 tree.unsupported = true;
             }
         }
@@ -3642,8 +4007,10 @@ impl BoxTree {
                 })
                 || node.parent.is_none()
                 || (!tree.zero_positioned_container(index)
-                    && ((!matches!(node.style.width, Length::Px(_)) && !tree.stretch_axes(index).0)
-                        || (!matches!(node.style.height, Length::Px(_)) && !tree.stretch_axes(index).1)))
+                    && ((!matches!(node.style.width, Length::Px(_))
+                        && !tree.stretch_axes(index).0)
+                        || (!matches!(node.style.height, Length::Px(_))
+                            && !tree.stretch_axes(index).1)))
                 || node.style.direction != Direction::Ltr
                 || [
                     node.style.margin_top,
@@ -3663,7 +4030,10 @@ impl BoxTree {
                 tree.unsupported = true;
             }
             let nested = node.parent.is_some_and(|p| {
-                matches!(tree.boxes[p].style.positioned.position, Position::Absolute | Position::Relative)
+                matches!(
+                    tree.boxes[p].style.positioned.position,
+                    Position::Absolute | Position::Relative
+                )
             });
             if nested {
                 let [top, right, bottom, left] = node.style.positioned.offsets;
@@ -3704,15 +4074,26 @@ impl BoxTree {
         // sources are refused, so this is a bounded background-bridge admission, not a proof of no overlap. The text painter has a positioned-layer phase;
         // the rectangle-only primitives refuse relative in paint_structure_valid_layers.
         // Anything else, including every nonzero offset, stays refused.
-        if tree.boxes.iter().any(|b| b.style.positioned.position == Position::Relative) {
+        if tree
+            .boxes
+            .iter()
+            .any(|b| b.style.positioned.position == Position::Relative)
+        {
             let overlap_source = tree.boxes.iter().any(|b| {
                 (b.style.positioned.position == Position::Absolute
-                    && !b.parent.is_some_and(|p| tree.boxes[p].style.positioned.position == Position::Relative))
+                    && !b.parent.is_some_and(|p| {
+                        tree.boxes[p].style.positioned.position == Position::Relative
+                    }))
                     || b.style.positioned.float != Float::None
                     || b.style.positioned.clear != Clear::None
-                    || [b.style.margin_top, b.style.margin_right, b.style.margin_bottom, b.style.margin_left]
-                        .iter()
-                        .any(|m| matches!(m, Margin::Px(v) if *v < 0))
+                    || [
+                        b.style.margin_top,
+                        b.style.margin_right,
+                        b.style.margin_bottom,
+                        b.style.margin_left,
+                    ]
+                    .iter()
+                    .any(|m| matches!(m, Margin::Px(v) if *v < 0))
             });
             let bad = tree.boxes.iter().any(|b| {
                 b.style.positioned.position == Position::Relative
@@ -3805,7 +4186,16 @@ impl BoxTree {
     /// breaks at the space across a span edge). Anything else is refused.
     fn nowrap_texts_have_no_break_opportunity(&self) -> bool {
         let ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}');
-        let is_container = |k: BoxKind| matches!(k, BoxKind::Block | BoxKind::AnonymousBlock | BoxKind::ListItem | BoxKind::Flex | BoxKind::InlineBlock);
+        let is_container = |k: BoxKind| {
+            matches!(
+                k,
+                BoxKind::Block
+                    | BoxKind::AnonymousBlock
+                    | BoxKind::ListItem
+                    | BoxKind::Flex
+                    | BoxKind::InlineBlock
+            )
+        };
         let mut checked = vec![false; self.boxes.len()];
         for (index, b) in self.boxes.iter().enumerate() {
             if b.text.is_none() || !b.style.white_space_nowrap {
@@ -3826,7 +4216,12 @@ impl BoxTree {
                 continue;
             }
             let mut text = String::new();
-            let mut stack: Vec<usize> = self.boxes[container].children.iter().rev().copied().collect();
+            let mut stack: Vec<usize> = self.boxes[container]
+                .children
+                .iter()
+                .rev()
+                .copied()
+                .collect();
             while let Some(i) = stack.pop() {
                 let node = &self.boxes[i];
                 match node.kind {
@@ -3912,14 +4307,22 @@ mod tests {
         let tree = boxes(
             "<div style='display:flex'><div style='box-sizing:border-box;width:100px;padding:10px'></div></div>",
         );
-        let flex = tree.boxes.iter().position(|b| b.kind == BoxKind::Flex).expect("flex");
+        let flex = tree
+            .boxes
+            .iter()
+            .position(|b| b.kind == BoxKind::Flex)
+            .expect("flex");
         let mut none = None;
         assert_eq!(tree.flex_min_content(flex, 0, &mut none), Some(100));
         // The content-box control: same numbers, contribution is width plus edges.
         let content = boxes(
             "<div style='display:flex'><div style='box-sizing:content-box;width:100px;padding:10px'></div></div>",
         );
-        let flex = content.boxes.iter().position(|b| b.kind == BoxKind::Flex).expect("flex");
+        let flex = content
+            .boxes
+            .iter()
+            .position(|b| b.kind == BoxKind::Flex)
+            .expect("flex");
         let mut none = None;
         assert_eq!(content.flex_min_content(flex, 0, &mut none), Some(120));
     }
@@ -3929,25 +4332,52 @@ mod tests {
         // Two items, "ab" and "cd", 2 glyphs each at 7 units per glyph = 14 each. A row flex
         // container is the SUM on both axes (28); the same children inside a block are the MAX (14).
         let flex = boxes("<div style='display:flex'><div>ab</div><div>cd</div></div>");
-        let f = flex.boxes.iter().position(|b| b.kind == BoxKind::Flex).expect("flex");
-        let mut measure = |_c: char, _s: u32, _b: bool, _f: Option<crate::computed_style::GenericFamily>| Some(7_u32);
+        let f = flex
+            .boxes
+            .iter()
+            .position(|b| b.kind == BoxKind::Flex)
+            .expect("flex");
+        let mut measure =
+            |_c: char, _s: u32, _b: bool, _f: Option<crate::computed_style::GenericFamily>| {
+                Some(7_u32)
+            };
         let got = flex.intrinsic_width(f, 0, &mut measure).expect("intrinsic");
         assert_eq!(got, (28, 28), "row flex sums its items: 14 + 14");
 
         let block = boxes("<div><div>ab</div><div>cd</div></div>");
-        let b = block.boxes.iter().position(|x| x.kind == BoxKind::Block && !x.children.is_empty()).expect("block");
-        let mut measure = |_c: char, _s: u32, _b: bool, _f: Option<crate::computed_style::GenericFamily>| Some(7_u32);
-        let got = block.intrinsic_width(b, 0, &mut measure).expect("intrinsic");
-        assert_eq!(got, (14, 14), "a block takes the widest child (14), not the sum (28)");
+        let b = block
+            .boxes
+            .iter()
+            .position(|x| x.kind == BoxKind::Block && !x.children.is_empty())
+            .expect("block");
+        let mut measure =
+            |_c: char, _s: u32, _b: bool, _f: Option<crate::computed_style::GenericFamily>| {
+                Some(7_u32)
+            };
+        let got = block
+            .intrinsic_width(b, 0, &mut measure)
+            .expect("intrinsic");
+        assert_eq!(
+            got,
+            (14, 14),
+            "a block takes the widest child (14), not the sum (28)"
+        );
     }
 
     #[test]
     fn text_run_contributes_its_widest_unbreakable_segment() {
         // Every glyph is 7 units wide: "ab cd" is 14, not 5*7=35 and not 0.
         let tree = boxes("<div style='display:flex'><div style='width:auto'>ab cd</div></div>");
-        let flex = tree.boxes.iter().position(|b| b.kind == BoxKind::Flex).expect("flex");
-        let mut measure = |_c: char, _s: u32, _b: bool, _f: Option<crate::computed_style::GenericFamily>| Some(7_u32);
-        let mut m: Option<&mut dyn FnMut(char, u32, bool, Option<crate::computed_style::GenericFamily>) -> Option<u32>> = Some(&mut measure);
+        let flex = tree
+            .boxes
+            .iter()
+            .position(|b| b.kind == BoxKind::Flex)
+            .expect("flex");
+        let mut measure =
+            |_c: char, _s: u32, _b: bool, _f: Option<crate::computed_style::GenericFamily>| {
+                Some(7_u32)
+            };
+        let mut m: Option<&mut Advance<'_>> = Some(&mut measure);
         assert_eq!(tree.flex_min_content(flex, 0, &mut m), Some(14));
         // Without a measurer the text run is refused, never guessed.
         let mut none = None;
@@ -3957,8 +4387,13 @@ mod tests {
     #[test]
     fn external_images_reserve_space_from_knowable_dimensions_only() {
         // Attribute dimensions.
-        let attr = boxes("<div><img src=\"https://example.invalid/a.png\" width=40 height=20></div>");
-        let img = attr.boxes.iter().find(|b| b.kind == BoxKind::Image).expect("image box");
+        let attr =
+            boxes("<div><img src=\"https://example.invalid/a.png\" width=40 height=20></div>");
+        let img = attr
+            .boxes
+            .iter()
+            .find(|b| b.kind == BoxKind::Image)
+            .expect("image box");
         assert_eq!(img.style.width, Length::Px(40));
         assert_eq!(img.style.padding_top, 20);
         assert_eq!(attr.reserved_images, 1);
@@ -3975,7 +4410,11 @@ mod tests {
             None,
         );
         let css = BoxTree::from_style(&styled);
-        let img = css.boxes.iter().find(|b| b.kind == BoxKind::Image).expect("image box");
+        let img = css
+            .boxes
+            .iter()
+            .find(|b| b.kind == BoxKind::Image)
+            .expect("image box");
         assert_eq!(img.style.width, Length::Px(140), "8.75em at 16px");
         assert_eq!(img.style.padding_top, 22, "1.375em at 16px");
 
@@ -3983,7 +4422,10 @@ mod tests {
         // size of a broken replaced element, and taking it here would put a guessed box on every
         // unloaded image without dimensions. The element keeps its alt-text fallback instead.
         let none = boxes("<div><img src=\"https://example.invalid/c.png\" alt=\"c\"></div>");
-        assert!(none.boxes.iter().all(|b| b.kind != BoxKind::Image), "no box from a guessed size");
+        assert!(
+            none.boxes.iter().all(|b| b.kind != BoxKind::Image),
+            "no box from a guessed size"
+        );
         assert_eq!(none.reserved_images, 0);
         assert!(none
             .boxes
@@ -3996,13 +4438,20 @@ mod tests {
         // The alt text must not be a child of a reserved box: a placeholder plus the fallback it
         // replaced would both occupy the layout.
         let tree = boxes("<div><img src=\"https://example.invalid/d.png\" alt=\"A picture\" width=40 height=20></div>");
-        let img = tree.boxes.iter().position(|b| b.kind == BoxKind::Image).expect("image box");
+        let img = tree
+            .boxes
+            .iter()
+            .position(|b| b.kind == BoxKind::Image)
+            .expect("image box");
         assert!(
             tree.boxes[img].children.is_empty(),
             "reserved box carries no alt child: {:?}",
             tree.boxes[img].children
         );
-        assert!(!tree.boxes.iter().any(|b| b.text.as_deref() == Some("A picture")));
+        assert!(!tree
+            .boxes
+            .iter()
+            .any(|b| b.text.as_deref() == Some("A picture")));
     }
 
     #[test]
@@ -4014,14 +4463,33 @@ mod tests {
         );
         let kinds: Vec<BoxKind> = tree.boxes.iter().map(|b| b.kind).collect();
         assert!(kinds.contains(&BoxKind::Flex), "container is a flex box");
-        assert!(!kinds.contains(&BoxKind::InlineBlock), "inline-block item blockified: {kinds:?}");
-        assert!(!kinds.contains(&BoxKind::Inline), "inline item blockified: {kinds:?}");
-        let flex = tree.boxes.iter().position(|b| b.kind == BoxKind::Flex).expect("flex box");
-        let item_kinds: Vec<BoxKind> = tree.boxes[flex].children.iter().map(|&c| tree.boxes[c].kind).collect();
-        assert_eq!(item_kinds, vec![BoxKind::Block, BoxKind::Block], "both items are blocks: {item_kinds:?}");
+        assert!(
+            !kinds.contains(&BoxKind::InlineBlock),
+            "inline-block item blockified: {kinds:?}"
+        );
+        assert!(
+            !kinds.contains(&BoxKind::Inline),
+            "inline item blockified: {kinds:?}"
+        );
+        let flex = tree
+            .boxes
+            .iter()
+            .position(|b| b.kind == BoxKind::Flex)
+            .expect("flex box");
+        let item_kinds: Vec<BoxKind> = tree.boxes[flex]
+            .children
+            .iter()
+            .map(|&c| tree.boxes[c].kind)
+            .collect();
+        assert_eq!(
+            item_kinds,
+            vec![BoxKind::Block, BoxKind::Block],
+            "both items are blocks: {item_kinds:?}"
+        );
         // display:inline-flex is a flex container too; without it the container's children were
         // never treated as items at all.
-        let inline = boxes("<div style='display:inline-flex'><span style='display:inline'>a</span></div>");
+        let inline =
+            boxes("<div style='display:inline-flex'><span style='display:inline'>a</span></div>");
         assert!(inline.boxes.iter().any(|b| b.kind == BoxKind::Flex));
         assert!(!inline.boxes.iter().any(|b| b.kind == BoxKind::Inline));
         // Outside a flex container nothing is blockified.
@@ -4795,10 +5263,9 @@ impl PageTextLayout {
                     .all(|&c| matches!(tree.boxes[c].kind, BoxKind::Text | BoxKind::Inline))
             {
                 let width = widths.widths.get(index).copied().flatten()?.content;
-                blocks[index] =
-                    Some(shaped_block_lines(tree, index, width, shaping, |size| {
-                        line_height(index, size)
-                    })?);
+                blocks[index] = Some(shaped_block_lines(tree, index, width, shaping, |size| {
+                    line_height(index, size)
+                })?);
                 any = true;
             }
         }
@@ -4813,7 +5280,13 @@ pub static SHADOW_DIS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU
 pub static SHADOW_SKIP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn shadow_counts() -> [u32; 5] {
     use std::sync::atomic::Ordering::Relaxed;
-    [SHADOW_AA.load(Relaxed), SHADOW_AR.load(Relaxed), SHADOW_LR.load(Relaxed), SHADOW_DIS.load(Relaxed), SHADOW_SKIP.load(Relaxed)]
+    [
+        SHADOW_AA.load(Relaxed),
+        SHADOW_AR.load(Relaxed),
+        SHADOW_LR.load(Relaxed),
+        SHADOW_DIS.load(Relaxed),
+        SHADOW_SKIP.load(Relaxed),
+    ]
 }
 
 #[cfg(test)]
@@ -4840,13 +5313,16 @@ mod float_kernel_tests {
     /// Chrome 156 reference (private floatkernel/v2/chrome-v2.txt, a1-kernel):
     /// parent h60, float 100x50 at y0, cleared block y50 h10, next block y60.
     #[test]
+    #[expect(clippy::many_single_char_names)]
     fn kernel_layout_numbers_match_recorded_chrome_xwh_and_y() {
         let tree = tree_for(MARKUP, BASE);
         assert!(!tree.unsupported);
         let h = UsedHeightPass::from_boxes(&tree, 400, 600);
         let v = VerticalPass::from_boxes(&tree, 400, 600);
         assert!(!h.unsupported && !v.unsupported);
-        let p = (0..tree.boxes.len()).find(|&i| tree.float_kernel(i).is_some()).unwrap();
+        let p = (0..tree.boxes.len())
+            .find(|&i| tree.float_kernel(i).is_some())
+            .unwrap();
         let (f, c) = tree.float_kernel(p).unwrap();
         let n = tree.boxes.len() - 1;
         assert_eq!(h.heights[p], Some(60));
@@ -4858,7 +5334,7 @@ mod float_kernel_tests {
     /// Review blocker (4:29): a parent shorter than float + cleared block lets the
     /// float overflow onto the next sibling; paint order would draw that sibling's
     /// background over the float (Chrome paints the float above). Layout is now
-    /// admitted (see float_kernel); default painters refuse and only the explicit
+    /// admitted (see `float_kernel`); default painters refuse and only the explicit
     /// float-kernel background painter draws it, float last.
     #[test]
     fn short_parent_overflow_is_layout_admitted_but_paint_refused_by_default_gate() {
@@ -4868,7 +5344,10 @@ mod float_kernel_tests {
             assert!(!tree.unsupported && !v.unsupported, "height {h} layout");
             // Chrome b1: next block y = parent height (overlaps the float)
             assert_eq!(v.content_y[tree.boxes.len() - 1], Some(i64::from(h)));
-            assert!(!tree.paint_structure_valid(4096), "default painters refuse height {h}");
+            assert!(
+                !tree.paint_structure_valid(4096),
+                "default painters refuse height {h}"
+            );
         }
     }
 
@@ -4876,13 +5355,26 @@ mod float_kernel_tests {
     /// must never reach a painter (paint-phase overlap, review blocker 4:29).
     #[test]
     fn admitted_float_layout_is_refused_by_the_paint_gate() {
-        for css in [BASE.to_string(), format!("{BASE}.p{{height:60px}}"), format!("{BASE}.p{{height:200px}}")] {
+        for css in [
+            BASE.to_string(),
+            format!("{BASE}.p{{height:60px}}"),
+            format!("{BASE}.p{{height:200px}}"),
+        ] {
             let tree = tree_for(MARKUP, &css);
             assert!(!tree.unsupported, "layout stays diagnostic-admitted: {css}");
-            assert!(!tree.paint_structure_valid(4096), "painter would accept: {css}");
+            assert!(
+                !tree.paint_structure_valid(4096),
+                "painter would accept: {css}"
+            );
         }
-        let plain = tree_for(MARKUP, &BASE.replace("float:left;", "").replace("clear:both;", ""));
-        assert!(plain.paint_structure_valid(4096), "no-float default path stays paintable");
+        let plain = tree_for(
+            MARKUP,
+            &BASE.replace("float:left;", "").replace("clear:both;", ""),
+        );
+        assert!(
+            plain.paint_structure_valid(4096),
+            "no-float default path stays paintable"
+        );
     }
 
     /// Review blocker (4:51): two individually valid kernels in one formatting context.
@@ -4914,7 +5406,10 @@ mod float_kernel_tests {
         let tree = tree_for(MARKUP, &BASE.replace("float:left;", ""));
         // clear:both without a float is refused (not a kernel), never silently flowed.
         assert!(tree.unsupported);
-        let plain = tree_for(MARKUP, &BASE.replace("float:left;", "").replace("clear:both;", ""));
+        let plain = tree_for(
+            MARKUP,
+            &BASE.replace("float:left;", "").replace("clear:both;", ""),
+        );
         let v = VerticalPass::from_boxes(&plain, 400, 600);
         assert!(!plain.unsupported && !v.unsupported);
         // Plain stack: 50 + 10 = 60, the same numbers the float kernel gives.
@@ -4927,30 +5422,55 @@ mod float_kernel_tests {
             (MARKUP, format!("{BASE}.f{{float:inline-start}}")),
             (MARKUP, format!("{BASE}.f{{margin:5px}}")),
             (MARKUP, format!("{BASE}.f{{width:25.001%}}")),
-(MARKUP, format!("{BASE}.f{{width:101%}}")),
-(MARKUP, format!("{BASE}.f{{width:0%}}")),
+            (MARKUP, format!("{BASE}.f{{width:101%}}")),
+            (MARKUP, format!("{BASE}.f{{width:0%}}")),
             (MARKUP, format!("{BASE}.f{{width:500px}}")),
             (MARKUP, format!("{BASE}.f{{padding:1px}}")),
             (MARKUP, format!("{BASE}.f{{border:1px solid #000}}")),
             (MARKUP, format!("{BASE}.f{{position:absolute}}")),
-                        (MARKUP, format!("{BASE}.c{{width:50px}}")),
+            (MARKUP, format!("{BASE}.c{{width:50px}}")),
             (MARKUP, format!("{BASE}.p{{width:auto}}")),
-            ("<div class=p><div class=f></div></div><div class=n></div>", BASE.to_string()),
-            ("<div class=p><div class=c></div></div><div class=n></div>", BASE.to_string()),
-            ("<div class=p><div class=f></div><div class=f></div><div class=c></div></div>", BASE.to_string()),
-            ("<div class=p><div class=f></div><div class=c>x</div></div>", BASE.to_string()),
-            ("<div class=p><div class=f>x</div><div class=c></div></div>", BASE.to_string()),
-            ("<div class=p>t<div class=f></div><div class=c></div></div>", BASE.to_string()),
-            ("<div class=p><div class=c></div><div class=f></div></div>", BASE.to_string()),
+            (
+                "<div class=p><div class=f></div></div><div class=n></div>",
+                BASE.to_string(),
+            ),
+            (
+                "<div class=p><div class=c></div></div><div class=n></div>",
+                BASE.to_string(),
+            ),
+            (
+                "<div class=p><div class=f></div><div class=f></div><div class=c></div></div>",
+                BASE.to_string(),
+            ),
+            (
+                "<div class=p><div class=f></div><div class=c>x</div></div>",
+                BASE.to_string(),
+            ),
+            (
+                "<div class=p><div class=f>x</div><div class=c></div></div>",
+                BASE.to_string(),
+            ),
+            (
+                "<div class=p>t<div class=f></div><div class=c></div></div>",
+                BASE.to_string(),
+            ),
+            (
+                "<div class=p><div class=c></div><div class=f></div></div>",
+                BASE.to_string(),
+            ),
         ];
         for (markup, css) in refused {
             let tree = tree_for(markup, &css);
             let v = VerticalPass::from_boxes(&tree, 400, 600);
-            assert!(tree.unsupported || v.unsupported, "admitted: {markup} / {css}");
+            assert!(
+                tree.unsupported || v.unsupported,
+                "admitted: {markup} / {css}"
+            );
         }
     }
 
     #[test]
+    #[expect(clippy::many_single_char_names)]
     fn cleared_block_y_equals_float_height_but_is_degenerate_with_plain_stacking() {
         // HONEST NOTE: in this variant A scope (empty float, nonzero cleared block) the
         // numbers are identical to plain stacking, so this does NOT prove the float
@@ -4958,19 +5478,24 @@ mod float_kernel_tests {
         // The branches are exercised by the variant B tests, not by this one.
         // It pins that the cleared y follows the float height (50, then 80).
         let tree = tree_for(MARKUP, BASE);
-        let p = (0..tree.boxes.len()).find(|&i| tree.float_kernel(i).is_some()).unwrap();
+        let p = (0..tree.boxes.len())
+            .find(|&i| tree.float_kernel(i).is_some())
+            .unwrap();
         let (f, c) = tree.float_kernel(p).unwrap();
         let v = VerticalPass::from_boxes(&tree, 400, 600);
         assert_eq!(v.content_y[c].unwrap() - v.content_y[f].unwrap(), 50);
         let wide = tree_for(MARKUP, &format!("{BASE}.f{{height:80px}}"));
         let w = VerticalPass::from_boxes(&wide, 400, 600);
-        let pw = (0..wide.boxes.len()).find(|&i| wide.float_kernel(i).is_some()).unwrap();
+        let pw = (0..wide.boxes.len())
+            .find(|&i| wide.float_kernel(i).is_some())
+            .unwrap();
         let (_, cw) = wide.float_kernel(pw).unwrap();
         assert_eq!(w.content_y[cw], Some(80));
     }
 
     const BASE_B: &str = ".p{width:400px}.f{float:left;width:100px;height:50px}.n{height:7px}.m{width:400px;height:20px}";
-    const MARKUP_B: &str = "<div class=p><div class=f></div><div class=n></div></div><div class=m></div>";
+    const MARKUP_B: &str =
+        "<div class=p><div class=f></div><div class=n></div></div><div class=m></div>";
 
     /// Variant C: float:right in the kernel. Chrome 156: float x = parent right edge -
     /// float width (parent x 8 + 400 - 100 = 308 at body margin 8). Without the
@@ -4982,7 +5507,9 @@ mod float_kernel_tests {
         for (tree, want_delta) in [(&left, 0i64), (&right, 300)] {
             assert!(!tree.unsupported);
             let w = WidthPass::from_boxes(tree, 785);
-            let p = (0..tree.boxes.len()).find(|&i| tree.float_kernel(i).is_some()).unwrap();
+            let p = (0..tree.boxes.len())
+                .find(|&i| tree.float_kernel(i).is_some())
+                .unwrap();
             let (f, _) = tree.float_kernel(p).unwrap();
             let (px, fx) = (w.content_x[p].unwrap(), w.content_x[f].unwrap());
             assert_eq!(fx - px, want_delta);
@@ -4992,7 +5519,16 @@ mod float_kernel_tests {
             "<div class=p><div class=f></div><div class=f></div><div class=c></div></div>",
             &BASE.replace("float:left", "float:right"),
         );
-        assert!(!two.float_clear_confined() || two.float_kernel((0..two.boxes.len()).find(|&i| two.boxes[i].children.len() == 3).unwrap_or(0)).is_none());
+        assert!(
+            !two.float_clear_confined()
+                || two
+                    .float_kernel(
+                        (0..two.boxes.len())
+                            .find(|&i| two.boxes[i].children.len() == 3)
+                            .unwrap_or(0)
+                    )
+                    .is_none()
+        );
     }
 
     /// Variant E1: the clearfix SHAPE with an explicit element (not a pseudo-element):
@@ -5001,6 +5537,7 @@ mod float_kernel_tests {
     /// block y = 50. DISTINCT from the nonzero cleared kernel: the zero used height
     /// needs the used-height rule and the vertical empty-block exemption below.
     #[test]
+    #[expect(clippy::many_single_char_names)]
     fn variant_e1_zero_height_clear_layout_and_exemptions() {
         for css in [
             ".p{width:400px}.f{float:left;width:100px;height:50px}.c{clear:both}.m{width:400px;height:20px}",
@@ -5038,7 +5575,10 @@ mod float_kernel_tests {
         ] {
             assert!(!kernel(MARKUP_E, &css), "{css}");
         }
-        assert!(!kernel("<div class=p><div class=f></div><div class=c>x</div></div><div class=m></div>", base));
+        assert!(!kernel(
+            "<div class=p><div class=f></div><div class=c>x</div></div><div class=m></div>",
+            base
+        ));
         assert!(!kernel("<div class=p><div class=f></div><div class=c></div><div class=c></div></div><div class=m></div>", base));
     }
 
@@ -5063,8 +5603,8 @@ mod float_kernel_tests {
         assert!((0..tree.boxes.len()).all(|i| !tree.is_kernel_cleared(i)));
     }
 
-
-    const MARKUP_E: &str = "<div class=p><div class=f></div><div class=c></div></div><div class=m></div>";
+    const MARKUP_E: &str =
+        "<div class=p><div class=f></div><div class=c></div></div><div class=m></div>";
 
     /// Variant D: only a percentage that is a whole px count of the px parent forms a
     /// kernel (checked at the kernel gate itself, independent of later painter refusals).
@@ -5083,20 +5623,26 @@ mod float_kernel_tests {
         // Review 6:00: a 0px parent makes every percentage resolve to 0px (not > 0, as
         // for the px arm). Refused, with the px arm unchanged (0px float also refused).
         for w in ["50%", "100%", "0px"] {
-            let css = BASE.replace(".p{width:400px}", ".p{width:0px}").replace("width:100px", &format!("width:{w}"));
+            let css = BASE
+                .replace(".p{width:400px}", ".p{width:0px}")
+                .replace("width:100px", &format!("width:{w}"));
             let tree = tree_for(MARKUP, &css);
-            assert!(!(0..tree.boxes.len()).any(|i| tree.float_kernel(i).is_some()), "0px parent {w}");
+            assert!(
+                !(0..tree.boxes.len()).any(|i| tree.float_kernel(i).is_some()),
+                "0px parent {w}"
+            );
         }
     }
 
-
-    /// Isolates the D kernel predicate itself (direct `float_kernel`, no WidthPass in the
+    /// Isolates the D kernel predicate itself (direct `float_kernel`, no `WidthPass` in the
     /// way): 250px parent * 65.2% is rational-whole (163) but a binary32 hole (Chrome
     /// 162.984375) and must be false; 200px parent * 50% (100) must be true.
     #[test]
     fn variant_d_kernel_predicate_isolated_float32_hole() {
         let kernel = |parent: u32, w: &str| {
-            let css = BASE.replace(".p{width:400px}", &format!(".p{{width:{parent}px}}")).replace("width:100px", &format!("width:{w}"));
+            let css = BASE
+                .replace(".p{width:400px}", &format!(".p{{width:{parent}px}}"))
+                .replace("width:100px", &format!("width:{w}"));
             let tree = tree_for(MARKUP, &css);
             (0..tree.boxes.len()).any(|i| tree.float_kernel(i).is_some())
         };
@@ -5110,13 +5656,16 @@ mod float_kernel_tests {
     /// float escapes) and the next block starts at y7. Plain stacking would give y50
     /// and parent height 57, so this DOES distinguish the float layout branches.
     #[test]
+    #[expect(clippy::many_single_char_names)]
     fn variant_b_uncleared_float_layout_differs_from_stacking() {
         let tree = tree_for(MARKUP_B, BASE_B);
         assert!(!tree.unsupported);
         let h = UsedHeightPass::from_boxes(&tree, 785, 600);
         let v = VerticalPass::from_boxes(&tree, 785, 600);
         assert!(!h.unsupported && !v.unsupported);
-        let p = (0..tree.boxes.len()).find(|&i| tree.float_kernel(i).is_some()).unwrap();
+        let p = (0..tree.boxes.len())
+            .find(|&i| tree.float_kernel(i).is_some())
+            .unwrap();
         let (f, n) = tree.float_kernel(p).unwrap();
         assert_eq!(h.heights[p], Some(7));
         assert_eq!((v.content_y[f], v.content_y[n]), (Some(0), Some(0)));
@@ -5129,13 +5678,25 @@ mod float_kernel_tests {
             (format!("{BASE_B}.n{{width:200px}}"), MARKUP_B),
             (format!("{BASE_B}.n{{height:0}}"), MARKUP_B),
             (format!("{BASE_B}.f{{margin:5px}}"), MARKUP_B),
-            (BASE_B.to_string(), "<div class=p><div class=f></div><div class=n></div><div class=n></div></div>"),
-            (BASE_B.to_string(), "<div class=p><div class=n></div><div class=f></div></div><div class=m></div>"),
-            (BASE_B.to_string(), "<div class=p><div class=f></div><div class=n>x</div></div><div class=m></div>"),
+            (
+                BASE_B.to_string(),
+                "<div class=p><div class=f></div><div class=n></div><div class=n></div></div>",
+            ),
+            (
+                BASE_B.to_string(),
+                "<div class=p><div class=n></div><div class=f></div></div><div class=m></div>",
+            ),
+            (
+                BASE_B.to_string(),
+                "<div class=p><div class=f></div><div class=n>x</div></div><div class=m></div>",
+            ),
         ] {
             let tree = tree_for(markup, &css);
             let v = VerticalPass::from_boxes(&tree, 785, 600);
-            assert!(tree.unsupported || v.unsupported, "admitted: {markup} / {css}");
+            assert!(
+                tree.unsupported || v.unsupported,
+                "admitted: {markup} / {css}"
+            );
         }
     }
 }
@@ -5146,6 +5707,11 @@ mod percent_guard_tests {
 
     /// Test-only binary32 model of Chrome's operation (the device never runs this):
     /// LayoutUnit(float(basis * float(h/100) / 100.0f)), truncated to 1/64.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "Reproduce the reference rounding in floating point before returning to layout units."
+    )]
     fn chrome_raw64(basis: u32, h: u32) -> i64 {
         let p = (f64::from(h) / 100.0) as f32;
         let q = (basis as f32 * p) / 100.0_f32;
@@ -5153,8 +5719,8 @@ mod percent_guard_tests {
     }
 
     /// Proof check over the admitted domain: every admitted case equals the exact
-    /// integer in the binary32 model. Exhaustive over basis 0..=4096 and h = 0..=100_000 in steps of 25
-    /// (not h up to 1_000_000); non-multiples of 25 are checked only for h 1..=2000 at basis 400.
+    /// integer in the binary32 model. Exhaustive over basis 0..=4096 and h = `0..=100_000` in steps of 25
+    /// (not h up to `1_000_000`); non-multiples of 25 are checked only for h 1..=2000 at basis 400.
     #[test]
     fn admitted_percent_is_exactly_the_binary32_integer() {
         let mut admitted = 0_u64;
@@ -5181,7 +5747,7 @@ mod percent_guard_tests {
         assert_eq!(percent_exact_px(201, 5000), None); // 100.5
         assert_eq!(percent_exact_px(400, 66_67), None); // not a multiple of 25 hundredths
         assert_eq!(percent_exact_px(641, 50), None); // 3.205
-        // Whole results in the proven subset admit.
+                                                     // Whole results in the proven subset admit.
         assert_eq!(percent_exact_px(200, 5000), Some(100));
         assert_eq!(percent_exact_px(400, 2500), Some(100));
         assert_eq!(percent_exact_px(400, 10_000), Some(400));
@@ -5204,7 +5770,7 @@ mod percent_guard_tests {
         assert!(!build("20px"));
     }
 
-    /// Isolates the HeightPass audit at the pass level (no consumer rational guard in
+    /// Isolates the `HeightPass` audit at the pass level (no consumer rational guard in
     /// the way): basis 250px, 65.2% height is rational-whole (163) but a binary32 hole
     /// (Chrome 162.984375); 12.5% of 250 is fractional; 50% of 250 = 125 is exact.
     #[test]
@@ -5219,7 +5785,6 @@ mod percent_guard_tests {
         assert!(!un("50%"), "exact 125");
     }
 }
-
 
 pub fn flex_intrinsic_refusals() -> u32 {
     FLEX_INTRINSIC_REFUSED.load(std::sync::atomic::Ordering::Relaxed)

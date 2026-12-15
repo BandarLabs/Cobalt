@@ -16,8 +16,16 @@ fn b64(bytes: &[u8]) -> String {
             | u32::from(*c.get(2).unwrap_or(&0));
         out.push(T[(n >> 18) as usize & 63] as char);
         out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -33,7 +41,11 @@ fn href(len: usize, rule: &str) -> String {
     format!("data:text/css;base64,{}", b64(&css(len, rule)))
 }
 fn budget(max: usize, sheets: usize) -> SupplyBudget {
-    SupplyBudget { max_linked_sheets: sheets, max_sheet_bytes: max, max_aggregate_bytes: sheets * max }
+    SupplyBudget {
+        max_linked_sheets: sheets,
+        max_sheet_bytes: max,
+        max_aggregate_bytes: sheets * max,
+    }
 }
 fn count(t: &StyleTree, r: R) -> usize {
     t.diagnostics.count(r)
@@ -43,25 +55,49 @@ fn page(head: &str) -> Vec<u8> {
 }
 fn margin_top(t: &StyleTree) -> u32 {
     let n = t.nodes.iter().find(|n| n.tag == "p").unwrap();
-    format!("{:?}", n.style.margin_top).chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)
+    format!("{:?}", n.style.margin_top)
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .unwrap_or(0)
 }
 fn reasons(t: &StyleTree) -> Vec<(R, usize)> {
-    R::ALL.iter().filter(|r| count(t, **r) > 0).map(|r| (*r, count(t, *r))).collect()
+    R::ALL
+        .iter()
+        .filter(|r| count(t, **r) > 0)
+        .map(|r| (*r, count(t, *r)))
+        .collect()
 }
 
 #[test]
 fn an_oversize_sheet_href_is_retained_by_both_entries_and_the_decoder_applies_it() {
     let h = href(6000, "p{margin-top:7px}");
-    assert!(h.len() > 2048, "over the 2048-byte attribute cap these cases were written against");
+    assert!(
+        h.len() > 2048,
+        "over the 2048-byte attribute cap these cases were written against"
+    );
     let html = page(&format!("<link rel=stylesheet href=\"{h}\">"));
     let b = budget(8192, 2);
     let off = plain(&html, &[], &Limits::DEFAULT, None, b);
     let on = optin(&html, &[], &Limits::DEFAULT, None, b);
     for (name, t) in [("plain", &off), ("optin", &on)] {
-        assert_eq!(count(t, R::DroppedAttributes), 0, "{name}: the href is retained, not dropped");
+        assert_eq!(
+            count(t, R::DroppedAttributes),
+            0,
+            "{name}: the href is retained, not dropped"
+        );
         assert!(!t.unsupported, "{name}: {:?}", reasons(t));
-        assert_eq!(margin_top(t), 7, "{name}: engine decoded and applied the sheet");
-        assert_eq!(t.diagnostics.retained_inline_sheet_href_bytes, h.len(), "{name}");
+        assert_eq!(
+            margin_top(t),
+            7,
+            "{name}: engine decoded and applied the sheet"
+        );
+        assert_eq!(
+            t.diagnostics.retained_inline_sheet_href_bytes,
+            h.len(),
+            "{name}"
+        );
     }
 }
 
@@ -74,24 +110,43 @@ fn the_decoder_owns_the_encoded_bound_and_no_sheet_href_is_dropped() {
     // budget: the DECODER refuses it on the sheet's own limit, and the href is not an attribute loss.
     let at = format!("data:text/css;base64,{}", "A".repeat(cap - 21));
     assert_eq!(at.len(), cap);
-    let t = optin(&page(&format!("<link rel=stylesheet href=\"{at}\">")), &[], &Limits::DEFAULT, None, b);
+    let t = optin(
+        &page(&format!("<link rel=stylesheet href=\"{at}\">")),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        b,
+    );
     assert_eq!(count(&t, R::DroppedAttributes), 0);
     assert_eq!(count(&t, R::DataSheetBytes), 1, "{:?}", reasons(&t));
     assert!(t.unsupported);
     // One byte over the encoded bound: still retained whole, still the decoder's refusal.
     let over = format!("{at}A");
-    let t = optin(&page(&format!("<link rel=stylesheet href=\"{over}\">")), &[], &Limits::DEFAULT, None, b);
+    let t = optin(
+        &page(&format!("<link rel=stylesheet href=\"{over}\">")),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        b,
+    );
     assert_eq!(count(&t, R::DroppedAttributes), 0);
     assert_eq!(count(&t, R::DataSheetBytes), 1, "{:?}", reasons(&t));
     // Decoded size above the sheet budget but within the encoded bound: same reason.
     let big = href(max + 30, "p{margin-top:3px}");
     assert!(big.len() <= cap);
-    let t = optin(&page(&format!("<link rel=stylesheet href=\"{big}\">")), &[], &Limits::DEFAULT, None, b);
+    let t = optin(
+        &page(&format!("<link rel=stylesheet href=\"{big}\">")),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        b,
+    );
     assert_eq!(count(&t, R::DroppedAttributes), 0);
     assert_eq!(count(&t, R::DataSheetBytes), 1, "{:?}", reasons(&t));
 }
 
 #[test]
+#[expect(clippy::too_many_lines)]
 fn other_attributes_and_elements_still_drop_and_count() {
     let h = href(6000, "p{margin-top:7px}");
     let b = budget(8192, 2);
@@ -196,17 +251,38 @@ fn other_attributes_and_elements_still_drop_and_count() {
         "img[src] retained in full"
     );
     // 33rd attribute on an otherwise exempt link is still dropped.
-    let attrs: String = (0..32).map(|i| format!(" data-{i}=1")).collect();
-    let t = optin(&page(&format!("<link{attrs} rel=stylesheet href=\"{h}\">")), &[], &Limits::DEFAULT, None, b);
-    assert_eq!(t.diagnostics.dropped_attributes, 2, "rel and href are attributes 33 and 34: {:?}", reasons(&t));
+    let attrs: String = (0..32).fold(String::new(), |mut output, i| {
+        use std::fmt::Write as _;
+        write!(output, " data-{i}=1").unwrap();
+        output
+    });
+    let t = optin(
+        &page(&format!("<link{attrs} rel=stylesheet href=\"{h}\">")),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        b,
+    );
+    assert_eq!(
+        t.diagnostics.dropped_attributes,
+        2,
+        "rel and href are attributes 33 and 34: {:?}",
+        reasons(&t)
+    );
 }
 
 #[test]
 fn aggregate_is_per_parse_and_third_sheet_still_refuses() {
     let max = 3000;
     let b = budget(max, 2);
-    let hs: Vec<String> = (0..3).map(|i| href(2500, &format!("p{{margin-top:{}px}}", i + 1))).collect();
-    let head: String = hs.iter().map(|h| format!("<link rel=stylesheet href=\"{h}\">")).collect();
+    let hs: Vec<String> = (0..3)
+        .map(|i| href(2500, &format!("p{{margin-top:{}px}}", i + 1)))
+        .collect();
+    let head: String = hs.iter().fold(String::new(), |mut output, h| {
+        use std::fmt::Write as _;
+        write!(output, "<link rel=stylesheet href=\"{h}\">").unwrap();
+        output
+    });
     let t = optin(&page(&head), &[], &Limits::DEFAULT, None, b);
     assert!(t.unsupported);
     // The third sheet is past the COUNT ceiling, which is what refuses it; the aggregate is a
@@ -215,13 +291,27 @@ fn aggregate_is_per_parse_and_third_sheet_still_refuses() {
     assert_eq!(count(&t, R::DroppedAttributes), 0, "{:?}", reasons(&t));
     // The aggregate gate, on its own: two sheets inside the ceiling whose decoded bytes together
     // exceed `max_aggregate_bytes`.
-    let tight = SupplyBudget { max_sheet_bytes: max, max_aggregate_bytes: 4000, max_linked_sheets: 2 };
-    let two: String = hs[..2].iter().map(|h| format!("<link rel=stylesheet href=\"{h}\">")).collect();
+    let tight = SupplyBudget {
+        max_sheet_bytes: max,
+        max_aggregate_bytes: 4000,
+        max_linked_sheets: 2,
+    };
+    let two: String = hs[..2].iter().fold(String::new(), |mut output, h| {
+        use std::fmt::Write as _;
+        write!(output, "<link rel=stylesheet href=\"{h}\">").unwrap();
+        output
+    });
     let t = optin(&page(&two), &[], &Limits::DEFAULT, None, tight);
     assert_eq!(count(&t, R::SupplyAggregate), 1, "{:?}", reasons(&t));
     assert_eq!(count(&t, R::DroppedAttributes), 0, "{:?}", reasons(&t));
     // A second parse starts from zero (no process-global state).
-    let t2 = optin(&page(&format!("<link rel=stylesheet href=\"{}\">", hs[0])), &[], &Limits::DEFAULT, None, b);
+    let t2 = optin(
+        &page(&format!("<link rel=stylesheet href=\"{}\">", hs[0])),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        b,
+    );
     assert_eq!(count(&t2, R::DroppedAttributes), 0);
     assert!(!t2.unsupported, "{:?}", reasons(&t2));
 }
@@ -232,7 +322,13 @@ fn html_entities_in_the_href_are_decoded_before_length_and_decoding() {
     let (first, rest) = h.split_at(h.len() / 2);
     let c = rest.chars().next().unwrap();
     let ent = format!("{first}&#x{:x};{}", c as u32, &rest[c.len_utf8()..]);
-    let t = optin(&page(&format!("<link rel=stylesheet href=\"{ent}\">")), &[], &Limits::DEFAULT, None, budget(8192, 2));
+    let t = optin(
+        &page(&format!("<link rel=stylesheet href=\"{ent}\">")),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        budget(8192, 2),
+    );
     assert_eq!(count(&t, R::DroppedAttributes), 0);
     assert_eq!(margin_top(&t), 9);
 }
@@ -240,9 +336,19 @@ fn html_entities_in_the_href_are_decoded_before_length_and_decoding() {
 #[test]
 fn inactive_link_keeps_default_semantics() {
     let h = href(6000, "p{margin-top:7px}");
-    let t = optin(&page(&format!("<link rel=icon href=\"{h}\">")), &[], &Limits::DEFAULT, None, budget(8192, 2));
+    let t = optin(
+        &page(&format!("<link rel=icon href=\"{h}\">")),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        budget(8192, 2),
+    );
     assert_eq!(count(&t, R::DroppedAttributes), 0, "retained, not lost");
-    assert_eq!(margin_top(&t), 16, "not a stylesheet: the sheet is not applied");
+    assert_eq!(
+        margin_top(&t),
+        16,
+        "not a stylesheet: the sheet is not applied"
+    );
     let small = page("<link rel=icon href=\"data:text/css;base64,cHt9\">");
     let a = plain(&small, &[], &Limits::DEFAULT, None, budget(8192, 2));
     let b = optin(&small, &[], &Limits::DEFAULT, None, budget(8192, 2));
@@ -265,7 +371,23 @@ fn inputs_without_oversize_data_hrefs_are_identical_to_the_default_entry() {
         let b = optin(p, &[], &Limits::DEFAULT, None, SupplyBudget::CANONICAL);
         assert_eq!(a.unsupported, b.unsupported, "page {i}");
         assert_eq!(reasons(&a), reasons(&b), "page {i}");
-        assert_eq!(format!("{:?}", a.nodes.iter().map(|n| (&n.tag, n.style.margin_top)).collect::<Vec<_>>()), format!("{:?}", b.nodes.iter().map(|n| (&n.tag, n.style.margin_top)).collect::<Vec<_>>()), "page {i}");
+        assert_eq!(
+            format!(
+                "{:?}",
+                a.nodes
+                    .iter()
+                    .map(|n| (&n.tag, n.style.margin_top))
+                    .collect::<Vec<_>>()
+            ),
+            format!(
+                "{:?}",
+                b.nodes
+                    .iter()
+                    .map(|n| (&n.tag, n.style.margin_top))
+                    .collect::<Vec<_>>()
+            ),
+            "page {i}"
+        );
     }
 }
 
@@ -276,29 +398,82 @@ fn canonical_budget_retains_the_whole_href_and_the_decoder_refuses_past_the_cap(
     let b = SupplyBudget::CANONICAL;
     assert_eq!(CANON_CAP, 349_598);
     let at = format!("data:text/css;base64,{}", "A".repeat(CANON_CAP - 21));
-    let t = optin(&page(&format!("<link rel=stylesheet href=\"{at}\">")), &[], &Limits::DEFAULT, None, b);
+    let t = optin(
+        &page(&format!("<link rel=stylesheet href=\"{at}\">")),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        b,
+    );
     assert_eq!(t.diagnostics.dropped_attributes, 0);
     assert_eq!(t.diagnostics.retained_inline_sheet_href_bytes, CANON_CAP);
     assert_eq!(count(&t, R::DataSheetBytes), 1, "{:?}", reasons(&t));
     // One byte over the documented cap: retained whole, refused by the decoder, never dropped.
-    let t = optin(&page(&format!("<link rel=stylesheet href=\"{at}A\">")), &[], &Limits::DEFAULT, None, b);
+    let t = optin(
+        &page(&format!("<link rel=stylesheet href=\"{at}A\">")),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        b,
+    );
     assert_eq!(t.diagnostics.dropped_attributes, 0);
-    assert_eq!(t.diagnostics.retained_inline_sheet_href_bytes, CANON_CAP + 1);
+    assert_eq!(
+        t.diagnostics.retained_inline_sheet_href_bytes,
+        CANON_CAP + 1
+    );
     assert_eq!(count(&t, R::DataSheetBytes), 1, "{:?}", reasons(&t));
     // The plain entry is the same path now: it retains the href too.
-    let d = plain(&page(&format!("<link rel=stylesheet href=\"{at}\">")), &[], &Limits::DEFAULT, None, b);
-    assert_eq!((d.diagnostics.dropped_attributes, d.diagnostics.retained_inline_sheet_href_bytes), (0, CANON_CAP));
+    let d = plain(
+        &page(&format!("<link rel=stylesheet href=\"{at}\">")),
+        &[],
+        &Limits::DEFAULT,
+        None,
+        b,
+    );
+    assert_eq!(
+        (
+            d.diagnostics.dropped_attributes,
+            d.diagnostics.retained_inline_sheet_href_bytes
+        ),
+        (0, CANON_CAP)
+    );
 }
 
 #[test]
 fn header_case_charset_media_and_decoder_refusals_are_the_decoders() {
     let b = budget(8192, 2);
     let body = b64(&css(6000, "p{margin-top:7px}"));
-    let ok = |href: String, extra: &str| optin(&page(&format!("<link rel=stylesheet{extra} href=\"{href}\">")), &[], &Limits::DEFAULT, None, b);
+    let ok = |href: String, extra: &str| {
+        optin(
+            &page(&format!("<link rel=stylesheet{extra} href=\"{href}\">")),
+            &[],
+            &Limits::DEFAULT,
+            None,
+            b,
+        )
+    };
     let t = ok(format!("DATA:TEXT/CSS;BASE64,{body}"), "");
-    assert_eq!((t.diagnostics.dropped_attributes, t.unsupported, margin_top(&t)), (0, false, 7), "{:?}", reasons(&t));
+    assert_eq!(
+        (
+            t.diagnostics.dropped_attributes,
+            t.unsupported,
+            margin_top(&t)
+        ),
+        (0, false, 7),
+        "{:?}",
+        reasons(&t)
+    );
     let t = ok(format!("data:text/css;charset=utf-8;base64,{body}"), "");
-    assert_eq!((t.diagnostics.dropped_attributes, t.unsupported, margin_top(&t)), (0, false, 7), "{:?}", reasons(&t));
+    assert_eq!(
+        (
+            t.diagnostics.dropped_attributes,
+            t.unsupported,
+            margin_top(&t)
+        ),
+        (0, false, 7),
+        "{:?}",
+        reasons(&t)
+    );
     // Non-css media type with the css prefix absent: Barrier-B retains the
     // value (resource budget, link[href] not data:text/css); the decoder still
     // refuses it as a sheet.
@@ -309,7 +484,10 @@ fn header_case_charset_media_and_decoder_refusals_are_the_decoders() {
     );
     assert!(t.unsupported, "decoder refuses a non-CSS data sheet");
     // Retained, then refused by the decoder for other charset / URL-escaped / non-base64 forms.
-    for href in [format!("data:text/css;charset=latin1;base64,{body}"), format!("data:text/css,{}", "p%7Bmargin-top:1px%7D".repeat(300))] {
+    for href in [
+        format!("data:text/css;charset=latin1;base64,{body}"),
+        format!("data:text/css,{}", "p%7Bmargin-top:1px%7D".repeat(300)),
+    ] {
         let t = ok(href, "");
         assert_eq!(t.diagnostics.dropped_attributes, 0);
         assert!(t.unsupported, "decoder refuses");
@@ -319,12 +497,19 @@ fn header_case_charset_media_and_decoder_refusals_are_the_decoders() {
     let t = ok(format!("data:text/css;base64,{bad_utf8}"), "");
     assert_eq!(t.diagnostics.dropped_attributes, 0);
     assert!(t.unsupported);
-    let t = ok(format!("data:text/css;base64,{}!{}", &body[..3000], &body[3000..]), "");
+    let t = ok(
+        format!("data:text/css;base64,{}!{}", &body[..3000], &body[3000..]),
+        "",
+    );
     assert_eq!(t.diagnostics.dropped_attributes, 0);
     assert!(t.unsupported);
     // Media attribute unchanged semantics: non-matching media is not an applied sheet but is retained.
     let t = ok(format!("data:text/css;base64,{body}"), " media=\"print\"");
     assert_eq!(t.diagnostics.dropped_attributes, 0);
-    assert_eq!(margin_top(&t), 16, "print media sheet not applied; {:?}", reasons(&t));
+    assert_eq!(
+        margin_top(&t),
+        16,
+        "print media sheet not applied; {:?}",
+        reasons(&t)
+    );
 }
-
