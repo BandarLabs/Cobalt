@@ -50,10 +50,15 @@ pub(crate) struct PageFontAdapter {
 }
 
 thread_local! { static OPTIONAL_FONT:std::cell::RefCell<Option<Vec<u8>>>=const {std::cell::RefCell::new(None)}; }
-pub(crate) fn install_optional_font(bytes:Vec<u8>)->bool {
- let Some(mut test)=PageFontSession::bundled().ok() else{return false;};
- if !test.add_optional_fallback_bytes(bytes.clone()){return false;}
- OPTIONAL_FONT.with(|slot|*slot.borrow_mut()=Some(bytes));true
+pub(crate) fn install_optional_font(bytes: Vec<u8>) -> bool {
+    let Some(mut test) = PageFontSession::bundled().ok() else {
+        return false;
+    };
+    if !test.add_optional_fallback_bytes(bytes.clone()) {
+        return false;
+    }
+    OPTIONAL_FONT.with(|slot| *slot.borrow_mut() = Some(bytes));
+    true
 }
 impl PageFontAdapter {
     /// The bundled licensed faces (Atkinson regular and bold). Complex
@@ -64,8 +69,14 @@ impl PageFontAdapter {
             || std::path::PathBuf::from("/mnt/onboard/.adds/cobalt/data/browser/cjk.ttf"),
             std::path::PathBuf::from,
         );
-        if let Some(bytes)=OPTIONAL_FONT.with(|slot|slot.borrow().clone()){session.add_optional_fallback_bytes(bytes);}else{session.add_optional_fallback_file(&path);}
-        Some(Self { session: std::rc::Rc::new(session) })
+        if let Some(bytes) = OPTIONAL_FONT.with(|slot| slot.borrow().clone()) {
+            session.add_optional_fallback_bytes(bytes);
+        } else {
+            session.add_optional_fallback_file(&path);
+        }
+        Some(Self {
+            session: std::rc::Rc::new(session),
+        })
     }
 
     fn load_monospace() -> Option<std::rc::Rc<PageFontSession>> {
@@ -291,10 +302,20 @@ impl PageView {
         let sheets: Vec<Vec<u8>> = sheets
             .iter()
             .map(|sheet| {
-                kobo_web_document::basic_page::prefilter_linked_sheet_for_basic(&bytes, sheet, css_width).0
+                kobo_web_document::basic_page::prefilter_linked_sheet_for_basic(
+                    &bytes, sheet, css_width,
+                )
+                .0
             })
             .collect();
-        let tree = parse_basic_style_tree(&bytes, &sheets, &limits, Some(media), crate::page_mode::SHEET_BUDGET, None);
+        let tree = parse_basic_style_tree(
+            &bytes,
+            &sheets,
+            &limits,
+            Some(media),
+            crate::page_mode::SHEET_BUDGET,
+            None,
+        );
         let mut seen = std::collections::BTreeSet::new();
         let mut out = Vec::new();
         // StyleTree parents precede their children. Keep inherited display:none
@@ -305,7 +326,11 @@ impl PageView {
                 break;
             }
             let is_hidden = node.style.display == kobo_web_document::computed_style::Display::None
-                || node.parent.and_then(|parent| hidden.get(parent)).copied().unwrap_or(false);
+                || node
+                    .parent
+                    .and_then(|parent| hidden.get(parent))
+                    .copied()
+                    .unwrap_or(false);
             hidden.push(is_hidden);
             if is_hidden {
                 continue;
@@ -332,8 +357,17 @@ impl PageView {
             }
         }
         for src in kobo_web_document::bg_requests::sources(&tree) {
-            if out.len()>=limit{break;}if src.starts_with("data:")||!seen.insert(src.to_string()){continue;}
-            if let Ok(url)=base.join(src){if url.scheme()==kobo_web_document::Scheme::Https && !url.host().contains('@'){out.push((src.to_string(),url.without_fragment()));}}
+            if out.len() >= limit {
+                break;
+            }
+            if src.starts_with("data:") || !seen.insert(src.to_string()) {
+                continue;
+            }
+            if let Ok(url) = base.join(src) {
+                if url.scheme() == kobo_web_document::Scheme::Https && !url.host().contains('@') {
+                    out.push((src.to_string(), url.without_fragment()));
+                }
+            }
         }
         out
     }
@@ -365,7 +399,10 @@ impl PageView {
         let sheets: Vec<Vec<u8>> = sheets
             .iter()
             .map(|sheet| {
-                kobo_web_document::basic_page::prefilter_linked_sheet_for_basic(&bytes, sheet, css_width).0
+                kobo_web_document::basic_page::prefilter_linked_sheet_for_basic(
+                    &bytes, sheet, css_width,
+                )
+                .0
             })
             .collect();
         let mut tree = parse_basic_style_tree(&bytes, &sheets, &limits, Some(media), budget, None);
@@ -404,7 +441,7 @@ impl PageView {
             *stats.approximations.entry(key).or_default() += count;
         }
         let cuts = paginate(&commands, content_height, page_height_css);
-        let bg_bitmaps=crate::page_images::bg_bitmaps(&tree,&commands,external,&mut stats);
+        let bg_bitmaps = crate::page_images::bg_bitmaps(&tree, &commands, external, &mut stats);
         let (links, targets) = link_targets(&tree, &mut commands);
         Ok(Self {
             commands,
@@ -1623,7 +1660,9 @@ mod tests {
         }
         let progressive = include_bytes!("../tests/images/progressive.jpg");
         let uri = format!("data:image/jpeg;base64,{}", test_base64(progressive));
-        let html = format!("<!doctype html><img src='{uri}' width=20 height=20 alt='Progressive fallback'>");
+        let html = format!(
+            "<!doctype html><img src='{uri}' width=20 height=20 alt='Progressive fallback'>"
+        );
         let view = PageView::paint(html.as_bytes(), 100, 80, 1, &face, &face, &face).unwrap();
         // This used to be the unavailable case, with the alt text standing in.
         // The decoder reads progressive files now, so the picture arrives, and
@@ -1671,7 +1710,8 @@ mod tests {
             }
         }
         let mut stats = PartialStats::default();
-        let images = crate::page_images::prepare(&boxes, &mut stats, &crate::page_images::External::new());
+        let images =
+            crate::page_images::prepare(&boxes, &mut stats, &crate::page_images::External::new());
         assert_eq!(images.len(), 2);
         assert_eq!(
             images.values().filter(|(_, image)| image.is_some()).count(),
@@ -1707,7 +1747,12 @@ mod tests {
     #[test]
     fn proof_background_image_pixels() {
         let face = PageFontAdapter::bundled().unwrap();
-        let png = kobo_image::encode_png_rgb(2, 2, &[220,20,40, 20,100,220, 20,100,220, 220,20,40]).unwrap();
+        let png = kobo_image::encode_png_rgb(
+            2,
+            2,
+            &[220, 20, 40, 20, 100, 220, 20, 100, 220, 220, 20, 40],
+        )
+        .unwrap();
         let png_uri = format!("data:image/png;base64,{}", test_base64(&png));
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><path d='M0 0L16 0L8 16Z' fill='#006400'/></svg>";
         let svg_uri = format!("data:image/svg+xml;base64,{}", test_base64(svg.as_bytes()));
@@ -1717,21 +1762,51 @@ mod tests {
         let rgb = view.raster_page_rgb(0);
         let w = 140 * 2;
         let h = rgb.len() / 3 / w as usize;
-        std::fs::write("/tmp/bgproof.png", kobo_image::encode_png_rgb(w, h as u32, &rgb).unwrap()).unwrap();
+        std::fs::write(
+            "/tmp/bgproof.png",
+            kobo_image::encode_png_rgb(w, h as u32, &rgb).unwrap(),
+        )
+        .unwrap();
         assert!(rgb.chunks_exact(3).any(|p| p == [0, 100, 0]));
         assert!(rgb.chunks_exact(3).any(|p| p == [220, 20, 40]));
     }
 
-
     #[test]
-    fn fetched_background_svg_and_alpha_png_use_paint_order_and_bounded_inventory(){
-      let face=PageFontAdapter::bundled().unwrap();
-      let svg=br##"<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><path d="M0 0L16 0L16 16L0 16z" fill="#006400"/></svg>"##;
-      let mut data=Vec::new();let pixel=image::RgbaImage::from_raw(1,1,vec![255,0,0,128]).unwrap();image::DynamicImage::ImageRgba8(pixel).write_to(&mut std::io::Cursor::new(&mut data),image::ImageFormat::Png).unwrap();
-      let html=br##"<style>body{margin:0}div{width:30px;height:30px;background-color:#0000ff;background-repeat:no-repeat}.a{background-image:url('/icon.svg')}.b{background-image:url('/alpha.png')}</style><div class=a></div><div class=b></div>"##;
-      let mut external=crate::page_images::External::new();external.insert("/icon.svg".into(),svg.to_vec());external.insert("/alpha.png".into(),data);
-      let view=PageView::paint_with_resources(html,&[],&external,80,100,2,&face,&face,&face).unwrap();assert_eq!(view.bg_bitmaps.len(),2);let rgb=view.raster_page_rgb(0);assert!(rgb.chunks_exact(3).any(|p|p==[0,100,0]));assert!(rgb.chunks_exact(3).any(|p|p[0]>=127&&p[0]<=129&&p[1]==0&&p[2]>=126&&p[2]<=128));
-      let sources=PageView::external_image_sources(html,&[],80,&kobo_web_document::Url::parse("https://example.org/page").unwrap(),16);assert_eq!(sources.len(),2);assert_eq!(sources[0].0,"/icon.svg");
+    fn fetched_background_svg_and_alpha_png_use_paint_order_and_bounded_inventory() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let svg=br##"<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><path d="M0 0L16 0L16 16L0 16z" fill="#006400"/></svg>"##;
+        let mut data = Vec::new();
+        let pixel = image::RgbaImage::from_raw(1, 1, vec![255, 0, 0, 128]).unwrap();
+        image::DynamicImage::ImageRgba8(pixel)
+            .write_to(
+                &mut std::io::Cursor::new(&mut data),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let html=br##"<style>body{margin:0}div{width:30px;height:30px;background-color:#0000ff;background-repeat:no-repeat}.a{background-image:url('/icon.svg')}.b{background-image:url('/alpha.png')}</style><div class=a></div><div class=b></div>"##;
+        let mut external = crate::page_images::External::new();
+        external.insert("/icon.svg".into(), svg.to_vec());
+        external.insert("/alpha.png".into(), data);
+        let view =
+            PageView::paint_with_resources(html, &[], &external, 80, 100, 2, &face, &face, &face)
+                .unwrap();
+        assert_eq!(view.bg_bitmaps.len(), 2);
+        let rgb = view.raster_page_rgb(0);
+        assert!(rgb.chunks_exact(3).any(|p| p == [0, 100, 0]));
+        assert!(rgb.chunks_exact(3).any(|p| p[0] >= 127
+            && p[0] <= 129
+            && p[1] == 0
+            && p[2] >= 126
+            && p[2] <= 128));
+        let sources = PageView::external_image_sources(
+            html,
+            &[],
+            80,
+            &kobo_web_document::Url::parse("https://example.org/page").unwrap(),
+            16,
+        );
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].0, "/icon.svg");
     }
     fn test_base64(bytes: &[u8]) -> String {
         const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

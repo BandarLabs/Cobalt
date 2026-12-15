@@ -123,7 +123,11 @@ mod tests {
         ] {
             let pair = PairAdapter::new().unwrap();
             assert!(render(html, &pair).is_none());
-            assert_eq!(pair.snapshot().first_error, None, "no provider error recorded (not a call-count proof)");
+            assert_eq!(
+                pair.snapshot().first_error,
+                None,
+                "no provider error recorded (not a call-count proof)"
+            );
         }
     }
 
@@ -265,7 +269,11 @@ mod tests {
             paint_direct_text_blocks(&tree, 320, 240, &pair),
             Err(PageError::Unsupported)
         ));
-        assert_eq!(pair.snapshot().first_error, None, "no provider error recorded (not a call-count proof)");
+        assert_eq!(
+            pair.snapshot().first_error,
+            None,
+            "no provider error recorded (not a call-count proof)"
+        );
         assert_eq!(predict_refusal(&tree_of(MIXED)), None);
         // NBSP is inside the engine's accepted set: not predicted as refused.
         assert_eq!(
@@ -326,7 +334,13 @@ mod wrap_diag {
                 for ch in word.chars() {
                     let g = pair.0.raster(ch, size, false).expect("glyph");
                     if g.width > 0 && g.height > 0 {
-                        out.push((pen + g.left, y0 + base + g.top, g.width, g.height, g.coverage));
+                        out.push((
+                            pen + g.left,
+                            y0 + base + g.top,
+                            g.width,
+                            g.height,
+                            g.coverage,
+                        ));
                     }
                     pen += adv(ch);
                 }
@@ -339,9 +353,15 @@ mod wrap_diag {
         list.commands()
             .iter()
             .filter_map(|c| match c {
-                Command::GlyphRun { bounds, coverage, .. } => {
-                    Some((bounds.x, bounds.y, bounds.width, bounds.height, coverage.clone()))
-                }
+                Command::GlyphRun {
+                    bounds, coverage, ..
+                } => Some((
+                    bounds.x,
+                    bounds.y,
+                    bounds.width,
+                    bounds.height,
+                    coverage.clone(),
+                )),
                 _ => None,
             })
             .collect()
@@ -367,7 +387,10 @@ mod wrap_diag {
             line_counts.insert(want.iter().map(|g| g.1).max().unwrap() / 20);
             assert_eq!(got, want, "width {width}");
         }
-        assert!(line_counts.iter().any(|&n| n >= 2), "wrapping exercised: {line_counts:?}");
+        assert!(
+            line_counts.iter().any(|&n| n >= 2),
+            "wrapping exercised: {line_counts:?}"
+        );
         assert_eq!(pair.snapshot().first_error, None);
     }
 
@@ -390,16 +413,26 @@ mod wrap_diag {
     #[test]
     fn exact_fit_boundary_wraps_at_one_pixel_less() {
         let pair = PairAdapter::new().unwrap();
-        let w: u32 = "alpha beta".chars().map(|c| pair.0.advance(c, 16, false).unwrap()).sum();
+        let w: u32 = "alpha beta"
+            .chars()
+            .map(|c| pair.0.advance(c, 16, false).unwrap())
+            .sum();
         for width in [w, w - 1, w + 1] {
-            let got = painted(&paint_direct_text_blocks(&page("alpha beta gamma"), width, 240, &pair).unwrap());
-            let want = wrapped_expected(&pair, "alpha beta gamma", 16, i32::try_from(width).unwrap());
+            let got = painted(
+                &paint_direct_text_blocks(&page("alpha beta gamma"), width, 240, &pair).unwrap(),
+            );
+            let want =
+                wrapped_expected(&pair, "alpha beta gamma", 16, i32::try_from(width).unwrap());
             assert_eq!(got, want, "width {width}");
         }
         let at = painted(&paint_direct_text_blocks(&page("alpha beta"), w, 240, &pair).unwrap());
-        let under = painted(&paint_direct_text_blocks(&page("alpha beta"), w - 1, 240, &pair).unwrap());
+        let under =
+            painted(&paint_direct_text_blocks(&page("alpha beta"), w - 1, 240, &pair).unwrap());
         assert_ne!(at, under, "one pixel narrower changes the line break");
-        assert_eq!(under, wrapped_expected(&pair, "alpha beta", 16, i32::try_from(w - 1).unwrap()));
+        assert_eq!(
+            under,
+            wrapped_expected(&pair, "alpha beta", 16, i32::try_from(w - 1).unwrap())
+        );
     }
 
     /// Oracle with a content-box origin: x0/y0 offset every glyph and `width`
@@ -453,9 +486,15 @@ mod wrap_diag {
         use kobo_web_document::css_text_page::PageError;
         let pair = PairAdapter::new().unwrap();
         let word = "supercalifragilisticexpialidocious";
-        let w: u32 = word.chars().map(|c| pair.0.advance(c, 16, false).unwrap()).sum();
+        let w: u32 = word
+            .chars()
+            .map(|c| pair.0.advance(c, 16, false).unwrap())
+            .sum();
         let got = painted(&paint_direct_text_blocks(&page(word), w, 240, &pair).unwrap());
-        assert_eq!(got, wrapped_expected(&pair, word, 16, i32::try_from(w).unwrap()));
+        assert_eq!(
+            got,
+            wrapped_expected(&pair, word, 16, i32::try_from(w).unwrap())
+        );
         assert!(matches!(
             paint_direct_text_blocks(&page(word), w - 1, 240, &pair),
             Err(PageError::Unsupported)
@@ -480,7 +519,8 @@ mod wrap_diag {
         pitch: i32,
     ) -> Vec<Ink> {
         let size = 16;
-        let adv = |c: char, b: bool| i32::try_from(pair.0.advance(c, size, b).expect("adv")).unwrap();
+        let adv =
+            |c: char, b: bool| i32::try_from(pair.0.advance(c, size, b).expect("adv")).unwrap();
         let ww = |w: &str, b: bool| -> i32 { w.chars().map(|c| adv(c, b)).sum() };
         let mut lines: Vec<Vec<(&str, bool, bool)>> = vec![vec![]];
         let mut used = 0_i32;
@@ -511,7 +551,13 @@ mod wrap_diag {
                 for ch in w.chars() {
                     let g = pair.0.raster(ch, size, b).expect("glyph");
                     if g.width > 0 && g.height > 0 {
-                        out.push((pen + g.left, y0 + base + g.top, g.width, g.height, g.coverage));
+                        out.push((
+                            pen + g.left,
+                            y0 + base + g.top,
+                            g.width,
+                            g.height,
+                            g.coverage,
+                        ));
                     }
                     pen += adv(ch, b);
                 }
@@ -550,7 +596,11 @@ mod wrap_diag {
             if width == 120 {
                 let mut wrong = words;
                 wrong[3].2 = false;
-                assert_ne!(got, mixed_wrapped(&pair, &wrong, w, pitch), "bold in-run space is bold");
+                assert_ne!(
+                    got,
+                    mixed_wrapped(&pair, &wrong, w, pitch),
+                    "bold in-run space is bold"
+                );
             }
             let ys: std::collections::BTreeSet<i32> = want.iter().map(|g| g.1 / pitch).collect();
             line_counts.insert(ys.len());
@@ -560,8 +610,14 @@ mod wrap_diag {
             let line = |i: usize| want[i].1 / pitch;
             break_between_bold_words |= line(14) > line(13);
         }
-        assert!(break_between_bold_words, "some width breaks between the two bold words");
-        assert!(line_counts.iter().any(|&n| n >= 2), "wrapping exercised: {line_counts:?}");
+        assert!(
+            break_between_bold_words,
+            "some width breaks between the two bold words"
+        );
+        assert!(
+            line_counts.iter().any(|&n| n >= 2),
+            "wrapping exercised: {line_counts:?}"
+        );
         assert_eq!(pair.snapshot().first_error, None);
     }
 
@@ -607,13 +663,25 @@ mod wrap_diag {
     fn overlong_word_refusal_is_after_measurement_before_raster() {
         use kobo_web_document::css_text_page::PageError;
         let pair = PairAdapter::new().unwrap();
-        let c = Counting { inner: &pair, advance: Cell::new(0), chars: Default::default(), metrics: Cell::new(0), raster: Cell::new(0) };
+        let c = Counting {
+            inner: &pair,
+            advance: Cell::new(0),
+            chars: Default::default(),
+            metrics: Cell::new(0),
+            raster: Cell::new(0),
+        };
         let r = paint_direct_text_blocks(&page("supercalifragilisticexpialidocious"), 100, 240, &c);
         assert!(matches!(r, Err(PageError::Unsupported)));
         assert!(c.advance.get() > 0, "measured before refusing");
         assert_eq!(c.raster.get(), 0, "no glyph rastered");
         assert_eq!(pair.snapshot().first_error, None);
-        let n = Counting { inner: &pair, advance: Cell::new(0), chars: Default::default(), metrics: Cell::new(0), raster: Cell::new(0) };
+        let n = Counting {
+            inner: &pair,
+            advance: Cell::new(0),
+            chars: Default::default(),
+            metrics: Cell::new(0),
+            raster: Cell::new(0),
+        };
         let r = paint_direct_text_blocks(&page("caf\u{e9}"), 100, 240, &n);
         assert!(matches!(r, Err(PageError::Unsupported)));
         // Observed, not assumed: the engine measures the ASCII prefix "caf"

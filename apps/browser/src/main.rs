@@ -20,6 +20,7 @@ use kobo_web_layout::{
     link_action, page_screen_with_address, picture_handle, pieces, Paginator, Piece,
 };
 
+mod archive;
 #[cfg(test)]
 mod arrival_observation;
 mod arrival_prep;
@@ -30,24 +31,23 @@ mod arrival_timing;
 mod browser_chrome;
 mod bundled_pair_adapter;
 mod css_stage;
-mod forms;
 mod downloads;
-mod archive;
-mod svg_image;
+mod forms;
+#[cfg(test)]
+mod hn_tests;
+mod image_supply;
+mod inline_field;
 mod native_font_adapter;
+mod page_images;
 mod page_mode;
 #[allow(dead_code)] // Page view compiles ahead of the view switch that installs it.
 mod page_view;
-mod page_images;
 mod pictures;
 #[cfg(test)]
 mod s0_native;
 mod saved;
-mod image_supply;
-mod inline_field;
-#[cfg(test)]
-mod hn_tests;
 mod sheet_supply;
+mod svg_image;
 use css_stage::CssStage;
 use inline_field::InlineField;
 use pictures::Pictures;
@@ -91,8 +91,8 @@ struct Loaded {
     linked_images: page_images::External,
     styling_limited: bool,
     paint_requested: bool,
-    reader_return_place: Option<(u16,u32,Option<(usize,usize,u32)>)>,
-    style_anchor: Option<(usize,usize,u32)>,
+    reader_return_place: Option<(u16, u32, Option<(usize, usize, u32)>)>,
+    style_anchor: Option<(usize, usize, u32)>,
     style_scroll: Option<u32>,
     painted: Option<page_mode::PageMode>,
     paint_refused: bool,
@@ -149,15 +149,15 @@ struct Pending {
 
 struct Browser {
     history: History,
-    downloads:downloads::Downloads,
-    optional_font:Option<kobo_sdk::ShelfDownload>,
+    downloads: downloads::Downloads,
+    optional_font: Option<kobo_sdk::ShelfDownload>,
     library: Library,
     library_loaded: bool,
     browser_menu: bool,
-    zoom_panel:bool,
+    zoom_panel: bool,
     home_page: Option<Url>,
     zoom: u16,
-    scroll_places:std::collections::BTreeMap<String,(u16,u32)>,
+    scroll_places: std::collections::BTreeMap<String, (u16, u32)>,
     loaded: Option<Loaded>,
     view: View,
     /// The address field. Its inline keyboard leaves the page visible.
@@ -186,9 +186,9 @@ struct Browser {
     /// presentation that production keeps disabled. See [`css_stage`].
     css: CssStage,
     sheets: sheet_supply::SheetSupply,
-    sheet_owner: Option<(String,u32)>,
+    sheet_owner: Option<(String, u32)>,
     images: image_supply::ImageSupply,
-    image_owner: Option<(String,u32)>,
+    image_owner: Option<(String, u32)>,
     /// TEST-ONLY (116): drop-order log for producer-mode frames.
     #[cfg(test)]
     frame_drops: std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
@@ -211,15 +211,15 @@ impl Default for Browser {
     fn default() -> Self {
         Self {
             history: History::new(),
-            downloads:Default::default(),
-            optional_font:None,
+            downloads: Default::default(),
+            optional_font: None,
             library: Library::default(),
             library_loaded: false,
             browser_menu: false,
-            zoom_panel:false,
+            zoom_panel: false,
             home_page: None,
             zoom: 100,
-            scroll_places:Default::default(),
+            scroll_places: Default::default(),
             loaded: None,
             view: View::Page,
             address: InlineField::new(kobo_ui::FieldKind::Text),
@@ -271,10 +271,21 @@ impl Browser {
     }
 
     fn open(&mut self, context: &mut Context, url: &Url) {
-        if url.path().split(['?','#']).next().is_some_and(|p|p.to_ascii_lowercase().ends_with(".epub")) {self.downloads.offer(url.clone());self.show(context);return;}
-        self.zoom_panel=false;
-        self.browser_menu=false;
-        if self.pending.is_some()||self.reading.is_some(){self.stop(context);}
+        if url
+            .path()
+            .split(['?', '#'])
+            .next()
+            .is_some_and(|p| p.to_ascii_lowercase().ends_with(".epub"))
+        {
+            self.downloads.offer(url.clone());
+            self.show(context);
+            return;
+        }
+        self.zoom_panel = false;
+        self.browser_menu = false;
+        if self.pending.is_some() || self.reading.is_some() {
+            self.stop(context);
+        }
         let same = self
             .loaded
             .as_ref()
@@ -330,8 +341,13 @@ impl Browser {
                 self.history.return_to(position);
             }
         }
-        self.zoom_panel=false;self.browser_menu=false;
-        self.view = if self.loaded.is_some(){View::Page}else{View::Start};
+        self.zoom_panel = false;
+        self.browser_menu = false;
+        self.view = if self.loaded.is_some() {
+            View::Page
+        } else {
+            View::Start
+        };
     }
 
     fn load(&mut self, context: &mut Context, url: &Url) {
@@ -355,10 +371,13 @@ impl Browser {
         self.css.clear();
         self.sheets.clear(context);
         self.images.clear(context);
-        self.image_owner=None;
-        self.sheet_owner=None;
+        self.image_owner = None;
+        self.sheet_owner = None;
         let task = context.spawn(Task::Fetch {
-            url: archive::Page::for_url(url).map_or_else(||url.without_fragment().to_string(),|page|page.endpoint()),
+            url: archive::Page::for_url(url).map_or_else(
+                || url.without_fragment().to_string(),
+                |page| page.endpoint(),
+            ),
             offset: 0,
             max_bytes: fetch::MAX_PAGE_BYTES,
             credential: None,
@@ -398,7 +417,8 @@ impl Browser {
     }
 
     fn show_failure(&mut self, url: &Url, failure: Failure, stepped_from: Option<usize>) {
-        self.zoom_panel=false;self.browser_menu=false;
+        self.zoom_panel = false;
+        self.browser_menu = false;
         if let Some(position) = stepped_from {
             // Back or Forward moved history onto a page that did not come;
             // the page still on screen is the one history should name.
@@ -410,7 +430,7 @@ impl Browser {
     }
 
     fn arrived(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) {
-        let adapted = archive::Page::for_url(&pending.url).and_then(|page|page.render(body));
+        let adapted = archive::Page::for_url(&pending.url).and_then(|page| page.render(body));
         let body = adapted.as_deref().unwrap_or(body);
         if self.display(
             context,
@@ -433,7 +453,8 @@ impl Browser {
         body: &[u8],
         note: Option<String>,
     ) -> bool {
-        self.zoom_panel=false;self.browser_menu=false;
+        self.zoom_panel = false;
+        self.browser_menu = false;
         match fetch::sniff(body) {
             Kind::Unsupported(what) => {
                 if let Some(position) = stepped_from {
@@ -592,11 +613,16 @@ impl Browser {
         self.css.clear();
         self.sheets.clear(context);
         self.images.clear(context);
-        self.image_owner=None;
+        self.image_owner = None;
         // The arrival's parse. Enabled stage only: it owns a copy (<= the input ceiling) that the parse and
         // preparation both read. Disabled keeps the exact existing call and allocates nothing.
         #[cfg(not(test))]
-        let parsed = css_stage::ParsedArrival::parse(bytes, url, self.css.is_enabled(), self.pictures.colour());
+        let parsed = css_stage::ParsedArrival::parse(
+            bytes,
+            url,
+            self.css.is_enabled(),
+            self.pictures.colour(),
+        );
         #[cfg(test)]
         let mut parsed = {
             let input = self
@@ -686,7 +712,7 @@ impl Browser {
         });
         // Linked sheets are fetched only when the CSS stage is enabled AND admission left a candidate (a refused
         // page never costs a fetch); production is never enabled, so it starts no extra task. The result is held for the future pipeline and changes nothing on screen.
-        self.sheet_owner=None;
+        self.sheet_owner = None;
         if self.css.is_enabled() && self.css.candidate_held() {
             let media = u32::try_from(metrics.width)
                 .ok()
@@ -724,7 +750,7 @@ impl Browser {
         {
             if let Some(loaded) = self.loaded.as_mut() {
                 if forms::forms(&loaded.document.blocks).is_empty() {
-                    loaded.paint_requested=true;
+                    loaded.paint_requested = true;
                     loaded.painted = loaded.page_source.as_deref().and_then(|source| {
                         page_mode::PageMode::build(source, &loaded.title, &metrics)
                     });
@@ -732,14 +758,23 @@ impl Browser {
                 }
             }
         }
-        if let Some((zoom,top))=self.scroll_places.get(&url.to_string()).copied(){
-            if url.fragment().is_none(){if let Some(loaded)=self.loaded.as_mut(){if loaded.note.is_none() && forms::forms(&loaded.document.blocks).is_empty(){
-                loaded.paint_requested=true;
-                loaded.style_scroll=Some(top);
-                self.zoom=zoom;
-                loaded.painted=loaded.page_source.as_deref().and_then(|bytes|page_mode::PageMode::build_zoom(bytes,&loaded.title,&metrics,zoom));
-                if let Some(painted)=loaded.painted.as_mut(){painted.restore_scroll(top);self.zoom=zoom;}
-            }}}
+        if let Some((zoom, top)) = self.scroll_places.get(&url.to_string()).copied() {
+            if url.fragment().is_none() {
+                if let Some(loaded) = self.loaded.as_mut() {
+                    if loaded.note.is_none() && forms::forms(&loaded.document.blocks).is_empty() {
+                        loaded.paint_requested = true;
+                        loaded.style_scroll = Some(top);
+                        self.zoom = zoom;
+                        loaded.painted = loaded.page_source.as_deref().and_then(|bytes| {
+                            page_mode::PageMode::build_zoom(bytes, &loaded.title, &metrics, zoom)
+                        });
+                        if let Some(painted) = loaded.painted.as_mut() {
+                            painted.restore_scroll(top);
+                            self.zoom = zoom;
+                        }
+                    }
+                }
+            }
         }
         self.refresh_painted_sheets(context);
         self.fetch_pictures(context);
@@ -756,77 +791,216 @@ impl Browser {
 
     /// Begin only after the first readable frame is ready. Identity includes the painter's CSS width.
     fn refresh_painted_sheets(&mut self, context: &mut Context) {
-        if self.pending.is_some() || self.reading.is_some() || matches!(self.view,View::Loading(_)|View::Start|View::Failed(..)|View::Unsupported(..)){return;}
-        let Some(loaded)=self.loaded.as_ref() else{return;};
-        if !loaded.paint_requested || loaded.note.is_some() || loaded.full.is_some() || loaded.url.fragment().is_some(){return;}
-        let Some(bytes)=loaded.page_source.as_deref() else{return;};
-        let Some(width)=page_mode::PageMode::css_width(&context.metrics(),self.zoom) else{return;};
-        let key=(loaded.url.to_string(),width);
-        if self.sheet_owner.as_ref()==Some(&key){self.begin_painted_images(context);return;}
-        let Some(census)=page_mode::PageMode::sheet_census(bytes,&loaded.url,&context.metrics(),self.zoom) else{return;};
-        self.sheet_owner=Some(key);
-        self.sheets.begin_with_budget(context,&census,page_mode::SHEET_BUDGET);
+        if self.pending.is_some()
+            || self.reading.is_some()
+            || matches!(
+                self.view,
+                View::Loading(_) | View::Start | View::Failed(..) | View::Unsupported(..)
+            )
+        {
+            return;
+        }
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
+        if !loaded.paint_requested
+            || loaded.note.is_some()
+            || loaded.full.is_some()
+            || loaded.url.fragment().is_some()
+        {
+            return;
+        }
+        let Some(bytes) = loaded.page_source.as_deref() else {
+            return;
+        };
+        let Some(width) = page_mode::PageMode::css_width(&context.metrics(), self.zoom) else {
+            return;
+        };
+        let key = (loaded.url.to_string(), width);
+        if self.sheet_owner.as_ref() == Some(&key) {
+            self.begin_painted_images(context);
+            return;
+        }
+        let Some(census) =
+            page_mode::PageMode::sheet_census(bytes, &loaded.url, &context.metrics(), self.zoom)
+        else {
+            return;
+        };
+        self.sheet_owner = Some(key);
+        self.sheets
+            .begin_with_budget(context, &census, page_mode::SHEET_BUDGET);
         self.images.clear(context);
-        self.image_owner=None;
-        if let Some(loaded)=self.loaded.as_mut(){loaded.linked_sheets.clear();loaded.linked_images.clear();loaded.styling_limited=false;}
-        if !census.links.is_empty() || matches!(self.sheets.outcome(),Some(sheet_supply::Outcome::Failed(_))){self.settle_painted_sheets(context);}
+        self.image_owner = None;
+        if let Some(loaded) = self.loaded.as_mut() {
+            loaded.linked_sheets.clear();
+            loaded.linked_images.clear();
+            loaded.styling_limited = false;
+        }
+        if !census.links.is_empty()
+            || matches!(
+                self.sheets.outcome(),
+                Some(sheet_supply::Outcome::Failed(_))
+            )
+        {
+            self.settle_painted_sheets(context);
+        }
         self.begin_painted_images(context);
     }
 
     /// Once the sheets are in and a styled page is on screen, asks for its external images (once per page and
     /// width). The readable frame is already up; the images repaint it when they settle.
     fn begin_painted_images(&mut self, context: &mut Context) {
-        let Some(owner)=self.sheet_owner.clone() else{return;};
-        if self.image_owner.as_ref()==Some(&owner){return;}
-        let Some(sheet_supply::Outcome::Ready(bodies))=self.sheets.outcome() else{return;};
-        let Some(loaded)=self.loaded.as_ref() else{return;};
-        if loaded.url.to_string()!=owner.0 || page_mode::PageMode::css_width(&context.metrics(),self.zoom)!=Some(owner.1){return;}
-        if !loaded.paint_requested || loaded.painted.is_none() || loaded.note.is_some() || loaded.full.is_some(){return;}
-        let sources=loaded.page_source.as_deref().map(|bytes|page_mode::PageMode::external_image_sources(bytes,bodies,&loaded.url,&context.metrics(),self.zoom)).unwrap_or_default();
-        self.image_owner=Some(owner);
-        if !sources.is_empty(){self.images.begin(context,&sources);self.settle_painted_images(context);}
+        let Some(owner) = self.sheet_owner.clone() else {
+            return;
+        };
+        if self.image_owner.as_ref() == Some(&owner) {
+            return;
+        }
+        let Some(sheet_supply::Outcome::Ready(bodies)) = self.sheets.outcome() else {
+            return;
+        };
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
+        if loaded.url.to_string() != owner.0
+            || page_mode::PageMode::css_width(&context.metrics(), self.zoom) != Some(owner.1)
+        {
+            return;
+        }
+        if !loaded.paint_requested
+            || loaded.painted.is_none()
+            || loaded.note.is_some()
+            || loaded.full.is_some()
+        {
+            return;
+        }
+        let sources = loaded
+            .page_source
+            .as_deref()
+            .map(|bytes| {
+                page_mode::PageMode::external_image_sources(
+                    bytes,
+                    bodies,
+                    &loaded.url,
+                    &context.metrics(),
+                    self.zoom,
+                )
+            })
+            .unwrap_or_default();
+        self.image_owner = Some(owner);
+        if !sources.is_empty() {
+            self.images.begin(context, &sources);
+            self.settle_painted_images(context);
+        }
     }
 
     fn settle_painted_sheets(&mut self, context: &mut Context) {
-        let Some((url,width))=self.sheet_owner.as_ref() else{return;};
-        let Some(loaded)=self.loaded.as_mut() else{return;};
-        if loaded.url.to_string()!=*url || page_mode::PageMode::css_width(&context.metrics(),self.zoom)!=Some(*width){return;}
-        match self.sheets.outcome(){
-            Some(sheet_supply::Outcome::Ready(bodies))=>{
-                loaded.linked_sheets=bodies.clone();
+        let Some((url, width)) = self.sheet_owner.as_ref() else {
+            return;
+        };
+        let Some(loaded) = self.loaded.as_mut() else {
+            return;
+        };
+        if loaded.url.to_string() != *url
+            || page_mode::PageMode::css_width(&context.metrics(), self.zoom) != Some(*width)
+        {
+            return;
+        }
+        match self.sheets.outcome() {
+            Some(sheet_supply::Outcome::Ready(bodies)) => {
+                loaded.linked_sheets = bodies.clone();
                 // Reader/form/menu/keyboard choice stays untouched. Never force a page-mode switch.
-                if loaded.paint_requested && loaded.url.fragment().is_none() && loaded.note.is_none() && loaded.full.is_none(){
-                    let anchor=loaded.style_anchor.take().or_else(||loaded.style_scroll.is_none().then(||loaded.painted.as_ref().and_then(|p|p.reading_anchor())).flatten());
-                    if let Some(mut styled)=loaded.page_source.as_deref().and_then(|bytes|page_mode::PageMode::build_zoom_with_sheets(bytes,bodies,&loaded.title,&context.metrics(),self.zoom)){
-                        if let Some(anchor)=anchor{styled.restore_anchor(anchor);}else if let Some(top)=loaded.style_scroll.take(){styled.restore_scroll(top);}
-                        if styled.scroll_position()>0{
-                            if self.scroll_places.len()>=64 && !self.scroll_places.contains_key(url){if let Some(first)=self.scroll_places.keys().next().cloned(){self.scroll_places.remove(&first);}}
-                            self.scroll_places.insert(url.clone(),(self.zoom,styled.scroll_position()));
+                if loaded.paint_requested
+                    && loaded.url.fragment().is_none()
+                    && loaded.note.is_none()
+                    && loaded.full.is_none()
+                {
+                    let anchor = loaded.style_anchor.take().or_else(|| {
+                        loaded
+                            .style_scroll
+                            .is_none()
+                            .then(|| loaded.painted.as_ref().and_then(|p| p.reading_anchor()))
+                            .flatten()
+                    });
+                    if let Some(mut styled) = loaded.page_source.as_deref().and_then(|bytes| {
+                        page_mode::PageMode::build_zoom_with_sheets(
+                            bytes,
+                            bodies,
+                            &loaded.title,
+                            &context.metrics(),
+                            self.zoom,
+                        )
+                    }) {
+                        if let Some(anchor) = anchor {
+                            styled.restore_anchor(anchor);
+                        } else if let Some(top) = loaded.style_scroll.take() {
+                            styled.restore_scroll(top);
                         }
-                        loaded.paint_refused=false;
-                        loaded.painted=Some(styled);
-                    }else{loaded.styling_limited=true;}
+                        if styled.scroll_position() > 0 {
+                            if self.scroll_places.len() >= 64
+                                && !self.scroll_places.contains_key(url)
+                            {
+                                if let Some(first) = self.scroll_places.keys().next().cloned() {
+                                    self.scroll_places.remove(&first);
+                                }
+                            }
+                            self.scroll_places
+                                .insert(url.clone(), (self.zoom, styled.scroll_position()));
+                        }
+                        loaded.paint_refused = false;
+                        loaded.painted = Some(styled);
+                    } else {
+                        loaded.styling_limited = true;
+                    }
                 }
             }
-            Some(sheet_supply::Outcome::Failed(_))=>loaded.styling_limited=true,
-            None=>{}
+            Some(sheet_supply::Outcome::Failed(_)) => loaded.styling_limited = true,
+            None => {}
         }
     }
 
     /// Repaints once with the settled external images, keeping the reading place. Nothing changes when no image
     /// survived the refusals.
     fn settle_painted_images(&mut self, context: &Context) {
-        let Some((url,width))=self.sheet_owner.as_ref() else{return;};
-        let Some(loaded)=self.loaded.as_mut() else{return;};
-        if loaded.url.to_string()!=*url || page_mode::PageMode::css_width(&context.metrics(),self.zoom)!=Some(*width){return;}
-        let Some(bodies)=self.images.outcome() else{return;};
-        if bodies.is_empty() || !loaded.paint_requested || loaded.painted.is_none() || loaded.note.is_some() || loaded.full.is_some(){return;}
-        loaded.linked_images=bodies.clone();
-        let anchor=loaded.painted.as_ref().and_then(|p|p.reading_anchor());
-        let top=loaded.painted.as_ref().map(|p|p.scroll_position());
-        if let Some(mut styled)=loaded.page_source.as_deref().and_then(|bytes|page_mode::PageMode::build_zoom_with_resources(bytes,&loaded.linked_sheets,&loaded.linked_images,&loaded.title,&context.metrics(),self.zoom)){
-            if let Some(anchor)=anchor.filter(|_|top.unwrap_or(0)>0){styled.restore_anchor(anchor);}
-            loaded.painted=Some(styled);
+        let Some((url, width)) = self.sheet_owner.as_ref() else {
+            return;
+        };
+        let Some(loaded) = self.loaded.as_mut() else {
+            return;
+        };
+        if loaded.url.to_string() != *url
+            || page_mode::PageMode::css_width(&context.metrics(), self.zoom) != Some(*width)
+        {
+            return;
+        }
+        let Some(bodies) = self.images.outcome() else {
+            return;
+        };
+        if bodies.is_empty()
+            || !loaded.paint_requested
+            || loaded.painted.is_none()
+            || loaded.note.is_some()
+            || loaded.full.is_some()
+        {
+            return;
+        }
+        loaded.linked_images = bodies.clone();
+        let anchor = loaded.painted.as_ref().and_then(|p| p.reading_anchor());
+        let top = loaded.painted.as_ref().map(|p| p.scroll_position());
+        if let Some(mut styled) = loaded.page_source.as_deref().and_then(|bytes| {
+            page_mode::PageMode::build_zoom_with_resources(
+                bytes,
+                &loaded.linked_sheets,
+                &loaded.linked_images,
+                &loaded.title,
+                &context.metrics(),
+                self.zoom,
+            )
+        }) {
+            if let Some(anchor) = anchor.filter(|_| top.unwrap_or(0) > 0) {
+                styled.restore_anchor(anchor);
+            }
+            loaded.painted = Some(styled);
         }
     }
 
@@ -856,10 +1030,23 @@ impl Browser {
                 &metrics,
                 Some(&loaded.url.to_string()),
             );
-            let screen=browser_chrome::toolbar(builder,self.zoom,false).build();
-            browser_chrome::page_fits(&screen,pieces,&metrics,|piece|browser_chrome::toolbar(page_screen_with_address(
-                &title,std::slice::from_ref(piece),998,Some(999),Some(false),&metrics,Some(&loaded.url.to_string())
-            ),self.zoom,false).build())
+            let screen = browser_chrome::toolbar(builder, self.zoom, false).build();
+            browser_chrome::page_fits(&screen, pieces, &metrics, |piece| {
+                browser_chrome::toolbar(
+                    page_screen_with_address(
+                        &title,
+                        std::slice::from_ref(piece),
+                        998,
+                        Some(999),
+                        Some(false),
+                        &metrics,
+                        Some(&loaded.url.to_string()),
+                    ),
+                    self.zoom,
+                    false,
+                )
+                .build()
+            })
         };
         while loaded.paginator.pages().len() <= page.saturating_add(1)
             && loaded.paginator.next_page(&mut fits)
@@ -989,15 +1176,23 @@ impl Browser {
         self.turn_to_with_native_fetch(context, page, true);
     }
 
-    fn turn_to_with_native_fetch(&mut self, context: &mut Context, page: usize, fetch_native: bool) {
-        if let Some(loaded)=self.loaded.as_mut(){
-            if let Some(painted)=loaded.painted.as_mut(){
+    fn turn_to_with_native_fetch(
+        &mut self,
+        context: &mut Context,
+        page: usize,
+        fetch_native: bool,
+    ) {
+        if let Some(loaded) = self.loaded.as_mut() {
+            if let Some(painted) = loaded.painted.as_mut() {
                 painted.turn_to(page);
-                let key=loaded.url.to_string();let place=(self.zoom,painted.scroll_position());
-                if self.scroll_places.len()>=64&&!self.scroll_places.contains_key(&key){
-                    if let Some(first)=self.scroll_places.keys().next().cloned(){self.scroll_places.remove(&first);}
+                let key = loaded.url.to_string();
+                let place = (self.zoom, painted.scroll_position());
+                if self.scroll_places.len() >= 64 && !self.scroll_places.contains_key(&key) {
+                    if let Some(first) = self.scroll_places.keys().next().cloned() {
+                        self.scroll_places.remove(&first);
+                    }
                 }
-                self.scroll_places.insert(key,place);
+                self.scroll_places.insert(key, place);
                 return;
             }
         }
@@ -1028,48 +1223,83 @@ impl Browser {
     /// Rebuild native text colour without changing edited controls or the
     /// semantic place. A changed semantic parse is refused, never guessed.
     fn refresh_native_colour(&mut self, context: &mut Context) {
-        let Some(loaded)=self.loaded.as_ref() else {return};
-        if loaded.painted.is_some(){return;}
-        let Some(source)=loaded.page_source.as_deref() else {return};
-        let colour=self.pictures.colour();
-        let mut document=if colour {
-            kobo_web_document::parse_coloured_document(source,&loaded.url,&Limits::DEFAULT)
-        } else {kobo_web_document::parse_document(source,&loaded.url,&Limits::DEFAULT)};
-        let original=loaded.full.as_ref().unwrap_or(&loaded.document);
-        if document.visible_text()!=original.visible_text() || document.links!=original.links
-            || document.images()!=original.images() {return;}
-        let old_forms:Vec<_>=forms::forms(&original.blocks).into_iter().cloned().collect();
-        let new_forms=forms::forms(&document.blocks);
-        if old_forms.len()!=new_forms.len() || old_forms.iter().zip(&new_forms)
-            .any(|(old,new)|old.action!=new.action||old.method!=new.method||old.fields.len()!=new.fields.len()) {return;}
-        for (index,form) in old_forms.into_iter().enumerate() {
-            let Some(target)=forms::form_mut(&mut document.blocks,index) else {return};
-            let colours=std::mem::take(&mut target.field_colours);
-            *target=form;
-            target.field_colours=colours;
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
+        if loaded.painted.is_some() {
+            return;
         }
-        let reader=loaded.full.is_some();
-        let (document,full)=if reader {
-            let Some(view)=document.reader_view() else {return};
-            (view,Some(document))
-        } else {(document,None)};
-        let place=loaded.paginator.place_of(loaded.page).unwrap_or(0);
-        let (paginator,lead)=paginator_for(&document,if reader {None}else{loaded.note.as_deref()});
-        if let Some(task)=self.pager.take(){context.cancel(task);}
-        let loaded=self.loaded.as_mut().unwrap();
-        loaded.document=document;loaded.full=full;loaded.paginator=paginator;
-        loaded.lead=lead;loaded.page=0;
-        let page=self.place_page(context,place).unwrap_or(0);
-        self.turn_to(context,page);
+        let Some(source) = loaded.page_source.as_deref() else {
+            return;
+        };
+        let colour = self.pictures.colour();
+        let mut document = if colour {
+            kobo_web_document::parse_coloured_document(source, &loaded.url, &Limits::DEFAULT)
+        } else {
+            kobo_web_document::parse_document(source, &loaded.url, &Limits::DEFAULT)
+        };
+        let original = loaded.full.as_ref().unwrap_or(&loaded.document);
+        if document.visible_text() != original.visible_text()
+            || document.links != original.links
+            || document.images() != original.images()
+        {
+            return;
+        }
+        let old_forms: Vec<_> = forms::forms(&original.blocks)
+            .into_iter()
+            .cloned()
+            .collect();
+        let new_forms = forms::forms(&document.blocks);
+        if old_forms.len() != new_forms.len()
+            || old_forms.iter().zip(&new_forms).any(|(old, new)| {
+                old.action != new.action
+                    || old.method != new.method
+                    || old.fields.len() != new.fields.len()
+            })
+        {
+            return;
+        }
+        for (index, form) in old_forms.into_iter().enumerate() {
+            let Some(target) = forms::form_mut(&mut document.blocks, index) else {
+                return;
+            };
+            let colours = std::mem::take(&mut target.field_colours);
+            *target = form;
+            target.field_colours = colours;
+        }
+        let reader = loaded.full.is_some();
+        let (document, full) = if reader {
+            let Some(view) = document.reader_view() else {
+                return;
+            };
+            (view, Some(document))
+        } else {
+            (document, None)
+        };
+        let place = loaded.paginator.place_of(loaded.page).unwrap_or(0);
+        let (paginator, lead) = paginator_for(
+            &document,
+            if reader { None } else { loaded.note.as_deref() },
+        );
+        if let Some(task) = self.pager.take() {
+            context.cancel(task);
+        }
+        let loaded = self.loaded.as_mut().unwrap();
+        loaded.document = document;
+        loaded.full = full;
+        loaded.paginator = paginator;
+        loaded.lead = lead;
+        loaded.page = 0;
+        let page = self.place_page(context, place).unwrap_or(0);
+        self.turn_to(context, page);
     }
 
     fn fetch_pictures(&mut self, context: &mut Context) {
         let Some(loaded) = self.loaded.as_ref() else {
             return;
         };
-        let waiting_for_paint = loaded.paint_requested
-            && self.sheet_owner.is_some()
-            && self.sheets.outcome().is_none();
+        let waiting_for_paint =
+            loaded.paint_requested && self.sheet_owner.is_some() && self.sheets.outcome().is_none();
         if sample(&loaded.url).is_some() || loaded.painted.is_some() || waiting_for_paint {
             return;
         }
@@ -1157,15 +1387,25 @@ impl Browser {
     fn form_action(&mut self, context: &Context, action: ActionId) -> bool {
         match self.view {
             View::Forms(page) => {
-                if action==action_id("forms-next") || action==action_id("forms-previous") {
-                    self.view=View::Forms(if action==action_id("forms-next"){page.saturating_add(1)}else{page.saturating_sub(1)});
+                if action == action_id("forms-next") || action == action_id("forms-previous") {
+                    self.view = View::Forms(if action == action_id("forms-next") {
+                        page.saturating_add(1)
+                    } else {
+                        page.saturating_sub(1)
+                    });
                     return true;
                 }
-                if let Some(loaded)=self.loaded.as_ref(){
-                    let pages=forms::index_pages(loaded,&context.metrics());
-                    if let Some(index)=pages.get(page.min(pages.len().saturating_sub(1))).into_iter().flatten()
-                        .find(|&&index|action==action_id(&format!("form-{index}"))).copied(){
-                        self.view=View::Form(index,0);return true;
+                if let Some(loaded) = self.loaded.as_ref() {
+                    let pages = forms::index_pages(loaded, &context.metrics());
+                    if let Some(index) = pages
+                        .get(page.min(pages.len().saturating_sub(1)))
+                        .into_iter()
+                        .flatten()
+                        .find(|&&index| action == action_id(&format!("form-{index}")))
+                        .copied()
+                    {
+                        self.view = View::Form(index, 0);
+                        return true;
                     }
                 }
             }
@@ -1342,10 +1582,12 @@ impl Browser {
         if let Some((place, _, _)) = selected {
             // Selecting a native section intentionally changes layout mode.
             // Merely opening/cancelling its list must keep the painted place.
-            if let Some(loaded)=self.loaded.as_mut(){
-                loaded.painted=None;loaded.paint_requested=false;
-                loaded.reader_return_place=None;
-                loaded.style_scroll=None;loaded.style_anchor=None;
+            if let Some(loaded) = self.loaded.as_mut() {
+                loaded.painted = None;
+                loaded.paint_requested = false;
+                loaded.reader_return_place = None;
+                loaded.style_scroll = None;
+                loaded.style_anchor = None;
                 self.scroll_places.remove(&loaded.url.to_string());
             }
             context.drop_picture(page_mode::HANDLE);
@@ -1360,8 +1602,12 @@ impl Browser {
         if action == action_id("page-view") {
             // Re-selecting the current mode is a dismissal, not a reflow.
             // Metric and resource changes already rebuild through their owners.
-            if self.loaded.as_ref().is_some_and(|loaded|loaded.painted.is_some() && loaded.full.is_none()) {
-                self.view=View::Page;
+            if self
+                .loaded
+                .as_ref()
+                .is_some_and(|loaded| loaded.painted.is_some() && loaded.full.is_none())
+            {
+                self.view = View::Page;
                 self.refresh_painted_sheets(context);
                 return true;
             }
@@ -1373,17 +1619,30 @@ impl Browser {
                 self.toggle_reader(context);
             }
             if let Some(loaded) = self.loaded.as_mut() {
-                let place=loaded.painted.as_ref().map(|p|(self.zoom,p.scroll_position(),p.reading_anchor()))
+                let place = loaded
+                    .painted
+                    .as_ref()
+                    .map(|p| (self.zoom, p.scroll_position(), p.reading_anchor()))
                     .or(loaded.reader_return_place.take());
-                loaded.paint_requested=true;
+                loaded.paint_requested = true;
                 // Controls stay editable in Navigate > Forms; painted controls are previews.
                 loaded.painted = loaded.page_source.as_deref().and_then(|bytes| {
-                    page_mode::PageMode::build_zoom_with_resources(bytes,&loaded.linked_sheets,&loaded.linked_images,
-                        &loaded.title,&context.metrics(),self.zoom)
+                    page_mode::PageMode::build_zoom_with_resources(
+                        bytes,
+                        &loaded.linked_sheets,
+                        &loaded.linked_images,
+                        &loaded.title,
+                        &context.metrics(),
+                        self.zoom,
+                    )
                 });
-                if let (Some(painted),Some((zoom,top,anchor)))=(loaded.painted.as_mut(),place) {
-                    if zoom==self.zoom {painted.restore_scroll(top);}
-                    else if let Some(anchor)=anchor {painted.restore_anchor(anchor);}
+                if let (Some(painted), Some((zoom, top, anchor))) = (loaded.painted.as_mut(), place)
+                {
+                    if zoom == self.zoom {
+                        painted.restore_scroll(top);
+                    } else if let Some(anchor) = anchor {
+                        painted.restore_anchor(anchor);
+                    }
                 }
                 loaded.paint_refused = loaded.painted.is_none();
             }
@@ -1392,12 +1651,18 @@ impl Browser {
         } else if action == action_id("native-reader") {
             // Reader clears history's painted offset, but this loaded document
             // keeps a separate return place until navigation replaces it.
-            if let Some(loaded)=self.loaded.as_ref(){self.scroll_places.remove(&loaded.url.to_string());}
+            if let Some(loaded) = self.loaded.as_ref() {
+                self.scroll_places.remove(&loaded.url.to_string());
+            }
             if let Some(loaded) = self.loaded.as_mut() {
-                if let Some(painted)=loaded.painted.as_ref(){
-                    loaded.reader_return_place=Some((self.zoom,painted.scroll_position(),painted.reading_anchor()));
+                if let Some(painted) = loaded.painted.as_ref() {
+                    loaded.reader_return_place = Some((
+                        self.zoom,
+                        painted.scroll_position(),
+                        painted.reading_anchor(),
+                    ));
                 }
-                loaded.paint_requested=false;
+                loaded.paint_requested = false;
                 loaded.painted = None;
             }
             context.drop_picture(page_mode::HANDLE);
@@ -1411,7 +1676,10 @@ impl Browser {
     }
 
     fn show(&self, context: &mut Context) {
-        if let Some(screen)=self.downloads.screen(){context.set_screen(screen);return;}
+        if let Some(screen) = self.downloads.screen() {
+            context.set_screen(screen);
+            return;
+        }
         if matches!(self.view, View::Page) {
             if let Some(loaded) = &self.loaded {
                 if let Some(painted) = &loaded.painted {
@@ -1456,26 +1724,43 @@ impl Browser {
                 .as_ref()
                 .is_some_and(|painted| painted.metrics != metrics)
             {
-                let anchor=loaded.painted.as_ref().filter(|p|p.scroll_position()>0)
-                    .and_then(|p|p.reading_anchor());
-                loaded.style_anchor=anchor;
-                if self.sheet_owner.as_ref().map(|(_,w)|Some(*w))!=Some(page_mode::PageMode::css_width(&metrics,self.zoom)){loaded.linked_sheets.clear();loaded.linked_images.clear();}
-                loaded.painted = loaded
-                    .page_source
-                    .as_deref()
-                    .and_then(|bytes| page_mode::PageMode::build_zoom_with_resources(bytes, &loaded.linked_sheets, &loaded.linked_images, &loaded.title, &metrics,self.zoom));
+                let anchor = loaded
+                    .painted
+                    .as_ref()
+                    .filter(|p| p.scroll_position() > 0)
+                    .and_then(|p| p.reading_anchor());
+                loaded.style_anchor = anchor;
+                if self.sheet_owner.as_ref().map(|(_, w)| Some(*w))
+                    != Some(page_mode::PageMode::css_width(&metrics, self.zoom))
+                {
+                    loaded.linked_sheets.clear();
+                    loaded.linked_images.clear();
+                }
+                loaded.painted = loaded.page_source.as_deref().and_then(|bytes| {
+                    page_mode::PageMode::build_zoom_with_resources(
+                        bytes,
+                        &loaded.linked_sheets,
+                        &loaded.linked_images,
+                        &loaded.title,
+                        &metrics,
+                        self.zoom,
+                    )
+                });
                 loaded.paint_refused = loaded.painted.is_none();
-                let key=loaded.url.to_string();self.scroll_places.remove(&key);
-                if let Some(painted)=loaded.painted.as_mut(){
-                    if let Some(anchor)=anchor{
+                let key = loaded.url.to_string();
+                self.scroll_places.remove(&key);
+                if let Some(painted) = loaded.painted.as_mut() {
+                    if let Some(anchor) = anchor {
                         painted.restore_anchor(anchor);
-                        if self.scroll_places.len()>=64 {
-                            if let Some(first)=self.scroll_places.keys().next().cloned(){self.scroll_places.remove(&first);}
+                        if self.scroll_places.len() >= 64 {
+                            if let Some(first) = self.scroll_places.keys().next().cloned() {
+                                self.scroll_places.remove(&first);
+                            }
                         }
-                        self.scroll_places.insert(key,(self.zoom,painted.scroll_position()));
+                        self.scroll_places
+                            .insert(key, (self.zoom, painted.scroll_position()));
                     }
                 }
-
             }
         }
     }
@@ -1489,7 +1774,9 @@ impl Browser {
                     .and_then(|loaded| forms::forms(&loaded.document.blocks).get(index).copied())
                     .and_then(|form| form.fields.get(field))
                     .and_then(|field| match field {
-                        Field::Text { label, .. } | Field::TextArea { label, .. } => Some(label.as_str()),
+                        Field::Text { label, .. } | Field::TextArea { label, .. } => {
+                            Some(label.as_str())
+                        }
                         _ => None,
                     })
             })
@@ -1498,16 +1785,32 @@ impl Browser {
             // Keep a bounded preview above the keyboard. The full value is
             // retained; long content must not push Save/Cancel off the panel.
             let lines: Vec<_> = self.form_entry.text().split('\n').collect();
-            let start=lines.len().saturating_sub(3);
-            let preview=lines[start..].iter().map(|line| {
-                let chars: Vec<_>=line.chars().collect();
-                let start=chars.len().saturating_sub(36);
-                format!("{}{}",if start>0 {"..."} else {""},chars[start..].iter().collect::<String>())
-            }).collect::<Vec<_>>().join("\n");
-            ScreenBuilder::new("browser-form-entry").top_bar(label)
+            let start = lines.len().saturating_sub(3);
+            let preview = lines[start..]
+                .iter()
+                .map(|line| {
+                    let chars: Vec<_> = line.chars().collect();
+                    let start = chars.len().saturating_sub(36);
+                    format!(
+                        "{}{}",
+                        if start > 0 { "..." } else { "" },
+                        chars[start..].iter().collect::<String>()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            ScreenBuilder::new("browser-form-entry")
+                .top_bar(label)
                 .top_bar_action("form-newline", "New line")
-                .text(if self.form_entry.text().is_empty() {"Empty"} else {&preview})
-                .secondary(self.editing_maxlength().map_or_else(||"Last lines shown. Save keeps the full text.".to_owned(),|limit|format!("Last lines shown. Limit: {limit} UTF-16 units.")))
+                .text(if self.form_entry.text().is_empty() {
+                    "Empty"
+                } else {
+                    &preview
+                })
+                .secondary(self.editing_maxlength().map_or_else(
+                    || "Last lines shown. Save keeps the full text.".to_owned(),
+                    |limit| format!("Last lines shown. Limit: {limit} UTF-16 units."),
+                ))
                 .keyboard(self.form_entry.keyboard(), "Save")
                 .button("kb.cancel", "Cancel")
         } else {
@@ -1517,7 +1820,8 @@ impl Browser {
             let chars: Vec<_> = self.form_entry.text().chars().collect();
             let start = chars.len().saturating_sub(36);
             let shown: String = chars[start..].iter().collect();
-            ScreenBuilder::new("browser-form-entry").top_bar(label)
+            ScreenBuilder::new("browser-form-entry")
+                .top_bar(label)
                 .text(if shown.is_empty() {
                     "Empty".to_owned()
                 } else {
@@ -1533,27 +1837,33 @@ impl Browser {
     }
 
     fn editing_multiline(&self) -> bool {
-        self.editing.and_then(|(index,field)| {
-            let loaded=self.loaded.as_ref()?;
-            let form=forms::forms(&loaded.document.blocks).get(index).copied()?;
-            form.fields.get(field)
-        }).is_some_and(|field| matches!(field,Field::TextArea { .. }))
+        self.editing
+            .and_then(|(index, field)| {
+                let loaded = self.loaded.as_ref()?;
+                let form = forms::forms(&loaded.document.blocks).get(index).copied()?;
+                form.fields.get(field)
+            })
+            .is_some_and(|field| matches!(field, Field::TextArea { .. }))
     }
 
-    fn editing_maxlength(&self)->Option<usize>{
-        let (index,field)=self.editing?;
-        match forms::forms(&self.loaded.as_ref()?.document.blocks).get(index)?.fields.get(field)?{
-            Field::TextArea{maxlength,..}|Field::Text{maxlength,..}=>*maxlength,
-            _=>None,
+    fn editing_maxlength(&self) -> Option<usize> {
+        let (index, field) = self.editing?;
+        match forms::forms(&self.loaded.as_ref()?.document.blocks)
+            .get(index)?
+            .fields
+            .get(field)?
+        {
+            Field::TextArea { maxlength, .. } | Field::Text { maxlength, .. } => *maxlength,
+            _ => None,
         }
     }
 
     fn handle_form_entry(&mut self, context: &mut Context, action: ActionId) {
-        let before=self.form_entry.clone();
-        let before_units=before.text().encode_utf16().count();
-        let max=self.editing_maxlength();
+        let before = self.form_entry.clone();
+        let before_units = before.text().encode_utf16().count();
+        let max = self.editing_maxlength();
         if action == action_id("form-newline") && self.editing_multiline() {
-            if max.is_none_or(|limit|before_units<limit){
+            if max.is_none_or(|limit| before_units < limit) {
                 // A textarea's line break is the one character this app adds
                 // itself, because the keyboard has no key for it. It goes in
                 // where the caret is, like every other character.
@@ -1570,9 +1880,10 @@ impl Browser {
                 if let (Some((index, field)), Some(loaded)) =
                     (self.editing.take(), self.loaded.as_mut())
                 {
-                    if let Some(Field::Text { value: current, .. } | Field::TextArea { value: current, .. }) =
-                        forms::form_mut(&mut loaded.document.blocks, index)
-                            .and_then(|form| form.fields.get_mut(field))
+                    if let Some(
+                        Field::Text { value: current, .. } | Field::TextArea { value: current, .. },
+                    ) = forms::form_mut(&mut loaded.document.blocks, index)
+                        .and_then(|form| form.fields.get_mut(field))
                     {
                         *current = value;
                     }
@@ -1585,8 +1896,10 @@ impl Browser {
             // no form field this browser edits is a secret.
             Some(Typing::Saved) | Some(Typing::Refused(_)) => {}
             Some(Typing::Changed) | None => {
-                let units=self.form_entry.text().encode_utf16().count();
-                if max.is_some_and(|limit|units>limit && units>before_units){self.form_entry=before;}
+                let units = self.form_entry.text().encode_utf16().count();
+                if max.is_some_and(|limit| units > limit && units > before_units) {
+                    self.form_entry = before;
+                }
             }
         }
         self.show(context);
@@ -1617,17 +1930,22 @@ impl Browser {
             .checked_sub(browser_chrome::SLIDER_BASE.0)
             .filter(|value| *value <= 100);
         if action == action_id("browser-zoom") {
-            self.zoom_panel=!self.zoom_panel;self.browser_menu=false;
-        } else if action==action_id("zoom-done") || (self.zoom_panel && (action==action_id("back")||action==ActionId::BACK)){
-            self.zoom_panel=false;
+            self.zoom_panel = !self.zoom_panel;
+            self.browser_menu = false;
+        } else if action == action_id("zoom-done")
+            || (self.zoom_panel && (action == action_id("back") || action == ActionId::BACK))
+        {
+            self.zoom_panel = false;
         } else if action == action_id("browser-more") {
-            self.zoom_panel=false;
+            self.zoom_panel = false;
             self.browser_menu = !self.browser_menu;
-        } else if self.browser_menu && (action == action_id("back")||action==ActionId::BACK) {
+        } else if self.browser_menu && (action == action_id("back") || action == ActionId::BACK) {
             self.browser_menu = false;
         } else if action == action_id("go-home") {
-            if self.pending.is_some()||self.reading.is_some(){self.stop(context);}
-            self.zoom_panel=false;
+            if self.pending.is_some() || self.reading.is_some() {
+                self.stop(context);
+            }
+            self.zoom_panel = false;
             self.browser_menu = false;
             if let Some(url) = self.home_page.clone() {
                 self.open(context, &url);
@@ -1654,10 +1972,15 @@ impl Browser {
             }
             self.browser_menu = false;
         } else if action == action_id("reload") {
-            if let View::Failed(url,_)|View::Unsupported(url,_)=&self.view{
-                let url=url.clone();self.fetch(context,&url,None);self.show(context);return true;
+            if let View::Failed(url, _) | View::Unsupported(url, _) = &self.view {
+                let url = url.clone();
+                self.fetch(context, &url, None);
+                self.show(context);
+                return true;
             }
-            if let Some(loaded)=self.loaded.as_ref(){self.scroll_places.remove(&loaded.url.to_string());}
+            if let Some(loaded) = self.loaded.as_ref() {
+                self.scroll_places.remove(&loaded.url.to_string());
+            }
             // The old raster is retired before the new document arrives.
             // Reset the label before publishing that intermediate native frame.
             self.zoom = 100;
@@ -1676,11 +1999,18 @@ impl Browser {
             || action == action_id("zoom-reset")
         {
             // Carry a retained text byte through reflow, never a line ordinal or stale CSS offset.
-            let anchor=self.loaded.as_ref().and_then(|l|l.painted.as_ref())
-                .filter(|p|p.scroll_position()>0)
-                .and_then(|p|p.reading_anchor());
-            if let Some(loaded)=self.loaded.as_ref(){self.scroll_places.remove(&loaded.url.to_string());}
-            self.zoom = if action==action_id("zoom-reset"){100} else if let Some(value) = slider {
+            let anchor = self
+                .loaded
+                .as_ref()
+                .and_then(|l| l.painted.as_ref())
+                .filter(|p| p.scroll_position() > 0)
+                .and_then(|p| p.reading_anchor());
+            if let Some(loaded) = self.loaded.as_ref() {
+                self.scroll_places.remove(&loaded.url.to_string());
+            }
+            self.zoom = if action == action_id("zoom-reset") {
+                100
+            } else if let Some(value) = slider {
                 75 + (value * 125 / 100) as u16
             } else if action == action_id("zoom-less") {
                 self.zoom.saturating_sub(25).max(75)
@@ -1688,34 +2018,45 @@ impl Browser {
                 (self.zoom + 25).min(200)
             };
             if let Some(loaded) = self.loaded.as_mut() {
-                loaded.paint_requested=true;
-                loaded.style_anchor=anchor;
-                if self.sheet_owner.as_ref().map(|(_,w)|Some(*w))!=Some(page_mode::PageMode::css_width(&context.metrics(),self.zoom)){loaded.linked_sheets.clear();loaded.linked_images.clear();}
-                loaded.painted = loaded
-                    .page_source
-                    .as_deref()
-                    .and_then(|bytes| {
-                        page_mode::PageMode::build_zoom_with_resources(
-                            bytes,
-                            &loaded.linked_sheets,
-                            &loaded.linked_images,
-                            &loaded.title,
-                            &context.metrics(),
-                            self.zoom,
-                        )
-                    });
+                loaded.paint_requested = true;
+                loaded.style_anchor = anchor;
+                if self.sheet_owner.as_ref().map(|(_, w)| Some(*w))
+                    != Some(page_mode::PageMode::css_width(
+                        &context.metrics(),
+                        self.zoom,
+                    ))
+                {
+                    loaded.linked_sheets.clear();
+                    loaded.linked_images.clear();
+                }
+                loaded.painted = loaded.page_source.as_deref().and_then(|bytes| {
+                    page_mode::PageMode::build_zoom_with_resources(
+                        bytes,
+                        &loaded.linked_sheets,
+                        &loaded.linked_images,
+                        &loaded.title,
+                        &context.metrics(),
+                        self.zoom,
+                    )
+                });
                 loaded.paint_refused = loaded.painted.is_none();
-                if let Some(painted)=loaded.painted.as_mut(){
-                    if let Some(anchor)=anchor{
+                if let Some(painted) = loaded.painted.as_mut() {
+                    if let Some(anchor) = anchor {
                         painted.restore_anchor(anchor);
-                        let key=loaded.url.to_string();
-                        if self.scroll_places.len()>=64&&!self.scroll_places.contains_key(&key){
-                            if let Some(first)=self.scroll_places.keys().next().cloned(){self.scroll_places.remove(&first);}
+                        let key = loaded.url.to_string();
+                        if self.scroll_places.len() >= 64 && !self.scroll_places.contains_key(&key)
+                        {
+                            if let Some(first) = self.scroll_places.keys().next().cloned() {
+                                self.scroll_places.remove(&first);
+                            }
                         }
-                        self.scroll_places.insert(key,(self.zoom,painted.scroll_position()));
+                        self.scroll_places
+                            .insert(key, (self.zoom, painted.scroll_position()));
                     }
                 }
-                if loaded.painted.is_none() && loaded.page_source.is_none() {self.zoom=100;}
+                if loaded.painted.is_none() && loaded.page_source.is_none() {
+                    self.zoom = 100;
+                }
             }
         } else {
             if action == action_id("bookmarks") {
@@ -1731,8 +2072,12 @@ impl Browser {
     fn handle_address(&mut self, context: &mut Context, action: ActionId) -> bool {
         if action == action_id("edit-address") && !self.address.is_open() {
             self.browser_menu = false;
-            self.zoom_panel=false;
-            let value=if matches!(self.view,View::Start){String::new()}else{self.displayed_address()};
+            self.zoom_panel = false;
+            let value = if matches!(self.view, View::Start) {
+                String::new()
+            } else {
+                self.displayed_address()
+            };
             self.address.open_with(value);
             self.show(context);
             return true;
@@ -1779,7 +2124,7 @@ impl Browser {
                 true
             }
             None if self.address.is_open() => {
-                if action == action_id("back") || action==ActionId::BACK {
+                if action == action_id("back") || action == ActionId::BACK {
                     self.address.close();
                     self.show(context);
                 }
@@ -1812,14 +2157,35 @@ impl Browser {
     }
 
     fn navigate_screen(&self) -> ScreenBuilder {
-        let marked=self.loaded.as_ref().is_some_and(|l|self.library.contains(&l.url.without_fragment()));
-        ScreenBuilder::new("browser-navigate").top_bar("Navigate")
-            .top_bar_action("return","Done")
-            .text(if self.loaded.as_ref().is_some_and(|l|l.styling_limited){"Styling limited: external styles unavailable or unsupported."}
-                else if self.loaded.as_ref().is_some_and(|l|l.paint_refused){"Reader kept: page paint was incomplete."}
-                else{"Choose a page mode or jump within this page."})
-            .grid(2,false,[("page-view","Page view"),("native-reader","Reader"),("forms","Forms"),("sections","Sections"),("links","Links"),
-                ("mark",if marked{"Unbookmark"}else{"Bookmark"}),("bookmarks","Bookmarks"),("recent","History"),("downloads","Downloads")])
+        let marked = self
+            .loaded
+            .as_ref()
+            .is_some_and(|l| self.library.contains(&l.url.without_fragment()));
+        ScreenBuilder::new("browser-navigate")
+            .top_bar("Navigate")
+            .top_bar_action("return", "Done")
+            .text(if self.loaded.as_ref().is_some_and(|l| l.styling_limited) {
+                "Styling limited: external styles unavailable or unsupported."
+            } else if self.loaded.as_ref().is_some_and(|l| l.paint_refused) {
+                "Reader kept: page paint was incomplete."
+            } else {
+                "Choose a page mode or jump within this page."
+            })
+            .grid(
+                2,
+                false,
+                [
+                    ("page-view", "Page view"),
+                    ("native-reader", "Reader"),
+                    ("forms", "Forms"),
+                    ("sections", "Sections"),
+                    ("links", "Links"),
+                    ("mark", if marked { "Unbookmark" } else { "Bookmark" }),
+                    ("bookmarks", "Bookmarks"),
+                    ("recent", "History"),
+                    ("downloads", "Downloads"),
+                ],
+            )
     }
 
     fn handle_form_return(&mut self, context: &mut Context, action: ActionId) -> bool {
@@ -1853,10 +2219,14 @@ impl Browser {
                 self.save_library(context);
             }
         } else if action == action_id("bookmarks") {
-            if self.pending.is_some()||self.reading.is_some(){self.stop(context);}
+            if self.pending.is_some() || self.reading.is_some() {
+                self.stop(context);
+            }
             self.view = View::Bookmarks(0);
         } else if action == action_id("recent") {
-            if self.pending.is_some()||self.reading.is_some(){self.stop(context);}
+            if self.pending.is_some() || self.reading.is_some() {
+                self.stop(context);
+            }
             self.view = View::Recent(0);
         } else if action == action_id("places-next") || action == action_id("places-previous") {
             let next = action == action_id("places-next");
@@ -1945,22 +2315,32 @@ impl Browser {
         }
         browser_chrome::toolbar(
             screen
-            .divider()
-            .rows([
-                ("bookmarks", "Bookmarks", "Saved for later", Glyph::Bookmark),
-                ("recent", "History", "Pick up where you left off", Glyph::Clock),
-            ])
-            .fill()
-            .divider()
-            .rows([("samples", "Sample pages", "Explore offline", Glyph::Note)]).button("downloads","Downloads"),
+                .divider()
+                .rows([
+                    ("bookmarks", "Bookmarks", "Saved for later", Glyph::Bookmark),
+                    (
+                        "recent",
+                        "History",
+                        "Pick up where you left off",
+                        Glyph::Clock,
+                    ),
+                ])
+                .fill()
+                .divider()
+                .rows([("samples", "Sample pages", "Explore offline", Glyph::Note)])
+                .button("downloads", "Downloads"),
             100,
             false,
         )
     }
 
     fn screen(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
-        let owns=self.address.is_open()||self.form_entry.is_open()||self.zoom_panel||self.browser_menu
-            || (!matches!(self.view,View::Start|View::Page)) || self.history.position()>0;
+        let owns = self.address.is_open()
+            || self.form_entry.is_open()
+            || self.zoom_panel
+            || self.browser_menu
+            || (!matches!(self.view, View::Start | View::Page))
+            || self.history.position() > 0;
         self.browser_screen(metrics).owns_back(owns)
     }
 
@@ -1981,7 +2361,10 @@ impl Browser {
                 ),
             )
             .keyboard(self.address.keyboard(), "Go")
-        } else if matches!(self.view, View::Page|View::Loading(_)|View::Failed(..)|View::Unsupported(..)) {
+        } else if matches!(
+            self.view,
+            View::Page | View::Loading(_) | View::Failed(..) | View::Unsupported(..)
+        ) {
             let builder = builder
                 .top_bar(self.loaded.as_ref().map_or_else(
                     || "Browse".to_owned(),
@@ -1999,24 +2382,41 @@ impl Browser {
                         )
                     },
                 ))
-                .top_bar_glyph("browser-close", "Close browser", Glyph::Close)
-                ;
-            let builder = if matches!(self.view,View::Loading(_)){builder.loading_browser_bar()}else if matches!(self.view,View::Failed(..)|View::Unsupported(..)){builder.recovery_browser_bar()}else{browser_chrome::toolbar(builder, self.zoom, false)};
+                .top_bar_glyph("browser-close", "Close browser", Glyph::Close);
+            let builder = if matches!(self.view, View::Loading(_)) {
+                builder.loading_browser_bar()
+            } else if matches!(self.view, View::Failed(..) | View::Unsupported(..)) {
+                builder.recovery_browser_bar()
+            } else {
+                browser_chrome::toolbar(builder, self.zoom, false)
+            };
             if self.zoom_panel {
-                builder.popover("browser-zoom",|panel|panel
-                    .section(format!("Zoom {}%",self.zoom))
-                    // The track belongs to the stepper above it, so the stepper
-                    // comes first: a track on its own was a no-op and the panel
-                    // showed no sign of where the zoom sat.
-                    .stepper("", "zoom-less", Glyph::Minus, "zoom-more", Glyph::Plus)
-                    .stepper_track(((self.zoom.saturating_sub(75))*100/125).min(100) as u8)
-                    .button("zoom-reset","100%")
-                    .button("zoom-done","Done"))
+                builder.popover("browser-zoom", |panel| {
+                    panel
+                        .section(format!("Zoom {}%", self.zoom))
+                        // The track belongs to the stepper above it, so the stepper
+                        // comes first: a track on its own was a no-op and the panel
+                        // showed no sign of where the zoom sat.
+                        .stepper("", "zoom-less", Glyph::Minus, "zoom-more", Glyph::Plus)
+                        .stepper_track(((self.zoom.saturating_sub(75)) * 100 / 125).min(100) as u8)
+                        .button("zoom-reset", "100%")
+                        .button("zoom-done", "Done")
+                })
             } else if self.browser_menu {
                 builder.popover("browser-more", |menu| {
                     menu.rows([
-                        ("navigate", "Navigate", "Links, forms, sections and page modes", Glyph::Note),
-                        ("forms", "Forms", "Current values; page previews original", Glyph::Terminal),
+                        (
+                            "navigate",
+                            "Navigate",
+                            "Links, forms, sections and page modes",
+                            Glyph::Note,
+                        ),
+                        (
+                            "forms",
+                            "Forms",
+                            "Current values; page previews original",
+                            Glyph::Terminal,
+                        ),
                         ("edit-address", "Keyboard", "", Glyph::Keyboard),
                         ("go-home", "Go Home", "", Glyph::Reader),
                         ("bookmarks", "Favourites", "", Glyph::Bookmark),
@@ -2046,7 +2446,10 @@ impl Browser {
                 &loaded.title,
                 candidate,
                 loaded.page,
-                loaded.paginator.done().then(|| loaded.paginator.pages().len()),
+                loaded
+                    .paginator
+                    .done()
+                    .then(|| loaded.paginator.pages().len()),
                 if loaded.full.is_some() {
                     Some(true)
                 } else {
@@ -2070,7 +2473,9 @@ impl Browser {
     fn displayed_address(&self) -> String {
         if self.address.is_open() {
             address_with_caret(&self.address)
-        } else if let View::Loading(url)|View::Failed(url,_)|View::Unsupported(url,_)=&self.view{
+        } else if let View::Loading(url) | View::Failed(url, _) | View::Unsupported(url, _) =
+            &self.view
+        {
             url.to_string()
         } else {
             self.loaded
@@ -2113,7 +2518,11 @@ impl Browser {
                 let (heading, sentence) = failure.explain();
                 let mut builder = ScreenBuilder::new("browser-failed")
                     .top_bar(url.host())
-                    .field("edit-address",self.displayed_address(),"Search or enter address")
+                    .field(
+                        "edit-address",
+                        self.displayed_address(),
+                        "Search or enter address",
+                    )
                     .heading(heading)
                     .text(sentence)
                     .secondary(url.to_string());
@@ -2132,19 +2541,24 @@ impl Browser {
             (View::Unsupported(url, what), loaded) => {
                 let builder = ScreenBuilder::new("browser-unsupported")
                     .top_bar(url.host())
-                    .field("edit-address",self.displayed_address(),"Search or enter address")
+                    .field(
+                        "edit-address",
+                        self.displayed_address(),
+                        "Search or enter address",
+                    )
                     .heading("Not a web page")
                     .text(format!(
                         "This address leads to {what}. Browse shows web pages and plain text."
                     ))
-                    .secondary(url.to_string()).button("download-file","Download file");
+                    .secondary(url.to_string())
+                    .button("download-file", "Download file");
                 if loaded.is_some() {
                     builder.button("return", "Back to the page")
                 } else {
                     builder
                 }
             }
-            (View::Forms(page),Some(loaded))=>forms::index_screen(loaded,*page,metrics),
+            (View::Forms(page), Some(loaded)) => forms::index_screen(loaded, *page, metrics),
             (View::Form(index, page), Some(loaded)) => {
                 forms::form_screen(loaded, *index, *page, metrics)
             }
@@ -2182,9 +2596,17 @@ impl Browser {
                     &loaded.title,
                     &self.displayed_address(),
                     self.address.is_open().then(|| self.address.keyboard()),
-                    |index|{
-                        let target=loaded.url.join(loaded.painted.as_ref()?.view.links().get(index)?).ok()?;
-                        loaded.document.links.iter().position(|link|link.target==target).map(|i|action_id(&link_action(i)))
+                    |index| {
+                        let target = loaded
+                            .url
+                            .join(loaded.painted.as_ref()?.view.links().get(index)?)
+                            .ok()?;
+                        loaded
+                            .document
+                            .links
+                            .iter()
+                            .position(|link| link.target == target)
+                            .map(|i| action_id(&link_action(i)))
                     },
                 )
             }
@@ -2239,33 +2661,83 @@ impl KoboApp for Browser {
         context.store().load("browser-home");
         context.device().read_identity();
         self.view = View::Start;
-        let mut font=kobo_sdk::ShelfDownload::new("cjk.ttf").at_most(2*1024*1024);font.start(context);self.optional_font=Some(font);
+        let mut font = kobo_sdk::ShelfDownload::new("cjk.ttf").at_most(2 * 1024 * 1024);
+        font.start(context);
+        self.optional_font = Some(font);
         self.show(context);
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
-        if action==action_id("downloads"){self.downloads.list(context);self.show(context);return;}
-        if self.downloads.action(context,action){self.show(context);return;}
-        if action==action_id("download-file") {if let View::Unsupported(url,_) = &self.view{self.downloads.offer(url.clone());self.show(context);}return;}
+        if action == action_id("downloads") {
+            self.downloads.list(context);
+            self.show(context);
+            return;
+        }
+        if self.downloads.action(context, action) {
+            self.show(context);
+            return;
+        }
+        if action == action_id("download-file") {
+            if let View::Unsupported(url, _) = &self.view {
+                self.downloads.offer(url.clone());
+                self.show(context);
+            }
+            return;
+        }
         self.validate_css(context);
         self.refresh_painted_sheets(context);
         // The shell offers its reserved Back only on screens that declare an
         // internal destination. Match the app's named Back after that boundary.
-        if action==ActionId::BACK && self.form_entry.is_open(){
-            self.form_entry.close();self.editing=None;self.show(context);return;
+        if action == ActionId::BACK && self.form_entry.is_open() {
+            self.form_entry.close();
+            self.editing = None;
+            self.show(context);
+            return;
         }
-        let action=if action==ActionId::BACK{action_id("back")}else{action};
-        if ["navigate","links","sections","forms","bookmarks","recent"].into_iter().any(|name|action==action_id(name)){
-            self.browser_menu=false;self.zoom_panel=false;
+        let action = if action == ActionId::BACK {
+            action_id("back")
+        } else {
+            action
+        };
+        if [
+            "navigate",
+            "links",
+            "sections",
+            "forms",
+            "bookmarks",
+            "recent",
+        ]
+        .into_iter()
+        .any(|name| action == action_id(name))
+        {
+            self.browser_menu = false;
+            self.zoom_panel = false;
         }
-        if let Some(value)=action.0.checked_sub(page_mode::SCROLL_BASE.0).filter(|value|*value<=200){
-            if matches!(self.view,View::Page)&&!self.address.is_open()&&!self.browser_menu&&!self.zoom_panel{
-                if let Some(loaded)=self.loaded.as_mut(){if let Some(painted)=loaded.painted.as_mut(){
-                    painted.scroll(value as i32-100);
-                    let key=loaded.url.to_string();let place=(self.zoom,painted.scroll_position());
-                    if self.scroll_places.len()>=64&&!self.scroll_places.contains_key(&key){if let Some(first)=self.scroll_places.keys().next().cloned(){self.scroll_places.remove(&first);}}
-                    self.scroll_places.insert(key,place);self.show(context);
-                }}
+        if let Some(value) = action
+            .0
+            .checked_sub(page_mode::SCROLL_BASE.0)
+            .filter(|value| *value <= 200)
+        {
+            if matches!(self.view, View::Page)
+                && !self.address.is_open()
+                && !self.browser_menu
+                && !self.zoom_panel
+            {
+                if let Some(loaded) = self.loaded.as_mut() {
+                    if let Some(painted) = loaded.painted.as_mut() {
+                        painted.scroll(value as i32 - 100);
+                        let key = loaded.url.to_string();
+                        let place = (self.zoom, painted.scroll_position());
+                        if self.scroll_places.len() >= 64 && !self.scroll_places.contains_key(&key)
+                        {
+                            if let Some(first) = self.scroll_places.keys().next().cloned() {
+                                self.scroll_places.remove(&first);
+                            }
+                        }
+                        self.scroll_places.insert(key, place);
+                        self.show(context);
+                    }
+                }
             }
             return;
         }
@@ -2274,8 +2746,11 @@ impl KoboApp for Browser {
             return;
         }
         if action == action_id("home") {
-            if self.pending.is_some()||self.reading.is_some(){self.stop(context);}
-            self.zoom_panel=false;self.browser_menu=false;
+            if self.pending.is_some() || self.reading.is_some() {
+                self.stop(context);
+            }
+            self.zoom_panel = false;
+            self.browser_menu = false;
             self.view = View::Start;
             self.address.close();
             self.show(context);
@@ -2336,7 +2811,9 @@ impl KoboApp for Browser {
                 self.turn_to(context, to);
             }
         } else if matches!(self.view, View::Loading(_))
-            && (action == action_id("cancel-load") || action == action_id("back") || action==ActionId::BACK)
+            && (action == action_id("cancel-load")
+                || action == action_id("back")
+                || action == ActionId::BACK)
         {
             self.stop(context);
         } else if action == action_id("retry") {
@@ -2365,17 +2842,21 @@ impl KoboApp for Browser {
             self.carry_out(context, go);
             return;
         } else if action == action_id("forward") {
-            if self.pending.is_some()||self.reading.is_some(){self.stop(context);}
-            self.zoom_panel=false;self.browser_menu=false;
+            if self.pending.is_some() || self.reading.is_some() {
+                self.stop(context);
+            }
+            self.zoom_panel = false;
+            self.browser_menu = false;
             self.stepped_from = Some(self.history.position());
             let go = self.history.forward();
             self.carry_out(context, go);
             return;
         } else if action == action_id("navigate") {
-            self.browser_menu=false;self.zoom_panel=false;
+            self.browser_menu = false;
+            self.zoom_panel = false;
             self.view = View::Navigate;
         } else if action == action_id("forms") {
-            self.view=View::Forms(0);
+            self.view = View::Forms(0);
         } else if action == action_id("links") {
             self.view = View::Links(0);
         } else if action == action_id("sections") {
@@ -2423,7 +2904,10 @@ impl KoboApp for Browser {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
-        if self.downloads.task(context,task,&outcome){self.show(context);return;}
+        if self.downloads.task(context, task, &outcome) {
+            self.show(context);
+            return;
+        }
         self.validate_css(context);
         self.refresh_painted_sheets(context);
         self.sheets.pump(context);
@@ -2532,19 +3016,32 @@ impl KoboApp for Browser {
     }
 
     fn on_shelf(&mut self, context: &mut Context, name: &str, result: StoreResult) {
-        if name=="cjk.ttf" {if let Some(font)=&mut self.optional_font{match font.advance(context,&result){
-            kobo_sdk::ShelfProgress::Done=>{let bytes=self.optional_font.take().unwrap().take();page_view::install_optional_font(bytes);},
-            kobo_sdk::ShelfProgress::Failed(_)=>self.optional_font=None,
-            _=>{}
-        }}return;}
-        if self.downloads.shelf(context,name,&result){self.show(context);return;}
+        if name == "cjk.ttf" {
+            if let Some(font) = &mut self.optional_font {
+                match font.advance(context, &result) {
+                    kobo_sdk::ShelfProgress::Done => {
+                        let bytes = self.optional_font.take().unwrap().take();
+                        page_view::install_optional_font(bytes);
+                    }
+                    kobo_sdk::ShelfProgress::Failed(_) => self.optional_font = None,
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if self.downloads.shelf(context, name, &result) {
+            self.show(context);
+            return;
+        }
         self.stored(context, Some(name), &result);
     }
 
     fn on_store(&mut self, context: &mut Context, result: StoreResult) {
         self.downloads.hear_list(&result);
         self.stored(context, None, &result);
-        if self.downloads.visible{self.show(context);}
+        if self.downloads.visible {
+            self.show(context);
+        }
     }
 
     fn on_background(&mut self, _context: &mut Context) {
@@ -2564,17 +3061,31 @@ impl KoboApp for Browser {
     }
 
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
-        if self.downloads.visible {self.on_action(context,action_id(if forward {kobo_read::action::FORWARD}else{kobo_read::action::BACK}));return;}
+        if self.downloads.visible {
+            self.on_action(
+                context,
+                action_id(if forward {
+                    kobo_read::action::FORWARD
+                } else {
+                    kobo_read::action::BACK
+                }),
+            );
+            return;
+        }
         self.validate_css(context);
         self.refresh_painted_sheets(context);
-        if self.address.is_open() || self.form_entry.is_open() || self.zoom_panel || self.browser_menu {
+        if self.address.is_open()
+            || self.form_entry.is_open()
+            || self.zoom_panel
+            || self.browser_menu
+        {
             return;
         }
         let name = match (&self.view, forward) {
             (View::Links(_), true) => "links-next",
             (View::Links(_), false) => "links-previous",
-            (View::Forms(_), true)=>"forms-next",
-            (View::Forms(_), false)=>"forms-previous",
+            (View::Forms(_), true) => "forms-next",
+            (View::Forms(_), false) => "forms-previous",
             (View::Form(_, _), true) => "form-next",
             (View::Form(_, _), false) => "form-previous",
             (View::Options(_, _, _), true) => "option-next",
@@ -2807,11 +3318,11 @@ mod css_stage_tests;
 #[cfg(all(test, debug_assertions))]
 mod fixture_tests;
 #[cfg(test)]
+mod image_supply_tests;
+#[cfg(test)]
 mod image_tests;
 #[cfg(test)]
 mod sheet_supply_tests;
-#[cfg(test)]
-mod image_supply_tests;
 
 /// Pages `document`, with the saved-copy note first when there is one.
 /// Returns the paginator and how many pieces come before the document's own.

@@ -389,20 +389,39 @@ fn an_eligible_page_without_links_has_no_supply_and_no_traffic() {
 }
 
 #[test]
-fn explicit_budget_rejects_aggregate_bytes_and_cancels_pending_work(){
- let runner=rig(true);let mut c=runner.context();let mut supply=crate::sheet_supply::SheetSupply::default();
- let budget=kobo_web_document::SupplyBudget{max_linked_sheets:16,max_sheet_bytes:8,max_aggregate_bytes:10};
- supply.begin_with_budget(&mut c,&census(&page(TWO)),budget);
- let tasks=spawned(&c.take_commands());assert_eq!(tasks.len(),2);
- assert!(supply.on_task(&mut c,tasks[0].0,&TaskOutcome::Completed(vec![b'a';6])));
- assert!(supply.on_task(&mut c,tasks[1].0,&TaskOutcome::Completed(vec![b'b';6])));
- assert_eq!(supply.outcome(),Some(&Outcome::Failed(Why::AggregateTooLarge)));
+fn explicit_budget_rejects_aggregate_bytes_and_cancels_pending_work() {
+    let runner = rig(true);
+    let mut c = runner.context();
+    let mut supply = crate::sheet_supply::SheetSupply::default();
+    let budget = kobo_web_document::SupplyBudget {
+        max_linked_sheets: 16,
+        max_sheet_bytes: 8,
+        max_aggregate_bytes: 10,
+    };
+    supply.begin_with_budget(&mut c, &census(&page(TWO)), budget);
+    let tasks = spawned(&c.take_commands());
+    assert_eq!(tasks.len(), 2);
+    assert!(supply.on_task(&mut c, tasks[0].0, &TaskOutcome::Completed(vec![b'a'; 6])));
+    assert!(supply.on_task(&mut c, tasks[1].0, &TaskOutcome::Completed(vec![b'b'; 6])));
+    assert_eq!(
+        supply.outcome(),
+        Some(&Outcome::Failed(Why::AggregateTooLarge))
+    );
 }
 
 #[test]
-fn explicit_budget_refuses_seventeenth_sheet_before_traffic(){
- let runner=rig(true);let mut c=runner.context();let mut supply=crate::sheet_supply::SheetSupply::default();
- let links=(0..17).map(|i|format!("<link rel=stylesheet href=/{i}.css>")).collect::<String>();
- supply.begin_with_budget(&mut c,&census(&page(&links)),crate::page_mode::SHEET_BUDGET);
- assert!(spawned(&c.take_commands()).is_empty());assert_eq!(supply.outcome(),Some(&Outcome::Failed(Why::TooManyLinks)));
+fn explicit_budget_refuses_seventeenth_sheet_before_traffic() {
+    let runner = rig(true);
+    let mut c = runner.context();
+    let mut supply = crate::sheet_supply::SheetSupply::default();
+    let links = (0..17)
+        .map(|i| format!("<link rel=stylesheet href=/{i}.css>"))
+        .collect::<String>();
+    supply.begin_with_budget(
+        &mut c,
+        &census(&page(&links)),
+        crate::page_mode::SHEET_BUDGET,
+    );
+    assert!(spawned(&c.take_commands()).is_empty());
+    assert_eq!(supply.outcome(), Some(&Outcome::Failed(Why::TooManyLinks)));
 }

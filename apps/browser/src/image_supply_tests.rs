@@ -542,9 +542,15 @@ fn unrelated_task_completion_starts_waiting_image_supply() {
 #[test]
 fn automatic_colour_page_starts_one_image_get_without_native_prefetch() {
     kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("fonts");
-    let mut runner = AppRunner::with_metrics(Browser::default(), DisplayMetrics {
-        width: 930, height: 1236, pixels_per_inch: 300, text_scale: TextScale::Default,
-    });
+    let mut runner = AppRunner::with_metrics(
+        Browser::default(),
+        DisplayMetrics {
+            width: 930,
+            height: 1236,
+            pixels_per_inch: 300,
+            text_scale: TextScale::Default,
+        },
+    );
     runner.start();
     runner.app_mut().pictures.set_colour(true);
     runner.app_mut().view = View::Page;
@@ -553,26 +559,41 @@ fn automatic_colour_page_starts_one_image_get_without_native_prefetch() {
     runner.app_mut().show_document(&mut context, &url,
         b"<!doctype html><title>One picture</title><link rel='stylesheet' href='/sheet.css'><h1>External image journey</h1><p>Readable before delayed styles.</p><img src=/p.png width=200 height=100 alt=Photo><img src=/unused.svg alt=SVG><a href=/next>Next page</a>");
     let mut commands = context.take_commands();
-    let sheets: Vec<_> = spawned(&commands).into_iter().filter(|(_, work)| {
-        matches!(work, Task::Fetch { url, .. } if url.ends_with("/sheet.css"))
-    }).collect();
+    let sheets: Vec<_> = spawned(&commands)
+        .into_iter()
+        .filter(|(_, work)| matches!(work, Task::Fetch { url, .. } if url.ends_with("/sheet.css")))
+        .collect();
     assert_eq!(sheets.len(), 1);
     for (task, _) in sheets {
-        runner.app_mut().on_task(&mut context, task, TaskOutcome::Completed(b"p{color:blue}".to_vec()));
+        runner.app_mut().on_task(
+            &mut context,
+            task,
+            TaskOutcome::Completed(b"p{color:blue}".to_vec()),
+        );
         commands.extend(context.take_commands());
     }
     assert!(runner.app().loaded.as_ref().unwrap().painted.is_some());
     let fetched: Vec<_> = spawned(&commands).into_iter()
         .filter(|(_, work)| matches!(work, Task::Fetch { url, .. } if url == "https://img.example.test/p.png")).collect();
-    assert_eq!(fetched.len(), 1, "only the painted-page supply should request this image");
+    assert_eq!(
+        fetched.len(),
+        1,
+        "only the painted-page supply should request this image"
+    );
 }
 
 #[test]
 fn switching_automatic_page_to_native_reader_starts_visible_picture_work() {
     kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("fonts");
-    let mut runner = AppRunner::with_metrics(Browser::default(), DisplayMetrics {
-        width: 930, height: 1236, pixels_per_inch: 300, text_scale: TextScale::Default,
-    });
+    let mut runner = AppRunner::with_metrics(
+        Browser::default(),
+        DisplayMetrics {
+            width: 930,
+            height: 1236,
+            pixels_per_inch: 300,
+            text_scale: TextScale::Default,
+        },
+    );
     runner.start();
     runner.app_mut().pictures.set_colour(true);
     runner.app_mut().view = View::Page;
@@ -584,15 +605,24 @@ fn switching_automatic_page_to_native_reader_starts_visible_picture_work() {
     assert_eq!(runner.app().pictures.state(0), None);
     runner.action(action_id("native-reader"));
     assert!(runner.app().loaded.as_ref().unwrap().painted.is_none());
-    assert!(runner.app().pictures.state(0).is_some(), "native Reader must request its visible image");
+    assert!(
+        runner.app().pictures.state(0).is_some(),
+        "native Reader must request its visible image"
+    );
 }
 
 #[test]
 fn automatic_page_sheet_failure_keeps_native_picture_fallback() {
     kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("fonts");
-    let mut runner = AppRunner::with_metrics(Browser::default(), DisplayMetrics {
-        width: 930, height: 1236, pixels_per_inch: 300, text_scale: TextScale::Default,
-    });
+    let mut runner = AppRunner::with_metrics(
+        Browser::default(),
+        DisplayMetrics {
+            width: 930,
+            height: 1236,
+            pixels_per_inch: 300,
+            text_scale: TextScale::Default,
+        },
+    );
     runner.start();
     runner.app_mut().pictures.set_colour(true);
     runner.app_mut().view = View::Page;
@@ -601,11 +631,26 @@ fn automatic_page_sheet_failure_keeps_native_picture_fallback() {
     runner.app_mut().show_document(&mut context, &url,
         b"<!doctype html><title>Fallback</title><link rel=stylesheet href=/bad.css><p>Before</p><img src=/native.png width=200 height=100 alt=Picture><p>After</p>");
     let tasks = spawned(&context.take_commands());
-    let sheet = tasks.iter().find(|(_, work)| matches!(work, Task::Fetch {url,..} if url.ends_with("/bad.css"))).unwrap().0;
-    assert_eq!(runner.app().pictures.state(0), None, "no native prefetch while Page waits for CSS");
-    runner.app_mut().on_task(&mut context, sheet, TaskOutcome::Failed(kobo_sdk::TaskError::NotFound));
+    let sheet = tasks
+        .iter()
+        .find(|(_, work)| matches!(work, Task::Fetch {url,..} if url.ends_with("/bad.css")))
+        .unwrap()
+        .0;
+    assert_eq!(
+        runner.app().pictures.state(0),
+        None,
+        "no native prefetch while Page waits for CSS"
+    );
+    runner.app_mut().on_task(
+        &mut context,
+        sheet,
+        TaskOutcome::Failed(kobo_sdk::TaskError::NotFound),
+    );
     assert!(runner.app().loaded.as_ref().unwrap().painted.is_none());
-    assert!(runner.app().pictures.state(0).is_some(), "failed CSS must leave native image work available");
+    assert!(
+        runner.app().pictures.state(0).is_some(),
+        "failed CSS must leave native image work available"
+    );
 }
 
 #[test]
@@ -615,16 +660,46 @@ fn audit_local_realpage_painter_census() {
     let bytes = std::fs::read(file).unwrap();
     let face = crate::page_view::PageFontAdapter::bundled().unwrap();
     let mono = crate::page_view::PageFontAdapter::monospace().unwrap();
-    let sheets: Vec<Vec<u8>> = std::env::var("KOBO_AUDIT_SHEETS").ok().map(|dir| {
-        (0..2).map(|i| std::fs::read(format!("{dir}/sheet-{i}.css")).unwrap()).collect()
-    }).unwrap_or_default();
+    let sheets: Vec<Vec<u8>> = std::env::var("KOBO_AUDIT_SHEETS")
+        .ok()
+        .map(|dir| {
+            (0..2)
+                .map(|i| std::fs::read(format!("{dir}/sheet-{i}.css")).unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
     let ((normal, _), _, _) = kobo_web_document::basic_page::normalize_for_basic_full(&bytes, 800);
-    let filtered: Vec<_> = sheets.iter().map(|s| kobo_web_document::basic_page::prefilter_linked_sheet_for_basic(&normal, s, 800).0).collect();
-    let tree = kobo_web_document::parse_basic_style_tree(&normal, &filtered, &kobo_web_document::Limits::DEFAULT, kobo_web_document::MediaContext::new(430).map(kobo_web_document::MediaContext::with_light_scheme), crate::page_mode::SHEET_BUDGET, None);
+    let filtered: Vec<_> = sheets
+        .iter()
+        .map(|s| kobo_web_document::basic_page::prefilter_linked_sheet_for_basic(&normal, s, 800).0)
+        .collect();
+    let tree = kobo_web_document::parse_basic_style_tree(
+        &normal,
+        &filtered,
+        &kobo_web_document::Limits::DEFAULT,
+        kobo_web_document::MediaContext::new(430)
+            .map(kobo_web_document::MediaContext::with_light_scheme),
+        crate::page_mode::SHEET_BUDGET,
+        None,
+    );
     eprintln!("style diagnostics {:?}", tree.diagnostics);
-    let view = crate::page_view::PageView::paint_with_resources(&bytes, &sheets, &External::new(), 430, 500, 2, &face, &face, &mono);
+    let view = crate::page_view::PageView::paint_with_resources(
+        &bytes,
+        &sheets,
+        &External::new(),
+        430,
+        500,
+        2,
+        &face,
+        &face,
+        &mono,
+    );
     match view {
-        Ok(view) => eprintln!("audit stats {:?} fallback={}", view.stats(), view.falls_back_to_reader()),
+        Ok(view) => eprintln!(
+            "audit stats {:?} fallback={}",
+            view.stats(),
+            view.falls_back_to_reader()
+        ),
         Err(error) => eprintln!("audit error {error:?}"),
     }
 }

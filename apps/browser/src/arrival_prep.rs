@@ -166,7 +166,9 @@ pub(crate) fn prepare_real_frame_consumed(
     consumed: Option<(usize, usize)>,
     drops: &Rc<RefCell<Vec<u64>>>,
 ) -> PrepOutcome {
-    let source = admission.source().map(super::css_stage::ArrivalSource::as_slice);
+    let source = admission
+        .source()
+        .map(super::css_stage::ArrivalSource::as_slice);
     let binding = match (source, consumed) {
         (Some(s), Some(c)) if !s.is_empty() && (s.as_ptr() as usize, s.len()) == c => {
             Binding::SameBufferAsDocumentParse

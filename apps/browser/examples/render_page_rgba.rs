@@ -145,11 +145,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Command::Fill { rect, .. } if below(rect.y) => {}
             Command::BgImage { area, .. } if below(area.y) => {}
             Command::GlyphRun { bounds, .. } if below(bounds.y) => {}
-            Command::Fill { rect, color, source } => list.fill(rect, color, source).map_err(|e| format!("{e:?}"))?,
-            Command::BgImage { area, spec, source } => list.bg_image(area, spec, source).map_err(|e| format!("{e:?}"))?,
-            Command::GlyphRun { bounds, layout, coverage, color, source } => {
-                list.glyph_run(bounds, layout, coverage, color, source).map_err(|e| format!("{e:?}"))?
-            }
+            Command::Fill {
+                rect,
+                color,
+                source,
+            } => list
+                .fill(rect, color, source)
+                .map_err(|e| format!("{e:?}"))?,
+            Command::BgImage { area, spec, source } => list
+                .bg_image(area, spec, source)
+                .map_err(|e| format!("{e:?}"))?,
+            Command::GlyphRun {
+                bounds,
+                layout,
+                coverage,
+                color,
+                source,
+            } => list
+                .glyph_run(bounds, layout, coverage, color, source)
+                .map_err(|e| format!("{e:?}"))?,
             Command::PushClip(r) => list.push_clip(r).map_err(|e| format!("{e:?}"))?,
             Command::PopClip => list.pop_clip().map_err(|e| format!("{e:?}"))?,
         }

@@ -884,7 +884,7 @@ impl Store {
                 StoreResult::Forgotten { key }
             }
             R::List => StoreResult::Keys(self.keys.keys().cloned().collect()),
-                        R::ShelfWrite { .. } if self.full => StoreResult::Denied(StoreError::NoRoom),
+            R::ShelfWrite { .. } if self.full => StoreResult::Denied(StoreError::NoRoom),
             R::ShelfWrite {
                 name,
                 offset,
@@ -1649,10 +1649,13 @@ fn save_painted_journey_frame(
     };
     let metrics = kobo_ui::CLARA_BW_METRICS;
     let screen = runner.app().screen(&metrics).build();
-    let room =
-        kobo_web_layout::picture_box(&screen, &metrics, handle).expect("picture room");
+    let room = kobo_web_layout::picture_box(&screen, &metrics, handle).expect("picture room");
     if handle == page_mode::HANDLE {
-        assert_eq!(room, (width, height), "Page raster must not be resized by UI");
+        assert_eq!(
+            room,
+            (width, height),
+            "Page raster must not be resized by UI"
+        );
     }
     let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
     kobo_ui::render_all(
@@ -1680,12 +1683,12 @@ fn painted_forms_offer_native_controls_without_discarding_authored_page() {
     assert!(!loaded.paint_refused);
     runner.action(action_id("navigate"));
     runner.action(action_id("forms"));
-    assert_eq!(runner.app().view,View::Forms(0));
+    assert_eq!(runner.app().view, View::Forms(0));
     runner.action(action_id("form-0"));
     assert_eq!(runner.app().view, View::Form(0, 0));
     runner.action(ActionId::BACK);
     assert!(runner.app().loaded.as_ref().unwrap().painted.is_some());
-    assert_eq!(runner.app().view,View::Page);
+    assert_eq!(runner.app().view, View::Page);
 
     let mut context = runner.context();
     runner.app_mut().show_document(&mut context, &Url::parse("https://journey.invalid/refuse").unwrap(),
@@ -1989,24 +1992,25 @@ fn address_cursor_inserts_and_deletes_in_the_middle_without_navigating() {
     runner.action(action_id("kb.backspace"));
     expected.remove(4);
     assert_eq!(runner.app().address.text(), expected);
-    assert_eq!(runner.app().loaded.as_ref().unwrap().url.to_string(), SAMPLES);
+    assert_eq!(
+        runner.app().loaded.as_ref().unwrap().url.to_string(),
+        SAMPLES
+    );
     runner.action(action_id("kb.cancel"));
     assert!(!runner.app().address.is_open());
 }
 
-
 #[test]
 fn native_keyboard_measurement_includes_visible_page_footer() {
-    for scale in [TextScale::Default,TextScale::Large,TextScale::ExtraLarge] {
+    for scale in [TextScale::Default, TextScale::Large, TextScale::ExtraLarge] {
         let mut runner = runner(scale);
         runner.action(action_id("edit-address"));
         let metrics = runner.context().metrics();
         let screen = runner.app().screen(&metrics).build();
-        assert!(kobo_web_layout::fits(&screen,&metrics),"{scale:?}");
+        assert!(kobo_web_layout::fits(&screen, &metrics), "{scale:?}");
         assert!(!runner.app().keyboard_pieces(&metrics).is_empty());
     }
 }
-
 
 #[test]
 fn explicit_get_submitter_uses_only_the_chosen_button_value() {
@@ -2040,7 +2044,6 @@ fn offscreen_submitter_cannot_submit_and_post_choice_still_never_sends() {
     assert!(runner.app().pending.is_none());
 }
 
-
 #[test]
 fn colour_arrivals_default_to_rgb_page_but_bw_and_forms_keep_reader() {
     for colour in [false, true] {
@@ -2061,7 +2064,6 @@ fn colour_arrivals_default_to_rgb_page_but_bw_and_forms_keep_reader() {
         assert!(runner.app().loaded.as_ref().unwrap().painted.is_none());
     }
 }
-
 
 #[test]
 fn late_colour_identity_republishes_an_already_visible_rgb_page() {
@@ -2103,18 +2105,33 @@ fn late_colour_identity_reloads_native_grey_images_as_rgb() {
     let first = fetches(&commands)[0].0;
     let png = kobo_image::encode_png_rgb(2, 1, &[255, 0, 0, 0, 128, 255]).unwrap();
     let commands = runner.task_outcome(first, TaskOutcome::Completed(png.clone()));
-    assert!(commands.iter().any(|c|matches!(c,kobo_sdk::Command::PutPicture{format:kobo_sdk::PictureFormat::Grey,..})));
+    assert!(commands.iter().any(|c| matches!(
+        c,
+        kobo_sdk::Command::PutPicture {
+            format: kobo_sdk::PictureFormat::Grey,
+            ..
+        }
+    )));
     let mut context = runner.context();
-    runner.app_mut().on_device_result(&mut context,kobo_sdk::DeviceRequest::ReadIdentity,
+    runner.app_mut().on_device_result(
+        &mut context,
+        kobo_sdk::DeviceRequest::ReadIdentity,
         kobo_sdk::DeviceResult::Identity(kobo_sdk::DeviceIdentity {
             profile_id: "SIMULATOR:clara-colour-393".into(),
             ..kobo_sdk::DeviceIdentity::default()
-        }));
+        }),
+    );
     let commands = context.take_commands();
-    assert!(commands.iter().any(|c|matches!(c,kobo_sdk::Command::DropPicture(handle) if *handle==picture_handle(0))));
+    assert!(commands
+        .iter()
+        .any(|c| matches!(c,kobo_sdk::Command::DropPicture(handle) if *handle==picture_handle(0))));
     let requested = fetches(&commands);
-    assert_eq!(requested.len(),1,"native grey image must be requested in confirmed colour format");
-    let commands=runner.task_outcome(requested[0].0,TaskOutcome::Completed(png));
+    assert_eq!(
+        requested.len(),
+        1,
+        "native grey image must be requested in confirmed colour format"
+    );
+    let commands = runner.task_outcome(requested[0].0, TaskOutcome::Completed(png));
     assert!(commands.iter().any(|c|matches!(c,kobo_sdk::Command::PutPicture{format:kobo_sdk::PictureFormat::Rgb,pixels,..} if pixels.chunks_exact(3).any(|p|p[0]!=p[1]||p[1]!=p[2]))));
     assert!(runner.app().loaded.as_ref().unwrap().painted.is_none());
     save_painted_journey_frame(&runner, &commands, "late-native-rgb");
@@ -2130,19 +2147,30 @@ fn colour_identity_change_cancels_pending_native_images_once() {
         ..kobo_sdk::DeviceIdentity::default()
     };
     let mut context = runner.context();
-    runner.app_mut().on_device_result(&mut context,kobo_sdk::DeviceRequest::ReadIdentity,
-        kobo_sdk::DeviceResult::Identity(identity.clone()));
+    runner.app_mut().on_device_result(
+        &mut context,
+        kobo_sdk::DeviceRequest::ReadIdentity,
+        kobo_sdk::DeviceResult::Identity(identity.clone()),
+    );
     let commands = context.take_commands();
-    assert!(commands.iter().any(|c|matches!(c,kobo_sdk::Command::Cancel(task) if *task==old_task)));
+    assert!(commands
+        .iter()
+        .any(|c| matches!(c,kobo_sdk::Command::Cancel(task) if *task==old_task)));
     let tasks = fetches(&commands);
-    assert_eq!(tasks.len(),1);
-    assert_ne!(tasks[0].0,old_task);
-    let stale=runner.task_outcome(old_task,TaskOutcome::Completed(a_png(2,1)));
+    assert_eq!(tasks.len(), 1);
+    assert_ne!(tasks[0].0, old_task);
+    let stale = runner.task_outcome(old_task, TaskOutcome::Completed(a_png(2, 1)));
     assert!(put_pictures(&stale).is_empty());
     let mut context = runner.context();
-    runner.app_mut().on_device_result(&mut context,kobo_sdk::DeviceRequest::ReadIdentity,
-        kobo_sdk::DeviceResult::Identity(identity));
-    assert!(fetches(&context.take_commands()).is_empty(),"same identity must not refetch");
+    runner.app_mut().on_device_result(
+        &mut context,
+        kobo_sdk::DeviceRequest::ReadIdentity,
+        kobo_sdk::DeviceResult::Identity(identity),
+    );
+    assert!(
+        fetches(&context.take_commands()).is_empty(),
+        "same identity must not refetch"
+    );
 }
 
 #[test]
@@ -2151,717 +2179,1639 @@ fn late_colour_identity_ignores_pending_grey_shelf_completion() {
     let mut runner = runner_with(&mut store);
     let commands = open_web_page(&mut runner, PLATE);
     let commands = store.pump(&mut runner, commands);
-    let png = kobo_image::encode_png_rgb(2, 1, &[255,0,0,0,128,255]).unwrap();
-    let commands = runner.task_outcome(fetches(&commands)[0].0, TaskOutcome::Completed(png.clone()));
+    let png = kobo_image::encode_png_rgb(2, 1, &[255, 0, 0, 0, 128, 255]).unwrap();
+    let commands =
+        runner.task_outcome(fetches(&commands)[0].0, TaskOutcome::Completed(png.clone()));
     store.pump(&mut runner, commands);
     let commands = runner.action(action_id("back"));
     store.pump(&mut runner, commands);
     let commands = open_web_page(&mut runner, PLATE);
-    assert_eq!(runner.app().pictures.state(0),Some(pictures::State::Reading));
-    let shelf = commands.into_iter().find_map(|c|match c {
-        kobo_sdk::Command::Store(request @ kobo_sdk::StoreRequest::ShelfRead{..})=>Some(request),
-        _=>None
-    }).expect("grey shelf read started");
+    assert_eq!(
+        runner.app().pictures.state(0),
+        Some(pictures::State::Reading)
+    );
+    let shelf = commands
+        .into_iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::Store(request @ kobo_sdk::StoreRequest::ShelfRead { .. }) => {
+                Some(request)
+            }
+            _ => None,
+        })
+        .expect("grey shelf read started");
     let stale = store.answer(shelf);
     let mut context = runner.context();
-    runner.app_mut().on_device_result(&mut context,kobo_sdk::DeviceRequest::ReadIdentity,
+    runner.app_mut().on_device_result(
+        &mut context,
+        kobo_sdk::DeviceRequest::ReadIdentity,
         kobo_sdk::DeviceResult::Identity(kobo_sdk::DeviceIdentity {
-            profile_id:"SIMULATOR:clara-colour-393".into(),
+            profile_id: "SIMULATOR:clara-colour-393".into(),
             ..kobo_sdk::DeviceIdentity::default()
-        }));
+        }),
+    );
     let changed = context.take_commands();
     let wanted = fetches(&changed);
-    assert_eq!(wanted.len(),1,"grey shelf cannot satisfy a Colour request");
+    assert_eq!(
+        wanted.len(),
+        1,
+        "grey shelf cannot satisfy a Colour request"
+    );
     let stale_commands = runner.store_result(stale);
-    assert!(put_pictures(&stale_commands).is_empty(),"stale grey shelf answer must not publish");
-    assert_eq!(runner.app().pictures.state(0),Some(pictures::State::Fetching(wanted[0].0)));
-    let shown = runner.task_outcome(wanted[0].0,TaskOutcome::Completed(png));
-    let shown = store.pump(&mut runner,shown);
-    assert!(shown.iter().any(|c|matches!(c,kobo_sdk::Command::PutPicture{format:kobo_sdk::PictureFormat::Rgb,..})));
-    let index=runner.app().saved.index().unwrap();
-    assert!(index.entries().iter().any(|entry|entry.url.starts_with("picture:rgb:")));
-    assert!(index.entries().iter().any(|entry|entry.url.starts_with("picture:grey:")));
+    assert!(
+        put_pictures(&stale_commands).is_empty(),
+        "stale grey shelf answer must not publish"
+    );
+    assert_eq!(
+        runner.app().pictures.state(0),
+        Some(pictures::State::Fetching(wanted[0].0))
+    );
+    let shown = runner.task_outcome(wanted[0].0, TaskOutcome::Completed(png));
+    let shown = store.pump(&mut runner, shown);
+    assert!(shown.iter().any(|c| matches!(
+        c,
+        kobo_sdk::Command::PutPicture {
+            format: kobo_sdk::PictureFormat::Rgb,
+            ..
+        }
+    )));
+    let index = runner.app().saved.index().unwrap();
+    assert!(index
+        .entries()
+        .iter()
+        .any(|entry| entry.url.starts_with("picture:rgb:")));
+    assert!(index
+        .entries()
+        .iter()
+        .any(|entry| entry.url.starts_with("picture:grey:")));
 }
 
 #[test]
 fn colour_identity_switch_prefers_existing_rgb_shelf_over_grey() {
     let mut store = Store::default();
     let mut runner = runner_with(&mut store);
-    let commands = open_web_page(&mut runner,PLATE);
-    let commands = store.pump(&mut runner,commands);
-    let png=kobo_image::encode_png_rgb(2,1,&[255,0,0,0,128,255]).unwrap();
-    let shown=runner.task_outcome(fetches(&commands)[0].0,TaskOutcome::Completed(png.clone()));
-    store.pump(&mut runner,shown);
-    let grey_key=runner.app().saved.index().unwrap().entries().iter()
-        .find(|entry|entry.url.starts_with("picture:grey:")).unwrap().url.clone();
-    let rgb_key=grey_key.replacen("picture:grey:","picture:rgb:",1);
-    let prepared=pictures::prepare_for(&png,400,300,true).unwrap();
-    let mut context=runner.context();
-    runner.app_mut().saved.keep(&mut context,&rgb_key,&pictures::pack(&prepared));
-    let commands=context.take_commands();
-    store.pump(&mut runner,commands);
-    let back=runner.action(action_id("back"));
-    store.pump(&mut runner,back);
-    let commands=open_web_page(&mut runner,PLATE);
-    let stale_request=commands.into_iter().find_map(|c|match c {
-        kobo_sdk::Command::Store(request @ kobo_sdk::StoreRequest::ShelfRead{..})=>Some(request),_=>None
-    }).unwrap();
-    let stale=store.answer(stale_request);
-    let mut context=runner.context();
-    runner.app_mut().on_device_result(&mut context,kobo_sdk::DeviceRequest::ReadIdentity,
+    let commands = open_web_page(&mut runner, PLATE);
+    let commands = store.pump(&mut runner, commands);
+    let png = kobo_image::encode_png_rgb(2, 1, &[255, 0, 0, 0, 128, 255]).unwrap();
+    let shown = runner.task_outcome(fetches(&commands)[0].0, TaskOutcome::Completed(png.clone()));
+    store.pump(&mut runner, shown);
+    let grey_key = runner
+        .app()
+        .saved
+        .index()
+        .unwrap()
+        .entries()
+        .iter()
+        .find(|entry| entry.url.starts_with("picture:grey:"))
+        .unwrap()
+        .url
+        .clone();
+    let rgb_key = grey_key.replacen("picture:grey:", "picture:rgb:", 1);
+    let prepared = pictures::prepare_for(&png, 400, 300, true).unwrap();
+    let mut context = runner.context();
+    runner
+        .app_mut()
+        .saved
+        .keep(&mut context, &rgb_key, &pictures::pack(&prepared));
+    let commands = context.take_commands();
+    store.pump(&mut runner, commands);
+    let back = runner.action(action_id("back"));
+    store.pump(&mut runner, back);
+    let commands = open_web_page(&mut runner, PLATE);
+    let stale_request = commands
+        .into_iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::Store(request @ kobo_sdk::StoreRequest::ShelfRead { .. }) => {
+                Some(request)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let stale = store.answer(stale_request);
+    let mut context = runner.context();
+    runner.app_mut().on_device_result(
+        &mut context,
+        kobo_sdk::DeviceRequest::ReadIdentity,
         kobo_sdk::DeviceResult::Identity(kobo_sdk::DeviceIdentity {
-            profile_id:"SIMULATOR:clara-colour-393".into(),
+            profile_id: "SIMULATOR:clara-colour-393".into(),
             ..kobo_sdk::DeviceIdentity::default()
-        }));
-    let changed=context.take_commands();
-    assert!(fetches(&changed).is_empty(),"RGB cache avoids network");
-    assert_eq!(runner.app().pictures.state(0),Some(pictures::State::Reading));
+        }),
+    );
+    let changed = context.take_commands();
+    assert!(fetches(&changed).is_empty(), "RGB cache avoids network");
+    assert_eq!(
+        runner.app().pictures.state(0),
+        Some(pictures::State::Reading)
+    );
     assert!(put_pictures(&runner.store_result(stale)).is_empty());
-    let changed=store.pump(&mut runner,changed);
-    assert!(changed.iter().any(|c|matches!(c,kobo_sdk::Command::PutPicture{format:kobo_sdk::PictureFormat::Rgb,..})));
-    assert_eq!(runner.app().pictures.state(0),Some(pictures::State::Shown));
+    let changed = store.pump(&mut runner, changed);
+    assert!(changed.iter().any(|c| matches!(
+        c,
+        kobo_sdk::Command::PutPicture {
+            format: kobo_sdk::PictureFormat::Rgb,
+            ..
+        }
+    )));
+    assert_eq!(runner.app().pictures.state(0), Some(pictures::State::Shown));
 }
 
 #[test]
 fn native_rgb_spans_render_with_installed_typefaces() {
-    let _runner=runner(TextScale::Default);
-    let screen=kobo_ui::Screen::new(81,vec![kobo_ui::Node::RichText {
-        id:kobo_ui::NodeId(1),text:"Native colour text".into(),
-        spans:vec![kobo_ui::RichTextSpan{start:0,end:18,presentation:kobo_ui::TextPresentation {
-            foreground:Some([201,37,63]),background:Some([225,240,250]),
-            strong:true,emphasis:true,underline:true,..Default::default()
-        }}],links:Vec::new(),presentation:Default::default(),selection:None,formulae:Vec::new(),
-    }]);
-    let metrics=kobo_ui::CLARA_BW_METRICS;
-    let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-    kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some([201,37,63])));
-    assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some([225,240,250])));
+    let _runner = runner(TextScale::Default);
+    let screen = kobo_ui::Screen::new(
+        81,
+        vec![kobo_ui::Node::RichText {
+            id: kobo_ui::NodeId(1),
+            text: "Native colour text".into(),
+            spans: vec![kobo_ui::RichTextSpan {
+                start: 0,
+                end: 18,
+                presentation: kobo_ui::TextPresentation {
+                    foreground: Some([201, 37, 63]),
+                    background: Some([225, 240, 250]),
+                    strong: true,
+                    emphasis: true,
+                    underline: true,
+                    ..Default::default()
+                },
+            }],
+            links: Vec::new(),
+            presentation: Default::default(),
+            selection: None,
+            formulae: Vec::new(),
+        }],
+    );
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some([201, 37, 63])));
+    assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some([225, 240, 250])));
     if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
         use std::io::Write;
-        let mut file=std::fs::File::create("/tmp/native-rgb-fonts.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+        let mut file = std::fs::File::create("/tmp/native-rgb-fonts.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
 }
 
 #[test]
 fn colour_native_form_page_keeps_authored_prose_rgb_and_controls() {
-    let mut runner=runner(TextScale::Default);
+    let mut runner = runner(TextScale::Default);
     runner.app_mut().pictures.set_colour(true);
     open_web_page(&mut runner,"<!doctype html><style>p{color:#c9253f}em{color:#2070c0}</style><p>Native <em>colour</em> form page.</p><form action='/search'><input name=q value=ink></form>");
     assert!(runner.app().loaded.as_ref().unwrap().painted.is_none());
-    let pieces=runner.app().current_pieces();
-    assert!(pieces.iter().any(|p|matches!(p,Piece::Prose(runs) if runs.iter().any(|r|r.foreground==Some([201,37,63])))));
-    assert!(pieces.iter().any(|p|matches!(p,Piece::Form{..})));
-    let metrics=kobo_ui::CLARA_BW_METRICS;
-    let screen=runner.app().screen(&metrics).build();
-    let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-    kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some([201,37,63])));
-    assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some([32,112,192])));
+    let pieces = runner.app().current_pieces();
+    assert!(pieces.iter().any(
+        |p| matches!(p,Piece::Prose(runs) if runs.iter().any(|r|r.foreground==Some([201,37,63])))
+    ));
+    assert!(pieces.iter().any(|p| matches!(p, Piece::Form { .. })));
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some([201, 37, 63])));
+    assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some([32, 112, 192])));
     if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
         use std::io::Write;
-        let mut file=std::fs::File::create("/tmp/native-colour-form.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+        let mut file = std::fs::File::create("/tmp/native-colour-form.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
     runner.action(action_id("form-0"));
-    assert_eq!(runner.app().view,View::Form(0,0));
+    assert_eq!(runner.app().view, View::Form(0, 0));
     runner.action(action_id("submit-form"));
-    assert_eq!(runner.app().pending.as_ref().unwrap().url.to_string(),"https://example.com/search?q=ink");
+    assert_eq!(
+        runner.app().pending.as_ref().unwrap().url.to_string(),
+        "https://example.com/search?q=ink"
+    );
 }
 
 #[test]
 #[ignore = "a link's underline colour has no carrier on this base: InlineLink is InlineLink(ActionId), so the underline is drawn in ink. Carrying a colour on InlineLink is the same follow-up subject as the header flag on the presentation; this test comes back with it, and the colour is not to be asserted on the text runs to make it pass."]
 fn native_multicolour_link_keeps_each_underline_colour_and_one_action() {
-    let mut runner=runner(TextScale::Default);
+    let mut runner = runner(TextScale::Default);
     runner.app_mut().pictures.set_colour(true);
     open_web_page(&mut runner,"<!doctype html><p><a href='/next'><span style='color:red'>Red </span><span style='color:blue'>blue</span></a></p><form><input name=q></form>");
-    let metrics=kobo_ui::CLARA_BW_METRICS;
-    let screen=runner.app().screen(&metrics).build();
-    let layout=screen.layout_with(&metrics,&Chrome::measuring(true));
-    let mut colours=Vec::new();
-    let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-    kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+    let mut colours = Vec::new();
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
     for node in &layout.nodes {
-        if let kobo_ui::LayoutKind::InlineLink(action)=node.kind {
-            assert_eq!(action,action_id("link-0"));
-            let thickness=metrics.rule_thickness();
-            let y=node.rect.y+kobo_ui::FontSize::Body.line_height_in(kobo_ui::Face::Reading)-thickness*2;
-            let index=(y as usize)*metrics.width as usize+node.rect.x as usize;
+        if let kobo_ui::LayoutKind::InlineLink(action) = node.kind {
+            assert_eq!(action, action_id("link-0"));
+            let thickness = metrics.rule_thickness();
+            let y = node.rect.y + kobo_ui::FontSize::Body.line_height_in(kobo_ui::Face::Reading)
+                - thickness * 2;
+            let index = (y as usize) * metrics.width as usize + node.rect.x as usize;
             // No separate colour for a link on this base: the underline is ink
             // like the rest of the line, so what is pinned is that it is drawn.
-            let drawn=surface.rgb_at(index).expect("a pixel on the underline");
-            assert_ne!(drawn,[255,255,255],"the underline is drawn rather than left blank");
+            let drawn = surface.rgb_at(index).expect("a pixel on the underline");
+            assert_ne!(
+                drawn,
+                [255, 255, 255],
+                "the underline is drawn rather than left blank"
+            );
             colours.push(drawn);
         }
     }
-    assert!(colours.contains(&[255,0,0]));assert!(colours.contains(&[0,0,255]));
+    assert!(colours.contains(&[255, 0, 0]));
+    assert!(colours.contains(&[0, 0, 255]));
     if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
         use std::io::Write;
-        let mut file=std::fs::File::create("/tmp/native-colour-link.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+        let mut file = std::fs::File::create("/tmp/native-colour-link.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
 }
 
 #[test]
 fn late_native_text_colour_preserves_edited_form_and_semantic_place() {
-    let mut runner=form_runner(TextScale::Default);
-    let mut context=runner.context();
+    let mut runner = form_runner(TextScale::Default);
+    let mut context = runner.context();
     runner.app_mut().show_document(&mut context,&Url::parse("https://example.com/form").unwrap(),
         b"<!doctype html><p style='color:red'>Native late colour.</p><form action='/search'><input name=q value=original></form>");
-    let form=forms::form_mut(&mut runner.app_mut().loaded.as_mut().unwrap().document.blocks,0).unwrap();
-    if let Field::Text{value,..}=&mut form.fields[0]{*value="edited".into();}
-    let mut context=runner.context();
-    runner.app_mut().on_device_result(&mut context,kobo_sdk::DeviceRequest::ReadIdentity,
-        kobo_sdk::DeviceResult::Identity(kobo_sdk::DeviceIdentity{
-            profile_id:"SIMULATOR:clara-colour-393".into(),..Default::default()
-        }));
-    assert!(runner.app().current_pieces().iter().any(|p|matches!(p,Piece::Prose(runs) if runs.iter().any(|r|r.foreground==Some([255,0,0])))));
-    let form=forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0];
+    let form = forms::form_mut(
+        &mut runner.app_mut().loaded.as_mut().unwrap().document.blocks,
+        0,
+    )
+    .unwrap();
+    if let Field::Text { value, .. } = &mut form.fields[0] {
+        *value = "edited".into();
+    }
+    let mut context = runner.context();
+    runner.app_mut().on_device_result(
+        &mut context,
+        kobo_sdk::DeviceRequest::ReadIdentity,
+        kobo_sdk::DeviceResult::Identity(kobo_sdk::DeviceIdentity {
+            profile_id: "SIMULATOR:clara-colour-393".into(),
+            ..Default::default()
+        }),
+    );
+    assert!(runner.app().current_pieces().iter().any(
+        |p| matches!(p,Piece::Prose(runs) if runs.iter().any(|r|r.foreground==Some([255,0,0])))
+    ));
+    let form = forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0];
     assert!(matches!(&form.fields[0],Field::Text{value,..} if value=="edited"));
     assert!(runner.app().loaded.as_ref().unwrap().painted.is_none());
-    let metrics=kobo_ui::CLARA_BW_METRICS;
-    let screen=runner.app().screen(&metrics).build();
-    let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-    kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some([255,0,0])));
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some([255, 0, 0])));
     if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
         use std::io::Write;
-        let mut file=std::fs::File::create("/tmp/late-native-colour-text.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+        let mut file = std::fs::File::create("/tmp/late-native-colour-text.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
 }
 
 #[test]
 fn late_native_colour_keeps_saved_notice_fragment_place_and_reader_view() {
-    for reader in [false,true] {
-        let mut runner=runner(TextScale::ExtraLarge);
-        let mut html=String::from("<!doctype html><nav><p>Menu</p></nav><main>");
-        for _ in 0..35 {html.push_str("<p style='color:red'>Long native prose keeps its position across panel identity changes.</p>");}
+    for reader in [false, true] {
+        let mut runner = runner(TextScale::ExtraLarge);
+        let mut html = String::from("<!doctype html><nav><p>Menu</p></nav><main>");
+        for _ in 0..35 {
+            html.push_str("<p style='color:red'>Long native prose keeps its position across panel identity changes.</p>");
+        }
         html.push_str("<p id=end style='color:blue'>End section.</p></main>");
-        let mut context=runner.context();
-        runner.app_mut().show_document_noted(&mut context,&Url::parse("https://example.com/article#end").unwrap(),
-            html.as_bytes(),Some("Saved copy: test notice.".into()));
-        if reader {runner.action(action_id("reader"));}
+        let mut context = runner.context();
+        runner.app_mut().show_document_noted(
+            &mut context,
+            &Url::parse("https://example.com/article#end").unwrap(),
+            html.as_bytes(),
+            Some("Saved copy: test notice.".into()),
+        );
+        if reader {
+            runner.action(action_id("reader"));
+        }
         runner.action(action_id("next-page"));
-        let before=runner.app().current_pieces().iter().filter_map(|p|match p {Piece::Prose(r)=>Some(r.iter().map(|r|r.text.as_str()).collect::<String>()),_=>None}).collect::<Vec<_>>();
-        let full=runner.app().loaded.as_ref().unwrap().full.is_some();
-        let mut context=runner.context();
-        runner.app_mut().on_device_result(&mut context,kobo_sdk::DeviceRequest::ReadIdentity,
-            kobo_sdk::DeviceResult::Identity(kobo_sdk::DeviceIdentity{profile_id:"SIMULATOR:clara-colour-393".into(),..Default::default()}));
-        let loaded=runner.app().loaded.as_ref().unwrap();
-        assert_eq!(loaded.note.as_deref(),Some("Saved copy: test notice."));
-        assert_eq!(loaded.full.is_some(),full);
-        let after=runner.app().current_pieces().iter().filter_map(|p|match p {Piece::Prose(r)=>Some(r.iter().map(|r|r.text.as_str()).collect::<String>()),_=>None}).collect::<Vec<_>>();
-        assert_eq!(before,after);
-        assert!(runner.app().current_pieces().iter().any(|p|matches!(p,Piece::Prose(runs) if runs.iter().any(|r|r.foreground.is_some()))));
+        let before = runner
+            .app()
+            .current_pieces()
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Prose(r) => Some(r.iter().map(|r| r.text.as_str()).collect::<String>()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let full = runner.app().loaded.as_ref().unwrap().full.is_some();
+        let mut context = runner.context();
+        runner.app_mut().on_device_result(
+            &mut context,
+            kobo_sdk::DeviceRequest::ReadIdentity,
+            kobo_sdk::DeviceResult::Identity(kobo_sdk::DeviceIdentity {
+                profile_id: "SIMULATOR:clara-colour-393".into(),
+                ..Default::default()
+            }),
+        );
+        let loaded = runner.app().loaded.as_ref().unwrap();
+        assert_eq!(loaded.note.as_deref(), Some("Saved copy: test notice."));
+        assert_eq!(loaded.full.is_some(), full);
+        let after = runner
+            .app()
+            .current_pieces()
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Prose(r) => Some(r.iter().map(|r| r.text.as_str()).collect::<String>()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(before, after);
+        assert!(runner
+            .app()
+            .current_pieces()
+            .iter()
+            .any(|p| matches!(p,Piece::Prose(runs) if runs.iter().any(|r|r.foreground.is_some()))));
     }
 }
 
 #[test]
 fn native_headings_keep_hierarchy_rgb_and_section_anchor() {
-    let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
     open_web_page(&mut runner,"<!doctype html><h1 id=top style='color:red'>Native heading</h1><h2 style='color:blue'>Second heading</h2><p>Prose.</p><form><input name=q></form>");
-    let metrics=kobo_ui::CLARA_BW_METRICS;
-    let screen=runner.app().screen(&metrics).build();
-    let layout=screen.layout_with(&metrics,&Chrome::measuring(true));
-    assert!(layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::ColouredHeading(1,_))));
-    assert!(layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::ColouredHeading(2,_))));
-    let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-    kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some([255,0,0])));
-    assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some([0,0,255])));
-    let context=runner.context();assert_eq!(runner.app_mut().fragment_page(&context,"top"),Some(0));
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+    assert!(layout
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, kobo_ui::LayoutKind::ColouredHeading(1, _))));
+    assert!(layout
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, kobo_ui::LayoutKind::ColouredHeading(2, _))));
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some([255, 0, 0])));
+    assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some([0, 0, 255])));
+    let context = runner.context();
+    assert_eq!(runner.app_mut().fragment_page(&context, "top"), Some(0));
     if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
-        use std::io::Write;let mut file=std::fs::File::create("/tmp/native-colour-heading.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+        use std::io::Write;
+        let mut file = std::fs::File::create("/tmp/native-colour-heading.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
 }
 
 #[test]
 fn native_quote_rgb_preserves_gutters_links_and_form() {
-    let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
     open_web_page(&mut runner,"<!doctype html><blockquote><p><span style='color:red'>Red quote </span><a href='/next' style='color:blue'>blue link</a></p><blockquote><p style='color:green'>Nested quote</p></blockquote></blockquote><form><input name=q></form>");
-    let metrics=kobo_ui::CLARA_BW_METRICS;
-    let screen=runner.app().screen(&metrics).build();let layout=screen.layout_with(&metrics,&Chrome::measuring(true));
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
     assert!(layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::ColouredQuoteText(_,style) if style.foreground==Some([255,0,0]))));
-    assert!(layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::Quote(2,_))));
-    assert!(runner.app().current_pieces().iter().any(|p|matches!(p,Piece::Quote{links,..} if links==&vec![0])));
-    let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-    kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    for rgb in [[255,0,0],[0,0,255],[0,128,0]] {assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some(rgb)));}
-    runner.action(action_id("form-0"));assert!(matches!(runner.app().view,View::Form(0,0)));
-    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){
-        use std::io::Write;let mut file=std::fs::File::create("/tmp/native-quote-rgb.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+    assert!(layout
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, kobo_ui::LayoutKind::Quote(2, _))));
+    assert!(runner
+        .app()
+        .current_pieces()
+        .iter()
+        .any(|p| matches!(p,Piece::Quote{links,..} if links==&vec![0])));
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    for rgb in [[255, 0, 0], [0, 0, 255], [0, 128, 0]] {
+        assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some(rgb)));
+    }
+    runner.action(action_id("form-0"));
+    assert!(matches!(runner.app().view, View::Form(0, 0)));
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        use std::io::Write;
+        let mut file = std::fs::File::create("/tmp/native-quote-rgb.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
 }
 
 #[test]
 fn native_pre_rgb_retains_spaces_blank_line_and_form() {
-    let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
     open_web_page(&mut runner,"<!doctype html><pre>\n<span style='color:red'>  red  x\n\n</span><span style='color:blue'>    blue y</span>\n</pre><form><input name=q></form>");
-    assert!(runner.app().current_pieces().iter().any(|p|matches!(p,Piece::ColouredPreformatted{text,..} if text=="  red  x\n\n    blue y")));
-    let metrics=kobo_ui::CLARA_BW_METRICS;let screen=runner.app().screen(&metrics).build();
-    let layout=screen.layout_with(&metrics,&Chrome::measuring(true));
-    assert!(layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::RichText(_))&&!n.text_lines.is_empty()));
+    assert!(runner.app().current_pieces().iter().any(
+        |p| matches!(p,Piece::ColouredPreformatted{text,..} if text=="  red  x\n\n    blue y")
+    ));
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+    assert!(layout
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, kobo_ui::LayoutKind::RichText(_)) && !n.text_lines.is_empty()));
     // There used to be a second assertion here, that the pre was NOT drawn as
     // the prose rich text. The two node kinds are one now, so it would say the
     // same thing twice and contradict itself; the colours below are what
     // separate a coloured pre from prose, and they are still checked.
-    let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-    kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    for rgb in [[255,0,0],[0,0,255]]{assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some(rgb)));}
-    runner.action(action_id("form-0"));assert!(matches!(runner.app().view,View::Form(0,0)));
-    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){
-        use std::io::Write;let mut file=std::fs::File::create("/tmp/native-pre-rgb.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    for rgb in [[255, 0, 0], [0, 0, 255]] {
+        assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some(rgb)));
+    }
+    runner.action(action_id("form-0"));
+    assert!(matches!(runner.app().view, View::Form(0, 0)));
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        use std::io::Write;
+        let mut file = std::fs::File::create("/tmp/native-pre-rgb.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
 }
 
 #[test]
 #[ignore = "a coloured table header has no carrier on this base: after the RichText substitution the coloured cell is a RichText with a presentation, the header cell arrives with strong:false, and nothing in the node says it is a header. The header flag on the presentation, or a coloured cell kind, is its own subject; this test comes back with it. Do not weaken it to a colour check, which cannot tell a header from a body cell."]
 fn native_table_rgb_keeps_header_grid_links_and_form() {
-    let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
     open_web_page(&mut runner,"<!doctype html><table><tr><th style='color:red'>Name</th><th style='color:blue'>Value</th></tr><tr><td><a href='/next' style='color:green'>Item</a></td><td style='color:purple'>42</td></tr></table><form><input name=q></form>");
-    let metrics=kobo_ui::CLARA_BW_METRICS;let screen=runner.app().screen(&metrics).build();let layout=screen.layout_with(&metrics,&Chrome::measuring(true));
-    assert!(layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::TableHeaderCell)));
-    assert!(layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::TableRule)));
-    assert!(runner.app().current_pieces().iter().any(|p|matches!(p,Piece::Table{links,..} if links.iter().any(|row|row==&vec![0]))));
-    let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-    kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    for rgb in [[255,0,0],[0,0,255],[0,128,0],[128,0,128]]{assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some(rgb)));}
-    runner.action(action_id("form-0"));assert!(matches!(runner.app().view,View::Form(0,0)));
-    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){
-        use std::io::Write;let mut file=std::fs::File::create("/tmp/native-table-rgb.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+    assert!(layout
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, kobo_ui::LayoutKind::TableHeaderCell)));
+    assert!(layout
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, kobo_ui::LayoutKind::TableRule)));
+    assert!(runner
+        .app()
+        .current_pieces()
+        .iter()
+        .any(|p| matches!(p,Piece::Table{links,..} if links.iter().any(|row|row==&vec![0]))));
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    for rgb in [[255, 0, 0], [0, 0, 255], [0, 128, 0], [128, 0, 128]] {
+        assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some(rgb)));
+    }
+    runner.action(action_id("form-0"));
+    assert!(matches!(runner.app().view, View::Form(0, 0)));
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        use std::io::Write;
+        let mut file = std::fs::File::create("/tmp/native-table-rgb.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
 }
 
 #[test]
 #[ignore = "a source label's own colour never reaches the surface on this base, for the same reason: the label is drawn without the colour carrier that the follow-up subject adds back. Comes back with the InlineLink colour and the presentation header flag, one PR."]
-fn native_control_labels_take_their_own_source_colours_not_generated_names(){
-    let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
+fn native_control_labels_take_their_own_source_colours_not_generated_names() {
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
     open_web_page(&mut runner,"<!doctype html><form><label for=q style='color:red'>Red search</label><input id=q name=q><label style='color:blue'><input type=checkbox name=c>Blue choice</label><input name=generated style='color:green'><input type=submit value=Send style='color:purple'></form>");
-    let loaded=runner.app().loaded.as_ref().unwrap();let form=forms::forms(&loaded.document.blocks)[0];
-    assert_eq!(form.field_colours[0],Some(([255,0,0],None)));assert_eq!(form.field_colours[1],Some(([0,0,255],None)));assert_eq!(form.field_colours[2],None);assert_eq!(form.field_colours[3],Some(([128,0,128],None)));
-    runner.action(action_id("form-0"));let metrics=kobo_ui::CLARA_BW_METRICS;
-    let screen=runner.app().screen(&metrics).build();let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-    kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    for rgb in [[255,0,0],[0,0,255],[128,0,128]]{assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some(rgb)));}
-    runner.action(action_id("field-1"));assert!(matches!(forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0].fields[1],Field::Checkbox{checked:true,..}));
-    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){
-        use std::io::Write;let mut file=std::fs::File::create("/tmp/native-control-rgb.ppm").unwrap();write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+    let loaded = runner.app().loaded.as_ref().unwrap();
+    let form = forms::forms(&loaded.document.blocks)[0];
+    assert_eq!(form.field_colours[0], Some(([255, 0, 0], None)));
+    assert_eq!(form.field_colours[1], Some(([0, 0, 255], None)));
+    assert_eq!(form.field_colours[2], None);
+    assert_eq!(form.field_colours[3], Some(([128, 0, 128], None)));
+    runner.action(action_id("form-0"));
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    for rgb in [[255, 0, 0], [0, 0, 255], [128, 0, 128]] {
+        assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some(rgb)));
+    }
+    runner.action(action_id("field-1"));
+    assert!(matches!(
+        forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0].fields[1],
+        Field::Checkbox { checked: true, .. }
+    ));
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        use std::io::Write;
+        let mut file = std::fs::File::create("/tmp/native-control-rgb.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
 }
 
 #[test]
-fn late_control_label_colour_keeps_edit_and_refreshes_source_style(){
-    let mut runner=runner(TextScale::Default);
+fn late_control_label_colour_keeps_edit_and_refreshes_source_style() {
+    let mut runner = runner(TextScale::Default);
     open_web_page(&mut runner,"<!doctype html><form><label for=q style='color:red'>Search</label><input id=q name=q value=original></form>");
-    forms::form_mut(&mut runner.app_mut().loaded.as_mut().unwrap().document.blocks,0).unwrap().fields[0]=Field::Text{name:"q".into(),label:"Search".into(),value:"edited".into(),search:false,maxlength:None,readonly:false};
-    runner.app_mut().pictures.set_colour(true);let mut context=runner.context();runner.app_mut().refresh_native_colour(&mut context);
-    let form=forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0];assert_eq!(form.field_colours[0],Some(([255,0,0],None)));assert!(matches!(&form.fields[0],Field::Text{value,..} if value=="edited"));
+    forms::form_mut(
+        &mut runner.app_mut().loaded.as_mut().unwrap().document.blocks,
+        0,
+    )
+    .unwrap()
+    .fields[0] = Field::Text {
+        name: "q".into(),
+        label: "Search".into(),
+        value: "edited".into(),
+        search: false,
+        maxlength: None,
+        readonly: false,
+    };
+    runner.app_mut().pictures.set_colour(true);
+    let mut context = runner.context();
+    runner.app_mut().refresh_native_colour(&mut context);
+    let form = forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0];
+    assert_eq!(form.field_colours[0], Some(([255, 0, 0], None)));
+    assert!(matches!(&form.fields[0],Field::Text{value,..} if value=="edited"));
 }
 
 #[test]
-fn native_coloured_heading_quote_table_apply_inline_font_styles(){
-    let mut rendered=Vec::new();
-    for styled in [false,true]{
-        let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
-        let inner=if styled{"<strong><em>Styled words</em></strong>"}else{"Styled words"};
+fn native_coloured_heading_quote_table_apply_inline_font_styles() {
+    let mut rendered = Vec::new();
+    for styled in [false, true] {
+        let mut runner = runner(TextScale::Default);
+        runner.app_mut().pictures.set_colour(true);
+        let inner = if styled {
+            "<strong><em>Styled words</em></strong>"
+        } else {
+            "Styled words"
+        };
         let html=format!("<!doctype html><h2 style='color:red'>{inner}</h2><blockquote><p style='color:blue'>{inner}</p></blockquote><table><tr><th>Title</th></tr><tr><td style='color:green'>{inner}</td></tr></table><form><input name=q></form>");
-        open_web_page(&mut runner,&html);let metrics=kobo_ui::CLARA_BW_METRICS;let screen=runner.app().screen(&metrics).build();let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-        kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-        let census=|rgb|(0..surface.pixels.len()).filter(|&i|surface.rgb_at(i)==Some(rgb)).count();
-        rendered.push([[255,0,0],[0,0,255],[0,128,0]].map(census));
-        if styled&&std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){use std::io::Write;let mut file=std::fs::File::create("/tmp/native-block-font-styles.ppm").unwrap();write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}}
+        open_web_page(&mut runner, &html);
+        let metrics = kobo_ui::CLARA_BW_METRICS;
+        let screen = runner.app().screen(&metrics).build();
+        let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+        kobo_ui::render_all(
+            &screen,
+            &metrics,
+            &Chrome::measuring(true),
+            &(),
+            &mut surface,
+            None,
+        );
+        let census = |rgb| {
+            (0..surface.pixels.len())
+                .filter(|&i| surface.rgb_at(i) == Some(rgb))
+                .count()
+        };
+        rendered.push([[255, 0, 0], [0, 0, 255], [0, 128, 0]].map(census));
+        if styled && std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+            use std::io::Write;
+            let mut file = std::fs::File::create("/tmp/native-block-font-styles.ppm").unwrap();
+            write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+            for i in 0..surface.pixels.len() {
+                file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+            }
+        }
     }
-    for i in 0..3{assert!(rendered[1][i]>rendered[0][i],"bold colour ink must grow: {rendered:?}");}
+    for i in 0..3 {
+        assert!(
+            rendered[1][i] > rendered[0][i],
+            "bold colour ink must grow: {rendered:?}"
+        );
+    }
 }
 
 #[test]
-fn native_inline_code_colours_and_mono_survive_links_form_and_paint(){
-    let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
+fn native_inline_code_colours_and_mono_survive_links_form_and_paint() {
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
     open_web_page(&mut runner,"<!doctype html><p>Plain before <a href='/next'><code style='color:red;background-color:#fff0e0'>ii WWW code</code></a> after.</p><form><input name=q></form>");
-    let metrics=kobo_ui::CLARA_BW_METRICS;let screen=runner.app().screen(&metrics).build();
-    let layout=screen.layout_with(&metrics,&Chrome::measuring(true));
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
     let mono=layout.nodes.iter().find(|n|matches!(n.kind,kobo_ui::LayoutKind::RichText(style) if style.foreground==Some([255,0,0]))&&!n.text_lines.is_empty()).expect("source code style carried");
-    assert_eq!(mono.text_lines[0],"ii WWW code");
-    assert!(layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::InlineLink(_))&&n.rect==mono.rect),"the link still carries its action");
-    let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-    kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    for rgb in [[255,0,0],[255,240,224]]{assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some(rgb)));}
-    runner.action(action_id("form-0"));assert!(matches!(runner.app().view,View::Form(0,0)));
+    assert_eq!(mono.text_lines[0], "ii WWW code");
+    assert!(
+        layout
+            .nodes
+            .iter()
+            .any(|n| matches!(n.kind, kobo_ui::LayoutKind::InlineLink(_)) && n.rect == mono.rect),
+        "the link still carries its action"
+    );
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    for rgb in [[255, 0, 0], [255, 240, 224]] {
+        assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some(rgb)));
+    }
+    runner.action(action_id("form-0"));
+    assert!(matches!(runner.app().view, View::Form(0, 0)));
 }
 
 #[test]
-fn native_plain_heading_quote_table_preserve_semantic_style_without_rgb(){
-    let mut runner=runner(TextScale::Default);
+fn native_plain_heading_quote_table_preserve_semantic_style_without_rgb() {
+    let mut runner = runner(TextScale::Default);
     open_web_page(&mut runner,"<!doctype html><h2><strong><em>Plain heading</em></strong></h2><blockquote><p><strong><em>Plain quote</em></strong></p></blockquote><table><tr><th>Key</th><th>Value</th></tr><tr><td><strong><em>Plain cell</em></strong></td><td>42</td></tr></table><form><input name=q></form>");
-    let metrics=kobo_ui::CLARA_BW_METRICS;let screen=runner.app().screen(&metrics).build();let layout=screen.layout_with(&metrics,&Chrome::measuring(true));
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
     // A table cell on this base carries no presentation, so only the heading and
     // the quote can be asked whether they kept the page's emphasis.
-    let styles:Vec<_>=layout.nodes.iter().filter_map(|n|match n.kind{kobo_ui::LayoutKind::ColouredHeading(_,s)|kobo_ui::LayoutKind::ColouredQuoteText(_,s) if s.strong&&s.emphasis=>Some(s),_=>None}).collect();
-    assert_eq!(styles.len(),2, "heading and quote; a table cell carries no presentation here");assert!(styles.iter().all(|s|s.foreground.is_none()&&s.background.is_none()));
-    let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    assert!(!(0..surface.pixels.len()).any(|i|surface.rgb_at(i).is_some_and(|[r,g,b]|r!=g||g!=b)));
-    runner.action(action_id("form-0"));assert!(matches!(runner.app().view,View::Form(0,0)));
-    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){use std::io::Write;let mut f=std::fs::File::create("/tmp/native-plain-emphasis.ppm").unwrap();write!(f,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();for i in 0..surface.pixels.len(){f.write_all(&surface.rgb_at(i).unwrap()).unwrap();}}
+    let styles: Vec<_> = layout
+        .nodes
+        .iter()
+        .filter_map(|n| match n.kind {
+            kobo_ui::LayoutKind::ColouredHeading(_, s)
+            | kobo_ui::LayoutKind::ColouredQuoteText(_, s)
+                if s.strong && s.emphasis =>
+            {
+                Some(s)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        styles.len(),
+        2,
+        "heading and quote; a table cell carries no presentation here"
+    );
+    assert!(styles
+        .iter()
+        .all(|s| s.foreground.is_none() && s.background.is_none()));
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    assert!(!(0..surface.pixels.len())
+        .any(|i| surface.rgb_at(i).is_some_and(|[r, g, b]| r != g || g != b)));
+    runner.action(action_id("form-0"));
+    assert!(matches!(runner.app().view, View::Form(0, 0)));
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        use std::io::Write;
+        let mut f = std::fs::File::create("/tmp/native-plain-emphasis.ppm").unwrap();
+        write!(f, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            f.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
+    }
 }
 
 #[test]
-fn native_colour_uses_computed_css_font_treatments_and_normal_resets(){
-    let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
+fn native_colour_uses_computed_css_font_treatments_and_normal_resets() {
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
     open_web_page(&mut runner,"<!doctype html><style>.heavy{font-weight:700;font-style:italic;color:red}.normal{font-weight:normal;font-style:normal;color:blue}</style><p class=heavy>Inherited <span class=normal>reset</span> again</p><p><strong class=normal>reset tag</strong> <span style='font-weight:600;font-style:oblique;color:green'>numeric</span></p><form><input name=q></form>");
-    let pieces=runner.app().current_pieces();let runs:Vec<_>=pieces.iter().filter_map(|p|if let Piece::Prose(runs)=p{Some(runs)}else{None}).flatten().collect();
-    assert_eq!(runs.iter().map(|r|r.text.as_str()).collect::<String>(),"Inherited reset againreset tag numeric");
-    for word in ["Inherited","again","numeric"]{assert!(runs.iter().any(|r|r.text.contains(word)&&r.strong&&r.emphasis),"{word}: {runs:?}");}
-    for word in ["reset","reset tag"]{assert!(runs.iter().any(|r|r.text.contains(word)&&!r.strong&&!r.emphasis&&r.foreground==Some([0,0,255])),"{word}");}
-    let metrics=kobo_ui::CLARA_BW_METRICS;let screen=runner.app().screen(&metrics).build();let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){use std::io::Write;let mut f=std::fs::File::create("/tmp/native-css-fonts.ppm").unwrap();write!(f,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();for i in 0..surface.pixels.len(){f.write_all(&surface.rgb_at(i).unwrap()).unwrap();}}
+    let pieces = runner.app().current_pieces();
+    let runs: Vec<_> = pieces
+        .iter()
+        .filter_map(|p| {
+            if let Piece::Prose(runs) = p {
+                Some(runs)
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+        "Inherited reset againreset tag numeric"
+    );
+    for word in ["Inherited", "again", "numeric"] {
+        assert!(
+            runs.iter()
+                .any(|r| r.text.contains(word) && r.strong && r.emphasis),
+            "{word}: {runs:?}"
+        );
+    }
+    for word in ["reset", "reset tag"] {
+        assert!(
+            runs.iter().any(|r| r.text.contains(word)
+                && !r.strong
+                && !r.emphasis
+                && r.foreground == Some([0, 0, 255])),
+            "{word}"
+        );
+    }
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        use std::io::Write;
+        let mut f = std::fs::File::create("/tmp/native-css-fonts.ppm").unwrap();
+        write!(f, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            f.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
+    }
 }
 
 #[test]
-fn native_pre_computed_font_treatments_preserve_raw_utf8_whitespace(){
-    let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
+fn native_pre_computed_font_treatments_preserve_raw_utf8_whitespace() {
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
     open_web_page(&mut runner,"<!doctype html><pre style='font-weight:700;font-style:italic;color:red'>\n  café  x\n\n<span style='font-weight:normal;font-style:normal;color:blue'>    reset y</span>\n</pre><form><input name=q></form>");
-    let (text,spans)=runner.app().current_pieces().iter().find_map(|p|if let Piece::ColouredPreformatted{text,spans}=p{Some((text,spans))}else{None}).unwrap();
-    assert_eq!(text,"  café  x\n\n    reset y");
-    assert!(spans.iter().any(|s|s.start==0&&s.presentation.strong&&s.presentation.emphasis&&s.presentation.foreground==Some([255,0,0])));
-    assert!(spans.iter().any(|s|!s.presentation.strong&&!s.presentation.emphasis&&s.presentation.foreground==Some([0,0,255])));
-    let metrics=kobo_ui::CLARA_BW_METRICS;let screen=runner.app().screen(&metrics).build();let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-    for rgb in [[255,0,0],[0,0,255]]{assert!((0..surface.pixels.len()).any(|i|surface.rgb_at(i)==Some(rgb)));}
-    runner.action(action_id("form-0"));assert!(matches!(runner.app().view,View::Form(0,0)));
-    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){use std::io::Write;let mut f=std::fs::File::create("/tmp/native-pre-fonts.ppm").unwrap();write!(f,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();for i in 0..surface.pixels.len(){f.write_all(&surface.rgb_at(i).unwrap()).unwrap();}}
+    let (text, spans) = runner
+        .app()
+        .current_pieces()
+        .iter()
+        .find_map(|p| {
+            if let Piece::ColouredPreformatted { text, spans } = p {
+                Some((text, spans))
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(text, "  café  x\n\n    reset y");
+    assert!(spans.iter().any(|s| s.start == 0
+        && s.presentation.strong
+        && s.presentation.emphasis
+        && s.presentation.foreground == Some([255, 0, 0])));
+    assert!(spans.iter().any(|s| !s.presentation.strong
+        && !s.presentation.emphasis
+        && s.presentation.foreground == Some([0, 0, 255])));
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    let screen = runner.app().screen(&metrics).build();
+    let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+    kobo_ui::render_all(
+        &screen,
+        &metrics,
+        &Chrome::measuring(true),
+        &(),
+        &mut surface,
+        None,
+    );
+    for rgb in [[255, 0, 0], [0, 0, 255]] {
+        assert!((0..surface.pixels.len()).any(|i| surface.rgb_at(i) == Some(rgb)));
+    }
+    runner.action(action_id("form-0"));
+    assert!(matches!(runner.app().view, View::Form(0, 0)));
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        use std::io::Write;
+        let mut f = std::fs::File::create("/tmp/native-pre-fonts.ppm").unwrap();
+        write!(f, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            f.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
+    }
 }
 
 #[test]
 #[ignore = "picture links are not on this base: page_mode.rs says a link drawn inside a picture is not tappable here and the page's text links carry the navigation. Picture regions are a wire change and their own subject; un-ignore with that PR."]
-fn painted_links_open_by_touch_at_every_zoom(){
-    for colour in [false,true]{for zoom in [75,100,150,200]{
-        let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(colour);
-        runner.app_mut().zoom=zoom;
-        runner.action(action_id("page-view"));
-        runner.action(action_id("edit-address"));
-        let metrics=runner.context().metrics();
-        let keyboard=runner.app().screen(&metrics).build().layout_with(&metrics,&Chrome::measuring(true));
-        let go=keyboard.rect_of_action(action_id("kb.enter")).expect("keyboard has Go");
-        assert_eq!(keyboard.hit_test(go.x+go.width/2,go.y+go.height/2),Some(action_id("kb.enter")));
-        runner.action(action_id("kb.cancel"));
-        let commands=runner.action(action_id("previous-page"));
-        let metrics=runner.context().metrics();
-        let layout=runner.app().screen(&metrics).build().layout_with(&metrics,&Chrome::measuring(true));
-        let region=layout.nodes.iter().find(|n|matches!(n.kind,kobo_ui::LayoutKind::InlineLink(_))).expect("visible link has a touch target");
-        let x=region.rect.x+region.rect.width/2;let y=region.rect.y+region.rect.height/2;
-        let action=layout.hit_test(x,y).expect("link responds to a finger");
-        assert!(runner.app().link_named(action).is_some());
-        if zoom==100{save_painted_journey_frame(&runner,&commands,if colour{"touch-colour-start"}else{"touch-bw-start"});}
-        let index=runner.app().link_named(action).unwrap();
-        let expected=runner.app().loaded.as_ref().unwrap().document.links[index].target.clone();
-        runner.action(action);
-        assert_eq!(runner.app().loaded.as_ref().unwrap().url,expected);
-        let commands=runner.action(action_id("page-view"));
-        if zoom==100{save_painted_journey_frame(&runner,&commands,if colour{"touch-colour-destination"}else{"touch-bw-destination"});}
-        runner.action(action_id("back"));
-        assert_eq!(runner.app().loaded.as_ref().unwrap().url.to_string(),SAMPLES);
-    }}
+fn painted_links_open_by_touch_at_every_zoom() {
+    for colour in [false, true] {
+        for zoom in [75, 100, 150, 200] {
+            let mut runner = runner(TextScale::Default);
+            runner.app_mut().pictures.set_colour(colour);
+            runner.app_mut().zoom = zoom;
+            runner.action(action_id("page-view"));
+            runner.action(action_id("edit-address"));
+            let metrics = runner.context().metrics();
+            let keyboard = runner
+                .app()
+                .screen(&metrics)
+                .build()
+                .layout_with(&metrics, &Chrome::measuring(true));
+            let go = keyboard
+                .rect_of_action(action_id("kb.enter"))
+                .expect("keyboard has Go");
+            assert_eq!(
+                keyboard.hit_test(go.x + go.width / 2, go.y + go.height / 2),
+                Some(action_id("kb.enter"))
+            );
+            runner.action(action_id("kb.cancel"));
+            let commands = runner.action(action_id("previous-page"));
+            let metrics = runner.context().metrics();
+            let layout = runner
+                .app()
+                .screen(&metrics)
+                .build()
+                .layout_with(&metrics, &Chrome::measuring(true));
+            let region = layout
+                .nodes
+                .iter()
+                .find(|n| matches!(n.kind, kobo_ui::LayoutKind::InlineLink(_)))
+                .expect("visible link has a touch target");
+            let x = region.rect.x + region.rect.width / 2;
+            let y = region.rect.y + region.rect.height / 2;
+            let action = layout.hit_test(x, y).expect("link responds to a finger");
+            assert!(runner.app().link_named(action).is_some());
+            if zoom == 100 {
+                save_painted_journey_frame(
+                    &runner,
+                    &commands,
+                    if colour {
+                        "touch-colour-start"
+                    } else {
+                        "touch-bw-start"
+                    },
+                );
+            }
+            let index = runner.app().link_named(action).unwrap();
+            let expected = runner.app().loaded.as_ref().unwrap().document.links[index]
+                .target
+                .clone();
+            runner.action(action);
+            assert_eq!(runner.app().loaded.as_ref().unwrap().url, expected);
+            let commands = runner.action(action_id("page-view"));
+            if zoom == 100 {
+                save_painted_journey_frame(
+                    &runner,
+                    &commands,
+                    if colour {
+                        "touch-colour-destination"
+                    } else {
+                        "touch-bw-destination"
+                    },
+                );
+            }
+            runner.action(action_id("back"));
+            assert_eq!(
+                runner.app().loaded.as_ref().unwrap().url.to_string(),
+                SAMPLES
+            );
+        }
+    }
 }
 
 #[test]
-fn painted_scroll_is_a_real_offset_clamped_to_content_and_keeps_links(){
- let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
- runner.action(link_to(&runner,"Notes on reading"));runner.action(action_id("page-view"));
- let commands=runner.action(ActionId(page_mode::SCROLL_BASE.0+150));
- let painted=runner.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
- assert_eq!(painted.top_for_test(),painted.view.viewport_height()/2);
- let top=painted.top_for_test();assert_ne!(top,painted.view.page_top(painted.page));
- save_painted_journey_frame(&runner,&commands,"scroll-half");
- runner.action(action_id("edit-address"));runner.action(ActionId(page_mode::SCROLL_BASE.0+200));
- assert_eq!(runner.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().top_for_test(),top);
- runner.action(action_id("kb.cancel"));
- for _ in 0..20{runner.action(ActionId(page_mode::SCROLL_BASE.0+200));}
- let p=runner.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();assert_eq!(p.top_for_test(),p.view.max_scroll());
- for _ in 0..20{runner.action(ActionId(page_mode::SCROLL_BASE.0));}
- assert_eq!(runner.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().top_for_test(),0);
+fn painted_scroll_is_a_real_offset_clamped_to_content_and_keeps_links() {
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
+    runner.action(link_to(&runner, "Notes on reading"));
+    runner.action(action_id("page-view"));
+    let commands = runner.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
+    let painted = runner
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .painted
+        .as_ref()
+        .unwrap();
+    assert_eq!(painted.top_for_test(), painted.view.viewport_height() / 2);
+    let top = painted.top_for_test();
+    assert_ne!(top, painted.view.page_top(painted.page));
+    save_painted_journey_frame(&runner, &commands, "scroll-half");
+    runner.action(action_id("edit-address"));
+    runner.action(ActionId(page_mode::SCROLL_BASE.0 + 200));
+    assert_eq!(
+        runner
+            .app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .unwrap()
+            .top_for_test(),
+        top
+    );
+    runner.action(action_id("kb.cancel"));
+    for _ in 0..20 {
+        runner.action(ActionId(page_mode::SCROLL_BASE.0 + 200));
+    }
+    let p = runner
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .painted
+        .as_ref()
+        .unwrap();
+    assert_eq!(p.top_for_test(), p.view.max_scroll());
+    for _ in 0..20 {
+        runner.action(ActionId(page_mode::SCROLL_BASE.0));
+    }
+    assert_eq!(
+        runner
+            .app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .unwrap()
+            .top_for_test(),
+        0
+    );
 }
 
 #[test]
 #[ignore = "picture links are not on this base: page_mode.rs says a link drawn inside a picture is not tappable here and the page's text links carry the navigation. This half comes back with the picture-regions PR; the Back-restores-scroll half is its own test and keeps running."]
-fn only_visible_scrolled_links_open(){
- let mut runner=runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);
- let url=Url::parse("https://scroll.invalid/read").unwrap();
- let mut html=String::from("<title>Scroll links</title><p><a href='/top'>Top link</a></p>");
- for _ in 0..15{html.push_str("<p>Readable content with enough lines to scroll through the middle of an article.</p>");}
- html.push_str("<p><a href='/bottom'>Bottom link</a></p>");
- let mut context=runner.context();runner.app_mut().show_document(&mut context,&url,html.as_bytes());runner.action(action_id("page-view"));
- for _ in 0..10{runner.action(ActionId(page_mode::SCROLL_BASE.0+200));}
- let p=runner.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();assert!(p.scroll_position()>0);
- let metrics=runner.context().metrics();let layout=runner.app().screen(&metrics).build().layout_with(&metrics,&Chrome::measuring(true));
- let r=layout.nodes.iter().find(|n|matches!(n.kind,kobo_ui::LayoutKind::InlineLink(_))).unwrap().rect;
- let action=layout.hit_test(r.x+r.width/2,r.y+r.height/2).unwrap();let index=runner.app().link_named(action).unwrap();
- assert_eq!(runner.app().loaded.as_ref().unwrap().document.links[index].target.path(),"/bottom");
+fn only_visible_scrolled_links_open() {
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
+    let url = Url::parse("https://scroll.invalid/read").unwrap();
+    let mut html = String::from("<title>Scroll links</title><p><a href='/top'>Top link</a></p>");
+    for _ in 0..15 {
+        html.push_str(
+            "<p>Readable content with enough lines to scroll through the middle of an article.</p>",
+        );
+    }
+    html.push_str("<p><a href='/bottom'>Bottom link</a></p>");
+    let mut context = runner.context();
+    runner
+        .app_mut()
+        .show_document(&mut context, &url, html.as_bytes());
+    runner.action(action_id("page-view"));
+    for _ in 0..10 {
+        runner.action(ActionId(page_mode::SCROLL_BASE.0 + 200));
+    }
+    let p = runner
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .painted
+        .as_ref()
+        .unwrap();
+    assert!(p.scroll_position() > 0);
+    let metrics = runner.context().metrics();
+    let layout = runner
+        .app()
+        .screen(&metrics)
+        .build()
+        .layout_with(&metrics, &Chrome::measuring(true));
+    let r = layout
+        .nodes
+        .iter()
+        .find(|n| matches!(n.kind, kobo_ui::LayoutKind::InlineLink(_)))
+        .unwrap()
+        .rect;
+    let action = layout
+        .hit_test(r.x + r.width / 2, r.y + r.height / 2)
+        .unwrap();
+    let index = runner.app().link_named(action).unwrap();
+    assert_eq!(
+        runner.app().loaded.as_ref().unwrap().document.links[index]
+            .target
+            .path(),
+        "/bottom"
+    );
 }
 
 #[test]
-fn scroll_place_returns_on_back(){
- let mut runner=self::runner(TextScale::Default);runner.app_mut().pictures.set_colour(true);let target=link_to(&runner,"Notes on reading");runner.action(target);runner.action(action_id("page-view"));
- runner.action(ActionId(page_mode::SCROLL_BASE.0+150));let top=runner.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position();
- runner.action(action_id("samples"));runner.action(action_id("back"));
- assert_eq!(runner.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position(),top);
+fn scroll_place_returns_on_back() {
+    let mut runner = self::runner(TextScale::Default);
+    runner.app_mut().pictures.set_colour(true);
+    let target = link_to(&runner, "Notes on reading");
+    runner.action(target);
+    runner.action(action_id("page-view"));
+    runner.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
+    let top = runner
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .painted
+        .as_ref()
+        .unwrap()
+        .scroll_position();
+    runner.action(action_id("samples"));
+    runner.action(action_id("back"));
+    assert_eq!(
+        runner
+            .app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .unwrap()
+            .scroll_position(),
+        top
+    );
 }
 
 #[test]
-fn native_reader_retires_stored_scroll_offsets(){
- for action in ["native-reader"]{
-  let mut r=runner(TextScale::Default);r.app_mut().pictures.set_colour(true);
-  r.action(link_to(&r,"Notes on reading"));r.action(action_id("page-view"));
-  r.action(ActionId(page_mode::SCROLL_BASE.0+150));
-  let key=r.app().loaded.as_ref().unwrap().url.to_string();
-  assert!(r.app().scroll_places.contains_key(&key));
-  r.action(action_id(action));
-  assert!(!r.app().scroll_places.contains_key(&key),"{action} retained stale offset");
- }
+fn native_reader_retires_stored_scroll_offsets() {
+    for action in ["native-reader"] {
+        let mut r = runner(TextScale::Default);
+        r.app_mut().pictures.set_colour(true);
+        r.action(link_to(&r, "Notes on reading"));
+        r.action(action_id("page-view"));
+        r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
+        let key = r.app().loaded.as_ref().unwrap().url.to_string();
+        assert!(r.app().scroll_places.contains_key(&key));
+        r.action(action_id(action));
+        assert!(
+            !r.app().scroll_places.contains_key(&key),
+            "{action} retained stale offset"
+        );
+    }
 }
 
 #[test]
-fn zoom_controls_live_in_a_deliberate_panel_not_the_browsing_row(){
- let mut r=runner(TextScale::Default);r.action(action_id("page-view"));
- let m=r.context().metrics();
- let layout=r.app().screen(&m).build().layout_with(&m,&Chrome::measuring(true));
- assert!(layout.rect_of_action(action_id("browser-zoom")).is_some());
- assert!(!layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::StepperTrack(_))));
- r.action(action_id("browser-zoom"));
- let layout=r.app().screen(&m).build().layout_with(&m,&Chrome::measuring(true));
- // No draggable track on this base: the panel's own controls change zoom.
- r.action(action_id("zoom-more"));assert_eq!(r.app().zoom,125);
- r.action(action_id("zoom-done"));
- r.action(action_id("browser-zoom"));r.action(ActionId::BACK);assert!(!r.app().zoom_panel);
- r.action(action_id("browser-zoom"));r.action(action_id("edit-address"));assert!(!r.app().zoom_panel);r.action(action_id("kb.cancel"));
- let layout=r.app().screen(&m).build().layout_with(&m,&Chrome::measuring(true));
- assert!(!layout.nodes.iter().any(|n|matches!(n.kind,kobo_ui::LayoutKind::StepperTrack(_))));
+fn zoom_controls_live_in_a_deliberate_panel_not_the_browsing_row() {
+    let mut r = runner(TextScale::Default);
+    r.action(action_id("page-view"));
+    let m = r.context().metrics();
+    let layout = r
+        .app()
+        .screen(&m)
+        .build()
+        .layout_with(&m, &Chrome::measuring(true));
+    assert!(layout.rect_of_action(action_id("browser-zoom")).is_some());
+    assert!(!layout
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, kobo_ui::LayoutKind::StepperTrack(_))));
+    r.action(action_id("browser-zoom"));
+    let layout = r
+        .app()
+        .screen(&m)
+        .build()
+        .layout_with(&m, &Chrome::measuring(true));
+    // No draggable track on this base: the panel's own controls change zoom.
+    r.action(action_id("zoom-more"));
+    assert_eq!(r.app().zoom, 125);
+    r.action(action_id("zoom-done"));
+    r.action(action_id("browser-zoom"));
+    r.action(ActionId::BACK);
+    assert!(!r.app().zoom_panel);
+    r.action(action_id("browser-zoom"));
+    r.action(action_id("edit-address"));
+    assert!(!r.app().zoom_panel);
+    r.action(action_id("kb.cancel"));
+    let layout = r
+        .app()
+        .screen(&m)
+        .build()
+        .layout_with(&m, &Chrome::measuring(true));
+    assert!(!layout
+        .nodes
+        .iter()
+        .any(|n| matches!(n.kind, kobo_ui::LayoutKind::StepperTrack(_))));
 }
 
 #[test]
-fn zoom_panel_controls_fit_portrait_and_landscape_at_all_text_sizes(){
- for (width,height) in [(1072,1448),(1448,1072),(758,1024),(1024,758)]{
-  for text_scale in [TextScale::Default,TextScale::Large,TextScale::ExtraLarge]{
-   let m=DisplayMetrics{width,height,text_scale,..kobo_ui::CLARA_BW_METRICS};
-   let mut r=AppRunner::with_metrics(Browser::default(),m);r.start();r.action(action_id("samples"));r.action(action_id("browser-zoom"));
-   let screen=r.app().screen(&m).build();let l=screen.layout_with(&m,&Chrome::measuring(true));
-   for a in ["zoom-less","zoom-more","zoom-reset","zoom-done"]{
-    let rect=l.rect_of_action(action_id(a)).unwrap_or_else(||panic!("{width}x{height} {text_scale:?}: missing {a}"));
-    assert!(rect.y>=0&&rect.y+rect.height<=height,"{width}x{height} {text_scale:?}: {a} offscreen {rect:?}");
-   }
-   let track=l.nodes.iter().find(|n|matches!(n.kind,kobo_ui::LayoutKind::StepperTrack(_))).unwrap();assert!(track.rect.y+track.rect.height<=height);
-  }
- }
+fn zoom_panel_controls_fit_portrait_and_landscape_at_all_text_sizes() {
+    for (width, height) in [(1072, 1448), (1448, 1072), (758, 1024), (1024, 758)] {
+        for text_scale in [TextScale::Default, TextScale::Large, TextScale::ExtraLarge] {
+            let m = DisplayMetrics {
+                width,
+                height,
+                text_scale,
+                ..kobo_ui::CLARA_BW_METRICS
+            };
+            let mut r = AppRunner::with_metrics(Browser::default(), m);
+            r.start();
+            r.action(action_id("samples"));
+            r.action(action_id("browser-zoom"));
+            let screen = r.app().screen(&m).build();
+            let l = screen.layout_with(&m, &Chrome::measuring(true));
+            for a in ["zoom-less", "zoom-more", "zoom-reset", "zoom-done"] {
+                let rect = l
+                    .rect_of_action(action_id(a))
+                    .unwrap_or_else(|| panic!("{width}x{height} {text_scale:?}: missing {a}"));
+                assert!(
+                    rect.y >= 0 && rect.y + rect.height <= height,
+                    "{width}x{height} {text_scale:?}: {a} offscreen {rect:?}"
+                );
+            }
+            let track = l
+                .nodes
+                .iter()
+                .find(|n| matches!(n.kind, kobo_ui::LayoutKind::StepperTrack(_)))
+                .unwrap();
+            assert!(track.rect.y + track.rect.height <= height);
+        }
+    }
 }
 
 #[test]
-fn runtime_back_closes_inline_keyboard_before_leaving_the_document(){
- let mut r=runner(TextScale::Default);r.action(action_id("edit-address"));
- assert!(r.app().address.is_open());let url=r.app().loaded.as_ref().unwrap().url.clone();
- r.action(ActionId::BACK);assert!(!r.app().address.is_open());assert_eq!(r.app().loaded.as_ref().unwrap().url,url);
+fn runtime_back_closes_inline_keyboard_before_leaving_the_document() {
+    let mut r = runner(TextScale::Default);
+    r.action(action_id("edit-address"));
+    assert!(r.app().address.is_open());
+    let url = r.app().loaded.as_ref().unwrap().url.clone();
+    r.action(ActionId::BACK);
+    assert!(!r.app().address.is_open());
+    assert_eq!(r.app().loaded.as_ref().unwrap().url, url);
 }
 
 #[test]
 #[ignore = "depends on 633's address slot (e0f533407), which puts a standalone address field in the title slot when the bar is the browser style and the panel is wide enough. The app branch is based on 630 and does not have it. Un-ignore when the app branch rebases onto 633, and run it first: if it still fails there it is a real layout bug, not this dependency."]
-fn pending_navigation_keeps_the_browser_header_and_exposes_stop_in_the_row(){
- let mut r=runner(TextScale::Default);r.action(link_to(&r,"example.com"));let task=pending_task(&r);
- let m=r.context().metrics();let screen=r.app().screen(&m).build();let l=screen.layout_with(&m,&Chrome::measuring(true));
- let address=l.rect_of_action(action_id("edit-address")).unwrap();assert!(address.y<m.top_bar_height());
- let stop=l.rect_of_action(action_id("cancel-load")).unwrap();assert!(stop.y>m.height-m.top_bar_height()*2);
- if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){
-  use std::io::Write;let mut surface=kobo_ui::Surface::new(m.width as usize,m.height as usize);
-  kobo_ui::render_all(&screen,&m,&Chrome::measuring(true),&(),&mut surface,None);
-  let mut f=std::fs::File::create("/tmp/browser-loading-chrome.ppm").unwrap();write!(f,"P6\n{} {}\n255\n",m.width,m.height).unwrap();for i in 0..surface.pixels.len(){f.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
- }
+fn pending_navigation_keeps_the_browser_header_and_exposes_stop_in_the_row() {
+    let mut r = runner(TextScale::Default);
+    r.action(link_to(&r, "example.com"));
+    let task = pending_task(&r);
+    let m = r.context().metrics();
+    let screen = r.app().screen(&m).build();
+    let l = screen.layout_with(&m, &Chrome::measuring(true));
+    let address = l.rect_of_action(action_id("edit-address")).unwrap();
+    assert!(address.y < m.top_bar_height());
+    let stop = l.rect_of_action(action_id("cancel-load")).unwrap();
+    assert!(stop.y > m.height - m.top_bar_height() * 2);
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        use std::io::Write;
+        let mut surface = kobo_ui::Surface::new(m.width as usize, m.height as usize);
+        kobo_ui::render_all(
+            &screen,
+            &m,
+            &Chrome::measuring(true),
+            &(),
+            &mut surface,
+            None,
+        );
+        let mut f = std::fs::File::create("/tmp/browser-loading-chrome.ppm").unwrap();
+        write!(f, "P6\n{} {}\n255\n", m.width, m.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            f.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
+    }
 
- assert!(l.rect_of_action(action_id("browser-close")).is_some());
- let cmds=r.action(action_id("cancel-load"));assert!(cmds.iter().any(|c|matches!(c,kobo_sdk::Command::Cancel(t) if *t==task)));
- assert_eq!(r.app().view,View::Page);assert_eq!(title(&r),"Browse: sample pages");
- r.task_outcome(task,TaskOutcome::Completed(b"<title>Late</title><p>Stale".to_vec()));assert_eq!(title(&r),"Browse: sample pages");
+    assert!(l.rect_of_action(action_id("browser-close")).is_some());
+    let cmds = r.action(action_id("cancel-load"));
+    assert!(cmds
+        .iter()
+        .any(|c| matches!(c,kobo_sdk::Command::Cancel(t) if *t==task)));
+    assert_eq!(r.app().view, View::Page);
+    assert_eq!(title(&r), "Browse: sample pages");
+    r.task_outcome(
+        task,
+        TaskOutcome::Completed(b"<title>Late</title><p>Stale".to_vec()),
+    );
+    assert_eq!(title(&r), "Browse: sample pages");
 }
 
 #[test]
-fn failure_recovery_edits_and_reloads_the_failed_url_not_the_retained_document(){
- let mut r=runner(TextScale::Default);r.action(link_to(&r,"example.com"));let task=pending_task(&r);
- r.task_outcome(task,TaskOutcome::Failed(TaskError::TimedOut));
- let m=r.context().metrics();let l=r.app().screen(&m).build().layout_with(&m,&Chrome::measuring(true));
- assert!(l.rect_of_action(action_id("edit-address")).is_some());
- assert!(l.rect_of_action(action_id("browser-close")).is_some());
- if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){
-  use std::io::Write;let mut surface=kobo_ui::Surface::new(m.width as usize,m.height as usize);
-  kobo_ui::render_all(&r.app().screen(&m).build(),&m,&Chrome::measuring(true),&(),&mut surface,None);
-  let mut f=std::fs::File::create("/tmp/browser-recovery-chrome.ppm").unwrap();write!(f,"P6\n{} {}\n255\n",m.width,m.height).unwrap();for i in 0..surface.pixels.len(){f.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
- }
- // The field keeps its own text and caret now, so the value is asked of the
- // field rather than of the keyboard it draws.
- r.action(action_id("edit-address"));assert_eq!(r.app().address.text(),"https://example.com/");r.action(action_id("kb.cancel"));
- let commands=r.action(action_id("reload"));let fetched=fetches(&commands);assert!(fetched.iter().any(|(_,url,_)|url=="https://example.com/"));
- assert!(matches!(r.app().view,View::Loading(_)));assert_eq!(title(&r),"Browse: sample pages");
+fn failure_recovery_edits_and_reloads_the_failed_url_not_the_retained_document() {
+    let mut r = runner(TextScale::Default);
+    r.action(link_to(&r, "example.com"));
+    let task = pending_task(&r);
+    r.task_outcome(task, TaskOutcome::Failed(TaskError::TimedOut));
+    let m = r.context().metrics();
+    let l = r
+        .app()
+        .screen(&m)
+        .build()
+        .layout_with(&m, &Chrome::measuring(true));
+    assert!(l.rect_of_action(action_id("edit-address")).is_some());
+    assert!(l.rect_of_action(action_id("browser-close")).is_some());
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        use std::io::Write;
+        let mut surface = kobo_ui::Surface::new(m.width as usize, m.height as usize);
+        kobo_ui::render_all(
+            &r.app().screen(&m).build(),
+            &m,
+            &Chrome::measuring(true),
+            &(),
+            &mut surface,
+            None,
+        );
+        let mut f = std::fs::File::create("/tmp/browser-recovery-chrome.ppm").unwrap();
+        write!(f, "P6\n{} {}\n255\n", m.width, m.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            f.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
+    }
+    // The field keeps its own text and caret now, so the value is asked of the
+    // field rather than of the keyboard it draws.
+    r.action(action_id("edit-address"));
+    assert_eq!(r.app().address.text(), "https://example.com/");
+    r.action(action_id("kb.cancel"));
+    let commands = r.action(action_id("reload"));
+    let fetched = fetches(&commands);
+    assert!(fetched
+        .iter()
+        .any(|(_, url, _)| url == "https://example.com/"));
+    assert!(matches!(r.app().view, View::Loading(_)));
+    assert_eq!(title(&r), "Browse: sample pages");
 }
 
 #[test]
-fn local_navigation_retires_an_older_network_request(){
- let mut r=runner(TextScale::Default);r.action(link_to(&r,"example.com"));let task=pending_task(&r);
- let commands=r.action(action_id("samples"));
- assert!(commands.iter().any(|c|matches!(c,kobo_sdk::Command::Cancel(t) if *t==task)));
- assert!(r.app().pending.is_none());assert!(!r.app().clock.is_running());
- r.task_outcome(task,TaskOutcome::Completed(b"<title>Wrong late destination</title><p>Stale".to_vec()));
- assert_eq!(title(&r),"Browse: sample pages");
+fn local_navigation_retires_an_older_network_request() {
+    let mut r = runner(TextScale::Default);
+    r.action(link_to(&r, "example.com"));
+    let task = pending_task(&r);
+    let commands = r.action(action_id("samples"));
+    assert!(commands
+        .iter()
+        .any(|c| matches!(c,kobo_sdk::Command::Cancel(t) if *t==task)));
+    assert!(r.app().pending.is_none());
+    assert!(!r.app().clock.is_running());
+    r.task_outcome(
+        task,
+        TaskOutcome::Completed(b"<title>Wrong late destination</title><p>Stale".to_vec()),
+    );
+    assert_eq!(title(&r), "Browse: sample pages");
 }
 
 #[test]
-fn home_without_a_saved_home_retires_pending_navigation(){
- let mut r=runner(TextScale::Default);r.action(link_to(&r,"example.com"));let task=pending_task(&r);
- r.action(action_id("go-home"));assert_eq!(r.app().view,View::Start);assert!(r.app().pending.is_none());
- r.task_outcome(task,TaskOutcome::Completed(b"<title>Wrong late destination</title><p>Stale".to_vec()));assert_eq!(r.app().view,View::Start);
+fn home_without_a_saved_home_retires_pending_navigation() {
+    let mut r = runner(TextScale::Default);
+    r.action(link_to(&r, "example.com"));
+    let task = pending_task(&r);
+    r.action(action_id("go-home"));
+    assert_eq!(r.app().view, View::Start);
+    assert!(r.app().pending.is_none());
+    r.task_outcome(
+        task,
+        TaskOutcome::Completed(b"<title>Wrong late destination</title><p>Stale".to_vec()),
+    );
+    assert_eq!(r.app().view, View::Start);
 }
 
 #[test]
-fn runtime_back_is_offered_to_native_subviews_and_returns_without_leaving_browser(){
- for action in ["navigate","links","sections","bookmarks","recent"]{
-  let mut r=runner(TextScale::Default);r.action(action_id("browser-more"));r.action(action_id(action));let m=r.context().metrics();
-  assert!(r.app().screen(&m).build().owns_back,"{action} must accept runtime Back");
-  r.action(ActionId::BACK);assert_eq!(r.app().view,View::Page,"{action}");
- }
- let mut r=form_runner(TextScale::Default);r.action(action_id("form-0"));r.action(action_id("field-0"));
- assert!(r.app().screen(&r.context().metrics()).build().owns_back);
- r.action(ActionId::BACK);assert!(!r.app().form_entry.is_open());assert!(matches!(r.app().view,View::Form(0,_)));
- r.action(ActionId::BACK);assert_eq!(r.app().view,View::Page);
+fn runtime_back_is_offered_to_native_subviews_and_returns_without_leaving_browser() {
+    for action in ["navigate", "links", "sections", "bookmarks", "recent"] {
+        let mut r = runner(TextScale::Default);
+        r.action(action_id("browser-more"));
+        r.action(action_id(action));
+        let m = r.context().metrics();
+        assert!(
+            r.app().screen(&m).build().owns_back,
+            "{action} must accept runtime Back"
+        );
+        r.action(ActionId::BACK);
+        assert_eq!(r.app().view, View::Page, "{action}");
+    }
+    let mut r = form_runner(TextScale::Default);
+    r.action(action_id("form-0"));
+    r.action(action_id("field-0"));
+    assert!(r.app().screen(&r.context().metrics()).build().owns_back);
+    r.action(ActionId::BACK);
+    assert!(!r.app().form_entry.is_open());
+    assert!(matches!(r.app().view, View::Form(0, _)));
+    r.action(ActionId::BACK);
+    assert_eq!(r.app().view, View::Page);
 }
 
 #[test]
-fn physical_page_keys_do_not_move_the_document_behind_an_open_panel(){
- for panel in ["browser-zoom","browser-more"]{
-  let mut r=runner(TextScale::Default);r.app_mut().pictures.set_colour(true);
-  r.action(link_to(&r,"Notes on reading"));r.action(action_id("page-view"));
-  let page=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().page;
-  r.action(action_id(panel));r.page_turn(true);
-  assert_eq!(r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().page,page,"{panel}");
- }
+fn physical_page_keys_do_not_move_the_document_behind_an_open_panel() {
+    for panel in ["browser-zoom", "browser-more"] {
+        let mut r = runner(TextScale::Default);
+        r.app_mut().pictures.set_colour(true);
+        r.action(link_to(&r, "Notes on reading"));
+        r.action(action_id("page-view"));
+        let page = r
+            .app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .unwrap()
+            .page;
+        r.action(action_id(panel));
+        r.page_turn(true);
+        assert_eq!(
+            r.app()
+                .loaded
+                .as_ref()
+                .unwrap()
+                .painted
+                .as_ref()
+                .unwrap()
+                .page,
+            page,
+            "{panel}"
+        );
+    }
 }
 
 #[test]
-fn cancelling_the_first_navigation_returns_to_start_not_an_empty_document(){
- let mut r=AppRunner::with_metrics(Browser::default(),kobo_ui::CLARA_BW_METRICS);r.start();
- let url=Url::parse("https://first.invalid/").unwrap();let mut context=r.context();r.app_mut().open(&mut context,&url);
- let task=pending_task(&r);r.action(action_id("cancel-load"));assert_eq!(r.app().view,View::Start);
- r.task_outcome(task,TaskOutcome::Completed(b"<title>Late</title><p>Old".to_vec()));assert_eq!(r.app().view,View::Start);
+fn cancelling_the_first_navigation_returns_to_start_not_an_empty_document() {
+    let mut r = AppRunner::with_metrics(Browser::default(), kobo_ui::CLARA_BW_METRICS);
+    r.start();
+    let url = Url::parse("https://first.invalid/").unwrap();
+    let mut context = r.context();
+    r.app_mut().open(&mut context, &url);
+    let task = pending_task(&r);
+    r.action(action_id("cancel-load"));
+    assert_eq!(r.app().view, View::Start);
+    r.task_outcome(
+        task,
+        TaskOutcome::Completed(b"<title>Late</title><p>Old".to_vec()),
+    );
+    assert_eq!(r.app().view, View::Start);
 }
 
 #[test]
-fn pending_page_panels_do_not_survive_into_a_failure_screen(){
- for panel in ["browser-zoom","browser-more"]{
-  let mut r=runner(TextScale::Default);r.action(link_to(&r,"example.com"));let task=pending_task(&r);
-  r.action(action_id(panel));r.task_outcome(task,TaskOutcome::Failed(TaskError::TimedOut));
-  assert!(!r.app().zoom_panel&&!r.app().browser_menu,"{panel} survived failure");
-  assert!(r.app().screen(&r.context().metrics()).build().overlay.is_none());
- }
+fn pending_page_panels_do_not_survive_into_a_failure_screen() {
+    for panel in ["browser-zoom", "browser-more"] {
+        let mut r = runner(TextScale::Default);
+        r.action(link_to(&r, "example.com"));
+        let task = pending_task(&r);
+        r.action(action_id(panel));
+        r.task_outcome(task, TaskOutcome::Failed(TaskError::TimedOut));
+        assert!(
+            !r.app().zoom_panel && !r.app().browser_menu,
+            "{panel} survived failure"
+        );
+        assert!(r
+            .app()
+            .screen(&r.context().metrics())
+            .build()
+            .overlay
+            .is_none());
+    }
 }
 
 #[test]
-fn zoom_reflows_around_the_source_glyph_instead_of_jumping_to_top(){
- let mut r=runner(TextScale::Default);r.app_mut().pictures.set_colour(true);
- r.action(link_to(&r,"Notes on reading"));r.action(action_id("page-view"));
- r.action(ActionId(page_mode::SCROLL_BASE.0+150));
- let p=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
- assert!(p.scroll_position()>0);
- let anchor=p.view.reading_anchor(p.scroll_position()).unwrap();
- for action in ["zoom-more","zoom-more","zoom-less","zoom-reset"] {
-  r.action(action_id(action));
-  let l=r.app().loaded.as_ref().unwrap();let p=l.painted.as_ref().unwrap();
-  let expected=p.view.anchor_top(anchor).unwrap().min(p.view.max_scroll());
-  assert!(p.scroll_position().abs_diff(expected)<=2,"{action}: lost source position");
-  assert_eq!(r.app().scroll_places.get(&l.url.to_string()).copied(),Some((r.app().zoom,p.scroll_position())));
- }
+fn zoom_reflows_around_the_source_glyph_instead_of_jumping_to_top() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().pictures.set_colour(true);
+    r.action(link_to(&r, "Notes on reading"));
+    r.action(action_id("page-view"));
+    r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
+    let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+    assert!(p.scroll_position() > 0);
+    let anchor = p.view.reading_anchor(p.scroll_position()).unwrap();
+    for action in ["zoom-more", "zoom-more", "zoom-less", "zoom-reset"] {
+        r.action(action_id(action));
+        let l = r.app().loaded.as_ref().unwrap();
+        let p = l.painted.as_ref().unwrap();
+        let expected = p.view.anchor_top(anchor).unwrap().min(p.view.max_scroll());
+        assert!(
+            p.scroll_position().abs_diff(expected) <= 2,
+            "{action}: lost source position"
+        );
+        assert_eq!(
+            r.app().scroll_places.get(&l.url.to_string()).copied(),
+            Some((r.app().zoom, p.scroll_position()))
+        );
+    }
 }
 
 #[test]
-fn zoom_at_document_start_keeps_the_top_margin(){
- let mut r=runner(TextScale::Default);r.app_mut().pictures.set_colour(true);
- r.action(link_to(&r,"Notes on reading"));r.action(action_id("page-view"));
- for action in ["zoom-more","zoom-more","zoom-less","zoom-reset"] {
-  r.action(action_id(action));
-  assert_eq!(r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position(),0);
- }
+fn zoom_at_document_start_keeps_the_top_margin() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().pictures.set_colour(true);
+    r.action(link_to(&r, "Notes on reading"));
+    r.action(action_id("page-view"));
+    for action in ["zoom-more", "zoom-more", "zoom-less", "zoom-reset"] {
+        r.action(action_id(action));
+        assert_eq!(
+            r.app()
+                .loaded
+                .as_ref()
+                .unwrap()
+                .painted
+                .as_ref()
+                .unwrap()
+                .scroll_position(),
+            0
+        );
+    }
 }
 
 #[test]
-fn display_reflow_keeps_selected_zoom_and_source_reading_place(){
- let mut r=runner(TextScale::Default);r.app_mut().pictures.set_colour(true);
- r.action(link_to(&r,"Notes on reading"));r.action(action_id("page-view"));
- r.action(ActionId(page_mode::SCROLL_BASE.0+150));r.action(action_id("zoom-more"));
- let before=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
- let anchor=before.view.reading_anchor(before.scroll_position()).unwrap();
- let original=r.context().metrics();
- for metrics in [DisplayMetrics{width:original.height,height:original.width,..original},original] {
-  let host=AppRunner::with_metrics(Browser::default(),metrics);let context=host.context();
-  r.app_mut().validate_css(&context);
-  let loaded=r.app().loaded.as_ref().unwrap();let p=loaded.painted.as_ref().unwrap();
-  let expected=page_mode::PageMode::build_zoom(loaded.page_source.as_deref().unwrap(),&loaded.title,&metrics,125).unwrap();
-  assert_eq!(p.view.screen_device_px(),expected.view.screen_device_px(),"selected zoom silently changed");
-  assert_eq!(r.app().zoom,125);
-  let top=p.view.anchor_top(anchor).unwrap().min(p.view.max_scroll());
-  assert!(p.scroll_position().abs_diff(top)<=2,"rotation lost reading place");
-  assert_eq!(r.app().scroll_places.get(&loaded.url.to_string()).copied(),Some((125,p.scroll_position())));
- }
+fn display_reflow_keeps_selected_zoom_and_source_reading_place() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().pictures.set_colour(true);
+    r.action(link_to(&r, "Notes on reading"));
+    r.action(action_id("page-view"));
+    r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
+    r.action(action_id("zoom-more"));
+    let before = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+    let anchor = before
+        .view
+        .reading_anchor(before.scroll_position())
+        .unwrap();
+    let original = r.context().metrics();
+    for metrics in [
+        DisplayMetrics {
+            width: original.height,
+            height: original.width,
+            ..original
+        },
+        original,
+    ] {
+        let host = AppRunner::with_metrics(Browser::default(), metrics);
+        let context = host.context();
+        r.app_mut().validate_css(&context);
+        let loaded = r.app().loaded.as_ref().unwrap();
+        let p = loaded.painted.as_ref().unwrap();
+        let expected = page_mode::PageMode::build_zoom(
+            loaded.page_source.as_deref().unwrap(),
+            &loaded.title,
+            &metrics,
+            125,
+        )
+        .unwrap();
+        assert_eq!(
+            p.view.screen_device_px(),
+            expected.view.screen_device_px(),
+            "selected zoom silently changed"
+        );
+        assert_eq!(r.app().zoom, 125);
+        let top = p.view.anchor_top(anchor).unwrap().min(p.view.max_scroll());
+        assert!(
+            p.scroll_position().abs_diff(top) <= 2,
+            "rotation lost reading place"
+        );
+        assert_eq!(
+            r.app().scroll_places.get(&loaded.url.to_string()).copied(),
+            Some((125, p.scroll_position()))
+        );
+    }
 }
 
 #[test]
-fn painted_page_buttons_keep_the_reading_place_across_back_and_forward(){
- for physical in [false,true] {
-  let mut r=runner(TextScale::Default);r.app_mut().pictures.set_colour(true);
-  r.action(link_to(&r,"Notes on reading"));r.action(action_id("page-view"));
-  r.action(action_id("zoom-more"));
-  if physical {r.page_turn(true);}else{r.action(action_id("next-page"));}
-  let p=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
-  let top=p.scroll_position();assert!(top>0);assert_eq!(p.page,1);
-  let expected=p.view.raster_page_rgb(p.page);
-  assert!(!p.is_window_for_test());
-  r.action(action_id("samples"));r.action(action_id("back"));
-  let p=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
-  assert_eq!(r.app().zoom,125);assert_eq!(p.scroll_position(),top,"Back lost painted page {physical}");
-  assert!(!p.is_window_for_test(),"restored page changed to continuous window");
-  let mut context=r.context();assert!(p.publish(&mut context,true,None));
-  assert_eq!(p.view.raster_page_rgb(p.page),expected);
-  r.action(action_id("forward"));r.action(action_id("back"));
-  assert_eq!(r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position(),top);
-  r.action(action_id("previous-page"));
-  r.action(action_id("samples"));r.action(action_id("back"));
-  assert_eq!(r.app().zoom,125);
-  assert_eq!(r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position(),0);
- }
+fn painted_page_buttons_keep_the_reading_place_across_back_and_forward() {
+    for physical in [false, true] {
+        let mut r = runner(TextScale::Default);
+        r.app_mut().pictures.set_colour(true);
+        r.action(link_to(&r, "Notes on reading"));
+        r.action(action_id("page-view"));
+        r.action(action_id("zoom-more"));
+        if physical {
+            r.page_turn(true);
+        } else {
+            r.action(action_id("next-page"));
+        }
+        let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+        let top = p.scroll_position();
+        assert!(top > 0);
+        assert_eq!(p.page, 1);
+        let expected = p.view.raster_page_rgb(p.page);
+        assert!(!p.is_window_for_test());
+        r.action(action_id("samples"));
+        r.action(action_id("back"));
+        let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+        assert_eq!(r.app().zoom, 125);
+        assert_eq!(
+            p.scroll_position(),
+            top,
+            "Back lost painted page {physical}"
+        );
+        assert!(
+            !p.is_window_for_test(),
+            "restored page changed to continuous window"
+        );
+        let mut context = r.context();
+        assert!(p.publish(&mut context, true, None));
+        assert_eq!(p.view.raster_page_rgb(p.page), expected);
+        r.action(action_id("forward"));
+        r.action(action_id("back"));
+        assert_eq!(
+            r.app()
+                .loaded
+                .as_ref()
+                .unwrap()
+                .painted
+                .as_ref()
+                .unwrap()
+                .scroll_position(),
+            top
+        );
+        r.action(action_id("previous-page"));
+        r.action(action_id("samples"));
+        r.action(action_id("back"));
+        assert_eq!(r.app().zoom, 125);
+        assert_eq!(
+            r.app()
+                .loaded
+                .as_ref()
+                .unwrap()
+                .painted
+                .as_ref()
+                .unwrap()
+                .scroll_position(),
+            0
+        );
+    }
 }
 
 #[test]
-fn zoom_anchor_is_a_source_byte_not_a_reflowed_line_number(){
- let mut r=runner(TextScale::Default);r.app_mut().pictures.set_colour(true);
- let url=Url::parse("https://anchor.invalid/article").unwrap();
- let mut html=String::from("<title>Source bytes</title><p>");
- for n in 0..160 {write!(&mut html,"word{n} reading position stays with source text. ").unwrap();}
- html.push_str("</p>");let mut context=r.context();r.app_mut().show_document(&mut context,&url,html.as_bytes());
- r.action(action_id("page-view"));r.action(ActionId(page_mode::SCROLL_BASE.0+200));
- let p=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();let a=p.reading_anchor().unwrap();
- assert!(a.1>100,"anchor must be a UTF-8 byte, not a line ordinal: {a:?}");
- for action in ["zoom-more","zoom-more","zoom-less","zoom-reset"] {
-  r.action(action_id(action));let p=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
-  assert_eq!(p.reading_anchor(),Some(a),"repeated zoom drifted its retained source byte");
-  assert_eq!(p.scroll_position(),p.view.anchor_top(a).unwrap().min(p.view.max_scroll()));
- }
- r.action(ActionId(page_mode::SCROLL_BASE.0+150));
- assert_ne!(r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().reading_anchor(),Some(a));
+fn zoom_anchor_is_a_source_byte_not_a_reflowed_line_number() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().pictures.set_colour(true);
+    let url = Url::parse("https://anchor.invalid/article").unwrap();
+    let mut html = String::from("<title>Source bytes</title><p>");
+    for n in 0..160 {
+        write!(
+            &mut html,
+            "word{n} reading position stays with source text. "
+        )
+        .unwrap();
+    }
+    html.push_str("</p>");
+    let mut context = r.context();
+    r.app_mut()
+        .show_document(&mut context, &url, html.as_bytes());
+    r.action(action_id("page-view"));
+    r.action(ActionId(page_mode::SCROLL_BASE.0 + 200));
+    let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+    let a = p.reading_anchor().unwrap();
+    assert!(
+        a.1 > 100,
+        "anchor must be a UTF-8 byte, not a line ordinal: {a:?}"
+    );
+    for action in ["zoom-more", "zoom-more", "zoom-less", "zoom-reset"] {
+        r.action(action_id(action));
+        let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+        assert_eq!(
+            p.reading_anchor(),
+            Some(a),
+            "repeated zoom drifted its retained source byte"
+        );
+        assert_eq!(
+            p.scroll_position(),
+            p.view.anchor_top(a).unwrap().min(p.view.max_scroll())
+        );
+    }
+    r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
+    assert_ne!(
+        r.app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .unwrap()
+            .reading_anchor(),
+        Some(a)
+    );
 }
 
 #[test]
@@ -2873,7 +3823,10 @@ fn form_text_save_preserves_spaces_and_can_clear_a_value() {
     runner.action(action_id("kb.enter"));
     let current = |runner: &AppRunner<Browser>| {
         let form = forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0];
-        match &form.fields[0] { Field::Text { value, .. } => value.clone(), _ => panic!("text") }
+        match &form.fields[0] {
+            Field::Text { value, .. } => value.clone(),
+            _ => panic!("text"),
+        }
     };
     assert_eq!(current(&runner), "  exact words  ");
     runner.action(action_id("field-0"));
@@ -2887,497 +3840,1197 @@ fn form_text_save_preserves_spaces_and_can_clear_a_value() {
     if std::env::var_os("COBALT_FORM_EVIDENCE").is_some() {
         struct Empty;
         impl kobo_ui::Pictures for Empty {
-            fn get(&self, _: kobo_sdk::PictureHandle) -> Option<kobo_ui::PicturePixels<'_>> { None }
+            fn get(&self, _: kobo_sdk::PictureHandle) -> Option<kobo_ui::PicturePixels<'_>> {
+                None
+            }
         }
-        let metrics=kobo_ui::CLARA_BW_METRICS;
-        let screen=runner.app().screen(&metrics).build();
-        let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-        kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&Empty,&mut surface,None);
+        let metrics = kobo_ui::CLARA_BW_METRICS;
+        let screen = runner.app().screen(&metrics).build();
+        let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+        kobo_ui::render_all(
+            &screen,
+            &metrics,
+            &Chrome::measuring(true),
+            &Empty,
+            &mut surface,
+            None,
+        );
         use std::io::Write as _;
-        let mut file=std::fs::File::create("/tmp/form-clear-evidence.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for index in 0..surface.pixels.len() { file.write_all(&surface.rgb_at(index).unwrap()).unwrap(); }
+        let mut file = std::fs::File::create("/tmp/form-clear-evidence.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for index in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(index).unwrap()).unwrap();
+        }
     }
 }
 
 #[test]
 fn textarea_defaults_newlines_save_cancel_and_get_submission() {
-    let mut runner=runner(TextScale::Default);
-    runner.app_mut().retry=Some(Url::parse("https://example.com/").unwrap());
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().retry = Some(Url::parse("https://example.com/").unwrap());
     runner.action(action_id("retry"));
     runner.task_outcome(pending_task(&runner),TaskOutcome::Completed(br#"<title>Message</title><form action=/send><label for=note>Message</label><textarea id=note name=note>first
 second &amp; last</textarea><textarea disabled name=ignored>no</textarea><input type=submit value=Send></form>"#.to_vec()));
-    let loaded=runner.app().loaded.as_ref().unwrap();
-    let form=forms::forms(&loaded.document.blocks);
-    assert_eq!(form.len(),1,"textarea-only forms must be retained");
-    assert_eq!(form[0].fields.len(),2,"disabled textarea is not successful");
-    assert_eq!(forms::body(form[0],None).unwrap(),"note=first%0D%0Asecond+%26+last");
+    let loaded = runner.app().loaded.as_ref().unwrap();
+    let form = forms::forms(&loaded.document.blocks);
+    assert_eq!(form.len(), 1, "textarea-only forms must be retained");
+    assert_eq!(
+        form[0].fields.len(),
+        2,
+        "disabled textarea is not successful"
+    );
+    assert_eq!(
+        forms::body(form[0], None).unwrap(),
+        "note=first%0D%0Asecond+%26+last"
+    );
     runner.action(action_id("form-0"));
     runner.action(action_id("field-0"));
-    assert_eq!(runner.app().form_entry.text(),"first\nsecond & last");
+    assert_eq!(runner.app().form_entry.text(), "first\nsecond & last");
     runner.app_mut().form_entry.open_with("line one");
     runner.action(action_id("form-newline"));
     runner.action(action_id("kb.r1c0"));
-    assert_eq!(runner.app().form_entry.text(),"line one\na");
+    assert_eq!(runner.app().form_entry.text(), "line one\na");
     if std::env::var_os("COBALT_FORM_EVIDENCE").is_some() {
         struct Empty;
-        impl kobo_ui::Pictures for Empty { fn get(&self,_:kobo_sdk::PictureHandle)->Option<kobo_ui::PicturePixels<'_>> {None} }
-        let metrics=kobo_ui::CLARA_BW_METRICS;
-        let screen=runner.app().screen(&metrics).build();
-        let errors:Vec<_>=screen.diagnostics(&metrics,&Chrome::measuring(true)).issues.into_iter().filter(|i|i.severity==DiagnosticSeverity::Error).collect();
-        assert!(errors.is_empty(),"{errors:?}");
-        let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-        kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&Empty,&mut surface,None);
+        impl kobo_ui::Pictures for Empty {
+            fn get(&self, _: kobo_sdk::PictureHandle) -> Option<kobo_ui::PicturePixels<'_>> {
+                None
+            }
+        }
+        let metrics = kobo_ui::CLARA_BW_METRICS;
+        let screen = runner.app().screen(&metrics).build();
+        let errors: Vec<_> = screen
+            .diagnostics(&metrics, &Chrome::measuring(true))
+            .issues
+            .into_iter()
+            .filter(|i| i.severity == DiagnosticSeverity::Error)
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+        kobo_ui::render_all(
+            &screen,
+            &metrics,
+            &Chrome::measuring(true),
+            &Empty,
+            &mut surface,
+            None,
+        );
         use std::io::Write as _;
-        let mut file=std::fs::File::create("/tmp/textarea-editor.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+        let mut file = std::fs::File::create("/tmp/textarea-editor.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
     runner.action(action_id("kb.enter"));
     runner.action(action_id("field-0"));
-    assert_eq!(runner.app().form_entry.text(),"line one\na");
+    assert_eq!(runner.app().form_entry.text(), "line one\na");
     runner.action(action_id("kb.r2c4"));
     runner.action(action_id("kb.cancel"));
-    let form=forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0];
-    assert_eq!(forms::body(form,None).unwrap(),"note=line+one%0D%0Aa");
-    let commands=runner.action(action_id("submit-field-1"));
-    assert!(fetches(&commands).iter().any(|(_,url,_)| url=="https://example.com/send?note=line+one%0D%0Aa"));
+    let form = forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0];
+    assert_eq!(forms::body(form, None).unwrap(), "note=line+one%0D%0Aa");
+    let commands = runner.action(action_id("submit-field-1"));
+    assert!(fetches(&commands)
+        .iter()
+        .any(|(_, url, _)| url == "https://example.com/send?note=line+one%0D%0Aa"));
 }
 
 #[test]
 fn multiline_editor_stays_bounded_on_profiles_with_long_values() {
-    let mut runner=form_runner(TextScale::Default);
-    forms::form_mut(&mut runner.app_mut().loaded.as_mut().unwrap().document.blocks,0).unwrap().fields[0]=Field::TextArea{name:"note".into(),label:"Message".into(),value:"word ".repeat(80),readonly:false,maxlength:None};
+    let mut runner = form_runner(TextScale::Default);
+    forms::form_mut(
+        &mut runner.app_mut().loaded.as_mut().unwrap().document.blocks,
+        0,
+    )
+    .unwrap()
+    .fields[0] = Field::TextArea {
+        name: "note".into(),
+        label: "Message".into(),
+        value: "word ".repeat(80),
+        readonly: false,
+        maxlength: None,
+    };
     runner.action(action_id("form-0"));
     runner.action(action_id("field-0"));
-    for profile in [kobo_ui::CLARA_BW_METRICS,DisplayMetrics{width:1264,height:1680,..kobo_ui::CLARA_BW_METRICS},DisplayMetrics{width:1404,height:1872,..kobo_ui::CLARA_BW_METRICS}] {
-        for text_scale in [TextScale::Default,TextScale::Large,TextScale::ExtraLarge] {
-            let metrics=DisplayMetrics{text_scale,..profile};
-            let screen=runner.app().screen(&metrics).build();
-            let errors:Vec<_>=screen.diagnostics(&metrics,&Chrome::measuring(true)).issues.into_iter().filter(|i|i.severity==DiagnosticSeverity::Error).collect();
-            assert!(errors.is_empty(),"{metrics:?} {errors:?}");
+    for profile in [
+        kobo_ui::CLARA_BW_METRICS,
+        DisplayMetrics {
+            width: 1264,
+            height: 1680,
+            ..kobo_ui::CLARA_BW_METRICS
+        },
+        DisplayMetrics {
+            width: 1404,
+            height: 1872,
+            ..kobo_ui::CLARA_BW_METRICS
+        },
+    ] {
+        for text_scale in [TextScale::Default, TextScale::Large, TextScale::ExtraLarge] {
+            let metrics = DisplayMetrics {
+                text_scale,
+                ..profile
+            };
+            let screen = runner.app().screen(&metrics).build();
+            let errors: Vec<_> = screen
+                .diagnostics(&metrics, &Chrome::measuring(true))
+                .issues
+                .into_iter()
+                .filter(|i| i.severity == DiagnosticSeverity::Error)
+                .collect();
+            assert!(errors.is_empty(), "{metrics:?} {errors:?}");
         }
     }
 }
 
 #[test]
 fn readonly_textarea_is_submitted_but_cannot_be_edited() {
-    let mut runner=runner(TextScale::Default);
-    runner.app_mut().retry=Some(Url::parse("https://example.com/").unwrap());
+    let mut runner = runner(TextScale::Default);
+    runner.app_mut().retry = Some(Url::parse("https://example.com/").unwrap());
     runner.action(action_id("retry"));
-    runner.task_outcome(pending_task(&runner),TaskOutcome::Completed(b"<title>Note</title><form><textarea readonly name=note>unchanged</textarea></form>".to_vec()));
+    runner.task_outcome(
+        pending_task(&runner),
+        TaskOutcome::Completed(
+            b"<title>Note</title><form><textarea readonly name=note>unchanged</textarea></form>"
+                .to_vec(),
+        ),
+    );
     runner.action(action_id("form-0"));
     runner.action(action_id("field-0"));
     assert!(!runner.app().form_entry.is_open());
-    let form=forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0];
-    assert_eq!(forms::body(form,None).unwrap(),"note=unchanged");
+    let form = forms::forms(&runner.app().loaded.as_ref().unwrap().document.blocks)[0];
+    assert_eq!(forms::body(form, None).unwrap(), "note=unchanged");
 }
 
 fn styled_supply_runner() -> (AppRunner<Browser>, TaskId) {
-    let mut r=runner(TextScale::Default);
+    let mut r = runner(TextScale::Default);
     r.app_mut().pictures.set_colour(true);
-    r.app_mut().retry=Some(Url::parse("https://style.invalid/page").unwrap());
+    r.app_mut().retry = Some(Url::parse("https://style.invalid/page").unwrap());
     r.action(action_id("retry"));
-    let task=pending_task(&r);
+    let task = pending_task(&r);
     let commands=r.task_outcome(task,TaskOutcome::Completed(br#"<!doctype html><title>Styled</title><link rel=stylesheet href="/page.css"><h1 id=target>Styled heading</h1><p>Readable first paint</p><a href="/next">Next page</a>"#.to_vec()));
-    let sheet=commands.iter().find_map(|c|match c{kobo_sdk::Command::Spawn{task,work:Task::Fetch{url,..}} if url=="https://style.invalid/page.css"=>Some(*task),_=>None}).expect("external stylesheet fetched");
-    assert!(commands.iter().any(|c|matches!(c,kobo_sdk::Command::SetScreen(_))),"readable first screen before stylesheet arrives");
-    (r,sheet)
+    let sheet = commands
+        .iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::Spawn {
+                task,
+                work: Task::Fetch { url, .. },
+            } if url == "https://style.invalid/page.css" => Some(*task),
+            _ => None,
+        })
+        .expect("external stylesheet fetched");
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, kobo_sdk::Command::SetScreen(_))),
+        "readable first screen before stylesheet arrives"
+    );
+    (r, sheet)
 }
 
 #[test]
-fn live_sheets_rebuild_without_overwriting_inline_address_or_view(){
-    let (mut r,sheet)=styled_supply_runner();
+fn live_sheets_rebuild_without_overwriting_inline_address_or_view() {
+    let (mut r, sheet) = styled_supply_runner();
     r.action(action_id("edit-address"));
-    r.action(action_id("kb.end"));r.action(action_id("kb.r0c0"));
-    let value=r.app().address.text().to_owned();
-    let commands=r.task_outcome(sheet,TaskOutcome::Completed(b"h1{color:red;font-size:36px}p{margin:40px 0}".to_vec()));
-    save_painted_journey_frame(&r,&commands,"linked-sheet-address-retained");
-    assert!(r.app().address.is_open());assert_eq!(r.app().address.text(),value);
-    assert_eq!(r.app().view,View::Page);
-    let loaded=r.app().loaded.as_ref().unwrap();assert_eq!(loaded.linked_sheets.len(),1);assert!(loaded.painted.is_some());assert!(!loaded.styling_limited);
-    let p=loaded.painted.as_ref().unwrap();
-    let rgb=p.view.raster_page_rgb(0);assert!(rgb.chunks_exact(3).any(|p|p[0]>p[1]&&p[0]>p[2]),"external red rule painted");
+    r.action(action_id("kb.end"));
+    r.action(action_id("kb.r0c0"));
+    let value = r.app().address.text().to_owned();
+    let commands = r.task_outcome(
+        sheet,
+        TaskOutcome::Completed(b"h1{color:red;font-size:36px}p{margin:40px 0}".to_vec()),
+    );
+    save_painted_journey_frame(&r, &commands, "linked-sheet-address-retained");
+    assert!(r.app().address.is_open());
+    assert_eq!(r.app().address.text(), value);
+    assert_eq!(r.app().view, View::Page);
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert_eq!(loaded.linked_sheets.len(), 1);
+    assert!(loaded.painted.is_some());
+    assert!(!loaded.styling_limited);
+    let p = loaded.painted.as_ref().unwrap();
+    let rgb = p.view.raster_page_rgb(0);
+    assert!(
+        rgb.chunks_exact(3).any(|p| p[0] > p[1] && p[0] > p[2]),
+        "external red rule painted"
+    );
 }
 
 #[test]
-fn live_sheets_respect_reader_choice_and_ignore_stale_arrivals(){
-    let (mut r,sheet)=styled_supply_runner();
+fn live_sheets_respect_reader_choice_and_ignore_stale_arrivals() {
+    let (mut r, sheet) = styled_supply_runner();
     r.action(action_id("native-reader"));
-    r.task_outcome(sheet,TaskOutcome::Completed(b"h1{color:red}".to_vec()));
+    r.task_outcome(sheet, TaskOutcome::Completed(b"h1{color:red}".to_vec()));
     assert!(r.app().loaded.as_ref().unwrap().painted.is_none());
-    let (mut r,sheet)=styled_supply_runner();
+    let (mut r, sheet) = styled_supply_runner();
     r.action(action_id("samples"));
-    r.task_outcome(sheet,TaskOutcome::Completed(b"body{color:red}".to_vec()));
-    assert_eq!(r.app().loaded.as_ref().unwrap().url.to_string(),SAMPLES);
+    r.task_outcome(sheet, TaskOutcome::Completed(b"body{color:red}".to_vec()));
+    assert_eq!(r.app().loaded.as_ref().unwrap().url.to_string(), SAMPLES);
     assert!(r.app().loaded.as_ref().unwrap().linked_sheets.is_empty());
 }
 
 #[test]
-fn live_sheet_failure_keeps_readable_page_and_reports_limit(){
-    let (mut r,sheet)=styled_supply_runner();
-    let title=title(&r);
-    r.task_outcome(sheet,TaskOutcome::Failed(TaskError::Offline));
-    assert_eq!(title,r.app().loaded.as_ref().unwrap().title);
+fn live_sheet_failure_keeps_readable_page_and_reports_limit() {
+    let (mut r, sheet) = styled_supply_runner();
+    let title = title(&r);
+    r.task_outcome(sheet, TaskOutcome::Failed(TaskError::Offline));
+    assert_eq!(title, r.app().loaded.as_ref().unwrap().title);
     assert!(r.app().loaded.as_ref().unwrap().styling_limited);
-    assert_eq!(r.app().view,View::Page);
+    assert_eq!(r.app().view, View::Page);
     r.action(action_id("navigate"));
-    let s=r.app().screen(&r.context().metrics()).build();
+    let s = r.app().screen(&r.context().metrics()).build();
     assert!(format!("{s:?}").contains("Styling limited"));
 }
 
 #[test]
-fn live_sheet_zoom_refetches_at_new_media_width_and_restores_paint(){
-    let (mut r,sheet)=styled_supply_runner();
-    r.task_outcome(sheet,TaskOutcome::Completed(b"h1{color:red}".to_vec()));
-    let before=r.app().sheet_owner.clone();
-    let commands=r.action(action_id("zoom-more"));
-    assert_ne!(r.app().sheet_owner,before);assert_eq!(r.app().zoom,125);
-    let sheet=commands.iter().find_map(|c|match c{kobo_sdk::Command::Spawn{task,work:Task::Fetch{url,..}} if url.ends_with("page.css")=>Some(*task),_=>None}).expect("media-width refetch");
-    r.task_outcome(sheet,TaskOutcome::Completed(b"h1{color:blue}".to_vec()));
-    assert!(r.app().loaded.as_ref().unwrap().painted.is_some());assert_eq!(r.app().zoom,125);
+fn live_sheet_zoom_refetches_at_new_media_width_and_restores_paint() {
+    let (mut r, sheet) = styled_supply_runner();
+    r.task_outcome(sheet, TaskOutcome::Completed(b"h1{color:red}".to_vec()));
+    let before = r.app().sheet_owner.clone();
+    let commands = r.action(action_id("zoom-more"));
+    assert_ne!(r.app().sheet_owner, before);
+    assert_eq!(r.app().zoom, 125);
+    let sheet = commands
+        .iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::Spawn {
+                task,
+                work: Task::Fetch { url, .. },
+            } if url.ends_with("page.css") => Some(*task),
+            _ => None,
+        })
+        .expect("media-width refetch");
+    r.task_outcome(sheet, TaskOutcome::Completed(b"h1{color:blue}".to_vec()));
+    assert!(r.app().loaded.as_ref().unwrap().painted.is_some());
+    assert_eq!(r.app().zoom, 125);
 }
 
 #[test]
-fn live_sheet_reflow_keeps_source_anchor_menu_and_cancelled_request_ownership(){
-    let (mut r,sheet)=styled_supply_runner();
-    r.task_outcome(sheet,TaskOutcome::Completed(b"h1{color:red}".to_vec()));
+fn live_sheet_reflow_keeps_source_anchor_menu_and_cancelled_request_ownership() {
+    let (mut r, sheet) = styled_supply_runner();
+    r.task_outcome(sheet, TaskOutcome::Completed(b"h1{color:red}".to_vec()));
     // Replace with a long document, retaining a nonzero source anchor while the sheet is delayed.
-    let mut html=String::from("<!doctype html><title>Long styled</title><link rel=stylesheet href=/long.css>");
-    for i in 0..70{write!(html,"<p>Paragraph {i}: enough readable prose to retain the source position across a styled rebuild of this long page.</p>").unwrap();}
-    r.app_mut().retry=Some(Url::parse("https://style.invalid/long").unwrap());r.action(action_id("retry"));
-    let task=pending_task(&r);let commands=r.task_outcome(task,TaskOutcome::Completed(html.into_bytes()));
-    let sheet2=commands.iter().find_map(|c|match c{kobo_sdk::Command::Spawn{task,work:Task::Fetch{url,..}} if url.ends_with("long.css")=>Some(*task),_=>None}).unwrap_or_else(||panic!("owner={:?}, outcome={:?}",r.app().sheet_owner,r.app().sheets.outcome()));
+    let mut html = String::from(
+        "<!doctype html><title>Long styled</title><link rel=stylesheet href=/long.css>",
+    );
+    for i in 0..70 {
+        write!(html,"<p>Paragraph {i}: enough readable prose to retain the source position across a styled rebuild of this long page.</p>").unwrap();
+    }
+    r.app_mut().retry = Some(Url::parse("https://style.invalid/long").unwrap());
+    r.action(action_id("retry"));
+    let task = pending_task(&r);
+    let commands = r.task_outcome(task, TaskOutcome::Completed(html.into_bytes()));
+    let sheet2 = commands
+        .iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::Spawn {
+                task,
+                work: Task::Fetch { url, .. },
+            } if url.ends_with("long.css") => Some(*task),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "owner={:?}, outcome={:?}",
+                r.app().sheet_owner,
+                r.app().sheets.outcome()
+            )
+        });
     // A bounded first paint is native when the engine requires external sheets. Use a successful sheet,
     // then change media width to start a second delayed supply while retaining the source position.
-    r.task_outcome(sheet2,TaskOutcome::Completed(b"p{margin:12px 0}".to_vec()));
-    r.action(ActionId(page_mode::SCROLL_BASE.0+150));
-    let p=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();let anchor=p.reading_anchor().unwrap();assert!(p.scroll_position()>0);
-    let commands=r.action(action_id("zoom-more"));
-    let sheet3=commands.iter().find_map(|c|match c{kobo_sdk::Command::Spawn{task,work:Task::Fetch{url,..}} if url.ends_with("long.css")=>Some(*task),_=>None}).unwrap();
-    r.action(action_id("browser-more"));assert!(r.app().browser_menu);
-    r.task_outcome(sheet3,TaskOutcome::Completed(b"p{margin:30px 0}".to_vec()));
+    r.task_outcome(sheet2, TaskOutcome::Completed(b"p{margin:12px 0}".to_vec()));
+    r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
+    let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+    let anchor = p.reading_anchor().unwrap();
+    assert!(p.scroll_position() > 0);
+    let commands = r.action(action_id("zoom-more"));
+    let sheet3 = commands
+        .iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::Spawn {
+                task,
+                work: Task::Fetch { url, .. },
+            } if url.ends_with("long.css") => Some(*task),
+            _ => None,
+        })
+        .unwrap();
+    r.action(action_id("browser-more"));
     assert!(r.app().browser_menu);
-    let p=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();let expected=p.view.anchor_top(anchor).unwrap().min(p.view.max_scroll());assert!(p.scroll_position().abs_diff(expected)<=2);
-    r.task_outcome(sheet,TaskOutcome::Completed(b"h1{color:purple}".to_vec()));
-    assert_eq!(r.app().loaded.as_ref().unwrap().url.to_string(),"https://style.invalid/long");
+    r.task_outcome(sheet3, TaskOutcome::Completed(b"p{margin:30px 0}".to_vec()));
+    assert!(r.app().browser_menu);
+    let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+    let expected = p.view.anchor_top(anchor).unwrap().min(p.view.max_scroll());
+    assert!(p.scroll_position().abs_diff(expected) <= 2);
+    r.task_outcome(sheet, TaskOutcome::Completed(b"h1{color:purple}".to_vec()));
+    assert_eq!(
+        r.app().loaded.as_ref().unwrap().url.to_string(),
+        "https://style.invalid/long"
+    );
 }
 
 #[test]
-fn live_sheets_history_restores_selected_zoom_after_supply(){
-    let (mut r,sheet)=styled_supply_runner();
-    r.task_outcome(sheet,TaskOutcome::Completed(b"h1{color:red}".to_vec()));
-    r.app_mut().scroll_places.insert("https://style.invalid/page".into(),(150,120));
-    let commands=r.action(action_id("reload"));
-    let _=commands;
+fn live_sheets_history_restores_selected_zoom_after_supply() {
+    let (mut r, sheet) = styled_supply_runner();
+    r.task_outcome(sheet, TaskOutcome::Completed(b"h1{color:red}".to_vec()));
+    r.app_mut()
+        .scroll_places
+        .insert("https://style.invalid/page".into(), (150, 120));
+    let commands = r.action(action_id("reload"));
+    let _ = commands;
     // Reload intentionally retires the reading place. A later visit uses the retained history slot.
-    r.app_mut().scroll_places.insert("https://style.invalid/page".into(),(150,120));
-    let task=pending_task(&r);
+    r.app_mut()
+        .scroll_places
+        .insert("https://style.invalid/page".into(), (150, 120));
+    let task = pending_task(&r);
     let commands=r.task_outcome(task,TaskOutcome::Completed(br#"<!doctype html><title>Styled</title><link rel=stylesheet href=/page.css><h1>Restored</h1><p>one two three</p>"#.to_vec()));
-    assert_eq!(r.app().zoom,150);
-    let sheet=commands.iter().find_map(|c|match c{kobo_sdk::Command::Spawn{task,work:Task::Fetch{url,..}} if url.ends_with("page.css")=>Some(*task),_=>None}).unwrap();
-    r.task_outcome(sheet,TaskOutcome::Completed(b"p{margin-bottom:600px}".to_vec()));
-    let p=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
-    assert_eq!(r.app().zoom,150);assert_eq!(p.scroll_position(),120.min(p.view.max_scroll()));
+    assert_eq!(r.app().zoom, 150);
+    let sheet = commands
+        .iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::Spawn {
+                task,
+                work: Task::Fetch { url, .. },
+            } if url.ends_with("page.css") => Some(*task),
+            _ => None,
+        })
+        .unwrap();
+    r.task_outcome(
+        sheet,
+        TaskOutcome::Completed(b"p{margin-bottom:600px}".to_vec()),
+    );
+    let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+    assert_eq!(r.app().zoom, 150);
+    assert_eq!(p.scroll_position(), 120.min(p.view.max_scroll()));
 }
 
 #[test]
-fn sixteen_sheet_queue_preserves_order_and_bounds_total_bytes(){
-    let mut r=runner(TextScale::Default);r.app_mut().pictures.set_colour(true);
-    r.app_mut().retry=Some(Url::parse("https://style.invalid/many").unwrap());r.action(action_id("retry"));
-    let mut html=String::from("<!doctype html><title>Many sheets</title>");
-    for i in 0..16{write!(html,"<link rel=stylesheet href=/{i}.css>").unwrap();}
+fn sixteen_sheet_queue_preserves_order_and_bounds_total_bytes() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().pictures.set_colour(true);
+    r.app_mut().retry = Some(Url::parse("https://style.invalid/many").unwrap());
+    r.action(action_id("retry"));
+    let mut html = String::from("<!doctype html><title>Many sheets</title>");
+    for i in 0..16 {
+        write!(html, "<link rel=stylesheet href=/{i}.css>").unwrap();
+    }
     html.push_str("<h1>Many sheet page</h1><p>readable text</p>");
-    let task=pending_task(&r);let mut commands=r.task_outcome(task,TaskOutcome::Completed(html.into_bytes()));
-    let mut total=0;
-    for _ in 0..20{
-        let work:Vec<_>=commands.iter().filter_map(|c|match c{kobo_sdk::Command::Spawn{task,work:Task::Fetch{url,max_bytes,credential,..}} if url.ends_with(".css")=>{assert!(credential.is_none());assert_eq!(*max_bytes,512*1024);Some((*task,url.clone()))},_=>None}).collect();
-        if work.is_empty(){break;}commands=Vec::new();
-        for (task,url) in work.into_iter().rev(){
-            total+=1;let n=url.rsplit('/').next().unwrap().trim_end_matches(".css").parse::<usize>().unwrap();
-            commands.extend(r.task_outcome(task,TaskOutcome::Completed(format!("h1{{margin-top:{n}px}}").into_bytes())));
+    let task = pending_task(&r);
+    let mut commands = r.task_outcome(task, TaskOutcome::Completed(html.into_bytes()));
+    let mut total = 0;
+    for _ in 0..20 {
+        let work: Vec<_> = commands
+            .iter()
+            .filter_map(|c| match c {
+                kobo_sdk::Command::Spawn {
+                    task,
+                    work:
+                        Task::Fetch {
+                            url,
+                            max_bytes,
+                            credential,
+                            ..
+                        },
+                } if url.ends_with(".css") => {
+                    assert!(credential.is_none());
+                    assert_eq!(*max_bytes, 512 * 1024);
+                    Some((*task, url.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        if work.is_empty() {
+            break;
+        }
+        commands = Vec::new();
+        for (task, url) in work.into_iter().rev() {
+            total += 1;
+            let n = url
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .trim_end_matches(".css")
+                .parse::<usize>()
+                .unwrap();
+            commands.extend(r.task_outcome(
+                task,
+                TaskOutcome::Completed(format!("h1{{margin-top:{n}px}}").into_bytes()),
+            ));
         }
     }
-    assert_eq!(total,16);let l=r.app().loaded.as_ref().unwrap();assert!(l.painted.is_some());assert_eq!(l.linked_sheets.len(),16);
-    for (i,body) in l.linked_sheets.iter().enumerate(){assert_eq!(body,format!("h1{{margin-top:{i}px}}").as_bytes());}
+    assert_eq!(total, 16);
+    let l = r.app().loaded.as_ref().unwrap();
+    assert!(l.painted.is_some());
+    assert_eq!(l.linked_sheets.len(), 16);
+    for (i, body) in l.linked_sheets.iter().enumerate() {
+        assert_eq!(body, format!("h1{{margin-top:{i}px}}").as_bytes());
+    }
 }
 
 #[test]
-fn textarea_maxlength_stops_insertions_without_truncating_defaults(){
- let mut r=runner(TextScale::Default);r.app_mut().retry=Some(Url::parse("https://form.invalid/").unwrap());r.action(action_id("retry"));
- let task=pending_task(&r);r.task_outcome(task,TaskOutcome::Completed(br#"<!doctype html><title>Limit</title><form action=/get><textarea name=note maxlength=3>ab</textarea></form>"#.to_vec()));
- r.action(action_id("form-0"));r.action(action_id("field-0"));r.action(action_id("kb.end"));
- r.action(action_id("kb.r0c0"));assert_eq!(r.app().form_entry.text(),"abq");
- r.action(action_id("kb.r0c0"));assert_eq!(r.app().form_entry.text(),"abq");
- r.action(action_id("form-newline"));assert_eq!(r.app().form_entry.text(),"abq");
- r.action(action_id("kb.backspace"));r.action(action_id("form-newline"));assert_eq!(r.app().form_entry.text(),"ab\n");
+fn textarea_maxlength_stops_insertions_without_truncating_defaults() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().retry = Some(Url::parse("https://form.invalid/").unwrap());
+    r.action(action_id("retry"));
+    let task = pending_task(&r);
+    r.task_outcome(task,TaskOutcome::Completed(br#"<!doctype html><title>Limit</title><form action=/get><textarea name=note maxlength=3>ab</textarea></form>"#.to_vec()));
+    r.action(action_id("form-0"));
+    r.action(action_id("field-0"));
+    r.action(action_id("kb.end"));
+    r.action(action_id("kb.r0c0"));
+    assert_eq!(r.app().form_entry.text(), "abq");
+    r.action(action_id("kb.r0c0"));
+    assert_eq!(r.app().form_entry.text(), "abq");
+    r.action(action_id("form-newline"));
+    assert_eq!(r.app().form_entry.text(), "abq");
+    r.action(action_id("kb.backspace"));
+    r.action(action_id("form-newline"));
+    assert_eq!(r.app().form_entry.text(), "ab\n");
     if std::env::var_os("COBALT_FORM_EVIDENCE").is_some() {
         struct Empty;
-        impl kobo_ui::Pictures for Empty { fn get(&self,_:kobo_sdk::PictureHandle)->Option<kobo_ui::PicturePixels<'_>> {None} }
-        let metrics=kobo_ui::CLARA_BW_METRICS;
-        let screen=r.app().screen(&metrics).build();
-        let errors:Vec<_>=screen.diagnostics(&metrics,&Chrome::measuring(true)).issues.into_iter().filter(|i|i.severity==DiagnosticSeverity::Error).collect();
-        assert!(errors.is_empty(),"{errors:?}");
-        let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-        kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&Empty,&mut surface,None);
+        impl kobo_ui::Pictures for Empty {
+            fn get(&self, _: kobo_sdk::PictureHandle) -> Option<kobo_ui::PicturePixels<'_>> {
+                None
+            }
+        }
+        let metrics = kobo_ui::CLARA_BW_METRICS;
+        let screen = r.app().screen(&metrics).build();
+        let errors: Vec<_> = screen
+            .diagnostics(&metrics, &Chrome::measuring(true))
+            .issues
+            .into_iter()
+            .filter(|i| i.severity == DiagnosticSeverity::Error)
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut surface = kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+        kobo_ui::render_all(
+            &screen,
+            &metrics,
+            &Chrome::measuring(true),
+            &Empty,
+            &mut surface,
+            None,
+        );
         use std::io::Write as _;
-        let mut file=std::fs::File::create("/tmp/textarea-maxlength.ppm").unwrap();
-        write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-        for i in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+        let mut file = std::fs::File::create("/tmp/textarea-maxlength.ppm").unwrap();
+        write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            file.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
     }
- r.action(action_id("kb.enter"));
- let l=r.app().loaded.as_ref().unwrap();assert_eq!(forms::body(forms::forms(&l.document.blocks)[0],None).unwrap(),"note=ab%0D%0A");
+    r.action(action_id("kb.enter"));
+    let l = r.app().loaded.as_ref().unwrap();
+    assert_eq!(
+        forms::body(forms::forms(&l.document.blocks)[0], None).unwrap(),
+        "note=ab%0D%0A"
+    );
 }
 
 #[test]
-fn textarea_limit_preserves_overlong_defaults_and_unicode(){
- let mut r=runner(TextScale::Default);r.app_mut().retry=Some(Url::parse("https://form.invalid/").unwrap());r.action(action_id("retry"));
- let task=pending_task(&r);r.task_outcome(task,TaskOutcome::Completed("<!doctype html><title>Limit</title><form><textarea name=n maxlength=1>éab</textarea></form>".as_bytes().to_vec()));
- r.action(action_id("form-0"));r.action(action_id("field-0"));assert_eq!(r.app().form_entry.text(),"éab");
- r.action(action_id("kb.end"));r.action(action_id("kb.r0c0"));assert_eq!(r.app().form_entry.text(),"éab");
- r.action(action_id("kb.backspace"));assert_eq!(r.app().form_entry.text(),"éa");
- r.action(action_id("kb.enter"));let l=r.app().loaded.as_ref().unwrap();assert!(matches!(&forms::forms(&l.document.blocks)[0].fields[0],Field::TextArea{value,maxlength:Some(1),..} if value=="éa"));
- r.action(action_id("field-0"));r.app_mut().form_entry.open_with("é");r.action(action_id("kb.r0c0"));assert_eq!(r.app().form_entry.text(),"é");
- let commands=r.action(action_id("kb.backspace"));let _=commands;assert_eq!(r.app().form_entry.text(),"");
+fn textarea_limit_preserves_overlong_defaults_and_unicode() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().retry = Some(Url::parse("https://form.invalid/").unwrap());
+    r.action(action_id("retry"));
+    let task = pending_task(&r);
+    r.task_outcome(task,TaskOutcome::Completed("<!doctype html><title>Limit</title><form><textarea name=n maxlength=1>éab</textarea></form>".as_bytes().to_vec()));
+    r.action(action_id("form-0"));
+    r.action(action_id("field-0"));
+    assert_eq!(r.app().form_entry.text(), "éab");
+    r.action(action_id("kb.end"));
+    r.action(action_id("kb.r0c0"));
+    assert_eq!(r.app().form_entry.text(), "éab");
+    r.action(action_id("kb.backspace"));
+    assert_eq!(r.app().form_entry.text(), "éa");
+    r.action(action_id("kb.enter"));
+    let l = r.app().loaded.as_ref().unwrap();
+    assert!(
+        matches!(&forms::forms(&l.document.blocks)[0].fields[0],Field::TextArea{value,maxlength:Some(1),..} if value=="éa")
+    );
+    r.action(action_id("field-0"));
+    r.app_mut().form_entry.open_with("é");
+    r.action(action_id("kb.r0c0"));
+    assert_eq!(r.app().form_entry.text(), "é");
+    let commands = r.action(action_id("kb.backspace"));
+    let _ = commands;
+    assert_eq!(r.app().form_entry.text(), "");
 }
 
 #[test]
-fn single_line_maxlength_blocks_growth_but_allows_deletion_and_exact_save(){
- let mut r=runner(TextScale::Default);r.app_mut().retry=Some(Url::parse("https://form.invalid/").unwrap());r.action(action_id("retry"));let task=pending_task(&r);
- r.task_outcome(task,TaskOutcome::Completed(b"<!doctype html><title>Input limit</title><form><input name=q value=ab maxlength=2></form>".to_vec()));
- r.action(action_id("form-0"));r.action(action_id("field-0"));r.action(action_id("kb.end"));r.action(action_id("kb.r0c0"));assert_eq!(r.app().form_entry.text(),"ab");
- r.action(action_id("kb.backspace"));r.action(action_id("kb.r0c0"));assert_eq!(r.app().form_entry.text(),"aq");r.action(action_id("kb.enter"));
- let l=r.app().loaded.as_ref().unwrap();assert_eq!(forms::body(forms::forms(&l.document.blocks)[0],None).unwrap(),"q=aq");
+fn single_line_maxlength_blocks_growth_but_allows_deletion_and_exact_save() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().retry = Some(Url::parse("https://form.invalid/").unwrap());
+    r.action(action_id("retry"));
+    let task = pending_task(&r);
+    r.task_outcome(task,TaskOutcome::Completed(b"<!doctype html><title>Input limit</title><form><input name=q value=ab maxlength=2></form>".to_vec()));
+    r.action(action_id("form-0"));
+    r.action(action_id("field-0"));
+    r.action(action_id("kb.end"));
+    r.action(action_id("kb.r0c0"));
+    assert_eq!(r.app().form_entry.text(), "ab");
+    r.action(action_id("kb.backspace"));
+    r.action(action_id("kb.r0c0"));
+    assert_eq!(r.app().form_entry.text(), "aq");
+    r.action(action_id("kb.enter"));
+    let l = r.app().loaded.as_ref().unwrap();
+    assert_eq!(
+        forms::body(forms::forms(&l.document.blocks)[0], None).unwrap(),
+        "q=aq"
+    );
 }
 
 #[test]
-fn page_publish_identity_cost_probe(){
- if std::env::var_os("COBALT_PUBLISH_BENCH").is_none(){return;}
- let mut r=runner(TextScale::Default);r.app_mut().pictures.set_colour(true);r.action(action_id("page-view"));
- let p=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
- let start=std::time::Instant::now();for _ in 0..8{let mut c=r.context();assert!(p.publish(&mut c,true,None));std::hint::black_box(c.take_commands());}
- println!("PUBLISH_8_US={}",start.elapsed().as_micros());
-}
-
-#[test]
-fn identity_picture_transfer_is_byte_exact_rgb_and_grey(){
- let mut r=runner(TextScale::Default);r.action(action_id("page-view"));
- let p=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
- let rgb=p.view.raster_page_rgb(0);let (sw,sh)=p.view.screen_device_px();
- for colour in [false,true]{for typing in [false,true]{
-  let mut c=r.context();assert!(p.publish(&mut c,colour,typing.then(||r.app().address.keyboard())));
-  let commands=c.take_commands();let (w,h,pixels)=commands.iter().find_map(|v|if let kobo_sdk::Command::PutPicture{width,height,pixels,..}=v{Some((*width,*height,pixels))}else{None}).unwrap();
-  assert_eq!(w,sw);assert!(h<=sh);let source=&rgb[..(w*h*3) as usize];
-  let expected=if colour{source.to_vec()}else{source.chunks_exact(3).map(|p|((u32::from(p[0])*77+u32::from(p[1])*150+u32::from(p[2])*29+128)>>8) as u8).collect()};
-  assert_eq!(*pixels,expected);
- }}
-}
-
-#[test]
-fn readonly_single_line_is_successful_but_never_opens_editor(){
- let mut r=runner(TextScale::Default);r.app_mut().retry=Some(Url::parse("https://form.invalid/").unwrap());r.action(action_id("retry"));let task=pending_task(&r);
- r.task_outcome(task,TaskOutcome::Completed(b"<!doctype html><title>Readonly</title><form><input name=q value=fixed readonly></form>".to_vec()));
- r.action(action_id("form-0"));r.action(action_id("field-0"));assert!(!r.app().form_entry.is_open());
- let l=r.app().loaded.as_ref().unwrap();assert_eq!(forms::body(forms::forms(&l.document.blocks)[0],None).unwrap(),"q=fixed");
-}
-
-
-#[test]
-fn painted_form_list_is_bounded_and_returns_with_current_values(){
-    let mut r=runner(TextScale::Default);
-    let mut html=String::from("<title>Authored controls</title><h1>Search the guide</h1><p>Keep the authored page while editing.</p>");
-    for i in 0..24{html.push_str(&format!("<form action='/search{i}'><label>Search {i}<input name=q value=original></label><button>Find</button></form>"));}
-    let mut context=r.context();r.app_mut().show_document(&mut context,&Url::parse("https://forms.invalid/guide").unwrap(),html.as_bytes());
-    r.app_mut().view=View::Page;
-    let commands=r.action(action_id("page-view"));
-    assert!(r.app().loaded.as_ref().unwrap().painted.is_some());
-    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){save_painted_journey_frame(&r,&commands,"form-page");}
-    r.action(action_id("browser-more"));
-    r.action(action_id("forms"));
-    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){
-        struct Empty;impl kobo_ui::Pictures for Empty{fn get(&self,_:kobo_sdk::PictureHandle)->Option<kobo_ui::PicturePixels<'_>>{None}}
-        let m=kobo_ui::CLARA_BW_METRICS;let screen=r.app().screen(&m).build();
-        let errors:Vec<_>=screen.diagnostics(&m,&Chrome::measuring(true)).issues.into_iter().filter(|i|i.severity==DiagnosticSeverity::Error).collect();assert!(errors.is_empty(),"{errors:?}");
-        let mut surface=kobo_ui::Surface::new(m.width as usize,m.height as usize);kobo_ui::render_all(&screen,&m,&Chrome::measuring(true),&Empty,&mut surface,None);
-        use std::io::Write;let mut f=std::fs::File::create("/tmp/forms-list.ppm").unwrap();write!(f,"P6\n{} {}\n255\n",m.width,m.height).unwrap();for i in 0..surface.pixels.len(){f.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+fn page_publish_identity_cost_probe() {
+    if std::env::var_os("COBALT_PUBLISH_BENCH").is_none() {
+        return;
     }
-    let loaded=r.app().loaded.as_ref().unwrap();let pages=forms::index_pages(loaded,&kobo_ui::CLARA_BW_METRICS);
-    assert!(pages.len()>1);assert_eq!(pages.iter().flatten().copied().collect::<Vec<_>>(),(0..16).collect::<Vec<_>>());
-    let last=*pages.last().unwrap().last().unwrap();
-    r.action(action_id(&format!("form-{last}")));assert_eq!(r.app().view,View::Forms(0),"off-page actions are inert");
-    for _ in 1..pages.len(){r.page_turn(true);}
-    r.action(action_id(&format!("form-{last}")));assert_eq!(r.app().view,View::Form(last,0));
-    r.action(action_id("field-0"));assert!(r.app().form_entry.is_open());
-    r.action(action_id("kb.end"));r.action(action_id("kb.r0c0"));r.action(action_id("kb.enter"));
-    assert!(matches!(&forms::forms(&r.app().loaded.as_ref().unwrap().document.blocks)[last].fields[0],Field::Text{value,..} if value=="originalq"));
-    r.action(ActionId::BACK);assert_eq!(r.app().view,View::Page);assert!(r.app().loaded.as_ref().unwrap().painted.is_some());
+    let mut r = runner(TextScale::Default);
+    r.app_mut().pictures.set_colour(true);
+    r.action(action_id("page-view"));
+    let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+    let start = std::time::Instant::now();
+    for _ in 0..8 {
+        let mut c = r.context();
+        assert!(p.publish(&mut c, true, None));
+        std::hint::black_box(c.take_commands());
+    }
+    println!("PUBLISH_8_US={}", start.elapsed().as_micros());
 }
 
 #[test]
-fn delayed_sheet_keeps_form_editor_and_updates_only_page_preview(){
-    let mut r=runner(TextScale::Default);r.app_mut().retry=Some(Url::parse("https://forms.invalid/guide").unwrap());r.action(action_id("retry"));let task=pending_task(&r);
-    r.task_outcome(task,TaskOutcome::Completed(b"<!doctype html><title>Guide</title><link rel=stylesheet href=/theme.css><h1>Guide</h1><form><input name=q value=original></form>".to_vec()));
-    let commands=r.action(action_id("page-view"));
-    let sheet=commands.iter().find_map(|c|match c{kobo_sdk::Command::Spawn{task,work:Task::Fetch{url,..}} if url.ends_with("theme.css")=>Some(*task),_=>None}).expect("form page CSS fetched");
-    r.action(action_id("forms"));r.action(action_id("form-0"));r.action(action_id("field-0"));r.action(action_id("kb.end"));r.action(action_id("kb.r0c0"));
-    r.task_outcome(sheet,TaskOutcome::Completed(b"h1{color:red}".to_vec()));assert!(r.app().form_entry.is_open());assert_eq!(r.app().form_entry.text(),"originalq");assert!(r.app().loaded.as_ref().unwrap().painted.is_some());
-    r.action(action_id("kb.enter"));r.action(ActionId::BACK);assert_eq!(r.app().view,View::Page);
-    assert_eq!(forms::body(forms::forms(&r.app().loaded.as_ref().unwrap().document.blocks)[0],None).unwrap(),"q=originalq");
-}
-
-#[test]
-fn navigate_grid_has_all_destinations_with_installed_fonts(){
-    let r=runner(TextScale::Default);
-    for scale in [TextScale::Default,TextScale::Large,TextScale::ExtraLarge]{
-        let m=DisplayMetrics{text_scale:scale,..kobo_ui::CLARA_BW_METRICS};let screen=r.app().navigate_screen().build();
-        let layout=screen.layout_with(&m,&Chrome::measuring(true));
-        for id in ["page-view","native-reader","forms","sections","links","mark","bookmarks","recent"]{assert!(layout.rect_of_action(action_id(id)).is_some(),"{id} {scale:?}");}
-        assert!(kobo_web_layout::fits(&screen,&m));
-        if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some(){
-            struct Empty;impl kobo_ui::Pictures for Empty{fn get(&self,_:kobo_sdk::PictureHandle)->Option<kobo_ui::PicturePixels<'_>>{None}}
-            let mut surface=kobo_ui::Surface::new(m.width as usize,m.height as usize);kobo_ui::render_all(&screen,&m,&Chrome::measuring(true),&Empty,&mut surface,None);
-            use std::io::Write;let mut f=std::fs::File::create(format!("/tmp/nav-grid-{scale:?}.ppm")).unwrap();write!(f,"P6\n{} {}\n255\n",m.width,m.height).unwrap();for i in 0..surface.pixels.len(){f.write_all(&surface.rgb_at(i).unwrap()).unwrap();}
+fn identity_picture_transfer_is_byte_exact_rgb_and_grey() {
+    let mut r = runner(TextScale::Default);
+    r.action(action_id("page-view"));
+    let p = r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap();
+    let rgb = p.view.raster_page_rgb(0);
+    let (sw, sh) = p.view.screen_device_px();
+    for colour in [false, true] {
+        for typing in [false, true] {
+            let mut c = r.context();
+            assert!(p.publish(&mut c, colour, typing.then(|| r.app().address.keyboard())));
+            let commands = c.take_commands();
+            let (w, h, pixels) = commands
+                .iter()
+                .find_map(|v| {
+                    if let kobo_sdk::Command::PutPicture {
+                        width,
+                        height,
+                        pixels,
+                        ..
+                    } = v
+                    {
+                        Some((*width, *height, pixels))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            assert_eq!(w, sw);
+            assert!(h <= sh);
+            let source = &rgb[..(w * h * 3) as usize];
+            let expected = if colour {
+                source.to_vec()
+            } else {
+                source
+                    .chunks_exact(3)
+                    .map(|p| {
+                        ((u32::from(p[0]) * 77
+                            + u32::from(p[1]) * 150
+                            + u32::from(p[2]) * 29
+                            + 128)
+                            >> 8) as u8
+                    })
+                    .collect()
+            };
+            assert_eq!(*pixels, expected);
         }
     }
 }
 
 #[test]
-fn download_stream_saves_before_explicit_open_and_preserves_the_page(){
- let mut store=Store::default();let mut r=runner_with(&mut store);let before=title(&r);
- r.app_mut().downloads.offer(Url::parse("https://example.org/book.txt").unwrap());
- let commands=r.action(action_id("download-start"));let commands=store.pump(&mut r,commands);
- let task=fetches(&commands)[0].0;
- assert_eq!(r.app().downloads.transfer.as_ref().unwrap().done,0);
- let commands=r.task_outcome(task,TaskOutcome::Completed(b"An ordinary book. The downloaded words are readable.".to_vec()));
- assert_eq!(r.app().downloads.transfer.as_ref().unwrap().done,0);
- store.pump(&mut r,commands);
- assert_eq!(r.app().downloads.transfer.as_ref().unwrap().phase,downloads::Phase::Complete);
- assert!(!r.app().downloads.book.is_open());assert_eq!(title(&r),before);
- let commands=r.action(action_id("download-open"));store.pump(&mut r,commands);
- assert!(r.app().downloads.book.is_open());
- r.action(ActionId::BACK);assert!(!r.app().downloads.book.is_open());
- r.action(action_id("download-done"));assert!(!r.app().downloads.visible);assert_eq!(title(&r),before);
+fn readonly_single_line_is_successful_but_never_opens_editor() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().retry = Some(Url::parse("https://form.invalid/").unwrap());
+    r.action(action_id("retry"));
+    let task = pending_task(&r);
+    r.task_outcome(task,TaskOutcome::Completed(b"<!doctype html><title>Readonly</title><form><input name=q value=fixed readonly></form>".to_vec()));
+    r.action(action_id("form-0"));
+    r.action(action_id("field-0"));
+    assert!(!r.app().form_entry.is_open());
+    let l = r.app().loaded.as_ref().unwrap();
+    assert_eq!(
+        forms::body(forms::forms(&l.document.blocks)[0], None).unwrap(),
+        "q=fixed"
+    );
+}
+
+#[test]
+fn painted_form_list_is_bounded_and_returns_with_current_values() {
+    let mut r = runner(TextScale::Default);
+    let mut html=String::from("<title>Authored controls</title><h1>Search the guide</h1><p>Keep the authored page while editing.</p>");
+    for i in 0..24 {
+        html.push_str(&format!("<form action='/search{i}'><label>Search {i}<input name=q value=original></label><button>Find</button></form>"));
+    }
+    let mut context = r.context();
+    r.app_mut().show_document(
+        &mut context,
+        &Url::parse("https://forms.invalid/guide").unwrap(),
+        html.as_bytes(),
+    );
+    r.app_mut().view = View::Page;
+    let commands = r.action(action_id("page-view"));
+    assert!(r.app().loaded.as_ref().unwrap().painted.is_some());
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        save_painted_journey_frame(&r, &commands, "form-page");
+    }
+    r.action(action_id("browser-more"));
+    r.action(action_id("forms"));
+    if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+        struct Empty;
+        impl kobo_ui::Pictures for Empty {
+            fn get(&self, _: kobo_sdk::PictureHandle) -> Option<kobo_ui::PicturePixels<'_>> {
+                None
+            }
+        }
+        let m = kobo_ui::CLARA_BW_METRICS;
+        let screen = r.app().screen(&m).build();
+        let errors: Vec<_> = screen
+            .diagnostics(&m, &Chrome::measuring(true))
+            .issues
+            .into_iter()
+            .filter(|i| i.severity == DiagnosticSeverity::Error)
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut surface = kobo_ui::Surface::new(m.width as usize, m.height as usize);
+        kobo_ui::render_all(
+            &screen,
+            &m,
+            &Chrome::measuring(true),
+            &Empty,
+            &mut surface,
+            None,
+        );
+        use std::io::Write;
+        let mut f = std::fs::File::create("/tmp/forms-list.ppm").unwrap();
+        write!(f, "P6\n{} {}\n255\n", m.width, m.height).unwrap();
+        for i in 0..surface.pixels.len() {
+            f.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+        }
+    }
+    let loaded = r.app().loaded.as_ref().unwrap();
+    let pages = forms::index_pages(loaded, &kobo_ui::CLARA_BW_METRICS);
+    assert!(pages.len() > 1);
+    assert_eq!(
+        pages.iter().flatten().copied().collect::<Vec<_>>(),
+        (0..16).collect::<Vec<_>>()
+    );
+    let last = *pages.last().unwrap().last().unwrap();
+    r.action(action_id(&format!("form-{last}")));
+    assert_eq!(r.app().view, View::Forms(0), "off-page actions are inert");
+    for _ in 1..pages.len() {
+        r.page_turn(true);
+    }
+    r.action(action_id(&format!("form-{last}")));
+    assert_eq!(r.app().view, View::Form(last, 0));
+    r.action(action_id("field-0"));
+    assert!(r.app().form_entry.is_open());
+    r.action(action_id("kb.end"));
+    r.action(action_id("kb.r0c0"));
+    r.action(action_id("kb.enter"));
+    assert!(
+        matches!(&forms::forms(&r.app().loaded.as_ref().unwrap().document.blocks)[last].fields[0],Field::Text{value,..} if value=="originalq")
+    );
+    r.action(ActionId::BACK);
+    assert_eq!(r.app().view, View::Page);
+    assert!(r.app().loaded.as_ref().unwrap().painted.is_some());
+}
+
+#[test]
+fn delayed_sheet_keeps_form_editor_and_updates_only_page_preview() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().retry = Some(Url::parse("https://forms.invalid/guide").unwrap());
+    r.action(action_id("retry"));
+    let task = pending_task(&r);
+    r.task_outcome(task,TaskOutcome::Completed(b"<!doctype html><title>Guide</title><link rel=stylesheet href=/theme.css><h1>Guide</h1><form><input name=q value=original></form>".to_vec()));
+    let commands = r.action(action_id("page-view"));
+    let sheet = commands
+        .iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::Spawn {
+                task,
+                work: Task::Fetch { url, .. },
+            } if url.ends_with("theme.css") => Some(*task),
+            _ => None,
+        })
+        .expect("form page CSS fetched");
+    r.action(action_id("forms"));
+    r.action(action_id("form-0"));
+    r.action(action_id("field-0"));
+    r.action(action_id("kb.end"));
+    r.action(action_id("kb.r0c0"));
+    r.task_outcome(sheet, TaskOutcome::Completed(b"h1{color:red}".to_vec()));
+    assert!(r.app().form_entry.is_open());
+    assert_eq!(r.app().form_entry.text(), "originalq");
+    assert!(r.app().loaded.as_ref().unwrap().painted.is_some());
+    r.action(action_id("kb.enter"));
+    r.action(ActionId::BACK);
+    assert_eq!(r.app().view, View::Page);
+    assert_eq!(
+        forms::body(
+            forms::forms(&r.app().loaded.as_ref().unwrap().document.blocks)[0],
+            None
+        )
+        .unwrap(),
+        "q=originalq"
+    );
+}
+
+#[test]
+fn navigate_grid_has_all_destinations_with_installed_fonts() {
+    let r = runner(TextScale::Default);
+    for scale in [TextScale::Default, TextScale::Large, TextScale::ExtraLarge] {
+        let m = DisplayMetrics {
+            text_scale: scale,
+            ..kobo_ui::CLARA_BW_METRICS
+        };
+        let screen = r.app().navigate_screen().build();
+        let layout = screen.layout_with(&m, &Chrome::measuring(true));
+        for id in [
+            "page-view",
+            "native-reader",
+            "forms",
+            "sections",
+            "links",
+            "mark",
+            "bookmarks",
+            "recent",
+        ] {
+            assert!(
+                layout.rect_of_action(action_id(id)).is_some(),
+                "{id} {scale:?}"
+            );
+        }
+        assert!(kobo_web_layout::fits(&screen, &m));
+        if std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+            struct Empty;
+            impl kobo_ui::Pictures for Empty {
+                fn get(&self, _: kobo_sdk::PictureHandle) -> Option<kobo_ui::PicturePixels<'_>> {
+                    None
+                }
+            }
+            let mut surface = kobo_ui::Surface::new(m.width as usize, m.height as usize);
+            kobo_ui::render_all(
+                &screen,
+                &m,
+                &Chrome::measuring(true),
+                &Empty,
+                &mut surface,
+                None,
+            );
+            use std::io::Write;
+            let mut f = std::fs::File::create(format!("/tmp/nav-grid-{scale:?}.ppm")).unwrap();
+            write!(f, "P6\n{} {}\n255\n", m.width, m.height).unwrap();
+            for i in 0..surface.pixels.len() {
+                f.write_all(&surface.rgb_at(i).unwrap()).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn download_stream_saves_before_explicit_open_and_preserves_the_page() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    let before = title(&r);
+    r.app_mut()
+        .downloads
+        .offer(Url::parse("https://example.org/book.txt").unwrap());
+    let commands = r.action(action_id("download-start"));
+    let commands = store.pump(&mut r, commands);
+    let task = fetches(&commands)[0].0;
+    assert_eq!(r.app().downloads.transfer.as_ref().unwrap().done, 0);
+    let commands = r.task_outcome(
+        task,
+        TaskOutcome::Completed(b"An ordinary book. The downloaded words are readable.".to_vec()),
+    );
+    assert_eq!(r.app().downloads.transfer.as_ref().unwrap().done, 0);
+    store.pump(&mut r, commands);
+    assert_eq!(
+        r.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::Complete
+    );
+    assert!(!r.app().downloads.book.is_open());
+    assert_eq!(title(&r), before);
+    let commands = r.action(action_id("download-open"));
+    store.pump(&mut r, commands);
+    assert!(r.app().downloads.book.is_open());
+    r.action(ActionId::BACK);
+    assert!(!r.app().downloads.book.is_open());
+    r.action(action_id("download-done"));
+    assert!(!r.app().downloads.visible);
+    assert_eq!(title(&r), before);
 }
 #[test]
 #[ignore = "this base has no shelf reservation and no capacity request, so a full shelf is only refused at the write, after the bytes were fetched: the fetch this test forbids cannot be avoided here. The refusing-before-fetch path needs the shelf reservation surface, which is its own PR with its own rationale. Un-ignore with it."]
-fn download_storage_refusal_never_fetches(){
- let mut store=Store::default();let mut r=runner_with(&mut store);store.full=true;
- r.app_mut().downloads.offer(Url::parse("https://example.org/book.epub").unwrap());
- let commands=r.action(action_id("download-start"));let commands=store.pump(&mut r,commands);
- assert!(fetches(&commands).is_empty());assert!(matches!(r.app().downloads.transfer.as_ref().unwrap().phase,downloads::Phase::Failed(_)));
+fn download_storage_refusal_never_fetches() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    store.full = true;
+    r.app_mut()
+        .downloads
+        .offer(Url::parse("https://example.org/book.epub").unwrap());
+    let commands = r.action(action_id("download-start"));
+    let commands = store.pump(&mut r, commands);
+    assert!(fetches(&commands).is_empty());
+    assert!(matches!(
+        r.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::Failed(_)
+    ));
 }
 #[test]
-fn cancelling_download_waits_for_remove_and_ignores_late_data(){
- let mut store=Store::default();let mut r=runner_with(&mut store);
- r.app_mut().downloads.offer(Url::parse("https://example.org/book.epub").unwrap());
- let commands=r.action(action_id("download-start"));let commands=store.pump(&mut r,commands);let task=fetches(&commands)[0].0;
- let key=r.app().downloads.transfer.as_ref().unwrap().key.clone();
- let commands=r.action(action_id("download-cancel"));assert_eq!(r.app().downloads.transfer.as_ref().unwrap().phase,downloads::Phase::Removing);
- store.pump(&mut r,commands);assert_eq!(r.app().downloads.transfer.as_ref().unwrap().phase,downloads::Phase::Cancelled);
- let commands=r.task_outcome(task,TaskOutcome::Completed(b"late".to_vec()));assert!(!commands.iter().any(|c|matches!(c,kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfWrite{..}))));assert!(!store.shelf.contains_key(&key));
+fn cancelling_download_waits_for_remove_and_ignores_late_data() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    r.app_mut()
+        .downloads
+        .offer(Url::parse("https://example.org/book.epub").unwrap());
+    let commands = r.action(action_id("download-start"));
+    let commands = store.pump(&mut r, commands);
+    let task = fetches(&commands)[0].0;
+    let key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
+    let commands = r.action(action_id("download-cancel"));
+    assert_eq!(
+        r.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::Removing
+    );
+    store.pump(&mut r, commands);
+    assert_eq!(
+        r.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::Cancelled
+    );
+    let commands = r.task_outcome(task, TaskOutcome::Completed(b"late".to_vec()));
+    assert!(!commands.iter().any(|c| matches!(
+        c,
+        kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfWrite { .. })
+    )));
+    assert!(!store.shelf.contains_key(&key));
 }
 #[test]
-fn downloaded_bad_epub_remains_saved_after_open_refusal(){
- let mut store=Store::default();let mut r=runner_with(&mut store);
- r.app_mut().downloads.offer(Url::parse("https://example.org/book.epub").unwrap());
- let commands=r.action(action_id("download-start"));let commands=store.pump(&mut r,commands);let task=fetches(&commands)[0].0;
- let commands=r.task_outcome(task,TaskOutcome::Completed(b"PK broken container".to_vec()));store.pump(&mut r,commands);
- let key=r.app().downloads.transfer.as_ref().unwrap().key.clone();let commands=r.action(action_id("download-open"));store.pump(&mut r,commands);
- assert!(!r.app().downloads.book.is_open());assert!(matches!(r.app().downloads.transfer.as_ref().unwrap().phase,downloads::Phase::OpenFailed(_)));assert!(store.shelf.contains_key(&key));
+fn downloaded_bad_epub_remains_saved_after_open_refusal() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    r.app_mut()
+        .downloads
+        .offer(Url::parse("https://example.org/book.epub").unwrap());
+    let commands = r.action(action_id("download-start"));
+    let commands = store.pump(&mut r, commands);
+    let task = fetches(&commands)[0].0;
+    let commands = r.task_outcome(
+        task,
+        TaskOutcome::Completed(b"PK broken container".to_vec()),
+    );
+    store.pump(&mut r, commands);
+    let key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
+    let commands = r.action(action_id("download-open"));
+    store.pump(&mut r, commands);
+    assert!(!r.app().downloads.book.is_open());
+    assert!(matches!(
+        r.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::OpenFailed(_)
+    ));
+    assert!(store.shelf.contains_key(&key));
 }
 #[test]
-fn archive_navigation_fetches_official_api_and_keeps_original_address(){
- let mut r=runner(TextScale::Default);r.app_mut().retry=Some(Url::parse("https://archive.org/details/book").unwrap());
- let commands=r.action(action_id("retry"));assert!(fetches(&commands).iter().any(|(_,u,_)|u=="https://archive.org/metadata/book"));
- r.task_outcome(pending_task(&r),TaskOutcome::Completed(br#"{"metadata":{"title":"A book"},"files":[{"name":"book.epub","size":"100"}]}"#.to_vec()));
- assert_eq!(r.app().loaded.as_ref().unwrap().url.to_string(),"https://archive.org/details/book");assert!(r.app().loaded.as_ref().unwrap().document.links.iter().any(|l|l.text.contains("Download EPUB")));
- r.action(link_to(&r,"Download EPUB"));assert!(r.app().downloads.visible);assert_eq!(r.app().downloads.transfer.as_ref().unwrap().phase,downloads::Phase::Confirm);assert!(r.app().pending.is_none());
+fn archive_navigation_fetches_official_api_and_keeps_original_address() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().retry = Some(Url::parse("https://archive.org/details/book").unwrap());
+    let commands = r.action(action_id("retry"));
+    assert!(fetches(&commands)
+        .iter()
+        .any(|(_, u, _)| u == "https://archive.org/metadata/book"));
+    r.task_outcome(
+        pending_task(&r),
+        TaskOutcome::Completed(
+            br#"{"metadata":{"title":"A book"},"files":[{"name":"book.epub","size":"100"}]}"#
+                .to_vec(),
+        ),
+    );
+    assert_eq!(
+        r.app().loaded.as_ref().unwrap().url.to_string(),
+        "https://archive.org/details/book"
+    );
+    assert!(r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .document
+        .links
+        .iter()
+        .any(|l| l.text.contains("Download EPUB")));
+    r.action(link_to(&r, "Download EPUB"));
+    assert!(r.app().downloads.visible);
+    assert_eq!(
+        r.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::Confirm
+    );
+    assert!(r.app().pending.is_none());
 }
 
 #[test]
-fn download_list_fits_all_text_sizes_and_keeps_local_urls_private(){
- let mut r=runner(TextScale::Default);r.app_mut().downloads.visible=true;r.app_mut().downloads.listing=true;
- r.app_mut().downloads.files=(0..8).map(|i|(format!("download-a-very-long-name-of-the-book-{i:016x}.epub"),33554432)).collect();
- for scale in TextScale::STEPS{let metrics=DisplayMetrics{text_scale:scale,..kobo_ui::CLARA_BW_METRICS};let screen=r.app().downloads.screen().unwrap();assert!(kobo_web_layout::fits(&screen,&metrics));}
- r.action(action_id("download-file-0"));let debug=format!("{:?}",r.app().downloads.screen().unwrap());assert!(!debug.contains("downloads.invalid"));
+fn download_list_fits_all_text_sizes_and_keeps_local_urls_private() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().downloads.visible = true;
+    r.app_mut().downloads.listing = true;
+    r.app_mut().downloads.files = (0..8)
+        .map(|i| {
+            (
+                format!("download-a-very-long-name-of-the-book-{i:016x}.epub"),
+                33554432,
+            )
+        })
+        .collect();
+    for scale in TextScale::STEPS {
+        let metrics = DisplayMetrics {
+            text_scale: scale,
+            ..kobo_ui::CLARA_BW_METRICS
+        };
+        let screen = r.app().downloads.screen().unwrap();
+        assert!(kobo_web_layout::fits(&screen, &metrics));
+    }
+    r.action(action_id("download-file-0"));
+    let debug = format!("{:?}", r.app().downloads.screen().unwrap());
+    assert!(!debug.contains("downloads.invalid"));
 }
 
 #[test]
-fn download_stale_actions_never_replace_active_transfer_or_open_twice(){
- let mut store=Store::default();let mut r=runner_with(&mut store);
- r.app_mut().downloads.offer(Url::parse("https://example.org/book.txt").unwrap());let commands=r.action(action_id("download-start"));let commands=store.pump(&mut r,commands);let task=fetches(&commands)[0].0;
- let key=r.app().downloads.transfer.as_ref().unwrap().key.clone();let commands=r.action(action_id("download-start"));assert!(fetches(&commands).is_empty());assert_eq!(r.app().downloads.transfer.as_ref().unwrap().key,key);r.action(action_id("download-done"));assert!(r.app().downloads.visible);
- let commands=r.task_outcome(task,TaskOutcome::Completed(b"Book words.".to_vec()));store.pump(&mut r,commands);
- let commands=r.action(action_id("download-open"));let again=r.action(action_id("download-open"));assert!(!again.iter().any(|c|matches!(c,kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfRead{..}))));store.pump(&mut r,commands);assert!(r.app().downloads.book.is_open());
+fn download_stale_actions_never_replace_active_transfer_or_open_twice() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    r.app_mut()
+        .downloads
+        .offer(Url::parse("https://example.org/book.txt").unwrap());
+    let commands = r.action(action_id("download-start"));
+    let commands = store.pump(&mut r, commands);
+    let task = fetches(&commands)[0].0;
+    let key = r.app().downloads.transfer.as_ref().unwrap().key.clone();
+    let commands = r.action(action_id("download-start"));
+    assert!(fetches(&commands).is_empty());
+    assert_eq!(r.app().downloads.transfer.as_ref().unwrap().key, key);
+    r.action(action_id("download-done"));
+    assert!(r.app().downloads.visible);
+    let commands = r.task_outcome(task, TaskOutcome::Completed(b"Book words.".to_vec()));
+    store.pump(&mut r, commands);
+    let commands = r.action(action_id("download-open"));
+    let again = r.action(action_id("download-open"));
+    assert!(!again.iter().any(|c| matches!(
+        c,
+        kobo_sdk::Command::Store(kobo_sdk::StoreRequest::ShelfRead { .. })
+    )));
+    store.pump(&mut r, commands);
+    assert!(r.app().downloads.book.is_open());
 }
 #[test]
-fn download_list_accepts_only_the_visible_files(){
- let mut r=runner(TextScale::Default);r.app_mut().downloads.visible=true;r.app_mut().downloads.listing=true;r.app_mut().downloads.files=(0..7).map(|i|(format!("download-{i}.epub"),100)).collect();
- r.action(action_id("download-file-6"));assert!(r.app().downloads.listing);r.action(action_id("download-list-next"));r.action(action_id("download-file-0"));assert!(r.app().downloads.listing);r.action(action_id("download-file-2"));assert!(!r.app().downloads.listing);assert_eq!(r.app().downloads.transfer.as_ref().unwrap().key,"download-2.epub");
+fn download_list_accepts_only_the_visible_files() {
+    let mut r = runner(TextScale::Default);
+    r.app_mut().downloads.visible = true;
+    r.app_mut().downloads.listing = true;
+    r.app_mut().downloads.files = (0..7)
+        .map(|i| (format!("download-{i}.epub"), 100))
+        .collect();
+    r.action(action_id("download-file-6"));
+    assert!(r.app().downloads.listing);
+    r.action(action_id("download-list-next"));
+    r.action(action_id("download-file-0"));
+    assert!(r.app().downloads.listing);
+    r.action(action_id("download-file-2"));
+    assert!(!r.app().downloads.listing);
+    assert_eq!(
+        r.app().downloads.transfer.as_ref().unwrap().key,
+        "download-2.epub"
+    );
 }
 
 #[test]
-fn download_transient_retry_keeps_acknowledged_offset_and_is_bounded(){
- let mut store=Store::default();let mut r=runner_with(&mut store);r.app_mut().downloads.offer(Url::parse("https://example.org/book.epub").unwrap());let commands=r.action(action_id("download-start"));let commands=store.pump(&mut r,commands);let mut task=fetches(&commands)[0].0;
- for _ in 0..2{let commands=r.task_outcome(task,TaskOutcome::Failed(TaskError::Unreachable));let sleep=commands.iter().find_map(|c|match c{kobo_sdk::Command::Spawn{task:id,work:Task::Sleep{..}}=>Some(*id),_=>None}).expect("retry delay");let commands=r.task_outcome(sleep,TaskOutcome::Completed(vec![]));task=fetches(&commands)[0].0;assert_eq!(r.app().downloads.transfer.as_ref().unwrap().done,0);}
- let commands=r.task_outcome(task,TaskOutcome::Failed(TaskError::TimedOut));store.pump(&mut r,commands);assert!(matches!(r.app().downloads.transfer.as_ref().unwrap().phase,downloads::Phase::Failed(_)));
+fn download_transient_retry_keeps_acknowledged_offset_and_is_bounded() {
+    let mut store = Store::default();
+    let mut r = runner_with(&mut store);
+    r.app_mut()
+        .downloads
+        .offer(Url::parse("https://example.org/book.epub").unwrap());
+    let commands = r.action(action_id("download-start"));
+    let commands = store.pump(&mut r, commands);
+    let mut task = fetches(&commands)[0].0;
+    for _ in 0..2 {
+        let commands = r.task_outcome(task, TaskOutcome::Failed(TaskError::Unreachable));
+        let sleep = commands
+            .iter()
+            .find_map(|c| match c {
+                kobo_sdk::Command::Spawn {
+                    task: id,
+                    work: Task::Sleep { .. },
+                } => Some(*id),
+                _ => None,
+            })
+            .expect("retry delay");
+        let commands = r.task_outcome(sleep, TaskOutcome::Completed(vec![]));
+        task = fetches(&commands)[0].0;
+        assert_eq!(r.app().downloads.transfer.as_ref().unwrap().done, 0);
+    }
+    let commands = r.task_outcome(task, TaskOutcome::Failed(TaskError::TimedOut));
+    store.pump(&mut r, commands);
+    assert!(matches!(
+        r.app().downloads.transfer.as_ref().unwrap().phase,
+        downloads::Phase::Failed(_)
+    ));
 }
 
 #[test]
 fn form_editor_discloses_original_page_previews_at_all_text_sizes() {
-    let mut r=form_runner(TextScale::Default);
-    r.action(action_id("page-view"));r.action(action_id("forms"));r.action(action_id("form-0"));
+    let mut r = form_runner(TextScale::Default);
+    r.action(action_id("page-view"));
+    r.action(action_id("forms"));
+    r.action(action_id("form-0"));
     for scale in TextScale::STEPS {
-        let metrics=DisplayMetrics{text_scale:scale,..kobo_ui::CLARA_BW_METRICS};
-        let screen=r.app().screen(&metrics).build();
-        assert!(kobo_web_layout::fits(&screen,&metrics),"{scale:?}");
-        let debug=format!("{screen:?}");
+        let metrics = DisplayMetrics {
+            text_scale: scale,
+            ..kobo_ui::CLARA_BW_METRICS
+        };
+        let screen = r.app().screen(&metrics).build();
+        assert!(kobo_web_layout::fits(&screen, &metrics), "{scale:?}");
+        let debug = format!("{screen:?}");
         assert!(debug.contains("Current values here. Page view keeps original previews."));
     }
 }
 
 #[test]
 fn page_reader_page_restores_same_document_place_not_new_navigation() {
-    let mut r=runner(TextScale::Default);
-    let html=format!("<h1>Long article</h1>{}","<p>Reading a long article with many paragraphs and stable page places.</p>".repeat(150));
-    let mut context=r.context();r.app_mut().show_document(&mut context,&Url::parse("https://long.invalid/").unwrap(),html.as_bytes());
-    r.app_mut().view=View::Page;
+    let mut r = runner(TextScale::Default);
+    let html = format!(
+        "<h1>Long article</h1>{}",
+        "<p>Reading a long article with many paragraphs and stable page places.</p>".repeat(150)
+    );
+    let mut context = r.context();
+    r.app_mut().show_document(
+        &mut context,
+        &Url::parse("https://long.invalid/").unwrap(),
+        html.as_bytes(),
+    );
+    r.app_mut().view = View::Page;
     r.action(action_id("page-view"));
     r.action(action_id("next-page"));
-    let top=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position();
-    assert!(top>0);
+    let top = r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .painted
+        .as_ref()
+        .unwrap()
+        .scroll_position();
+    assert!(top > 0);
     r.action(action_id("native-reader"));
     assert!(r.app().loaded.as_ref().unwrap().painted.is_none());
     // Entering Reader twice must not erase the saved Page place.
     r.action(action_id("native-reader"));
     r.action(action_id("page-view"));
-    assert_eq!(r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position(),top);
+    assert_eq!(
+        r.app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .unwrap()
+            .scroll_position(),
+        top
+    );
     r.action(action_id("page-view"));
-    assert_eq!(r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position(),top);
-    r.action(ActionId(page_mode::SCROLL_BASE.0+125));
-    let continuous=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position();
-    assert!(continuous>top);
-    r.action(action_id("native-reader"));r.action(action_id("page-view"));
-    assert_eq!(r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position(),continuous);
-    let mut context=r.context();r.app_mut().show_document(&mut context,&Url::parse("https://new.invalid/").unwrap(),b"<p>New page</p>");
+    assert_eq!(
+        r.app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .unwrap()
+            .scroll_position(),
+        top
+    );
+    r.action(ActionId(page_mode::SCROLL_BASE.0 + 125));
+    let continuous = r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .painted
+        .as_ref()
+        .unwrap()
+        .scroll_position();
+    assert!(continuous > top);
+    r.action(action_id("native-reader"));
     r.action(action_id("page-view"));
-    assert_eq!(r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position(),0);
+    assert_eq!(
+        r.app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .unwrap()
+            .scroll_position(),
+        continuous
+    );
+    let mut context = r.context();
+    r.app_mut().show_document(
+        &mut context,
+        &Url::parse("https://new.invalid/").unwrap(),
+        b"<p>New page</p>",
+    );
+    r.action(action_id("page-view"));
+    assert_eq!(
+        r.app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .unwrap()
+            .scroll_position(),
+        0
+    );
 }
 
 #[test]
 fn cancelling_sections_keeps_painted_page_and_scroll() {
-    let mut r=runner(TextScale::Default);
-    r.action(link_to(&r,"Notes on reading"));r.action(action_id("page-view"));
-    r.action(ActionId(page_mode::SCROLL_BASE.0+150));
-    let top=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position();
-    assert!(top>0);
-    for action in ["return","back"] {
-        r.action(action_id("sections"));assert!(matches!(r.app().view,View::Sections(_)));
+    let mut r = runner(TextScale::Default);
+    r.action(link_to(&r, "Notes on reading"));
+    r.action(action_id("page-view"));
+    r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
+    let top = r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .painted
+        .as_ref()
+        .unwrap()
+        .scroll_position();
+    assert!(top > 0);
+    for action in ["return", "back"] {
+        r.action(action_id("sections"));
+        assert!(matches!(r.app().view, View::Sections(_)));
         r.action(action_id(action));
-        assert_eq!(r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position(),top);
+        assert_eq!(
+            r.app()
+                .loaded
+                .as_ref()
+                .unwrap()
+                .painted
+                .as_ref()
+                .unwrap()
+                .scroll_position(),
+            top
+        );
     }
     r.action(action_id("sections"));
-    let place=headings(r.app().loaded.as_ref().unwrap())[0].0;
+    let place = headings(r.app().loaded.as_ref().unwrap())[0].0;
     r.action(action_id(&section_action(place)));
     assert!(r.app().loaded.as_ref().unwrap().painted.is_none());
     assert!(!r.app().loaded.as_ref().unwrap().paint_requested);
@@ -3385,75 +5038,175 @@ fn cancelling_sections_keeps_painted_page_and_scroll() {
 
 #[test]
 fn native_fragment_jump_survives_delayed_stylesheet() {
-    let (mut r,sheet)=styled_supply_runner();
-    let url=r.app().loaded.as_ref().unwrap().url.join("#target").unwrap();
-    let mut context=r.context();r.app_mut().open(&mut context,&url);
+    let (mut r, sheet) = styled_supply_runner();
+    let url = r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .url
+        .join("#target")
+        .unwrap();
+    let mut context = r.context();
+    r.app_mut().open(&mut context, &url);
     assert!(r.app().loaded.as_ref().unwrap().painted.is_none());
-    r.task_outcome(sheet,TaskOutcome::Completed(b"h1{color:red}".to_vec()));
-    assert!(r.app().loaded.as_ref().unwrap().painted.is_none(),"a late sheet must not undo native fragment navigation");
+    r.task_outcome(sheet, TaskOutcome::Completed(b"h1{color:red}".to_vec()));
+    assert!(
+        r.app().loaded.as_ref().unwrap().painted.is_none(),
+        "a late sheet must not undo native fragment navigation"
+    );
     assert!(!r.app().loaded.as_ref().unwrap().paint_requested);
-    assert_eq!(Some(r.app().loaded.as_ref().unwrap().page),r.app().loaded.as_ref().unwrap().paginator.page_of("target"));
+    assert_eq!(
+        Some(r.app().loaded.as_ref().unwrap().page),
+        r.app().loaded.as_ref().unwrap().paginator.page_of("target")
+    );
 }
 
 #[test]
 fn explicit_section_jump_discards_old_reader_return_place() {
-    let mut r=runner(TextScale::Default);
-    r.action(link_to(&r,"Notes on reading"));r.action(action_id("page-view"));
-    r.action(ActionId(page_mode::SCROLL_BASE.0+150));
+    let mut r = runner(TextScale::Default);
+    r.action(link_to(&r, "Notes on reading"));
+    r.action(action_id("page-view"));
+    r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
     r.action(action_id("native-reader"));
-    assert!(r.app().loaded.as_ref().unwrap().reader_return_place.is_some());
+    assert!(r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .reader_return_place
+        .is_some());
     r.action(action_id("sections"));
-    let place=headings(r.app().loaded.as_ref().unwrap())[0].0;
+    let place = headings(r.app().loaded.as_ref().unwrap())[0].0;
     r.action(action_id(&section_action(place)));
-    assert!(r.app().loaded.as_ref().unwrap().reader_return_place.is_none(),"section choice supersedes the old Page return place");
+    assert!(
+        r.app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .reader_return_place
+            .is_none(),
+        "section choice supersedes the old Page return place"
+    );
 }
 
 #[test]
 fn python_numbers_native_section_fits_colour_panel() {
-    let metrics=DisplayMetrics{width:1264,height:1680,pixels_per_inch:300,..kobo_ui::CLARA_BW_METRICS};
+    let metrics = DisplayMetrics {
+        width: 1264,
+        height: 1680,
+        pixels_per_inch: 300,
+        ..kobo_ui::CLARA_BW_METRICS
+    };
     kobo_text::install(metrics).unwrap();
-    let mut r=AppRunner::with_metrics(Browser::default(),metrics);r.start();r.app_mut().pictures.set_colour(true);
+    let mut r = AppRunner::with_metrics(Browser::default(), metrics);
+    r.start();
+    r.app_mut().pictures.set_colour(true);
     // The captured Python tutorial page, vendored under tests/corpus with the
     // other engine inputs and listed in its SOURCES.md; it is a real page, not a
     // stand-in for one.
-    let source=std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),"/tests/corpus/python-introduction.html")).unwrap();
-    let mut context=r.context();r.app_mut().show_document(&mut context,&Url::parse("https://docs.python.org/3/tutorial/introduction.html").unwrap(),&source);
-    r.app_mut().view=View::Page;
+    let source = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/corpus/python-introduction.html"
+    ))
+    .unwrap();
+    let mut context = r.context();
+    r.app_mut().show_document(
+        &mut context,
+        &Url::parse("https://docs.python.org/3/tutorial/introduction.html").unwrap(),
+        &source,
+    );
+    r.app_mut().view = View::Page;
     r.app_mut().pictures.set_colour(true);
-    r.action(action_id("page-view"));r.action(action_id("next-page"));
+    r.action(action_id("page-view"));
+    r.action(action_id("next-page"));
     r.action(action_id("native-reader"));
     r.action(action_id("sections"));
-    let (place,_,_)=headings(r.app().loaded.as_ref().unwrap()).into_iter().find(|(_,_,label)|label.contains("Numbers")).unwrap();
+    let (place, _, _) = headings(r.app().loaded.as_ref().unwrap())
+        .into_iter()
+        .find(|(_, _, label)| label.contains("Numbers"))
+        .unwrap();
     r.action(action_id(&section_action(place)));
     for _ in 0..30 {
-        let screen=r.app().screen(&metrics).build();
-        let diagnostics=screen.diagnostics(&metrics,&Chrome::measuring(true));
-        assert!(kobo_web_layout::fits(&screen,&metrics),"{diagnostics:?}\npieces:{:?}",r.app().current_pieces());
+        let screen = r.app().screen(&metrics).build();
+        let diagnostics = screen.diagnostics(&metrics, &Chrome::measuring(true));
+        assert!(
+            kobo_web_layout::fits(&screen, &metrics),
+            "{diagnostics:?}\npieces:{:?}",
+            r.app().current_pieces()
+        );
         r.action(action_id("next-page"));
     }
 }
 
 #[test]
 fn native_quote_and_table_colour_fragments_fit_real_font() {
-    let metrics=DisplayMetrics{width:1264,height:1680,pixels_per_inch:300,..kobo_ui::CLARA_BW_METRICS};
+    let metrics = DisplayMetrics {
+        width: 1264,
+        height: 1680,
+        pixels_per_inch: 300,
+        ..kobo_ui::CLARA_BW_METRICS
+    };
     kobo_text::install(metrics).unwrap();
-    let text="A coloured quote with punctuation. Numbers¶ AVo To fi and café.";
-    for split in text.char_indices().skip(1).map(|(at,_)|at) {
-        let spans=vec![kobo_ui::RichTextSpan{start:split,end:text.len(),presentation:kobo_ui::TextPresentation{foreground:Some([0,0,238]),..Default::default()}}];
+    let text = "A coloured quote with punctuation. Numbers¶ AVo To fi and café.";
+    for split in text.char_indices().skip(1).map(|(at, _)| at) {
+        let spans = vec![kobo_ui::RichTextSpan {
+            start: split,
+            end: text.len(),
+            presentation: kobo_ui::TextPresentation {
+                foreground: Some([0, 0, 238]),
+                ..Default::default()
+            },
+        }];
         for node in [
-            kobo_ui::Node::Quote{id:kobo_ui::NodeId(1),depth:1,role:kobo_ui::QuoteRole::Body,text:text.into(),fold:None},
-            kobo_ui::Node::Table{id:kobo_ui::NodeId(1),weights:Vec::new(),rows:vec![kobo_ui::TableRow{header:false,cells:vec![text.into()],spans:vec![spans.clone()]}]},
+            kobo_ui::Node::Quote {
+                id: kobo_ui::NodeId(1),
+                depth: 1,
+                role: kobo_ui::QuoteRole::Body,
+                text: text.into(),
+                fold: None,
+            },
+            kobo_ui::Node::Table {
+                id: kobo_ui::NodeId(1),
+                weights: Vec::new(),
+                rows: vec![kobo_ui::TableRow {
+                    header: false,
+                    cells: vec![text.into()],
+                    spans: vec![spans.clone()],
+                }],
+            },
         ] {
-            let screen=kobo_ui::Screen::new(1,vec![node]);
-            assert!(kobo_web_layout::fits(&screen,&metrics),"split {split}: {:?}",screen.diagnostics(&metrics,&Chrome::measuring(true)).issues);
-            if split==2 && std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
-                let mut surface=kobo_ui::Surface::new(metrics.width as usize,metrics.height as usize);
-                kobo_ui::render_all(&screen,&metrics,&Chrome::measuring(true),&(),&mut surface,None);
-                let kind=if matches!(screen.nodes[0],kobo_ui::Node::Quote{..}){"quote"}else{"table"};
+            let screen = kobo_ui::Screen::new(1, vec![node]);
+            assert!(
+                kobo_web_layout::fits(&screen, &metrics),
+                "split {split}: {:?}",
+                screen
+                    .diagnostics(&metrics, &Chrome::measuring(true))
+                    .issues
+            );
+            if split == 2 && std::env::var_os("COBALT_PAGE_EVIDENCE").is_some() {
+                let mut surface =
+                    kobo_ui::Surface::new(metrics.width as usize, metrics.height as usize);
+                kobo_ui::render_all(
+                    &screen,
+                    &metrics,
+                    &Chrome::measuring(true),
+                    &(),
+                    &mut surface,
+                    None,
+                );
+                let kind = if matches!(screen.nodes[0], kobo_ui::Node::Quote { .. }) {
+                    "quote"
+                } else {
+                    "table"
+                };
                 use std::io::Write as _;
-                let mut file=std::fs::File::create(format!("/tmp/native-fragment-{kind}.ppm")).unwrap();
-                write!(file,"P6\n{} {}\n255\n",metrics.width,metrics.height).unwrap();
-                for index in 0..surface.pixels.len(){file.write_all(&surface.rgb_at(index).unwrap()).unwrap();}
+                let mut file =
+                    std::fs::File::create(format!("/tmp/native-fragment-{kind}.ppm")).unwrap();
+                write!(file, "P6\n{} {}\n255\n", metrics.width, metrics.height).unwrap();
+                for index in 0..surface.pixels.len() {
+                    file.write_all(&surface.rgb_at(index).unwrap()).unwrap();
+                }
             }
         }
     }
@@ -3461,37 +5214,95 @@ fn native_quote_and_table_colour_fragments_fit_real_font() {
 
 #[test]
 fn native_docs_colour_chapter_pages_fit_panel() {
-    let metrics=DisplayMetrics{width:1264,height:1680,pixels_per_inch:300,..kobo_ui::CLARA_BW_METRICS};
+    let metrics = DisplayMetrics {
+        width: 1264,
+        height: 1680,
+        pixels_per_inch: 300,
+        ..kobo_ui::CLARA_BW_METRICS
+    };
     kobo_text::install(metrics).unwrap();
-    for chapter in ["python-controlflow","python-datastructures","python-errors","python-modules","rust-functions","rust-guessing","rust-installation","rust-variables"] {
+    for chapter in [
+        "python-controlflow",
+        "python-datastructures",
+        "python-errors",
+        "python-modules",
+        "rust-functions",
+        "rust-guessing",
+        "rust-installation",
+        "rust-variables",
+    ] {
         // Eight captured documentation chapters, vendored beside the other engine
         // inputs and listed in tests/corpus/SOURCES.md with their sources and
         // licences.
-        let source=std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus").join(format!("{chapter}.html"))).unwrap();
-        let mut r=AppRunner::with_metrics(Browser::default(),metrics);r.start();r.app_mut().pictures.set_colour(true);
-        let mut context=r.context();r.app_mut().show_document(&mut context,&Url::parse("https://docs.invalid/chapter").unwrap(),&source);
-        r.app_mut().view=View::Page;r.action(action_id("native-reader"));
-        let mut reached_end=false;
+        let source = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/corpus")
+                .join(format!("{chapter}.html")),
+        )
+        .unwrap();
+        let mut r = AppRunner::with_metrics(Browser::default(), metrics);
+        r.start();
+        r.app_mut().pictures.set_colour(true);
+        let mut context = r.context();
+        r.app_mut().show_document(
+            &mut context,
+            &Url::parse("https://docs.invalid/chapter").unwrap(),
+            &source,
+        );
+        r.app_mut().view = View::Page;
+        r.action(action_id("native-reader"));
+        let mut reached_end = false;
         for _ in 0..100 {
-            let screen=r.app().screen(&metrics).build();
-            assert!(kobo_web_layout::fits(&screen,&metrics),"{chapter} page{} {:?}",r.app().loaded.as_ref().unwrap().page,screen.diagnostics(&metrics,&Chrome::measuring(true)).issues);
-            let last=r.app().loaded.as_ref().unwrap().page;r.action(action_id("next-page"));
-            if r.app().loaded.as_ref().unwrap().page==last{
-                reached_end=true;println!("{chapter}: {} native pages checked",last+1);break;
+            let screen = r.app().screen(&metrics).build();
+            assert!(
+                kobo_web_layout::fits(&screen, &metrics),
+                "{chapter} page{} {:?}",
+                r.app().loaded.as_ref().unwrap().page,
+                screen
+                    .diagnostics(&metrics, &Chrome::measuring(true))
+                    .issues
+            );
+            let last = r.app().loaded.as_ref().unwrap().page;
+            r.action(action_id("next-page"));
+            if r.app().loaded.as_ref().unwrap().page == last {
+                reached_end = true;
+                println!("{chapter}: {} native pages checked", last + 1);
+                break;
             }
         }
-        assert!(reached_end,"{chapter} exceeded bounded test page walk");
+        assert!(reached_end, "{chapter} exceeded bounded test page walk");
     }
 }
 
 #[test]
 fn choosing_current_page_view_keeps_existing_layout_without_reparse() {
-    let mut r=runner(TextScale::Default);r.action(link_to(&r,"Notes on reading"));
-    r.action(action_id("page-view"));r.action(ActionId(page_mode::SCROLL_BASE.0+150));
-    let top=r.app().loaded.as_ref().unwrap().painted.as_ref().unwrap().scroll_position();
+    let mut r = runner(TextScale::Default);
+    r.action(link_to(&r, "Notes on reading"));
+    r.action(action_id("page-view"));
+    r.action(ActionId(page_mode::SCROLL_BASE.0 + 150));
+    let top = r
+        .app()
+        .loaded
+        .as_ref()
+        .unwrap()
+        .painted
+        .as_ref()
+        .unwrap()
+        .scroll_position();
     // A retained frame does not depend on another source parse to remain usable.
-    r.app_mut().loaded.as_mut().unwrap().page_source=None;
-    r.action(action_id("navigate"));r.action(action_id("page-view"));
-    assert!(matches!(r.app().view,View::Page));
-    assert_eq!(r.app().loaded.as_ref().unwrap().painted.as_ref().expect("existing layout retained").scroll_position(),top);
+    r.app_mut().loaded.as_mut().unwrap().page_source = None;
+    r.action(action_id("navigate"));
+    r.action(action_id("page-view"));
+    assert!(matches!(r.app().view, View::Page));
+    assert_eq!(
+        r.app()
+            .loaded
+            .as_ref()
+            .unwrap()
+            .painted
+            .as_ref()
+            .expect("existing layout retained")
+            .scroll_position(),
+        top
+    );
 }

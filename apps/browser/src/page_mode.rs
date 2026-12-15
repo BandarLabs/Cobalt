@@ -4,8 +4,12 @@ use kobo_sdk::keyboard::Keyboard;
 use kobo_sdk::{Context, DisplayMetrics, PictureHandle, ScreenBuilder, TilePicture};
 
 /// Bounded app profile: enough slots for common documentation themes, with an independent total cap.
-pub(crate) const SHEET_BUDGET:kobo_web_document::SupplyBudget=kobo_web_document::SupplyBudget{max_linked_sheets:16,max_sheet_bytes:512*1024,max_aggregate_bytes:4*1024*1024};
-pub(crate) const SCROLL_BASE:kobo_sdk::ActionId=kobo_sdk::ActionId(0x7ffd_0000);
+pub(crate) const SHEET_BUDGET: kobo_web_document::SupplyBudget = kobo_web_document::SupplyBudget {
+    max_linked_sheets: 16,
+    max_sheet_bytes: 512 * 1024,
+    max_aggregate_bytes: 4 * 1024 * 1024,
+};
+pub(crate) const SCROLL_BASE: kobo_sdk::ActionId = kobo_sdk::ActionId(0x7ffd_0000);
 pub(crate) const HANDLE: PictureHandle = PictureHandle(0x7fff_0001);
 
 pub(crate) struct PageMode {
@@ -13,8 +17,8 @@ pub(crate) struct PageMode {
     pub(crate) page: usize,
     pub(crate) metrics: DisplayMetrics,
     viewport: (u32, u32),
-    scroll_top:Option<u32>,
-    reading_anchor:Option<(usize,usize,u32)>,
+    scroll_top: Option<u32>,
+    reading_anchor: Option<(usize, usize, u32)>,
 }
 
 fn frame(
@@ -41,7 +45,10 @@ fn frame(
     builder
         .reading(true)
         .page_turns("previous-page", "next-page")
-        .page_position((page+1).min(u16::MAX as usize) as u16,pages.max(1).min(u16::MAX as usize) as u16)
+        .page_position(
+            (page + 1).min(u16::MAX as usize) as u16,
+            pages.max(1).min(u16::MAX as usize) as u16,
+        )
         .field("edit-address", address, "Search or enter address")
         .unframed_picture(TilePicture::new(HANDLE, width, height), 500)
 }
@@ -76,13 +83,20 @@ impl PageMode {
         zoom: u16,
     ) -> Option<kobo_web_document::style_tree::HostSheetLinks> {
         let width = Self::css_width(metrics, zoom)?;
-        let media = kobo_web_document::MediaContext::new(width).map(kobo_web_document::MediaContext::with_light_scheme);
-        let ((normalised, _), _, _) = kobo_web_document::basic_page::normalize_for_basic_full(bytes, 800);
+        let media = kobo_web_document::MediaContext::new(width)
+            .map(kobo_web_document::MediaContext::with_light_scheme);
+        let ((normalised, _), _, _) =
+            kobo_web_document::basic_page::normalize_for_basic_full(bytes, 800);
         let limits = kobo_web_document::Limits {
             max_input_bytes: 8 * 1024 * 1024,
             ..kobo_web_document::Limits::DEFAULT
         };
-        Some(kobo_web_document::host_stylesheet_links(&normalised, url, &limits, media))
+        Some(kobo_web_document::host_stylesheet_links(
+            &normalised,
+            url,
+            &limits,
+            media,
+        ))
     }
 
     pub(crate) fn build_zoom_with_sheets(
@@ -92,7 +106,14 @@ impl PageMode {
         metrics: &DisplayMetrics,
         zoom: u16,
     ) -> Option<Self> {
-        Self::build_zoom_with_resources(bytes, sheets, &crate::page_images::External::new(), title, metrics, zoom)
+        Self::build_zoom_with_resources(
+            bytes,
+            sheets,
+            &crate::page_images::External::new(),
+            title,
+            metrics,
+            zoom,
+        )
     }
 
     /// External image sources the painter can use for `bytes`, as `(authored src, address)` pairs, evaluated with
@@ -107,7 +128,13 @@ impl PageMode {
         let Some(width) = Self::css_width(metrics, zoom) else {
             return Vec::new();
         };
-        PageView::external_image_sources(bytes, sheets, width, url, crate::image_supply::MAX_IMAGES + 8)
+        PageView::external_image_sources(
+            bytes,
+            sheets,
+            width,
+            url,
+            crate::image_supply::MAX_IMAGES + 8,
+        )
     }
 
     pub(crate) fn build_zoom_with_resources(
@@ -161,38 +188,66 @@ impl PageMode {
             page: 0,
             metrics: *metrics,
             viewport: (room_width, room_height),
-            scroll_top:None,
-            reading_anchor:None,
+            scroll_top: None,
+            reading_anchor: None,
         })
     }
 
     #[cfg(test)]
-    pub(crate) fn top_for_test(&self)->u32{self.top()}
+    pub(crate) fn top_for_test(&self) -> u32 {
+        self.top()
+    }
     #[cfg(test)]
-    pub(crate) fn is_window_for_test(&self)->bool{self.scroll_top.is_some()}
-    pub(crate) fn scroll_position(&self)->u32{self.top()}
-    pub(crate) fn reading_anchor(&self)->Option<(usize,usize,u32)>{
-        self.reading_anchor.or_else(||self.view.reading_anchor(self.top()))
+    pub(crate) fn is_window_for_test(&self) -> bool {
+        self.scroll_top.is_some()
     }
-    pub(crate) fn restore_anchor(&mut self,anchor:(usize,usize,u32)){
-        if let Some(top)=self.view.anchor_top(anchor){self.restore_scroll(top);self.reading_anchor=Some(anchor);}
+    pub(crate) fn scroll_position(&self) -> u32 {
+        self.top()
     }
-    pub(crate) fn restore_scroll(&mut self,top:u32){
-        self.reading_anchor=None;
-        let top=top.min(self.view.max_scroll());self.page=self.view.page_at(top);
+    pub(crate) fn reading_anchor(&self) -> Option<(usize, usize, u32)> {
+        self.reading_anchor
+            .or_else(|| self.view.reading_anchor(self.top()))
+    }
+    pub(crate) fn restore_anchor(&mut self, anchor: (usize, usize, u32)) {
+        if let Some(top) = self.view.anchor_top(anchor) {
+            self.restore_scroll(top);
+            self.reading_anchor = Some(anchor);
+        }
+    }
+    pub(crate) fn restore_scroll(&mut self, top: u32) {
+        self.reading_anchor = None;
+        let top = top.min(self.view.max_scroll());
+        self.page = self.view.page_at(top);
         // A page-button boundary must use its complete-line pagination again,
         // rather than a continuous window exposing a clipped next line.
-        self.scroll_top=(top!=self.view.page_top(self.page)).then_some(top);
+        self.scroll_top = (top != self.view.page_top(self.page)).then_some(top);
     }
-    fn top(&self)->u32{self.scroll_top.unwrap_or_else(||self.view.page_top(self.page))}
-    fn bottom(&self)->u32{self.top().saturating_add(self.view.viewport_height())}
-    pub(crate) fn visible_links(&self)->Vec<usize>{if self.scroll_top.is_some(){self.view.window_screen_links(self.top(),self.bottom())}else{self.view.screen_links(self.page)}}
-    pub(crate) fn turn_to(&mut self,page:usize){self.page=page.min(self.view.pages().saturating_sub(1));self.scroll_top=None;self.reading_anchor=None;}
-    pub(crate) fn scroll(&mut self,amount:i32){
-        self.reading_anchor=None;
-        let delta=i64::from(amount)*i64::from(self.view.viewport_height())/100;
-        let top=(i64::from(self.top())+delta).clamp(0,i64::from(self.view.max_scroll())) as u32;
-        self.scroll_top=Some(top);self.page=self.view.page_at(top);
+    fn top(&self) -> u32 {
+        self.scroll_top
+            .unwrap_or_else(|| self.view.page_top(self.page))
+    }
+    fn bottom(&self) -> u32 {
+        self.top().saturating_add(self.view.viewport_height())
+    }
+    pub(crate) fn visible_links(&self) -> Vec<usize> {
+        if self.scroll_top.is_some() {
+            self.view.window_screen_links(self.top(), self.bottom())
+        } else {
+            self.view.screen_links(self.page)
+        }
+    }
+    pub(crate) fn turn_to(&mut self, page: usize) {
+        self.page = page.min(self.view.pages().saturating_sub(1));
+        self.scroll_top = None;
+        self.reading_anchor = None;
+    }
+    pub(crate) fn scroll(&mut self, amount: i32) {
+        self.reading_anchor = None;
+        let delta = i64::from(amount) * i64::from(self.view.viewport_height()) / 100;
+        let top =
+            (i64::from(self.top()) + delta).clamp(0, i64::from(self.view.max_scroll())) as u32;
+        self.scroll_top = Some(top);
+        self.page = self.view.page_at(top);
     }
     fn visible_height(&self, keyboard: Option<&Keyboard>) -> u32 {
         let (width, height) = self.viewport;
@@ -207,7 +262,9 @@ impl PageMode {
         .keyboard(keyboard, "Go")
         .build();
         kobo_web_layout::picture_box(&preview, &self.metrics, HANDLE).map_or(1, |(_, room)| {
-            if self.scroll_top.is_some(){return room.min(height).max(1);}
+            if self.scroll_top.is_some() {
+                return room.min(height).max(1);
+            }
             self.view.preview_height(
                 self.page,
                 room.min(height) * self.view.screen_device_px().1 / height,
@@ -221,15 +278,15 @@ impl PageMode {
         title: &str,
         address: &str,
         keyboard: Option<&Keyboard>,
-        resolve:impl Fn(usize)->Option<kobo_sdk::ActionId>,
+        resolve: impl Fn(usize) -> Option<kobo_sdk::ActionId>,
     ) -> ScreenBuilder {
         let (width, _) = self.viewport;
-        let height=self.visible_height(keyboard);
+        let height = self.visible_height(keyboard);
         // No picture regions on this base: a link drawn inside a picture is not
         // tappable here, and the page's text links carry the navigation. See
         // `page_view::picture_links`.
         let _ = &resolve;
-        let screen=frame(
+        let screen = frame(
             title,
             width,
             height,
@@ -255,18 +312,44 @@ impl PageMode {
         // picture is then drawn a row short, and what it does draw is a
         // byte-for-byte copy rather than a resampled one.
         let height = self.visible_height(keyboard).min(source_height);
-        let source = if self.scroll_top.is_some(){self.view.raster_window_rgb(self.top(),self.bottom())}else{self.view.raster_page_rgb(self.page)};
+        let source = if self.scroll_top.is_some() {
+            self.view.raster_window_rgb(self.top(), self.bottom())
+        } else {
+            self.view.raster_page_rgb(self.page)
+        };
         // Exact-width transfer is what happens at 100% zoom, and it is a
         // copy: the raster already has the pixel grid the panel wants, and
         // resampling it would only blur the text. A picture shorter than the
         // raster (the keyboard takes rows off the bottom) is the top of it,
         // cropped, for the same reason -- a squeezed page is unreadable text,
         // not a smaller one.
-        if source_width==width {
-            let end=(width as usize)*(height as usize)*3;
-            let Some(rows)=source.get(..end) else{return false;};
-            return if colour{context.put_colour_picture(HANDLE,width,height,rows.to_vec()).is_some()}
-                else{context.put_picture(HANDLE,width,height,rows.chunks_exact(3).map(|p|((u32::from(p[0])*77+u32::from(p[1])*150+u32::from(p[2])*29+128)>>8) as u8).collect()).is_some()};
+        if source_width == width {
+            let end = (width as usize) * (height as usize) * 3;
+            let Some(rows) = source.get(..end) else {
+                return false;
+            };
+            return if colour {
+                context
+                    .put_colour_picture(HANDLE, width, height, rows.to_vec())
+                    .is_some()
+            } else {
+                context
+                    .put_picture(
+                        HANDLE,
+                        width,
+                        height,
+                        rows.chunks_exact(3)
+                            .map(|p| {
+                                ((u32::from(p[0]) * 77
+                                    + u32::from(p[1]) * 150
+                                    + u32::from(p[2]) * 29
+                                    + 128)
+                                    >> 8) as u8
+                            })
+                            .collect(),
+                    )
+                    .is_some()
+            };
         }
         let mut pixels =
             Vec::with_capacity(width as usize * height as usize * if colour { 3 } else { 1 });
@@ -369,13 +452,23 @@ mod sheet_supply_plumbing_tests {
         // Warm once, separately reported by the first-construction test.
         let _ = PageFontAdapter::monospace().unwrap();
         for rep in 0..5 {
-            for cached in if rep % 2 == 0 { [false, true] } else { [true, false] } {
+            for cached in if rep % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            } {
                 let face = PageFontAdapter::bundled().unwrap();
                 let start = Instant::now();
-                let mono = if cached { PageFontAdapter::monospace() } else { PageFontAdapter::monospace_uncached() }.unwrap();
+                let mono = if cached {
+                    PageFontAdapter::monospace()
+                } else {
+                    PageFontAdapter::monospace_uncached()
+                }
+                .unwrap();
                 let construct_us = start.elapsed().as_micros();
                 let start = Instant::now();
-                let view = PageView::paint_with_sheets(html, &[], 489, 524, 2, &face, &face, &mono).unwrap();
+                let view = PageView::paint_with_sheets(html, &[], 489, 524, 2, &face, &face, &mono)
+                    .unwrap();
                 eprintln!("CACHE rep={rep} cached={cached} construct_us={construct_us} paint_us={} scroll={}",start.elapsed().as_micros(),view.max_scroll());
             }
         }
@@ -386,9 +479,19 @@ mod sheet_supply_plumbing_tests {
     fn interleaved_font_phase_probe() {
         use std::time::Instant;
         let html = b"<!doctype html><title>Delayed styles</title><link rel=stylesheet href=/sheet0.css><link rel=stylesheet href=/sheet1.css><link rel=stylesheet href=/sheet2.css><link rel=stylesheet href=/sheet3.css><link rel=stylesheet href=/sheet4.css><h1>External stylesheet journey</h1><p>Readable before delayed styles.</p><a href=/next>Next page</a>";
-        let sheets = vec![b"h1{color:red;font-size:36px}".to_vec(), b"p{color:blue;margin-top:70px}".to_vec(), b"h1{margin-bottom:2px}".to_vec(), b"h1{margin-bottom:3px}".to_vec(), b"h1{margin-bottom:4px}".to_vec()];
+        let sheets = vec![
+            b"h1{color:red;font-size:36px}".to_vec(),
+            b"p{color:blue;margin-top:70px}".to_vec(),
+            b"h1{margin-bottom:2px}".to_vec(),
+            b"h1{margin-bottom:3px}".to_vec(),
+            b"h1{margin-bottom:4px}".to_vec(),
+        ];
         for rep in 0..5 {
-            for real_mono in if rep % 2 == 0 { [false, true] } else { [true, false] } {
+            for real_mono in if rep % 2 == 0 {
+                [false, true]
+            } else {
+                [true, false]
+            } {
                 let start = Instant::now();
                 let face = PageFontAdapter::bundled().unwrap();
                 let bundled_us = start.elapsed().as_micros();
@@ -396,7 +499,17 @@ mod sheet_supply_plumbing_tests {
                 let mono = real_mono.then(|| PageFontAdapter::monospace_uncached().unwrap());
                 let mono_us = start.elapsed().as_micros();
                 let start = Instant::now();
-                let view = PageView::paint_with_sheets(html, &sheets, 489, 524, 2, &face, &face, mono.as_ref().unwrap_or(&face)).unwrap();
+                let view = PageView::paint_with_sheets(
+                    html,
+                    &sheets,
+                    489,
+                    524,
+                    2,
+                    &face,
+                    &face,
+                    mono.as_ref().unwrap_or(&face),
+                )
+                .unwrap();
                 eprintln!("PHASE rep={rep} mono={real_mono} bundled_us={bundled_us} mono_us={mono_us} paint_us={} height={}", start.elapsed().as_micros(),view.max_scroll());
             }
         }
@@ -408,8 +521,15 @@ mod sheet_supply_plumbing_tests {
         let census = PageMode::sheet_census(PAGE, &url, &metrics(), 100).expect("census");
         assert!(census.complete);
         assert_eq!(census.unknown_media, 0);
-        let hosts: Vec<String> = census.links.iter().map(|l| l.as_ref().unwrap().to_string()).collect();
-        assert_eq!(hosts, ["https://example.test/a.css", "https://example.test/b.css"]);
+        let hosts: Vec<String> = census
+            .links
+            .iter()
+            .map(|l| l.as_ref().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            hosts,
+            ["https://example.test/a.css", "https://example.test/b.css"]
+        );
         assert_eq!(census.link_takes_host_slot, [true, false, true]);
         assert!(PageMode::css_width(&metrics(), 0).is_none());
         let (half, full) = (
@@ -423,8 +543,21 @@ mod sheet_supply_plumbing_tests {
     fn supplied_sheets_change_the_painted_page_and_mismatched_counts_do_not_panic() {
         kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("fonts");
         let face = PageFontAdapter::bundled().expect("bundled font");
-        assert!(PageView::paint(PAGE,400,100,2,&face,&face,&face).is_err(),"missing CSS must not trigger a doomed full layout");
-        let plain = PageView::paint_with_sheets(PAGE,&[Vec::new(),Vec::new()],400,100,2,&face,&face,&face).expect("plain");
+        assert!(
+            PageView::paint(PAGE, 400, 100, 2, &face, &face, &face).is_err(),
+            "missing CSS must not trigger a doomed full layout"
+        );
+        let plain = PageView::paint_with_sheets(
+            PAGE,
+            &[Vec::new(), Vec::new()],
+            400,
+            100,
+            2,
+            &face,
+            &face,
+            &face,
+        )
+        .expect("plain");
         let tall = b"h1{margin-top:200px;font-size:40px} p{margin:80px 0}".to_vec();
         let styled = PageView::paint_with_sheets(
             PAGE,
@@ -437,7 +570,12 @@ mod sheet_supply_plumbing_tests {
             &face,
         )
         .expect("styled");
-        assert!(styled.max_scroll() > plain.max_scroll(), "{} vs {}", styled.max_scroll(), plain.max_scroll());
+        assert!(
+            styled.max_scroll() > plain.max_scroll(),
+            "{} vs {}",
+            styled.max_scroll(),
+            plain.max_scroll()
+        );
         // The host owes exactly census.links.len() bodies; a wrong count is refused by the engine, never a panic.
         let _ = PageView::paint_with_sheets(PAGE, &[tall], 400, 100, 2, &face, &face, &face);
     }

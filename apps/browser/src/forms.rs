@@ -55,13 +55,29 @@ pub fn form_mut(blocks: &mut [Block], index: usize) -> Option<&mut Form> {
 
 fn field_title(field: &Field) -> Option<(String, String)> {
     match field {
-        Field::TextArea { label, value, readonly, .. } => {
-            let text=value.replace(['\n','\r']," ");
-            let short:String=text.chars().take(60).collect();
-            let suffix=if text.chars().count()>60 {"..."} else {""};
-            Some((label.clone(),format!("{}{}{}",if *readonly {"Read only: "} else {""},
-                if value.is_empty() {"Empty multiline text"} else {&short},suffix)))
-        },
+        Field::TextArea {
+            label,
+            value,
+            readonly,
+            ..
+        } => {
+            let text = value.replace(['\n', '\r'], " ");
+            let short: String = text.chars().take(60).collect();
+            let suffix = if text.chars().count() > 60 { "..." } else { "" };
+            Some((
+                label.clone(),
+                format!(
+                    "{}{}{}",
+                    if *readonly { "Read only: " } else { "" },
+                    if value.is_empty() {
+                        "Empty multiline text"
+                    } else {
+                        &short
+                    },
+                    suffix
+                ),
+            ))
+        }
         Field::Text {
             label,
             value,
@@ -70,9 +86,19 @@ fn field_title(field: &Field) -> Option<(String, String)> {
             ..
         } => Some((
             label.clone(),
-            format!("{}{}", if *readonly { "Read only: " } else { "" },
-                if value.is_empty() { if *search { "Search words" } else { "Empty" } }
-                else { value.as_str() }),
+            format!(
+                "{}{}",
+                if *readonly { "Read only: " } else { "" },
+                if value.is_empty() {
+                    if *search {
+                        "Search words"
+                    } else {
+                        "Empty"
+                    }
+                } else {
+                    value.as_str()
+                }
+            ),
         )),
         Field::Select {
             label,
@@ -123,7 +149,7 @@ fn screen(form: &Form, entries: &[usize], page: usize, of: usize, last: bool) ->
         } else {
             format!("field-{index}")
         };
-        Some((action,title,detail,Glyph::Terminal))
+        Some((action, title, detail, Glyph::Terminal))
     }));
     if !last {
         return builder;
@@ -190,7 +216,11 @@ pub fn form_screen(
 
 pub fn field_action(form: &Form, action: ActionId) -> Option<usize> {
     form.fields.iter().enumerate().find_map(|(index, field)| {
-        (field_title(field).is_some() && !matches!(field,Field::TextArea { readonly:true,.. }|Field::Text { readonly:true,.. })
+        (field_title(field).is_some()
+            && !matches!(
+                field,
+                Field::TextArea { readonly: true, .. } | Field::Text { readonly: true, .. }
+            )
             && action_id(&format!("field-{index}")) == action)
             .then_some(index)
     })
@@ -309,9 +339,9 @@ pub fn body(form: &Form, submit: Option<usize>) -> Option<String> {
     let mut pairs = Vec::new();
     for (index, field) in form.fields.iter().enumerate() {
         let value = match field {
-            Field::Text { name, value, .. } | Field::TextArea { name, value, .. } | Field::Hidden { name, value } => {
-                Some((name, value.as_str()))
-            }
+            Field::Text { name, value, .. }
+            | Field::TextArea { name, value, .. }
+            | Field::Hidden { name, value } => Some((name, value.as_str())),
             Field::Checkbox {
                 name,
                 value,
@@ -370,11 +400,25 @@ mod tests {
 
     #[test]
     fn readonly_text_has_visible_state_and_no_edit_action() {
-        let field = Field::Text { name: "q".into(), value: "fixed".into(),
-            label: "Token".into(), search: false, readonly: true, maxlength: None };
-        assert_eq!(field_title(&field), Some(("Token".into(), "Read only: fixed".into())));
-        let form = Form { action: Url::parse("https://example.com/").unwrap(),
-            method: Method::Get, urlencoded: true, field_colours: vec![], fields: vec![field] };
+        let field = Field::Text {
+            name: "q".into(),
+            value: "fixed".into(),
+            label: "Token".into(),
+            search: false,
+            readonly: true,
+            maxlength: None,
+        };
+        assert_eq!(
+            field_title(&field),
+            Some(("Token".into(), "Read only: fixed".into()))
+        );
+        let form = Form {
+            action: Url::parse("https://example.com/").unwrap(),
+            method: Method::Get,
+            urlencoded: true,
+            field_colours: vec![],
+            fields: vec![field],
+        };
         assert_eq!(field_action(&form, action_id("field-0")), None);
         assert_eq!(body(&form, None).as_deref(), Some("q=fixed"));
     }
@@ -396,7 +440,8 @@ mod tests {
                 unhex(value),
                 unhex(expected),
             );
-            let form = Form {field_colours:Vec::new(),
+            let form = Form {
+                field_colours: Vec::new(),
                 action: Url::parse("https://example.com/submit").unwrap(),
                 method: Method::Get,
                 urlencoded: true,
@@ -419,7 +464,8 @@ mod tests {
 
     #[test]
     fn empty_name_and_repeated_names_keep_form_order() {
-        let form = Form {field_colours:Vec::new(),
+        let form = Form {
+            field_colours: Vec::new(),
             action: Url::parse("https://example.com/find?previous=1#section").unwrap(),
             method: Method::Get,
             urlencoded: true,
@@ -432,13 +478,17 @@ mod tests {
                     name: "tag".into(),
                     value: "one".into(),
                     label: "First".into(),
-                    search: false,maxlength:None,readonly:false,
+                    search: false,
+                    maxlength: None,
+                    readonly: false,
                 },
                 Field::Text {
                     name: "tag".into(),
                     value: "two".into(),
                     label: "Second".into(),
-                    search: false,maxlength:None,readonly:false,
+                    search: false,
+                    maxlength: None,
+                    readonly: false,
                 },
                 Field::Submit {
                     name: None,
@@ -463,7 +513,8 @@ mod tests {
 
     #[test]
     fn get_replaces_existing_query_and_encodes_unicode_and_successful_controls() {
-        let form = Form {field_colours:Vec::new(),
+        let form = Form {
+            field_colours: Vec::new(),
             action: Url::parse("https://example.com/find?old=yes#top").unwrap(),
             method: Method::Get,
             urlencoded: true,
@@ -472,7 +523,9 @@ mod tests {
                     name: "q".into(),
                     value: "e ink & café".into(),
                     label: "Search".into(),
-                    search: true,maxlength:None,readonly:false,
+                    search: true,
+                    maxlength: None,
+                    readonly: false,
                 },
                 Field::Hidden {
                     name: "source".into(),
@@ -522,7 +575,8 @@ mod tests {
 
     #[test]
     fn oversized_get_is_refused_rather_than_truncated() {
-        let form = Form {field_colours:Vec::new(),
+        let form = Form {
+            field_colours: Vec::new(),
             action: Url::parse("https://example.com/search").unwrap(),
             method: Method::Get,
             urlencoded: true,
@@ -530,7 +584,9 @@ mod tests {
                 name: "q".into(),
                 value: "x".repeat(4096),
                 label: "Search".into(),
-                search: true,maxlength:None,readonly:false,
+                search: true,
+                maxlength: None,
+                readonly: false,
             }],
         };
         assert!(get_url(&form, None).is_none());
@@ -538,7 +594,8 @@ mod tests {
 
     #[test]
     fn post_and_unsupported_encodings_never_make_get_urls() {
-        let mut form = Form {field_colours:Vec::new(),
+        let mut form = Form {
+            field_colours: Vec::new(),
             action: Url::parse("https://example.com/").unwrap(),
             method: Method::Post,
             urlencoded: true,
@@ -546,7 +603,9 @@ mod tests {
                 name: "q".into(),
                 value: "x".into(),
                 label: "Search".into(),
-                search: true,maxlength:None,readonly:false,
+                search: true,
+                maxlength: None,
+                readonly: false,
             }],
         };
         assert!(get_url(&form, None).is_none());
@@ -588,23 +647,43 @@ mod tests {
     }
 }
 
-
-fn index_rows(loaded:&Loaded,entries:&[usize],page:usize,of:usize)->ScreenBuilder{
-    let all=forms(&loaded.document.blocks);
-    ScreenBuilder::new("browser-forms").top_bar("Forms").top_bar_action("return","Done")
+fn index_rows(loaded: &Loaded, entries: &[usize], page: usize, of: usize) -> ScreenBuilder {
+    let all = forms(&loaded.document.blocks);
+    ScreenBuilder::new("browser-forms")
+        .top_bar("Forms")
+        .top_bar_action("return", "Done")
         .secondary("Page view keeps original previews. Edit current values here.")
-        .page_turns("forms-previous","forms-next").page_position((page+1).min(u16::MAX as usize) as u16,of.max(1).min(u16::MAX as usize) as u16)
-        .rows(entries.iter().filter_map(|&i|{
-            let form=all.get(i)?;
-            Some((format!("form-{i}"),format!("Form {}",i+1),format!("{} to {}",form.method_label(),form.action.host()),Glyph::Terminal))
+        .page_turns("forms-previous", "forms-next")
+        .page_position(
+            (page + 1).min(u16::MAX as usize) as u16,
+            of.max(1).min(u16::MAX as usize) as u16,
+        )
+        .rows(entries.iter().filter_map(|&i| {
+            let form = all.get(i)?;
+            Some((
+                format!("form-{i}"),
+                format!("Form {}", i + 1),
+                format!("{} to {}", form.method_label(), form.action.host()),
+                Glyph::Terminal,
+            ))
         }))
 }
-pub fn index_pages(loaded:&Loaded,metrics:&DisplayMetrics)->Vec<Vec<usize>>{
-    let entries:Vec<_>=(0..forms(&loaded.document.blocks).len()).collect();
-    fit_pages(&entries,metrics,|e|index_rows(loaded,e,998,999))
+pub fn index_pages(loaded: &Loaded, metrics: &DisplayMetrics) -> Vec<Vec<usize>> {
+    let entries: Vec<_> = (0..forms(&loaded.document.blocks).len()).collect();
+    fit_pages(&entries, metrics, |e| index_rows(loaded, e, 998, 999))
 }
-pub fn index_screen(loaded:&Loaded,page:usize,metrics:&DisplayMetrics)->ScreenBuilder{
-    let pages=index_pages(loaded,metrics);let page=page.min(pages.len().saturating_sub(1));
-    let screen=index_rows(loaded,pages.get(page).map_or(&[],Vec::as_slice),page,pages.len());
-    if forms(&loaded.document.blocks).is_empty(){screen.text("No supported forms on this page.")}else{screen}
+pub fn index_screen(loaded: &Loaded, page: usize, metrics: &DisplayMetrics) -> ScreenBuilder {
+    let pages = index_pages(loaded, metrics);
+    let page = page.min(pages.len().saturating_sub(1));
+    let screen = index_rows(
+        loaded,
+        pages.get(page).map_or(&[], Vec::as_slice),
+        page,
+        pages.len(),
+    );
+    if forms(&loaded.document.blocks).is_empty() {
+        screen.text("No supported forms on this page.")
+    } else {
+        screen
+    }
 }
