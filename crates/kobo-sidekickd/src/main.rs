@@ -22,6 +22,7 @@
 mod agents;
 mod articles;
 mod board;
+mod browser;
 mod deck;
 mod hooks;
 mod http;

@@ -61,9 +61,13 @@ impl PartialStats {
     }
     /// True when nothing was skipped (the render may still carry the named
     /// approximations above - report them either way).
+    ///
+    /// An intake tree that was itself truncated is partial by construction: the
+    /// paint loop never saw the blocks that were cut, so it has no skip to
+    /// record and an empty `skips` map is not evidence of a complete render.
     #[must_use]
     pub fn complete(&self) -> bool {
-        self.skips.is_empty() && !self.output_truncated
+        self.skips.is_empty() && !self.output_truncated && !self.intake_truncated
     }
 }
 
@@ -3359,4 +3363,50 @@ fn normalized_select_uses_boolean_selected_not_first_option() {
     let text = String::from_utf8(normalized).unwrap();
     assert!(text.contains("Large"), "{text}");
     assert!(!text.contains("Small"), "{text}");
+}
+
+#[cfg(test)]
+mod partial_stats_tests {
+    use super::PartialStats;
+
+    /// A render with nothing skipped and nothing cut is complete.
+    #[test]
+    fn an_untouched_render_is_complete() {
+        assert!(PartialStats::default().complete());
+    }
+
+    /// Truncating the intake tree drops blocks before the paint loop runs, so
+    /// nothing is recorded in `skips`. `complete()` must still refuse to call
+    /// the render complete, or a page that lost half its stylesheet reports
+    /// itself whole.
+    #[test]
+    fn intake_truncation_makes_a_render_incomplete() {
+        let stats = PartialStats {
+            intake_truncated: true,
+            ..PartialStats::default()
+        };
+        assert!(stats.skips.is_empty(), "the fixture must not skip anything");
+        assert!(
+            !stats.complete(),
+            "an intake-truncated render is partial by construction"
+        );
+    }
+
+    /// Output truncation keeps its own refusal, unchanged by the intake fix.
+    #[test]
+    fn output_truncation_makes_a_render_incomplete() {
+        let stats = PartialStats {
+            output_truncated: true,
+            ..PartialStats::default()
+        };
+        assert!(!stats.complete());
+    }
+
+    /// A skipped kind still refuses, unchanged by the intake fix.
+    #[test]
+    fn a_skipped_kind_makes_a_render_incomplete() {
+        let mut stats = PartialStats::default();
+        stats.skips.insert("shadow", 1);
+        assert!(!stats.complete());
+    }
 }

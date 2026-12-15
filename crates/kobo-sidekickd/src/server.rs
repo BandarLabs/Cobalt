@@ -144,6 +144,10 @@ fn run_mode(sample: bool) -> Result<(), String> {
             let peer = stream.peer_addr().ok().map(|address| address.ip());
             if let Ok(mut stream) = tls.accept(stream) {
                 if let Ok(request) = read_request(&mut stream) {
+                    if !sample && request.path() == "/browser/render" {
+                        crate::browser::route(&request, &mut stream);
+                        return;
+                    }
                     if let (Some(peer), "/articles/sync") = (peer, request.path()) {
                         articles_route_with(
                             &pairing,
