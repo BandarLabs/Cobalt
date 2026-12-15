@@ -171,11 +171,20 @@ fn plan_with(
     }
 }
 
-/// The file whose presence asks the running session to check now, under
-/// `root/state`.
-const ASK_FILE: &str = "update-ask";
-/// Where the session leaves what the check found, for whoever asked.
-const ANSWER_FILE: &str = "update-answer";
+/// The folder under `root/state` holding a file for each ask that the
+/// running session check now, named for the ask.
+const ASKS: &str = "update-ask";
+/// The folder under `root/state` where the session leaves what the check
+/// found, in a file named for the ask it answers.
+const ANSWERS: &str = "update-answer";
+
+fn asks_folder(root: &Path) -> PathBuf {
+    root.join("state").join(ASKS)
+}
+
+fn answers_folder(root: &Path) -> PathBuf {
+    root.join("state").join(ANSWERS)
+}
 
 /// What a check that was asked for found.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -216,7 +225,8 @@ impl Answer {
     }
 }
 
-/// Asks the running session to check for a newer Cobalt now.
+/// Asks the running session to check for a newer Cobalt now, and returns
+/// the name the ask goes by.
 ///
 /// The session looks for newer software a little after it starts and every
 /// few hours from then on, which is right for a reader left to itself and
@@ -227,48 +237,107 @@ impl Answer {
 /// session's own checker looks for, and everything after it is the path
 /// every background update already takes.
 ///
-/// An answer left from an earlier ask is cleared first, so what is read
-/// afterwards is the answer to this one.
+/// Each ask has a file of its own, named for it, and so does its answer.
+/// They are kept in two folders rather than beside the runtime's other
+/// records, whose names are each kept from applications, so the names an ask
+/// makes up can never be an application's. An
+/// asker that gave up after the session took its ask leaves that check
+/// running, and with one shared answer file the owner's retry would read
+/// the answer to the ask before it, and say an update was found before its
+/// own question had even been seen. With a name each, an answer is only
+/// ever read by the ask it answers, and taking back an ask can only take
+/// back one's own.
 ///
 /// # Errors
 ///
 /// [`DeviceError::Backend`] when the book partition refuses the write.
-pub fn ask(root: &Path) -> Result<(), DeviceError> {
-    let state = root.join("state");
-    fs::create_dir_all(&state).map_err(|_| DeviceError::Backend)?;
-    let _ = fs::remove_file(state.join(ANSWER_FILE));
-    fs::write(state.join(ASK_FILE), b"").map_err(|_| DeviceError::Backend)
+pub fn ask(root: &Path) -> Result<String, DeviceError> {
+    let folder = asks_folder(root);
+    fs::create_dir_all(&folder).map_err(|_| DeviceError::Backend)?;
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = format!("{}-{since}", std::process::id());
+    fs::write(folder.join(&name), b"").map_err(|_| DeviceError::Backend)?;
+    Ok(name)
 }
 
-/// Takes back an ask nobody answered, so a session started later does not
-/// act on a question from before it.
-pub fn withdraw(root: &Path) {
-    let _ = fs::remove_file(root.join("state").join(ASK_FILE));
+/// Takes back an ask nobody answered, with any answer that came too late
+/// for it, so a session started later does not act on a question from
+/// before it.
+pub fn withdraw(root: &Path, name: &str) {
+    let _ = fs::remove_file(asks_folder(root).join(name));
+    let _ = fs::remove_file(answers_folder(root).join(name));
 }
 
-/// Whether a check has been asked for, taking the ask so it is answered
-/// once.
+/// Takes back every ask and answer there is, for a session that is just
+/// starting: whoever asked before it gave up waiting, and a session should
+/// not open by installing something on the word of a file it found.
+pub fn withdraw_all(root: &Path) {
+    for folder in [asks_folder(root), answers_folder(root)] {
+        // A file in a folder's place cannot hold asks, and would refuse
+        // every one made after it.
+        if folder.is_file() {
+            let _ = fs::remove_file(&folder);
+        }
+        let _ = fs::remove_dir_all(&folder);
+    }
+}
+
+/// The asks waiting for a check, by name, each taken so it is answered
+/// once. Several askers at once are all answered by the one check.
 #[must_use]
-pub fn take_ask(root: &Path) -> bool {
-    fs::remove_file(root.join("state").join(ASK_FILE)).is_ok()
+pub fn take_asks(root: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(asks_folder(root)) else {
+        return Vec::new();
+    };
+    let mut taken = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        // A name is made by `ask` and becomes part of a path, so anything
+        // else is not an ask of ours to answer.
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'-')
+        {
+            continue;
+        }
+        if fs::remove_file(entry.path()).is_ok() {
+            taken.push(name);
+        }
+    }
+    taken
 }
 
-/// Leaves what an asked-for check found where [`answered`] reads it.
-/// Written beside and renamed over, so half an answer is never read.
-pub fn answer(root: &Path, answer: &Answer) {
-    let path = root.join("state").join(ANSWER_FILE);
-    let next = path.with_extension("next");
+/// Leaves what an asked-for check found where [`answered`] reads it for the
+/// ask `name`. Written beside and renamed over, so half an answer is never
+/// read.
+pub fn answer(root: &Path, name: &str, answer: &Answer) {
+    let folder = answers_folder(root);
+    if fs::create_dir_all(&folder).is_err() {
+        return;
+    }
+    let path = folder.join(name);
+    let next = folder.join(format!("{name}.next"));
     if fs::write(&next, format!("{}\n", answer.line())).is_ok() {
         let _ = fs::rename(&next, &path);
     }
 }
 
-/// The answer to the last ask, once the session has left one.
+/// The answer to the ask `name`, once the session has left one. Read once:
+/// the file goes with it.
 #[must_use]
-pub fn answered(root: &Path) -> Option<Answer> {
-    fs::read_to_string(root.join("state").join(ANSWER_FILE))
+pub fn answered(root: &Path, name: &str) -> Option<Answer> {
+    let path = answers_folder(root).join(name);
+    let answer = fs::read_to_string(&path)
         .ok()
-        .and_then(|line| Answer::parse(&line))
+        .and_then(|line| Answer::parse(&line))?;
+    let _ = fs::remove_file(path);
+    Some(answer)
 }
 
 /// [`plan`] for a check the owner asked for, with what to tell them.
@@ -634,21 +703,55 @@ mod tests {
 
     #[test]
     fn an_ask_is_taken_once_and_its_answer_is_read_back_by_whoever_asked() {
-        use super::{answer, answered, ask, take_ask, withdraw, Answer};
+        use super::{answer, answered, ask, take_asks, withdraw, Answer};
         let root = scratch("once");
-        assert!(!take_ask(&root), "nothing was asked");
-        // An answer left by an earlier ask is not this one's.
-        answer(&root, &Answer::Current("0.3.70".to_owned()));
-        ask(&root).expect("asked");
-        assert_eq!(answered(&root), None);
-        assert!(take_ask(&root));
-        assert!(!take_ask(&root), "an ask is answered once");
-        answer(&root, &Answer::Found("0.3.74".to_owned()));
-        assert_eq!(answered(&root), Some(Answer::Found("0.3.74".to_owned())));
+        assert!(take_asks(&root).is_empty(), "nothing was asked");
+        let asked = ask(&root).expect("asked");
+        assert_eq!(answered(&root, &asked), None);
+        assert_eq!(take_asks(&root), vec![asked.clone()]);
+        assert!(take_asks(&root).is_empty(), "an ask is answered once");
+        answer(&root, &asked, &Answer::Found("0.3.74".to_owned()));
+        assert_eq!(
+            answered(&root, &asked),
+            Some(Answer::Found("0.3.74".to_owned()))
+        );
+        assert_eq!(answered(&root, &asked), None, "an answer is read once");
         // An ask nobody took is not left for a later session.
+        let asked = ask(&root).expect("asked");
+        withdraw(&root, &asked);
+        assert!(take_asks(&root).is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_answer_to_one_ask_is_never_read_as_the_answer_to_another() {
+        use super::{answer, answered, ask, take_asks, withdraw, Answer};
+        let root = scratch("two");
+        let first = ask(&root).expect("asked");
+        assert_eq!(take_asks(&root), vec![first.clone()]);
+        // The first asker gave up while its check was still running, and
+        // asked again.
+        withdraw(&root, &first);
+        let second = ask(&root).expect("asked");
+        assert_ne!(first, second);
+        answer(&root, &first, &Answer::Found("0.3.74".to_owned()));
+        assert_eq!(answered(&root, &second), None);
+        // Withdrawing the first did not take back the second.
+        assert_eq!(take_asks(&root), vec![second]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_session_starting_takes_back_every_ask_and_answer_it_finds() {
+        use super::{answer, ask, take_asks, withdraw_all, Answer};
+        let root = scratch("start");
+        let first = ask(&root).expect("asked");
+        answer(&root, &first, &Answer::Current("0.3.73".to_owned()));
         ask(&root).expect("asked");
-        withdraw(&root);
-        assert!(!take_ask(&root));
+        withdraw_all(&root);
+        assert!(take_asks(&root).is_empty());
+        assert!(!root.join("state/update-ask").exists());
+        assert!(!root.join("state/update-answer").exists());
         let _ = fs::remove_dir_all(root);
     }
 

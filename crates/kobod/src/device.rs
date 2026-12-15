@@ -10758,11 +10758,13 @@ fn watch_for_stale_software(sender: &Sender<Event>) {
         // An ask from before this session is nobody's question now: whoever
         // asked gave up waiting, and a session should not open by installing
         // something on the word of a file it found.
-        crate::autoupdate::withdraw(root);
+        crate::autoupdate::withdraw_all(root);
         let mut due = Instant::now() + AUTO_UPDATE_FIRST_CHECK;
         loop {
+            let mut asks = Vec::new();
             let asked = wait_for_a_check(due, AUTO_UPDATE_ASK_POLL, || {
-                crate::autoupdate::take_ask(root)
+                asks = crate::autoupdate::take_asks(root);
+                !asks.is_empty()
             });
             due = Instant::now() + AUTO_UPDATE_RECHECK;
             let chosen = crate::autoupdate::preferences(root);
@@ -10773,7 +10775,9 @@ fn watch_for_stale_software(sender: &Sender<Event>) {
                     "a check for updates was asked for: {}",
                     answer.line()
                 ));
-                crate::autoupdate::answer(root, &answer);
+                for name in &asks {
+                    crate::autoupdate::answer(root, name, &answer);
+                }
                 plan
             } else {
                 if !chosen.cobalt && !chosen.apps {

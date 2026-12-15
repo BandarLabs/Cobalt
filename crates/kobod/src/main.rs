@@ -1456,10 +1456,11 @@ fn update_now(
     poll: std::time::Duration,
 ) -> Result<(), String> {
     use crate::autoupdate::{self, Answer};
-    autoupdate::ask(root).map_err(|_| "The reader's storage could not be written.".to_owned())?;
+    let name = autoupdate::ask(root)
+        .map_err(|_| "The reader's storage could not be written.".to_owned())?;
     let asked = std::time::Instant::now();
     loop {
-        match autoupdate::answered(root) {
+        match autoupdate::answered(root, &name) {
             Some(Answer::Failed(why)) => {
                 return Err(format!("Cobalt could not check for an update: {why}."))
             }
@@ -1471,7 +1472,7 @@ fn update_now(
         }
         if asked.elapsed() >= wait {
             // Not left for a session started later to act on.
-            autoupdate::withdraw(root);
+            autoupdate::withdraw(root, &name);
             return Err(
                 "Cobalt did not answer. It checks for updates only while it is open on the reader."
                     .to_owned(),
@@ -1501,10 +1502,14 @@ mod tests {
             let root = root.clone();
             std::thread::spawn(move || {
                 // The session's checker: it finds the ask at its next look.
-                while !autoupdate::take_ask(&root) {
+                let asks = loop {
+                    let asks = autoupdate::take_asks(&root);
+                    if !asks.is_empty() {
+                        break asks;
+                    }
                     std::thread::sleep(Duration::from_millis(5));
-                }
-                autoupdate::answer(&root, &Answer::Found("0.3.74".to_owned()));
+                };
+                autoupdate::answer(&root, &asks[0], &Answer::Found("0.3.74".to_owned()));
             })
         };
         let asked = super::update_now(&root, Duration::from_secs(20), Duration::from_millis(5));
@@ -1520,7 +1525,36 @@ mod tests {
         let refused = super::update_now(&root, Duration::from_millis(60), Duration::from_millis(5))
             .expect_err("nobody answered");
         assert!(refused.contains("only while it is open"), "{refused}");
-        assert!(!crate::autoupdate::take_ask(&root), "the ask was withdrawn");
+        assert!(
+            crate::autoupdate::take_asks(&root).is_empty(),
+            "the ask was withdrawn"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_retry_waits_for_its_own_answer_and_not_the_late_one_to_the_ask_before() {
+        use crate::autoupdate::{self, Answer};
+        use std::time::Duration;
+        let root = update_root("retry");
+        // The first ask was taken, and its asker gave up before the check
+        // it started had finished.
+        let first = autoupdate::ask(&root).expect("asked");
+        assert_eq!(autoupdate::take_asks(&root), vec![first.clone()]);
+        autoupdate::withdraw(&root, &first);
+        let late = {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                // That check finishes while the retry waits, and no session
+                // takes the retry's ask.
+                std::thread::sleep(Duration::from_millis(20));
+                autoupdate::answer(&root, &first, &Answer::Found("0.3.74".to_owned()));
+            })
+        };
+        let retry = super::update_now(&root, Duration::from_millis(300), Duration::from_millis(5));
+        late.join().expect("the late answer");
+        let refused = retry.expect_err("nobody answered the retry");
+        assert!(refused.contains("only while it is open"), "{refused}");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1532,11 +1566,16 @@ mod tests {
         let session = {
             let root = root.clone();
             std::thread::spawn(move || {
-                while !autoupdate::take_ask(&root) {
+                let asks = loop {
+                    let asks = autoupdate::take_asks(&root);
+                    if !asks.is_empty() {
+                        break asks;
+                    }
                     std::thread::sleep(Duration::from_millis(5));
-                }
+                };
                 autoupdate::answer(
                     &root,
+                    &asks[0],
                     &Answer::Failed("the list of releases could not be read".to_owned()),
                 );
             })
