@@ -6242,6 +6242,29 @@ mod web_link_tests {
     }
 
     #[test]
+    fn message_links_use_byte_offsets_and_leave_private_addresses_alone() {
+        let text = "Résumé (https://example.org/wiki/A_(B)), http://example.org/a#b. https://user:pw@host/";
+        let screen = ScreenBuilder::new("post").text_with_web_links(text).build();
+        let kobo_ui::Node::Text { links, .. } = &screen.nodes[0] else {
+            panic!()
+        };
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            &text[links[0].start..links[0].end],
+            "https://example.org/wiki/A_(B)"
+        );
+        assert_eq!(
+            &text[links[1].start..links[1].end],
+            "http://example.org/a#b"
+        );
+        assert!(ScreenBuilder::new("settings")
+            .text(text)
+            .build()
+            .web_links
+            .is_empty());
+    }
+
+    #[test]
     fn web_targets_are_local_to_the_current_screen() {
         let mut runner = AppRunner::with_metrics(WebPage::default(), kobo_ui::CLARA_BW_METRICS);
         runner.start();

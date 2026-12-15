@@ -1376,6 +1376,7 @@ impl Hn {
             self.say_in_thread(context, "This article arrived empty.".to_owned());
             return;
         }
+        self.book.set_web_source(&link);
         self.view = View::Reading;
         self.problem = None;
         self.show(context);
@@ -4084,6 +4085,21 @@ mod tests {
             "an article is read up to {asked} bytes and kept up to {}",
             kobo_bookview::offline::PAGE_BYTES
         );
+    }
+
+    #[test]
+    fn an_article_hands_its_original_address_to_browse() {
+        let mut device = Device::default();
+        let mut runner = loaded_on(&mut device);
+        let (_, link) = open_linked(&mut runner, &mut device);
+        let commands = runner.action(action_id("read-article"));
+        let commands = device.settle(&mut runner, commands);
+        let page = fetch_for(&commands, &link).unwrap();
+        runner.task_outcome(page, TaskOutcome::Completed(ARTICLE.into()));
+        runner.action(action_id(kobo_read::action::CONTROLS));
+        runner.action(action_id(kobo_read::action::LINKS));
+        assert_eq!(runner.action(action_id(&link)), vec![Command::Launch(link)]);
+        assert_eq!(runner.app().view, View::Reading);
     }
 
     #[test]

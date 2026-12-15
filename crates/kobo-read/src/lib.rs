@@ -747,6 +747,8 @@ pub struct Reader {
     /// answers, which the reader cannot do, and a control that started
     /// something nothing would ever finish is worse than no control.
     offers_copy: bool,
+    /// Only the public article address, never an app's API endpoint.
+    web_source: Option<String>,
     /// The word a finger is being held to account for, while its screen is up.
     word: Option<word::Held>,
     /// The field a note on that word is typed into.
@@ -772,6 +774,7 @@ impl Reader {
             chapter_starts: Vec::new(),
             go_to: goto::GoTo::default(),
             offers_copy: false,
+            web_source: None,
             word: None,
             note: kobo_sdk::keyboard::TextEntry::new(),
             document,
@@ -1557,6 +1560,11 @@ impl Reader {
         self.offers_copy = offered;
     }
 
+    /// Offer the original page under Links and resolve its relative anchors.
+    pub fn set_web_source(&mut self, url: &str) {
+        self.web_source = kobo_sdk::is_web_url(url).then(|| url.to_owned());
+    }
+
     /// Puts a kept memory back into an open book.
     ///
     /// For the case where the book and the place it was left arrive
@@ -2299,7 +2307,20 @@ impl Reader {
         if let Some(block) = self.document.destination(link) {
             return Some(format!("{}{block}", action::LINK));
         }
-        kobo_sdk::is_web_url(&link.target).then(|| link.target.clone())
+        let target = link.target.trim();
+        if kobo_sdk::is_web_url(target) {
+            return Some(target.to_owned());
+        }
+        if target.is_empty() || target.starts_with('#') || target.contains('\\') {
+            return None;
+        }
+        let mut url = kobo_doc::address::resolve(self.web_source.as_deref()?, target)?;
+        // Fetching strips fragments. A link handed to Browse needs its anchor.
+        if let Some((_, fragment)) = target.split_once('#') {
+            url.push('#');
+            url.push_str(fragment);
+        }
+        kobo_sdk::is_web_url(&url).then_some(url)
     }
 
     /// Where inside one paragraph the links are, and what each one answers.
@@ -2346,6 +2367,9 @@ impl Reader {
         // offered none of its links.
         let here: BTreeSet<Locator> = page.iter().map(|piece| piece.block).collect();
         let mut found: Vec<(String, String)> = Vec::new();
+        if let Some(url) = &self.web_source {
+            found.push(("Open original in Browse".into(), url.clone()));
+        }
         for link in &self.document.links {
             let Ok(at) = Locator::try_from(link.block) else {
                 continue;
@@ -2356,7 +2380,10 @@ impl Reader {
             let Some(name) = self.link_action(link) else {
                 continue;
             };
-            if !found.iter().any(|(text, _)| *text == link.text) {
+            if !found
+                .iter()
+                .any(|(text, target)| *text == link.text && *target == name)
+            {
                 found.push((link.text.clone(), name));
             }
         }
@@ -6116,6 +6143,24 @@ mod tests {
         let action = kobo_sdk::action_id(target);
         assert_eq!(screen.web_links, vec![(action, target.to_string())]);
         assert!(screen.layout_for(&panel()).rect_of_action(action).is_some());
+    }
+
+    #[test]
+    fn article_links_keep_their_fragments_and_do_not_invent_a_source_for_books() {
+        let doc = kobo_doc::html::parse(
+            r#"<p><a href="../notes#top">See</a>
+            <a href="/other">See</a> <a href="javascript:alert(1)">bad</a>
+            <a href="//user:pass@example.org/">private</a></p>"#,
+        );
+        let mut reader = Reader::open(doc, Memory::default(), &panel());
+        assert!(reader.links_here().is_empty());
+        reader.set_web_source("https://news.example/a/story");
+        let links = reader.links_here();
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[1].1, "https://news.example/notes#top");
+        assert_eq!(links[2].1, "https://news.example/other");
+        reader.set_web_source("file:///tmp/secret");
+        assert!(reader.links_here().is_empty());
     }
 
     #[test]
