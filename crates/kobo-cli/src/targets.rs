@@ -686,6 +686,7 @@ pub fn with_reader(
         if entry.flags == Flags::Reader {
             return Ok(arguments.to_vec());
         }
+        one_target(considered)?;
         let Some(name) = after.get(position + 1) else {
             return Err(crate::console::usage("--reader takes a name"));
         };
@@ -719,6 +720,38 @@ pub fn with_reader(
         }
     };
     Ok(placed(entry, head, after.to_vec(), target))
+}
+
+/// Words that each choose, on their own, where a command goes.
+const CHOOSES_A_TARGET: &[&str] = &[
+    "--reader",
+    "--device",
+    "-s",
+    "--sim",
+    "--volume",
+    "--kobo-root",
+];
+
+/// Refuses a line that names where it goes more than once.
+///
+/// `--reader NAME` is turned into `--device ADDRESS` and added to the line,
+/// and parsers differ in which of two `--device` flags they keep: one asks
+/// the first, another the last. A command that checks one reader and then
+/// acts on another is worse than one that refuses, so two targets, the same
+/// or different, are refused before anything is asked of either.
+fn one_target(words: &[String]) -> Result<(), String> {
+    let chosen: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|word| CHOOSES_A_TARGET.contains(word))
+        .collect();
+    if chosen.len() > 1 {
+        return Err(crate::console::usage(format!(
+            "{} each say where this goes. Name one reader.",
+            chosen.join(" and ")
+        )));
+    }
+    Ok(())
 }
 
 /// The command words, the rest and the target, in the order the command's
@@ -870,6 +903,34 @@ mod tests {
                 |_| {},
             );
             assert_eq!(kept.unwrap(), words(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_saved_name_beside_another_target_is_refused_before_it_is_looked_up() {
+        for line in [
+            "dev grab --device 192.0.2.1 --reader study",
+            "dev record --reader study --device 192.0.2.1",
+            "frame push p --reader study --sim",
+            "frame push p --reader study --reader clara",
+        ] {
+            let looked_up = std::cell::Cell::new(false);
+            let error = with_reader(
+                &words(line),
+                default_or_why(None, &["study"]),
+                |_| {
+                    looked_up.set(true);
+                    Ok("192.0.2.2".to_owned())
+                },
+                |_| {},
+            )
+            .expect_err(line);
+            assert_eq!(console::category_of(&error), console::EXIT_USAGE, "{line}");
+            assert!(
+                console::display(&error).contains("Name one reader."),
+                "{error}"
+            );
+            assert!(!looked_up.get(), "{line}");
         }
     }
 

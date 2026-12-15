@@ -127,6 +127,17 @@ fn captured(
     ask: impl FnOnce(&Asked) -> Result<String, String>,
     capture: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    // The capture reads its own words again, and `kobo record` keeps the
+    // last `--device` it is given while this would ask the first. With one,
+    // the reader asked is the reader read.
+    if arguments
+        .iter()
+        .filter(|word| crate::is_device_flag(word))
+        .count()
+        > 1
+    {
+        return Err(one_reader());
+    }
     let host = arguments
         .iter()
         .position(|word| crate::is_device_flag(word))
@@ -154,6 +165,9 @@ fn grab_arguments(arguments: &[String]) -> Result<Vec<String>, String> {
     while let Some(word) = words.next() {
         match word.as_str() {
             flag if crate::is_device_flag(flag) => {
+                if named {
+                    return Err(one_reader());
+                }
                 named = true;
                 shot.push("--device".to_owned());
                 shot.push(words.next().ok_or_else(spelled)?.clone());
@@ -169,6 +183,11 @@ fn grab_arguments(arguments: &[String]) -> Result<Vec<String>, String> {
         return Err(no_reader());
     }
     Ok(shot)
+}
+
+/// What a verb says when the line names more than one reader.
+fn one_reader() -> String {
+    console::usage("--device is given more than once. Name one reader.")
 }
 
 /// What a verb says when the line reached it with no reader to go to.
@@ -195,7 +214,10 @@ impl Asked {
         let mut words = vec![verb.to_owned()];
         let mut rest = arguments.iter();
         while let Some(word) = rest.next() {
-            if crate::is_device_flag(word) && host.is_none() {
+            if crate::is_device_flag(word) {
+                if host.is_some() {
+                    return Err(one_reader());
+                }
                 let value = rest
                     .next()
                     .ok_or_else(|| console::usage("--device takes a host"))?;
@@ -315,6 +337,28 @@ mod tests {
             },
         );
         (outcome, asked.into_inner(), read.get())
+    }
+
+    #[test]
+    fn a_grab_or_a_film_naming_two_readers_asks_neither_and_reads_neither() {
+        for line in [
+            "--device 192.0.2.1 --device 192.0.2.2",
+            "--seconds 10 --device 192.0.2.1 -s 192.0.2.2",
+            "--device 192.0.2.1 --device 192.0.2.1",
+        ] {
+            let (outcome, asked, read) = capture_with(line, Ok(String::new()));
+            let error = outcome.expect_err(line);
+            assert_eq!(console::category_of(&error), console::EXIT_USAGE, "{line}");
+            assert_eq!(asked, None, "{line}");
+            assert!(!read, "{line}");
+        }
+        assert!(grab_arguments(&words("--device 192.0.2.1 --device 192.0.2.2")).is_err());
+    }
+
+    #[test]
+    fn a_verb_naming_two_readers_is_refused_rather_than_sent_to_the_first() {
+        let error = asked("tap 10,10 --device 192.0.2.1 --device 192.0.2.2").expect_err("two");
+        assert_eq!(console::category_of(&error), console::EXIT_USAGE);
     }
 
     #[test]
