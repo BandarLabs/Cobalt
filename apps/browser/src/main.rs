@@ -1998,8 +1998,12 @@ impl Browser {
             if self.zoom_panel {
                 builder.popover("browser-zoom",|panel|panel
                     .section(format!("Zoom {}%",self.zoom))
+                    // The track belongs to the stepper above it, so the stepper
+                    // comes first: a track on its own was a no-op and the panel
+                    // showed no sign of where the zoom sat.
+                    .stepper("", "zoom-less", Glyph::Minus, "zoom-more", Glyph::Plus)
                     .stepper_track(((self.zoom.saturating_sub(75))*100/125).min(100) as u8)
-                    .grid(3,false,[("zoom-less","-"),("zoom-reset","100%"),("zoom-more","+")])
+                    .button("zoom-reset","100%")
                     .button("zoom-done","Done"))
             } else if self.browser_menu {
                 builder.popover("browser-more", |menu| {
