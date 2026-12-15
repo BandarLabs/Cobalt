@@ -33,6 +33,7 @@ mod articles;
 mod covers;
 mod printed;
 mod ranges;
+mod stats;
 
 use articles::{Kept, Said};
 use covers::{Cover, Described, Recent, Thumb, DESCRIBED};
@@ -432,6 +433,8 @@ impl Order {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum View {
     Home,
+    Stats,
+    Share,
     Shelf(Shelf),
     Opening(usize),
     Reading,
@@ -446,6 +449,7 @@ enum View {
 
 struct Books {
     view: View,
+    stats_export: Option<kobo_sdk::exports::Export>,
     /// Where Back from a book, or from a note about one, returns to.
     came_from: View,
     page: usize,
@@ -561,6 +565,7 @@ impl Books {
             asked_to_open: None,
             printed: printed::State::default(),
             view: View::Home,
+            stats_export: None,
             came_from: View::Home,
             page: 0,
             documents: Vec::new(),
@@ -630,6 +635,17 @@ impl Books {
         self.on_panel.clear();
         let screen = match self.view {
             View::Home => self.home(context),
+            View::Stats => self.stats_screen(context),
+            View::Share => self.stats_export.as_ref().map_or_else(
+                || {
+                    ScreenBuilder::new("stats-error")
+                        .top_bar("Reading stats")
+                        .owns_back(true)
+                        .text("The image could not be prepared.")
+                        .build()
+                },
+                kobo_sdk::exports::Export::screen,
+            ),
             View::Shelf(Shelf::Library) if self.library.search.is_open() => {
                 ScreenBuilder::new("books-search")
                     .top_bar(Shelf::Library.title())
@@ -880,11 +896,16 @@ impl Books {
         if let Some(splash) = self.nothing_to_show(screen.clone()) {
             return splash;
         }
-        let mut screen = self.notices(screen);
+        let mut screen = self.notices(screen.top_bar_glyph("stats", "Reading stats", Glyph::Chart));
         let current = self.current();
         if let Some(index) = current {
             let picture = self.cover(context, HERO_HANDLE, index);
             screen = self.continuing(screen, index, picture);
+        }
+        // Lead with real books when the panel can show an entire row.
+        // Keep the shelf overview for empty libraries and enlarged layouts.
+        if let Some(landing) = self.reading_home(context, screen.clone(), current) {
+            return landing;
         }
         let piles: Vec<_> = Shelf::ALL
             .into_iter()
@@ -1109,7 +1130,7 @@ impl Books {
             .iter()
             .position(|order| *order == self.library.order)
             .unwrap_or_default();
-        screen.segmented(
+        screen.tabs(
             chosen,
             Order::ALL.map(|order| (order.name(), order.label())),
         )
@@ -2984,6 +3005,16 @@ impl KoboApp for Books {
     /// offered to a computer, and the answers about that file are the
     /// reader's.
     fn on_shelf(&mut self, context: &mut Context, name: &str, result: StoreResult) {
+        if self
+            .stats_export
+            .as_mut()
+            .is_some_and(|copy| copy.on_shelf(context, name, &result))
+        {
+            if self.view == View::Share {
+                self.show(context);
+            }
+            return;
+        }
         let heard = self.printed.on_shelf(context, name, &result);
         if heard != printed::Heard::Elsewhere {
             self.after_printed(context, heard);
@@ -2995,6 +3026,16 @@ impl KoboApp for Books {
     }
 
     fn on_save(&mut self, context: &mut Context, key: &str, result: StoreResult) {
+        if self
+            .stats_export
+            .as_mut()
+            .is_some_and(|copy| copy.on_save(context, key, &result))
+        {
+            if self.view == View::Share {
+                self.show(context);
+            }
+            return;
+        }
         if self.book.saved(context, key, &result) {
             if matches!(self.view, View::Reading) {
                 self.show(context);
@@ -3086,6 +3127,9 @@ impl KoboApp for Books {
     }
 
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if self.stats_action(context, action) {
+            return;
+        }
         if self.read_action(context, action) {
             return;
         }
