@@ -1,7 +1,7 @@
 # Fanshelf
 
-Save [Archive of Our Own](https://archiveofourown.org/) works to a shelf and
-read them offline.
+Fanshelf is an **unofficial reader** for [Archive of Our Own (AO3)](https://archiveofourown.org/).
+Save public works to your Kobo and read them offline.
 
 <table>
 <tr>

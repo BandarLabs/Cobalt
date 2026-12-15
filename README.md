@@ -109,7 +109,7 @@ Screenshots are from a Kobo Clara BW or its simulator.
 </tr>
 <tr>
 <td width="33%" valign="top"><a href="apps/draft/README.md"><img width="230" src="docs/media/site/apps/draft.png" alt="A page of a draft on a Kobo, the paragraph being written in black and the ones before it in grey."></a><br><b><a href="apps/draft/README.md">Draft</a></b><br>Write on a quiet page with a Bluetooth keyboard or the keys on the panel.</td>
-<td width="33%" valign="top"><a href="apps/fanshelf/README.md"><img width="230" src="docs/media/site/apps/fanshelf.png" alt="A followed work in Fanshelf naming its author, fandom, rating and chapter count, with a Download EPUB button."></a><br><b><a href="apps/fanshelf/README.md">Fanshelf</a></b><br>Save public AO3 works to a shelf made for offline reading.</td>
+<td width="33%" valign="top"><a href="apps/fanshelf/README.md"><img width="230" src="docs/media/site/apps/fanshelf.png" alt="A followed work in Fanshelf naming its author, fandom, rating and chapter count, with a Download EPUB button."></a><br><b><a href="apps/fanshelf/README.md">Fanshelf</a></b><br>An unofficial AO3 reader for Kobo. Save public works to read offline.</td>
 <td width="33%" valign="top"><a href="examples/rss/README.md"><img width="230" src="docs/media/site/apps/feeds.png" alt="Unread articles from one subscribed feed in the Feeds app on a Kobo"></a><br><b><a href="examples/rss/README.md">Feeds</a></b><br>Follow feeds, search saved articles and read offline with images.</td>
 </tr>
 <tr>
