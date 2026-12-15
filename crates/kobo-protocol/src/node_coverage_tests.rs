@@ -1065,3 +1065,61 @@ fn unknown_tags_are_rejected_rather_than_guessed() {
         );
     }
 }
+
+/// A browser's transport row rides in the nav bar's presence byte as 3.
+///
+/// A reader that predates the version is refused at the encoder, and one that
+/// receives the byte anyway refuses it at the point it reads it, rather than
+/// carrying a bar it cannot draw or failing later with the frame half-read.
+#[test]
+fn a_browser_transport_bar_needs_the_version_that_names_it() {
+    let screen = {
+        let mut bar = NavBar::new(
+            NodeId(7),
+            vec![
+                BarAction::new(ActionId(1), "Back").with_glyph(Glyph::Previous),
+                BarAction::new(ActionId(2), "Forward").with_glyph(Glyph::Next),
+            ],
+            None,
+        );
+        bar.style = BarStyle::BrowserCompact;
+        Screen::new(1, Vec::new()).with_nav_bar(bar)
+    };
+
+    // The version before this one is refused at the encoder.
+    let mut older = Vec::new();
+    let mut count = 0;
+    let refused = encode_screen(
+        &mut older,
+        &screen,
+        0,
+        &mut count,
+        BROWSER_BAR_VERSION - 1,
+    );
+    assert!(
+        matches!(refused, Err(ProtocolError::InvalidValue("nav bar style"))),
+        "an older peer must be refused, got {refused:?}"
+    );
+
+    // At the version that names it, the bar round-trips.
+    let mut bytes = Vec::new();
+    let mut count = 0;
+    encode_screen(&mut bytes, &screen, 0, &mut count, BROWSER_BAR_VERSION).expect("encode");
+    let mut reader = Reader::new(&bytes);
+    let mut count = 0;
+    let decoded = decode_screen(&mut reader, 0, &mut count, BROWSER_BAR_VERSION).expect("decode");
+    assert_eq!(
+        decoded.nav_bar.as_ref().map(|bar| bar.style),
+        Some(BarStyle::BrowserCompact),
+        "the style survives the wire"
+    );
+
+    // And a reader older than the version refuses the same bytes cleanly.
+    let mut reader = Reader::new(&bytes);
+    let mut count = 0;
+    let refused = decode_screen(&mut reader, 0, &mut count, BROWSER_BAR_VERSION - 1);
+    assert!(
+        matches!(refused, Err(ProtocolError::InvalidValue("nav bar style"))),
+        "an older reader must refuse the byte, got {refused:?}"
+    );
+}

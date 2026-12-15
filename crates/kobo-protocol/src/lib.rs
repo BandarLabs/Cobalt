@@ -378,7 +378,16 @@ pub const MIN_WARMTH_STEPS: u8 = 2;
 /// of them.
 pub const MAX_WARMTH_STEPS: u8 = 101;
 
-pub const VERSION: u8 = 18;
+/// The protocol whose nav bar may be a browser's transport row.
+///
+/// A bar's style rides in the presence byte: 1 for a bar of destinations, 2 for
+/// a bar of verbs, and now 3 for a transport row, which draws each destination
+/// as its mark in an equal slot. A reader older than this refuses a 3 with an
+/// invalid-value error at the point it reads it, rather than carrying a bar it
+/// cannot draw or failing somewhere later with the frame half-read.
+pub const BROWSER_BAR_VERSION: u8 = 19;
+
+pub const VERSION: u8 = 19;
 /// Version introducing server-bound account records.
 pub const SERVER_ACCOUNT_VERSION: u8 = 14;
 /// Beta wire version introducing explicit update tasks.
@@ -430,7 +439,7 @@ const PRE_FOLIO_VERSIONS: [u8; 2] = [DICTIONARY_VERSION, LEGACY_VERSION];
 /// application can still be speaking it. A test holds it to the release
 /// registry's `tools/protocol-minimums.json`, so removing one is a visible
 /// decision rather than a side effect.
-pub const ACCEPTED_VERSIONS: [u8; 9] = [
+pub const ACCEPTED_VERSIONS: [u8; 10] = [
     DICTIONARY_VERSION,
     LEGACY_VERSION,
     FOLIO_VERSION,
@@ -441,6 +450,10 @@ pub const ACCEPTED_VERSIONS: [u8; 9] = [
     PICTURE_BLEED_VERSION,
     CONTROLS_VERSION,
     QUIET_TYPE_VERSION,
+    // Eighteen, named by the terminal runs it added now that nineteen is the
+    // newest. It stays here because every application published against it is
+    // still installed on somebody's reader.
+    TERMINAL_STYLE_VERSION,
     VERSION,
 ];
 
@@ -6727,6 +6740,12 @@ fn encode_screen(
             output.push(match nav_bar.style {
                 BarStyle::Navigation => 1,
                 BarStyle::Actions => 2,
+                BarStyle::BrowserCompact => {
+                    if version < BROWSER_BAR_VERSION {
+                        return Err(ProtocolError::InvalidValue("nav bar style"));
+                    }
+                    3
+                }
             });
             push_u32(output, nav_bar.id.0);
             let len = u8::try_from(nav_bar.destinations.len())
@@ -8304,11 +8323,16 @@ fn decode_screen(
     };
     let nav_bar = match reader.u8()? {
         0 => None,
-        style @ (1 | 2) => {
-            let style = if style == 1 {
-                BarStyle::Navigation
-            } else {
-                BarStyle::Actions
+        style @ (1 | 2 | 3) => {
+            let style = match style {
+                1 => BarStyle::Navigation,
+                2 => BarStyle::Actions,
+                _ => {
+                    if version < BROWSER_BAR_VERSION {
+                        return Err(ProtocolError::InvalidValue("nav bar style"));
+                    }
+                    BarStyle::BrowserCompact
+                }
             };
             let bar_id = NodeId(reader.u32()?);
             let len = usize::from(reader.u8()?);

@@ -427,3 +427,63 @@ fn a_long_destination_name_takes_room_from_short_ones_rather_than_reaching_the_e
         assert_eq!(last.rect.x + last.rect.width, metrics.width, "{scale:?}");
     }
 }
+
+/// A browser's transport row is five marks in equal slots, not five words.
+///
+/// The bar a browser puts at the foot is recognised rather than read: back,
+/// forward, reload, zoom, more. Words do not fit five to a panel at reading
+/// size, and a slot sized to its word leaves the shorter ones wide and the
+/// longer ones cramped, so every slot is the same and every slot draws a mark.
+#[test]
+fn a_browser_transport_bar_draws_marks_in_equal_slots_that_span_the_panel() {
+    for (name, metrics) in PANELS {
+        let mut bar = NavBar::new(
+            NodeId(90),
+            vec![
+                BarAction::new(ActionId(91), "Back").with_glyph(Glyph::Previous),
+                BarAction::new(ActionId(92), "Forward").with_glyph(Glyph::Next),
+                BarAction::new(ActionId(93), "Reload").with_glyph(Glyph::Refresh),
+                BarAction::new(ActionId(94), "Zoom").with_glyph(Glyph::Search),
+                BarAction::new(ActionId(95), "More").with_glyph(Glyph::More),
+            ],
+            None,
+        );
+        bar.style = BarStyle::BrowserCompact;
+        let screen = Screen::new(1, Vec::new()).with_nav_bar(bar);
+        let layout = screen.layout_with(&metrics, &Chrome::default());
+        let slots: Vec<&LayoutNode> = layout
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.kind, LayoutKind::BarGlyph(..)))
+            .collect();
+        assert_eq!(slots.len(), 5, "{name}: every transport control is drawn");
+        // Every slot but the last is the same width; the last absorbs the
+        // division remainder so the row spans the panel exactly.
+        let width = slots[0].rect.width;
+        for slot in &slots[..slots.len() - 1] {
+            assert_eq!(slot.rect.width, width, "{name}: the slots are equal");
+        }
+        let last = slots.last().expect("five slots");
+        assert!(
+            last.rect.width >= width && last.rect.width < width + slots.len() as i32,
+            "{name}: the last slot takes only the remainder, got {} against {width}",
+            last.rect.width
+        );
+        assert_eq!(
+            last.rect.x + last.rect.width,
+            metrics.width,
+            "{name}: the row ends at the panel edge rather than leaving a dead strip"
+        );
+        assert!(
+            matches!(slots[0].kind, LayoutKind::BarGlyph(_, Glyph::Previous)),
+            "{name}: the first slot carries the mark its destination asked for"
+        );
+        assert!(
+            !layout.nodes.iter().any(|node| matches!(
+                node.kind,
+                LayoutKind::NavDestination(..) | LayoutKind::NavDestinationSelected(..)
+            )),
+            "{name}: a transport row marks nothing, because none of it is a place you are"
+        );
+    }
+}
