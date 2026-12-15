@@ -10,7 +10,7 @@
 //! module is compiled by the `native-font-session` feature (also implied by
 //! `diagnostic-font-session`); the default no-feature graph carries nothing of
 //! it. The browser selects the narrow feature in its normal dependencies; its
-//! production seam still installs NullPreparation.
+//! production seam still installs `NullPreparation`.
 //!
 //! Contract (114 v3 + 115 review): integer CSS px only, no ambient size
 //! conversion; ASCII graphic plus SPACE/NBSP only; regular only (bold is one
