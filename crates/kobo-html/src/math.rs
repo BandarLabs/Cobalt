@@ -491,9 +491,28 @@ fn push_characters(text: &str, out: &mut String) {
         if matches!(character, '\u{2061}'..='\u{2064}' | '\u{200b}' | '\u{feff}') {
             continue;
         }
-        match plain(character) {
-            Some(plain) => out.push(plain),
-            None => out.push(character),
+        // Preserve the operator in the linear fallback when a table cell
+        // or the picture budget rules out typesetting. Several distinct
+        // Unicode sizes of the same operator are absent in the reading face.
+        match character {
+            '⩽' => out.push('≤'),
+            '⩾' => out.push('≥'),
+            '∥' => out.push_str("||"),
+            '∖' => out.push('\\'),
+            '≪' => out.push_str("<<"),
+            '≫' => out.push_str(">>"),
+            '⋙' => out.push_str(">>>"),
+            '⟹' => out.push_str("=>"),
+            '⟺' => out.push_str("<=>"),
+            '⟼' => out.push_str("|->"),
+            '⨁' => out.push('⊕'),
+            '⨂' => out.push('⊗'),
+            '⋀' => out.push('∧'),
+            '⨆' => out.push_str(" sqcup "),
+            '⋮' => out.push_str(" (vertical dots) "),
+            '⋱' => out.push_str(" (diagonal dots) "),
+            '⏟' => out.push_str(" (underbrace) "),
+            _ => out.push(plain(character).unwrap_or(character)),
         }
     }
 }
@@ -573,6 +592,13 @@ fn letterlike(character: char) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::render;
+    #[test]
+    fn linear_notation_keeps_operator_direction_and_norm_bars() {
+        assert_eq!(
+            render("<math><mo>∥</mo><mi>x</mi><mo>∥</mo><mo>⩽</mo><mi>y</mi></math>"),
+            "||x||≤y"
+        );
+    }
 
     /// The defect this module was written for: `LaTeXML` ships the rendered
     /// form and the LaTeX source in the same element, so keeping the text of

@@ -847,6 +847,17 @@ impl DisplayMetrics {
         self.tenth_mm(40)
     }
 
+    /// Printed pages have a wider fore-edge than lists. Keep both sides
+    /// equal, even on a landscape panel where the line length is capped.
+    fn page_gutter(&self, face: Face) -> i32 {
+        let edge = self.screen_margin();
+        if face != Face::Reading || legacy_typography() {
+            return edge;
+        }
+        let inset = self.tenth_mm(60).min(self.width / 14).max(edge);
+        inset.max((self.width - self.readable_width()) / 2)
+    }
+
     /// A rule has to be thick enough to read as a line. One pixel is about
     /// 0.08 millimetres at 300 pixels per inch, which disappears.
     #[must_use]
@@ -938,8 +949,7 @@ impl DisplayMetrics {
     /// 41 millimetre squares per row, which is a grid of four enormous buttons
     /// where a phone would show nine.
     ///
-    /// Portrait cells are held wider because they carry artwork someone has to
-    /// recognise, and a 25 millimetre book cover is a postage stamp.
+    /// A portrait shelf fits three covers on a Clara and four on a Libra.
     #[must_use]
     pub const fn grid_columns(&self, shape: TileShape) -> usize {
         let minimum = shape.minimum_cell_tenth_mm();
@@ -2662,6 +2672,11 @@ impl Screen {
         } else {
             0
         };
+        let margin = if self.page_turns.is_some_and(|turns| turns.menu.is_some()) {
+            metrics.page_gutter(prose)
+        } else {
+            margin
+        };
         let flow_width = metrics.width - 2 * margin - rail_reserved;
         // What a fill or a splash pushes to the foot stops this far short of
         // a bottom bar; see [`DisplayMetrics::above_bottom_bar`].
@@ -3543,8 +3558,10 @@ const BAR_TITLE: FontSize = FontSize::Title;
 
 /// The launcher has no Back target. Give its wordmark one quieter step
 /// without shrinking destination labels or overriding a chosen text size.
-fn with_bar_title<T>(chrome: &Chrome, body: impl FnOnce() -> T) -> T {
-    if !chrome.back && chrome.status.is_some() && text_scale() == TextScale::Default {
+fn with_bar_title<T>(chrome: &Chrome, face: Face, body: impl FnOnce() -> T) -> T {
+    if (face == Face::Reading || (!chrome.back && chrome.status.is_some()))
+        && text_scale() == TextScale::Default
+    {
         with_text_scale(TextScale::Smaller, body)
     } else {
         body()
@@ -3710,7 +3727,25 @@ fn layout_top_bar(
         title_width = title_width.saturating_sub(taken);
     }
 
-    with_bar_title(chrome, || {
+    // A word beside the arrow makes the way out explicit. Give its ink
+    // the same hit target and drop it first on narrow or enlarged bars.
+    if chrome.back && layout.prose_face == Face::Reading && !legacy_typography() {
+        let extra = measure_text("Back", FontSize::Body).0 + metrics.space(Space::Medium);
+        if title_width - extra >= 4 * control && FontSize::Body.line_height() <= height {
+            if let Some(back) = layout
+                .nodes
+                .iter_mut()
+                .rev()
+                .find(|n| n.kind == LayoutKind::Back)
+            {
+                back.rect.width += extra;
+                back.text_lines.push("Back".into());
+                title_x += extra;
+                title_width -= extra;
+            }
+        }
+    }
+    with_bar_title(chrome, layout.prose_face, || {
         layout.nodes.push(LayoutNode {
             id: top_bar.id,
             rect: Rect {
@@ -4138,19 +4173,21 @@ pub const MAX_INLINE_FORMULAE: usize = 64;
 /// the reading em when it decoded it, and that is what makes an `x` in a
 /// formula the same size as an `x` in the sentence around it.
 ///
-/// The one thing decided here is the ceiling. A fraction stands taller than a
-/// line, and left alone a tall one would push the lines apart and take the
-/// paragraph with it. Two lines is as tall as anything set in a sentence may
-/// be; beyond that it is scaled down, keeping its shape, which is what a
-/// typesetter does with an inline fraction too.
+/// Keep inline fractions within their own line. Neighbouring lines can
+/// also carry fractions, and sharing their space overprints both of them.
 #[must_use]
-fn inline_formula_size(formula: &InlineFormula, line_height: i32) -> (i32, i32) {
+fn inline_formula_size(formula: &InlineFormula, line_height: i32, face: Face) -> (i32, i32) {
     let width = i32::try_from(formula.source.0).unwrap_or(i32::MAX);
     let height = i32::try_from(formula.source.1).unwrap_or(i32::MAX);
     if width <= 0 || height <= 0 {
         return (0, 0);
     }
-    let ceiling = line_height.saturating_mul(2).max(1);
+    let ceiling = if face == Face::Reading {
+        line_height
+    } else {
+        line_height.saturating_mul(2)
+    }
+    .max(1);
     if height <= ceiling {
         return (width, height);
     }
@@ -4192,7 +4229,7 @@ fn measure_range_in(
             // measured on the line that begins it, and the remainder of it
             // is not measured twice.
             if formula.start == cursor {
-                total = total.saturating_add(inline_formula_size(formula, line_height).0);
+                total = total.saturating_add(inline_formula_size(formula, line_height, face).0);
             }
             cursor = formula.end.min(to).max(cursor + 1);
             continue;
@@ -5097,18 +5134,14 @@ impl TileShape {
     /// panel, and 25 pixels is a different thing on each one.
     ///
     /// Portrait was 40 millimetres, which on a six inch panel is two columns,
-    /// and two columns of a shape half again as tall as it is wide is a row
-    /// and a half of shelf between the bars, the third row was cut in half by
-    /// the nav bar, so a shelf of six read as four books and a mistake. Three
-    /// columns of 26 millimetres puts two whole rows on the panel. It is a
-    /// smaller cover and it is 310 by 465 pixels at 300 pixels per inch, which
-    /// is a larger thumbnail than a phone bookshelf shows, so nothing about
-    /// recognising a cover is lost by it.
+    /// and two columns leave room for only one complete row under
+    /// the bars. A 23 mm minimum fits three covers on a Clara and four
+    /// on a Libra, including the larger effective interface scale.
     #[must_use]
     pub const fn minimum_cell_tenth_mm(self) -> i32 {
         match self {
             Self::Square => 250,
-            Self::Portrait => 260,
+            Self::Portrait => 230,
             Self::Card => 280,
         }
     }
@@ -8360,7 +8393,18 @@ fn layout_node(
                         let end = formula.end.min(to).max(cursor + 1);
                         if formula.start == cursor {
                             let (drawn_width, drawn_height) =
-                                inline_formula_size(formula, line_height);
+                                inline_formula_size(formula, line_height, prose);
+                            // A single long formula can exceed the entire
+                            // column. Scale the image uniformly inside it.
+                            let room = (x + width - run_x).max(1);
+                            let (drawn_width, drawn_height) = if drawn_width > room {
+                                (
+                                    room,
+                                    (drawn_height.saturating_mul(room) / drawn_width).max(1),
+                                )
+                            } else {
+                                (drawn_width, drawn_height)
+                            };
                             // Centred on the line rather than sat on its top,
                             // because a formula is read against the middle of
                             // the letters beside it and a tall one has to
@@ -13363,7 +13407,9 @@ impl DisplayMetrics {
             self.height - margin
         };
         ProseArea {
-            width: if legacy_typography() {
+            width: if face == Face::Reading {
+                (self.width - 2 * self.page_gutter(face)).max(0)
+            } else if legacy_typography() {
                 self.content_width()
             } else {
                 self.readable_width()
@@ -17107,11 +17153,11 @@ fn validate_layout_nodes(
         }
         let style = match node.kind {
             LayoutKind::Quote(_, role) => Some((role.size(), role.face(layout.prose_face))),
-            // Held to the size and face a table's cells are wrapped and
+            // Body text and table cells share the face they are wrapped and
             // drawn in. Checked in the interface face, a cell that fitted
             // its column in the book's face was reported as overflowing,
             // and a page with a table on it was refused whole.
-            LayoutKind::TableCell | LayoutKind::TableHeaderCell => {
+            LayoutKind::Text | LayoutKind::TableCell | LayoutKind::TableHeaderCell => {
                 Some((FontSize::Body, layout.prose_face))
             }
             // A row's words, a menu's among them, are painted in the screen's
@@ -17138,7 +17184,7 @@ fn validate_layout_nodes(
         ) {
             board_label_style(node).1
         } else if node.kind == LayoutKind::TopBarTitle {
-            with_bar_title(chrome, text_scale)
+            with_bar_title(chrome, layout.prose_face, text_scale)
         } else if node.kind == LayoutKind::FieldCount {
             field_count_style(node).1
         } else if matches!(
@@ -19430,7 +19476,7 @@ fn paint_layout(
             LayoutKind::StatusMark(mark) => {
                 draw_status_mark(surface, mark, node.rect, metrics, palette, clip);
             }
-            LayoutKind::TopBarTitle => with_bar_title(chrome, || {
+            LayoutKind::TopBarTitle => with_bar_title(chrome, prose, || {
                 draw_lines(
                     surface,
                     &node.text_lines,
@@ -19441,7 +19487,28 @@ fn paint_layout(
                     clip,
                 );
             }),
-            LayoutKind::Back => draw_back_arrow(surface, node.rect, clip),
+            LayoutKind::Back => {
+                let rect = node.rect;
+                draw_back_arrow(
+                    surface,
+                    Rect {
+                        width: rect.height,
+                        ..rect
+                    },
+                    clip,
+                );
+                if let Some(label) = node.text_lines.first() {
+                    draw_text(
+                        surface,
+                        label,
+                        rect.x + rect.height,
+                        rect.y + (rect.height - FontSize::Body.line_height()) / 2,
+                        FontSize::Body,
+                        tone::INK,
+                        clip,
+                    );
+                }
+            }
             // A picture in the bar, drawn from the same geometry as every other
             // icon so it cannot arrive as a low-contrast bitmap that vanishes
             // on a grey panel.

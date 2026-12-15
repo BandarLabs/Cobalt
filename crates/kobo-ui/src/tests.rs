@@ -89,16 +89,24 @@ fn a_table_stacks_only_when_the_least_widths_do_not_fit() {
 use super::*;
 
 #[test]
-fn reading_quotes_validate_in_their_reading_face_and_scale() {
+fn reading_text_and_quotes_validate_in_their_reading_face_and_scale() {
     let screen = Screen::new(
         1,
-        vec![Node::Quote {
-            id: NodeId(1),
-            depth: 1,
-            role: QuoteRole::Body,
-            text: "A good walk leaves room to notice small details along the river. ".repeat(3),
-            fold: None,
-        }],
+        vec![
+            Node::Text {
+                id: NodeId(2),
+                text: "{c_1(TX−N) = c_1(TX)−c_1(N); c_2(TX−N)+c_1(N)c_1(TX−N) = c_2(TX)−c_2(N)}"
+                    .into(),
+                links: vec![],
+            },
+            Node::Quote {
+                id: NodeId(1),
+                depth: 1,
+                role: QuoteRole::Body,
+                text: "A good walk leaves room to notice small details along the river. ".repeat(3),
+                fold: None,
+            },
+        ],
     )
     .with_reading(true)
     .with_text_scale(Some(TextScale::Default));

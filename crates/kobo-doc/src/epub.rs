@@ -206,11 +206,26 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
                 }
             }
         }
+        // The builder can merge a leading rule into the spine break, or
+        // discard an empty block. Resolve chapter-local positions against
+        // the blocks actually kept. A removed rule points at the next words.
+        let mut positions = Vec::with_capacity(part.blocks.len());
+        let mut rich = part.rich;
+        for (part_index, block) in part.blocks.into_iter().enumerate() {
+            positions.push(builder.len());
+            if let Some(styled) = rich.remove(&part_index) {
+                builder.push_rich(block, styled);
+            } else {
+                builder.push(block);
+            }
+        }
         // The names inside this file are only unique within it -- most books
         // number their sections from one in every chapter -- so each is keyed
         // by the file it was written in before it joins the book's own map.
         for (id, at) in part.anchors {
-            anchors.insert(format!("{name}#{id}"), start + at);
+            if let Some(&target) = positions.get(at) {
+                anchors.insert(format!("{name}#{id}"), target);
+            }
         }
         // A link's target was written relative to this file too, and its
         // fragment is the whole point: a footnote marker points at a place
@@ -218,24 +233,12 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
         // fragment, as a note marker usually does, means this same file:
         // joined to the folder like a file name, it named the folder and
         // went nowhere.
-        for mut link in part.links {
-            link.block += start;
-            link.target = match fragment_of(&link.target) {
-                Some(fragment) if link.target.starts_with('#') => format!("{name}#{fragment}"),
-                Some(fragment) => format!("{}#{fragment}", resolve(&inside, &link.target)),
-                None => resolve(&inside, &link.target),
-            };
-            links.push(link);
-        }
+        links.extend(
+            part.links
+                .into_iter()
+                .filter_map(|link| chapter_link(link, &name, &inside, &positions)),
+        );
         starts.push((name, start));
-        let mut rich = part.rich;
-        for (part_index, block) in part.blocks.into_iter().enumerate() {
-            if let Some(styled) = rich.remove(&part_index) {
-                builder.push_rich(block, styled);
-            } else {
-                builder.push(block);
-            }
-        }
         parts += 1;
     }
 
@@ -259,6 +262,21 @@ pub fn parse(bytes: &[u8]) -> Result<Document, Fault> {
     document.formulae = formulae;
     document.truncated |= truncated;
     Ok(document)
+}
+
+fn chapter_link(
+    mut link: crate::Link,
+    name: &str,
+    inside: &str,
+    positions: &[usize],
+) -> Option<crate::Link> {
+    link.block = *positions.get(link.block)?;
+    link.target = match fragment_of(&link.target) {
+        Some(fragment) if link.target.starts_with('#') => format!("{name}#{fragment}"),
+        Some(fragment) => format!("{}#{fragment}", resolve(inside, &link.target)),
+        None => resolve(inside, &link.target),
+    };
+    Some(link)
 }
 
 const MAX_STYLESHEET_BYTES: usize = 256 * 1024;
@@ -1801,6 +1819,27 @@ mod tests {
                 b"<html><body><h1>Chapter Two</h1><p>It got worse.</p></body></html>",
             ),
         ])
+    }
+
+    #[test]
+    fn a_rule_after_the_licence_does_not_shift_chapter_anchors() {
+        let package = opf(
+            r#"<itemref idref="one"/><itemref idref="two"/>"#,
+            r#"<item id="one" href="one.xhtml" media-type="application/xhtml+xml"/>
+               <item id="two" href="two.xhtml" media-type="application/xhtml+xml"/>"#,
+        );
+        let bytes=archive(&[
+            ("META-INF/container.xml", CONTAINER_XML.as_bytes()),
+            ("OEBPS/book.opf",package.as_bytes()),
+            ("OEBPS/one.xhtml",b"<p>Cover</p>"),
+            ("OEBPS/two.xhtml",br##"<p>*** START OF THE PROJECT GUTENBERG EBOOK</p><hr/><h1 id="start">Title</h1><p>By <a href="#start">the author</a></p>"##),
+        ]);
+        let doc = parse(&bytes).unwrap();
+        assert_eq!(
+            doc.blocks[doc.anchors["OEBPS/two.xhtml#start"]].text(),
+            Some("Title")
+        );
+        assert_eq!(doc.blocks[doc.links[0].block].text(), Some("By the author"));
     }
 
     #[test]

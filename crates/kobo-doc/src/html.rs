@@ -211,6 +211,18 @@ fn parse_within_noted(source: &str, external_css: &str, allowance: Allowance) ->
             rest = skip_element(rest, &name);
             continue;
         }
+        // LaTeXML emits this label even for empty author affiliations.
+        // The affiliation itself follows the label in its own span.
+        if !closing
+            && name == "span"
+            && has_class(inside, &["ltx_contact_name"])
+            && rest.split_once('<').is_some_and(|(label, tail)| {
+                label.trim() == "Affiliation:" && tail.starts_with("/span>")
+            })
+        {
+            rest = skip_element(rest, &name);
+            continue;
+        }
         if !closing && OPAQUE.contains(&name.as_str()) {
             rest = skip_element(rest, &name);
             continue;
@@ -364,7 +376,7 @@ const MAX_MARK: usize = 12;
 /// practice -- `LaTeXML`'s, which is what an arXiv paper is written in, and the
 /// plain word, which is what everything else uses.
 fn is_a_note_body(inside: &str) -> bool {
-    has_class(inside, &["ltx_note_outer", "footnote-body"])
+    has_class(inside, &["ltx_note_outer", "ltx_pubnotes", "footnote-body"])
 }
 
 /// Whether an element is a mark the generator drew for a list itself.
@@ -446,6 +458,9 @@ struct State {
     /// The source, not a picture: what to draw rather than the drawing, so
     /// that the parse costs a formula nothing but the note of it.
     formulae: BTreeMap<String, String>,
+    // Repeated variables share one picture. Index short expressions only
+    // so a long source cannot double the memory used by the formula table.
+    inline_names: BTreeMap<String, String>,
     /// Whether any formula was left as text because the picture budget was spent.
     ///
     /// Nobody counts them. The reader says the page holds more mathematics
@@ -544,6 +559,7 @@ impl State {
             builder: Builder::keeping_line_breaks(),
             equation: None,
             formulae: BTreeMap::new(),
+            inline_names: BTreeMap::new(),
             formulae_as_text: false,
             allowance,
             link: None,
@@ -752,6 +768,30 @@ impl State {
             name,
             "strong" | "b" | "em" | "i" | "u" | "sup" | "sub" | "span" | "small" | "mark"
         ) {
+            // LaTeXML nests each contributor and their contact details
+            // inside a run of spans. Give each a real block boundary.
+            if name == "span" && self.note.is_none() {
+                if has_class(inside, &["ltx_contact"]) {
+                    self.flush();
+                    self.caption = true;
+                } else if has_class(inside, &["ltx_role_author"]) && !self.text.trim().is_empty() {
+                    if self.caption {
+                        self.flush();
+                    } else {
+                        self.synthetic(" · ");
+                    }
+                }
+            }
+            // In a no-images EPUB the converter puts the original caption
+            // in a span in place of the illustration. Keep these words in
+            // the book, at the same size as a caption under a real plate.
+            if name == "span"
+                && self.text.trim().is_empty()
+                && self.heading.is_none()
+                && attribute(inside, "id").is_some_and(|id| id.starts_with("img_images_"))
+            {
+                self.caption = true;
+            }
             self.inline_stack.push((name.to_owned(), self.inline));
             match name {
                 "strong" | "b" => self.inline.strong = true,
@@ -759,6 +799,7 @@ impl State {
                 "u" => self.inline.underline = true,
                 "sup" => self.inline.superscript = true,
                 "sub" => self.inline.subscript = true,
+                "span" if has_class(inside, &["ltx_personname"]) => self.inline.strong = true,
                 "small" => self.small += 1,
                 _ => {}
             }
@@ -1513,17 +1554,25 @@ impl State {
         if drawn.trim().is_empty() {
             return false;
         }
-        if self.formula_budget_spent(inside) {
-            return false;
-        }
         let Some(latex) = attribute(inside, "alttext") else {
             return false;
         };
         if self.text.len() > MAX_BLOCK_TEXT {
             return false;
         }
-        let name = format!("{}{}", crate::FORMULA_PICTURE_PREFIX, self.formulae.len());
-        self.formulae.insert(name.clone(), decode_entities(latex));
+        let name = if let Some(name) = self.inline_names.get(latex) {
+            name.clone()
+        } else {
+            if self.formula_budget_spent(inside) {
+                return false;
+            }
+            let name = format!("{}{}", crate::FORMULA_PICTURE_PREFIX, self.formulae.len());
+            self.formulae.insert(name.clone(), decode_entities(latex));
+            if latex.len() <= 96 {
+                self.inline_names.insert(latex.to_owned(), name.clone());
+            }
+            name
+        };
         // The same two steps [`Self::words`] takes, because the words and the
         // styled runs have to stay the same string: a run that does not match
         // the block text costs the block every emphasis it had. Its own run
@@ -1779,7 +1828,7 @@ fn as_broken(text: &str) -> String {
         .collect()
 }
 
-fn normalise_spans(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
+pub(super) fn normalise_spans(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
     let mut out: Vec<InlineSpan> = Vec::new();
     // The gap waiting to be written before the next word: a space, or the
     // line break a `<br>` in it asked for, folded the same way as the block's
@@ -2471,7 +2520,10 @@ mod tests {
                    <annotation encoding=\"application/x-tex\">x</annotation>\
                    </semantics></math> b</p>";
         let over = crate::MAX_FORMULA_PICTURES + 10;
-        let document = parse(&one.repeat(over));
+        let source = (0..over)
+            .map(|i| one.replace("alttext=\"x\"", &format!("alttext=\"x_{i}\"")))
+            .collect::<String>();
+        let document = parse(&source);
         assert_eq!(
             document.formulae.len(),
             crate::MAX_FORMULA_PICTURES,
@@ -2522,7 +2574,16 @@ mod tests {
         let _ = parse(&plain);
         let without = started.elapsed();
 
-        assert_eq!(document.formulae.len(), 200, "the formulae were not named");
+        assert_eq!(document.formulae.len(), 1, "each repetition used a picture");
+        assert_eq!(
+            document
+                .rich
+                .values()
+                .flat_map(|r| &r.spans)
+                .filter(|span| span.formula.as_deref() == Some("formula:0"))
+                .count(),
+            200
+        );
         assert!(
             document.images.is_empty(),
             "the parse drew {} formulae",
@@ -3369,6 +3430,26 @@ mod tests {
         assert_eq!(
             caption,
             "A lock on the cut.\nImage: Lock.jpg. Licence: public domain."
+        );
+    }
+
+    #[test]
+    fn funding_and_affiliations_are_separate_from_the_paper_title() {
+        let doc = parse(
+            r#"<h1>Research<span class="ltx_pubnotes">Supported by the Trust.</span></h1>
+        <div><span class="ltx_role_author"><span class="ltx_personname">A. Reader</span></span>
+        <span class="ltx_role_author"><span class="ltx_personname">B. Writer</span></span>
+        <span class="ltx_contact"><span class="ltx_contact_name">Affiliation: </span>Oxford</span></div>"#,
+        );
+        let words: Vec<_> = doc.blocks.iter().filter_map(Block::text).collect();
+        assert_eq!(
+            words,
+            [
+                "Research",
+                "Supported by the Trust.",
+                "A. Reader · B. Writer",
+                "Oxford"
+            ]
         );
     }
 

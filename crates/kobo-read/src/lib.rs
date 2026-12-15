@@ -4388,7 +4388,11 @@ fn paginate(
         }
         // A chapter the contents name starts a page wherever it is in its
         // file, so going to it never lands under the end of the one before.
-        if opens_chapter.contains(&index_of(index)) {
+        // Decorative captions preceding the title in a text-only edition
+        // belong with it. Giving them a page strands a line or two between
+        // the cover and the title.
+        if opens_chapter.contains(&index_of(index)) && !page.iter().all(|p| p.kind == Kind::Caption)
+        {
             force_page_break(&mut pages, &mut page, &mut used);
         }
         file_has_words |= !matches!(block, Block::Picture { .. });
@@ -4838,24 +4842,26 @@ fn paginate(
         // other is a page with a line too many on it.
         // And in the cut each run is drawn in: a passage in italic sets
         // narrower than the same words upright.
-        let lines =
-            match rich_layout.map(|rich| (block_formulae(rich, pictures), block_emphasis(rich))) {
-                Some((formulae, emphasis))
-                    if first_indent > 0 || !formulae.is_empty() || !emphasis.is_empty() =>
-                {
-                    kobo_ui::wrap_indented_text(
-                        text,
-                        &emphasis,
-                        width,
-                        first_indent,
-                        size,
-                        area.face,
-                        &formulae,
-                        natural_height,
-                    )
-                }
-                _ => wrap_text_in(text, width, wrap_size, wrap_face),
-            };
+        let lines = match rich
+            .filter(|_| rich_layout.is_some() || kind == Kind::Item)
+            .map(|rich| (block_formulae(rich, pictures), block_emphasis(rich)))
+        {
+            Some((formulae, emphasis))
+                if first_indent > 0 || !formulae.is_empty() || !emphasis.is_empty() =>
+            {
+                kobo_ui::wrap_indented_text(
+                    text,
+                    &emphasis,
+                    width,
+                    first_indent,
+                    size,
+                    area.face,
+                    &formulae,
+                    height,
+                )
+            }
+            _ => wrap_text_in(text, width, wrap_size, wrap_face),
+        };
         if lines.is_empty() {
             continue;
         }
@@ -5254,13 +5260,13 @@ fn piece_presentation(
         // either side, which belong to the sentence: a picture drawn over
         // those would close the gap between the formula and its neighbour.
         if let Some(name) = &span.formula {
-            if span_from >= from && span_to <= to {
-                let run = &piece[start - from..end - from];
-                let head = run.len() - run.trim_start().len();
-                let tail = run.len() - run.trim_end().len();
-                if head + tail < run.len() {
-                    formulae.push((start - from + head, end - from - tail, name.clone()));
-                }
+            // A page boundary trims the leading space carried by the
+            // first span. Test the mathematical content against the page,
+            // otherwise it reverts to wider linear text after pagination.
+            let ink_start = span_from + span.text.len() - span.text.trim_start().len();
+            let ink_end = span_to - (span.text.len() - span.text.trim_end().len());
+            if ink_start < ink_end && ink_start >= from && ink_end <= to {
+                formulae.push((ink_start - from, ink_end - from, name.clone()));
             }
         }
         spans.push(kobo_ui::RichTextSpan {
