@@ -4353,7 +4353,7 @@ fn read_app_messages(
                 if state.runtime_navigation {
                     if state.lifecycle == Lifecycle::Foreground
                         && state.power_state == kobod::power::State::Awake
-                        && valid_app_name(&name)
+                        && (valid_app_name(&name) || kobo_protocol::is_web_url(&name))
                         && state.navigation.len() < 8
                     {
                         state.navigation.push_back(name);
@@ -4363,6 +4363,8 @@ fn read_app_messages(
                                 .into(),
                         );
                     }
+                } else if name.contains("://") {
+                    state.record("Info: requested a web link in the system browser".into());
                 } else {
                     state.record(format!(
                         "Info: asked to launch {name}; the simulator hosts one application"

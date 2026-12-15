@@ -3189,6 +3189,12 @@ impl ScreenBuilder {
     pub fn build(self) -> Screen {
         Screen {
             id: self.id,
+            web_links: self
+                .actions
+                .into_iter()
+                .filter(|(target, _)| kobo_protocol::is_web_url(target))
+                .map(|(target, action)| (action, target))
+                .collect(),
             top_bar: self.top_bar,
             // Off unless the finished screen asks for it, so nothing loses a
             // bar by being built through the builder.

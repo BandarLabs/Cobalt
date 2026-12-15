@@ -1051,6 +1051,8 @@ pub enum Message {
     Exit,
     /// An application asking the runtime to hand the panel to another one.
     ///
+    /// An HTTP(S) URL names the designated browser. From protocol 19 the
+    /// host can forward this same message to that browser after activation.
     /// The name is an identity, not a path. Resolving it is the runtime's job,
     /// because an application that could name a path could start anything on
     /// the device; naming an entry in a catalogue it does not control is the
@@ -3994,6 +3996,26 @@ fn is_hex_digest(digest: &str) -> bool {
         && digest
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Only the host chooses the handler. Never treat a URL as a program name.
+pub const WEB_BROWSER: &str = "browser";
+
+/// Recognise a bounded web destination. The browser parses the full URL
+/// before navigating. Refuse credentials and ambiguous authorities here.
+#[must_use]
+pub fn is_web_url(target: &str) -> bool {
+    let Some((scheme, rest)) = target.split_once("://") else {
+        return false;
+    };
+    if target.len() > 4096
+        || !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || target.contains(|ch: char| ch.is_control() || ch.is_whitespace() || ch == '\\')
+    {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !authority.is_empty() && !authority.starts_with(':') && !authority.contains('@')
 }
 
 /// Whether an identity can select only one application-owned directory.

@@ -2105,6 +2105,9 @@ impl NavBar {
 )]
 pub struct Screen {
     pub id: u32,
+    /// Local SDK action metadata. Only the tapped URL leaves the process,
+    /// in a launch request. Screen frames contain just the action IDs.
+    pub web_links: Vec<(ActionId, String)>,
     /// Optional fixed top bar. Structurally outside the node list so a screen
     /// cannot carry two of them, bury one inside a card, or place one halfway
     /// down the page.
@@ -2351,6 +2354,7 @@ impl Screen {
     pub fn new(id: u32, nodes: Vec<Node>) -> Self {
         Self {
             id,
+            web_links: Vec::new(),
             top_bar: None,
             auto_hide_top_bar: false,
             nodes,

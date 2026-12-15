@@ -6775,7 +6775,21 @@ fn host_applications(
                                 stop_hosted(gone);
                             }
                         }
-                        Message::Launch { name: wanted } => {
+                        Message::Launch { name: target } => {
+                            let web = kobo_protocol::is_web_url(&target);
+                            if web
+                                && (id != front || apps[index].name == kobo_protocol::WEB_BROWSER)
+                            {
+                                continue;
+                            }
+                            if !web && !valid_application_name(&target) {
+                                continue;
+                            }
+                            let wanted = if web {
+                                kobo_protocol::WEB_BROWSER
+                            } else {
+                                &target
+                            };
                             if let Some(effect) = power.abort(kobod::power::Refusal::Busy) {
                                 apply_power_effect(&mut apps, effect)?;
                             }
@@ -6783,12 +6797,20 @@ fn host_applications(
                                 &mut apps,
                                 &mut next_id,
                                 &catalogue,
-                                &wanted,
+                                wanted,
                                 whole_screen,
                                 &sender,
                                 front,
                             ) {
                                 Ok(opened) => {
+                                    if web
+                                        && !index_of(&apps, opened).is_some_and(|slot| {
+                                            apps[slot].protocol
+                                                >= kobo_protocol::BROWSER_BAR_VERSION
+                                        })
+                                    {
+                                        continue;
+                                    }
                                     front = switch_to(
                                         &mut apps,
                                         front,
@@ -6800,6 +6822,11 @@ fn host_applications(
                                         &home,
                                         &mut status,
                                     )?;
+                                    if web {
+                                        if let Some(slot) = index_of(&apps, front) {
+                                            apps[slot].send(Message::Launch { name: target })?;
+                                        }
+                                    }
                                 }
                                 // A launch that cannot be satisfied leaves the
                                 // panel where it is. Ending the session instead
