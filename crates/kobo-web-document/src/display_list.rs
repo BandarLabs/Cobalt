@@ -30,6 +30,21 @@ pub struct Source {
     pub text_range: Option<(usize, usize)>,
 }
 
+/// A line fragment that can be shaped again at device resolution.
+/// Coordinates are relative to the mask, so moving a table cell or
+/// paginating the display list also moves the text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TextRun {
+    pub text: String,
+    /// UTF-8 cluster offsets and horizontal pen positions in CSS pixels.
+    pub pens: Vec<(usize, i32)>,
+    pub baseline: i32,
+    pub size: u32,
+    pub bold: bool,
+    pub italic: bool,
+    pub monospace: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
     Fill {
@@ -50,6 +65,7 @@ pub enum Command {
         /// refuse pages whose layout would need scrolling or pagination.
         layout: Rect,
         coverage: Vec<u8>,
+        text: Option<Box<TextRun>>,
         color: Rgb,
         source: Source,
     },
@@ -155,6 +171,7 @@ impl DisplayList {
             return Err(Error::GlyphBudget);
         }
         self.append(Command::GlyphRun {
+            text: None,
             bounds,
             layout,
             coverage,

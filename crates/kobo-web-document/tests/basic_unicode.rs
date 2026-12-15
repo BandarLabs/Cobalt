@@ -9,6 +9,9 @@ use kobo_web_document::{
 };
 struct Face;
 impl FontProvider for Face {
+    fn retain_page_text(&self) -> bool {
+        true
+    }
     fn has_glyph(&self, c: char, _: bool) -> Option<bool> {
         Some(c.is_ascii())
     }
@@ -204,4 +207,36 @@ fn css_bidi_modes_are_retained_without_enabling_exact_paint() {
                     != kobo_web_document::computed_style::UnicodeBidi::Normal));
         }
     }
+}
+
+#[test]
+fn device_text_keeps_the_baseline_and_pens_relative_to_the_ink() {
+    let (commands, _, _) = paint("<p>Hi</p><p><b>Test</b></p>");
+    let lines: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::GlyphRun {
+                text: Some(run), ..
+            } => Some(run),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].text, "Hi");
+    assert_eq!(lines[0].pens, [(0, 0), (1, 8)]);
+    assert_eq!(lines[0].baseline, 16);
+    assert!(!lines[0].bold);
+    assert!(lines[1].bold);
+    assert_eq!(lines[1].pens[3], (3, 24));
+}
+
+#[test]
+fn a_missing_glyph_preserves_the_original_mask() {
+    let (commands, _, _) = paint("<p>Missing: 日<b>Visible</b></p>");
+    assert!(commands.iter().any(|command|
+        matches!(command, Command::GlyphRun { text: Some(run), .. } if run.text == "Visible")
+    ));
+    assert!(commands.iter().any(|command|
+        matches!(command, Command::GlyphRun { text: None, coverage, .. } if !coverage.is_empty())
+    ));
 }

@@ -288,6 +288,10 @@ pub(crate) fn paint<F: FontProvider>(
         };
         let mut text_start = usize::MAX;
         let mut text_end = 0;
+        let missing_before = missing;
+        let mut pens = Vec::new();
+        let keep_text =
+            face_of(first.leaf).retain_page_text() && !mirrored[from..to].contains(&true);
         let bitmaps: Vec<_> = glyphs
             .iter()
             .enumerate()
@@ -296,6 +300,9 @@ pub(crate) fn paint<F: FontProvider>(
                     next_occurrence(&runs[g.leaf].0, &mut paint_offsets[g.leaf], g.character);
                 text_start = text_start.min(byte);
                 text_end = text_end.max(byte + g.character.len_utf8());
+                if keep_text {
+                    pens.push((byte, g.x));
+                }
                 if mirrored[from + local_index] {
                     if let Some(ch) = unicode_bidi_mirroring::get_mirrored(g.character) {
                         if let Some(bitmap) =
@@ -460,7 +467,37 @@ pub(crate) fn paint<F: FontProvider>(
                 height: h,
             };
             let color = contrast_floor(runs[first.leaf].2, style.background);
+            let text = if keep_text && missing == missing_before {
+                runs[first.leaf]
+                    .0
+                    .get(text_start..text_end)
+                    .and_then(|text| {
+                        let mut positions = pens
+                            .into_iter()
+                            .map(|(byte, x)| {
+                                Some((
+                                    byte.checked_sub(text_start)?,
+                                    i32::try_from(i64::from(x) - left).ok()?,
+                                ))
+                            })
+                            .collect::<Option<Vec<_>>>()?;
+                        positions.sort_unstable_by_key(|pen| pen.0);
+                        Some(Box::new(crate::display_list::TextRun {
+                            text: text.to_owned(),
+                            pens: positions,
+                            baseline: i32::try_from(baseline - ink_top).ok()?,
+                            size,
+                            bold: first.bold,
+                            italic: runs[first.leaf].4,
+                            monospace: font_mono
+                                .is_some_and(|mono| std::ptr::eq(face_of(first.leaf), mono)),
+                        }))
+                    })
+            } else {
+                None
+            };
             commands.push(Command::GlyphRun {
+                text,
                 bounds: rect,
                 layout: rect,
                 coverage: mask,

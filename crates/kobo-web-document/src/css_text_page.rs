@@ -35,6 +35,12 @@ pub struct PageCluster {
 /// face returns `None` for bold, which refuses the page; it must never
 /// substitute regular metrics or bitmaps for a bold glyph.
 pub trait FontProvider {
+    /// Keep pen positions so a device can rasterize visible lines at panel
+    /// resolution. Ordinary CSS-pixel consumers need no extra storage.
+    fn retain_page_text(&self) -> bool {
+        false
+    }
+
     /// None preserves the existing explicit-face legacy contract, not parity.
     /// Lowercase hex SHA-256 of the regular face's font bytes, if the provider can prove it.
     /// `None` (default) makes the measured underline profile refuse.
