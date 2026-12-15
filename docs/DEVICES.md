@@ -620,12 +620,15 @@ the same way. The app's README lists the evidence to capture on a first run.
 
 ### Printing to the reader
 
-One sender has tried this: a Mac printing to a Clara BW on the same Wi-Fi,
-in December 2026. The Mac listed the reader by itself, set it up as a
-driverless printer with the reader's screen as its only paper, and pages went
-through the question, the notice and the Printed pile in Books. Nothing has
-been tried from a phone, from a Mac application's print dialog rather than
-its command line, or with a refusal, a busy printer or a sleeping reader.
+Two senders have tried this on a Clara BW, in December 2026: a Mac from its
+command line and a phone from its share sheet, on the same Wi-Fi. Both
+listed the reader by themselves and set it up as a driverless printer with
+the reader's screen as its only paper. Pages went through the question, the
+notice and the Printed pile in Books. The phone laid a web page out for that
+paper, and its 14 pages arrived whole and readable. A sender printing while
+the question waited was told the printer was busy, as it should be. Nothing
+has been tried from a Mac application's print dialog, or with a sleeping
+reader.
 
 With **Print to Kobo** switched on in Settings, under Wi-Fi, the session answers as
 a network printer that takes pictures of pages and nothing else. It listens
@@ -668,6 +671,20 @@ phone that changes its private address is asked again, and a machine on the
 same network that takes an allowed sender's address is taken for it. The
 question keeps strangers on a shared network from filling the reader. It is
 not a lock.
+
+The question names a sender the way its owner knows it. The reader asks the
+sender itself, at its address, what it calls itself on the network: a Mac
+answered with its name as typed ("Asha’s laptop"), and a phone, which
+offers its services only under a random identifier, answered with its
+host name, shown with the hyphens made spaces and without the apostrophe it
+drops ("Ashas phone"). A sender that says nothing is named by its
+address. What a sender sends with a job is not used: a Mac sent its login
+name and the phone the word "mobile".
+
+A printed document takes the name of the file or page it was printed from
+when the sender gives one, and a second copy of the same name is numbered:
+"Recipe.pdf", then "Recipe.pdf (1)". The Mac sent the title given to `lp -t`
+and the phone the page's title.
 
 Only senders on the reader's own local network are answered: both ends of a
 connection must be private addresses. A connection over the tailnet is
