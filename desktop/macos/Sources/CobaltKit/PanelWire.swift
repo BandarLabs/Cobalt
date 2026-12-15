@@ -57,6 +57,7 @@ public struct SleepSettings: Decodable, Equatable, Sendable {
     public var stay: Bool
     public var afterMinutes: Int
     public var afterChoices: [Int]
+    public var appearance: String?
     public var wallpaper: Wallpapers
 
     public init(stay: Bool, afterMinutes: Int, afterChoices: [Int], wallpaper: Wallpapers) {

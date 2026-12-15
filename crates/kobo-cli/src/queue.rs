@@ -37,6 +37,7 @@ use super::targets;
 
 const USAGE: &str = "\
 usage: kobo queue [list] [--json]
+       kobo queue history [--json]
        kobo queue send [--sim | --device IP | --reader NAME]
        kobo queue remove NUMBER... | --all
        kobo queue watch [--once]
@@ -50,6 +51,7 @@ reader and no other.
 
   list        What is waiting, numbered, oldest first. This is what kobo queue
               prints with nothing after it. --json prints it for a program.
+  history     The last 50 transfers and failures, newest first.
   send        Send what is waiting now. The reader has to be awake and on
               Wi-Fi. With no reader named, each thing goes to the reader it
               was sent to, and an article goes to your saved reader. Files
@@ -106,6 +108,7 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
         None => list(&[]),
         Some(("--json", _)) => list(arguments),
         Some(("list", rest)) => list(rest),
+        Some(("history", rest)) => history(rest),
         Some(("send", rest)) => send(rest),
         Some(("remove", rest)) => remove(rest),
         Some(("watch", rest)) => watch(rest),
@@ -114,6 +117,41 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             "kobo queue does not know {other}\n\n{USAGE}"
         ))),
     }
+}
+
+fn history(arguments: &[String]) -> Result<(), String> {
+    use crate::sent_history::{self, Outcome};
+    let (as_json, rest) = super::take_json(arguments);
+    if !rest.is_empty() {
+        return Err(console::usage(USAGE));
+    }
+    let entries = sent_history::recent(&delivery::queue_folder(), sent_history::HISTORY_SHOWN);
+    if as_json {
+        console::Console::print_json(
+            "queue history",
+            &json!({"history": sent_history::history_json(&entries)}),
+        );
+    } else if entries.is_empty() {
+        println!("No recent transfers on this computer.");
+    } else {
+        let now = super::steps::now();
+        let clean = |s: &str| s.replace(char::is_control, " ");
+        for entry in entries {
+            let outcome = match entry.outcome {
+                Outcome::Sent => "Sent",
+                Outcome::Failed => "Failed",
+            };
+            println!(
+                "{outcome}  {}  {}",
+                clean(&entry.title),
+                age_words(entry.at, now)
+            );
+            if let Some(note) = entry.note {
+                println!("  {}", clean(&note));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The saved readers, or none when the store cannot be read: a queue can

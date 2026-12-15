@@ -36,6 +36,9 @@ struct RootView: View {
                     .navigationSubtitle(subtitle)
             }
         }
+        .sheet(isPresented: $desk.showCommands) {
+            CommandReference().environmentObject(store).environmentObject(desk)
+        }
         .onChange(of: store.state?.readers) { readers in
             guard let readers, var arrival = desk.arrival else { return }
             if arrival.arrived(readers) {

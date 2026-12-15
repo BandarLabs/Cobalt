@@ -450,6 +450,15 @@ public final class Companion: ObservableObject {
     }
 
     /// Asks what an install or a removal would change, and shows it.
+    public func prepareFirstInstall() async {
+        guard let device = chosen.reader, device.supported, device.cobalt == nil,
+              device.standing == .absent, device.cobaltProblem == nil,
+              device.writable != false, computer?.release != nil, state?.blocked.isEmpty == true,
+              reader.plan == nil, reader.repair == nil, reader.job == nil, !reader.ejecting,
+              errand.open == nil, running.isEmpty else { return }
+        await openPlan(undo: false)
+    }
+
     public func openPlan(undo: Bool) async {
         guard let client, let chosen = chosen.reader, !reader.planning else { return }
         reader.error = ""
@@ -457,8 +466,10 @@ public final class Companion: ObservableObject {
         defer { reader.planning = false }
         do {
             let plan = try await client.plan(volume: chosen.volume, undo: undo)
+            guard !Task.isCancelled, self.chosen.reader == chosen else { return }
             reader.plan = OpenPlan(volume: chosen.volume, plan: plan)
         } catch {
+            guard !Task.isCancelled, self.chosen.reader == chosen else { return }
             reader.error = heard(error).sentence
         }
     }

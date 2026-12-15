@@ -1497,6 +1497,7 @@ fn run_command(arguments: &[String]) -> Result<(), String> {
         "frame" => frame::command(&arguments[1..]),
         "musicstand" => musicstand::command(&arguments[1..]),
         "wallpaper" => wallpaper::command(&arguments[1..]),
+        "appearance" => wallpaper::appearance_command(&arguments[1..]),
         "sleep" => wallpaper::sleep_command(&arguments[1..]),
         "updates" => wallpaper::updates_command(&arguments[1..]),
         "timezone" => wallpaper::timezone_command(&arguments[1..]),
@@ -9936,8 +9937,8 @@ Getting started:
   pair [NAME]            Save or rename a reader that is already on Wi-Fi
   readers [list] | find | rename NAME NEW_NAME | forget NAME | eject
                          The readers saved on this computer
-  apps [search WORD | setup APP]  Find apps and read their setup steps
-  apps installed | available | install APP... | remove APP
+  apps [search WORD | setup APP | connect APP]  Find apps and read their setup steps
+  apps installed | available | install APP... | update-all | remove APP
                          See and change the apps on a reader, plugged in or
                          on Wi-Fi
   ui                     Open Cobalt in a window: set up a reader, manage its
@@ -9952,11 +9953,13 @@ Send things to your apps. These go to the reader kobo setup saved; add
   musicstand init | push SCORE.pdf | plan | ls | rm ID | score RECORDING | models  Scores for Music Stand
   wallpaper ls | add PICTURE... | choose NAME | border on|off | logo top|bottom | rm NAME
                          The picture the reader shows while it sleeps
+  appearance status | light | dark | auto  Choose the reader’s screen appearance
+  wallpaper get NAME --out FILE  Save a copy of a sleep picture
   sleep status | stay on|off | after MINUTES  How the reader sleeps
   updates status | notes | cobalt on|off | apps on|off | channel stable|beta
                          How the reader updates itself
   timezone status | set ZONE | clear | list  The reader's time zone
-  vault init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
+  vault find | init | push NOTES_DIR | plan | ingest DIR | ls | rm ID  Markdown notes for Vault
   flashcards --help      Import Anki decks and stage them for Flashcards
   fieldbook --help       Field packs in, eBird checklists out
   panels push COMIC.cbz  A comic for Panels
@@ -9968,10 +9971,10 @@ Send things to your apps. These go to the reader kobo setup saved; add
   birds listen --source URL | status | stop  Mirror BirdNET-Go to Birds
   post login --gateway URL --token-file PATH  Sign Post in to a Hermes gateway
   readlater login --server URL ...  Sign Read Later in to Wallabag
-  sync setup DIR --folder NAME | run | status | stop  Keep a folder in sync
+  sync setup DIR --folder NAME | run | status | pause | resume | stop  Keep a folder in sync
   export --app APP --out DIR  Receive a copy an app prepared for you
   sidekick init | setup | run | status | stop | keep | sample | test  The Sidekick helper
-  stream init | stream -- COMMAND  Pair Paperterm, then serve it a terminal
+  stream init | status | stop | stream -- COMMAND  Pair Paperterm, then serve it a terminal
 
 Send a web article to the reader:
   clip URL | clip PAGE.html --url URL [--out FILE.epub] [--colour]  Send it, or save it with --out
@@ -9979,6 +9982,7 @@ Send a web article to the reader:
 
 What is waiting for a reader that was asleep or away when it was sent:
   queue [list] | send | remove NUMBER... | remove --all  See it, send it now, or take it back
+  queue history [--json]  Recent transfers and failures on this computer
   queue watch | background on|off|status  Send it by itself when the reader is next on Wi-Fi
 
 A dictionary for looking words up while reading:
@@ -9992,6 +9996,7 @@ Credentials an app asks for by name:
   report [--out FILE] [--include-paths]  A diagnostic snapshot to share with a helper
 
 Keep your Cobalt data and the way into Cobalt safe:
+  backup last [--json]   Show the newest backup for the reader
   backup [--volume PATH]  Copy your Cobalt data off the reader to this computer
   repair [--dry-run]     Find why Cobalt will not start from the menu, and fix it
   restore [--from DIR]   Put a backup back on the reader, apps and all
@@ -10074,6 +10079,7 @@ const ANSWERS_ITS_OWN_HELP: &[&str] = &[
     "send",
     "setup",
     "sidekick",
+    "appearance",
     "sleep",
     "stream",
     "sync",

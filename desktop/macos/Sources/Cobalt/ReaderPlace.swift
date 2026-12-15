@@ -48,6 +48,12 @@ struct ReaderPlace: View {
                 }
             }
         }
+        // A newly connected, writable Kobo goes straight to the read-only
+        // review. Closing it must not reopen it on every state refresh.
+        .task(id: desk.addingReader ? nil : store.chosen.reader?.volume) {
+            guard !desk.rendering, !desk.addingReader else { return }
+            await store.prepareFirstInstall()
+        }
         .sheet(isPresented: Binding(
             get: { desk.readerSettings != nil && !desk.rendering },
             set: { if !$0 { desk.readerSettings = nil } }
@@ -179,7 +185,7 @@ private struct OneReader: View {
         let advice = Advice.standing(of: reader, on: store.computer)
         Page {
             ReaderHeader(screen: shellScreen(of: reader)) {
-                Text(reader.model).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text(reader.model).font(Faces.reader(26)).accessibilityAddTraits(.isHeader)
                 Label("Connected via USB", systemImage: "cable.connector")
                     .font(.headline)
                 if let name = reader.savedAs {
@@ -190,7 +196,14 @@ private struct OneReader: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if advice.primary != nil || linking || updatesComputer {
+                if !reader.supported, reader.cobalt == nil {
+                    Text("Installation unavailable").font(.headline)
+                    if store.computer?.ejects == true {
+                        Button("Eject Kobo") { Task { await store.eject(volume: reader.volume) } }
+                            .controlSize(.large)
+                            .disabled(store.reader.ejecting || !store.running.isEmpty)
+                    }
+                } else if advice.primary != nil || linking || updatesComputer {
                     primaryActions(advice).controlSize(.large).padding(.top, 6)
                 } else if reader.cobalt != nil {
                     Button("Manage Apps") { store.place = .apps }
@@ -239,13 +252,22 @@ private struct OneReader: View {
         if !advice.reason.isEmpty || linking || !untested.isEmpty || locked || another || finding != nil || !store.reader.error.isEmpty {
             Section {
                 if !advice.reason.isEmpty {
-                    Notice(advice.reason, kind: reader.cobaltProblem == nil ? .plain : .caution)
+                    if !reader.supported, reader.cobalt == nil {
+                        if reader.refusal?.contains("cannot start Cobalt") == true {
+                            Notice("Your Kobo’s firmware can’t open Cobalt from the Kobo menu.",
+                                   detail: "Nothing was installed. You can eject your Kobo and keep using it as usual.", kind: .caution)
+                        } else {
+                            Notice(Said.sentence(reader.refusal), detail: "Nothing was installed. You can safely eject your Kobo.", kind: .caution)
+                        }
+                    } else {
+                        Notice(advice.reason, kind: reader.cobaltProblem == nil ? .plain : .caution)
+                    }
                 }
                 if linking {
                     Notice("This computer has not been linked to this reader, so it cannot send to it.")
                 }
                 if !untested.isEmpty {
-                    Notice(Said.sentence(untested))
+                    Notice(Said.sentence(untested), kind: .caution)
                 }
                 if locked {
                     Notice(Storage.readOnly, kind: .caution)
@@ -338,7 +360,7 @@ private struct OneReader: View {
             }
             switch advice.primary {
             case .install:
-                Button("Install Cobalt…") { plan(false) }
+                Button("Review Installation…") { plan(false) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                     .disabled(locked)

@@ -457,7 +457,10 @@ pub fn command(verb: &str, arguments: &[String]) -> Result<(), String> {
     } else {
         print!("{}", reply.text);
     }
-    match (reply.failed, options.names.len()) {
+    let requested = reply.data["results"]
+        .as_array()
+        .map_or(options.names.len(), Vec::len);
+    match (reply.failed, requested) {
         (0, _) => Ok(()),
         (_, 1) => Err("the app was not installed".to_owned()),
         (failed, asked) => Err(format!("{failed} of {asked} apps were not installed")),
@@ -477,7 +480,8 @@ fn run(
             let value = done(host, ask(&["available"], CATALOG_TIMEOUT)?)?;
             Ok(available(host, &value))
         }
-        "install" => install(host, &options.names, &mut ask),
+        "install" => install(host, Some(&options.names), &mut ask),
+        "update-all" => install(host, None, &mut ask),
         // Joined, so `kobo apps remove music stand` works unquoted, as it
         // does over the cable.
         "remove" => remove(host, &options.names.join(" "), &mut ask),
@@ -629,7 +633,7 @@ fn outcome_of(done: &Value, app: &AppInfo) -> Outcome {
 /// the rest still run, as over the cable.
 fn install(
     host: &str,
-    names: &[String],
+    names: Option<&[String]>,
     ask: &mut impl FnMut(&[&str], Duration) -> Result<Answer, String>,
 ) -> Result<Reply, String> {
     let catalog = done(host, ask(&["available"], CATALOG_TIMEOUT)?)?;
@@ -637,6 +641,18 @@ fn install(
     let apps = listed(&catalog);
     let infos: Vec<AppInfo> = apps.iter().map(|(app, _)| app.clone()).collect();
     let mut reply = Reply::default();
+    let updates;
+    let names = if let Some(named) = names {
+        named
+    } else {
+        updates = usb::update_ids(&infos, |app| runs(app, &cobalt));
+        if updates.is_empty() {
+            reply
+                .text
+                .push_str("No compatible app updates available.\n");
+        }
+        &updates
+    };
     let mut results = Vec::new();
     for name in names {
         let outcome = usb::find(&infos, name).and_then(|app| {
@@ -791,7 +807,7 @@ mod tests {
 
     #[test]
     fn every_verb_is_asked_of_a_reader_over_wifi_when_one_is_named() {
-        for verb in ["installed", "available", "install", "remove"] {
+        for verb in ["installed", "available", "install", "update-all", "remove"] {
             assert!(wanted(verb, &words(&["--device", "192.0.2.4", "--json"])));
             assert!(!wanted(verb, &words(&["--json"])));
         }
@@ -897,6 +913,28 @@ mod tests {
         assert!(reply.text.contains("Installed Music Stand 2.0.0."));
         assert!(reply.text.contains("Updated Vault from 1.1.0 to 1.2.0."));
         assert_eq!(reply.data["results"][1]["outcome"], "updated");
+    }
+
+    #[test]
+    fn update_all_only_updates_installed_apps_with_a_compatible_update() {
+        assert!(parse("update-all", &words(&["--device", "192.0.2.4", "vault"])).is_err());
+        let reply = run("update-all", &options(&[]), |words, _| {
+            Ok(match words {
+                ["available"] => {
+                    let Answer::Done(mut list) = catalog() else { unreachable!() };
+                    let mut incompatible = entry("foo", "Foo", "2.0.0", Some("1.0.0"), 2);
+                    incompatible["minimum_cobalt_version"] = json!("9.0.0");
+                    list["apps"].as_array_mut().unwrap().extend([incompatible, entry("bar", "Bar", "1.0.0", Some("1.0.0"), 2)]);
+                    Answer::Done(list)
+                },
+                ["install", "vault"] => Answer::Done(json!({
+                    "id": "vault", "outcome": "updated", "version": "1.2.0", "previous_version": "1.1.0"
+                })),
+                other => panic!("unexpected request {other:?}"),
+            })
+        }).unwrap();
+        assert_eq!(reply.data["results"].as_array().unwrap().len(), 1);
+        assert_eq!(reply.data["results"][0]["id"], "vault");
     }
 
     #[test]

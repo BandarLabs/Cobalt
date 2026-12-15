@@ -52,7 +52,7 @@ type them. See [The companion window](#the-companion-window).
   updates and what is on the reader first. An app opens to a page with its
   pictures, what it does, its version and size, what it needs, the access it
   asks for, what changed and its setup steps, and installs, updates or
-  removes it over the cable. The store can be read with no reader plugged in.
+  removes it over USB or Wi-Fi. The store can be read with no reader plugged in.
 - **Browser** sets up Send to Kobo for each browser found on this computer
   and shows the one step left to take in the browser itself.
 - **Send** sends a file or a web article to the saved reader. A book or an
@@ -119,8 +119,26 @@ when the window is closed or you press Ctrl-C. The page loads nothing from
 any other site; the pictures reach it through `kobo ui`. A job that is running is finished first, so closing the window
 during an install does not interrupt it.
 
-Every task in the window is also a command, and the window does each by
-running that command:
+On a new Kobo, tap **Connect** after plugging it in. Cobalt checks the
+model and firmware and opens the installation review. Nothing is installed
+until you confirm. An untested model can proceed with a warning and may
+ask for touch calibration at first launch. If the Kobo cannot start Cobalt,
+the Mac explains why and offers to eject it.
+
+After pairing, open **Reader** and choose **Display & Sleep**, **General**,
+**Updates** or **Backups**. Settings are read from the selected Kobo over
+Wi-Fi. The Mac reads back changes after saving and refreshes the active
+settings tab when you return to it. **Updates** selects Stable or Beta for
+the Kobo. USB setup starts with a verified stable release. Switching back
+from beta keeps the installed version until stable catches up. The Mac’s
+own update channel is separate.
+
+**Help → Command Reference** searches the commands supplied by the local
+CLI. Open the corresponding Mac screen where available, or choose **Open
+in Terminal** for advanced options. Enter arguments and press Return to
+run the selected command. Control-C cancels the prompt.
+
+The following commands correspond to tasks in the window.
 
 | In the window | In a terminal |
 | --- | --- |
@@ -129,12 +147,13 @@ running that command:
 | List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
 | Find saved readers on this Wi-Fi after an address change, with each one's battery level | `kobo readers find` |
 | Eject the reader | `kobo readers eject` |
-| See, install, update and remove apps, over the cable or on Wi-Fi | `kobo apps installed`, `available`, `install APP...`, `remove APP`, each with `--reader NAME` on Wi-Fi |
+| See, install, update and remove apps, over the cable or on Wi-Fi | `kobo apps installed`, `available`, `install APP...`, `update-all`, `remove APP`, each with `--reader NAME` on Wi-Fi |
 | Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |
 | Set up Send to Kobo in a browser, or take it out | `kobo clip install --browser NAME`, `kobo clip uninstall` |
 | Send a file | `kobo send FILE` |
 | Send a web article | `kobo clip URL` |
 | See what is waiting for the reader | `kobo queue` |
+| See the last 50 transfers and failures on this computer | `kobo queue history [--json]` |
 | Send Now | `kobo queue send` |
 | Remove a waiting book or article | `kobo queue remove NUMBER` |
 | Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
@@ -153,10 +172,12 @@ running that command:
 | Flashcards panel: import a deck (Mac app) | `kobo send DECK.apkg` |
 | Birds panel: listen to a station, see how it goes, stop (Mac app) | `kobo birds listen --source URL`, `status`, `stop` |
 | Sync panel: choose folders, start, pause, resume, stop (Mac app) | `kobo sync setup FOLDER --folder vault`, `run`, `status`, `pause`, `resume`, `stop` |
+| Paperterm terminal and stream controls | `kobo stream init`, `kobo stream -- COMMAND`, `kobo stream status`, `kobo stream stop` |
+| Reader screen appearance | `kobo appearance status`, `kobo appearance light`, `dark`, `auto` |
 | Reader settings: sleep (Mac app) | `kobo sleep status`, `kobo sleep stay on`, `kobo sleep after MINUTES` |
 | Reader settings: sleep wallpaper (Mac app) | `kobo wallpaper ls`, `choose NAME`, `add FILE`, `rm NAME`, `border on`, `logo top`, `get NAME --out FILE` |
 | Reader settings: backup (Mac app) | `kobo backup last`, `kobo backup`, `kobo restore --yes`, `kobo repair --yes` |
-| Reader settings: updates (Mac app) | `kobo updates status`, `kobo updates notes`, `kobo updates cobalt off`, `apps on`, `channel beta` |
+| Reader settings: updates (Mac app) | `kobo updates status`, `kobo updates notes`, `kobo updates cobalt off`, `apps on`, `channel beta`, `channel stable` |
 | Reader settings: time zone (Mac app) | `kobo timezone list`, `status`, `set ZONE`, `clear` |
 
 The ones marked Mac app are in the Mac app's menus, its Reader place, its
@@ -166,8 +187,8 @@ Reader pane of its Settings. The page a browser shows does not have them yet.
 A panel is listed only for an app the reader has. The window asks the reader
 which apps it has with `kobo apps installed` over Wi-Fi, reads them off the
 cable when it is plugged in, and remembers the answer, so the panels are
-there while the reader is asleep. Light, warmth and the radios stay on the
-reader: they have no stored setting for a computer to change.
+there while the reader is asleep. Adjust temporary frontlight brightness,
+warmth, Bluetooth and Wi-Fi network selection on the Kobo itself.
 
 `kobo COMMAND --help` describes each one, and `kobo help` lists them all.
 

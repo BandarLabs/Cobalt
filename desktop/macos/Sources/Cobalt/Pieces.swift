@@ -31,6 +31,7 @@ final class Desk: ObservableObject {
         store.place = .reader
     }
 
+    @Published var showCommands = false
     @Published var settingsTab = ReaderSettingsTab.display
     /// The saved Kobo whose settings are open over the window, by name.
     @Published var readerSettings: String?

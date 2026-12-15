@@ -12,9 +12,9 @@ struct ReaderOverview: View {
 
     var body: some View {
         Page {
-            ReaderHeader(screen: nearby == nil ? .page : .launcher) {
+            ReaderHeader(screen: nearby == nil ? .asleep : .launcher) {
                 Text(single?.name ?? "My readers")
-                    .font(.largeTitle.bold())
+                    .font(Faces.reader(26))
                     .accessibilityAddTraits(.isHeader)
                 HStack(spacing: 10) {
                     if let nearby {
@@ -72,10 +72,9 @@ struct ReaderOverview: View {
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: tab.symbol)
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 30, height: 30)
-                                        .background(tab.tint.gradient, in: RoundedRectangle(cornerRadius: 7))
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 26)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(tab.rawValue).font(.headline)
                                         Text(tab.hint).foregroundStyle(.secondary)
@@ -165,35 +164,15 @@ struct ReaderHeader<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 30) {
+            ReaderShell(screen: screen, width: 118)
+                .shadow(color: .black.opacity(0.18), radius: 4, y: 3)
             VStack(alignment: .leading, spacing: 9) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
-            ReaderShell(screen: screen, width: 108)
-                .shadow(color: .black.opacity(0.23), radius: 9, y: 7)
-                .padding(.horizontal, 16)
         }
-        .padding(26)
-        .background {
-            ZStack {
-                Color(nsColor: .controlBackgroundColor)
-                LinearGradient(colors: [Color.blue.opacity(0.035), Color.blue.opacity(0.14)],
-                               startPoint: .leading, endPoint: .trailing)
-                Canvas { context, size in
-                    let center = CGPoint(x: size.width - 96, y: size.height / 2)
-                    for radius in stride(from: 96.0, through: 224.0, by: 16) {
-                        let rect = CGRect(x: center.x - radius, y: center.y - radius,
-                                          width: 2 * radius, height: 2 * radius)
-                        context.stroke(Path(ellipseIn: rect), with: .color(.blue.opacity(0.15)), lineWidth: 1)
-                    }
-                }
-                .mask(LinearGradient(stops: [.init(color: .clear, location: 0.55), .init(color: .black, location: 0.85)],
-                                     startPoint: .leading, endPoint: .trailing))
-                .accessibilityHidden(true)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .padding(.horizontal, Metrics.margin)
-        .padding(.top, 24)
+        .padding(.horizontal, Metrics.margin + 12)
+        .padding(.top, 30)
+        .padding(.bottom, 8)
     }
 }
 
@@ -209,7 +188,7 @@ struct ConnectReader: View {
         Page {
             ReaderHeader(screen: .connect) {
                 Text(tap ? "Tap Connect on your Kobo" : desk.addingReader ? "Add a Kobo" : "Set up your Kobo")
-                    .font(.largeTitle.bold())
+                    .font(Faces.reader(26))
                     .accessibilityAddTraits(.isHeader)
                 Text(tap ? "Your Mac detected a Kobo. Tap Connect on its screen to give Cobalt access." :
                      "Connect your Kobo to this Mac with a USB data cable, then tap Connect on your Kobo.")
@@ -221,9 +200,9 @@ struct ConnectReader: View {
             }
             Sections {
                 Section("What happens next") {
-                    step("arrow.down.circle", "Review the installation", "Check what will change before you install Cobalt or link an existing installation.")
-                    step("wifi", "Finish over Wi-Fi", "After you eject your Kobo, open Cobalt on it. Use the same Wi-Fi as this Mac.")
-                    step("paperplane", "Send books and install apps", "Once paired, your Kobo can receive files and apps wirelessly.")
+                    step("arrow.down.circle", "Check compatibility", "Cobalt checks your model and firmware. You’ll review the changes before anything is installed.")
+                    step("wifi", "Open Cobalt on your Kobo", "After installation, unplug when prompted. Open Cobalt from the Kobo menu and join the same Wi-Fi as this Mac.")
+                    step("paperplane", "Send books and install apps", "Once paired, you can send files, install apps and change reader settings over Wi-Fi.")
                 }
                 Section {
                     DisclosureGroup("Kobo not showing up?", isExpanded: $help) {
@@ -241,19 +220,25 @@ struct ConnectReader: View {
                 }
                 if !store.reader.notice.isEmpty { Notice(store.reader.notice, kind: .done) }
                 if !store.reader.error.isEmpty { Notice(store.reader.error, kind: .caution) }
+            }
+            HStack {
+                Spacer()
                 if desk.addingReader {
                     Button("Cancel Setup", role: .cancel) { desk.arrival = nil }
                         .keyboardShortcut(.cancelAction)
                 } else {
-                    Button("Browse Apps") { store.place = .apps }
+                    Button("Browse Apps While You Wait") { store.place = .apps }
+                        .buttonStyle(.link)
                 }
             }
+            .padding(.horizontal, Metrics.margin + 10)
+            .padding(.bottom, 16)
         }
     }
 
     private func step(_ icon: String, _ title: String, _ detail: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).font(.title2).foregroundStyle(.tint).frame(width: 26)
+            Image(systemName: icon).font(.title2).foregroundStyle(.secondary).frame(width: 26)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline)
                 Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

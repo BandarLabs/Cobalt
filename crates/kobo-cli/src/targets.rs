@@ -507,6 +507,7 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
         &["ls", "add", "choose", "border", "logo", "rm"],
     ),
     ReaderCommand::receives("wallpaper", &["get"]),
+    ReaderCommand::sends("appearance", &["status", "light", "dark", "auto"]),
     ReaderCommand::sends("sleep", &["status", "stay", "after"]),
     ReaderCommand::sends("updates", &["status", "notes", "cobalt", "apps", "channel"]),
     ReaderCommand::sends("timezone", &["status", "set", "clear"]),
@@ -533,7 +534,10 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
     // reader itself, because only it looks for one on the cable first.
     ReaderCommand {
         defaults: false,
-        ..ReaderCommand::receives("apps", &["installed", "available", "install", "remove"])
+        ..ReaderCommand::receives(
+            "apps",
+            &["installed", "available", "install", "update-all", "remove"],
+        )
     },
     ReaderCommand::receives("export", &[]).help_when_bare(),
     ReaderCommand {

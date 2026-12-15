@@ -265,7 +265,7 @@ enum Scenarios {
 
     private static var installPlan: StandIn.Reply {
         ok([
-            "undo": false, "release": "0.3.37", "untested": NSNull(),
+            "undo": false, "release": "0.3.73", "untested": NSNull(),
             "lines": [
                 "would install Cobalt into /Volumes/KOBOeReader/.adds/cobalt",
                 "would enable the firmware's root SSH server by renaming .kobo/ssh-disabled",
@@ -635,7 +635,7 @@ enum Scenarios {
         "birds": ok(["running": false, "state": "stopped", "source": "http://localhost:8080", "delivered_at": NSNull(), "failing_since": NSNull(), "cause": NSNull(), "log": "/Users/owner/.local/state/cobalt/birds/listener.log"]),
         "sync": ok(["set_up": false]),
         "paperterm": ok(["paired": true, "reaches": true, "paired_hosts": ["192.168.1.40", "studio.tail0000.ts.net"], "address": "192.168.1.40", "port": 9332, "listener": NSNull(), "launcher": "/Users/owner/.local/share/kobo/launcher/kobo"]),
-        "sleep": ok(["stay": true, "after_minutes": 15, "after_choices": [5, 15, 30, 60], "wallpaper": [
+        "sleep": ok(["appearance": "auto", "stay": true, "after_minutes": 15, "after_choices": [5, 15, 30, 60], "wallpaper": [
             "chosen": "cobalt.great-wave.jpg", "border": false, "logo": "bottom",
             "pictures": [
                 ["name": "cobalt", "title": "Cobalt", "sent": false, "chosen": false],
@@ -823,6 +823,18 @@ enum Scenarios {
             },
             panel("panel-sync-unset", .syncthing),
             panel("panel-sync-running", .syncthing, reads: ["sync": syncRunning]),
+            Scenario(
+                name: "settings-updates",
+                routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
+                reads: panelReads,
+                act: { store, desk in
+                    desk.settingsTab = .updates
+                    await store.loadSend()
+                    await store.loadUpdates()
+                    await store.loadReleases()
+                },
+                surface: .readerSettings("Clara")
+            ),
             Scenario(
                 name: "settings-reader",
                 routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendAnswer(readers: ["Clara"], waiting: []))],
@@ -1079,6 +1091,7 @@ enum Scenarios {
                 await store.eject(volume: clara)
             }),
             Scenario(name: "reader-eject-failed", routes: ["GET /api/state": withCobalt, "POST /api/reader/eject": refuse(500, "failed", "The reader could not be ejected because Preview is still using it. Close what it has open from the reader, then eject again.")], act: { store, _ in await store.eject(volume: clara) }),
+            Scenario(name: "reader-plan-untested", routes: ["GET /api/state": state([reader(model: "Kobo Elipsa 2E", untested: "untested model. The screen may look wrong. Follow the prompt for two taps on a dot to align touch input. Your Kobo asks before Cobalt first starts. Restart to return to the regular Kobo menu.")]), "GET /api/plan": installPlan], act: { store, _ in await store.prepareFirstInstall() }),
             Scenario(name: "reader-plan-install", routes: ["GET /api/state": state([reader()]), "GET /api/plan": installPlan], act: { store, _ in await store.openPlan(undo: false) }),
             Scenario(name: "reader-plan-remove", routes: ["GET /api/state": withCobalt, "GET /api/plan": removePlan], act: { store, _ in await store.openPlan(undo: true) }),
             Scenario(name: "reader-plan-busy", routes: ["GET /api/state": state([reader()]), "GET /api/plan": installPlan, "POST /api/reader/install": refuse(409, "busy", "Installing apps is still running on this reader. Wait for it to finish, then try again.")], act: { store, _ in

@@ -116,7 +116,7 @@ struct SendPlace: View {
             }
         } else {
             HStack(spacing: 10) {
-                Image(systemName: "ipad.gen1").foregroundStyle(.tint)
+                Image(systemName: "ipad.gen1").foregroundStyle(.secondary)
                 if info.readers.count > 1 {
                     Picker("Send to", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
                         ForEach(info.readers) { reader in
@@ -126,7 +126,7 @@ struct SendPlace: View {
                     .disabled(busy)
                     .frame(maxWidth: 320)
                 } else if let reader = info.readers.first {
-                    Text(reader.name.lowercased() == "kobo" ? "Send to your Kobo" : "Send to \(reader.name)").font(.title2.bold())
+                    Text(reader.name.lowercased() == "kobo" ? "Send to your Kobo" : "Send to \(reader.name)").font(Faces.reader(22))
                 }
                 Spacer(minLength: 0)
             }
@@ -184,9 +184,9 @@ private struct FileWell: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, minHeight: 126, alignment: resting ? .center : .leading)
-        .background(Color.accentColor.opacity(0.055), in: shape)
+        .background(Color.primary.opacity(0.025), in: shape)
         .overlay {
-            shape.strokeBorder(Color.accentColor.opacity(0.45), style: StrokeStyle(lineWidth: 1.25, dash: resting ? [6, 4] : []))
+            shape.strokeBorder(Color.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 1.25, dash: resting ? [6, 4] : []))
         }
     }
 
@@ -195,7 +195,7 @@ private struct FileWell: View {
             HStack(spacing: 16) {
                 Image(systemName: "doc.badge.plus")
                     .font(.system(size: 34, weight: .light))
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(readers == 0 ? "Drop an article link" : "Drop a file or link here")
@@ -378,9 +378,9 @@ private struct SentSection: View {
 
     private func row(_ item: SentItem) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: item.failed ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+            Image(systemName: item.failed ? "exclamationmark.circle.fill" : (item.url == nil ? "book" : "doc.text"))
                 .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(item.failed ? Color.orange : Color.green)
+                .foregroundStyle(item.failed ? Color.orange : Color.secondary)
                 .frame(width: 22)
                 .accessibilityLabel(item.failed ? "Not sent" : "Sent")
             VStack(alignment: .leading, spacing: 2) {

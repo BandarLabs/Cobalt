@@ -265,8 +265,14 @@ extension Companion {
         panels.draft = nil
     }
 
-    public func loadSleep() async { await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer } }
-    public func loadUpdates() async { await ask(\.updates, "updates") { (answer: UpdateChoices) in answer } }
+    public func loadSleep() async {
+        guard panels.changing == nil else { return }
+        await ask(\.sleep, "sleep") { (answer: SleepSettings) in answer }
+    }
+    public func loadUpdates() async {
+        guard panels.changing == nil else { return }
+        await ask(\.updates, "updates") { (answer: UpdateChoices) in answer }
+    }
     public func loadReleases() async { await ask(\.releases, "notes") { (answer: ReleaseNotes) in answer } }
     public func loadLastBackup() async { await ask(\.lastBackup, "lastbackup") { (answer: LastBackup) in answer } }
     public func loadZone() async { await ask(\.zone, "timezone") { (answer: ReaderTimeZone) in answer } }
@@ -463,11 +469,13 @@ extension Companion {
         panels[keyPath: slot].busy = true
         do {
             let answer: Answer = try await client.read(what, reader: ofReader ? name : nil)
-            guard panels.reader == name else { return nil }
+            // A completed write has already replaced the pending read with
+            // the reader’s newer answer. Never undo it with an older reply.
+            guard panels.reader == name, panels[keyPath: slot].busy else { return nil }
             panels[keyPath: slot] = Reading(value: keep(answer), at: clock)
             return answer
         } catch {
-            guard panels.reader == name else { return nil }
+            guard panels.reader == name, panels[keyPath: slot].busy else { return nil }
             panels[keyPath: slot].busy = false
             // A question given up because its panel closed has no answer
             // to report; the panel asks again when it opens.
@@ -489,10 +497,20 @@ extension Companion {
             switch what.split(separator: ".").first.map(String.init) ?? "" {
             case "sleep", "wallpaper":
                 let changed: Changed<SleepSettings> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name, let now = changed.now { panels.sleep = Reading(value: now, at: clock) }
+                if panels.reader == name, let now = changed.now {
+                    panels.sleep = Reading(value: now, at: clock)
+                    if what == "sleep.appearance", now.appearance != value {
+                        panels.sleep.problem = "Couldn’t confirm the screen appearance. Refresh to check your Kobo."
+                    }
+                }
             case "updates":
                 let changed: Changed<UpdateChoices> = try await client.changeReader(what, to: value, reader: name)
-                if panels.reader == name, let now = changed.now { panels.updates = Reading(value: now, at: clock) }
+                if panels.reader == name, let now = changed.now {
+                    panels.updates = Reading(value: now, at: clock)
+                    if what == "updates.channel", now.channel != value {
+                        panels.updates.problem = "Your Kobo still reports the \(now.channel) channel. Refresh and try again."
+                    }
+                }
             case "timezone":
                 let changed: Changed<ReaderTimeZone> = try await client.changeReader(what, to: value, reader: name)
                 if panels.reader == name, let now = changed.now { panels.zone = Reading(value: now, at: clock) }

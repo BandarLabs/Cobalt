@@ -204,6 +204,66 @@ const SLEEP_IN_PLACE: &str = "sleep-in-place";
 const SLEEP_IN_PLACE_DEFAULT: &str = "sleep-in-place-default";
 const SLEEP_AFTER: &str = "sleep-after";
 
+const APPEARANCE_USAGE: &str = "\
+usage: kobo appearance status [--json] [--reader NAME | --device IP | --sim]
+       kobo appearance light|dark|auto [--reader NAME | --device IP | --sim]
+
+Auto switches to dark at sunset and back to light at sunrise.";
+
+fn check_appearance(target: &Target) -> Result<(), String> {
+    if matches!(target, Target::Sim)
+        || installed_cobalt(target)?
+            .as_deref()
+            .is_some_and(|v| kobo_app_store::cobalt_version_at_least(v, "0.3.73"))
+    {
+        Ok(())
+    } else {
+        Err("Update Cobalt on your Kobo to 0.3.73 or later to change screen appearance.".into())
+    }
+}
+
+fn appearance(target: &Target) -> Result<kobod::appearance::Choice, String> {
+    check_appearance(target)?;
+    Ok(Files::of(target)
+        .read(Place::State, kobod::appearance::APPEARANCE_KEY)?
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(kobod::appearance::Choice::from_word)
+        .unwrap_or_default())
+}
+
+pub fn appearance_command(arguments: &[String]) -> Result<(), String> {
+    if arguments.is_empty() || super::wants_help(arguments) {
+        return super::print_command_help(APPEARANCE_USAGE);
+    }
+    let (as_json, rest) = super::take_json(arguments);
+    one(APPEARANCE_USAGE, &rest, |target, word| {
+        let choice = if word == "status" {
+            appearance(target)?
+        } else {
+            let choice = kobod::appearance::Choice::from_word(word)
+                .filter(|_| !as_json)
+                .ok_or_else(|| APPEARANCE_USAGE.to_owned())?;
+            check_appearance(target)?;
+            Files::of(target).write(
+                Place::State,
+                kobod::appearance::APPEARANCE_KEY,
+                choice.word().as_bytes(),
+            )?;
+            choice
+        };
+        if as_json {
+            crate::console::Console::print_json(
+                "appearance status",
+                &serde_json::json!({"appearance":choice.word()}),
+            );
+        } else {
+            println!("Screen appearance: {}", choice.word());
+        }
+        Ok(())
+    })
+}
+
 pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
     if super::wants_help(arguments) {
         return super::print_command_help(SLEEP_USAGE);
@@ -221,10 +281,11 @@ pub fn sleep_command(arguments: &[String]) -> Result<(), String> {
             let sleep = sleep_settings(&target)?;
             let wallpapers = wallpapers(&target)?;
             if as_json {
-                crate::console::Console::print_json(
-                    "sleep status",
-                    &sleep_json(sleep, &wallpapers),
-                );
+                let mut data = sleep_json(sleep, &wallpapers);
+                if let Ok(choice) = appearance(&target) {
+                    data["appearance"] = choice.word().into();
+                }
+                crate::console::Console::print_json("sleep status", &data);
                 return Ok(());
             }
             let title = wallpapers

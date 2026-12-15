@@ -22,6 +22,8 @@ struct ReaderShell: View {
         case blank
         /// The stock reader, showing a page.
         case page
+        /// Cobalt’s default sleep picture on an offline reader.
+        case asleep
         /// Cobalt's launcher.
         case launcher
         /// The question the reader asks when it is plugged in.
@@ -101,6 +103,16 @@ struct ReaderShell: View {
                         .interpolation(.high)
                         .antialiased(true)
                 }
+            case .asleep:
+                if let picture = Self.wallpaper {
+                    Image(nsImage: picture)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: panelWidth, height: panelHeight)
+                        .saturation(0)
+                } else {
+                    pageOfText
+                }
             case .page:
                 pageOfText
             case .connect:
@@ -109,6 +121,14 @@ struct ReaderShell: View {
         }
         .clipped()
     }
+
+    private static let wallpaper: NSImage? = {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let url = Bundle.main.url(forResource: "great-wave", withExtension: "jpg")
+            ?? root.appendingPathComponent("assets/wallpapers/great-wave.jpg")
+        return NSImage(contentsOf: url)
+    }()
 
     /// A page of a book: lines of text down to the foot of the screen, in
     /// paragraphs whose last lines are short.
@@ -133,19 +153,21 @@ struct ReaderShell: View {
     /// words over its two buttons, the one that connects filled in.
     private var question: some View {
         let unit = panelWidth / 46
-        return VStack(spacing: unit * 3) {
-            Capsule().frame(width: unit * 26, height: max(unit * 0.55, 1))
-            Capsule().frame(width: unit * 20, height: max(unit * 0.55, 1))
-            HStack(spacing: unit * 3) {
-                RoundedRectangle(cornerRadius: unit * 1.2)
-                    .strokeBorder(lineWidth: max(unit * 0.4, 1))
-                    .frame(width: unit * 15, height: unit * 8)
-                RoundedRectangle(cornerRadius: unit * 1.2)
-                    .frame(width: unit * 15, height: unit * 8)
+        return VStack(spacing: unit * 4) {
+            Image(systemName: "cable.connector").font(.system(size: unit * 10))
+            Text("Computer detected").font(.system(size: unit * 3.8, weight: .bold))
+            HStack(spacing: unit * 2) {
+                Text("Cancel")
+                    .frame(width: unit * 17, height: unit * 8)
+                    .overlay(RoundedRectangle(cornerRadius: unit).strokeBorder(lineWidth: 0.8))
+                Text("Connect")
+                    .foregroundStyle(.white)
+                    .frame(width: unit * 19, height: unit * 8)
+                    .background(.black, in: RoundedRectangle(cornerRadius: unit))
             }
-            .padding(.top, unit * 2)
+            .font(.system(size: unit * 3.6, weight: .medium))
         }
-        .foregroundStyle(Color(white: 0.2))
+        .foregroundStyle(.black)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

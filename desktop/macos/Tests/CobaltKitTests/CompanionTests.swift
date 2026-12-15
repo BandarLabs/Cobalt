@@ -249,6 +249,62 @@ struct ReaderPlaceTests {
         #expect(store.chosenVolume == nil)
     }
 
+    @Test("Automatic review is read-only, permits untested models and skips blocked, ambiguous and read-only devices")
+    func reviewNewKobo() async {
+        let board = Board(["GET /api/plan": .json(200, #"{"undo":false,"lines":[],"release":"0.3.73","untested":"untested model"}"#)])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        board["GET /api/state"] = .json(200, two)
+        await store.start()
+        await store.prepareFirstInstall()
+        for device in [readerJSON().replacingOccurrences(of: "\"supported\": true", with: "\"supported\": false"),
+                       readerJSON().replacingOccurrences(of: "\"writable\": true", with: "\"writable\": false"),
+                       readerJSON(standing: "current", cobalt: "0.3.73")] {
+            board["GET /api/state"] = .json(200, stateJSON(readers: device))
+            await store.refresh()
+            await store.prepareFirstInstall()
+        }
+        #expect(!stage.asked.contains { $0.route == "GET /api/plan" })
+        board["GET /api/state"] = .json(200, stateJSON(readers: readerJSON(more: #""untested":"untested model""#)))
+        await store.refresh()
+        await store.prepareFirstInstall()
+        #expect(store.reader.plan?.plan.untested == "untested model")
+        #expect(!stage.asked.contains { $0.method == "POST" })
+    }
+
+    @Test("Reader settings use the device answer, including external changes and unconfirmed writes")
+    func readerSettingsSync() async {
+        let stable = #"{"cobalt":true,"apps":false,"channel":"stable"}"#
+        let beta = #"{"cobalt":true,"apps":false,"channel":"beta"}"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: #""saved":[{"name":"Clara","volume":null}]"#)),
+            "GET /api/reader/read": .json(200, stable),
+            "POST /api/reader/change": .json(200, #"{"said":"updated","now":\#(beta)}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.loadUpdates()
+        #expect(store.panels.updates.value?.channel == "stable")
+        #expect(stage.asked.last?.query["reader"] == "Clara")
+        await store.changeReader("updates.channel", to: "beta")
+        #expect(store.panels.updates.value?.channel == "beta")
+        #expect(store.panels.updates.value?.apps == false)
+        await store.changeReader("updates.channel", to: "stable")
+        #expect(store.panels.updates.value?.channel == "beta")
+        #expect(!store.panels.updates.problem.isEmpty)
+        await store.loadUpdates()
+        #expect(store.panels.updates.problem.isEmpty)
+        #expect(store.panels.updates.value?.channel == "stable")
+        let sleep = #"{"appearance":"dark","after_choices":[5,15,30,60],"after_minutes":15,"stay":false,"wallpaper":{"border":false,"chosen":"cobalt","logo":"bottom","pictures":[]}}"#
+        board["POST /api/reader/change"] = .json(200, #"{"said":"saved","now":\#(sleep)}"#)
+        await store.changeReader("sleep.appearance", to: "dark")
+        #expect(store.panels.sleep.value?.appearance == "dark")
+        #expect(store.panels.problem.isEmpty)
+    }
+
     @Test("The plan is shown before anything is written and agreeing to it starts the job it described")
     func planThenInstall() async {
         let board = Board([

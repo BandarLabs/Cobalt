@@ -66,6 +66,7 @@ import Testing
         let sleep = try decode(SleepSettings.self, """
         {"after_choices":[5,15,30,60],"after_minutes":15,"stay":false,"wallpaper":{"border":false,"chosen":"cobalt.great-wave.jpg","logo":"bottom","pictures":[{"chosen":false,"name":"cobalt","sent":false,"title":"Cobalt"},{"chosen":true,"name":"cobalt.great-wave.jpg","sent":false,"title":"The Great Wave"}]}}
         """)
+        #expect(sleep.appearance == nil)
         #expect(sleep.afterMinutes == 15)
         #expect(sleep.wallpaper.pictures.first?.drawn == true)
         #expect(sleep.wallpaper.pictures.last?.chosen == true)
@@ -199,5 +200,39 @@ import Testing
         let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
         #expect(properties[kCGImagePropertyPixelHeight] as? Int == ThumbnailShelf.longest)
         #expect((properties[kCGImagePropertyPixelWidth] as? Int ?? 0) < ThumbnailShelf.longest)
+    }
+}
+
+@Suite struct CommandGuideTests {
+    @Test("Command reference collects wrapped descriptions and subcommands, stopping before output notes")
+    func index() {
+        let entries = CommandGuide.parse("""
+        Getting started:
+          apps setup APP  Show setup
+          apps update-all
+                         Update installed apps
+          app-list  List packages
+        Reading the output:
+          skip  This is not a command
+        """)
+        #expect(entries.map(\.id) == ["apps", "app-list"])
+        #expect(entries.first?.summary.contains("update-all Update installed apps") == true)
+    }
+
+    @Test("Terminal prompt quotes the launcher and treats arguments as data")
+    func arguments() throws {
+        let script = TerminalWindow.promptScript(launcher: "/usr/bin/printf", command: "kobo")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        let split = try #require(script.components(separatedBy: "\n").first { $0.hasPrefix("args=(") })
+        process.arguments = ["-f", "-c", "line=$1\n\(split)\nprint -rl -- \"${args[@]}\"", "test",
+                             #""two words" 'another name' $(echo bad) ; touch *.epub"#]
+        let out = Pipe()
+        process.standardOutput = out
+        try process.run()
+        process.waitUntilExit()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(text == "two words\nanother name\n$(echo bad)\n;\ntouch\n*.epub\n")
+        #expect(process.terminationStatus == 0)
     }
 }

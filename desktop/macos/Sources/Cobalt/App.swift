@@ -557,6 +557,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         alert.beginSheetModal(for: window)
     }
 
+    @objc func showCommands(_ sender: Any?) {
+        window.makeKeyAndOrderFront(nil)
+        desk.showCommands = true
+    }
+
     @objc func openHelp(_ sender: Any?) {
         if let url = URL(string: "https://bandarlabs.github.io/Cobalt/") { NSWorkspace.shared.open(url) }
     }
@@ -732,6 +737,7 @@ enum Menus {
         NSApp.windowsMenu = window
 
         let help = menu("Help", in: bar)
+        help.addItem(item("Command Reference…", #selector(AppDelegate.showCommands(_:)), "", target: delegate))
         help.addItem(item("Cobalt on the Web", #selector(AppDelegate.openHelp(_:)), "", target: delegate))
         help.addItem(item("Save a Report…", #selector(AppDelegate.saveReport(_:)), "", target: delegate))
         NSApp.helpMenu = help

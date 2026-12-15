@@ -1731,18 +1731,15 @@ fn send_answer(machine: &Machine) -> Value {
         .collect();
     // What was sent, and what could not be, newest first, so a send from a
     // browser that landed at once, or did not land at all, is still seen.
-    answer["history"] = crate::sent_history::recent(&queue_of(machine), HISTORY_SHOWN)
-        .iter()
-        .map(crate::sent_history::Entry::json)
-        .collect();
+    answer["history"] = crate::sent_history::history_json(&crate::sent_history::recent(
+        &queue_of(machine),
+        crate::sent_history::HISTORY_SHOWN,
+    ));
     // The last thing the keeper of the Sync helper did while this window
     // was open, said once by the window.
     answer["helper"] = crate::sidekick::keep::heard_json();
     answer
 }
-
-/// How many entries of the sent history the Send page is given.
-const HISTORY_SHOWN: usize = 50;
 
 /// `GET /api/send`: where a send can go and what is waiting to.
 fn sending(shared: &Arc<Shared>, _: &mut Request<'_>) -> Response {

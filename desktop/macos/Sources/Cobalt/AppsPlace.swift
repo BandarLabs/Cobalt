@@ -297,7 +297,7 @@ private struct Browse: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
             .padding(.top, 16)
         }
         if store.appsTarget == nil, !store.reader.scanError.isEmpty {
@@ -339,8 +339,8 @@ private struct CellGrid: View {
     var columns: Int
 
     var body: some View {
-        let tracks = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: columns)
-        LazyVGrid(columns: tracks, spacing: 12) {
+        let tracks = Array(repeating: GridItem(.flexible(), spacing: 20, alignment: .top), count: columns)
+        LazyVGrid(columns: tracks, spacing: 1) {
             ForEach(entries) { entry in
                 AppCell(entry: entry)
             }
@@ -390,12 +390,8 @@ private struct AppCell: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(hovering ? Color.accentColor : Color.primary.opacity(0.09))
-                .allowsHitTesting(false)
-        }
+        .background(Color.primary.opacity(hovering ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .bottom) { Divider().padding(.leading, Self.thumb + 24) }
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Show Details") { store.open(app: entry.id) }
@@ -446,7 +442,7 @@ private struct AppCell: View {
                     .accessibilityLabel("Update \(entry.title) to \(entry.version)")
             case .installed:
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(.secondary)
                     .accessibilityLabel("Installed")
                     .help("Installed")
             case .none:

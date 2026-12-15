@@ -253,6 +253,10 @@ fn change_line(what: &str, value: &str) -> Result<(Vec<String>, &'static str), S
     };
     let wrong = || format!("That is not a value for {what}.");
     let line = match what {
+        "sleep.appearance" => {
+            let mode = kobod::appearance::Choice::from_word(value).ok_or_else(wrong)?;
+            words(&["appearance", mode.word()])
+        }
         "sleep.stay" => words(&["sleep", "stay", on_off(value).ok_or_else(wrong)?]),
         "sleep.after" => {
             let minutes = ["5", "15", "30", "60"]
@@ -913,6 +917,14 @@ mod tests {
         assert_eq!(line("sleep.stay", "true").unwrap(), "sleep stay on");
         assert_eq!(line("sleep.after", "30").unwrap(), "sleep after 30");
         assert!(line("sleep.after", "7").is_err());
+        for mode in ["light", "dark", "auto"] {
+            assert_eq!(
+                line("sleep.appearance", mode).unwrap(),
+                format!("appearance {mode}")
+            );
+            assert_eq!(change_line("sleep.appearance", mode).unwrap().1, "sleep");
+        }
+        assert!(line("sleep.appearance", "unknown").is_err());
         assert_eq!(line("wallpaper.logo", "top").unwrap(), "wallpaper logo top");
         assert_eq!(
             line("wallpaper.choose", "picture-harbour.jpg").unwrap(),

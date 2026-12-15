@@ -26,12 +26,13 @@ For that, plug the reader in, or name a reader on Wi-Fi with --reader NAME:
 
   kobo apps installed          List the apps on the reader
   kobo apps available          List the published apps it can install
+  kobo apps update-all         Update installed apps compatible with this Kobo
   kobo apps install APP...     Install apps, or update ones already there
   kobo apps remove APP         Remove an app and keep its data
 
 With nothing plugged in, the reader kobo pair or kobo setup saved is used.
 
-kobo apps install --help says more about those four.";
+kobo apps install --help explains the reader commands.";
 
 pub fn command(arguments: &[String]) -> Result<(), String> {
     let help = arguments

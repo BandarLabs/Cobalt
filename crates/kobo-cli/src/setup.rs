@@ -178,19 +178,19 @@ impl Identified {
         let what = match self.standing {
             kobo_profile::Standing::Measured => return None,
             kobo_profile::Standing::AwaitingReview => {
-                "awaiting review. A tester has run Cobalt on this model, and the results have not been reviewed yet.".to_owned()
+                "awaiting review. A tester has tried this model. The results are still under review.".to_owned()
             }
             kobo_profile::Standing::UntestedFirmware => format!(
-                "untested firmware. Cobalt is tested on {} builds of this model, and this one is on {}.",
+                "untested firmware. We tested this model on {}. Your Kobo runs {}.",
                 model_branches(reader).join(" and "),
                 reader.firmware
             ),
             kobo_profile::Standing::Unmeasured => {
-                "untested model. Cobalt has not been tested on this Kobo, so the screen may not draw correctly. Before its first screen it asks for two taps on a dot, so that taps land where they are aimed.".to_owned()
+                "untested model. The screen may look wrong. Follow the prompt for two taps on a dot to align touch input.".to_owned()
             }
         };
         Some(format!(
-            "{what} The reader says so and asks before Cobalt first starts, and restarting it always returns to the normal Kobo."
+            "{what} Your Kobo asks before Cobalt first starts. Restart to return to the regular Kobo menu."
         ))
     }
 }
@@ -233,9 +233,8 @@ pub fn install_profile(reader: &Mounted) -> Result<Identified, String> {
     }
     if !kobo_profile::launchable_generation(&reader.firmware) {
         return Err(format!(
-            "firmware {} cannot start Cobalt: NickelMenu is the only way in from the \
-             reader's own menus and it does not hook the {}.x firmware, so an installation \
-             here could never be launched",
+            "firmware {} cannot start Cobalt: the Kobo menu cannot open \
+             Cobalt on {}.x firmware (NickelMenu is unavailable)",
             reader.firmware,
             reader.firmware.split('.').next().unwrap_or("that")
         ));

@@ -7,25 +7,33 @@ private struct SetupFlow<Content: View, Buttons: View>: View {
     var title: String
     var subtitle: String
     var screen: ReaderShell.Screen
+    var hasActions = true
     @ViewBuilder var content: Content
     @ViewBuilder var buttons: Buttons
 
     var body: some View {
         Page {
             ReaderHeader(screen: screen) {
-                Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text(title).font(Faces.reader(26)).accessibilityAddTraits(.isHeader)
                 if !subtitle.isEmpty { Text(subtitle).font(.headline).foregroundStyle(.secondary) }
             }
-            VStack(alignment: .leading, spacing: 16) {
-                content
+            VStack(alignment: .leading, spacing: 16) { content }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if hasActions {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
                     buttons
                 }
                 .controlSize(.large)
+                .padding(.horizontal, 24)
+                .frame(maxWidth: Metrics.column)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -39,6 +47,11 @@ struct PlanPane: View {
     @State private var starting = false
 
     private var release: String { plan.release ?? store.computer?.release ?? "" }
+    private var firstInstall: Bool { !plan.undo && reader.cobalt == nil && reader.cobaltProblem == nil }
+    private var caution: String? {
+        guard !plan.undo, let note = plan.untested ?? reader.untested, !note.isEmpty else { return nil }
+        return Said.sentence(note)
+    }
 
     private var linking: Bool { !plan.undo && store.needsLinking(reader) }
 
@@ -46,7 +59,7 @@ struct PlanPane: View {
         if plan.undo { return "Remove Cobalt?" }
         if linking { return "Link this Mac?" }
         if reader.standing == .current { return "Reinstall Cobalt?" }
-        return reader.cobalt == nil ? "Install Cobalt?" : "Update Cobalt?"
+        return reader.cobalt == nil ? "Install Cobalt on your Kobo?" : "Update Cobalt?"
     }
 
     /// The button says what will happen in the words the reader's standing
@@ -60,16 +73,26 @@ struct PlanPane: View {
     }
 
     var body: some View {
-        SetupFlow(title: title, subtitle: reader.model, screen: shellScreen(of: reader)) {
-            // What it comes to, in the owner's words. The dry run's own
-            // lines name files and settings, and are there for whoever
-            // wants them and not in the way of whoever does not.
-            SaidView(blocks: FirstRun.plan(undo: plan.undo).map { .item($0) })
-            if !plan.undo {
-                Notice(FirstRun.localNetworkAhead)
+        SetupFlow(title: title, subtitle: firstInstall ? "\(reader.model) · USB" : reader.model,
+                  screen: firstInstall ? .launcher : shellScreen(of: reader)) {
+            if let caution {
+                let parts = caution.split(separator: ".", maxSplits: 1)
+                if parts.count == 2 {
+                    Notice(String(parts[0]), detail: parts[1].trimmingCharacters(in: .whitespaces), kind: .caution)
+                } else {
+                    Notice(caution, kind: .caution)
+                }
             }
-            if let untested = plan.untested, !untested.isEmpty {
-                Notice(Said.sentence(untested))
+            if firstInstall {
+                VStack(alignment: .leading, spacing: 14) {
+                    installFact("book", "Keep your library", "Your books and Kobo software stay in place. Cobalt opens from the Kobo menu.")
+                    installFact("lock", "Pair this Mac", "Your Kobo will trust this Mac for Wi-Fi access. If macOS asks for local network access, choose Allow.")
+                    installFact("cable.connector", "Keep the cable connected", "Wait until it’s safe to unplug. We’ll guide you through the restart and Wi-Fi setup.")
+                }
+                Divider()
+            } else {
+                SaidView(blocks: FirstRun.plan(undo: plan.undo).map { .item($0) })
+                if !plan.undo { Notice(FirstRun.localNetworkAhead) }
             }
             Folded(title: plan.undo ? "Removal details" : "Installation details") {
                 PlanSteps(lines: plan.lines)
@@ -92,9 +115,20 @@ struct PlanPane: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
-            .disabled(starting || reader.writable == false || store.reader.ejecting)
+            .keyboardShortcut(caution == nil ? .defaultAction : nil)
+            .disabled(starting || reader.writable == false || store.reader.ejecting || (!plan.undo && !reader.supported))
         }
+    }
+
+    private func installFact(_ symbol: String, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol).font(.title3).frame(width: 24).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -425,7 +459,8 @@ struct SetupPane: View {
                 .padding(.top, 22)
             }
         } else {
-            SetupFlow(title: heading, subtitle: mounted?.model ?? "", screen: setup.stage == .writing ? .page : .launcher) {
+            SetupFlow(title: heading, subtitle: mounted?.model ?? "", screen: setup.stage == .writing ? .page : .launcher,
+                      hasActions: setup.stage == .notFound || setup.stage == .eject) {
                 if setup.stage == .finding {
                     OnTheReader(corner: mounted?.menuCorner ?? store.lastMenuCorner)
                 }
@@ -510,14 +545,14 @@ struct SetupPane: View {
         }
     }
 
-    /// The end of the path: the reader, that it is ready, and the three
+    /// The end of the path: the reader, that it is ready, and the
     /// things most people do next, each a row that goes there.
     private var ready: some View {
         Page {
             ReaderHeader(screen: .launcher) {
                 Label("Setup complete", systemImage: "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(.green)
-                Text(readyHeading).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text(readyHeading).font(Faces.reader(26)).accessibilityAddTraits(.isHeader)
                 Text("You can now send books, articles and apps over Wi-Fi.")
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -533,6 +568,15 @@ struct SetupPane: View {
                 Section("Get started") {
                     way("Send a Book or Article", "paperplane") { leave(for: .send) }
                     way("Browse Apps", "square.grid.2x2") { leave(for: .apps) }
+                    if let name = setup.savedAs, !name.isEmpty {
+                        way("Choose Stable or Beta Updates", "arrow.down.circle") {
+                            Task {
+                                await store.dismissReaderJob()
+                                desk.settingsTab = .updates
+                                desk.readerSettings = name
+                            }
+                        }
+                    }
                     way("Set Up the Browser Extension", "globe") {
                         leave(for: .send)
                         NSApp.sendAction(#selector(AppDelegate.showBrowserSettings(_:)), to: nil, from: nil)

@@ -14,19 +14,10 @@ enum ReaderSettingsTab: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .display: return "moon.stars.fill"
-        case .general: return "gearshape.fill"
-        case .updates: return "arrow.down.circle.fill"
-        case .backups: return "externaldrive.fill"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .display: return .indigo
-        case .general: return .gray
-        case .updates: return .blue
-        case .backups: return .teal
+        case .display: return "moon.stars"
+        case .general: return "gearshape"
+        case .updates: return "arrow.down.circle"
+        case .backups: return "externaldrive"
         }
     }
 
@@ -34,7 +25,7 @@ enum ReaderSettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .display: return "Sleep timer, wallpaper and screen appearance"
         case .general: return "Wi-Fi and time zone"
-        case .updates: return "Cobalt, apps and release notes"
+        case .updates: return "Stable or beta channel, automatic updates and release notes"
         case .backups: return "Back up, restore or repair your Kobo"
         }
     }
@@ -86,8 +77,43 @@ struct ReaderSettingsSheet: View {
                 store.settlePanels()
                 await ReaderSettings.load(store)
             }
+            .onChange(of: store.panels.reader) { reader in
+                if reader != name { desk.readerSettings = nil }
+            }
+            .onChange(of: desk.settingsTab) { _ in
+                Task { await refreshVisible() }
+            }
+            // Limit background traffic to the visible setting while this
+            // sheet is active. Never wake a reader after it stops answering.
+            .task {
+                guard !desk.rendering else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    guard NSApp.isActive, !unanswered else { continue }
+                    let panels = store.panels
+                    switch desk.settingsTab {
+                    case .display where !panels.sleep.problem.isEmpty: continue
+                    case .updates where !panels.updates.problem.isEmpty: continue
+                    case .general where !panels.zone.problem.isEmpty: continue
+                    default: break
+                    }
+                    await refreshVisible()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await refreshVisible() }
+            }
             Divider()
             HStack {
+                if store.panels.changing != nil {
+                    ProgressView().controlSize(.small)
+                    Text("Saving on \(name)…").foregroundStyle(.secondary)
+                } else if !store.panels.problem.isEmpty {
+                    ProblemRow(text: store.panels.problem)
+                } else if !unanswered {
+                    Label("Settings sync over Wi-Fi", systemImage: "wifi")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("Done") { desk.readerSettings = nil }
                     .keyboardShortcut(.defaultAction)
@@ -96,7 +122,17 @@ struct ReaderSettingsSheet: View {
         }
         // Only the one notice when the Kobo did not answer, so the sheet
         // is no taller than that.
-        .frame(width: 540, height: unanswered ? 240 : 580)
+        .frame(width: 560, height: unanswered ? 260 : min(590, max(360, (NSApp.mainWindow?.contentLayoutRect.height ?? 650) - 32)))
+    }
+
+    private func refreshVisible() async {
+        guard store.panels.reader == name, store.panels.changing == nil else { return }
+        switch desk.settingsTab {
+        case .display: await store.loadSleep()
+        case .updates: await store.loadUpdates()
+        case .general: await store.loadZone()
+        case .backups: break
+        }
     }
 }
 
@@ -116,13 +152,30 @@ struct ReaderSettings: View {
             } else {
                 switch tab {
                 case .display:
+                    if let sleep = store.panels.sleep.value {
+                        Section("Screen") {
+                            if let mode = sleep.appearance, ["light", "dark", "auto"].contains(mode) {
+                                Picker("Appearance", selection: Binding(
+                                    get: { mode },
+                                    set: { value in Task { await store.changeReader("sleep.appearance", to: value) } }
+                                )) {
+                                    Text("Light").tag("light")
+                                    Text("Dark").tag("dark")
+                                    Text("Auto").tag("auto")
+                                }
+                                .pickerStyle(.segmented)
+                                .disabled(store.panels.changing != nil || store.panels.sleep.busy)
+                                if mode == "auto" {
+                                    Text("Dark from sunset to sunrise.").foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Text("Screen appearance requires Cobalt 0.3.73 or later on your Kobo and Mac.")
+                                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
                     SleepSection()
                     if store.panels.sleep.value != nil { WallpaperSection() }
-                    Section("Screen appearance") {
-                        Label("On your Kobo, open Cobalt → Settings → Light → Screen to choose Light, Dark or Auto.",
-                              systemImage: "circle.lefthalf.filled")
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 case .general:
                     if case .at = store.reader.onWifi[name] {
                         Section("Wi-Fi") { KeepWifiOn(name: name) }
@@ -187,7 +240,6 @@ private struct SleepSection: View {
                 }
             }
             ProblemRow(text: store.panels.sleep.problem)
-            ProblemRow(text: store.panels.problem)
             ReadAtRow(reading: store.panels.sleep) { await store.loadSleep() }
         }
     }
@@ -341,7 +393,7 @@ private struct UpdatesSection: View {
                     set: { on in Task { await store.changeReader("updates.apps", to: on ? "on" : "off") } }
                 ))
                 .disabled(changing)
-                Picker("Channel", selection: Binding(
+                Picker("Kobo update channel", selection: Binding(
                     get: { updates.channel },
                     set: { channel in
                         if channel == "beta" {
@@ -354,7 +406,12 @@ private struct UpdatesSection: View {
                     Text("Stable").tag("stable")
                     Text("Beta").tag("beta")
                 }
-                .disabled(changing)
+                .pickerStyle(.segmented)
+                .disabled(changing || store.panels.updates.busy)
+                Text(updates.channel == "beta"
+                     ? "Beta includes early changes. Switching to stable keeps your current version until stable catches up."
+                     : "Stable delivers tested releases. This applies only to your Kobo.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ProblemRow(text: store.panels.updates.problem)
             ReadAtRow(reading: store.panels.updates) { await store.loadUpdates() }
@@ -378,7 +435,7 @@ private struct SoftwareUpdateSection: View {
 
     var body: some View {
         Section("Software Update") {
-            if let notes = reading.value {
+            if let notes = reading.value, notes.channel == store.panels.updates.value?.channel {
                 if let installed = notes.installed {
                     LabeledContent("Installed", value: "Cobalt \(installed)")
                 }

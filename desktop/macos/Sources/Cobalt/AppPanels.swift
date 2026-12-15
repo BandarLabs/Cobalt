@@ -35,41 +35,34 @@ struct AppPanel: View {
 private struct ToolHeader: View {
     var app: PanelApp
 
-    private var introduction: (title: String, detail: String, color: Color) {
+    private var introduction: (title: String, detail: String) {
         switch app {
         case .frame:
-            return ("Photo albums", "Choose photos, then set the album name and how images fit your Kobo’s screen.", .indigo)
+            return ("Photo albums", "Choose photos, then set the album name and how images fit your Kobo’s screen.")
         case .musicstand:
-            return ("Sheet music", "Add a PDF or images of sheet music, or turn a recording into a score.", .pink)
+            return ("Sheet music", "Add a PDF or images of sheet music, or turn a recording into a score.")
         case .vault:
-            return ("Markdown notes", "Choose a folder on this Mac to send its notes to your Kobo. Preview changes before sending.", .purple)
+            return ("Markdown notes", "Choose a folder on this Mac to send its notes to your Kobo. Preview changes before sending.")
         case .flashcards:
-            return ("Study decks", "Find a shared Anki deck or import one you already have on this Mac.", .orange)
+            return ("Study decks", "Find a shared Anki deck or import one you already have on this Mac.")
         case .birds:
-            return ("Bird sightings", "Connect to a bird station to display its latest collage on your Kobo.", .green)
+            return ("Bird sightings", "Connect to a bird station to display its latest collage on your Kobo.")
         case .paperterm:
-            return ("Terminal session", "Open a session on this Mac, then open Paperterm on your Kobo to follow along.", .teal)
+            return ("Terminal session", "Open a session on this Mac, then open Paperterm on your Kobo to follow along.")
         case .syncthing:
-            return ("Folder sync", "Choose which folders to share with your Kobo, then turn on Sync.", .blue)
+            return ("Folder sync", "Choose which folders to share with your Kobo, then turn on Sync.")
         }
     }
 
     var body: some View {
         let intro = introduction
-        HStack(spacing: 16) {
-            Image(systemName: app.symbol)
-                .font(.system(size: 25, weight: .medium))
-                .foregroundStyle(intro.color)
-                .frame(width: 56, height: 56)
-                .background(intro.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(intro.title).font(.title.bold()).accessibilityAddTraits(.isHeader)
-                Text(intro.detail)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            Text(intro.title).font(Faces.reader(23)).accessibilityAddTraits(.isHeader)
+            Text(intro.detail)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Metrics.margin)
         .padding(.top, 26)
         .padding(.bottom, 4)
