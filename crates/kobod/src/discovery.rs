@@ -472,43 +472,99 @@ const SERVICE_KINDS: &str = "_services._dns-sd._udp.local";
 const MAX_KINDS_ASKED: usize = 8;
 
 /// The name the device at `address` gives itself, asked of that device and no
-/// other. `None` when it does not answer within `wait`, or offers nothing.
+/// other. `None` when it does not answer within `wait`, or says nothing that
+/// reads as a name.
 ///
 /// A phone or a computer does not say its name when it prints, only the name
-/// of whoever is signed in, if that. What it does do is offer services to the
-/// network under the name the owner gave it, the name they know it by. So it
-/// is asked, straight at its address, which kinds of service it offers, and
-/// then what those are called, and the name most of them share is its own.
-/// Asking the one device rather than the group keeps the rest of the network
-/// out of it, and costs a busy network nothing.
+/// of whoever is signed in, if that. What it does do is answer the network
+/// under the name the owner gave it. So it is asked, straight at its address,
+/// which kinds of service it offers and what those are called, and the name
+/// most of them share is its own: a computer answers that way with its name
+/// as the owner typed it. A phone may offer its services only under a random
+/// identifier, which is passed over, and then it is asked for the host name
+/// behind its address, which is its name with the spaces made hyphens and
+/// the apostrophes dropped. That is turned back into words as far as it can
+/// be. Asking the one device rather than the group keeps the rest of the
+/// network out of it, and costs a busy network nothing.
 #[must_use]
 pub fn published_name(address: Ipv4Addr, wait: Duration) -> Option<String> {
-    name_at(SocketAddr::V4(SocketAddrV4::new(address, PORT)), wait)
+    name_at(
+        SocketAddr::V4(SocketAddrV4::new(address, PORT)),
+        address,
+        wait,
+    )
 }
 
-fn name_at(device: SocketAddr, wait: Duration) -> Option<String> {
+fn name_at(device: SocketAddr, address: Ipv4Addr, wait: Duration) -> Option<String> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    let deadline = Instant::now() + wait;
-    let halfway = Instant::now() + wait / 2;
+    let started = Instant::now();
+    let deadline = started + wait;
     let kinds: Vec<Vec<String>> = ask_device(
         &socket,
         device,
         &pointer_query(&[labels(SERVICE_KINDS)]),
-        halfway,
+        started + wait / 3,
     )
     .into_iter()
     .map(|(_, kind)| kind)
     .filter(|kind| !same_name(kind, &labels(SERVICE_KINDS)))
     .take(MAX_KINDS_ASKED)
     .collect();
-    if kinds.is_empty() {
-        return None;
-    }
-    let instances: Vec<Vec<String>> = ask_device(&socket, device, &pointer_query(&kinds), deadline)
+    if !kinds.is_empty() {
+        let instances: Vec<Vec<String>> = ask_device(
+            &socket,
+            device,
+            &pointer_query(&kinds),
+            started + wait * 2 / 3,
+        )
         .into_iter()
         .map(|(_, instance)| instance)
         .collect();
-    instance_name(&instances)
+        if let Some(name) = instance_name(&instances) {
+            return Some(name);
+        }
+    }
+    let reverse = reverse_name(address);
+    ask_device(
+        &socket,
+        device,
+        &pointer_query(&[reverse.clone()]),
+        deadline,
+    )
+    .into_iter()
+    .find(|(owner, _)| same_name(owner, &reverse))
+    .and_then(|(_, host)| host_words(&host))
+}
+
+/// The name a device's address is looked up under to find its host name.
+fn reverse_name(address: Ipv4Addr) -> Vec<String> {
+    let mut name: Vec<String> = address
+        .octets()
+        .iter()
+        .rev()
+        .map(ToString::to_string)
+        .collect();
+    name.extend(["in-addr".to_owned(), "arpa".to_owned()]);
+    name
+}
+
+/// A host name read back as the name it was made from: `Ashas-phone.local`
+/// is "Ashas phone". `None` for a host name that is an identifier.
+fn host_words(host: &[String]) -> Option<String> {
+    let words = host.first()?.replace('-', " ");
+    let words = words.trim();
+    (!words.is_empty() && !is_identifier(words)).then(|| words.to_owned())
+}
+
+/// Whether `name` is a string of hexadecimal digits and separators, as the
+/// random identifiers some devices offer their services under are, rather
+/// than anything a person named.
+fn is_identifier(name: &str) -> bool {
+    let digits = name.chars().filter(char::is_ascii_hexdigit).count();
+    digits >= 12
+        && name
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || matches!(c, '-' | ':' | ' '))
 }
 
 /// Sends `query` to `device` and gathers the pointers it answers with until
@@ -625,7 +681,7 @@ fn instance_name(instances: &[Vec<String>]) -> Option<String> {
                 .map_or(label.as_str(), |(_, name)| name)
         })
         .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.is_empty() && !is_identifier(name))
         .collect();
     let mut best: Option<(&str, usize)> = None;
     for name in &names {

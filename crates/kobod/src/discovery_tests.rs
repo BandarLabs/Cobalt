@@ -487,7 +487,7 @@ fn a_device_asked_directly_says_its_kinds_of_service_and_then_its_name() {
         asked
     });
     assert_eq!(
-        name_at(address, Duration::from_secs(2)).as_deref(),
+        name_at(address, Ipv4Addr::LOCALHOST, Duration::from_secs(2)).as_deref(),
         Some("Asha\u{2019}s laptop")
     );
     assert_eq!(
@@ -509,9 +509,54 @@ fn a_device_that_does_not_answer_has_no_name_once_the_wait_is_over() {
     assert_eq!(
         name_at(
             silent.local_addr().expect("its address"),
+            Ipv4Addr::LOCALHOST,
             Duration::from_millis(200)
         ),
         None
     );
     assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_phone_that_offers_its_services_under_an_identifier_is_named_by_its_host_name() {
+    let device = UdpSocket::bind("127.0.0.1:0").expect("a device");
+    let address = device.local_addr().expect("its address");
+    let answering = std::thread::spawn(move || {
+        let mut packet = [0_u8; 1500];
+        for _ in 0..3 {
+            let (length, from) = device.recv_from(&mut packet).expect("a question");
+            let query = parse_query(&packet[..length]).expect("a question that reads");
+            let asked = query.questions[0].name.join(".");
+            let answer = if asked == SERVICE_KINDS {
+                answer_with(&[(SERVICE_KINDS, "_pairing._tcp.local")])
+            } else if asked == "_pairing._tcp.local" {
+                answer_with(&[(
+                    "_pairing._tcp.local",
+                    "8064880F-89D8-4DB7-A5AD-A49BBDFF7846._pairing._tcp.local",
+                )])
+            } else {
+                assert_eq!(asked, "1.0.0.127.in-addr.arpa");
+                answer_with(&[("1.0.0.127.in-addr.arpa", "Ashas-phone.local")])
+            };
+            device.send_to(&answer, from).expect("answered");
+        }
+    });
+    assert_eq!(
+        name_at(address, Ipv4Addr::LOCALHOST, Duration::from_secs(3)).as_deref(),
+        Some("Ashas phone")
+    );
+    answering.join().expect("the device");
+}
+
+#[test]
+fn an_identifier_is_not_taken_for_a_name() {
+    assert!(is_identifier("8064880F-89D8-4DB7-A5AD-A49BBDFF7846"));
+    assert!(is_identifier("74:42:18:06:8b:f1"));
+    assert!(!is_identifier("Asha\u{2019}s laptop"));
+    assert!(!is_identifier("Cafe"));
+    assert_eq!(
+        host_words(&labels("Ashas-phone.local")).as_deref(),
+        Some("Ashas phone")
+    );
+    assert_eq!(host_words(&labels("0a6e23ff1234.local")), None);
 }
