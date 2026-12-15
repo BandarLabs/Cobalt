@@ -922,10 +922,14 @@ fn sample() -> Result<(), String> {
 
 /// Sends the reader a question of the companion's own and prints the answer.
 fn test(arguments: &[String]) -> Result<(), String> {
+    test_with(arguments, listening)
+}
+
+fn test_with(arguments: &[String], is_listening: impl FnOnce() -> bool) -> Result<(), String> {
     if !arguments.is_empty() {
         return Err(USAGE.to_owned());
     }
-    if !listening() {
+    if !is_listening() {
         return Err(
             "the Sidekick helper is not running; start it with 'kobo sidekick run'".to_owned(),
         );
@@ -1350,7 +1354,9 @@ mod tests {
     fn test_refuses_extra_arguments_and_says_how_to_start_the_helper() {
         // With nothing listening, `test` has one useful thing to say, and it
         // is not a connection error.
-        let error = command(&words(&["test"])).expect_err("nothing is listening");
+        // Never send a sample question to a real helper running on the test host.
+        assert!(super::test_with(&words(&["extra"]), || panic!("unexpected probe")).is_err());
+        let error = super::test_with(&[], || false).expect_err("nothing is listening");
         assert!(
             error.contains("kobo sidekick run"),
             "the way out is missing: {error}"

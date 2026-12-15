@@ -54,31 +54,13 @@ pub const PROBE_CONCURRENCY: usize = 64;
 
 /// What to try when a device does not answer.
 ///
-/// Printed verbatim by every command that fails to reach one. The order is the
-/// order the causes actually occur in: the radio is off far more often than
-/// anything is wrong.
+/// Keep the first line stable so the companion can recognize this diagnostic.
 pub const OFFLINE_HELP: &str = "\
-The device did not answer. In order of how often each one is the cause:
-
-  1. The reader is asleep, so its Wi-Fi is off. Press the power button, wait
-     for the home screen, and try again. Nothing on a Kobo keeps Wi-Fi up
-     through sleep by default.
-  2. Wi-Fi is off while awake. On the reader: the top bar, then the Wi-Fi
-     icon, then join the network. Toggling airplane mode on and back off
-     reconnects it faster than anything else when it is being stubborn.
-  3. Its address changed. A Kobo takes a new one from DHCP on every
-     reconnection, so the address that worked yesterday is often somebody
-     else's today. Run 'kobo devices' to find it.
-  4. SSH is not running on it. Cobalt does not install an SSH server, but the
-     firmware ships one, switched off. Connect the reader by USB and run
-     'kobo setup': it enables that server, installs Cobalt, and ejects. The
-     server starts at the next restart, so restart the reader afterwards.
-
-Cobalt does not need the reader kept awake: what this computer sends waits
-until the reader answers. To reach it without touching it, 'kobo session
---device <ip> --wifi-always-on on' keeps its Wi-Fi on while it is awake, which
-costs battery and stays until you turn it off, and 'kobo session --device <ip>
---keep-awake on' stops it sleeping for two minutes.";
+Can't reach your Kobo over Wi-Fi.
+  1. If your Kobo is asleep, wake it and wait for Wi-Fi to reconnect.
+  2. Turn off airplane mode. Connect both devices to the same Wi-Fi network.
+  3. Run 'kobo devices' to check whether your Kobo's address changed.
+  4. If SSH hasn't been set up, connect by USB and run 'kobo setup'.";
 
 /// This computer's own address on the network the reader is on.
 ///
