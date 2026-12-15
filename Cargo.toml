@@ -2,6 +2,7 @@
 members = [
     "crates/kobo-browser",
     "crates/kobo-web-document",
+    "crates/kobo-web-layout",
     "crates/kobo-abi",
     "crates/kobo-app-store",
     "crates/kobo-article",

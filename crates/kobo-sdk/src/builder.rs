@@ -59,7 +59,6 @@ impl ScreenBuilder {
         self
     }
 
-    #[must_use]
     /// A heading whose words are not all one style: a coloured title.
     ///
     /// The node stays a heading -- the level still decides the size, and

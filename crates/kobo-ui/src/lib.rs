@@ -7686,7 +7686,16 @@ fn measure_rich_range(
         .iter()
         .take(MAX_RICH_TEXT_SPANS)
         .any(|span| span.presentation.emphasis && span.start < to && span.end > from);
-    if !italic_inside || !sets_true_italic(face) {
+    // A run of code is set in the fixed-advance face, which is wider than the
+    // prose face it sits in. Measuring the line in prose and drawing the run in
+    // mono is how a line of documentation ends up longer than the measure it
+    // was broken at. The break has to be decided in the faces the words are
+    // drawn in.
+    let code_inside = spans
+        .iter()
+        .take(MAX_RICH_TEXT_SPANS)
+        .any(|span| span.presentation.code && span.start < to && span.end > from);
+    if (!italic_inside || !sets_true_italic(face)) && !code_inside {
         return measure_range_in(text, from, to, size, face, formulae, line_height);
     }
     let mut total = 0i32;
@@ -7699,10 +7708,11 @@ fn measure_rich_range(
                 .nth(1)
                 .map_or(to, |(offset, _)| cursor + offset);
         }
+        let run_face = if styled.code { Face::Mono } else { face };
         total = total.saturating_add(if styled.emphasis {
-            measure_italic_range(text, cursor, end, size, face, formulae, line_height)
+            measure_italic_range(text, cursor, end, size, run_face, formulae, line_height)
         } else {
-            measure_range_in(text, cursor, end, size, face, formulae, line_height)
+            measure_range_in(text, cursor, end, size, run_face, formulae, line_height)
         });
         cursor = end;
     }
@@ -7736,6 +7746,12 @@ fn placed_x(text: &str, placed: &[PlacedRun], line_x: i32, offset: usize, face: 
     }
     match run.styled {
         Some(styled) if text.is_char_boundary(run.start) && text.is_char_boundary(offset) => {
+            // The prefix is measured in the face the run was placed in, not in
+            // the paragraph's. A run of code is placed in the fixed-advance
+            // face, so measuring its prefix in prose put the end of every
+            // target after it in the wrong place: a link inside inline code
+            // underlined a span that started and ended somewhere else.
+            let face = if styled.code { Face::Mono } else { face };
             run.x.saturating_add(measure_run_in(
                 &text[run.start..offset],
                 FontSize::Body,
@@ -8333,13 +8349,23 @@ fn layout_node(
             let rich_text_limit = MAX_LAYOUT_NODES.saturating_sub(1);
             let (line_height, before, after, indent) = rich_text_spacing(*presentation, prose);
             let block = block_indent(*presentation, prose);
+            // A monospaced paragraph is wrapped in the face its runs are
+            // drawn in, not in the prose face. Wrapping in one face and
+            // drawing in another is how a code block ends up a line longer or
+            // shorter than the page it was fitted to: the two cannot disagree
+            // if the wrap is done in the face that draws.
+            let wrap_face = if presentation.monospaced {
+                Face::Mono
+            } else {
+                prose
+            };
             let (ranges, initial) = rich_text_lines(
                 text,
                 spans,
                 formulae,
                 *presentation,
                 width,
-                prose,
+                wrap_face,
                 line_height,
                 indent,
             );
@@ -15108,9 +15134,16 @@ fn wrap_ranges_from(
     };
     let mut lines: Vec<(usize, usize)> = Vec::new();
     let mut start = from;
+    // A line the text itself begins keeps its indentation: code and verse say
+    // something with it. Only a line the wrap began drops the spaces it was
+    // broken at.
+    let mut hard = true;
     while start < text.len() {
         let max_width = widths(lines.len()).max(1);
-        start = skip_soft_whitespace(text, start);
+        if !hard {
+            start = skip_soft_whitespace(text, start);
+        }
+        hard = false;
         if start == text.len() {
             break;
         }
@@ -15131,6 +15164,8 @@ fn wrap_ranges_from(
                     lines.push((start, candidate_end));
                     start = end;
                     emitted = true;
+                    // The next line is one the text itself begins.
+                    hard = true;
                     break;
                 }
                 continue;
