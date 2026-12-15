@@ -5586,3 +5586,60 @@ fn queued_downloads_require_separate_approval_and_keep_distinct_files() {
     store.pump(&mut r, commands);
     assert_eq!(r.app().downloads.files.len(), 4);
 }
+
+#[test]
+fn main_heading_starts_a_screen_after_navigation() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(&mut r, "<!doctype html><nav><p>Products</p><p>Services</p></nav><main><h1>Article</h1><p>Start here.</p></main>");
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert_eq!(loaded.page, 1);
+    assert!(
+        matches!(&loaded.paginator.pages()[1][0], Piece::Heading { text, .. } if text == "Article")
+    );
+    assert!(format!("{:?}", loaded.paginator.pages()[0]).contains("Products"));
+}
+
+#[test]
+fn a_long_thread_stops_speculative_paging_and_resumes_on_turn() {
+    let mut r = runner(TextScale::Default);
+    let paragraphs = "<p>Long thread. Many comments follow below the first screen.</p>".repeat(900);
+    open_web_page(
+        &mut r,
+        &format!("<!doctype html><title>Thread</title>{paragraphs}"),
+    );
+    for _ in 0..PAGES_AHEAD {
+        let Some(task) = r.app().pager else { break };
+        r.task_outcome(task, TaskOutcome::Completed(Vec::new()));
+    }
+    assert!(r.app().pager.is_none());
+    assert!(!r.app().loaded.as_ref().unwrap().paginator.done());
+    assert_eq!(pages_made(&r), PAGES_AHEAD);
+    r.page_turn(true);
+    let next = r.app().pager.expect("a turn resumes pagination");
+    r.task_outcome(next, TaskOutcome::Completed(Vec::new()));
+    assert!(pages_made(&r) > PAGES_AHEAD);
+    assert_eq!(r.app().loaded.as_ref().unwrap().page, 1);
+}
+
+#[test]
+fn index_search_is_available_without_replacing_the_painted_links() {
+    use std::fmt::Write as _;
+    let mut links = String::new();
+    for i in 0..12 {
+        write!(links, "<p><a href='/story/{i}'>Read story {i}</a></p>").unwrap();
+    }
+    for (method, name, painted) in [
+        ("get", "q", true),
+        ("post", "q", false),
+        ("get", "email", false),
+    ] {
+        let mut r = runner(TextScale::Default);
+        open_web_page(&mut r, &format!("<!doctype html><title>Links</title>{links}<form method='{method}' action='/search'><input name='{name}'></form>"));
+        let loaded = r.app().loaded.as_ref().unwrap();
+        assert_eq!(loaded.painted.is_some(), painted, "{method} {name}");
+        r.action(action_id("forms"));
+        assert_eq!(r.app().view, View::Forms(0));
+        r.action(action_id("form-0"));
+        assert_eq!(r.app().view, View::Form(0, 0));
+    }
+}

@@ -31,7 +31,9 @@ Page view uses two panel pixels per CSS pixel at 100%. It draws text at panel
 resolution and sends only the visible page. Colour screens and link-heavy
 indexes can open directly in Page view for pages up to 128 KiB. Larger
 pages start in Reader so the first screen can appear while pagination continues.
-Forms, saved copies, fragment links
+On long pages, Reader lays out up to 32 screens ahead and shows the total
+when it reaches the end. On a link index with a single search box, open
+**More → Forms** to search. Other forms, saved copies, fragment links
 and truncated documents use Reader. Browse also switches to Reader
 when the first layout has no readable detail or text overlaps.
 

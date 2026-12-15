@@ -531,7 +531,7 @@ impl PageView {
     /// intake itself was cut short, or too much of the page never painted.
     pub(crate) fn falls_back_to_reader(&self) -> bool {
         falls_back(&self.stats)
-            || text_overlaps(&self.commands, self.css_width, self.page_height_css)
+            || text_needs_reflow(&self.commands, self.css_width, self.page_height_css)
             || (self.images.values().all(|(_, picture)| picture.is_none())
                 && self.bg_bitmaps.is_empty()
                 && !self.commands.iter().any(|cmd| {
@@ -929,12 +929,9 @@ fn link_targets(tree: &StyleTree, commands: &mut [Command]) -> (Vec<String>, Vec
     (links, targets)
 }
 
-/// An unresolved absolute position can stack a search field on a logo or
-/// another menu. Only reject a real collision in the first viewport. Ignore
-/// small bearing overhangs and bound the work on dense pages.
-fn text_overlaps(commands: &[Command], width: u32, height: u32) -> bool {
+fn text_needs_reflow(commands: &[Command], width: u32, height: u32) -> bool {
     let visible = commands.iter().filter_map(|command| {
-        let Command::GlyphRun { bounds, .. } = command else {
+        let Command::GlyphRun { bounds, source, .. } = command else {
             return None;
         };
         let x = i64::from(bounds.x);
@@ -942,13 +939,25 @@ fn text_overlaps(commands: &[Command], width: u32, height: u32) -> bool {
         let right = (x + i64::from(bounds.width)).min(i64::from(width));
         let bottom = (y + i64::from(bounds.height)).min(i64::from(height));
         let (left, top) = (x.max(0), y.max(0));
-        (right - left >= 8 && bottom - top >= 6).then_some((left, top, right, bottom))
+        (right - left >= 8 && bottom - top >= 6).then_some((left, top, right, bottom, source.node))
     });
     let mut seen = Vec::new();
     // Over-constrained columns can break a heading into a vertical stack
     // of one- and two-letter lines. Let Reader reflow these instead.
     let mut narrow = std::collections::BTreeMap::new();
-    for (x, y, right, bottom) in visible.take(128) {
+    let mut columns = std::collections::BTreeMap::new();
+    for (x, y, right, bottom, node) in visible.take(128) {
+        // A desktop sidebar can leave an entire paragraph with a few
+        // characters per line. Group by source so separate labels, list
+        // items and neighbouring table cells do not look like one paragraph.
+        if let Some(node) = node {
+            let (left, end, lines) = columns
+                .entry(node)
+                .or_insert_with(|| (x, right, std::collections::BTreeSet::new()));
+            *left = (*left).min(x);
+            *end = (*end).max(right);
+            lines.insert(y);
+        }
         if bottom - y >= 17 && right - x <= 3 * (bottom - y) && width >= 320 {
             let lines = narrow
                 .entry(x)
@@ -969,7 +978,10 @@ fn text_overlaps(commands: &[Command], width: u32, height: u32) -> bool {
         }
         seen.push((x, y, right, bottom));
     }
-    false
+    width >= 320
+        && columns
+            .values()
+            .any(|(left, right, lines)| lines.len() >= 8 && (right - left) * 3 < i64::from(width))
 }
 
 /// The fallback decision on a census alone, so the app can ask before it
@@ -1432,15 +1444,37 @@ mod tests {
 
     #[test]
     fn overlapping_menu_text_is_distinct_from_adjacent_lines() {
-        let check = |y| text_overlaps(&[glyph_line(6, 15), glyph_line(y, 12)], 536, 524);
+        let check = |y| text_needs_reflow(&[glyph_line(6, 15), glyph_line(y, 12)], 536, 524);
         assert!(check(10));
         assert!(!check(20));
         assert!(!check(600));
-        assert!(!text_overlaps(
+        assert!(!text_needs_reflow(
             &[glyph_line(-30, 15), glyph_line(-30, 12)],
             536,
             524
         ));
+    }
+
+    #[test]
+    fn narrow_paragraphs_reflow_but_separate_labels_do_not() {
+        let lines = |same_node| {
+            (0..10)
+                .map(|line| {
+                    let mut run = glyph_line(line * 20, 14);
+                    if let Command::GlyphRun { source, .. } = &mut run {
+                        source.node = Some(if same_node {
+                            0
+                        } else {
+                            usize::try_from(line).unwrap()
+                        });
+                    }
+                    run
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(text_needs_reflow(&lines(true), 536, 524));
+        assert!(!text_needs_reflow(&lines(false), 536, 524));
+        assert!(!text_needs_reflow(&lines(true), 536, 100));
     }
 
     #[test]

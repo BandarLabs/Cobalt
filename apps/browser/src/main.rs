@@ -61,6 +61,9 @@ const SAMPLES: &str = "https://samples.browse.invalid/";
 /// in a release build on a desktop and will be several times that on the
 /// reader, so two keeps a tap from waiting long behind a step.
 const PAGES_PER_STEP: usize = 2;
+// Limit speculative layout on long threads. A turn still makes its destination
+// and the next page synchronously, even when the total is unknown.
+const PAGES_AHEAD: usize = 32;
 
 /// Page view lays out the entire document before the first paint. Larger
 /// pages start in Reader and can still be switched to Page view manually.
@@ -785,7 +788,7 @@ impl Browser {
                 .is_some_and(|loaded| loaded.note.is_none())
         {
             if let Some(loaded) = self.loaded.as_mut() {
-                if forms::forms(&loaded.document.blocks).is_empty() {
+                if can_start_painted(&loaded.document) {
                     loaded.paint_requested = true;
                     loaded.painted = loaded.page_source.as_deref().and_then(|source| {
                         page_mode::PageMode::build(source, &loaded.title, &metrics)
@@ -797,7 +800,7 @@ impl Browser {
         if let Some((zoom, top)) = self.scroll_places.get(&url.to_string()).copied() {
             if url.fragment().is_none() {
                 if let Some(loaded) = self.loaded.as_mut() {
-                    if loaded.note.is_none() && forms::forms(&loaded.document.blocks).is_empty() {
+                    if loaded.note.is_none() && can_start_painted(&loaded.document) {
                         loaded.paint_requested = true;
                         loaded.style_scroll = Some(top);
                         self.zoom = zoom;
@@ -1075,22 +1078,20 @@ impl Browser {
         {}
     }
 
-    /// Carries on paginating in the background until the page count is known.
-    ///
-    /// Every page is a layout pass for each candidate break, and a long
-    /// article is dozens of pages: doing them all before the first screen
-    /// kept a reader on "Loading" for seconds after the page had arrived.
-    /// So the first screens are made at once and the rest a few at a time,
-    /// between naps that let a tap or a page turn in first.
+    fn needs_more_pages(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|loaded| {
+            loaded.painted.is_none()
+                && !loaded.paginator.done()
+                && loaded.paginator.pages().len() < loaded.page.saturating_add(PAGES_AHEAD)
+        })
+    }
+
+    /// Yield to input between batches and stop once the lookahead is full.
     fn keep_paging(&mut self, context: &mut Context) {
         if let Some(task) = self.pager.take() {
             context.cancel(task);
         }
-        if self
-            .loaded
-            .as_ref()
-            .is_some_and(|loaded| !loaded.paginator.done())
-        {
+        if self.needs_more_pages() {
             self.pager = context.spawn(Task::Sleep { seconds: 0 });
         }
     }
@@ -1098,6 +1099,9 @@ impl Browser {
     /// One background step: a few more pages, then either another nap or,
     /// once the last page exists, a repaint so the count appears.
     fn page_on(&mut self, context: &mut Context) {
+        if !self.needs_more_pages() {
+            return;
+        }
         let made = self
             .loaded
             .as_ref()
@@ -1111,7 +1115,7 @@ impl Browser {
             if matches!(self.view, View::Page) && !self.address.is_open() {
                 self.show(context);
             }
-        } else {
+        } else if self.needs_more_pages() {
             self.pager = context.spawn(Task::Sleep { seconds: 0 });
         }
     }
@@ -1231,9 +1235,6 @@ impl Browser {
             }
         }
         self.make_pages(context, page);
-        if self.pager.is_none() {
-            self.keep_paging(context);
-        }
         if let Some(loaded) = self.loaded.as_mut() {
             let last = loaded.paginator.pages().len().saturating_sub(1);
             loaded.page = page.min(last);
@@ -1246,6 +1247,9 @@ impl Browser {
                     .map(|place| place.saturating_sub(loaded.lead));
                 self.history.set_position(loaded.page, place);
             }
+        }
+        if self.pager.is_none() {
+            self.keep_paging(context);
         }
         if fetch_native {
             self.fetch_pictures(context);
@@ -3397,6 +3401,20 @@ mod image_tests;
 #[cfg(test)]
 mod sheet_supply_tests;
 
+// A single search box on a link index is still editable through More → Forms.
+// Keep pages with other controls in Reader so they can be filled in directly.
+fn can_start_painted(document: &Document) -> bool {
+    let forms = forms::forms(&document.blocks);
+    match forms.as_slice() {
+        [] => true,
+        [form] if document.links.len() >= 8 && form.method == kobo_web_document::Method::Get => {
+            matches!(form.fields.as_slice(), [Field::Text { name, search, readonly: false, .. }]
+                if *search || name == "q" || name == "search")
+        }
+        _ => false,
+    }
+}
+
 fn is_loading_placeholder(pieces: &[Piece]) -> bool {
     let [Piece::Prose(runs)] = pieces else {
         return false;
@@ -3429,7 +3447,18 @@ fn paginator_for(document: &Document, note: Option<&str>) -> (Paginator, usize) 
             *at += 1;
         }
     }
-    (Paginator::new(pieces, anchors), lead)
+    // Keep a long navigation menu on the preceding screen. Merely opening
+    // the page containing the main anchor can leave one line of the article
+    // at the bottom of a screen full of unrelated links.
+    let main = document
+        .main
+        .as_ref()
+        .and_then(|name| anchors.iter().find(|(id, _)| id == name).map(|(_, at)| *at));
+    let mut paginator = Paginator::new(pieces, anchors);
+    if let Some(at) = main.filter(|&at| lead == 0 && at >= 2) {
+        paginator.break_before_place(at);
+    }
+    (paginator, lead)
 }
 
 /// The address text with a caret after it.
