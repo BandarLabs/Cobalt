@@ -68,6 +68,7 @@ members = [
     "apps/arxiv",
     "apps/backgammon",
     "apps/birds",
+    "apps/browser",
     "apps/calibre-web",
     "apps/crossword",
     "apps/draft",

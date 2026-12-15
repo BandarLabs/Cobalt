@@ -1068,6 +1068,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "kobo-browser"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "kobo-bookview",
+ "kobo-browser-core",
+ "kobo-image",
+ "kobo-json",
+ "kobo-net",
+ "kobo-profile",
+ "kobo-read",
+ "kobo-sdk",
+ "kobo-text",
+ "kobo-ui",
+ "kobo-web-document",
+ "kobo-web-layout",
+ "roxmltree",
+ "rustls",
+ "svgtypes",
+ "tiny-skia",
+]
+
+[[package]]
 name = "kobo-browser-core"
 version = "0.1.0"
 dependencies = [
