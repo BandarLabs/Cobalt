@@ -1200,6 +1200,7 @@ impl Feeds {
         }
         let memory = self.progress.memory(&page.id);
         if self.reader.open_html(context, cut, &page.link, memory) {
+            self.reader.set_web_source(&page.link);
             self.keep_position(context);
         } else {
             self.open_from_feed(context);
@@ -2008,6 +2009,7 @@ impl Feeds {
             self.illustrations.open(context, &mut self.reader, &origin);
             self.illustrated_feed = self.open_feed_url().map(str::to_owned);
         }
+        self.reader.set_web_source(&item.link);
         self.keep_position(context);
     }
 
@@ -5049,6 +5051,31 @@ mod tests {
         runner.action(kobo_sdk::ActionId::BACK);
         assert_eq!(runner.app_mut().view, View::Items);
         assert_eq!(runner.app_mut().matching_items(), vec![0, 1]);
+    }
+
+    #[test]
+    fn a_relative_link_in_a_feed_opens_in_browse() {
+        let mut runner = AppRunner::new(Feeds {
+            loaded: true,
+            view: View::Items,
+            open: Some(0),
+            subscriptions: following(),
+            items: vec![super::feed::Item {
+                title: "The night sky".into(),
+                link: "https://example.com/story/".into(),
+                html: r#"<p>See the <a href="../sky#west">sky chart</a>.</p>"#.to_owned()
+                    + &format!("<p>{}</p>", "It was a long watch. ".repeat(60)),
+                body: "It was a long watch. ".repeat(60),
+                ..super::feed::Item::default()
+            }],
+            ..Feeds::default()
+        });
+        runner.action(action_id("item-0"));
+        let url = "https://example.com/sky#west";
+        assert_eq!(
+            runner.action(action_id(url)),
+            vec![kobo_sdk::Command::Launch(url.into())]
+        );
     }
 
     #[test]

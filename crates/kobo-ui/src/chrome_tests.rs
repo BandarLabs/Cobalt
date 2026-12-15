@@ -487,3 +487,52 @@ fn a_browser_transport_bar_draws_marks_in_equal_slots_that_span_the_panel() {
         );
     }
 }
+
+#[test]
+fn browser_address_replaces_the_title_and_stays_tappable_above_content() {
+    for (name, metrics) in PANELS {
+        let field = Node::Field {
+            id: NodeId(2),
+            action: ActionId(3),
+            kind: FieldKind::Address,
+            value: "https://example.org/".repeat(30),
+            placeholder: "Search or enter address".into(),
+            label: None,
+            hint: None,
+            clear: None,
+            error: None,
+        };
+        let mut nav = NavBar::new(NodeId(4), destinations(1), None);
+        nav.style = BarStyle::BrowserCompact;
+        let mut screen = Screen::new(1, vec![field])
+            .with_top_bar(
+                TopBar::new(NodeId(5), "Browse")
+                    .with_action(BarAction::new(ActionId(6), "Reload").with_glyph(Glyph::Refresh)),
+            )
+            .with_nav_bar(nav);
+        let chrome = Chrome::measuring(true);
+        let layout = screen.layout_with(&metrics, &chrome);
+        let rect = layout.rect_of_action(ActionId(3)).expect("address");
+        assert!(rect.y + rect.height <= layout.content.y, "{name}");
+        assert_eq!(
+            layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            Some(ActionId(3))
+        );
+        assert!(!kinds(&layout).contains(&LayoutKind::TopBarTitle));
+        assert_eq!(layout.flow_height, 0);
+        assert!(
+            !screen
+                .diagnostics(&metrics, &chrome)
+                .issues
+                .iter()
+                .any(|issue| issue.node == Some(NodeId(2))),
+            "{name}"
+        );
+        if let Node::Field { kind, .. } = &mut screen.nodes[0] {
+            *kind = FieldKind::Secret;
+        }
+        let regular = screen.layout_with(&metrics, &chrome);
+        assert!(regular.address_bar.is_none());
+        assert!(kinds(&regular).contains(&LayoutKind::TopBarTitle));
+    }
+}

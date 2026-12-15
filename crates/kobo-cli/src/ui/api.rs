@@ -2087,31 +2087,36 @@ fn send_waiting(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
 /// The dictionaries on a mounted reader and how much of what the reader
 /// loads they take, as a front end lists them.
 fn dictionaries_json(reader: &setup::Mounted) -> Result<Value, Response> {
-    let shelved = crate::dict::on_volume(&reader.volume).map_err(|why| failed(&why))?;
-    Ok(json!({
-        "dictionaries": shelved
-            .iter()
-            .map(|shelf| json!({
-                "name": shelf.name,
-                "language": shelf.language,
-                "files": shelf.files,
-                "bytes": shelf.bytes,
-                "unloaded": shelf.unloaded,
-            }))
-            .collect::<Vec<_>>(),
-        "files": shelved.iter().map(|shelf| shelf.files).sum::<usize>(),
-        "bytes": shelved.iter().map(|shelf| shelf.bytes).sum::<u64>(),
-        "most_files": kobo_dict::MAX_DICTIONARIES,
-        "most_bytes": kobo_dict::MAX_TOTAL_BYTES,
-    }))
+    crate::dict::on_volume(&reader.volume)
+        .map(|shelved| crate::dict::shelved_json(&shelved))
+        .map_err(|why| failed(&why))
 }
 
-/// `GET /api/dictionaries`: the dictionaries on a reader on the cable, as
-/// `kobo dict list --volume` reads them. It asks nothing of Cobalt, which
-/// is not running on a reader that is mounted, only of the card.
+/// The same for a saved reader that is running Cobalt, on Wi-Fi or on the
+/// cable link: `kobo dict list --json --reader NAME`, which asks the reader.
+///
+/// A mounted reader is read from its card because its Cobalt is not running
+/// to be asked. This is the other half, so the dictionaries of a reader are
+/// in the window whichever way it is connected. The name has to be one the
+/// store holds before it is put on a command line.
+fn dictionaries_of_saved(shared: &Shared, name: &str) -> Result<Value, Response> {
+    let line = ["dict", "list", "--json", "--reader", name].map(str::to_owned);
+    companions::run_json(&shared.machine.program, &line)
+}
+
+/// `GET /api/dictionaries`: the dictionaries on a reader. With `volume`, a
+/// reader on the cable, as `kobo dict list --volume` reads them from the
+/// card. With `reader`, a saved reader that is running Cobalt, as `kobo dict
+/// list --reader` asks it.
 fn dictionaries(shared: &Arc<Shared>, request: &mut Request<'_>) -> Response {
-    let volume = request.head.query("volume");
-    match named_reader(shared, volume.as_deref()).and_then(|reader| dictionaries_json(&reader)) {
+    let listed = if let Some(named) = request.head.query("reader") {
+        wifi_reader(&shared.machine, Some(&named), true)
+            .and_then(|name| dictionaries_of_saved(shared, &name))
+    } else {
+        let volume = request.head.query("volume");
+        named_reader(shared, volume.as_deref()).and_then(|reader| dictionaries_json(&reader))
+    };
+    match listed {
         Ok(answer) => Response::ok(&answer),
         Err(refusal) => refusal,
     }
@@ -2164,13 +2169,23 @@ fn install_dictionary(shared: &Arc<Shared>, request: &mut Request<'_>) -> Respon
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
-    let reader = match named_reader(shared, text(&body, "volume")) {
-        Ok(reader) => reader,
-        Err(refusal) => return refusal,
+    // A saved reader that is running Cobalt, or one mounted on the cable.
+    let (place, volume) = if let Some(named) = text(&body, "reader") {
+        match wifi_reader(&shared.machine, Some(named), false) {
+            Ok(name) => (["--reader".to_owned(), name], None),
+            Err(refusal) => return refusal,
+        }
+    } else {
+        let reader = match named_reader(shared, text(&body, "volume")) {
+            Ok(reader) => reader,
+            Err(refusal) => return refusal,
+        };
+        if let Err(refusal) = card_takes_writes(shared, &reader) {
+            return refusal;
+        }
+        let path = reader.volume.to_string_lossy().into_owned();
+        (["--volume".to_owned(), path], Some(reader.volume))
     };
-    if let Err(refusal) = card_takes_writes(shared, &reader) {
-        return refusal;
-    }
     if let Some(title) = shared.jobs.busy(Kind::Reader) {
         return busy(&title);
     }
@@ -2179,18 +2194,14 @@ fn install_dictionary(shared: &Arc<Shared>, request: &mut Request<'_>) -> Respon
         Err(refusal) => return refusal,
     };
     let folder = upload.folder.clone();
+    let mut line = vec!["dict".to_owned(), "install".to_owned(), upload.name];
+    line.extend(place);
     start_command(
         shared,
         Kind::Reader,
         "Installing a dictionary",
-        Some(&reader.volume),
-        vec![
-            "dict".to_owned(),
-            "install".to_owned(),
-            upload.name,
-            "--volume".to_owned(),
-            reader.volume.to_string_lossy().into_owned(),
-        ],
+        volume.as_deref(),
+        line,
         Some(upload.folder),
         move || {
             let _ = fs::remove_dir_all(folder);
@@ -2208,6 +2219,9 @@ fn remove_dictionary(shared: &Arc<Shared>, request: &mut Request<'_>) -> Respons
         Ok(body) => body,
         Err(refusal) => return refusal,
     };
+    if let Some(named) = text(&body, "reader") {
+        return remove_dictionary_of_saved(shared, named, text(&body, "name"));
+    }
     let reader = match named_reader(shared, text(&body, "volume")) {
         Ok(reader) => reader,
         Err(refusal) => return refusal,
@@ -2223,12 +2237,7 @@ fn remove_dictionary(shared: &Arc<Shared>, request: &mut Request<'_>) -> Respons
         .and_then(|name| listed.iter().find(|shelf| shelf.name == name))
         .filter(|shelf| !shelf.name.starts_with('-'))
     else {
-        return Response::refusal(
-            404,
-            "Not Found",
-            "not_found",
-            "No dictionary by that name is on this reader.",
-        );
+        return no_such_dictionary();
     };
     let output = std::process::Command::new(&shared.machine.program)
         .args(["dict", "remove", &shelf.name, "--volume"])
@@ -2249,6 +2258,55 @@ fn remove_dictionary(shared: &Arc<Shared>, request: &mut Request<'_>) -> Respons
             console::display(String::from_utf8_lossy(&output.stderr).trim())
         )),
         Err(error) => failed(&format!("Could not run the kobo command: {error}")),
+    }
+}
+
+fn no_such_dictionary() -> Response {
+    Response::refusal(
+        404,
+        "Not Found",
+        "not_found",
+        "No dictionary by that name is on this reader.",
+    )
+}
+
+/// [`remove_dictionary`] for a saved reader that is running Cobalt.
+///
+/// The same rule about the name holds: it has to be one the reader's own
+/// listing gives, asked for here before anything is removed, so the word
+/// after `remove` on the command line is never the page's.
+fn remove_dictionary_of_saved(shared: &Arc<Shared>, named: &str, wanted: Option<&str>) -> Response {
+    let name = match wifi_reader(&shared.machine, Some(named), false) {
+        Ok(name) => name,
+        Err(refusal) => return refusal,
+    };
+    if let Err(refusal) = reader_is_free(shared) {
+        return refusal;
+    }
+    let listed = match dictionaries_of_saved(shared, &name) {
+        Ok(listed) => listed,
+        Err(refusal) => return refusal,
+    };
+    let Some(shelf) = wanted
+        .filter(|wanted| !wanted.starts_with('-'))
+        .filter(|wanted| {
+            listed["dictionaries"]
+                .as_array()
+                .is_some_and(|shelves| shelves.iter().any(|shelf| shelf["name"] == **wanted))
+        })
+    else {
+        return no_such_dictionary();
+    };
+    let line = ["dict", "remove", shelf, "--reader", &name].map(str::to_owned);
+    if let Err(refusal) = companions::run_change(&shared.machine.program, &line) {
+        return refusal;
+    }
+    match dictionaries_of_saved(shared, &name) {
+        Ok(mut answer) => {
+            answer["removed"] = json!(shelf);
+            Response::ok(&answer)
+        }
+        Err(refusal) => refusal,
     }
 }
 

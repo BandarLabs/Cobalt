@@ -978,6 +978,26 @@ impl DisplayMetrics {
         }
     }
 
+    /// Can a navigation row show every label with its normal padding,
+    /// without shrinking any touch target below seven millimetres?
+    #[must_use]
+    pub fn nav_labels_fit(&self, labels: &[&str]) -> bool {
+        if labels.len() > self.max_nav_destinations() {
+            return false;
+        }
+        with_text_scale(self.text_scale, || {
+            let padding = 2 * self.space(Space::Small);
+            let mut remaining = self.width;
+            for label in labels {
+                let width = measure_text(label, FontSize::Caption)
+                    .0
+                    .saturating_add(padding);
+                remaining = remaining.saturating_sub(width.max(self.touch_target_minimum()));
+            }
+            remaining >= 0
+        })
+    }
+
     /// The spacing scale in pixels. The base step is one millimetre.
     #[must_use]
     pub const fn space(&self, space: Space) -> i32 {
@@ -1394,6 +1414,21 @@ impl Status {
         }
         self
     }
+
+    /// Adds the developer mark while the reader can be driven from a
+    /// computer.
+    ///
+    /// Inside every other mark, for the reason the tailnet mark is inside
+    /// the radio: it says something only its owner switched on. It is on
+    /// every screen while that is so, because a reader that will take taps
+    /// from somewhere else should never look like one that will not.
+    #[must_use]
+    pub fn with_developer(mut self, on: bool) -> Self {
+        if on {
+            self.marks.push(StatusMark::Developer);
+        }
+        self
+    }
 }
 
 /// One mark in the status band.
@@ -1424,6 +1459,10 @@ pub enum StatusMark {
     /// app wears on the launcher, so the mark and the switch that put it
     /// there are recognisably the same thing.
     Tailnet,
+    /// Developer mode is on, so a computer signed in to the reader can tap
+    /// it and read its screen. Drawn as the prompt the terminal wears on
+    /// the launcher, which is where such a computer is sitting.
+    Developer,
 }
 
 impl StatusMark {
@@ -1439,7 +1478,7 @@ impl StatusMark {
                     + metrics.space(Space::Tight)
                     + figures_width("100%", FontSize::Caption, Face::Text)
             }
-            Self::Signal(_) | Self::Bluetooth | Self::Tailnet => mark,
+            Self::Signal(_) | Self::Bluetooth | Self::Tailnet | Self::Developer => mark,
         }
     }
 }
@@ -2105,6 +2144,9 @@ impl NavBar {
 )]
 pub struct Screen {
     pub id: u32,
+    /// Local SDK action metadata. Only the tapped URL leaves the process,
+    /// in a launch request. Screen frames contain just the action IDs.
+    pub web_links: Vec<(ActionId, String)>,
     /// Optional fixed top bar. Structurally outside the node list so a screen
     /// cannot carry two of them, bury one inside a card, or place one halfway
     /// down the page.
@@ -2361,6 +2403,7 @@ impl Screen {
     pub fn new(id: u32, nodes: Vec<Node>) -> Self {
         Self {
             id,
+            web_links: Vec::new(),
             top_bar: None,
             auto_hide_top_bar: false,
             nodes,
@@ -2613,7 +2656,12 @@ impl Screen {
         // the whole panel lost its last lines under the foot.
         let bar_over_content = self.auto_hide_top_bar && band == 0;
         if let Some(top_bar) = self.top_bar.as_ref().filter(|_| !bar_over_content) {
-            cursor = layout_top_bar(top_bar, chrome, metrics, band, &mut layout);
+            let address = self
+                .nav_bar
+                .as_ref()
+                .filter(|bar| bar.style == BarStyle::BrowserCompact)
+                .and_then(|_| self.nodes.first());
+            cursor = layout_top_bar(top_bar, chrome, metrics, band, address, &mut layout);
             cursor = cursor.saturating_add(metrics.below_top_bar(prose));
         }
         let content_top = cursor;
@@ -2675,7 +2723,8 @@ impl Screen {
         // same place rather than wherever each block's longest label ended.
         let shared_facts = SharedFactLabel::enter(shared_fact_label(&self.nodes));
         let mut placed: Vec<PlacedFlowNode> = Vec::new();
-        for (position, node) in self.nodes.iter().enumerate() {
+        let first = usize::from(layout.address_bar.is_some());
+        for (position, node) in self.nodes.iter().enumerate().skip(first) {
             if layout.nodes.len() >= MAX_LAYOUT_NODES || cursor >= content_bottom {
                 if self.nodes[position..]
                     .iter()
@@ -2685,7 +2734,7 @@ impl Screen {
                 }
                 break;
             }
-            let previous = position.checked_sub(1).map(|before| &self.nodes[before]);
+            let previous = (position > first).then(|| &self.nodes[position - 1]);
             cursor = cursor.saturating_add(space_before(previous, node, metrics, prose));
             // A splash centres itself in the band it is handed, and the band
             // it is handed is everything that is left. That is right when it
@@ -2774,7 +2823,7 @@ impl Screen {
 
         if let Some(top_bar) = self.top_bar.as_ref().filter(|_| bar_over_content) {
             // Last, so it is drawn over the page and a tap on it is the bar's.
-            layout_top_bar(top_bar, chrome, metrics, band, &mut layout);
+            layout_top_bar(top_bar, chrome, metrics, band, None, &mut layout);
         }
         if let Some(nav_bar) = &self.nav_bar {
             layout_nav_bar(nav_bar, metrics, &mut layout);
@@ -2855,12 +2904,14 @@ impl Screen {
             if !is_enabled_interactive(node.kind) {
                 return true;
             }
-            let bounds =
-                if interaction_uses_panel_bounds(node.kind) || pinned_bottom == Some(node.id) {
-                    panel
-                } else {
-                    content_bounds
-                };
+            let bounds = if interaction_uses_panel_bounds(node.kind)
+                || pinned_bottom == Some(node.id)
+                || layout.address_bar == Some(node.id)
+            {
+                panel
+            } else {
+                content_bounds
+            };
             rect_is_inside(node.rect, bounds)
         });
         // Last, so it is on top of everything -- including the bars, which a
@@ -3574,11 +3625,74 @@ const fn bar_mark_hang(control: i32) -> BarHang {
     }
 }
 
+// Only an explicitly declared, standalone address field can occupy the title.
+// On narrow screens or at large type sizes keep the ordinary full-width field.
+fn layout_address_bar(
+    field: &Node,
+    slot: Rect,
+    metrics: &DisplayMetrics,
+    layout: &mut Layout,
+) -> bool {
+    let Node::Field {
+        id,
+        action,
+        value,
+        placeholder,
+        kind: FieldKind::Address,
+        label: None,
+        hint: None,
+        error: None,
+        clear: None,
+    } = field
+    else {
+        return false;
+    };
+    let height = metrics
+        .touch_target_minimum()
+        .max(FontSize::Body.line_height());
+    let inset = metrics.space(Space::Small);
+    let width = slot.width - height - inset;
+    if height > slot.height || width < 2 * height {
+        return false;
+    }
+    let rect = Rect {
+        y: slot.y + (slot.height - height) / 2,
+        height,
+        ..slot
+    };
+    layout.address_bar = Some(*id);
+    layout.nodes.push(LayoutNode {
+        id: *id,
+        rect,
+        kind: LayoutKind::Field(*action, false),
+        text_lines: Vec::new(),
+    });
+    let empty = value.is_empty();
+    let line = FontSize::Body.line_height();
+    layout.nodes.push(LayoutNode {
+        id: *id,
+        rect: Rect {
+            x: rect.x + height,
+            y: rect.y + (height - line) / 2,
+            width,
+            height: line,
+        },
+        kind: LayoutKind::FieldValue(empty),
+        text_lines: vec![one_line(
+            if empty { placeholder } else { value },
+            width,
+            FontSize::Body,
+        )],
+    });
+    true
+}
+
 fn layout_top_bar(
     top_bar: &TopBar,
     chrome: &Chrome,
     metrics: &DisplayMetrics,
     top: i32,
+    address: Option<&Node>,
     layout: &mut Layout,
 ) -> i32 {
     let margin = metrics.screen_margin();
@@ -3690,25 +3804,33 @@ fn layout_top_bar(
         title_width = title_width.saturating_sub(taken);
     }
 
-    layout.nodes.push(LayoutNode {
-        id: top_bar.id,
-        rect: Rect {
-            x: title_x,
-            y: top + (height - BAR_TITLE.line_height()) / 2,
-            width: max(0, title_width),
-            height: BAR_TITLE.line_height(),
-        },
-        kind: LayoutKind::TopBarTitle,
-        // One line only. A title that wraps is a title that is too long, and
-        // growing the bar to fit it would move every screen's content.
-        //
-        // Ellipsised rather than simply cut. Keeping the first wrapped line
-        // and dropping the rest silently reads as the whole title: a Hacker
-        // News thread titled "US citizen charged after GrapheneOS phone wipes
-        // during airport search" appeared on the panel as "US citizen charged
-        // after", which is a different and much worse sentence.
-        text_lines: vec![one_line(&top_bar.title, title_width, BAR_TITLE)],
-    });
+    let slot = Rect {
+        x: title_x,
+        y: top,
+        width: title_width,
+        height,
+    };
+    if !address.is_some_and(|field| layout_address_bar(field, slot, metrics, layout)) {
+        layout.nodes.push(LayoutNode {
+            id: top_bar.id,
+            rect: Rect {
+                x: title_x,
+                y: top + (height - BAR_TITLE.line_height()) / 2,
+                width: max(0, title_width),
+                height: BAR_TITLE.line_height(),
+            },
+            kind: LayoutKind::TopBarTitle,
+            // One line only. A title that wraps is a title that is too long, and
+            // growing the bar to fit it would move every screen's content.
+            //
+            // Ellipsised rather than simply cut. Keeping the first wrapped line
+            // and dropping the rest silently reads as the whole title: a Hacker
+            // News thread titled "US citizen charged after GrapheneOS phone wipes
+            // during airport search" appeared on the panel as "US citizen charged
+            // after", which is a different and much worse sentence.
+            text_lines: vec![one_line(&top_bar.title, title_width, BAR_TITLE)],
+        });
+    }
 
     layout.nodes.push(LayoutNode {
         id: top_bar.id,
@@ -6694,6 +6816,8 @@ pub struct LayoutNode {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Layout {
+    /// The leading address field, when the browser placed it in the title slot.
+    pub address_bar: Option<NodeId>,
     pub nodes: Vec<LayoutNode>,
     /// The screen's authored runs, by node id. Empty for a screen that
     /// carries none, which is every screen built before the map existed.
@@ -16957,7 +17081,8 @@ fn validate_content_bounds(
         // A picture that is the page is outside the content box on purpose,
         // so it answers to the panel instead. Off the panel is still off the
         // panel, which is the thing this check exists to catch.
-        let allowed = if matches!(node, Node::Picture { bleed: true, .. }) {
+        let pinned = layout.address_bar == Some(id);
+        let allowed = if pinned || matches!(node, Node::Picture { bleed: true, .. }) {
             panel
         } else {
             layout.content
@@ -16972,7 +17097,8 @@ fn validate_content_bounds(
             .map(|laid_out| laid_out.rect)
             .collect::<Vec<_>>();
         let offscreen_interactive = laid_out.iter().find(|laid_out| {
-            is_enabled_interactive(laid_out.kind) && !rect_is_inside(laid_out.rect, layout.content)
+            is_enabled_interactive(laid_out.kind)
+                && !rect_is_inside(laid_out.rect, if pinned { panel } else { layout.content })
         });
         let expected_interactions = node_enabled_interaction_count(node);
         let visible_interactions = laid_out
@@ -16987,9 +17113,10 @@ fn validate_content_bounds(
             && !matches!(node, Node::Flex { .. });
         let completely_hidden = expects_rect
             && (rects.is_empty()
-                || rects
-                    .iter()
-                    .all(|rect| rect.intersection(layout.content).is_none()));
+                || rects.iter().all(|rect| {
+                    rect.intersection(if pinned { panel } else { layout.content })
+                        .is_none()
+                }));
         if completely_hidden {
             hidden.push(id);
             if expected_interactions > 0 {
@@ -18215,7 +18342,24 @@ fn paint_layout(
             // as a button that has already been pressed.
             // Rounded like the buttons and chips beside it.
             LayoutKind::Field(_, error) => {
-                let radius = metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM);
+                let radius = if layout.address_bar == Some(node.id) {
+                    let side = node.rect.height / 2;
+                    let inset = (node.rect.height - side) / 2;
+                    draw_glyph_icon(
+                        surface,
+                        Glyph::Search,
+                        Rect {
+                            x: node.rect.x + inset,
+                            y: node.rect.y + inset,
+                            width: side,
+                            height: side,
+                        },
+                        clip,
+                    );
+                    node.rect.height / 2
+                } else {
+                    metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM)
+                };
                 if error {
                     fill_rounded_clipped(surface, node.rect, radius, palette.field_error(), clip);
                 }
@@ -21178,6 +21322,15 @@ fn draw_status_mark(
         }
         StatusMark::Tailnet => {
             blit_vector_crisp(surface, &vector::shapes(Glyph::Globe), size, square, clip);
+        }
+        StatusMark::Developer => {
+            blit_vector_crisp(
+                surface,
+                &vector::shapes(Glyph::Terminal),
+                size,
+                square,
+                clip,
+            );
         }
         // Nothing at all when it could not be read; the room stays reserved.
         StatusMark::Battery {

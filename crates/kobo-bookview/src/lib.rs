@@ -474,6 +474,13 @@ impl BookView {
         true
     }
 
+    /// Identify the public page separately from the server used to fetch pictures.
+    pub fn set_web_source(&mut self, url: &str) {
+        if let Some(reader) = self.reader_mut() {
+            reader.set_web_source(url);
+        }
+    }
+
     /// Opens a web page fetched from a link, cut to the article in it.
     ///
     /// For a page somebody else's site serves, where the article is a minority
@@ -488,7 +495,11 @@ impl BookView {
         origin: &str,
         memory: Memory,
     ) -> bool {
-        self.open_html(context, &kobo_doc::web::main_content(html), origin, memory)
+        let opened = self.open_html(context, &kobo_doc::web::main_content(html), origin, memory);
+        if opened {
+            self.set_web_source(origin);
+        }
+        opened
     }
 
     /// Opens an article kept on the device, with the pictures kept beside it.
@@ -514,6 +525,7 @@ impl BookView {
             self.provide_picture(&name, bytes);
         }
         self.settle_pictures(context);
+        self.set_web_source(&kept.origin);
         self.origin = Some(kept.origin);
         self.wanted = self.missing_pictures().into_iter().collect();
         self.fetch_next(context);

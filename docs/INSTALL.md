@@ -48,6 +48,12 @@ Options:
 - `--no-setup` installs the command without looking for a Kobo. Run
   `kobo setup` later.
 
+On a Mac the script also puts Cobalt.app in Applications and opens it when it
+finishes. The window finds the Kobo, shows what installing changes and asks
+before writing, so the next step happens there. To set the Kobo up in the
+terminal instead, run `kobo setup`. A scripted install, and a Mac with no
+screen, are set up in the terminal as on Linux.
+
 ### 2. Connect the Kobo
 
 1. Plug the Kobo into your computer.
@@ -56,8 +62,8 @@ Options:
 3. Wait for a drive called **KOBOeReader** to appear. This is the Kobo's book
    storage, and the only place Cobalt writes to.
 
-The installer shows the model, firmware and what it will change, and asks
-before writing. It does not show the full serial number. With more than one
+The installer, or the window on a Mac, shows the model, firmware and what it
+will change, and asks before writing. It does not show the full serial number. With more than one
 Kobo connected it will not guess: it lists them, and you name one with
 `kobo setup --volume PATH`.
 

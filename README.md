@@ -53,6 +53,9 @@ Or, on macOS or Linux:
 curl -fsSL https://bandarlabs.github.io/Cobalt/install.sh | sh
 ```
 
+On a Mac this opens the Cobalt window when it finishes, and the window sets
+the reader up. On Linux the terminal does.
+
 Then restart the reader, wait a minute, and open **Cobalt** from the Kobo menu.
 If you already use NickelMenu, Cobalt is added to it and your other entries
 are kept.

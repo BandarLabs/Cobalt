@@ -373,6 +373,7 @@ fn native_power_delivery_pauses_tasks_and_resumes_each_host_once() {
         used: std::time::Instant::now(),
         typing: None,
         asking_awake: None,
+        asking_sender: None,
         listening: false,
         watching_hold: false,
         label: None,
@@ -525,6 +526,7 @@ fn hosted_peer(protocol: u8) -> (super::Hosted, kobo_protocol::channel::Stream, 
         used: std::time::Instant::now(),
         typing: None,
         asking_awake: None,
+        asking_sender: None,
         listening: false,
         watching_hold: false,
         label: None,
@@ -768,7 +770,18 @@ fn a_greeted_protocol_13_app_survives_the_first_runtime_frame() {
         width: 1072,
         height: 1448,
     };
-    let (stream, name, version) = super::greet(&listener, panel, "todo").expect("greet");
+    // The greeting stops waiting once its application has ended, so the one
+    // standing in here has to outlive it.
+    let mut running = super::ApplicationChild::ordinary(
+        std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a stand-in process"),
+    );
+    let greeting = super::greet(&listener, &mut running, panel, "todo");
+    let _ignored = running.process.kill();
+    let _ignored = running.process.wait();
+    let (stream, name, version) = greeting.expect("greet");
     assert_eq!(name, "todo");
     assert_eq!(version, kobo_protocol::SELECTED_GRID_VERSION);
     let (mut hosted, _unused, root) = hosted_peer(version);

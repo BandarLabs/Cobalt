@@ -25,7 +25,7 @@
 //!
 //! This is a host crate. Nothing that runs on the reader depends on it.
 
-pub mod address;
+pub use kobo_doc::address;
 pub mod body;
 pub mod book;
 pub mod extract;

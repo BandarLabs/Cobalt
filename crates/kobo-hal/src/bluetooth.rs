@@ -451,6 +451,11 @@ impl Bluetooth {
         if !valid_address(address) {
             return DeviceResult::Failed(DeviceError::InvalidInput);
         }
+        // The radio cannot look for devices and talk to one at once. A scan
+        // is normally ended by the read that follows it, but an application
+        // that scans and then pairs without reading leaves it running under
+        // the pairing.
+        self.settle_scan();
         match &self.backend {
             Backend::Dbus { mtk, .. } => {
                 if *mtk {
@@ -482,6 +487,10 @@ impl Bluetooth {
 
     #[must_use]
     pub fn connect(&self, address: &str) -> DeviceResult {
+        if valid_address(address) {
+            // For the reason [`Bluetooth::pair`] gives.
+            self.settle_scan();
+        }
         self.device_action(address, "org.bluez.Device1.Connect", "connect")
     }
 
@@ -626,11 +635,18 @@ impl Bluetooth {
     }
 
     fn managed_devices(&self) -> Result<Vec<BluetoothDevice>, DeviceError> {
-        self.dbus_call(
-            MANAGER,
-            &["org.freedesktop.DBus.ObjectManager.GetManagedObjects"],
-        )
-        .map(|output| parse_managed_devices(&output))
+        let Backend::Dbus { tool, bus, .. } = &self.backend else {
+            return Err(DeviceError::Backend);
+        };
+        let mut command = Command::new(tool);
+        command
+            .args(["--system", "--print-reply", "--type=method_call"])
+            .arg(format!("--dest={bus}"))
+            .arg(MANAGER)
+            .arg("org.freedesktop.DBus.ObjectManager.GetManagedObjects");
+        run_output(command, COMMAND_TIMEOUT)
+            .and_then(|output| listing_text(&output))
+            .map(|output| parse_managed_devices(&output))
     }
 
     fn ctl(&self, arguments: &[&str]) -> Result<String, DeviceError> {
@@ -642,15 +658,27 @@ impl Bluetooth {
         run_output(command, COMMAND_TIMEOUT).and_then(output_text)
     }
 
+    /// [`Bluetooth::ctl`] for a reply that carries the names of devices,
+    /// judged as [`listing_text`] judges one: by how the call ended and not
+    /// by words in a name somebody else chose.
+    fn ctl_listing(&self, arguments: &[&str]) -> Result<String, DeviceError> {
+        let Backend::Bluetoothctl(tool) = &self.backend else {
+            return Err(DeviceError::Backend);
+        };
+        let mut command = Command::new(tool);
+        command.args(arguments);
+        run_output(command, COMMAND_TIMEOUT).and_then(|output| listing_text(&output))
+    }
+
     fn ctl_devices(&self) -> Vec<BluetoothDevice> {
-        let Ok(list) = self.ctl(&["devices"]) else {
+        let Ok(list) = self.ctl_listing(&["devices"]) else {
             return Vec::new();
         };
         parse_ctl_devices(&list)
             .into_iter()
             .take(MAX_RADIO_DEVICES)
             .map(|(address, listed_name)| {
-                let info = self.ctl(&["info", &address]).unwrap_or_default();
+                let info = self.ctl_listing(&["info", &address]).unwrap_or_default();
                 let name = property(&info, "Alias")
                     .or_else(|| property(&info, "Name"))
                     .unwrap_or(listed_name.as_str());
@@ -793,6 +821,24 @@ fn output_text(output: Output) -> Result<String, DeviceError> {
         Ok(stdout)
     } else {
         Err(classify_error(&combined))
+    }
+}
+
+/// The reply to a call that lists devices, which is full of names chosen by
+/// whoever owns each device in range.
+///
+/// Judged by how the call ended and by what it said on standard error, and
+/// not by its reply. [`output_text`] looks for the words of a failure in the
+/// reply as well, which is right for a call that answers with a word or two
+/// of its own. Here it meant a neighbour's speaker with "failed" or "not
+/// available" in its name turned the whole list into an error, and the
+/// reader showed no devices at all for as long as that speaker was in range.
+fn listing_text(output: &Output) -> Result<String, DeviceError> {
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if output.status.success() && !failure_text(&stderr) {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(classify_error(&stderr))
     }
 }
 
@@ -1539,5 +1585,69 @@ exit 0
             device_path("AA:BB:CC:DD:EE:FF"),
             "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_older_tool_lists_a_device_named_like_a_failure_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("kobo-hal-ctl-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a scratch folder");
+        let tool = root.join("bluetoothctl");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\n\
+             if [ \"$1\" = devices ]; then\n\
+             echo 'Device AA:BB:CC:DD:EE:FF Failed Speaker'\n\
+             echo 'Device 11:22:33:44:55:66 Desk Keys'\n\
+             else\n\
+             echo \"Device $2\"\n\
+             echo '\tAlias: Failed Speaker (not available)'\n\
+             echo '\tIcon: audio-card'\n\
+             echo '\tPaired: yes'\n\
+             fi\n",
+        )
+        .expect("a stand-in tool");
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("runnable");
+        let bluetooth = Bluetooth {
+            backend: Backend::Bluetoothctl(tool),
+            ..mtk_backend(&root)
+        };
+        let devices = bluetooth.ctl_devices();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(devices.len(), 2, "one name does not empty the list");
+        assert_eq!(devices[0].name, "Failed Speaker (not available)");
+        assert_eq!(devices[0].kind, BluetoothDeviceKind::Audio);
+        assert!(devices[0].paired, "what the tool said of it is still read");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_device_named_like_a_failure_does_not_fail_the_list() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+        let reply = |code: i32, stdout: &str, stderr: &str| Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        let listing = "string \"Name\" variant string \"Failed Speaker (not available)\"";
+        assert_eq!(
+            super::listing_text(&reply(0, listing, "")).as_deref(),
+            Ok(listing)
+        );
+        // The same words still fail a call that answers for itself.
+        assert!(super::output_text(reply(0, listing, "")).is_err());
+        // And a list that could not be had is still an error.
+        assert_eq!(
+            super::listing_text(&reply(
+                1,
+                "",
+                "Error org.freedesktop.DBus.Error.ServiceUnknown: unknown object"
+            )),
+            Err(DeviceError::NotFound)
+        );
+        assert!(super::listing_text(&reply(0, "", "Failed to open connection")).is_err());
     }
 }

@@ -94,6 +94,29 @@ impl ScreenBuilder {
         self
     }
 
+    /// Link standalone HTTP(S) addresses in a message or article. Keep settings,
+    /// credentials and other application text on the plain text path.
+    #[must_use]
+    pub fn text_with_web_links(self, text: &str) -> Self {
+        let mut offset = 0;
+        let links = text
+            .split_inclusive(char::is_whitespace)
+            .filter_map(|word| {
+                let start = offset;
+                offset += word.len();
+                let word = word
+                    .trim_end()
+                    .trim_start_matches(['(', '[', '<', '"', '\'']);
+                let mut url = word.trim_end_matches(['.', ',', ';', '!', '>', '"', '\'', ']']);
+                if url.ends_with(')') && url.matches(')').count() > url.matches('(').count() {
+                    url = &url[..url.len() - 1];
+                }
+                let at = start + text[start..offset].trim_end().len() - word.len();
+                kobo_protocol::is_web_url(url).then_some((url, at, at + url.len()))
+            });
+        self.text_linking(text, links.take(kobo_ui::MAX_TEXT_LINKS))
+    }
+
     /// Adds publisher-styled book prose without exposing arbitrary geometry.
     #[must_use]
     pub fn rich_text(
@@ -3300,6 +3323,12 @@ impl ScreenBuilder {
     pub fn build(self) -> Screen {
         Screen {
             id: self.id,
+            web_links: self
+                .actions
+                .into_iter()
+                .filter(|(target, _)| kobo_protocol::is_web_url(target))
+                .map(|(target, action)| (action, target))
+                .collect(),
             top_bar: self.top_bar,
             // Off unless the finished screen asks for it, so nothing loses a
             // bar by being built through the builder.

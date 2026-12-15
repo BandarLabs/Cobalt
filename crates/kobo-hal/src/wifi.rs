@@ -11,6 +11,7 @@
 //! All operations go through the existing firmware owner.
 
 use kobo_protocol::{DeviceError, DeviceResult, WifiNetwork, MAX_RADIO_DEVICES};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -88,8 +89,7 @@ impl Wifi {
         DeviceResult::Wifi {
             available: true,
             enabled: interface_enabled(&link),
-            connected_ssid: completed
-                .then(|| value(&status, "ssid").unwrap_or_default().to_owned()),
+            connected_ssid: connected_ssid(&status),
             networks: Vec::new(),
         }
     }
@@ -255,8 +255,8 @@ impl Wifi {
         DeviceResult::Wifi {
             available: true,
             enabled: interface_enabled(&link),
-            connected_ssid: connected.map(str::to_owned),
-            networks: parse_scan_results(&results, connected),
+            networks: parse_scan_results(&results, connected.as_deref()),
+            connected_ssid: connected,
         }
     }
 
@@ -406,7 +406,7 @@ fn configure_join(
     };
     let commands = [
         (
-            format!("set_network {network} ssid {}", quote(ssid)),
+            format!("set_network {network} ssid {}", name_argument(ssid)),
             Undo::Added,
         ),
         (format!("set_network {network} {security}"), Undo::Added),
@@ -514,10 +514,86 @@ fn scan_accepted(reply: &str) -> Result<(), DeviceError> {
     }
 }
 
-fn connected_ssid(status: &str) -> Option<&str> {
-    (value(status, "wpa_state") == Some("COMPLETED"))
-        .then(|| value(status, "ssid"))
-        .flatten()
+/// The name of the network the supplicant has finished joining, in a form
+/// the protocol will carry.
+///
+/// A name that is not text, which a network is allowed to have, is shown with
+/// the marks text uses for bytes it cannot read, and cut to the length the
+/// protocol allows. Refusing it instead would refuse the whole answer, and
+/// the answer is read as Settings opens: the reader that had joined such a
+/// network could no longer open Settings at all.
+fn connected_ssid(status: &str) -> Option<String> {
+    if value(status, "wpa_state") != Some("COMPLETED") {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&name_bytes(value(status, "ssid")?)).into_owned();
+    let mut end = name.len().min(MAX_NAME);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let name = name.get(..end)?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// The longest name a network can have, in bytes.
+const MAX_NAME: usize = 32;
+
+/// The bytes of a network name, from the way the supplicant prints one.
+///
+/// The supplicant prints a name for a terminal: a quotation mark and a
+/// backslash each get a backslash in front, and every byte outside printable
+/// ASCII is written as `\xNN`. Read as it stands, a name with an apostrophe
+/// from a phone's keyboard came out as twelve characters of escapes, a name
+/// of three Chinese characters was longer than a name may be and was dropped
+/// from the list, and joining either sent the escapes back as the name, which
+/// no network answers to.
+fn name_bytes(printed: &str) -> Vec<u8> {
+    let mut name = Vec::with_capacity(printed.len());
+    let mut rest = printed.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte != b'\\' {
+            name.push(byte);
+            continue;
+        }
+        let escaped = match rest {
+            [b'x', high, low, ..] => hex_digit(*high)
+                .zip(hex_digit(*low))
+                .map(|(high, low)| ((high << 4) | low, 3)),
+            [b'\\', ..] => Some((b'\\', 1)),
+            [b'"', ..] => Some((b'"', 1)),
+            [b'e', ..] => Some((0x1b, 1)),
+            [b'n', ..] => Some((b'\n', 1)),
+            [b'r', ..] => Some((b'\r', 1)),
+            [b't', ..] => Some((b'\t', 1)),
+            _ => None,
+        };
+        match escaped {
+            Some((byte, used)) => {
+                name.push(byte);
+                rest = rest.get(used..).unwrap_or_default();
+            }
+            // Not an escape the supplicant writes, so a backslash that an
+            // older supplicant printed as it found it.
+            None => name.push(byte),
+        }
+    }
+    name
+}
+
+fn hex_digit(digit: u8) -> Option<u8> {
+    char::from(digit)
+        .to_digit(16)
+        .and_then(|digit| u8::try_from(digit).ok())
+}
+
+/// A scanned name as it is listed, or `None` for one that cannot be joined
+/// from here: one that is not text, or has a control character in it, which
+/// [`valid_credentials`] refuses.
+fn listed_name(printed: &str) -> Option<String> {
+    let name = String::from_utf8(name_bytes(printed)).ok()?;
+    (!name.is_empty() && name.len() <= MAX_NAME && !name.chars().any(char::is_control))
+        .then_some(name)
 }
 
 fn interface_enabled(link: &str) -> bool {
@@ -565,10 +641,11 @@ fn parse_scan_results(output: &str, connected: Option<&str>) -> Vec<WifiNetwork>
         if fields.len() < 5 {
             continue;
         }
-        let ssid = fields[4].trim();
-        if ssid.is_empty() || ssid.len() > 32 {
+        // Untrimmed: a space at either end is part of the name, and a join
+        // that leaves it off asks for a network that is not there.
+        let Some(ssid) = listed_name(fields[4]) else {
             continue;
-        }
+        };
         let signal_dbm = fields[2].parse::<i16>().ok().unwrap_or(-100);
         let flags = fields[3];
         if let Some(existing) = networks
@@ -581,10 +658,10 @@ fn parse_scan_results(output: &str, connected: Option<&str>) -> Vec<WifiNetwork>
             continue;
         }
         networks.push(WifiNetwork {
-            ssid: ssid.to_owned(),
+            connected: connected == Some(ssid.as_str()),
+            ssid,
             signal_dbm,
             secured: !flags.contains("[ESS]") || flags.contains("WPA") || flags.contains("WEP"),
-            connected: connected == Some(ssid),
         });
     }
     networks.sort_by_key(|network| std::cmp::Reverse(network.signal_dbm));
@@ -617,6 +694,24 @@ fn valid_credentials(ssid: &str, password: &str) -> bool {
 /// characters.
 fn quote(value: &str) -> String {
     format!("\"{value}\"")
+}
+
+/// A network name as the supplicant takes one.
+///
+/// Between quotation marks when it is printable ASCII, which is the form
+/// every join so far has used. Any other name goes as the hexadecimal of its
+/// bytes, the supplicant's own form for a name that is not plain text, so
+/// that nothing between here and the supplicant has to pass those bytes
+/// through unchanged.
+fn name_argument(ssid: &str) -> String {
+    if ssid.bytes().all(|byte| (0x20..0x7f).contains(&byte)) {
+        return quote(ssid);
+    }
+    ssid.bytes().fold(String::new(), |mut hexadecimal, byte| {
+        // Writing to a `String` cannot fail.
+        let _ = write!(hexadecimal, "{byte:02x}");
+        hexadecimal
+    })
 }
 
 #[cfg(test)]
@@ -719,7 +814,7 @@ mod tests {
             None
         );
         assert_eq!(
-            super::connected_ssid("wpa_state=COMPLETED\nssid=Home\n"),
+            super::connected_ssid("wpa_state=COMPLETED\nssid=Home\n").as_deref(),
             Some("Home")
         );
     }
@@ -802,6 +897,85 @@ mod tests {
     #[test]
     fn status_values_are_exact_keys() {
         assert_eq!(value("ssid=Home\nbssid=x\n", "ssid"), Some("Home"));
+    }
+
+    #[test]
+    fn a_scanned_name_is_read_back_from_the_escapes_the_supplicant_prints() {
+        let scan = "bssid / frequency / signal level / flags / ssid\n\
+                    aa\t2412\t-40\t[WPA2-PSK-CCMP][ESS]\tJohn\\xe2\\x80\\x99s iPhone\n\
+                    bb\t2412\t-50\t[WPA2-PSK-CCMP][ESS]\t\\xe5\\x92\\x96\\xe5\\x95\\xa1\\xe5\\xba\\x97\n\
+                    cc\t2412\t-60\t[ESS]\tThe \\\"Good\\\" Net\\\\5G\n";
+        let networks = parse_scan_results(scan, Some("咖啡店"));
+        let names = networks
+            .iter()
+            .map(|network| network.ssid.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["John’s iPhone", "咖啡店", "The \"Good\" Net\\5G"]);
+        assert!(networks[1].connected);
+        assert!(!networks[0].connected);
+    }
+
+    #[test]
+    fn a_scanned_name_keeps_the_spaces_at_its_ends() {
+        let scan = "bssid / frequency / signal level / flags / ssid\n\
+                    aa\t2412\t-40\t[ESS]\t Guest \n";
+        assert_eq!(parse_scan_results(scan, None)[0].ssid, " Guest ");
+    }
+
+    #[test]
+    fn a_scanned_name_that_cannot_be_joined_is_left_out_of_the_list() {
+        // Not text, a line break inside it, and longer than a name may be.
+        let scan = "bssid / frequency / signal level / flags / ssid\n\
+                    aa\t2412\t-40\t[ESS]\t\\xff\\xfe\n\
+                    bb\t2412\t-41\t[ESS]\tTwo\\nLines\n\
+                    cc\t2412\t-42\t[ESS]\tabcdefghijklmnopqrstuvwxyz0123456\n\
+                    dd\t2412\t-43\t[ESS]\tabcdefghijklmnopqrstuvwxyz012345\n";
+        let networks = parse_scan_results(scan, None);
+        assert_eq!(networks.len(), 1);
+        assert_eq!(networks[0].ssid.len(), 32);
+    }
+
+    #[test]
+    fn a_backslash_that_starts_no_escape_is_part_of_the_name() {
+        assert_eq!(super::name_bytes("a\\b"), b"a\\b");
+        assert_eq!(super::name_bytes("end\\"), b"end\\");
+        assert_eq!(super::name_bytes("\\xZZ"), b"\\xZZ");
+        assert_eq!(super::name_bytes("\\x4"), b"\\x4");
+    }
+
+    #[test]
+    fn the_connected_name_always_fits_what_the_protocol_carries() {
+        let status = |ssid: &str| format!("ssid={ssid}\nwpa_state=COMPLETED\n");
+        assert_eq!(
+            super::connected_ssid(&status("Caf\\xc3\\xa9")).as_deref(),
+            Some("Café")
+        );
+        // Thirty-two bytes that are not text become marks of three bytes
+        // each, and the name is cut between two of them.
+        let unreadable = super::connected_ssid(&status(&"\\xff".repeat(32))).unwrap();
+        assert_eq!(unreadable, "\u{fffd}".repeat(10));
+        // Connected with no name to give is connected to nothing nameable,
+        // which the protocol has no way to say except as not connected.
+        assert_eq!(super::connected_ssid("wpa_state=COMPLETED\n"), None);
+        assert_eq!(super::connected_ssid(&status("")), None);
+        assert_eq!(
+            super::connected_ssid("ssid=Home\nwpa_state=SCANNING\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_name_outside_plain_ascii_is_sent_as_the_hexadecimal_of_its_bytes() {
+        assert_eq!(super::name_argument("Home"), "\"Home\"");
+        assert_eq!(super::name_argument("a \"b\" \\c"), "\"a \"b\" \\c\"");
+        assert_eq!(super::name_argument("Café"), "436166c3a9");
+        let mut seen = Vec::new();
+        super::configure_join(3, "咖啡店", "", |command| {
+            seen.push(command.to_owned());
+            Ok("OK".into())
+        })
+        .unwrap();
+        assert_eq!(seen[0], "set_network 3 ssid e59296e595a1e5ba97\nquit\n");
     }
 
     #[test]

@@ -319,7 +319,7 @@ impl Post {
         };
         if let Some(paragraphs) = pages.get(index) {
             for paragraph in paragraphs {
-                screen = screen.text(paragraph);
+                screen = screen.text_with_web_links(paragraph);
             }
         }
         let write = if self
