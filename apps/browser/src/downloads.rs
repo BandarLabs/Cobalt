@@ -595,14 +595,16 @@ impl Downloads {
                     self.fail(c, "This file is not a PDF.");
                     return true;
                 }
+                // The last marker can straddle two chunks. An older revision's
+                // EOF inside a truncated incremental update is not the end.
                 self.pdf_tail
                     .extend_from_slice(&bytes[bytes.len().saturating_sub(1024)..]);
-                if bytes.len() < CHUNK && !self.pdf_tail.windows(5).any(|w| w == b"%%EOF") {
+                self.pdf_tail
+                    .drain(..self.pdf_tail.len().saturating_sub(1024));
+                if bytes.len() < CHUNK && !self.pdf_tail.trim_ascii_end().ends_with(b"%%EOF") {
                     self.fail(c, "The PDF is incomplete.");
                     return true;
                 }
-                self.pdf_tail
-                    .drain(..self.pdf_tail.len().saturating_sub(1024));
                 if t.received(bytes.len()) {
                     c.shelf().write(
                         t.key.clone(),
@@ -700,22 +702,25 @@ impl Downloads {
             return true;
         }
         if a == action_id("download-start") || a == action_id("download-retry") {
-            if !self.transfer.as_ref().is_some_and(|t| matches!((&t.phase,a), (Phase::Confirm,id) if id==action_id("download-start")) || matches!((&t.phase,a),(Phase::Failed(_),id) if id==action_id("download-retry"))){return true;}
+            let Some(t) = &self.transfer else {
+                return true;
+            };
+            let allowed = match t.phase {
+                Phase::Confirm => a == action_id("download-start"),
+                Phase::Failed(_) => a == action_id("download-retry"),
+                _ => false,
+            };
+            if !allowed || !supported(&t.url) {
+                return true;
+            }
+            let mut next = Transfer::new(t.url.clone());
             self.clear_buffers();
-            if let Some(t) = &self.transfer {
-                if !supported(&t.url) {
-                    return true;
-                }
-                let url = t.url.clone();
-                self.transfer = Some(Transfer::new(url));
-            }
-            if let Some(t) = &mut self.transfer {
-                t.reserve();
-                self.chunk_retries = 0;
-                self.total_retries = 0;
-                self.retry_wait = false;
-                t.reserved();
-            }
+            next.reserve();
+            next.reserved();
+            self.transfer = Some(next);
+            self.chunk_retries = 0;
+            self.total_retries = 0;
+            self.retry_wait = false;
             self.fetch(c);
             return true;
         }
@@ -820,7 +825,9 @@ impl Downloads {
                             .is_err()
                     {
                         if let Some(t) = &mut self.transfer {
-                            t.phase=Phase::OpenFailed("The file is saved, but Cobalt reader could not open it. DRM-protected EPUB and PDF are not supported.".into());
+                            t.phase = Phase::OpenFailed(
+                                "The file is saved, but Cobalt could not open it. Check that the book is complete and DRM-free.".into(),
+                            );
                         }
                     }
                 }
@@ -837,13 +844,26 @@ impl Downloads {
             }
             return true;
         }
-        match result{
-   kobo_sdk::StoreResult::ShelfRemoved{..} if t.phase==Phase::Removing=>{self.transfer.as_mut().unwrap().cancel();}
-   kobo_sdk::StoreResult::Denied(_) if t.phase==Phase::Removing=>{self.transfer.as_mut().unwrap().fail("Download stopped, but cleanup failed. The incomplete file is not readable. Check storage before retrying.");}
-   kobo_sdk::StoreResult::ShelfWritten{size,..} if t.phase==Phase::Saving=>{let t=self.transfer.as_mut().unwrap();if !t.saved(*size as usize){c.shelf().remove(t.key.clone());}else if t.phase==Phase::Fetching{self.fetch(c);}}
-   kobo_sdk::StoreResult::Denied(_) if matches!(t.phase,Phase::Reserving|Phase::Saving)=>self.fail(c,"Storage refused the download. Free some space and try again. Incomplete-file cleanup was requested."),
-   _=>{}
-  }
+        let t = self.transfer.as_mut().expect("matched transfer");
+        match result {
+            kobo_sdk::StoreResult::ShelfRemoved { .. } if t.phase == Phase::Removing => t.cancel(),
+            kobo_sdk::StoreResult::Denied(_) if t.phase == Phase::Removing => {
+                t.fail("The download stopped. Check free space before trying again.");
+            }
+            kobo_sdk::StoreResult::ShelfWritten { size, .. } if t.phase == Phase::Saving => {
+                if !t.saved(*size as usize) {
+                    c.shelf().remove(t.key.clone());
+                } else if t.phase == Phase::Fetching {
+                    self.fetch(c);
+                }
+            }
+            kobo_sdk::StoreResult::Denied(_)
+                if matches!(t.phase, Phase::Reserving | Phase::Saving) =>
+            {
+                self.fail(c, "Could not save this file. Check the available space.");
+            }
+            _ => {}
+        }
         true
     }
     pub fn screen(&self) -> Option<kobo_sdk::Screen> {

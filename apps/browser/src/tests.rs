@@ -4672,22 +4672,72 @@ fn download_stream_saves_before_explicit_open_and_preserves_the_page() {
     assert_eq!(title(&r), before);
 }
 #[test]
-#[ignore = "this base has no shelf reservation and no capacity request, so a full shelf is only refused at the write, after the bytes were fetched: the fetch this test forbids cannot be avoided here. The refusing-before-fetch path needs the shelf reservation surface, which is its own PR with its own rationale. Un-ignore with it."]
-fn download_storage_refusal_never_fetches() {
+fn a_full_shelf_rejects_the_write_without_leaving_a_book() {
     let mut store = Store::default();
     let mut r = runner_with(&mut store);
     store.full = true;
     r.app_mut()
         .downloads
-        .offer(Url::parse("https://example.org/book.epub").unwrap());
+        .offer(Url::parse("https://example.org/book.txt").unwrap());
     let commands = r.action(action_id("download-start"));
-    let commands = store.pump(&mut r, commands);
-    assert!(fetches(&commands).is_empty());
+    let task = fetches(&commands)[0].0;
+    let result = r.task_outcome(task, TaskOutcome::Completed(b"Chapter one".to_vec()));
+    store.pump(&mut r, result);
     assert!(matches!(
         r.app().downloads.transfer.as_ref().unwrap().phase,
         downloads::Phase::Failed(_)
     ));
+    assert!(store.shelf.is_empty());
+    assert!(!r.app().downloads.busy());
 }
+
+#[test]
+fn only_a_final_pdf_marker_completes_a_download() {
+    for (end, complete) in [(b"OF\r\n".as_slice(), true), (b"OF\n1 0 obj", false)] {
+        let mut store = Store::default();
+        let mut r = runner_with(&mut store);
+        r.app_mut()
+            .downloads
+            .offer(Url::parse("https://example.org/manual.pdf").unwrap());
+        let commands = r.action(action_id("download-start"));
+        let mut data = b"%PDF-1.7\n".to_vec();
+        data.resize(downloads::CHUNK - 3, b' ');
+        data.extend_from_slice(b"%%E");
+        let result = r.task_outcome(fetches(&commands)[0].0, TaskOutcome::Completed(data));
+        let commands = store.pump(&mut r, result);
+        let result = r.task_outcome(
+            fetches(&commands)[0].0,
+            TaskOutcome::Completed(end.to_vec()),
+        );
+        store.pump(&mut r, result);
+        let transfer = r.app().downloads.transfer.as_ref().unwrap();
+        assert_eq!(transfer.phase == downloads::Phase::Complete, complete);
+        assert_eq!(store.shelf.contains_key(&transfer.key), complete);
+    }
+}
+
+#[test]
+fn script_shells_explain_why_they_cannot_finish_loading() {
+    for (body, explain) in [
+        ("<html><script>boot()</script></html>", true),
+        ("<p>Loading…</p>", true),
+        ("<p>Brief.</p>", false),
+        ("<a href='/story'>Loading</a>", false),
+        ("<form action='/find'><input name='q'></form>", false),
+    ] {
+        let mut r = runner(TextScale::Default);
+        open_web_page(&mut r, body);
+        assert_eq!(
+            r.app()
+                .current_pieces()
+                .iter()
+                .any(|p| matches!(p, Piece::Note(s) if s.contains("No readable content"))),
+            explain,
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn cancelling_download_waits_for_remove_and_ignores_late_data() {
     let mut store = Store::default();

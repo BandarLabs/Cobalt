@@ -3378,10 +3378,31 @@ mod image_tests;
 #[cfg(test)]
 mod sheet_supply_tests;
 
+fn is_loading_placeholder(pieces: &[Piece]) -> bool {
+    let [Piece::Prose(runs)] = pieces else {
+        return false;
+    };
+    let [run] = runs.as_slice() else {
+        return false;
+    };
+    if run.link.is_some() || run.text.len() > 48 {
+        return false;
+    }
+    let text = run.text.trim().trim_end_matches(['.', '…']).trim_end();
+    text.eq_ignore_ascii_case("loading") || text.eq_ignore_ascii_case("please wait")
+}
+
 /// Pages `document`, with the saved-copy note first when there is one.
 /// Returns the paginator and how many pieces come before the document's own.
 fn paginator_for(document: &Document, note: Option<&str>) -> (Paginator, usize) {
     let (mut pieces, mut anchors) = pieces(document);
+    // A script shell cannot finish loading on a reader. Leave real
+    // controls, short articles, image-only pages and links alone.
+    if pieces.is_empty() || is_loading_placeholder(&pieces) {
+        pieces.push(Piece::Note(
+            "No readable content. This page may need JavaScript. Try a simpler page or open it on a computer.".into(),
+        ));
+    }
     let lead = usize::from(note.is_some());
     if let Some(note) = note {
         pieces.insert(0, Piece::Note(note.to_owned()));

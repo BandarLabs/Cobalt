@@ -15,7 +15,8 @@ Read web pages the way you read a book: laid out in pages, turned with a tap.
 
 ## Reading and navigation
 
-Open **Browse** from Cobalt or follow an HTTP or HTTPS link from an app that
+Install **Browse** from the App Store on Cobalt 0.3.75 or later. Open it
+from Cobalt or follow an HTTP or HTTPS link from an app that
 uses Cobalt’s link handler. Tap the address bar to search or edit a URL. Home,
 End and the arrow keys move the insertion point. The bottom row holds Back,
 Forward, Reload, Zoom and More. Reload becomes Stop while loading.
@@ -44,7 +45,9 @@ JavaScript interactions. Only public HTTPS URLs without a query or explicit
 port are eligible. Search queries, form submissions and downloads stay on
 the reader. Each paired endpoint gets six seconds. If none responds with a
 usable snapshot, Browse loads the page directly and waits 30 seconds before
-trying the helper again.
+trying the helper again. Pages that return no text or controls may require
+live JavaScript. Browse shows a message when it can identify an empty page
+or a loading prompt.
 
 ## Downloads
 
@@ -58,7 +61,7 @@ publishing a file.
 | JPEG or PNG | 2 MiB | One-page EPUB in Books |
 | PDF | 32 MiB | Listed for the Kobo reader. Browse cannot display PDFs. |
 
-The PDF check looks for the header and end marker. EPUB checks cover the
+The PDF check looks for the header and a final end marker. EPUB checks cover the
 mimetype and package entries. These checks cannot guarantee that a book is
 well formed. The runtime can report insufficient storage during a write.
 

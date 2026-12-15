@@ -322,12 +322,14 @@ const PAGE: &str = "<!doctype html><html><head><title>t</title></head><body><p>B
 
 #[test]
 fn a_fetched_png_replaces_the_alt_text_and_a_refused_body_keeps_it() {
+    // Keep the toolbar geometry fixed across all four raster comparisons.
+    kobo_text::install(kobo_ui::CLARA_BW_METRICS).expect("fonts");
     let none = External::new();
     let (without, rgb_without) = paint(PAGE, &none);
     let mut good = External::new();
     good.insert("https://cdn.example.test/logo.png".into(), PNG.to_vec());
     let (with, rgb_with) = paint(PAGE, &good);
-    assert_ne!(rgb_without, rgb_with, "the image must change the pixels");
+    assert!(rgb_without != rgb_with, "the image must change the pixels");
     let marker = |m: &crate::page_mode::PageMode| {
         m.view
             .stats()
@@ -340,8 +342,8 @@ fn a_fetched_png_replaces_the_alt_text_and_a_refused_body_keeps_it() {
     let mut bad = External::new();
     bad.insert("https://cdn.example.test/logo.png".into(), GIF.to_vec());
     let (_, rgb_bad) = paint(PAGE, &bad);
-    assert_eq!(
-        rgb_bad, rgb_without,
+    assert!(
+        rgb_bad == rgb_without,
         "an undecodable body must leave the page exactly as it was"
     );
     let mut progressive = External::new();
@@ -353,8 +355,8 @@ fn a_fetched_png_replaces_the_alt_text_and_a_refused_body_keeps_it() {
     // Progressive used to arrive undecoded and leave the alt text in place. The
     // decoder reads it now, so the picture replaces the alt text like any other
     // JPEG, under the same byte and pixel bounds the header is checked against.
-    assert_ne!(
-        rgb_progressive, rgb_without,
+    assert!(
+        rgb_progressive != rgb_without,
         "a fetched progressive JPEG draws the picture now, not the fallback"
     );
 }
