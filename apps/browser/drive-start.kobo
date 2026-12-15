@@ -36,7 +36,7 @@ tap-id zoom-done
 expect samples.browse.invalid
 shot page-zoomed
 tap-id browser-more
-expect Set Page as Home
+expect Set as home
 shot browser-menu
 tap-id set-home
 tap-id browser-more

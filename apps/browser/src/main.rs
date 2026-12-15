@@ -2093,7 +2093,10 @@ impl Browser {
                 }
             }
         } else {
-            if action == action_id("bookmarks") {
+            if ["bookmarks", "recent", "forms"]
+                .iter()
+                .any(|name| action == action_id(name))
+            {
                 self.menu_open = false;
             }
             return false;
@@ -2332,38 +2335,21 @@ impl Browser {
         )
     }
 
-    fn start_screen(metrics: &DisplayMetrics) -> ScreenBuilder {
-        let mut screen = ScreenBuilder::new("browser-start")
+    fn start_screen() -> ScreenBuilder {
+        ScreenBuilder::new("browser-start")
             .top_bar("Browse")
             .top_bar_glyph("browser-close", "Close browser", Glyph::Close)
-            .field("address", "", "Search or enter address")
-            .heading("Search the web");
-        // At the two largest text sizes the panel cannot hold the heading, the
-        // hint and the rows that lead anywhere, and one of them has to go. The
-        // hint goes: the field's own placeholder already says what to do, and
-        // the rows are the only way to the pages.
-        if metrics.text_scale.step() < kobo_ui::TextScale::Huge.step() {
-            screen = screen.secondary("Your bookmarks and recent pages, one tap away.");
-        }
-        browser_chrome::toolbar(
-            screen
-                .divider()
-                .rows([
-                    ("bookmarks", "Bookmarks", "Saved for later", Glyph::Bookmark),
-                    (
-                        "recent",
-                        "History",
-                        "Pick up where you left off",
-                        Glyph::Clock,
-                    ),
-                ])
-                .fill()
-                .divider()
-                .rows([("samples", "Sample pages", "Explore offline", Glyph::Note)])
-                .button("downloads", "Downloads"),
-            100,
-            false,
-        )
+            .field("address", "", "Search the web or enter an address")
+            .field_kind(kobo_sdk::FieldKind::Address)
+            .divider()
+            .rows([
+                ("bookmarks", "Bookmarks", "", Glyph::Bookmark),
+                ("recent", "History", "", Glyph::Clock),
+                ("downloads", "Downloads", "", Glyph::Download),
+            ])
+            .fill()
+            .divider()
+            .rows([("samples", "Sample pages", "Available offline", Glyph::Note)])
     }
 
     fn screen(&self, metrics: &DisplayMetrics) -> ScreenBuilder {
@@ -2425,24 +2411,35 @@ impl Browser {
             if self.zoom_panel {
                 builder.popover("browser-zoom", |panel| {
                     panel
-                        .section(format!("Zoom {}%", self.zoom))
-                        // The track belongs to the stepper above it, so the stepper
-                        // comes first: a track on its own was a no-op and the panel
-                        // showed no sign of where the zoom sat.
-                        .stepper("", "zoom-less", Glyph::Minus, "zoom-more", Glyph::Plus)
+                        .stepper(
+                            format!("Zoom {}%", self.zoom),
+                            "zoom-less",
+                            Glyph::Minus,
+                            "zoom-more",
+                            Glyph::Plus,
+                        )
+                        .stepper_ends(self.zoom > 75, self.zoom < 200)
                         .stepper_track(((self.zoom.saturating_sub(75)) * 100 / 125).min(100) as u8)
-                        .button("zoom-reset", "100%")
-                        .button("zoom-done", "Done")
+                        .buttons([("zoom-reset", "Reset"), ("zoom-done", "Done")])
                 })
             } else if self.menu_open {
                 builder.popover("browser-more", |menu| {
-                    menu.button("navigate", "Navigate")
-                        .button("forms", "Forms")
-                        .button("edit-address", "Keyboard")
-                        .button("go-home", "Go Home")
-                        .button("bookmarks", "Favourites")
-                        .button("add-favourite", "Add to Favourites")
-                        .button("set-home", "Set Page as Home")
+                    let menu = menu.button("navigate", "Page tools");
+                    let menu = if self
+                        .loaded
+                        .as_ref()
+                        .is_some_and(|loaded| !forms::forms(&loaded.document.blocks).is_empty())
+                    {
+                        menu.button("forms", "Forms")
+                    } else {
+                        menu
+                    };
+                    menu.button("edit-address", "Edit address")
+                        .button("add-favourite", "Bookmark page")
+                        .button("bookmarks", "Bookmarks")
+                        .button("recent", "History")
+                        .button("go-home", "Home")
+                        .button("set-home", "Set as home")
                 })
             } else {
                 builder
@@ -2524,7 +2521,7 @@ impl Browser {
                     .field_kind(kobo_sdk::FieldKind::Address)
                     .secondary("Search the web or enter a website address")
             }
-            (View::Start, _) => Self::start_screen(metrics),
+            (View::Start, _) => Self::start_screen(),
             (View::Loading(url), _) => ScreenBuilder::new("browser-loading")
                 .top_bar(url.host())
                 .field(

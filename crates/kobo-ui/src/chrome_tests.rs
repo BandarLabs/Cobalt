@@ -536,3 +536,52 @@ fn browser_address_replaces_the_title_and_stays_tappable_above_content() {
         assert!(kinds(&regular).contains(&LayoutKind::TopBarTitle));
     }
 }
+
+#[test]
+fn browser_page_turns_share_the_toolbar_only_when_each_target_fits() {
+    let mut bar = NavBar::new(NodeId(90), destinations(5), None);
+    bar.style = BarStyle::BrowserCompact;
+    let mut screen = Screen::new(1, Vec::new())
+        .with_nav_bar(bar)
+        .with_page_turns(ActionId(10), ActionId(20));
+    screen.page_turns = screen.page_turns.map(|turns| turns.with_position(2, 5));
+    for (name, metrics) in PANELS {
+        let minimum = metrics.touch_target_minimum();
+        let top = metrics.height - metrics.top_bar_height();
+        for inline in [true, false] {
+            let mut panel = metrics;
+            if !inline {
+                panel.width = 7 * minimum;
+            }
+            let layout = screen.layout_with(&panel, &Chrome::measuring(true));
+            assert_eq!(
+                layout.content.y + layout.content.height == top,
+                inline,
+                "{name}"
+            );
+            let mut previous = 0;
+            for id in [1, 2, 3, 10, 20, 4, 5].map(ActionId) {
+                let rect = layout.rect_of_action(id).expect("browser control");
+                assert!(
+                    rect.width >= minimum && rect.height >= minimum,
+                    "{name} {id:?} {rect:?}"
+                );
+                assert_eq!(
+                    layout.hit_test(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                    Some(id),
+                    "{name}"
+                );
+                if !inline && matches!(id, ActionId(10 | 20)) {
+                    assert!(rect.y + rect.height <= top);
+                } else {
+                    assert!(
+                        rect.x >= previous && rect.y == top,
+                        "{name} {id:?} {rect:?}"
+                    );
+                    previous = rect.x + rect.width;
+                }
+            }
+            assert_eq!(previous, panel.width);
+        }
+    }
+}

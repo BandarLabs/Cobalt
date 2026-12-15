@@ -12,6 +12,7 @@
 //! A small retained UI tree and grayscale rasterizer for the Kobo display.
 
 mod board;
+mod browser_controls;
 mod loading;
 mod notice;
 pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
@@ -2671,7 +2672,17 @@ impl Screen {
         // lets a tab switch repaint the content area and two bars instead of
         // the whole screen, which is the difference between one refresh and
         // one refresh plus visible chrome flicker.
-        let content_bottom = if self.nav_bar.is_some() || self.bottom_action.is_some() {
+        let browser = self
+            .nav_bar
+            .as_ref()
+            .filter(|bar| bar.style == BarStyle::BrowserCompact);
+        let inline_position = browser
+            .filter(|bar| bar.visible(metrics).len() == 5)
+            .and_then(|_| self.page_turns?.drawable_position())
+            .and_then(|_| browser_controls::position(metrics));
+        let content_bottom = if browser.is_some() {
+            metrics.height - metrics.top_bar_height()
+        } else if self.nav_bar.is_some() || self.bottom_action.is_some() {
             metrics.height - metrics.nav_bar_height()
         } else {
             // A screen margin, the same one the sides get. Without a bar to
@@ -2690,6 +2701,7 @@ impl Screen {
             .page_turns
             .is_some_and(|turns| turns.drawable_position().is_some())
             && self.overlay.is_none()
+            && inline_position.is_none()
         {
             metrics.page_position_band()
         } else {
@@ -2826,7 +2838,7 @@ impl Screen {
             layout_top_bar(top_bar, chrome, metrics, band, None, &mut layout);
         }
         if let Some(nav_bar) = &self.nav_bar {
-            layout_nav_bar(nav_bar, metrics, &mut layout);
+            layout_nav_bar(nav_bar, metrics, inline_position, &mut layout);
         }
         if let Some(action) = &self.bottom_action {
             layout_bottom_action(action, metrics, &mut layout);
@@ -2842,14 +2854,19 @@ impl Screen {
         layout.hold = self.hold;
         if let Some((turns, (page, of))) = self
             .page_turns
-            .filter(|_| position_band > 0)
+            .filter(|_| position_band > 0 || inline_position.is_some())
             .and_then(|turns| turns.drawable_position().map(|shown| (turns, shown)))
         {
-            let band = Rect {
+            let band = inline_position.unwrap_or(Rect {
                 x: margin,
                 y: content_bottom,
                 width: metrics.width - 2 * margin,
                 height: position_band,
+            });
+            let side = if inline_position.is_some() {
+                metrics.touch_target_minimum()
+            } else {
+                min(metrics.touch_target_default(), band.width / 3)
             };
             layout.nodes.push(LayoutNode {
                 id: NodeId(0),
@@ -2857,11 +2874,6 @@ impl Screen {
                 kind: LayoutKind::PagePosition,
                 text_lines: vec![format!("{page} of {of}")],
             });
-            // Each chevron is offered only where there is a page on that side.
-            // A control that promises a page which does not exist is worse
-            // than no control: it answers a tap by doing nothing, and the
-            // reader concludes the screen is stuck rather than finished.
-            let side = min(metrics.touch_target_default(), band.width / 3);
             if page > 1 {
                 layout.nodes.push(LayoutNode {
                     id: NodeId(0),
@@ -2923,6 +2935,7 @@ impl Screen {
                 metrics,
                 prose,
                 (content_top, content_bottom),
+                browser.is_some(),
                 &mut layout,
             );
             // A popover cannot also be a page turn: the zones are whatever is
@@ -2957,6 +2970,7 @@ fn layout_overlay(
     metrics: &DisplayMetrics,
     prose: Face,
     content: (i32, i32),
+    browser: bool,
     layout: &mut Layout,
 ) {
     let margin = metrics.screen_margin();
@@ -3105,7 +3119,15 @@ fn layout_overlay(
     // Set as a menu before the height is taken, because rows set in the book's
     // face can be taller than the buttons they were laid out as.
     let end = if matches!(overlay.kind, OverlayKind::Popover { .. }) {
-        set_as_menu(&overlay.nodes, &mut scratch, padding, inner, metrics, prose)
+        set_as_menu(
+            &overlay.nodes,
+            &mut scratch,
+            padding,
+            inner,
+            metrics,
+            prose,
+            browser,
+        )
     } else {
         None
     };
@@ -3145,6 +3167,7 @@ fn layout_overlay(
                     metrics,
                     prose,
                     content,
+                    browser,
                     layout,
                 );
             };
@@ -3309,6 +3332,7 @@ fn set_as_menu(
     width: i32,
     metrics: &DisplayMetrics,
     prose: Face,
+    compact: bool,
 ) -> Option<i32> {
     if !is_plain_menu(nodes)
         || !scratch
@@ -3318,11 +3342,17 @@ fn set_as_menu(
     {
         return None;
     }
-    let rule = metrics.rule_thickness();
-    let finger = max(
-        metrics.touch_target_minimum(),
-        metrics.touch_target_default(),
-    );
+    let rule = if compact {
+        (metrics.rule_thickness() + 1) / 2
+    } else {
+        metrics.rule_thickness()
+    };
+    let finger = if compact {
+        metrics.top_bar_height()
+    } else {
+        metrics.touch_target_default()
+    }
+    .max(metrics.touch_target_minimum());
     let measure = menu_wrap_width(width, metrics);
     let line_height = FontSize::Body.line_height_in(prose);
     let buttons = std::mem::take(&mut scratch.nodes);
@@ -3344,6 +3374,7 @@ fn set_as_menu(
         // The same gap the flow put between the two buttons, under wherever
         // the row above now ends.
         let y = match (previous_bottom, previous_measured_bottom) {
+            (Some(bottom), _) if compact => bottom + rule,
             (Some(bottom), Some(measured)) => bottom + (button.rect.y - measured),
             _ => button.rect.y,
         };
@@ -4007,12 +4038,22 @@ fn layout_band_button(
     }
 }
 
-fn layout_nav_bar(nav_bar: &NavBar, metrics: &DisplayMetrics, layout: &mut Layout) {
+fn layout_nav_bar(
+    nav_bar: &NavBar,
+    metrics: &DisplayMetrics,
+    position: Option<Rect>,
+    layout: &mut Layout,
+) {
     let visible = nav_bar.visible(metrics);
     if visible.len() < MIN_NAV_DESTINATIONS {
         return;
     }
-    let height = metrics.nav_bar_height();
+    let compact = nav_bar.style == BarStyle::BrowserCompact;
+    let height = if compact {
+        metrics.top_bar_height()
+    } else {
+        metrics.nav_bar_height()
+    };
     let top = metrics.height - height;
     layout.nodes.push(LayoutNode {
         id: nav_bar.id,
@@ -4031,7 +4072,11 @@ fn layout_nav_bar(nav_bar: &NavBar, metrics: &DisplayMetrics, layout: &mut Layou
             x: 0,
             y: top,
             width: metrics.width,
-            height: metrics.rule_thickness(),
+            height: if compact {
+                (metrics.rule_thickness() + 1) / 2
+            } else {
+                metrics.rule_thickness()
+            },
         },
         kind: LayoutKind::Divider,
         text_lines: Vec::new(),
@@ -4040,7 +4085,9 @@ fn layout_nav_bar(nav_bar: &NavBar, metrics: &DisplayMetrics, layout: &mut Layou
     // A browser's transport row takes equal slots and draws each one as its
     // mark. Words are measured elsewhere because a bar of verbs is read; this
     // one is recognised, and five labels do not fit at reading size.
-    let widths = if nav_bar.style == BarStyle::BrowserCompact {
+    let widths = if let Some(band) = position {
+        vec![band.x / 3; 5]
+    } else if compact {
         let count = visible.len().max(1) as i32;
         let slot = metrics.width / count;
         (0..visible.len())
@@ -4058,6 +4105,9 @@ fn layout_nav_bar(nav_bar: &NavBar, metrics: &DisplayMetrics, layout: &mut Layou
     };
     let mut x: i32 = 0;
     for (index, destination) in visible.iter().enumerate() {
+        if let Some(band) = position.filter(|_| index == 3) {
+            x += band.width;
+        }
         let width = widths[index];
         // A short upright hairline between two verbs, so a row of words
         // reads as separate buttons rather than one caption. Inset top and
@@ -18283,6 +18333,17 @@ fn paint_layout(
     surface: &mut Surface,
     clip: Rect,
 ) {
+    let browser = screen
+        .nav_bar
+        .as_ref()
+        .is_some_and(|bar| bar.style == BarStyle::BrowserCompact);
+    let mark = |rect| {
+        if browser {
+            browser_controls::mark(rect, metrics)
+        } else {
+            bar_mark(rect)
+        }
+    };
     let palette = Palette::new(chrome.appearance, screen.accent.chosen());
     let prose = layout.prose_face;
     // Where the bar's own closing rule is, so a section that opens the page
@@ -18348,7 +18409,11 @@ fn paint_layout(
         }
     }
     scheme::keep_boards(&layout.nodes);
+    let mut browser_popup = false;
     for (index, node) in layout.nodes.into_iter().enumerate() {
+        if node.kind == LayoutKind::Overlay {
+            browser_popup = browser && layout.popover_anchor.is_some();
+        }
         // A quote draws its depth rules left of its own rectangle, and a
         // joined one up into the gap above it too. A repaint of only that
         // column or that gap clears it to paper first, so it has to reach the
@@ -18398,25 +18463,30 @@ fn paint_layout(
             // under it reads as an underlined word, and one with a fill reads
             // as a button that has already been pressed.
             // Rounded like the buttons and chips beside it.
-            LayoutKind::Field(_, error) => {
-                let radius = if layout.address_bar == Some(node.id) {
-                    let side = node.rect.height / 2;
-                    let inset = (node.rect.height - side) / 2;
-                    draw_glyph_icon(
-                        surface,
-                        Glyph::Search,
-                        Rect {
-                            x: node.rect.x + inset,
-                            y: node.rect.y + inset,
-                            width: side,
-                            height: side,
-                        },
-                        clip,
-                    );
-                    node.rect.height / 2
-                } else {
-                    metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM)
+            LayoutKind::Field(_, _) if layout.address_bar == Some(node.id) => {
+                let radius = metrics.tenth_mm(12);
+                stroke_rounded_clipped(
+                    surface,
+                    node.rect,
+                    radius,
+                    tone::RULE,
+                    (metrics.rule_thickness() + 1) / 2,
+                    clip,
+                );
+                let icon = Rect {
+                    width: node.rect.height,
+                    ..node.rect
                 };
+                draw_vector(
+                    surface,
+                    &vector::shapes(Glyph::Globe),
+                    mark(icon),
+                    clip,
+                    tone::MUTED,
+                );
+            }
+            LayoutKind::Field(_, error) => {
+                let radius = metrics.tenth_mm(BUTTON_RADIUS_TENTH_MM);
                 if error {
                     fill_rounded_clipped(surface, node.rect, radius, palette.field_error(), clip);
                 }
@@ -18554,10 +18624,10 @@ fn paint_layout(
                 );
             }
             LayoutKind::PagePrevious(_) => {
-                draw_glyph_icon(surface, Glyph::Previous, bar_mark(node.rect), clip);
+                draw_glyph_icon(surface, Glyph::Previous, mark(node.rect), clip);
             }
             LayoutKind::PageNext(_) => {
-                draw_glyph_icon(surface, Glyph::Next, bar_mark(node.rect), clip);
+                draw_glyph_icon(surface, Glyph::Next, mark(node.rect), clip);
             }
             LayoutKind::RowTrailing => draw_lines(
                 surface,
@@ -18624,6 +18694,18 @@ fn paint_layout(
             // clears it too and the panel keeps no grey residue.
             // The notice is the same sheet as a dialogue, so it reads as the
             // runtime speaking rather than as part of the page.
+            LayoutKind::Overlay if browser_popup => {
+                let radius = metrics.tenth_mm(15);
+                fill_rounded_clipped(surface, node.rect, radius, tone::PAPER, clip);
+                stroke_rounded_clipped(
+                    surface,
+                    node.rect,
+                    radius,
+                    tone::INK,
+                    (metrics.rule_thickness() + 1) / 2,
+                    clip,
+                );
+            }
             LayoutKind::Overlay | LayoutKind::Notice => {
                 draw_sheet(surface, node.rect, metrics, clip);
             }
@@ -18756,6 +18838,16 @@ fn paint_layout(
             // control by the weight of the rule and the tone of the label,
             // both of which are visible without a second control to compare
             // against.
+            LayoutKind::Button(_, ControlState::Enabled, Emphasis::Normal) if browser_popup => {
+                draw_centered(
+                    surface,
+                    &node.text_lines,
+                    node.rect,
+                    FontSize::Body,
+                    tone::INK,
+                    clip,
+                );
+            }
             LayoutKind::Button(_, ControlState::Enabled, Emphasis::Normal) => {
                 stroke_rounded_clipped(
                     surface,
@@ -19706,6 +19798,15 @@ fn paint_layout(
                     cover_cut_line(surface, node.rect, metrics, prose, clip);
                 }
             }
+            LayoutKind::BarRule if browser => fill_clipped(
+                surface,
+                Rect {
+                    height: (node.rect.height + 1) / 2,
+                    ..node.rect
+                },
+                tone::RULE_LIGHT,
+                clip,
+            ),
             LayoutKind::BarRule => match palette.bar_rule() {
                 Some(accent) => {
                     fill_clipped(surface, bar_accent_rect(node.rect, metrics), accent, clip);
@@ -19738,6 +19839,13 @@ fn paint_layout(
                 BAR_TITLE,
                 tone::INK,
                 clip,
+            ),
+            LayoutKind::Back if browser => draw_vector(
+                surface,
+                &vector::back_arrow(),
+                mark(node.rect),
+                clip,
+                tone::INK,
             ),
             LayoutKind::Back => draw_back_arrow(surface, node.rect, clip),
             // A picture in the bar, drawn from the same geometry as every other
@@ -19781,6 +19889,15 @@ fn paint_layout(
                 tone::MUTED,
                 clip,
             ),
+            LayoutKind::BarGlyph(_, glyph) if browser => {
+                draw_vector(
+                    surface,
+                    &vector::browser_mark(glyph),
+                    mark(node.rect),
+                    clip,
+                    tone::INK,
+                );
+            }
             LayoutKind::BarGlyph(_, glyph) => {
                 draw_vector(
                     surface,
@@ -20093,7 +20210,11 @@ fn paint_layout(
                 } else {
                     tone::RULE
                 };
-                let size = FontSize::Heading.line_height();
+                let size = if browser_popup {
+                    browser_controls::mark(node.rect, metrics).width
+                } else {
+                    FontSize::Heading.line_height()
+                };
                 draw_glyph_icon_in(
                     surface,
                     glyph,
@@ -20128,12 +20249,20 @@ fn paint_layout(
             // the range the value sits and is not itself a control, so it must
             // not carry as much ink as the two things that are.
             LayoutKind::StepperTrack(fill) => {
-                fill_clipped(surface, node.rect, tone::RULE, clip);
+                let track = if browser_popup {
+                    Rect {
+                        height: metrics.rule_thickness(),
+                        ..node.rect
+                    }
+                } else {
+                    node.rect
+                };
+                fill_clipped(surface, track, tone::RULE, clip);
                 fill_clipped(
                     surface,
                     Rect {
-                        width: node.rect.width.saturating_mul(min(100, i32::from(fill))) / 100,
-                        ..node.rect
+                        width: track.width.saturating_mul(min(100, i32::from(fill))) / 100,
+                        ..track
                     },
                     tone::INK,
                     clip,

@@ -1855,6 +1855,37 @@ fn inline_address_keyboard_preserves_page_and_suppresses_page_actions() {
 }
 
 #[test]
+fn the_browser_menu_offers_forms_only_on_pages_that_have_them() {
+    for (mut browser, has_forms) in [
+        (runner(TextScale::Default), false),
+        (form_runner(TextScale::Default), true),
+    ] {
+        browser.action(action_id("browser-more"));
+        let metrics = browser.context().metrics();
+        let layout = browser
+            .app()
+            .screen(&metrics)
+            .build()
+            .layout_with(&metrics, &Chrome::measuring(true));
+        assert_eq!(
+            layout.rect_of_action(action_id("forms")).is_some(),
+            has_forms
+        );
+        assert!(layout.rect_of_action(action_id("recent")).is_some());
+        browser.action(action_id(if has_forms { "forms" } else { "recent" }));
+        assert!(!browser.app().menu_open);
+        assert_eq!(
+            browser.app().view,
+            if has_forms {
+                View::Forms(0)
+            } else {
+                View::Recent(0)
+            }
+        );
+    }
+}
+
+#[test]
 fn bottom_toolbar_menu_home_and_url_keys_work() {
     let mut store = Store::default();
     let mut runner = runner_with(&mut store);
