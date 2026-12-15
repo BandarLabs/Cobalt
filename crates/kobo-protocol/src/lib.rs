@@ -6945,6 +6945,14 @@ fn text_presentation_from_byte(value: u8) -> Result<kobo_ui::TextPresentation, P
         subscript: value & 16 != 0,
         highlighted: value & 32 != 0,
         muted: value & 64 != 0,
+        // The wire carries one style byte and the byte is full: the run's ink,
+        // its wash and its fixed-advance request have no bit here. They stay at
+        // their defaults, which is how every run already decodes, so a
+        // document that travelled the protocol renders exactly as it did
+        // before those fields existed. The browser builds its nodes in process
+        // and is not affected; giving ink a wire representation is a protocol
+        // version change and is not part of this addition.
+        ..kobo_ui::TextPresentation::default()
     })
 }
 
@@ -9033,7 +9041,14 @@ fn decode_node(
                 for _ in 0..cells {
                     row.push(reader.string()?);
                 }
-                rows.push(kobo_ui::TableRow { header, cells: row });
+                // A cell's runs have no representation in this version, so a
+                // decoded row draws its cells as plain text -- the same
+                // rendering it had before spans existed.
+                rows.push(kobo_ui::TableRow {
+                    header,
+                    cells: row,
+                    spans: Vec::new(),
+                });
             }
             Ok(Node::Table { id, rows, weights })
         }

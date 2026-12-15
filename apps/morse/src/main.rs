@@ -673,6 +673,7 @@ impl Morse {
             .chunks(REFERENCE_COLUMNS)
             .map(|row| kobo_ui::TableRow {
                 header: false,
+                spans: Vec::new(),
                 cells: row
                     .iter()
                     .flat_map(|(letter, code)| [letter.to_string(), marks(code)])

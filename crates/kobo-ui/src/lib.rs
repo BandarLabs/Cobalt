@@ -4044,6 +4044,25 @@ pub struct TextPresentation {
     /// read as something already typed. Changes no width: the run is the
     /// same face at the same size.
     pub muted: bool,
+    /// The ink this exact run is drawn in, as authored RGB: `None` keeps the
+    /// face's own ink. Carried per run so a coloured word inside a heading
+    /// keeps the heading's size and weight and changes only its ink, which is
+    /// what makes a coloured title possible without a second heading type.
+    /// Colour enters the frame only through [`Surface::blend_colour`], which
+    /// keeps the grey plane at the blended result's luminance, so a coloured
+    /// run is still readable on a panel with no colour at all.
+    pub foreground: Option<[u8; 3]>,
+    /// The wash behind this exact run, laid down before the glyphs: `None`
+    /// leaves whatever is already on the page. Separate from
+    /// [`Self::highlighted`] because a wash is an arbitrary authored colour
+    /// rather than the reader's own annotation tone, and because a run may
+    /// want both.
+    pub background: Option<[u8; 3]>,
+    /// Set in the fixed-advance face: source code, a column of figures, a
+    /// command a reader is meant to type. Changes no size; the face's own
+    /// advance decides the width, so this is a request for a face rather than
+    /// a promise one exists.
+    pub code: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4210,6 +4229,13 @@ pub struct ParagraphPresentation {
     /// and only where the typesetter can draw at that size (see
     /// [`Typesetter::cap_height`]); elsewhere the paragraph opens as usual.
     pub initial_lines: u8,
+    /// Set the whole paragraph in the fixed-advance face, for prose that is
+    /// really a listing: a code block, a table of figures, an aligned
+    /// quotation. A paragraph-level request so an author setting a block of
+    /// code does not have to mark every run; a run marked
+    /// [`TextPresentation::code`] inside a plain paragraph still sets that run
+    /// alone.
+    pub monospaced: bool,
 }
 
 impl ParagraphPresentation {
@@ -4225,6 +4251,7 @@ impl ParagraphPresentation {
         first_line_indent_em: 0,
         start_indent_em: 0,
         initial_lines: 0,
+        monospaced: false,
     };
 }
 
@@ -5388,6 +5415,12 @@ pub struct TableRow {
     /// because on sixteen greys a rule separates more clearly than weight.
     pub header: bool,
     pub cells: Vec<String>,
+    /// Per-cell rich runs, index-aligned with [`Self::cells`]: the runs for
+    /// `cells[i]` are `spans[i]`. Empty, or shorter than `cells`, means those
+    /// cells are drawn as plain text, which is what keeps every existing row
+    /// rendering as it does today. A cell's runs may carry ink of their own,
+    /// so a column can be coloured without a second table type.
+    pub spans: Vec<Vec<RichTextSpan>>,
 }
 
 /// One entry in a [`Node::Rows`] list.

@@ -1809,6 +1809,7 @@ fn a_muted_run_keeps_its_tone_on_the_wire_alongside_every_other_style() {
         subscript: true,
         highlighted: true,
         muted: true,
+        ..kobo_ui::TextPresentation::default()
     };
     for style in [
         every,

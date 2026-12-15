@@ -4028,6 +4028,9 @@ fn gather_table(pieces: &[Piece], from: usize) -> (Vec<kobo_ui::TableRow>, Vec<u
         rows.push(kobo_ui::TableRow {
             header,
             cells: cells.clone(),
+            // An EPUB cell is plain text: no per-cell runs, so the row draws
+            // exactly as it did before spans existed.
+            spans: Vec::new(),
         });
         at += 1;
     }
@@ -5275,6 +5278,10 @@ fn piece_presentation(
                 subscript: span.style.subscript,
                 highlighted: false,
                 muted: false,
+                // EPUB emphasis is weight, slope and decoration; it carries no
+                // ink of its own, so these runs keep the face's ink and the
+                // body face.
+                ..kobo_ui::TextPresentation::default()
             },
         });
     }

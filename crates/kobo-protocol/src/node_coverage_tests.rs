@@ -18,10 +18,12 @@ fn one_of_every_node() -> Vec<Node> {
                 kobo_ui::TableRow {
                     header: true,
                     cells: vec!["Model".into(), "Top-1".into()],
+                    spans: Vec::new(),
                 },
                 kobo_ui::TableRow {
                     header: false,
                     cells: vec!["ResNet-50".into(), "76.1".into()],
+                    spans: Vec::new(),
                 },
             ],
             weights: vec![240, 90],
