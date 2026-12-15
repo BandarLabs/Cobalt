@@ -255,7 +255,7 @@ private struct OneReader: View {
                     }
                 }
                 if reader.cobalt != nil, !store.dictionary.unknownToServer {
-                    DictionariesSection(reader: reader)
+                    DictionariesSection(target: .cable(reader))
                 }
                 SavedReaders()
             }

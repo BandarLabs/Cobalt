@@ -261,6 +261,20 @@ public final class Companion: ObservableObject {
         return reader
     }
 
+    /// The reader the dictionaries shown are of: the one on the cable with
+    /// Cobalt on it, read from its card, or else the saved Kobo whose
+    /// settings are open, asked while its Cobalt runs.
+    ///
+    /// Only one list is kept, so a saved Kobo's is offered while nothing is
+    /// plugged in. A reader mounted as a drive is not running Cobalt to be
+    /// asked, and one that is running Cobalt is not mounted, so the two ways
+    /// never reach the same reader at once.
+    public var dictionaryTarget: AppsTarget? {
+        if let reader = appsReader { return .cable(reader) }
+        guard chosen == .none, let name = panelReader, case .at = reader.onWifi[name] else { return nil }
+        return .wifi(name)
+    }
+
     /// The saved reader the Apps place reaches over Wi-Fi when nothing is
     /// plugged in: the one the panels are about if it answered there, or
     /// else the first saved reader that did.
@@ -289,6 +303,10 @@ public final class Companion: ObservableObject {
 
     /// The reader a question about its apps is pinned to as it opens.
     public var appsPin: AppsPin? { appsTarget?.pin }
+
+    /// The reader a question about its dictionaries is pinned to as it
+    /// opens.
+    public var dictionaryPin: AppsPin? { dictionaryTarget?.pin }
 
     public var shelf: Shelf {
         Shelf.arrange(installed: apps.installed, catalog: apps.catalog, query: apps.query)
@@ -949,13 +967,19 @@ public final class Companion: ObservableObject {
         apps.refusal = nil
     }
 
-    // Dictionaries, on the reader that is plugged in.
+    // Dictionaries, on the reader that is plugged in or the saved Kobo
+    // whose settings are open.
 
     public func loadDictionaries() async {
-        guard let client, let reader = appsReader else { return }
+        settleDictionaries()
+        guard let client, let target = dictionaryTarget else { return }
         let key = dictionary.key
         do {
-            let held = try await client.dictionaries(volume: reader.volume)
+            let held: Dictionaries
+            switch target {
+            case .cable(let reader): held = try await client.dictionaries(volume: reader.volume)
+            case .wifi(let name): held = try await client.dictionaries(reader: name)
+            }
             guard dictionary.key == key else { return }
             if dictionary.held != held { dictionary.held = held }
             dictionary.problem = nil
@@ -964,7 +988,9 @@ public final class Companion: ObservableObject {
             guard dictionary.key == key else { return }
             // An address the server does not have is an older command, and
             // not something wrong with this reader. A reader that has gone
-            // is answered as gone, which is another kind.
+            // is answered as gone, which is another kind. A saved Kobo is
+            // only asked by a name the window read from the server, so the
+            // same answer about one means the same thing.
             if failure.kind == .notFound {
                 dictionary.unknownToServer = true
             } else {
@@ -973,9 +999,21 @@ public final class Companion: ObservableObject {
         }
     }
 
-    /// Hands a dictionary file to the server and installs it on the reader.
-    public func addDictionary(file: URL) async {
-        guard let client, let reader = appsReader, dictionary.adding == nil, dictionary.job?.running != true else { return }
+    /// Hands a dictionary file to the server and installs it on the reader
+    /// `pin` names, which is the one the file was chosen for.
+    ///
+    /// The file panel stays open for as long as the owner likes, and the
+    /// two-second refresh behind it prefers a reader that mounts meanwhile
+    /// to the saved Kobo whose settings were open. So the reader is held
+    /// from when the panel opened, and a file chosen for one reader is not
+    /// installed on whichever took its place.
+    public func addDictionary(file: URL, on pin: AppsPin?) async {
+        guard let client, dictionary.adding == nil, dictionary.job?.running != true else { return }
+        settleDictionaries()
+        guard let target = dictionaryTarget, let pin, target.pin == pin else {
+            dictionary.refusal = "Nothing was installed: the reader changed while the question was open."
+            return
+        }
         let key = dictionary.key
         let name = file.lastPathComponent
         dictionary.refusal = ""
@@ -984,9 +1022,13 @@ public final class Companion: ObservableObject {
         defer { if dictionary.key == key { dictionary.adding = nil } }
         do {
             let got = try await client.uploadDictionary(file: file, named: name)
-            let id = try await client.installDictionary(volume: reader.volume, upload: got.upload)
+            let id: Int
+            switch target {
+            case .cable(let reader): id = try await client.installDictionary(volume: reader.volume, upload: got.upload)
+            case .wifi(let reader): id = try await client.installDictionary(reader: reader, upload: got.upload)
+            }
             guard dictionary.key == key else { return }
-            dictionary.job = FollowedJob(id: id, kind: .reader, title: "Installing a dictionary", volume: reader.volume, began: now())
+            dictionary.job = FollowedJob(id: id, kind: .reader, title: "Installing a dictionary", volume: target.plugged?.volume, began: now())
             await poll(.dictionary)
         } catch {
             let failure = heard(error)
@@ -994,20 +1036,47 @@ public final class Companion: ObservableObject {
         }
     }
 
-    public func removeDictionary(named name: String) async {
-        guard let client, let reader = appsReader, dictionary.removing == nil, dictionary.job?.running != true else { return }
+    /// Removes a dictionary from the reader `pin` names, which is the one
+    /// the owner was asked about.
+    ///
+    /// The server removes the name from whatever reader the request names,
+    /// and every Kobo has the same dictionaries to begin with, so one asked
+    /// about for a saved Kobo on Wi-Fi and confirmed after another was
+    /// plugged in would come off the one on the cable. The question does not
+    /// name its reader, so a removal whose reader has changed is not carried
+    /// out at all.
+    public func removeDictionary(named name: String, on pin: AppsPin?) async {
+        guard let client, dictionary.removing == nil, dictionary.job?.running != true else { return }
+        settleDictionaries()
+        guard let target = dictionaryTarget, let pin, target.pin == pin else {
+            dictionary.refusal = "Nothing was removed: the reader changed while the question was open."
+            return
+        }
         let key = dictionary.key
         dictionary.refusal = ""
         dictionary.removing = name
         defer { if dictionary.key == key { dictionary.removing = nil } }
         do {
-            let left = try await client.removeDictionary(volume: reader.volume, name: name)
+            let left: Dictionaries
+            switch target {
+            case .cable(let reader): left = try await client.removeDictionary(volume: reader.volume, name: name)
+            case .wifi(let reader): left = try await client.removeDictionary(reader: reader, name: name)
+            }
             guard dictionary.key == key else { return }
             dictionary.held = left
             dictionary.job = nil
         } catch {
             let failure = heard(error)
-            if dictionary.key == key { dictionary.refusal = failure.sentence }
+            guard dictionary.key == key else { return }
+            dictionary.refusal = failure.sentence
+            // A removal the window stopped waiting for may still have gone
+            // through on the reader, and the list on show would then name a
+            // dictionary that is no longer there. It is read again, so what
+            // the owner sees is what the reader has.
+            if failure == .timedOut {
+                dictionary.removing = nil
+                await loadDictionaries()
+            }
         }
     }
 
@@ -1525,15 +1594,33 @@ public final class Companion: ObservableObject {
         if key != apps.key {
             apps = AppsDesk(key: key, query: apps.query, job: apps.job, changed: apps.changed && !key.isEmpty)
         }
-        let volume = appsReader?.volume ?? ""
-        if volume != dictionary.key {
-            var fresh = DictionaryDesk(key: volume)
+        settlePanels()
+        settleDictionaries()
+    }
+
+    /// Drops the list of dictionaries when it is of another reader than the
+    /// one they are shown for now. Asked again whenever the list is read,
+    /// because the saved Kobo it follows changes when its settings open,
+    /// which is not a change of state the server reports.
+    private func settleDictionaries() {
+        let key = dictionaryKey
+        if key != dictionary.key {
+            var fresh = DictionaryDesk(key: key)
             // A job found running as the window opened is kept: it was put
             // here before the reader it belongs to had been read.
             if dictionary.key.isEmpty { fresh.job = dictionary.job }
             dictionary = fresh
         }
-        settlePanels()
+    }
+
+    /// What the list of dictionaries belongs to: the card it was read from,
+    /// or the saved Kobo that was asked.
+    private var dictionaryKey: String {
+        switch dictionaryTarget {
+        case .cable(let reader): return reader.volume
+        case .wifi(let name): return "wifi \(name)"
+        case nil: return ""
+        }
     }
 
     /// Sorts an error into a `Failure` and acts on the two kinds that say

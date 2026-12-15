@@ -156,7 +156,7 @@ pub(super) fn run_json(program: &Path, line: &[String]) -> Result<Value, Respons
 }
 
 /// Runs a change and waits for it, answering what it said.
-fn run_change(program: &Path, line: &[String]) -> Result<String, Response> {
+pub(super) fn run_change(program: &Path, line: &[String]) -> Result<String, Response> {
     let output = std::process::Command::new(program)
         .args(line)
         .stdin(std::process::Stdio::null())

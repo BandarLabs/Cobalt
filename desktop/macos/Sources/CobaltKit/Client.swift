@@ -37,6 +37,12 @@ public struct Patience: Equatable, Sendable {
     /// The catalog fetched by a reader on Wi-Fi, over its own radio, which
     /// the server gives two minutes after waking it.
     public var catalogOverWifi: TimeInterval = 180
+    /// A dictionary removed from a reader on Wi-Fi. `kobo dict` gives each
+    /// exchange with the reader up to a minute, and a removal is four: the
+    /// server lists the dictionaries to check the name, the command lists
+    /// them again and removes one, and the server lists what is left. A
+    /// window that gave up sooner could not say whether it was removed.
+    public var dictionaryRemovalOverWifi: TimeInterval = 250
 
     public init() {}
 
@@ -48,6 +54,7 @@ public struct Patience: Equatable, Sendable {
         picture = everything
         overWifi = everything
         catalogOverWifi = everything
+        dictionaryRemovalOverWifi = everything
     }
 }
 
@@ -316,12 +323,26 @@ public final class Client: Sendable {
         try await ask("/api/dictionaries", ["volume": volume])
     }
 
+    /// The dictionaries on a saved reader that is running Cobalt, asked of
+    /// it over Wi-Fi or the cable link.
+    public func dictionaries(reader: String) async throws -> Dictionaries {
+        try await ask("/api/dictionaries", ["reader": reader], within: patience.overWifi)
+    }
+
     public func installDictionary(volume: String, upload: Int) async throws -> Int {
         try await (change("/api/dictionaries/install", ["volume": .text(volume), "upload": .number(upload)]) as JobStarted).job
     }
 
     public func removeDictionary(volume: String, name: String) async throws -> Dictionaries {
         try await change("/api/dictionaries/remove", ["volume": .text(volume), "name": .text(name)])
+    }
+
+    public func installDictionary(reader: String, upload: Int) async throws -> Int {
+        try await (change("/api/dictionaries/install", ["reader": .text(reader), "upload": .number(upload)]) as JobStarted).job
+    }
+
+    public func removeDictionary(reader: String, name: String) async throws -> Dictionaries {
+        try await change("/api/dictionaries/remove", ["reader": .text(reader), "name": .text(name)], within: patience.dictionaryRemovalOverWifi)
     }
 
     /// Starts `kobo update` on the channel this computer was installed from.
