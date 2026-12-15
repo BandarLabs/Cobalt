@@ -7145,6 +7145,24 @@ fn host_applications(
                             say(&format!("not sleeping in place: {why:?}"));
                         }
                     }
+                    // A sleep given up used to leave no trace, and to an owner
+                    // it looks like a power button that does nothing. Say why,
+                    // and whose work was still going if that was the reason.
+                    if let kobod::power::Effect::Resume {
+                        reason: kobod::power::WakeReason::Cancelled,
+                        ..
+                    } = effect
+                    {
+                        let busy: Vec<&str> = apps
+                            .iter()
+                            .filter(|app| !app.tasks.is_quiescent())
+                            .map(|app| app.name.as_str())
+                            .collect();
+                        say(&format!(
+                            "sleep given up: {:?}; work still going in {busy:?}",
+                            power.last_refusal()
+                        ));
+                    }
                     if apply_power_effect(&mut apps, effect)? {
                         return Ok(finish(
                             &apps,

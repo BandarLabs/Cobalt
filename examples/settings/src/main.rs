@@ -658,6 +658,14 @@ enum AboutPart {
     Text(&'static str, &'static str),
 }
 
+/// Whether the reader is in use, or getting ready to sleep or asleep.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Power {
+    #[default]
+    Awake,
+    Resting,
+}
+
 #[derive(Default)]
 struct Settings {
     view: View,
@@ -698,6 +706,15 @@ struct Settings {
     /// Reads the battery again while its page is open, so plugging in shows
     /// there as it does in the status bar.
     battery_clock: Heartbeat,
+    /// Whether the reader is getting ready to sleep, or asleep.
+    ///
+    /// The clocks stay stopped meanwhile. The runtime refuses every timer
+    /// once it starts preparing, and the Wi-Fi page answered each refusal
+    /// with another scan, whose answer redrew the page, which started the
+    /// timer again and asked for another scan. One was always waiting for an
+    /// answer, so Settings never said it was ready and the power button did
+    /// nothing on that page.
+    power: Power,
     selected_ssid: Option<String>,
     password: Keyboard,
     battery: Option<BatteryDetail>,
@@ -803,12 +820,7 @@ fn changes(mut screen: ScreenBuilder, version: &str, notes: &[Note]) -> ScreenBu
 
 impl Settings {
     fn show(&mut self, context: &mut Context) {
-        self.keep_scanning(context);
-        if self.view == View::Battery {
-            self.battery_clock.start(context);
-        } else {
-            self.battery_clock.stop(context);
-        }
+        self.keep_clocks(context);
         self.clamp_page(context);
         let screen = match self.view {
             View::Home => self.home_for(context),
@@ -867,7 +879,7 @@ impl Settings {
     /// moment ago. A scan costs a repaint only when the answer differs: the
     /// frame planner declines an identical frame, so a still list is free.
     fn keep_scanning(&mut self, context: &mut Context) {
-        if self.view == View::Wifi && self.wifi_state.enabled() {
+        if self.view == View::Wifi && self.wifi_state.enabled() && self.power == Power::Awake {
             if !self.scan_clock.is_running() {
                 self.scan_clock.start(context);
                 self.scans_heard = 0;
@@ -875,6 +887,16 @@ impl Settings {
             }
         } else {
             self.scan_clock.stop(context);
+        }
+    }
+
+    /// Runs the clocks the page on the panel needs, and stops the rest.
+    fn keep_clocks(&mut self, context: &mut Context) {
+        self.keep_scanning(context);
+        if self.view == View::Battery && self.power == Power::Awake {
+            self.battery_clock.start(context);
+        } else {
+            self.battery_clock.stop(context);
         }
     }
 
@@ -3120,7 +3142,14 @@ impl KoboApp for Settings {
         }
     }
 
+    fn on_suspend(&mut self, context: &mut Context) {
+        self.power = Power::Resting;
+        self.keep_clocks(context);
+    }
+
     fn on_resume(&mut self, context: &mut Context) {
+        self.power = Power::Awake;
+        self.keep_clocks(context);
         self.on_foreground(context);
     }
 
@@ -8884,3 +8913,5 @@ mod tests {
 
 #[cfg(test)]
 mod list_tests;
+#[cfg(test)]
+mod sleep_tests;
