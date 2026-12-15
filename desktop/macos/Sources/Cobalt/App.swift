@@ -307,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Whether nothing in the window or behind it would be cut short by
     /// closing it now.
     private func quiet(now: Date) -> Bool {
-        guard let store, store.nothingInProgress, window?.attachedSheet == nil,
+        guard let store, desk.tools.active == nil, store.nothingInProgress, window?.attachedSheet == nil,
               settings?.isVisible != true, desk.readerSettings == nil, !desk.addingReader,
               !Listener.shared.recording else { return false }
         let config = SelfUpdate.configFolder(
@@ -353,7 +353,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // Leaving while something is running.
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !agreedToLeave, let question = store.quitQuestion else { return true }
+        guard !agreedToLeave, let question = desk.tools.quitQuestion ?? store.quitQuestion else { return true }
         Questions.alert(for: question).beginSheetModal(for: sender) { [weak self] response in
             guard response == .alertSecondButtonReturn else { return }
             self?.agreedToLeave = true
@@ -363,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !agreedToLeave, let question = store?.quitQuestion, let window, window.isVisible else { return .terminateNow }
+        guard !agreedToLeave, let question = desk.tools.quitQuestion ?? store?.quitQuestion, let window, window.isVisible else { return .terminateNow }
         Questions.alert(for: question).beginSheetModal(for: window) { [weak self] response in
             let leave = response == .alertSecondButtonReturn
             self?.agreedToLeave = leave

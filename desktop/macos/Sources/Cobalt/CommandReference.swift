@@ -11,9 +11,7 @@ struct CommandReference: View {
     @State private var selected: String?
     @State private var help = ""
     @State private var problem = ""
-    private let executable = ProcessInfo.processInfo.environment["COBALT_UI_KOBO"].map { URL(fileURLWithPath: $0) }
-        ?? InstalledCommand.locate(beside: Bundle.main.bundleURL, environment: ProcessInfo.processInfo.environment,
-                                   home: FileManager.default.homeDirectoryForCurrentUser)
+    private let executable = ToolCommand.installed
 
     private var matches: [CommandGuide] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -77,7 +75,7 @@ struct CommandReference: View {
             Divider()
             HStack {
                 if let entry {
-                    if let panel = panel(for: entry.id), store.panelApps.contains(panel) {
+                    if let panel = panel(for: entry.id), store.readerTools.contains(panel) {
                         Button("Open \(panel.title)") { desk.showCommands = false; store.panel = panel }
                     } else if let place = place(for: entry.id) {
                         Button("Open \(place.title)") {
@@ -125,7 +123,7 @@ struct CommandReference: View {
 
     private func place(for command: String) -> Place? {
         switch command {
-        case "apps", "connect": .apps
+        case "apps", "connect", "post": .apps
         case "send", "clip", "queue": .send
         case "setup", "pair", "readers", "updates", "sleep", "appearance", "timezone",
              "wallpaper", "backup", "repair", "restore", "dict": .reader
@@ -134,10 +132,6 @@ struct CommandReference: View {
     }
 
     private func panel(for command: String) -> PanelApp? {
-        switch command {
-        case "stream": .paperterm
-        case "sync": .syncthing
-        default: PanelApp(rawValue: command)
-        }
+        PanelApp.tool(for: command)
     }
 }

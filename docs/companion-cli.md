@@ -133,6 +133,16 @@ the Kobo. USB setup starts with a verified stable release. Switching back
 from beta keeps the installed version until stable catches up. The Mac’s
 own update channel is separate.
 
+**Reader Tools** lists the apps on your selected Kobo that work with files
+on this Mac. Choose **Receive Files** after exporting from a reader app.
+For a Fieldbook checklist, choose **Fieldbook → Save Checklist**.
+
+Under **Connections**, open **Sidekick** to pair the reader, start the Mac
+helper and send a test question. Pairing also updates Deck, Books and
+Paperterm. Connecting a coding tool is a separate step. To set up a remote
+control, open **Deck** and choose a preset or add a pad. Commands stay on
+the Mac. Only run actions you trust, since a paired reader can trigger them.
+
 **Help → Command Reference** searches the commands supplied by the local
 CLI. Open the corresponding Mac screen where available, or choose **Open
 in Terminal** for advanced options. Enter arguments and press Return to
@@ -164,6 +174,18 @@ The following commands correspond to tasks in the window.
 | Check that a saved reader answers over Wi-Fi (Mac app) | `kobo wait --reader NAME --timeout 20` |
 | Save a report to send to a helper (Mac app) | `kobo report --out FILE` |
 | See which apps a reader has over Wi-Fi, for the app panels (Mac app) | `kobo apps installed --reader NAME --json` |
+| Check Sidekick, pair a reader and connect a coding tool | `kobo sidekick status --json`, `init`, `setup claude`, `setup codex`, `run`, `stop`, `test` |
+| Edit a Deck page and send its layout | `kobo deck init --preset home`, `set`, `show --editor`, `push` |
+| Create or send a Fieldbook pack and save checklists | `kobo fieldbook new`, `photos`, `inspect`, `push`, `ls`, `export` |
+| Make a photo puzzle | `kobo nonograms preview IMAGE --out DIRECTORY --json`, `push IMAGE --name NAME --size N` |
+| Prepare a knitting pattern | `kobo needles converter status`, `converter install`, `prepare`, `preview`, `push` |
+| Import subscriptions, comics or stories | `kobo feeds check` and `push`, `kobo panels inspect`, `preview` and `push`, `kobo parser inspect` and `push` |
+| Sign in to Wallabag | `kobo connect readlater` |
+| Manage API keys and trusted certificates | `kobo secret set NAME --stdin`, `kobo trust set NAME --from FILE`, `list` and `remove NAME` |
+| Receive Files | `kobo export --app APP --out FOLDER` |
+| Preview photo or score transfers and restore photos | `kobo frame plan`, `preview`, `restore`, `kobo musicstand plan` |
+| Manage notes and offline study collections | `kobo vault preview`, `ingest`, `rm`, `kobo flashcards import`, `verify`, `preview`, `push`, `stage`, `export-review-log` |
+| Send a saved bird sighting or prepare a sync folder | `kobo birds push SNAPSHOT.json IMAGE.png`, `kobo sync plan`, `publish --folder vault` or `frame` |
 | Frame panel: list, send and remove photos (Mac app) | `kobo frame ls`, `push FOLDER --fit crop --album NAME`, `rm ID` |
 | Music Stand panel: list, send and remove scores (Mac app) | `kobo musicstand ls`, `push FILE...`, `rm ID` |
 | Music Stand panel: make a score from a recording (Mac app) | `kobo musicstand score RECORDING --title TITLE --band --part PART` |

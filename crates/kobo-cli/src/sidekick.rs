@@ -51,7 +51,7 @@ const DEVICE_TRUST: &str = "/mnt/onboard/.adds/cobalt/trust";
 const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
 const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet]\n\
-                     \x20      kobo sidekick setup [AGENT] | run [--foreground] | status | stop | sample | test\n\
+                     \x20      kobo sidekick setup [AGENT] | run [--foreground] | status [--json] | stop | sample | test\n\
                      \x20      kobo sidekick keep [--once]\n\
                      \n\
                      The helper on this computer that the reader's Sidekick and Deck apps talk to: a\n\
@@ -118,6 +118,18 @@ pub fn command(arguments: &[String]) -> Result<(), String> {
             ("init", extra) => init(extra),
             ("setup", extra) => setup(extra),
             ("run", extra) => run(extra),
+            ("status", [flag]) if flag == "--json" => {
+                let running = listening();
+                crate::console::Console::print_json(
+                    "sidekick status",
+                    &serde_json::json!({
+                        "running": running,
+                        "watching": if running { reader_watching() } else { None },
+                        "managed": read_pid().is_some(),
+                    }),
+                );
+                Ok(())
+            }
             ("status", []) => {
                 status();
                 Ok(())
@@ -1124,7 +1136,7 @@ mod tests {
 
     #[test]
     fn an_unknown_verb_prints_the_usage_rather_than_guessing() {
-        for arguments in [vec![], words(&["restart"]), words(&["status", "--json"])] {
+        for arguments in [vec![], words(&["restart"]), words(&["status", "--unknown"])] {
             let error = command(&arguments).expect_err("refused");
             assert_eq!(error, USAGE, "{arguments:?}");
         }

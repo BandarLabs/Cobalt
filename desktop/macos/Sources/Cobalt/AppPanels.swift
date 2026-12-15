@@ -5,16 +5,18 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The panel for one app the reader has: what it holds, how to add to it,
-/// and whatever runs on this computer for it. Each control runs the `kobo`
-/// command a terminal would type, through the window's server.
+/// Reader operations use the same local kobo command as Terminal. The
+/// existing server handles long transfers. Private input stays on the Mac.
 struct AppPanel: View {
     @EnvironmentObject private var store: Companion
+    @EnvironmentObject private var session: ToolSession
     var app: PanelApp
 
     var body: some View {
         Page {
             ToolHeader(app: app)
+            let target = ToolTarget(app: app, reader: store.panelReader ?? "")
+            ToolFeedback(target: target)
             Group {
                 switch app {
                 case .frame: FramePanel()
@@ -24,11 +26,27 @@ struct AppPanel: View {
                 case .birds: BirdsPanel()
                 case .paperterm: PapertermPanel()
                 case .syncthing: SyncPanel()
+                default: ReaderTool(app: app)
                 }
             }
             .environment(\.panelApp, app)
+            .disabled(session.active != nil)
+            if [.frame, .vault, .flashcards, .birds, .syncthing].contains(app) {
+                LibraryActions(target: target)
+                    .disabled(session.active != nil || store.panels.job?.running == true || store.send.job?.running == true)
+            }
         }
         .navigationTitle(app.title)
+        .toolbar {
+            if store.sendableReaders.count > 1 {
+                Picker("Reader", selection: Binding(get: { store.panelReader ?? "" }, set: { name in
+                    store.sendTo(reader: name)
+                    store.settlePanels()
+                })) {
+                    ForEach(store.sendableReaders, id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.menu)
+            }
+        }
     }
 }
 
@@ -51,6 +69,17 @@ private struct ToolHeader: View {
             return ("Terminal session", "Start a session here, then open Paperterm on your Kobo.")
         case .syncthing:
             return ("Folder sync", "Choose which folders to share with your Kobo, then turn on Sync.")
+        case .sidekick: return ("Connect this Mac", "Pair your Kobo and answer requests from your coding tools.")
+        case .deck: return ("Control this Mac", "Choose what happens on your Mac when you tap a pad on your Kobo.")
+        case .fieldbook: return ("Bird checklists", "Make a field pack from a species list or save a checklist from your Kobo.")
+        case .nonograms: return ("Photo puzzles", "Choose a picture to see which puzzle sizes you can solve without guessing.")
+        case .needles: return ("Knitting patterns", "Preview a pattern and send it to Needles.")
+        case .feeds: return ("Feed subscriptions", "Choose an OPML file exported from your feed reader.")
+        case .panels: return ("Comics", "Check the pages and cover of a CBZ comic before sending it.")
+        case .parser: return ("Interactive fiction", "Check whether a story plays in Parser before sending it.")
+        case .readlater: return ("Sign in to Wallabag", "Find your client ID and secret in Wallabag under Settings → API clients.")
+        case .access: return ("App access", "Manage the keys and trusted certificates stored on your Kobo.")
+        case .receive: return ("Save a copy on this Mac", "Choose Export in the app on your Kobo first. The original stays on your reader.")
         }
     }
 
@@ -272,6 +301,7 @@ enum PhotoExport {
 
 private struct FramePanel: View {
     @EnvironmentObject private var store: Companion
+    @EnvironmentObject private var session: ToolSession
     @State private var photos: [PhotosPickerItem] = []
     @State private var files: [URL] = []
     @State private var album = ""
@@ -312,6 +342,7 @@ private struct FramePanel: View {
                     .pickerStyle(.segmented)
                     Toggle("Replace all photos on your Kobo", isOn: $replace)
                     HStack {
+                        Button("Preview Changes") { preview() }
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
                         Button(chosen == 1 ? "Send 1 Photo" : "Send \(chosen) Photos") {
@@ -372,6 +403,18 @@ private struct FramePanel: View {
     /// sent, so each sending stays together on the reader.
     private var today: String {
         store.clock.formatted(.dateTime.day().month(.wide).year())
+    }
+
+    private func preview() {
+        let items = photos
+        let urls = files
+        let typed = album.trimmingCharacters(in: .whitespaces)
+        let options = ["--fit", fit, "--album", typed.isEmpty ? today : typed] + (replace ? ["--replace"] : [])
+        session.previewChanges(.frame, reader: store.panels.reader, options: options) { folder in
+            try copy(urls, into: folder)
+            try await PhotoExport.write(items, into: folder)
+            return [folder.path]
+        }
     }
 
     private func send(to reader: String? = nil) {
@@ -519,6 +562,7 @@ private struct FrameTile: View {
 
 private struct MusicStandPanel: View {
     @EnvironmentObject private var store: Companion
+    @EnvironmentObject private var session: ToolSession
     @State private var files: [URL] = []
     @State private var title = ""
     @State private var replace = false
@@ -549,6 +593,8 @@ private struct MusicStandPanel: View {
                     }
                     Toggle("Replace all scores on your Kobo", isOn: $replace)
                     HStack {
+                        Button("Preview Changes") { preview() }
+                        .disabled(!pages.isEmpty && cleanTitle.isEmpty)
                         Spacer(minLength: 0)
                         Button("Cancel") { reset() }
                         Button(replace ? "Review and Send…" : "Send Scores") {
@@ -616,6 +662,22 @@ private struct MusicStandPanel: View {
         files = []
         title = ""
         replace = false
+    }
+
+    private func preview() {
+        let pdfs = files.filter { $0.pathExtension.lowercased() == "pdf" }
+        let pictures = pages
+        let name = cleanTitle
+        session.previewChanges(.musicstand, reader: store.panels.reader, options: replace ? ["--replace"] : []) { folder in
+            var scores = pdfs.map(\.path)
+            if !pictures.isEmpty {
+                let score = folder.appendingPathComponent(name, isDirectory: true)
+                try FileManager.default.createDirectory(at: score, withIntermediateDirectories: true)
+                try copy(pictures, into: score)
+                scores.append(score.path)
+            }
+            return scores
+        }
     }
 
     private func send(to reader: String? = nil) {

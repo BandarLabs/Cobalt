@@ -160,12 +160,42 @@ extension Companion {
 
     /// The apps the panel reader has, as last known: asked over Wi-Fi, or
     /// read off the cable when it is the reader plugged in.
-    public var panelApps: [PanelApp] {
+    public var installedToolIDs: [String] {
         var ids = panels.installed.value ?? []
-        if let plugged = apps.installed, saved.contains(where: { $0.name == panelReader && $0.volume != nil }) {
+        if let plugged = apps.installed, toolsMatchStore {
             ids += plugged.map(\.id)
         }
-        return PanelApp.shown(for: ids)
+        return Array(Set(ids)).sorted()
+    }
+
+    public var panelApps: [PanelApp] { PanelApp.shown(for: installedToolIDs) }
+
+    public struct ToolGroup: Identifiable {
+        public let id: String
+        public let tools: [PanelApp]
+    }
+
+    public var toolGroups: [ToolGroup] {
+        guard panelReader != nil else { return [] }
+        let connections: [PanelApp] = [.sidekick, .deck, .paperterm, .syncthing, .readlater]
+        let installed = panelApps
+        let content = installed.filter { !connections.contains($0) }.sorted { $0.title < $1.title }
+        return [
+            ToolGroup(id: "Reader Tools", tools: [.receive] + content),
+            ToolGroup(id: "Connections", tools: connections.filter(installed.contains) + [.access])
+        ]
+    }
+
+    public var readerTools: [PanelApp] { toolGroups.flatMap(\.tools) }
+
+    public var toolsMatchStore: Bool {
+        guard let panelReader else { return false }
+        switch appsTarget {
+        case .wifi(let name): return name == panelReader
+        case .cable(let device):
+            return (device.savedAs ?? saved.first { $0.volume == device.volume }?.name) == panelReader
+        case nil: return false
+        }
     }
 
     /// The app panel the window shows in front of the place, when it shows
@@ -174,7 +204,7 @@ extension Companion {
     /// the place behind it is out of sight, and what the menus would do to
     /// that place waits until the owner goes back to it.
     public var shownPanel: PanelApp? {
-        guard let panel, link == .connected, panelApps.contains(panel) else { return nil }
+        guard let panel, link == .connected, readerTools.contains(panel) else { return nil }
         return panel
     }
 
@@ -629,7 +659,8 @@ extension Companion {
         case .birds: what = "birds"
         case .paperterm: what = "paperterm"
         case .musicstand: what = "musicstand"
-        default: what = "sync"
+        case .syncthing: what = "sync"
+        default: return
         }
         panels.listenProblem = ""
         do {
@@ -704,7 +735,7 @@ extension Companion {
         case .birds: await loadBirds()
         case .syncthing: await loadSync()
         case .paperterm: await papertermJobFinished()
-        case .flashcards: break
+        case .some: break
         case nil:
             await loadLastBackup()
             await loadSleep()

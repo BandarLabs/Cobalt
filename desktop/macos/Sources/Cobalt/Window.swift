@@ -29,6 +29,8 @@ struct RootView: View {
         } detail: {
             if let app = store.shownPanel {
                 AppPanel(app: app)
+                    .id(ToolTarget(app: app, reader: store.panelReader ?? ""))
+                    .environmentObject(desk.tools)
                     .navigationSubtitle(store.panelReader ?? "")
             } else {
                 detail
@@ -264,11 +266,9 @@ struct Sidebar: View {
                 .badge(badge(for: place))
                 .tag(SidebarItem.place(place))
             }
-            // The apps on the reader that something on this computer helps
-            // with, and only those.
-            if store.panelReader != nil, !store.panelApps.isEmpty {
-                Section("Reader Tools") {
-                    ForEach(store.panelApps) { app in
+            ForEach(store.toolGroups) { group in
+                Section(group.id) {
+                    ForEach(group.tools) { app in
                         Label {
                             Text(app.title)
                         } icon: {
