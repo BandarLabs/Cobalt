@@ -664,6 +664,10 @@ can be cut off by its sleep.
 The first time a sender prints, the reader asks on its own screen whether to
 allow it, over whatever application is in front. **Allow** is kept for that
 sender across restarts. **Refuse** lasts until the switch is turned off. A
+refused phone said the sender had no permission to use the printer, and
+trying again did not raise the question again, as intended: a refusal is
+meant to stop a sender asking. A refused Mac holds its job waiting for a
+password instead, which no password can release. A
 question nobody answers goes away after two minutes and the sender is told
 the printer is busy. A sender is known by its hardware address when the
 kernel's neighbour table has one, and by its network address otherwise, so a
