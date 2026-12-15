@@ -17,20 +17,37 @@ struct SendPlace: View {
     @State private var address = ""
     @FocusState private var addressFocused: Bool
 
-    private var busy: Bool { store.send.job?.running == true }
+    private var busy: Bool {
+        if case .uploading = store.send.file { return true }
+        return store.send.job?.running == true
+    }
 
     var body: some View {
         Page {
             if let info = store.send.info {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 16) {
+                    destination(info)
                     FileWell(readers: info.readers.count)
                     addressRow
+                    if let job = store.send.job, store.send.jobFor != .file || !job.running {
+                        SendStatus(job: job)
+                            .id(job.id)
+                    }
+                    if !store.send.queueProblem.isEmpty {
+                        Notice(store.send.queueProblem, kind: .caution)
+                    }
+                    if let said = store.send.helperSaid {
+                        if said.trouble {
+                            Notice(said.said, kind: .caution)
+                        } else {
+                            Folded(title: "Sync details") { Prose(said.said) }
+                        }
+                    }
                 }
                 .padding(.horizontal, Metrics.margin)
-                .padding(.top, 20)
+                .padding(.top, 24)
                 Sections {
-                    destination(info)
-                    WaitingSection(info: info)
+                    if !info.waiting.isEmpty { WaitingSection(info: info) }
                     SentSection(history: info.history)
                     BrowsersSection()
                 }
@@ -64,7 +81,7 @@ struct SendPlace: View {
                     Label("Send File", systemImage: "doc.badge.plus")
                 }
                 .help("Choose a file to send to the reader")
-                .disabled(busy)
+                .disabled(busy || store.send.info?.readers.isEmpty != false)
             }
         }
     }
@@ -74,66 +91,72 @@ struct SendPlace: View {
     @ViewBuilder
     private var addressRow: some View {
         HStack(spacing: 8) {
-            TextField("Web address", text: $address, prompt: Text("Web address of an article"))
+            Image(systemName: "link").foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("Article URL", text: $address, prompt: Text("Paste an article link"))
                 .textFieldStyle(.roundedBorder)
                 .focused($addressFocused)
                 .onSubmit(sendAddress)
                 .accessibilityLabel("The page’s address")
-            Button("Send", action: sendAddress)
+            Button("Send Article", action: sendAddress)
+                .buttonStyle(.bordered)
                 .disabled(busy || address.trimmingCharacters(in: .whitespaces).isEmpty)
                 .accessibilityLabel("Send the article")
         }
+        .controlSize(.large)
         if !store.send.addressProblem.isEmpty {
             Notice(store.send.addressProblem, kind: .caution)
         }
-        if store.send.jobFor == .address, let job = store.send.job {
-            SendStatus(job: job)
-        }
     }
 
-    /// Which reader things go to, when that is a choice, and what is in the
-    /// way when there is none to send to.
     @ViewBuilder
     private func destination(_ info: SendInfo) -> some View {
         if info.readers.isEmpty {
-            Section {
-                Notice("A file cannot be sent until a reader is saved, and an article waits for one. Installing Cobalt from Reader saves it.")
+            Notice("Set up a reader to send files.", detail: "You can save article links here until your Kobo is ready.") {
+                Button("Set Up Reader") { store.place = .reader }
             }
-        } else if info.readers.count > 1 {
-            Section {
-                Picker("Send to", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
-                    ForEach(info.readers) { reader in
-                        Text(reader.name).tag(reader.name)
+        } else {
+            HStack(spacing: 10) {
+                Image(systemName: "ipad.gen1").foregroundStyle(.tint)
+                if info.readers.count > 1 {
+                    Picker("Send to", selection: Binding(get: { store.send.reader }, set: { store.sendTo(reader: $0) })) {
+                        ForEach(info.readers) { reader in
+                            Text(reader.name).tag(reader.name)
+                        }
                     }
+                    .disabled(busy)
+                    .frame(maxWidth: 320)
+                } else if let reader = info.readers.first {
+                    Text(reader.name.lowercased() == "kobo" ? "Send to your Kobo" : "Send to \(reader.name)").font(.title2.bold())
                 }
+                Spacer(minLength: 0)
+            }
+            let target = info.readers.count == 1 ? info.readers.first?.name : store.send.reader
+            if store.wifiAppsReader == nil || store.wifiAppsReader != target {
+                Text("If your Kobo is offline, items wait here until it reconnects.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private func sendAddress() {
+        guard !busy else { return }
         let typed = address
         Task {
-            if await store.send(address: typed) { address = "" }
+            if await store.send(address: typed), address == typed { address = "" }
         }
     }
 }
 
-/// Where a file is put, and what becomes of it.
-///
-/// Empty, it is a well with a dashed edge, the shape the system gives a
-/// place that takes a dropped file, with the reader drawn in it because the
-/// reader is where the file is going. Once a file is in it the dashes close
-/// into a plain edge and the same space says how far the file has got, or
-/// asks the one thing only the owner can answer.
+/// Keep the drop target available after a send. Its receipt lives below the inputs.
 private struct FileWell: View {
     @EnvironmentObject private var store: Companion
-    /// How many readers are saved. With none the reader is drawn in dashes.
     var readers: Int
 
     private var busy: Bool { store.send.job?.running == true }
 
     private var resting: Bool {
-        if store.send.jobFor == .file, store.send.job != nil { return false }
+        if store.send.jobFor == .file, busy { return false }
         if case .idle = store.send.file { return true }
         return false
     }
@@ -141,64 +164,55 @@ private struct FileWell: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         Group {
-            if store.send.jobFor == .file, let job = store.send.job {
-                outcome(job)
+            if store.send.jobFor == .file, let job = store.send.job, job.running {
+                SendStatus(job: job)
             } else {
                 switch store.send.file {
                 case .idle(let problem):
                     idle(problem)
                 case .uploading(let name, let size, let sent):
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Handing over \(name), \(Advice.fileSize(size))")
+                        Text("Preparing \(name), \(Advice.fileSize(size))")
                             .font(.headline)
                         ProgressView(value: Double(sent), total: Double(max(size, 1)))
-                            .accessibilityLabel("Handing over \(name)")
+                            .accessibilityLabel("Preparing \(name)")
                     }
                 case .asking(let upload, let to):
                     ask(upload, to: to)
                 }
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, minHeight: 104, alignment: resting ? .center : .leading)
-        .background(resting ? AnyShapeStyle(.clear) : AnyShapeStyle(.quaternary.opacity(0.4)), in: shape)
+        .padding(20)
+        .frame(maxWidth: .infinity, minHeight: 126, alignment: resting ? .center : .leading)
+        .background(Color.accentColor.opacity(0.055), in: shape)
         .overlay {
-            shape.strokeBorder(Color(nsColor: .separatorColor), style: StrokeStyle(lineWidth: 1.5, dash: resting ? [6, 4] : []))
+            shape.strokeBorder(Color.accentColor.opacity(0.45), style: StrokeStyle(lineWidth: 1.25, dash: resting ? [6, 4] : []))
         }
     }
 
     private func idle(_ problem: String) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             HStack(spacing: 16) {
-                ReaderDrawing(model: store.chosen.reader?.model ?? "", screen: readers == 0 ? .blank : .page, present: readers > 0, cabled: false, scale: 0.7)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Drop a book, PDF, comic or link")
-                        .font(.headline)
+                Image(systemName: "doc.badge.plus")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(readers == 0 ? "Drop an article link" : "Drop a file or link here")
+                        .font(.title3.bold())
+                    Text(readers == 0 ? "Links are saved for later." : "Books, PDFs, comics and web articles")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                if readers > 0 {
                     Button("Choose File…") { Questions.chooseFile(store: store) }
+                        .controlSize(.large)
+                        .buttonStyle(.borderedProminent)
                         .disabled(busy)
                 }
             }
-            if !problem.isEmpty {
-                Notice(problem, kind: .caution)
-                    .frame(maxWidth: 460)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func outcome(_ job: FollowedJob) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !(job.ok == true && store.stillWaiting(job) != nil) {
-                Text(job.running ? job.title : job.ok == true ? "Sent." : "\(job.title) did not finish.")
-                    .font(.headline)
-            }
-            SendStatus(job: job)
-            if !job.running {
-                HStack {
-                    Spacer(minLength: 0)
-                    Button("Send Another File") { store.cancelFile() }
-                }
-            }
+            if !problem.isEmpty { Notice(problem, kind: .caution) }
         }
     }
 
@@ -256,25 +270,8 @@ private struct WaitingSection: View {
 
     var body: some View {
         Section {
-            if info.waiting.isEmpty {
-                Text("Nothing is waiting.")
-                    .foregroundStyle(.secondary)
-            }
             ForEach(info.waiting) { item in
                 row(item)
-            }
-            if !store.send.queueProblem.isEmpty {
-                Notice(store.send.queueProblem, kind: .caution)
-            }
-            // What was done to keep Sync on the reader answered: the one
-            // line the owner is told, under what Sync sends.
-            if let said = store.send.helperSaid {
-                Notice(said.said, kind: said.trouble ? .caution : .done)
-            }
-            if store.send.jobFor == .queue, let job = store.send.job {
-                VStack(alignment: .leading, spacing: 8) {
-                    SendStatus(job: job)
-                }
             }
         } header: {
             HStack(alignment: .firstTextBaseline) {
@@ -291,7 +288,7 @@ private struct WaitingSection: View {
             if let background = info.background, background.supported, !info.waiting.isEmpty {
                 // When it goes without being asked, which is the one thing
                 // somebody looking at a list of waiting things wants to know.
-                Text(background.on ? "Goes when the reader is next on Wi-Fi, with Cobalt open or closed." : "Goes when the reader is next on Wi-Fi while Cobalt is open.")
+                Text(background.on ? "Sends automatically when your Kobo reconnects, even if Cobalt is closed." : "Keep Cobalt open to send these items when your Kobo reconnects.")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -357,7 +354,7 @@ private struct SentSection: View {
     @State private var all = false
 
     /// How many are shown before Show All.
-    private static let first = 10
+    private static let first = 4
 
     var body: some View {
         if !history.isEmpty {
@@ -367,7 +364,7 @@ private struct SentSection: View {
                 }
             } header: {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Recently Sent")
+                    Text("Recent Transfers")
                     Spacer(minLength: 8)
                     if history.count > Self.first {
                         Button(all ? "Show Fewer" : "Show All") { all.toggle() }
@@ -383,7 +380,7 @@ private struct SentSection: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: item.failed ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                 .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(item.failed ? Color.orange : Color.secondary)
+                .foregroundStyle(item.failed ? Color.orange : Color.green)
                 .frame(width: 22)
                 .accessibilityLabel(item.failed ? "Not sent" : "Sent")
             VStack(alignment: .leading, spacing: 2) {
@@ -407,10 +404,11 @@ private struct SentSection: View {
         if let address = item.url, let page = URL(string: address),
            ["http", "https"].contains(page.scheme?.lowercased() ?? "") {
             Link(destination: page) {
-                Text(item.title)
+                (Text(item.title) + Text(" ") + Text(Image(systemName: "arrow.up.right")).font(.caption).foregroundColor(.secondary))
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .foregroundStyle(.primary)
             .help(address)
         } else {
             Text(item.title)
@@ -495,20 +493,18 @@ struct SendStatus: View {
 
     var body: some View {
         if job.running {
-            ProgressView()
-                .progressViewStyle(.linear)
-                .accessibilityLabel(job.title)
-            SaidView(blocks: Said.reflow(job.text))
+            VStack(alignment: .leading, spacing: 8) {
+                Text(job.title).font(.headline)
+                ProgressView().progressViewStyle(.linear).accessibilityLabel(job.title)
+                details
+            }
         } else if job.ok == true, let kept = store.stillWaiting(job) {
-            // Kept and not gone. The command's own last sentence is how to
-            // send the queue from a terminal; here that is the list below.
             Notice(kept)
-        } else if job.ok == true, Advice.keptWaiting(job.text) != nil {
-            // Kept, and the queue has sent it since: the list below says so,
-            // and a note that it still waits would contradict it.
-            EmptyView()
         } else if job.ok == true {
-            SaidView(blocks: Said.reflow(job.text))
+            VStack(alignment: .leading, spacing: 6) {
+                Notice(Advice.deliverySummary(job.text), kind: .done)
+                details
+            }
         } else {
             Notice(job.whyFailed, kind: .caution)
             if Privacy.looksKeptOffNetwork(job.text) {
@@ -517,7 +513,15 @@ struct SendStatus: View {
                     Button(advice.button) { NSWorkspace.shared.open(advice.settings) }
                 }
             }
-            Folded(title: "Details") { SaidView(blocks: Said.reflow(job.text)) }
+            details
+        }
+    }
+
+    @ViewBuilder
+    private var details: some View {
+        if !job.text.isEmpty {
+            Folded(title: "Transfer details") { SaidView(blocks: Said.reflow(job.text)) }
+                .font(.callout)
         }
     }
 }

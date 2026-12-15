@@ -33,21 +33,19 @@ struct AppsPlace: View {
                 .searchable(
                     text: Binding(get: { store.apps.query }, set: { store.search($0) }),
                     placement: .toolbar,
-                    prompt: "Search"
+                    prompt: "Search apps"
                 )
         }
         .task {
             if store.store.store == nil { await store.loadStore() } else { store.forgetFailedShots() }
-            // With nothing plugged in, a saved reader on Wi-Fi is the one
-            // apps are installed on, so it is looked for. The look is the
-            // Reader place's own and is made at most once a minute.
-            if store.chosen == .none { await store.lookForSavedReaders() }
         }
         // What the reader holds and what its catalog offers are read when
         // there is a reader with Cobalt on it, and again when either
         // changes under the place.
         .task(id: store.apps.key) {
-            if store.appsTarget != nil, store.apps.installed == nil, store.apps.problem == nil { await store.loadApps() }
+            if store.appsTarget != nil, store.apps.catalog == nil, store.apps.problem == nil {
+                await store.loadApps()
+            }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -68,8 +66,7 @@ struct AppsPlace: View {
                 Button {
                     Task {
                         store.forgetFailedShots()
-                        await store.loadStore()
-                        await store.loadApps()
+                        await store.reloadStoreAndReader()
                     }
                 } label: {
                     Label("Check Again", systemImage: "arrow.clockwise")
@@ -88,6 +85,14 @@ struct AppsPlace: View {
 }
 
 extension Companion {
+    func reloadStoreAndReader() async {
+        await loadStore()
+        if chosen == .none, wifiAppsReader == nil {
+            await lookForSavedReaders(again: true)
+        }
+        await loadApps()
+    }
+
     /// The app a page is open on, found even when what is typed in the
     /// search field would no longer list it: the page stays put.
     func storefront(unfiltered id: String) -> StoreEntry? {
@@ -137,7 +142,8 @@ struct StoreNotes: View {
                         }
                     }
                     if let problem = store.apps.problem {
-                        Notice(problem.sentence, kind: .caution) {
+                        Notice(store.apps.installed == nil ? "Couldn’t load your Kobo’s apps." : "Couldn’t check for app updates.",
+                               detail: problem.sentence, kind: .caution) {
                             Button("Try Again") { Task { await store.loadApps() } }
                         }
                     }
@@ -200,9 +206,13 @@ private struct Browse: View {
     @EnvironmentObject private var store: Companion
     @EnvironmentObject private var desk: Desk
 
+    @State private var category: String?
+
     var body: some View {
         let front = store.storefront
-        let sections = front.sections(in: desk.scope)
+        let available = front.sections(in: desk.scope)
+        let selected = available.first { $0.id == category }
+        let sections = selected.map { [$0] } ?? available
         let query = store.apps.query.trimmingCharacters(in: .whitespacesAndNewlines)
         GeometryReader { pane in
             let columns = StoreWords.columns(across: pane.size.width - Metrics.margin * 2)
@@ -210,7 +220,26 @@ private struct Browse: View {
                 VStack(alignment: .leading, spacing: 0) {
                     StoreNotes()
                     status
-                    if storeLoading, front.isEmpty {
+                    if desk.scope == .all, available.count > 1 {
+                        HStack {
+                            Menu {
+                                Button("All Categories") { category = nil }
+                                Divider()
+                                ForEach(available) { section in
+                                    Button(section.title) { category = section.id }
+                                }
+                            } label: {
+                                Label(selected?.title ?? "All Categories", systemImage: "line.3.horizontal.decrease.circle")
+                            }
+                            .fixedSize()
+                            Spacer()
+                            let count = sections.reduce(0) { $0 + $1.entries.count }
+                            Text(count == 1 ? "1 app" : "\(count) apps")
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.top, 18)
+                    }
+                    if sections.isEmpty && (storeLoading || store.apps.loading || store.apps.problem != nil || (store.store.problem != nil && store.store.store == nil)) {
                         EmptyView()
                     } else if sections.isEmpty {
                         nothing(query: query)
@@ -218,7 +247,7 @@ private struct Browse: View {
                             .padding(.top, max(40, pane.size.height * 0.26))
                     } else {
                         ForEach(sections) { section in
-                            Heading(section.title, font: .title3.weight(.semibold)) {
+                            Heading(section.title, font: .title2.bold()) {
                                 if section.id == "updates", query.isEmpty {
                                     Button("Update All") { Task { await store.installApps(front.updates) } }
                                         .buttonStyle(.link)
@@ -227,17 +256,19 @@ private struct Browse: View {
                                 }
                             }
                             .padding(.top, 20)
-                            .padding(.bottom, 2)
+                            .padding(.bottom, 10)
                             CellGrid(entries: section.entries, columns: columns)
                         }
                     }
                 }
                 .padding(.horizontal, Metrics.margin)
                 .padding(.bottom, 20)
-                .frame(maxWidth: 1280, alignment: .leading)
+                .frame(maxWidth: 1360, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
         }
+        .onChange(of: desk.scope) { _ in category = nil }
+        .onChange(of: query) { _ in category = nil }
     }
 
     private var storeLoading: Bool {
@@ -249,19 +280,34 @@ private struct Browse: View {
     /// under it, where it would be a screen's length out of sight.
     @ViewBuilder
     private var status: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if store.state != nil, store.appsTarget == nil {
-                Label(without, systemImage: "info.circle")
-                    .foregroundStyle(.secondary)
+        if store.state != nil, store.appsTarget == nil {
+            HStack(spacing: 12) {
+                if store.reader.onWifi.values.contains(.looking) {
+                    busy("Looking for your Kobo… You can browse while you wait.")
+                } else {
+                    Label(without, systemImage: "info.circle")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    if store.chosen == .none, !store.saved.isEmpty {
+                        ScanButton()
+                    } else {
+                        Button("Go to Reader") { store.place = .reader }
+                    }
+                }
             }
-            if store.appsTarget != nil, store.apps.loading {
-                busy(store.apps.installed == nil ? "Reading the apps on the reader." : "Fetching the signed app catalog.")
-            }
-            if storeLoading {
-                busy("Reading the store.")
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.top, 16)
         }
-        .padding(.top, 14)
+        if store.appsTarget == nil, !store.reader.scanError.isEmpty {
+            Notice(store.reader.scanError, kind: .caution).padding(.top, 10)
+        }
+        if store.appsTarget != nil, store.apps.loading {
+            busy(store.apps.installed == nil ? "Reading installed apps…" : "Checking for updates…")
+                .padding(.top, 14)
+        }
+        if storeLoading { busy("Loading apps…").padding(.top, 14) }
     }
 
     private func busy(_ text: String) -> some View {
@@ -273,9 +319,9 @@ private struct Browse: View {
 
     private var without: String {
         switch store.chosen {
-        case .none: return StoreWords.noReader
-        case .several: return "Installing needs one reader chosen, in Reader."
-        case .one: return "Installing needs Cobalt on the reader."
+        case .none: return "To install apps, open Cobalt on your Kobo over Wi-Fi or connect via USB."
+        case .several: return "Choose a connected reader to install apps."
+        case .one: return "Install Cobalt on this reader to add apps."
         }
     }
 
@@ -293,20 +339,10 @@ private struct CellGrid: View {
     var columns: Int
 
     var body: some View {
-        let rows = stride(from: 0, to: entries.count, by: columns).map { Array(entries[$0..<min($0 + columns, entries.count)]) }
-        VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                HStack(alignment: .top, spacing: 24) {
-                    ForEach(row) { entry in
-                        // The last row is closed by the space under it and
-                        // not by a line.
-                        AppCell(entry: entry, ruled: index < rows.count - 1)
-                    }
-                    // A row that is not full keeps the widths of one that is.
-                    ForEach(0..<(columns - row.count), id: \.self) { _ in
-                        Color.clear.frame(maxWidth: .infinity).frame(height: 1)
-                    }
-                }
+        let tracks = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: columns)
+        LazyVGrid(columns: tracks, spacing: 12) {
+            ForEach(entries) { entry in
+                AppCell(entry: entry)
             }
         }
     }
@@ -318,9 +354,9 @@ private struct CellGrid: View {
 private struct AppCell: View {
     @EnvironmentObject private var store: Companion
     var entry: StoreEntry
-    var ruled: Bool
+    @State private var hovering = false
 
-    private static let thumb: CGFloat = 44
+    private static let thumb: CGFloat = 60
 
     var body: some View {
         let offer = StoreWords.offer(for: entry, target: store.storeTarget, hasCatalog: store.apps.catalog != nil)
@@ -330,7 +366,7 @@ private struct AppCell: View {
             } label: {
                 HStack(alignment: .center, spacing: 12) {
                     Picture(shot: entry.shots.first, title: entry.title, width: Self.thumb)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(entry.title)
                             .font(.headline)
                             .lineLimit(1)
@@ -338,7 +374,7 @@ private struct AppCell: View {
                             Text(entry.summary)
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(2)
+                                .lineLimit(3)
                                 .multilineTextAlignment(.leading)
                         }
                     }
@@ -352,13 +388,15 @@ private struct AppCell: View {
             .accessibilityHint("Opens the app’s page")
             action(offer)
         }
-        .padding(.vertical, 10)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottom) {
-            if ruled {
-                Divider().padding(.leading, Self.thumb + 12)
-            }
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(hovering ? Color.accentColor : Color.primary.opacity(0.09))
+                .allowsHitTesting(false)
         }
+        .onHover { hovering = $0 }
         .contextMenu {
             Button("Show Details") { store.open(app: entry.id) }
             switch offer {
@@ -407,9 +445,10 @@ private struct AppCell: View {
                     .disabled(store.appsBusy || locked)
                     .accessibilityLabel("Update \(entry.title) to \(entry.version)")
             case .installed:
-                Text("Installed")
-                    .font(.callout)
-                    .foregroundStyle(.tertiary)
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .accessibilityLabel("Installed")
+                    .help("Installed")
             case .none:
                 // An app with no button beside neighbours that have one
                 // says why, where the button would be.
@@ -417,7 +456,7 @@ private struct AppCell: View {
                 if !note.isEmpty {
                     Text(note)
                         .font(.callout)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .multilineTextAlignment(.trailing)
                         .lineLimit(2)
                         .frame(maxWidth: 76, alignment: .trailing)

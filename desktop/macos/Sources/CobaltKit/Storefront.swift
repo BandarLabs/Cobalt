@@ -324,11 +324,9 @@ public enum StoreWords {
         return hasCatalog ? "Every app on this reader is up to date." : "Updates are not known without the app catalog."
     }
 
-    /// How many cells stand side by side in a width. A cell narrower than
-    /// this cuts its one line of description to a few words, and more than
-    /// four across turns a list to be read down into a table to be searched.
+    /// Allow room for a preview, three lines of text and an install action.
     public static func columns(across width: Double) -> Int {
-        min(max(Int(width / 270), 1), 4)
+        min(max(Int(width / 360), 1), 3)
     }
 
     /// Why one app has no button where its neighbours have one, in the two

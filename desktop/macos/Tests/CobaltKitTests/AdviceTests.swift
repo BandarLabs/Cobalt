@@ -497,12 +497,23 @@ struct ChromeTests {
         #expect(line(.reader, .none) == "")
         #expect(line(.reader, .several([clara, libra])) == "")
         #expect(line(.apps, .one(clara, among: [])) == "Kobo Clara BW")
-        #expect(line(.apps, .none) == "No reader connected")
+        #expect(line(.apps, .none) == "Browse only")
+        #expect(Chrome.subtitle(for: .apps, connected: true, state: plugged, chosen: .none, send: send, now: noon, wifiReader: "Clara") == "Clara · Wi-Fi")
+        #expect(Chrome.subtitle(for: .apps, connected: true, state: plugged, chosen: .none, send: nil, now: noon, scanning: true) == "Searching on Wi-Fi…")
+        #expect(Chrome.subtitle(for: .send, connected: true, state: plugged, chosen: .none, send: send, now: noon, wifiReader: "kobo") == "Connected via Wi-Fi")
+        #expect(Chrome.subtitle(for: .send, connected: true, state: plugged, chosen: .none, send: send, now: noon, wifiReader: "study") == "Last reached 2 days ago")
         #expect(line(.send, .none, send: send) == "Last reached 2 days ago")
         #expect(line(.send, .none) == "")
         // With no server there is nothing known to say.
         #expect(line(.reader, .none, connected: false) == "")
         #expect(Chrome.subtitle(for: .reader, connected: true, state: nil, chosen: .none, send: nil, now: noon) == "")
+    }
+
+    @Test("A transfer receipt leaves progress and batch contents in the log")
+    func deliverySummary() {
+        #expect(Advice.deliverySummary("Using your saved reader.\npreparing Winter.cbz\nSent Winter.cbz to Panels.\n") == "Sent Winter.cbz to Panels.")
+        #expect(Advice.deliverySummary("Landed on your Kobo: 2 books.\n  Winter\n  Spring\n") == "Landed on your Kobo: 2 books.")
+        #expect(Advice.deliverySummary("") == "Transfer complete.")
     }
 
     @Test("A plugged-in reader is said to be connected, with the name this computer sends to it by")
@@ -559,4 +570,26 @@ struct ChromeTests {
         #expect(Chrome.browserBundle("safari") == "com.apple.Safari")
         #expect(Chrome.browserBundle("lynx") == nil)
     }
+}
+
+@Test("Adding a reader waits through an eject, even when Finder reuses the mount point")
+func addReaderAfterEject() {
+    let clara = reader()
+    var arrival = ReaderArrival([clara])
+    let unchanged = arrival.arrived([clara])
+    let ejected = arrival.arrived([])
+    let replaced = arrival.arrived([reader(model: "Kobo Libra 2")])
+    #expect(!unchanged)
+    #expect(!ejected)
+    #expect(replaced)
+}
+
+@Test("An additional mount is detected without picking an install target")
+func addAnotherReader() {
+    let first = reader()
+    let second = reader(volume: "/Volumes/KOBOeReader 1")
+    var arrival = ReaderArrival([first])
+    let added = arrival.arrived([first, second])
+    #expect(added)
+    #expect(Advice.chosen(among: [first, second], volume: nil) == .several([first, second]))
 }

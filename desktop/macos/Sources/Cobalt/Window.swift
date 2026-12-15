@@ -36,6 +36,24 @@ struct RootView: View {
                     .navigationSubtitle(subtitle)
             }
         }
+        .onChange(of: store.state?.readers) { readers in
+            guard let readers, var arrival = desk.arrival else { return }
+            if arrival.arrived(readers) {
+                desk.arrival = nil
+                // An existing selection must never silently become the install target.
+                store.chooseAnother()
+            } else {
+                desk.arrival = arrival
+            }
+        }
+        // Discovery belongs to the window. Switching tabs while scanning
+        // must not cancel a request the next tab also depends on.
+        .task(id: canDiscover ? store.saved.map(\.name) : []) {
+            if canDiscover { await store.lookForSavedReaders() }
+        }
+        .onChange(of: store.place) { _ in
+            if canDiscover { Task { await store.lookForSavedReaders() } }
+        }
         // The whole window takes a dropped file or link, wherever in it the
         // owner lets go, because nobody aims at a box when the window is
         // the obvious target.
@@ -50,15 +68,21 @@ struct RootView: View {
         }
     }
 
+    private var canDiscover: Bool {
+        store.link == .connected && !store.saved.isEmpty && !store.awaitingReader
+            && Advice.absence(store.state) == .none && store.versionTrouble?.blocks != true
+    }
+
     private var subtitle: String {
-        Chrome.subtitle(for: store.place, connected: store.link == .connected, state: store.state, chosen: store.chosen, send: store.send.info, now: store.clock)
+        Chrome.subtitle(for: store.place, connected: store.link == .connected, state: store.state, chosen: store.chosen, send: store.send.info, now: store.clock,
+                        wifiReader: store.wifiAppsReader, scanning: store.reader.onWifi.values.contains(.looking))
     }
 
     @ViewBuilder
     private var detail: some View {
         switch store.link {
         case .starting:
-            EmptyState("Starting the kobo command.") {
+            EmptyState("Starting Cobalt…") {
                 ProgressView()
             }
         case .lost(let lost):
@@ -217,14 +241,28 @@ struct Sidebar: View {
     var body: some View {
         List(selection: selection) {
             ForEach(Place.allCases) { place in
-                Label(place == .reader ? Chrome.readerTitle(store.chosen) : place.title, systemImage: symbol(for: place))
-                    .badge(badge(for: place))
-                    .tag(SidebarItem.place(place))
+                Label {
+                    if place == .reader {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Chrome.readerTitle(store.chosen))
+                            if let status = readerStatus {
+                                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    } else {
+                        Text(place.title)
+                    }
+                } icon: {
+                    Image(systemName: symbol(for: place))
+                }
+                .badge(badge(for: place))
+                .tag(SidebarItem.place(place))
             }
             // The apps on the reader that something on this computer helps
             // with, and only those.
             if store.panelReader != nil, !store.panelApps.isEmpty {
-                Section("App Settings") {
+                Section("Reader Tools") {
                     ForEach(store.panelApps) { app in
                         Label(app.title, systemImage: app.symbol)
                             .tag(SidebarItem.panel(app))
@@ -248,9 +286,21 @@ struct Sidebar: View {
         }
     }
 
+    private var readerStatus: String? {
+        guard store.link == .connected else { return nil }
+        if store.chosen.reader != nil { return "Connected via USB" }
+        guard store.chosen == .none, Advice.absence(store.state) == .none else { return nil }
+        if let name = store.wifiAppsReader { return "\(name) · Wi-Fi" }
+        if store.reader.onWifi.values.contains(.looking) { return "Searching…" }
+        if let only = store.saved.first, store.saved.count == 1, store.reader.onWifi[only.name] == .missing {
+            return "\(only.name) · Offline"
+        }
+        return nil
+    }
+
     private func symbol(for place: Place) -> String {
         switch place {
-        case .reader: return "book.closed"
+        case .reader: return "ipad.gen1"
         case .apps: return "square.grid.2x2"
         case .send: return "paperplane"
         }
@@ -295,11 +345,9 @@ enum Drops {
 
 @MainActor
 enum MainWindow {
-    /// Wide enough for the store to stand two cells across with the sidebar
-    /// open, and tall enough for a reader's facts and its buttons.
+    /// Wide enough to keep reader controls visible with the sidebar open.
     static let smallest = NSSize(width: 820, height: 520)
-    /// What the window opens at the first time: the store three cells
-    /// across, and a form with room either side of it.
+    /// Room for two app previews across or a centered form.
     static let usual = NSSize(width: 1100, height: 760)
 
     /// Builds the window. The app shows the one it gets; the render mode

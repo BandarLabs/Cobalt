@@ -197,7 +197,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 await store?.refresh()
-                if store?.link == .connected, store?.place == .send { await store?.loadSend() }
+                if store?.link == .connected, store?.place == .send || store?.send.info?.waiting.isEmpty == false {
+                    await store?.loadSend()
+                }
             }
         })
         polling.append(Task { [store] in
@@ -393,8 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             switch store.place {
             case .reader: break
             case .apps:
-                await store.loadStore()
-                await store.loadApps()
+                await store.reloadStoreAndReader()
             case .send:
                 await store.loadSend()
                 await store.loadBrowsers()
@@ -482,8 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func addAnotherReader(_ sender: Any?) {
-        store.place = .reader
-        desk.addingReader = true
+        desk.startAdding(store)
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -565,7 +565,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let store else { return false }
         let working = store.link == .connected && store.versionTrouble?.blocks != true
         let reader = store.chosen.reader
-        let readerBusy = store.running.contains { $0.kind == .reader } || store.reader.plan != nil
+        let readerBusy = desk.addingReader || store.running.contains { $0.kind == .reader } || store.reader.plan != nil
         let advice = reader.map { Advice.standing(of: $0, on: store.computer) }
         // The reader whose apps can be changed now, on the cable or on
         // Wi-Fi: writable, with nothing else being written to it.
@@ -574,7 +574,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(showPlace(_:)):
             item.state = store.shownPanel == nil && (item.representedObject as? String) == store.place.rawValue ? .on : .off
             return true
-        case #selector(sendFile(_:)), #selector(sendWebAddress(_:)):
+        case #selector(sendFile(_:)):
+            return working && store.send.job?.running != true && store.send.info?.readers.isEmpty != true
+        case #selector(sendWebAddress(_:)):
             return working && store.send.job?.running != true
         case #selector(findApp(_:)):
             // The store can be searched with no reader plugged in.
@@ -625,7 +627,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(addDictionary(_:)):
             return working && reader?.writable == true && reader?.cobalt != nil && store.dictionary.job?.running != true
         case #selector(addAnotherReader(_:)):
-            return working && !readerBusy && !desk.addingReader
+            return working && !readerBusy && store.reader.job == nil && store.reader.repair == nil
+                && !store.reader.planning && store.errand.open == nil && !store.awaitingReader
         case #selector(lookForReaders(_:)):
             return working && !readerBusy && store.canLookForReaders
         default:

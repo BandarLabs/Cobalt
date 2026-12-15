@@ -299,6 +299,15 @@ public enum Advice {
         return facts.joined(separator: " · ")
     }
 
+    /// Only show the receipt inline. File preparation, network diagnostics
+    /// and the list of files in a batch are still available in Details.
+    public static func deliverySummary(_ output: String) -> String {
+        let receipt = output.split(separator: "\n").last { line in
+            line.hasPrefix("Sent ") || line.hasPrefix("Landed on ")
+        }
+        return receipt.map(String.init) ?? "Transfer complete."
+    }
+
     /// What a finished send says when it ended with the thing kept and not
     /// gone, or nothing when it ended any other way.
     ///
@@ -420,5 +429,21 @@ public enum Place: String, CaseIterable, Identifiable, Sendable {
             return
         }
         self = Place(rawValue: named ?? "") ?? .reader
+    }
+}
+
+/// Keep waiting through the disconnection of a previous reader. A replacement
+/// can reuse the same Finder volume name after the first one is ejected.
+public struct ReaderArrival: Equatable, Sendable {
+    private var previous: Set<String>
+
+    public init(_ readers: [Reader]) {
+        previous = Set(readers.map(\.volume))
+    }
+
+    public mutating func arrived(_ readers: [Reader]) -> Bool {
+        let volumes = Set(readers.map(\.volume))
+        previous.formIntersection(volumes)
+        return !volumes.isSubset(of: previous)
     }
 }

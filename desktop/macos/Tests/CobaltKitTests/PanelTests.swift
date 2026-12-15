@@ -7,6 +7,19 @@ import Testing
 // run against the simulator, so a change to either side shows up here.
 
 @Suite struct PanelTests {
+    @Test("Retrying keeps the cached value without displaying the previous error during loading")
+    func retryDisplay() {
+        var reading = Reading(value: "cached")
+        reading.problem = "Offline"
+        reading.busy = true
+        #expect(reading.problem.isEmpty)
+        #expect(reading.value == "cached")
+        reading.busy = false
+        #expect(reading.problem == "Offline")
+        reading = Reading(value: "updated")
+        #expect(reading.problem.isEmpty)
+    }
+
     private func decode<Answer: Decodable>(_ type: Answer.Type, _ json: String) throws -> Answer {
         try Wire.decode(type, from: Data(json.utf8))
     }

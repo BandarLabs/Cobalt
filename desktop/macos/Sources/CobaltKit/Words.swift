@@ -160,23 +160,22 @@ public enum FirstRun {
                 "Your books are left as they are, and so is anything you made in Cobalt's apps.",
             ]
             : [
-                "Cobalt is copied onto the reader's storage, beside your books.",
-                "An entry named Cobalt is added to the reader's own menu.",
-                "This computer, and no other, is allowed to manage the reader over Wi-Fi.",
-                "Your books and the reader's own software are left as they are.",
+                "Cobalt is added to your Kobo’s storage and menu.",
+                "Only this Mac will be able to manage your Kobo over Wi-Fi.",
+                "Your books and Kobo software stay in place.",
             ]
     }
 
     /// Said before an install on a Mac, so the system's question is not a
     /// surprise and is answered the way that lets the reader be found.
-    public static let localNetworkAhead = "After the install, macOS asks whether Cobalt may find devices on your local network. Allow it: that is how the reader is found."
+    public static let localNetworkAhead = "If macOS asks for local network access, choose Allow so Cobalt can find your Kobo."
 
     /// Why a Kobo that is plugged in still offers no storage after Connect
     /// has had time to be tapped. There are two real causes and both are
     /// said, because the owner is the only one who can tell which.
     public static let connectCauses = [
         "The cable may only charge. Use the one that came with the reader, plugged straight into the computer.",
-        "A new Kobo has to finish its own setup on its screen first: language, Wi-Fi and signing in. No computer can see it until that is done.",
+        "On a new Kobo, finish choosing a language, joining Wi-Fi and signing in before connecting to your Mac.",
     ]
 
     /// What the owner does with the reader once Cobalt is on it.

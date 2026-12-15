@@ -4,6 +4,42 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum ReaderSettingsTab: String, CaseIterable, Identifiable {
+    case display = "Display & Sleep"
+    case general = "General"
+    case updates = "Updates"
+    case backups = "Backups"
+
+    var id: Self { self }
+
+    var symbol: String {
+        switch self {
+        case .display: return "moon.stars.fill"
+        case .general: return "gearshape.fill"
+        case .updates: return "arrow.down.circle.fill"
+        case .backups: return "externaldrive.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .display: return .indigo
+        case .general: return .gray
+        case .updates: return .blue
+        case .backups: return .teal
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .display: return "Sleep timer, wallpaper and screen appearance"
+        case .general: return "Wi-Fi and time zone"
+        case .updates: return "Cobalt, apps and release notes"
+        case .backups: return "Back up, restore or repair your Kobo"
+        }
+    }
+}
+
 /// One Kobo's own settings, the ones its Settings app has that make sense
 /// from a computer: Wi-Fi while idle, how it sleeps and what it shows
 /// asleep, how it updates, and its time zone. Each is read from the Kobo
@@ -27,8 +63,17 @@ struct ReaderSettingsSheet: View {
             Text(name)
                 .font(.headline)
                 .padding(.top, 16)
+            if !unanswered {
+                Picker("Reader settings", selection: $desk.settingsTab) {
+                    ForEach(ReaderSettingsTab.allCases) { tab in Text(tab.rawValue).tag(tab) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+            }
             Form {
-                ReaderSettings(name: name)
+                ReaderSettings(tab: desk.settingsTab, name: name)
             }
             .formStyle(.grouped)
             // On the form, which stays, and not inside it: a modifier on a
@@ -51,12 +96,13 @@ struct ReaderSettingsSheet: View {
         }
         // Only the one notice when the Kobo did not answer, so the sheet
         // is no taller than that.
-        .frame(width: 540, height: unanswered ? 240 : 680)
+        .frame(width: 540, height: unanswered ? 240 : 580)
     }
 }
 
 struct ReaderSettings: View {
     @EnvironmentObject private var store: Companion
+    var tab: ReaderSettingsTab
     var name: String
 
     var body: some View {
@@ -68,17 +114,26 @@ struct ReaderSettings: View {
                     }
                 }
             } else {
-                // Read and changed over Wi-Fi, so only offered for a Kobo
-                // that was found there.
-                if case .at = store.reader.onWifi[name] {
-                    Section("Wi-Fi") { KeepWifiOn(name: name) }
+                switch tab {
+                case .display:
+                    SleepSection()
+                    if store.panels.sleep.value != nil { WallpaperSection() }
+                    Section("Screen appearance") {
+                        Label("On your Kobo, open Cobalt → Settings → Light → Screen to choose Light, Dark or Auto.",
+                              systemImage: "circle.lefthalf.filled")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                case .general:
+                    if case .at = store.reader.onWifi[name] {
+                        Section("Wi-Fi") { KeepWifiOn(name: name) }
+                    }
+                    TimeZoneSection()
+                case .updates:
+                    UpdatesSection()
+                    SoftwareUpdateSection()
+                case .backups:
+                    BackupSection()
                 }
-                SleepSection()
-                if store.panels.sleep.value != nil { WallpaperSection() }
-                UpdatesSection()
-                SoftwareUpdateSection()
-                TimeZoneSection()
-                BackupSection()
             }
         }
     }
@@ -151,6 +206,12 @@ private struct WallpaperSection: View {
     var body: some View {
         Section("Sleep Wallpaper") {
             if let wallpaper {
+                if wallpaper.pictures.contains(where: { $0.name == "moons-night" || $0.name == "moons-paper" }) {
+                    Label("The Moons wallpapers show this month’s lunar calendar each time your Kobo sleeps.",
+                          systemImage: "moon.stars")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                     ForEach(wallpaper.pictures) { picture in
                         Tile(picture: picture, data: store.panels.pictures[picture.name]) {
@@ -233,8 +294,8 @@ private struct WallpaperSection: View {
                             Image(nsImage: image)
                                 .resizable()
                                 .scaledToFill()
-                        } else if picture.drawn {
-                            Image(systemName: "book.closed")
+                        } else {
+                            Image(systemName: picture.drawn ? "book.closed" : picture.name.hasPrefix("moons-") ? "moon.stars" : "photo")
                                 .font(.title3)
                                 .foregroundStyle(.secondary)
                         }

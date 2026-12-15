@@ -1144,6 +1144,11 @@ struct SendPlaceTests {
         #expect(try JSONSerialization.jsonObject(with: start.body) as? [String: Int] == ["upload": 7])
         // The queue is read again once a send has finished.
         #expect(stage.asked.last?.path == "/api/send")
+        // The picker remains available. An invalid second file replaces the receipt.
+        await store.offer(file: try file("empty.md", bytes: 0))
+        #expect(store.send.job == nil)
+        #expect(store.send.jobFor == nil)
+        #expect(store.send.file == .idle(problem: "empty.md is empty, so there is nothing to send."))
     }
 
     @Test("A file more than one app could take waits for the owner to choose, and one that replaces something waits to be told it may")
@@ -1335,7 +1340,7 @@ struct SendPlaceTests {
         #expect(store.quitQuestion?.detail == "Quitting now stops it and nothing is sent.")
         await sending.value
         // The upload timed out, which is said where the file was offered.
-        #expect(store.send.file == .idle(problem: "The kobo command did not answer in time."))
+        #expect(store.send.file == .idle(problem: "Cobalt’s helper took too long to respond. Try again."))
         #expect(store.quitQuestion == nil)
     }
 
@@ -1449,6 +1454,32 @@ struct FirstRunTests {
         #expect(states() == [.done, .done, .done, .done])
         #expect(store.reader.job?.setup?.savedAs == "kobo")
         #expect(JobScene.scene(for: store.reader.job!, state: store.state, now: Date()).stages.map(\.title) == ["Copying Cobalt to the reader", "Ejecting the reader", "Finding the reader on Wi-Fi", "Saving it on this computer"])
+    }
+
+    @Test("Finishing setup selects the newly paired Kobo and its Wi-Fi app list")
+    func finishSetupWithSecondReader() async {
+        let saved = #"[{"name":"old"},{"name":"new"}]"#
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(jobs: running("finding"), more: #""saved": [{"name":"old"}]"#)),
+            "GET /api/job": .json(200, report("ready", running: false, ok: "true", more: #""saved_as": "new", "secured": true"#)),
+            "GET /api/send": .json(200, #"{"readers": \#(saved)}"#),
+            "POST /api/readers/find": .json(200, #"{"saved":[{"name":"old"}],"found":[{"name":"old","address":"192.168.1.2"}]}"#),
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        await store.lookForSavedReaders()
+        #expect(store.wifiAppsReader == "old")
+        board["GET /api/state"] = .json(200, stateJSON(more: #""saved": \#(saved)"#))
+        board["POST /api/readers/find"] = .json(200, #"{"saved":\#(saved),"found":[{"name":"old","address":"192.168.1.2"},{"name":"new","address":"192.168.1.3"}]}"#)
+        await store.tick()
+        await store.lookForSavedReaders()
+        await store.dismissReaderJob()
+        #expect(store.send.reader == "new")
+        #expect(store.panelReader == "new")
+        #expect(store.appsTarget == .wifi("new"))
+        #expect(store.apps.key == store.appsTarget?.key)
     }
 
     @Test("A reader that is not found is looked for again when asked, and a look that cannot start says why")
@@ -1573,6 +1604,34 @@ struct FirstRunTests {
         // Scan for Devices does.
         await store.lookForSavedReaders(again: true)
         #expect(stage.asked.count == asked + 1)
+    }
+
+    @Test("A cancelled Wi-Fi scan can be retried immediately, and a successful retry clears a scan error")
+    func retryScan() async throws {
+        let board = Board([
+            "GET /api/state": .json(200, stateJSON(more: #""saved": [{"name": "clara", "volume": null}]"#)),
+            "POST /api/readers/find": .silence,
+        ])
+        let stage = StandIn.stage(board.script)
+        defer { stage.close() }
+        let store = companion(stage)
+        await store.start()
+        let scan = Task { await store.lookForSavedReaders() }
+        for _ in 0..<100 where store.reader.onWifi["clara"] != .looking {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(store.reader.onWifi["clara"] == .looking)
+        scan.cancel()
+        await scan.value
+        #expect(store.reader.scanError.isEmpty)
+        #expect(store.reader.lookedAt == nil)
+        board["POST /api/readers/find"] = .fail(.timedOut)
+        await store.lookForSavedReaders()
+        #expect(store.reader.scanError == Failure.timedOut.sentence)
+        board["POST /api/readers/find"] = .json(200, #"{"found": [{"name": "clara", "address": "192.168.1.23"}], "saved": [{"name": "clara", "volume": null}]}"#)
+        await store.lookForSavedReaders(again: true)
+        #expect(store.reader.scanError.isEmpty)
+        #expect(store.wifiAppsReader == "clara")
     }
 
     @Test("A reader found on Wi-Fi is still there under its new name after it is renamed, with no second look")

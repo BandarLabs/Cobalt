@@ -249,13 +249,13 @@ struct StoreLayoutTests {
         #expect(StoreWords.nothing(in: .updates, query: "", chosen: one, hasCatalog: false) == "Updates are not known without the app catalog.")
     }
 
-    @Test("The store is two or three cells across in the window's usual sizes, one when narrow and never more than four")
+    @Test("The store keeps previews readable in narrow, standard and wide windows")
     func columns() {
-        #expect(StoreWords.columns(across: 860) == 3)
-        #expect(StoreWords.columns(across: 580) == 2)
+        #expect(StoreWords.columns(across: 860) == 2)
+        #expect(StoreWords.columns(across: 580) == 1)
         #expect(StoreWords.columns(across: 400) == 1)
         #expect(StoreWords.columns(across: 120) == 1)
-        #expect(StoreWords.columns(across: 2400) == 4)
+        #expect(StoreWords.columns(across: 2400) == 3)
     }
 }
 

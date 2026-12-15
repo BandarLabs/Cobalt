@@ -93,6 +93,7 @@ enum Scenarios {
                 if let lost { return .failure(lost) }
                 return .success(stage.client(patience: Patience(everything: 3600)))
             }
+            store.cacheWallpapers = false
             // A state in which the first answer never comes cannot be
             // waited for, so it is started and left to get as far as it
             // gets.
@@ -596,6 +597,9 @@ enum Scenarios {
     nonisolated static func sleepPicture(named name: String) -> Data {
         let file = name.hasPrefix("cobalt.") ? String(name.dropFirst("cobalt.".count)) : name
         let asset = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("assets/wallpapers/\(file)")
+        if name.hasPrefix("moons-") {
+            return pictures.flatMap { try? Data(contentsOf: $0.appendingPathComponent(name)) } ?? Data()
+        }
         return (try? Data(contentsOf: asset)) ?? picture(named: name)
     }
 
@@ -635,6 +639,8 @@ enum Scenarios {
             "chosen": "cobalt.great-wave.jpg", "border": false, "logo": "bottom",
             "pictures": [
                 ["name": "cobalt", "title": "Cobalt", "sent": false, "chosen": false],
+                ["name": "moons-night", "title": "Moons, night", "sent": false, "chosen": false],
+                ["name": "moons-paper", "title": "Moons, paper", "sent": false, "chosen": false],
                 ["name": "cobalt.great-wave.jpg", "title": "The Great Wave", "sent": false, "chosen": true],
                 ["name": "cobalt.dore-empyrean.jpg", "title": "The Empyrean", "sent": false, "chosen": false],
                 ["name": "cobalt.durer-melencolia.jpg", "title": "Melencolia I", "sent": false, "chosen": false],
@@ -995,6 +1001,17 @@ enum Scenarios {
         )
     }
 
+    private static func savedClara(_ name: String, online: Bool?) -> Scenario {
+        let saved: [[String: Any]] = [["name": "Clara BW", "volume": NSNull()]]
+        let found = onWifi("Clara BW", at: online == true ? "192.168.1.23" : nil,
+                           battery: online == true ? ["percent": 82, "charging": false] : nil)
+        return Scenario(name: name, routes: [
+            "GET /api/state": state(saved: saved),
+            "POST /api/readers/find": online == nil ? .silence : ok(["found": [found], "saved": saved]),
+            "GET /api/send": ok(sendAnswer(readers: ["Clara BW"], waiting: online == true ? [] : threeWaiting))
+        ], reads: panelReads)
+    }
+
     private static var firstRun: [Scenario] {
         [
             Scenario(name: "path-tap-connect-stuck", routes: ["GET /api/state": state(attached: 1, saved: [])], act: { _, _ in drift = 25 }),
@@ -1013,6 +1030,9 @@ enum Scenarios {
             Scenario(name: "path-look-again-refused", routes: ["GET /api/state": state(saved: [], awaiting: true), "POST /api/reader/find": refuse(409, "busy", "Installing apps is still running. Wait for it to finish, then look again.")], act: { store, _ in await store.lookAgain() }),
             Scenario(name: "path-link", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: [])]),
             Scenario(name: "path-link-plan", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37")], saved: []), "GET /api/plan": installPlan], act: { store, _ in await store.openPlan(undo: false) }),
+            savedClara("reader-clara-online", online: true),
+            savedClara("reader-clara-offline", online: false),
+            savedClara("reader-clara-scanning", online: nil),
             Scenario(name: "reader-none-with-saved", routes: ["GET /api/state": state(saved: twoSaved), "POST /api/readers/find": ok(["found": [onWifi("kobo"), onWifi("study")], "saved": twoSaved])], act: { store, _ in await store.lookForSavedReaders() }),
             // A saved reader found on Wi-Fi, with what its battery said.
             wifi("reader-wifi-battery", battery: ["percent": 64, "charging": false]),
@@ -1027,7 +1047,7 @@ enum Scenarios {
             Scenario(name: "reader-wifi-kept-on", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "GET /api/reader/wifi": ok(["on": true, "supported": true, "pending_restart": true])]),
             Scenario(name: "reader-wifi-unanswered", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "GET /api/reader/wifi": refuse(502, "unreachable", "The reader did not answer. Wake it with its power button and check that it is on the same Wi-Fi as this computer.")]),
             Scenario(name: "reader-rename-refused", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked), "POST /api/readers/rename": refuse(409, "refused", "Another reader is already saved as “study”.")], act: { store, _ in await store.rename(saved: "kobo", to: "study") }),
-            Scenario(name: "path-add-another", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)], act: { _, desk in desk.addingReader = true }),
+            Scenario(name: "path-add-another", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)], act: { store, desk in desk.startAdding(store) }),
             Scenario(name: "reader-rename-too-long", routes: ["GET /api/state": state([reader(standing: "current", cobalt: "0.3.37", savedAs: "kobo")], saved: linked)], act: { store, _ in await store.rename(saved: "kobo", to: String(repeating: "the reader in the study ", count: 3)) }),
             Scenario(name: "ask-rename", routes: ["GET /api/state": withCobalt], question: { _ in Questions.renaming("kobo").0 }),
             Scenario(name: "ask-forget", routes: ["GET /api/state": withCobalt], question: { _ in Questions.forgetting("kobo") }),
@@ -1275,6 +1295,8 @@ enum Scenarios {
             }),
             book("send-book-waits", text: "preparing Middlemarch.epub for Books\nWaiting for your Kobo: Middlemarch.epub (1.2 MB). Your Kobo did not answer. It may be asleep or away from Wi-Fi. \(goesLater)\n"),
             book("send-book-already-waiting", text: "preparing Middlemarch.epub for Books\nMiddlemarch.epub is already waiting for your Kobo. \(goesLater)\n"),
+            book("send-book-history", routes: ["GET /api/state": withCobalt, "GET /api/send": ok(sendHistory)],
+                 text: "Using your saved reader \"kobo\".\npreparing Middlemarch.epub for Books\nSent Middlemarch.epub to Books on \"kobo\".\n"),
             book("send-book-sent", routes: sendIdle, text: "preparing Middlemarch.epub for Books\nSent Middlemarch.epub to Books on \"kobo\".\n"),
             Scenario(name: "send-queue-sending", place: .send, routes: with(sendBase, ["POST /api/send/queue": ok(["job": 10]), "GET /api/job": job(10, "Sending what is waiting", running: true, text: "", kind: "send", volume: nil)]), act: { store, _ in
                 await store.loadSend()

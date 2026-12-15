@@ -23,7 +23,15 @@ enum Metrics {
 @MainActor
 final class Desk: ObservableObject {
     /// The owner has asked to add another reader and is being shown how.
-    @Published var addingReader = false
+    @Published var arrival: ReaderArrival?
+    var addingReader: Bool { arrival != nil }
+
+    func startAdding(_ store: Companion) {
+        arrival = ReaderArrival(store.state?.readers ?? [])
+        store.place = .reader
+    }
+
+    @Published var settingsTab = ReaderSettingsTab.display
     /// The saved Kobo whose settings are open over the window, by name.
     @Published var readerSettings: String?
     /// Raised to send the keyboard to the web address field, from the menu.
@@ -162,7 +170,7 @@ struct Notice<Actions: View>: View {
     private var tint: Color {
         switch kind {
         case .plain: return .secondary
-        case .caution: return .yellow
+        case .caution: return .orange
         case .done: return .green
         }
     }

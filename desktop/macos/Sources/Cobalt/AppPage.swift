@@ -121,7 +121,12 @@ private struct Found: View {
                             .symbolRenderingMode(.hierarchical)
                             .foregroundStyle(.secondary)
                     case .none:
-                        EmptyView()
+                        if store.appsTarget == nil {
+                            Button(store.saved.isEmpty ? "Set Up Reader" : "Connect Reader") {
+                                store.place = .reader
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
                     }
                     if entry.isInstalled, store.appsTarget != nil {
                         Menu {
@@ -146,7 +151,7 @@ private struct Found: View {
                     Label(obstacle, systemImage: "info.circle")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, offer == .none && !entry.isInstalled ? 0 : 8)
+                        .padding(.top, 8)
                 }
                 Text(StoreWords.facts(entry))
                     .font(.callout)
@@ -202,6 +207,8 @@ private struct Found: View {
                                     // a form here, which runs that command.
                                     Button("Connect…") { store.openConnect(app: entry.id) }
                                         .accessibilityLabel("Connect \(entry.title) to its account")
+                                } else if step.command == "kobo setup" {
+                                    Button("Set Up Reader") { store.place = .reader }
                                 } else if let command = step.command, !command.isEmpty {
                                     CodeLine(command)
                                 }

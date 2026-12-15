@@ -8,8 +8,13 @@ public struct Reading<Value: Equatable & Sendable>: Equatable, Sendable {
     public var value: Value?
     public var at: Date?
     public var busy = false
-    /// Why the last asking did not work, as a sentence. Empty when it did.
-    public var problem = ""
+    // Keep the previous failure if a refresh is cancelled, but don't show
+    // it alongside an active retry or the cached data's loading indicator.
+    private var lastProblem = ""
+    public var problem: String {
+        get { busy ? "" : lastProblem }
+        set { lastProblem = newValue }
+    }
 
     public init(value: Value? = nil, at: Date? = nil) {
         self.value = value
@@ -513,7 +518,7 @@ extension Companion {
     public func loadSleepPicture(_ name: String) async {
         guard client != nil, panels.pictures[name] == nil, !panels.reader.isEmpty, name != "cobalt" else { return }
         let reader = panels.reader
-        if let kept = PictureShelf.read(name, of: reader) {
+        if cacheWallpapers, let kept = PictureShelf.read(name, of: reader) {
             panels.pictures[name] = kept
             return
         }
@@ -526,7 +531,7 @@ extension Companion {
             let next = panels.picturesWaiting.removeFirst()
             if let data = try? await client.sleepPicture(named: next, reader: reader), panels.reader == reader {
                 panels.pictures[next] = data
-                PictureShelf.keep(data, as: next, of: reader)
+                if cacheWallpapers { PictureShelf.keep(data, as: next, of: reader) }
             }
         }
     }
@@ -735,12 +740,12 @@ enum PictureShelf {
     }
 
     static func read(_ name: String, of reader: String) -> Data? {
-        guard let folder = folder(of: reader) else { return nil }
+        guard !name.hasPrefix("moons-"), let folder = folder(of: reader) else { return nil }
         return try? Data(contentsOf: folder.appendingPathComponent(name))
     }
 
     static func keep(_ data: Data, as name: String, of reader: String) {
-        guard let folder = folder(of: reader) else { return }
+        guard !name.hasPrefix("moons-"), let folder = folder(of: reader) else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try? data.write(to: folder.appendingPathComponent(name), options: .atomic)
     }
