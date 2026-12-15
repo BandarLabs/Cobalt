@@ -63,20 +63,29 @@ fn cursor(text: &str) -> bool {
 /// `2026-11-29T08:13:20.123Z`, with the colons written raw or as `%3A`.
 fn instant(text: &str) -> bool {
     let plain = text.replace("%3A", ":");
-    let bytes = plain.as_bytes();
     let shape = b"dddd-dd-ddTdd:dd:dd";
-    if bytes.len() < shape.len() || !plain.ends_with('Z') {
+    let fits = plain.len() >= shape.len()
+        && shape
+            .iter()
+            .zip(plain.as_bytes())
+            .all(|(want, got)| match want {
+                b'd' => got.is_ascii_digit(),
+                other => other == got,
+            });
+    if !fits {
         return false;
     }
-    let fits = shape.iter().zip(bytes).all(|(want, got)| match want {
-        b'd' => got.is_ascii_digit(),
-        other => other == got,
-    });
-    let rest = &plain[shape.len()..plain.len() - 1];
-    fits && (rest.is_empty()
-        || rest.strip_prefix('.').is_some_and(|ms| {
-            (1..=3).contains(&ms.len()) && ms.bytes().all(|b| b.is_ascii_digit())
-        }))
+    // Checked, never sliced: `get` and `strip_suffix` refuse instead of panicking.
+    let Some(rest) = plain
+        .get(shape.len()..)
+        .and_then(|rest| rest.strip_suffix('Z'))
+    else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .strip_prefix('.')
+            .is_some_and(|ms| (1..=3).contains(&ms.len()) && ms.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Each parameter once, from this list, with a value its check accepts.
@@ -372,6 +381,8 @@ mod tests {
             "/v1/api/bookmarks?before=yesterday",
             "/v1/api/bookmarks?before=2026-11-29",
             "/v1/api/bookmarks?before=2026-11-29T08:13:20.1234Z",
+            "/v1/api/bookmarks?before=2026-11-29T08:13:2Z",
+            "/v1/api/bookmarks?before=2026-11-29T08:13:20éZ",
             "/v1/api/bookmarks/short",
             "/v1/api/bookmarks/AbCdEfGh12/",
             "/v1/api/bookmarks/AbCdEfGh12/transcribe",
