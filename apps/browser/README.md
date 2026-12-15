@@ -29,8 +29,10 @@ the size. GET forms can submit data. POST forms stop at review.
 
 Page view uses two panel pixels per CSS pixel at 100%. It draws text at panel
 resolution and sends only the visible page. Colour screens and link-heavy
-indexes can open directly in Page view. Forms, saved copies, fragment links
-and large or truncated documents use Reader. Browse also switches to Reader
+indexes can open directly in Page view for pages up to 128 KiB. Larger
+pages start in Reader so the first screen can appear while pagination continues.
+Forms, saved copies, fragment links
+and truncated documents use Reader. Browse also switches to Reader
 when the first layout has no readable detail or text overlaps.
 
 The app and runtime use protocol 19 for the compact bar, address field and

@@ -62,6 +62,10 @@ const SAMPLES: &str = "https://samples.browse.invalid/";
 /// reader, so two keeps a tap from waiting long behind a step.
 const PAGES_PER_STEP: usize = 2;
 
+/// Page view lays out the entire document before the first paint. Larger
+/// pages start in Reader and can still be switched to Page view manually.
+const AUTO_PAGE_BYTES: usize = 128 * 1024;
+
 const PAGES: &[(&str, &str)] = &[
     ("index.html", include_str!("../pages/index.html")),
     ("article.html", include_str!("../pages/article.html")),
@@ -766,12 +770,13 @@ impl Browser {
         // indexes on monochrome readers and authored RGB on colour panels.
         // Keep native forms, fragment/history positions and saved-copy notices
         // until those semantics have a matching painted presentation.
-        if (self.pictures.colour()
-            || (sample(url).is_none()
-                && self
-                    .loaded
-                    .as_ref()
-                    .is_some_and(|page| page.document.links.len() >= 8)))
+        if bytes.len() <= AUTO_PAGE_BYTES
+            && (self.pictures.colour()
+                || (sample(url).is_none()
+                    && self
+                        .loaded
+                        .as_ref()
+                        .is_some_and(|page| page.document.links.len() >= 8)))
             && restore == 0
             && url.fragment().is_none()
             && self
@@ -1129,7 +1134,19 @@ impl Browser {
     /// The page the main content starts on, when the page marks one.
     fn main_page(&mut self, context: &Context) -> Option<usize> {
         let main = self.loaded.as_ref()?.document.main.clone()?;
-        self.fragment_page(context, &main)
+        // Skipping a short header is useful. Searching through a long menu
+        // must not force synchronous pagination of the entire document.
+        for pair in 0..4 {
+            self.make_pages(context, pair * 2);
+            let paginator = &self.loaded.as_ref()?.paginator;
+            if let Some(page) = paginator.page_of(&main) {
+                return Some(page);
+            }
+            if paginator.done() {
+                break;
+            }
+        }
+        None
     }
 
     fn fragment_page(&mut self, context: &Context, fragment: &str) -> Option<usize> {

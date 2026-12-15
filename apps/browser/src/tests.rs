@@ -5388,3 +5388,32 @@ fn a_handoff_reuses_the_browser_and_an_unavailable_renderer_falls_back_once() {
     runner.open_url("https://example.org/second");
     assert_eq!(runner.app().pending.as_ref().unwrap().url.path(), "/second");
 }
+
+#[test]
+fn a_long_book_opens_in_reader_without_losing_page_view() {
+    let mut r = runner(TextScale::Default);
+    let mut body = "<p><a href='/chapter'>Chapter</a></p>".repeat(10);
+    body.push_str(&"<p>Morning at the harbour. The tide was going out.</p>".repeat(2600));
+    assert!(body.len() > AUTO_PAGE_BYTES && body.len() < 512 * 1024);
+    open_web_page(&mut r, &body);
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert!(loaded.page_source.is_some());
+    assert!(!loaded.paint_requested);
+    assert!(loaded.painted.is_none());
+    assert!(!loaded.paginator.done());
+}
+
+#[test]
+fn a_distant_main_anchor_does_not_block_first_paint() {
+    let mut r = runner(TextScale::Default);
+    let before = "<p>A very long menu of sections and articles.</p>".repeat(300);
+    open_web_page(
+        &mut r,
+        &format!("<!doctype html><nav>{before}</nav><main><h1>Start</h1></main>"),
+    );
+    let loaded = r.app().loaded.as_ref().unwrap();
+    assert!(loaded.document.main.is_some());
+    assert_eq!(loaded.page, 0);
+    assert!(!loaded.paginator.done());
+    assert!(loaded.paginator.pages().len() <= 8);
+}
