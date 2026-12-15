@@ -94,11 +94,20 @@ shot hn-thread-page-2
 maybe-tap-id thread-back
 wait-idle
 wait-for Discussion
-# Tapping Saved in the discussion takes it off the list again.
+# Tapping Saved in the discussion takes it off the list again. The saved
+# story is opened from the Saved list, not as the top story again: the live
+# front page can change in the minutes since it was saved.
+tap Back
+wait-for 1 of
+tap Saved
+wait-for-id saved-menu-0
+tap-id story-0
+wait-for Discussion
 expect Saved
 tap Saved
 wait-for Save
 tap Back
+tap Top
 wait-for 1 of
 tap Saved
 wait-for Nothing saved yet
