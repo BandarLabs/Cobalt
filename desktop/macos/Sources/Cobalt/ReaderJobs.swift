@@ -2,6 +2,42 @@ import AppKit
 import CobaltKit
 import SwiftUI
 
+/// Keep the Kobo in the same place from USB detection through pairing.
+private struct SetupFlow<Content: View, Buttons: View>: View {
+    var title: String
+    var subtitle: String
+    var screen: ReaderShell.Screen
+    var hasActions = true
+    @ViewBuilder var content: Content
+    @ViewBuilder var buttons: Buttons
+
+    var body: some View {
+        Page {
+            ReaderHeader(screen: screen) {
+                Text(title).font(Faces.reader(26)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                if !subtitle.isEmpty { Text(subtitle).font(.headline).foregroundStyle(.secondary) }
+            }
+            VStack(alignment: .leading, spacing: 16) { content }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if hasActions {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    buttons
+                }
+                .controlSize(.large)
+                .padding(.horizontal, 24)
+                .frame(maxWidth: Metrics.column)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
+            }
+        }
+    }
+}
+
 /// The dry run, shown before anything is written, with the one button that
 /// writes it.
 struct PlanPane: View {
@@ -11,11 +47,19 @@ struct PlanPane: View {
     @State private var starting = false
 
     private var release: String { plan.release ?? store.computer?.release ?? "" }
+    private var firstInstall: Bool { !plan.undo && reader.cobalt == nil && reader.cobaltProblem == nil }
+    private var caution: String? {
+        guard !plan.undo, let note = plan.untested ?? reader.untested, !note.isEmpty else { return nil }
+        return Said.sentence(note)
+    }
 
     private var linking: Bool { !plan.undo && store.needsLinking(reader) }
 
     private var title: String {
-        plan.undo ? "What removing Cobalt changes" : linking ? "What linking this computer changes" : "What installing Cobalt \(release) changes"
+        if plan.undo { return "Remove Cobalt?" }
+        if linking { return "Pair this Mac?" }
+        if reader.standing == .current { return "Reinstall Cobalt?" }
+        return reader.cobalt == nil ? "Install Cobalt on your Kobo?" : "Update Cobalt?"
     }
 
     /// The button says what will happen in the words the reader's standing
@@ -23,26 +67,34 @@ struct PlanPane: View {
     /// an update.
     private var verb: String {
         if plan.undo { return "Remove Cobalt" }
-        if linking { return "Link This Computer" }
+        if linking { return "Pair This Mac" }
         guard reader.cobalt != nil else { return "Install Cobalt \(release)" }
         return reader.standing == .current ? "Install Again" : "Update to \(release)"
     }
 
     var body: some View {
-        Flow(title, subtitle: reader.model) {
-            ReaderDrawing(model: reader.model, screen: screen(of: reader))
-        } content: {
-            // What it comes to, in the owner's words. The dry run's own
-            // lines name files and settings, and are there for whoever
-            // wants them and not in the way of whoever does not.
-            SaidView(blocks: FirstRun.plan(undo: plan.undo).map { .item($0) })
-            if !plan.undo {
-                Notice(FirstRun.localNetworkAhead)
+        SetupFlow(title: title, subtitle: firstInstall ? "\(reader.model) · USB" : reader.model,
+                  screen: firstInstall ? .launcher : shellScreen(of: reader)) {
+            if let caution {
+                let parts = caution.split(separator: ".", maxSplits: 1)
+                if parts.count == 2 {
+                    Notice(String(parts[0]), detail: parts[1].trimmingCharacters(in: .whitespaces), kind: .caution)
+                } else {
+                    Notice(caution, kind: .caution)
+                }
             }
-            if let untested = plan.untested, !untested.isEmpty {
-                Notice(Said.sentence(untested))
+            if firstInstall {
+                VStack(alignment: .leading, spacing: 14) {
+                    installFact("book", "Keep your library", "Your books and Kobo software stay in place. Cobalt opens from the Kobo menu.")
+                    installFact("lock", "Pair this Mac", "Your Kobo will trust this Mac for Wi-Fi access. If macOS asks for local network access, choose Allow.")
+                    installFact("cable.connector", "Keep the cable connected", "Wait for the eject prompt before unplugging your Kobo.")
+                }
+                Divider()
+            } else {
+                SaidView(blocks: FirstRun.plan(undo: plan.undo).map { .item($0) })
+                if !plan.undo { Notice(FirstRun.localNetworkAhead) }
             }
-            Folded(title: "Exactly what changes") {
+            Folded(title: plan.undo ? "Removal details" : "Installation details") {
                 PlanSteps(lines: plan.lines)
             }
             if !store.reader.error.isEmpty {
@@ -54,7 +106,8 @@ struct PlanPane: View {
             }
             Button("Cancel", role: .cancel) { store.closePlan() }
                 .keyboardShortcut(.cancelAction)
-            Button(verb) {
+                .disabled(starting)
+            Button(verb, role: plan.undo ? .destructive : nil) {
                 starting = true
                 Task {
                     await store.agreeToPlan()
@@ -62,9 +115,20 @@ struct PlanPane: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
-            .disabled(starting)
+            .keyboardShortcut(caution == nil && !plan.undo ? .defaultAction : nil)
+            .disabled(starting || reader.writable == false || store.reader.ejecting || (!plan.undo && !reader.supported))
         }
+    }
+
+    private func installFact(_ symbol: String, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol).font(.title3).frame(width: 24).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -95,7 +159,7 @@ struct RepairPane: View {
     @State private var starting = false
 
     var body: some View {
-        Flow("What repairing changes", subtitle: reader.model) {
+        Flow("Repair Cobalt", subtitle: reader.model) {
             ReaderDrawing(model: reader.model, screen: screen(of: reader))
         } content: {
             SaidView(blocks: plan.said.map { .item($0) })
@@ -225,7 +289,7 @@ struct JobPane: View {
             // A reader still mounted after a finished job has not seen what
             // was written to it, and pulling the cable now can lose the end
             // of it.
-            Notice("The reader is still connected. Eject it before you unplug it.") {
+            Notice("Eject your Kobo before unplugging it.") {
                 if store.computer?.ejects == true {
                     Button("Eject Now") { Task { await store.eject(volume: reader.volume) } }
                         .disabled(store.reader.ejecting)
@@ -339,6 +403,7 @@ struct StageList: View {
 /// has happened; the owner is never left with something to type.
 struct SetupPane: View {
     @EnvironmentObject private var store: Companion
+    @EnvironmentObject private var desk: Desk
     var job: FollowedJob
     var scene: JobScene
     var setup: SetupProgress
@@ -349,12 +414,13 @@ struct SetupPane: View {
 
     private var heading: String {
         switch setup.stage {
-        case .eject: return "Cobalt is on the reader."
-        case .finding, .securing: return "Finding the reader"
+        case .eject: return mounted == nil ? "Unplug your Kobo" : "Eject your Kobo"
+        case .finding: return "Open Cobalt on your Kobo"
+        case .securing: return "Pairing with this Mac"
         case .ready: return readyHeading
-        case .notFound: return "The reader was not found on Wi-Fi."
-        case .several: return "More than one reader answered."
-        case .noNetwork: return "This computer is not on a network."
+        case .notFound: return "Couldn’t find your Kobo"
+        case .several: return "Found more than one Kobo"
+        case .noNetwork: return "This Mac is offline"
         default: return scene.heading
         }
     }
@@ -393,13 +459,11 @@ struct SetupPane: View {
                 .padding(.top, 22)
             }
         } else {
-            Flow(heading) {
-                if setup.stage == .notFound {
-                    ReaderDrawing(model: "", screen: .blank, present: false)
-                } else {
-                    ReaderArt(volume: job.volume)
+            SetupFlow(title: heading, subtitle: mounted?.model ?? "", screen: setup.stage == .writing ? .page : .launcher,
+                      hasActions: setup.stage == .notFound || setup.stage == .eject) {
+                if setup.stage == .finding {
+                    OnTheReader(corner: mounted?.menuCorner ?? store.lastMenuCorner)
                 }
-            } content: {
                 if !scene.stages.isEmpty {
                     StageList(stages: scene.stages, working: job.running)
                 }
@@ -407,7 +471,9 @@ struct SetupPane: View {
                 switch setup.stage {
                 case .eject:
                     if mounted != nil {
-                        Prose(store.computer?.ejects == true ? "Eject the reader, then unplug it." : "Eject the reader in the Finder, then unplug it.")
+                        Prose(store.computer?.ejects == true ? "Cobalt is installed. Eject your Kobo before you unplug it." : "Eject your Kobo in Finder, then unplug it.")
+                    } else {
+                        Prose("After your Kobo restarts, wait one minute on the home screen. Join the same Wi-Fi as this Mac and open Cobalt.")
                     }
                 case .finding:
                     finding
@@ -434,7 +500,7 @@ struct SetupPane: View {
                                 .disabled(store.reader.ejecting)
                         }
                     } else {
-                        Button("Look for the Reader") { Task { await store.lookAgain() } }
+                        Button("Find on Wi-Fi") { Task { await store.lookAgain() } }
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
                     }
@@ -472,39 +538,49 @@ struct SetupPane: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
-        OnTheReader(corner: store.state?.readers.first?.menuCorner ?? store.lastMenuCorner)
         if setup.waited * 2 >= setup.limit {
             // Half the time has gone. What is most often missing is said
             // while there is still time to do it.
-            Notice("It has not answered yet. It has to be awake, on the same Wi-Fi as this computer, and showing Cobalt.")
+            Notice("Keep Cobalt open on your Kobo and check that it’s on the same Wi-Fi as this Mac.")
         }
     }
 
-    /// The end of the path: the reader, that it is ready, and the three
+    /// The end of the path: the reader, that it is ready, and the
     /// things most people do next, each a row that goes there.
     private var ready: some View {
-        Page(width: 520) {
-            Masthead(readyHeading) {
-                ReaderDrawing(model: "", screen: .cobalt(store.computer?.release ?? ""), cabled: false)
+        Page {
+            ReaderHeader(screen: .launcher) {
+                Label("Setup complete", systemImage: "checkmark.circle.fill")
+                    .font(.headline).foregroundStyle(.green)
+                Text(readyHeading).font(Faces.reader(26)).accessibilityAddTraits(.isHeader)
+                Text("You can now send books, articles and apps over Wi-Fi.")
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.top, 28)
-            .padding(.bottom, 4)
             Sections {
                 if setup.secured == false || !setup.notes.isEmpty {
                     Section {
                         notes
                         if setup.secured == false {
-                            Notice("This computer could not confirm that it is the only one allowed to manage the reader.", kind: .caution)
+                            Notice("Couldn’t verify whether other computers can manage this Kobo.", kind: .caution)
                         }
                     }
                 }
-                Section("Next") {
-                    way("Add Apps", "square.grid.2x2") { leave(for: .apps) }
-                    way("Add Send to Kobo to a Browser", "globe") {
+                Section("Get started") {
+                    way("Send a Book or Article", "paperplane") { leave(for: .send) }
+                    way("Browse Apps", "square.grid.2x2") { leave(for: .apps) }
+                    if let name = setup.savedAs, !name.isEmpty {
+                        way("Choose Stable or Beta Updates", "arrow.down.circle") {
+                            Task {
+                                await store.dismissReaderJob()
+                                desk.settingsTab = .updates
+                                desk.readerSettings = name
+                            }
+                        }
+                    }
+                    way("Set Up the Browser Extension", "globe") {
                         leave(for: .send)
                         NSApp.sendAction(#selector(AppDelegate.showBrowserSettings(_:)), to: nil, from: nil)
                     }
-                    way("Send an Article or a Book", "paperplane") { leave(for: .send) }
                 }
                 if !scene.said.isEmpty {
                     Section {
@@ -542,6 +618,11 @@ struct SetupPane: View {
     private func leave(for place: Place) {
         Task {
             await store.dismissReaderJob()
+            if place == .apps {
+                desk.scope = .all
+                store.closeApp()
+                store.search("")
+            }
             store.place = place
         }
     }

@@ -26,6 +26,16 @@ fn owner_help_names_every_shipped_companion_and_never_advertises_compiled_out_pa
     ] {
         assert!(help.contains(command), "public help omitted {command}");
     }
+    for task in [
+        "updates status | notes | now",
+        "Print to Kobo",
+        "dev tap",
+        "list [--json]",
+    ] {
+        assert!(help.contains(task), "command reference omitted {task}");
+    }
+    assert!(super::SEND_USAGE.contains("fit-to-page"));
+    assert!(super::SEND_USAGE.contains("Books > Printed"));
     assert!(!help.contains("present <app>"));
     assert!(!help.contains("stop --device IP"));
     #[cfg(feature = "device-write")]
@@ -1842,6 +1852,39 @@ fn dev_session_parsing_is_exact_and_host_checked() {
 }
 
 #[test]
+fn dev_help_explains_the_verbs_that_drive_a_reader_wherever_it_is_asked_for() {
+    for line in [
+        &["dev", "--help"][..],
+        &["dev", "tap", "--help"][..],
+        &["dev", "-h"][..],
+        &["sim", "--help"][..],
+    ] {
+        let line: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        let help = super::unanswered_help(&line).expect("dev answers --help from its usage");
+        assert_eq!(help, super::developer::USAGE, "{line:?}");
+    }
+    let asked = |line: &[&str]| {
+        let line: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        super::help_asked_for(&line)
+    };
+    assert_eq!(
+        asked(&["help", "dev"]).as_deref(),
+        Some(super::developer::USAGE)
+    );
+    // Help alone, or about nothing this runs, is still the whole list, and
+    // a line that asks for no help is run.
+    assert_eq!(asked(&["help"]), None);
+    assert_eq!(asked(&["help", "help"]), None);
+    assert_eq!(asked(&["help", "nothing-by-this-name"]), None);
+    assert_eq!(asked(&["dev", "tap", "536,724"]), None);
+    assert_eq!(super::reference_usage("dev"), super::developer::USAGE);
+    // And the list of every command says the verbs exist.
+    assert!(super::COMMAND_REFERENCE
+        .contains("dev tap X,Y | swipe X1,Y1 X2,Y2 | key KEY... | screen | awake SECONDS"));
+    assert!(super::COMMAND_REFERENCE.contains("Drive a reader that has developer mode on"));
+}
+
+#[test]
 fn session_help_lists_and_explains_the_wifi_and_sleep_settings() {
     let help = super::unanswered_help(&["session".to_owned(), "--help".to_owned()])
         .expect("session answers --help from its own usage");
@@ -3223,4 +3266,81 @@ fn development_tools_no_release_carries_point_at_a_checkout() {
         assert!(error.contains("--features device-write"), "{error}");
         assert!(!error.contains("kobo update"), "{error}");
     }
+}
+
+#[test]
+fn diagnostics_suggest_only_unambiguous_public_commands() {
+    assert_eq!(super::nearest_command("setpu"), Some("setup"));
+    assert_eq!(super::nearest_command("sen"), Some("send"));
+    assert_eq!(super::nearest_command("z".repeat(300).as_str()), None);
+    assert_eq!(super::nearest_command("a\nb"), None);
+    let message = super::diagnostic(&["setpu".into()], "unknown command 'setpu'");
+    assert!(message.contains("Did you mean 'kobo setup'?"), "{message}");
+}
+
+#[test]
+fn terminal_errors_keep_the_cause_and_leave_manuals_on_help() {
+    let error = super::queue::command(&["oops".into()]).unwrap_err();
+    let message = super::diagnostic(&["queue".into()], &error);
+    assert_eq!(
+        super::console::category_of(&error),
+        super::console::EXIT_USAGE
+    );
+    assert!(message.contains("oops") && message.contains("kobo queue --help"));
+    assert_eq!(message.lines().count(), 2);
+    let error = super::console::usage("usage: kobo version [--full]");
+    let message = super::diagnostic(&["version".into()], &error);
+    assert!(
+        message.starts_with("Usage: kobo version [--full]"),
+        "{message}"
+    );
+    let error = super::console::target("Clara is offline.\n  Try again.");
+    assert_eq!(
+        super::diagnostic(&["send".into()], &error),
+        "Clara is offline.\n  Try again."
+    );
+    assert_eq!(
+        super::console::category_of(&error),
+        super::console::EXIT_TARGET
+    );
+}
+
+#[test]
+fn settings_errors_explain_the_available_values_without_changing_settings() {
+    for (args, expected) in [
+        ("updates channel experimental --sim", "stable or beta"),
+        ("appearance sepia --sim", "light, dark or auto"),
+        (
+            "appearance light --json --sim",
+            "Omit it when changing appearance",
+        ),
+        ("sleep after 8 --sim", "5, 15, 30 or 60"),
+        ("updates channel --sim", "kobo updates channel stable|beta"),
+    ] {
+        let words: Vec<_> = args.split_whitespace().map(str::to_owned).collect();
+        let error = super::run(&words).unwrap_err();
+        let message = super::diagnostic(&words, &error);
+        assert_eq!(
+            super::console::category_of(&error),
+            super::console::EXIT_USAGE
+        );
+        assert!(
+            message.contains(expected) && message.contains("--help"),
+            "{message}"
+        );
+        assert!(!message.contains("updates status"), "{message}");
+    }
+}
+
+#[test]
+fn beta_at_setup_points_to_the_reader_channel_without_installing() {
+    let args = vec!["setup".to_owned(), "--beta".to_owned()];
+    let error = super::parse_setup(&args[1..]).expect_err("setup must not install beta");
+    let message = super::diagnostic(&args, &error);
+    assert!(message.contains("USB setup installs Stable"));
+    assert!(message.contains("kobo updates channel beta"));
+    assert_eq!(
+        super::console::category_of(&error),
+        super::console::EXIT_USAGE
+    );
 }

@@ -99,7 +99,7 @@ struct ConnectSheet: View {
                         Notice(desk.problem, kind: .caution)
                     }
                     if nobody {
-                        Notice("No reader is saved on this computer, so there is nowhere to send the account. Installing Cobalt on one from Reader saves it.")
+                        Notice("Set up your Kobo in Reader before connecting this account.")
                     }
                 }
             }

@@ -25,6 +25,7 @@ mod selected_grid_tests;
 mod suspend;
 
 use kobo_protocol::channel;
+pub use kobo_protocol::printed;
 pub use kobo_protocol::{
     is_valid_key, AppInfo, AppLinkState, AudioChapter, AudioDetail, AudioEntry, AudioPlaybackState,
     AudioSource, BatteryDetail, BluetoothDevice, BluetoothDeviceKind, Credential, DenyReason,
@@ -3745,6 +3746,7 @@ impl<A: KoboApp> AppRunner<A> {
         // application, which never learned there was one.
         if let Some((waiting_on, work)) = self.napping.remove(&task) {
             if matches!(outcome, TaskOutcome::Cancelled) || self.suspend_barrier.is_some() {
+                self.settle_refused(waiting_on);
                 self.settled = true;
                 return self.dispatch(|app, context| {
                     app.on_task(context, waiting_on, TaskOutcome::Cancelled);
@@ -3769,6 +3771,7 @@ impl<A: KoboApp> AppRunner<A> {
             }
         }
         self.retrying.remove(&task);
+        self.settle_refused(task);
         self.settled = true;
         self.dispatch(|app, context| app.on_task(context, task, outcome))
     }
