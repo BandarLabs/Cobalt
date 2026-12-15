@@ -6197,7 +6197,15 @@ fn host_applications(
                                             kobo_protocol::DeviceResult::Denied(
                                                 kobo_protocol::DenyReason::Unsupported,
                                             ),
-                                            |bluetooth| bluetooth.pair(address),
+                                            // A pairing is several exchanges with
+                                            // the vendor service, each allowed
+                                            // most of twenty seconds, and one
+                                            // that was slow to answer outlasted
+                                            // the watchdog, which then started
+                                            // the reader over this session.
+                                            |bluetooth| {
+                                                while_beating(watchdog, || bluetooth.pair(address))
+                                            },
                                         )
                                     }
                                     kobo_protocol::DeviceRequest::ConnectBluetooth { address } => {
@@ -6205,7 +6213,11 @@ fn host_applications(
                                             kobo_protocol::DeviceResult::Denied(
                                                 kobo_protocol::DenyReason::Unsupported,
                                             ),
-                                            |bluetooth| bluetooth.connect(address),
+                                            |bluetooth| {
+                                                while_beating(watchdog, || {
+                                                    bluetooth.connect(address)
+                                                })
+                                            },
                                         )
                                     }
                                     kobo_protocol::DeviceRequest::DisconnectBluetooth {
@@ -6214,14 +6226,22 @@ fn host_applications(
                                         kobo_protocol::DeviceResult::Denied(
                                             kobo_protocol::DenyReason::Unsupported,
                                         ),
-                                        |bluetooth| bluetooth.disconnect(address),
+                                        |bluetooth| {
+                                            while_beating(watchdog, || {
+                                                bluetooth.disconnect(address)
+                                            })
+                                        },
                                     ),
                                     kobo_protocol::DeviceRequest::ForgetBluetooth { address } => {
                                         bluetooth.as_ref().map_or(
                                             kobo_protocol::DeviceResult::Denied(
                                                 kobo_protocol::DenyReason::Unsupported,
                                             ),
-                                            |bluetooth| bluetooth.forget(address),
+                                            |bluetooth| {
+                                                while_beating(watchdog, || {
+                                                    bluetooth.forget(address)
+                                                })
+                                            },
                                         )
                                     }
                                     kobo_protocol::DeviceRequest::LookupWord { .. } => {
@@ -9219,7 +9239,7 @@ fn start_application(
     if let Some(stderr) = child.process.stderr.take() {
         report_what_an_application_says(expected_name.clone(), stderr);
     }
-    let greeting = greet(&listener, whole_screen, &expected_name);
+    let greeting = greet(&listener, &mut child, whole_screen, &expected_name);
     timeline(&format!(
         "open: {expected_name} admitted after {} ms, said hello after {} ms",
         admitted_after.as_millis(),
@@ -9875,23 +9895,123 @@ fn trace_picture_evictions(handle: kobo_ui::PictureHandle, evicted: &[kobo_ui::P
     trace(&format!("picture {} stored; evicted {evicted}", handle.0));
 }
 
+/// How long a started application has to connect and say Hello.
+///
+/// Far longer than a start takes, and well inside the minute the recovery
+/// watchdog allows the session loop to be silent for.
+const GREETING_LIMIT: Duration = Duration::from_secs(20);
+
+/// How often the wait for an application's connection looks again.
+const GREETING_POLL: Duration = Duration::from_millis(5);
+
+/// Waits for the application to connect, for as long as it is still running
+/// and no longer than `deadline`.
+///
+/// The wait used to have no end. It is made on the session loop, so an
+/// application that died before it connected, of a missing library or a
+/// refused system call, left the loop waiting for a connection that was never
+/// coming: no touch, no power button and no heartbeat, until the watchdog
+/// restarted the reader a minute or two later. Every caller already knows
+/// what to do with an application that failed to start.
+fn accept_before(
+    listener: &kobo_protocol::channel::Listener,
+    child: &mut ApplicationChild,
+    deadline: Instant,
+) -> Result<kobo_protocol::channel::Stream, String> {
+    // A listener that cannot be asked without waiting is waited on as before.
+    let _ = listener.set_nonblocking(true);
+    loop {
+        match listener.accept() {
+            Ok(stream) => {
+                // Whether a connection takes after its listener in this
+                // differs between systems, and everything after this expects
+                // reads and writes that wait.
+                stream
+                    .set_nonblocking(false)
+                    .map_err(|error| format!("application connection: {error}"))?;
+                return Ok(stream);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(format!("application never connected: {error}")),
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "application never connected: it ended first ({status})"
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "application never connected: nothing in {} seconds",
+                GREETING_LIMIT.as_secs()
+            ));
+        }
+        thread::sleep(GREETING_POLL);
+    }
+}
+
+/// A stream that is read for no longer than a deadline in all.
+///
+/// A timeout set once on the socket bounds each read, not the message. A
+/// frame is read in several, the header and then the payload, and each of
+/// those in as many as the bytes arrive in. So an application that sent one
+/// byte late, and the rest later still, was waited on for a whole limit per
+/// read, on the session loop, where the wait is the reader not answering a
+/// touch. Here the time left is worked out again before every read, and a
+/// frame still unfinished at the deadline is refused there.
+struct ReadBefore<'a> {
+    stream: &'a mut kobo_protocol::channel::Stream,
+    deadline: Instant,
+}
+
+impl std::io::Read for ReadBefore<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        // A limit that cannot be set leaves the read as it always was,
+        // which is no reason to refuse the application.
+        let _ = self.stream.set_read_timeout(Some(left));
+        self.stream.read(buffer)
+    }
+}
+
+/// Reads one whole message from an application, giving up at `deadline`
+/// however much of it has arrived. The limit is left on the stream for the
+/// caller to take off.
+fn read_before(
+    stream: &mut kobo_protocol::channel::Stream,
+    deadline: Instant,
+) -> Result<kobo_protocol::Frame, kobo_protocol::StreamError> {
+    kobo_protocol::read_from(&mut ReadBefore { stream, deadline })
+}
+
 /// Accepts the application and completes the opening exchange.
 ///
 /// The application is told the panel size rather than discovering it, so an
 /// application binary is not tied to one model.
 fn greet(
     listener: &kobo_protocol::channel::Listener,
+    child: &mut ApplicationChild,
     whole_screen: Rect,
     expected_name: &str,
 ) -> Result<(kobo_protocol::channel::Stream, String, u8), String> {
-    let mut stream = listener
-        .accept()
-        .map_err(|error| format!("application never connected: {error}"))?;
+    let deadline = Instant::now() + GREETING_LIMIT;
+    let mut stream = accept_before(listener, child, deadline)?;
     // See [`APP_WRITE_LIMIT`]. A limit that cannot be set leaves the write as
     // it always was, which is no reason to refuse the application.
     let _ = stream.set_write_timeout(Some(APP_WRITE_LIMIT));
-    let hello =
-        kobo_protocol::read_from(&mut stream).map_err(|error| format!("first message: {error}"))?;
+    // An application that connects and then says nothing is waited for no
+    // longer than one that never connects. The limit comes off again below:
+    // after the greeting, the stream is read by a thread that is meant to
+    // wait for as long as the application has nothing to say.
+    let hello = read_before(&mut stream, deadline);
+    let _ = stream.set_read_timeout(None);
+    let hello = hello.map_err(|error| format!("first message: {error}"))?;
     let Message::Hello { name } = hello.message else {
         return Err("the first application message must be Hello".to_owned());
     };
