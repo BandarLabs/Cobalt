@@ -2,6 +2,8 @@
 #[cfg(test)]
 mod collection_tests;
 mod library;
+mod shelf;
+use shelf::Status;
 
 use kobo_bookview::{BookView, Step};
 use kobo_read::{Memory, Outcome};
@@ -22,6 +24,7 @@ use library::{
 };
 
 const WORKS_KEY: &str = "works.v2";
+const LAST_KEY: &str = "last.v1";
 const READING_KEY: &str = "reading.v1";
 /// Works whose new chapters arrived and have not been opened since.
 const FRESH_KEY: &str = "fresh.v1";
@@ -181,6 +184,12 @@ struct Fanshelf {
     /// works had moved on would be gone before they ever saw it.
     fresh: BTreeSet<String>,
     filter: Option<String>,
+    status: Option<Status>,
+    last_read: Option<(String, usize)>,
+    manage_page: usize,
+    selected: BTreeSet<String>,
+    preview: Option<Work>,
+    from_updates: bool,
     fandom_page: usize,
     confirm_remove: bool,
     /// Whether the work page's menu is open.
@@ -239,6 +248,12 @@ impl Default for Fanshelf {
             reading: std::collections::BTreeSet::new(),
             fresh: BTreeSet::new(),
             filter: None,
+            status: None,
+            last_read: None,
+            manage_page: 0,
+            selected: BTreeSet::new(),
+            preview: None,
+            from_updates: false,
             fandom_page: 0,
             confirm_remove: false,
             work_menu: false,
@@ -408,19 +423,30 @@ impl Fanshelf {
     }
 
     fn current(&self) -> Option<&Work> {
-        self.open.and_then(|index| self.works.get(index))
+        self.preview
+            .as_ref()
+            .or_else(|| self.open.and_then(|index| self.works.get(index)))
     }
 
-    /// Measure exactly the rows and prefix we draw, then keep page controls in
-    /// the reserved bottom band rather than after a potentially full list.
+    /// Measure the prefix and reserve just the native page-turn strip.
     fn paged(
+        context: &Context,
+        screen: ScreenBuilder,
+        page: usize,
+        rows: Vec<(String, String, String, Glyph)>,
+    ) -> ScreenBuilder {
+        Self::page_rows(context, screen, page, rows, None)
+    }
+
+    fn page_rows(
         context: &Context,
         mut screen: ScreenBuilder,
         page: usize,
         mut rows: Vec<(String, String, String, Glyph)>,
+        checks: Option<&BTreeSet<String>>,
     ) -> ScreenBuilder {
         for (_, title, _, _) in &mut rows {
-            *title = context.clamped_row(title, 2, true);
+            *title = context.clamped_row(title, 2, false);
         }
         let borrowed = rows
             .iter()
@@ -429,20 +455,35 @@ impl Fanshelf {
         let prefix = screen.clone().build();
         let single =
             context.paginate_rows_under(&borrowed, false, kobo_sdk::Position::Elsewhere, &prefix);
-        if single.len() <= 1 {
-            return screen.rows(rows);
-        }
-        let pages =
-            context.paginate_rows_under(&borrowed, true, kobo_sdk::Position::AtTheFoot, &prefix);
-        let page = page.min(pages.len().saturating_sub(1));
-        screen = screen.rows(pages[page].iter().map(|&index| rows[index].clone()));
-        screen
-            .page_turns("page-prev", "page-next")
-            .page_position(
+        if single.len() > 1 {
+            let pages = context.paginate_rows_under(
+                &borrowed,
+                false,
+                kobo_sdk::Position::AtTheFoot,
+                &prefix,
+            );
+            let page = page.min(pages.len() - 1);
+            rows = pages[page]
+                .iter()
+                .map(|&index| rows[index].clone())
+                .collect();
+            screen = screen.page_turns("page-prev", "page-next").page_position(
                 u16::try_from(page + 1).unwrap_or(u16::MAX),
                 u16::try_from(pages.len()).unwrap_or(u16::MAX),
-            )
-            .action_bar([("page-prev", "Previous"), ("page-next", "Next")])
+            );
+        }
+        if let Some(selected) = checks {
+            screen.checked_rows(rows.into_iter().map(|(key, title, summary, glyph)| {
+                let checked = if selected.contains(&key) {
+                    kobo_sdk::RowState::Checked
+                } else {
+                    kobo_sdk::RowState::Unchecked
+                };
+                (format!("copy-{key}"), title, summary, glyph, checked)
+            }))
+        } else {
+            screen.rows(rows)
+        }
     }
 
     fn screen(&self, context: &Context) -> Screen {
@@ -563,150 +604,10 @@ impl Fanshelf {
         }
     }
 
-    /// Distinct fandoms on the shelf, each with its work count.
-    fn fandoms(&self) -> Vec<(String, usize)> {
-        let mut counts: std::collections::BTreeMap<String, usize> =
-            std::collections::BTreeMap::new();
-        for work in &self.works {
-            *counts.entry(work.fandom.clone()).or_default() += 1;
-        }
-        counts.into_iter().collect()
-    }
-
-    /// Shelf indexes in display order, narrowed to the chosen fandom.
-    fn visible(&self) -> Vec<usize> {
-        self.works
-            .iter()
-            .enumerate()
-            .filter(|(_, work)| self.filter.as_ref().is_none_or(|f| *f == work.fandom))
-            .map(|(index, _)| index)
-            .collect()
-    }
-
-    fn fandoms_screen(&self, context: &Context) -> Screen {
-        let mut screen = ScreenBuilder::new("fs-fandoms")
-            .top_bar("Fandoms")
-            .top_bar_action("shelf", "Shelf");
-        let fandoms = self.fandoms();
-        if fandoms.is_empty() {
-            screen = screen.splash(
-                Some(Glyph::Book),
-                "No works on the shelf",
-                "Fandoms appear once works are added.",
-            );
-        } else {
-            let rows = fandoms
-                .iter()
-                .enumerate()
-                .map(|(index, (fandom, count))| {
-                    (
-                        format!("fandom-{index}"),
-                        display(fandom, 74),
-                        format!("{count} work{}", if *count == 1 { "" } else { "s" }),
-                        Glyph::Book,
-                    )
-                })
-                .collect();
-            screen = Self::paged(context, screen, self.fandom_page, rows);
-        }
-        screen.owns_back(true).build()
-    }
-
-    fn shelf_screen(&self, context: &Context) -> Screen {
-        let title = self.filter.clone().unwrap_or_else(|| "Fanshelf".to_owned());
-        let mut screen = ScreenBuilder::new("fs-shelf")
-            .top_bar(display(&title, 60))
-            .top_bar_action("add", "Add");
-        screen = if self.filter.is_some() {
-            screen.top_bar_action("all", "All")
-        } else {
-            screen.top_bar_action("filter", "Filter")
-        };
-        let compact = screen.clone().buttons([
-            ("follow", "Followed tags"),
-            ("updates", "Updates"),
-            ("manage", "Manage"),
-        ]);
-        screen = if compact
-            .clone()
-            .build()
-            .layout_for(&context.metrics())
-            .nodes
-            .iter()
-            .any(|node| node.text_lines.len() > 1)
-        {
-            // At larger type sizes three equal columns break even short
-            // labels mid-word. Measure this prefix too before placing rows.
-            screen
-                .button("follow", "Followed tags")
-                .buttons([("updates", "Updates"), ("manage", "Manage")])
-        } else {
-            compact
-        };
-        if !self.ready() {
-            return screen.secondary("Loading shelf…").build();
-        }
-        if let Some(message) = &self.message {
-            screen = screen.banner(BannerLevel::Info, message);
-        }
-        if let Some(offline) = self.offline_line().filter(|_| !self.works.is_empty()) {
-            screen = screen.secondary(offline);
-        }
-        if self.works.is_empty() {
-            screen = screen.splash(
-                Some(Glyph::Book),
-                "Your shelf is empty",
-                "Add an AO3 work, review its rating and warnings, then download it.",
-            );
-        } else {
-            let visible = self.visible();
-            if visible.is_empty() {
-                screen = screen.splash(
-                    Some(Glyph::Book),
-                    "No works in this fandom",
-                    "All shows the whole shelf.",
-                );
-            } else {
-                let rows = visible
-                    .iter()
-                    .map(|index| {
-                        let work = &self.works[*index];
-                        let badge = Self::badge(work, &self.reading, &self.fresh);
-                        (
-                            format!("work-{index}"),
-                            display(&work.title, 74),
-                            format!(
-                                "{} · {}{}",
-                                display(&work.author, 42),
-                                work.chapters_label(),
-                                badge
-                            ),
-                            Glyph::Book,
-                        )
-                    })
-                    .collect();
-                screen = Self::paged(context, screen, self.shelf_page, rows);
-            }
-        }
-        screen.build()
-    }
-
     fn updates_waiting(&self) -> usize {
         self.works
             .iter()
             .filter(|work| work.download == DownloadState::UpdateAvailable)
-            .count()
-    }
-
-    fn downloaded_count(&self) -> usize {
-        self.works
-            .iter()
-            .filter(|work| {
-                matches!(
-                    work.download,
-                    DownloadState::Downloaded | DownloadState::UpdateAvailable
-                )
-            })
             .count()
     }
 
@@ -738,51 +639,6 @@ impl Fanshelf {
         Some(kobo_bookview::offline::ready_offline(
             count, bytes, "work", "works",
         ))
-    }
-
-    fn manage_screen(&self, context: &Context) -> Screen {
-        let downloaded = self.downloaded_count();
-        let mut screen = ScreenBuilder::new("fs-manage")
-            .top_bar("Manage shelf")
-            .top_bar_action("shelf", "Shelf");
-        if self.confirm_remove {
-            return screen
-                .splash(
-                    Some(Glyph::Book),
-                    format!("Remove {downloaded} downloaded copies?"),
-                    "Works stay on the shelf and can be downloaded again. Reading places are kept.",
-                )
-                .buttons([("manage-cancel", "Go back"), ("remove-copies", "Remove")])
-                .owns_back(true)
-                .build();
-        }
-        if self.works.is_empty() {
-            screen = screen.splash(
-                Some(Glyph::Book),
-                "Nothing to manage",
-                "Downloaded copies appear here once works are added.",
-            );
-        } else {
-            let (_, bytes) = self.offline();
-            let detail = if self.shelf_sizes.is_some() && downloaded > 0 {
-                format!(
-                    "{downloaded} on the reader, {}",
-                    kobo_bookview::offline::size(bytes)
-                )
-            } else {
-                format!("{downloaded} on the reader")
-            };
-            screen = screen.rows([(
-                "manage-remove".to_owned(),
-                context.clamped_row("Remove downloaded copies", 2, false),
-                detail,
-                Glyph::Book,
-            )]);
-        }
-        if let Some(message) = &self.message {
-            screen = screen.banner(BannerLevel::Info, message);
-        }
-        screen.owns_back(true).build()
     }
 
     /// Whether a screen draws whole on this panel at its text size.
@@ -829,13 +685,13 @@ impl Fanshelf {
                 .build();
         };
         let summary = work.summary.trim();
-        let full_title = display(&work.title, 110);
-        let mut budget = summary.len();
+        let full_title = work.title.as_str();
+        let mut budget = summary.len().min(600);
         let mut title_budget = full_title.len();
         loop {
             let shown = display(summary, budget);
-            let title = display(&full_title, title_budget);
-            let cut = shown != summary || title != full_title;
+            let title = display(full_title, title_budget);
+            let cut = shown != summary || title != full_title || !work.details.is_empty();
             let screen = self.work_screen_with(work, &title, &shown, cut);
             if Self::fits(context, &screen) || (budget == 0 && title_budget <= 24) {
                 return screen;
@@ -861,28 +717,47 @@ impl Fanshelf {
         // checks every work at once, so it waits in the menu. On the page it
         // was a third full-width button, and at the largest text sizes that
         // was the room the summary and the warnings needed.
-        let mut menu = vec![("check", "Check for new chapters")];
-        if cut {
-            menu.push(("summary", "Whole summary"));
+        let preview = self.preview.is_some();
+        let mut screen = ScreenBuilder::new("fs-work");
+        if preview {
+            screen = screen.top_bar("Work preview");
+            if cut {
+                screen = screen.top_bar_action(
+                    "summary",
+                    if work.details.is_empty() {
+                        "Full summary"
+                    } else {
+                        "Summary & tags"
+                    },
+                );
+            }
+        } else {
+            let mut menu = vec![("check", "Check for new chapters")];
+            if cut {
+                menu.push((
+                    "summary",
+                    if work.details.is_empty() {
+                        "Whole summary"
+                    } else {
+                        "Summary & tags"
+                    },
+                ));
+            }
+            if self.idle() {
+                menu.push(("remove-work", "Remove from shelf"));
+            }
+            screen = screen
+                .top_bar("Work")
+                .top_bar_overflow("more", self.work_menu, menu);
         }
-        // Offered only while nothing is fetching or saving: those refer to
-        // works by their place on the shelf, which a removal would shift.
-        if self.idle() {
-            menu.push(("remove-work", "Remove from shelf"));
-        }
-        let mut screen = ScreenBuilder::new("fs-work")
-            .top_bar("Work")
-            .top_bar_overflow("more", self.work_menu, menu)
+        screen = screen
             .top_bar_action("shelf", "Shelf")
             .heading(title)
             .secondary(format!(
                 "{} · {}",
                 display(&work.author, 60),
-                display(&work.fandom, 70)
+                display(&work.fandom.replace('\n', ", "), 70)
             ));
-        if !summary.is_empty() && summary != "…" {
-            screen = screen.text(summary);
-        }
         let now = reader_now();
         let updated = if work.updated.is_empty() {
             String::new()
@@ -895,11 +770,18 @@ impl Fanshelf {
         screen = screen
             .text(format!("Rating: {}", display(&work.rating, 90)))
             .text(format!("Warnings: {}", display(&work.warnings, 180)))
-            .secondary(format!(
-                "Chapters {}{updated} · {}",
-                work.chapters_label(),
-                update_label(work, self.fresh.contains(&work.id), now)
-            ));
+            .secondary(if preview {
+                format!("Chapters {}{updated}", work.chapters_label())
+            } else {
+                format!(
+                    "Chapters {}{updated} · {}",
+                    work.chapters_label(),
+                    update_label(work, self.fresh.contains(&work.id), now)
+                )
+            });
+        if !summary.is_empty() && summary != "…" {
+            screen = screen.section("Summary").text(summary);
+        }
         // What the last tap came to goes first, so opening or checking a
         // removed work is not hidden under the standing note that it was
         // removed.
@@ -916,7 +798,9 @@ impl Fanshelf {
         // Pinned to the foot of the panel, where they stay whatever the page
         // above them holds: stacked under the facts they were the first thing
         // a long title or a large text size pushed off the panel.
-        screen = if work.download == DownloadState::UpdateAvailable {
+        screen = if preview {
+            screen.action_bar([("save", "Save for later"), ("download", "Download & read")])
+        } else if work.download == DownloadState::UpdateAvailable {
             screen.action_bar([("read", "Read"), ("redownload", "Download new chapters")])
         } else if work.downloaded() {
             screen.bottom_action("read", "Read")
@@ -939,7 +823,7 @@ impl Fanshelf {
         screen.owns_back(true).build()
     }
 
-    /// The whole summary, a page at a time, under the work's whole title.
+    /// The summary and archive tags, a page at a time.
     fn summary_screen(&self, context: &Context) -> Screen {
         let pages = self.summary_pages(context);
         let page = self.summary_page.min(pages.len().saturating_sub(1));
@@ -962,18 +846,26 @@ impl Fanshelf {
     /// work's title.
     fn summary_head(&self, first: bool) -> ScreenBuilder {
         let screen = ScreenBuilder::new("fs-summary")
-            .top_bar("Summary")
+            .top_bar(if self.current().is_some_and(|w| !w.details.is_empty()) {
+                "Summary & tags"
+            } else {
+                "Summary"
+            })
             .owns_back(true);
         match self.current() {
-            Some(work) if first => screen.heading(display(&work.title, 110)),
+            Some(work) if first => screen.heading(&work.title),
             _ => screen,
         }
     }
 
     fn summary_pages(&self, context: &Context) -> Vec<Vec<(u32, u8, QuoteRole, String)>> {
-        let summary = self.current().map_or("", |work| work.summary.trim());
-        let paragraphs = summary
-            .split('\n')
+        let Some(work) = self.current() else {
+            return Vec::new();
+        };
+        let paragraphs = work
+            .summary
+            .lines()
+            .chain(work.details.lines())
             .map(str::trim)
             .filter(|paragraph| !paragraph.is_empty())
             .map(|paragraph| (0, 0, QuoteRole::Body, paragraph))
@@ -1051,7 +943,12 @@ impl Fanshelf {
                         format!("feed-{index}"),
                         display(&work.title, 84),
                         format!(
-                            "{} · {}",
+                            "{} · {} · {}",
+                            if self.works.iter().any(|w| w.id == work.id) {
+                                "On shelf"
+                            } else {
+                                "Preview"
+                            },
                             display(&work.author, 44),
                             display(&said_day(&work.updated, now), 24)
                         ),
@@ -1076,12 +973,17 @@ impl Fanshelf {
     }
 
     fn updates_screen(&self, context: &Context) -> Screen {
-        let wips = self
+        let mut wips = self
             .works
             .iter()
             .enumerate()
-            .filter(|(_, work)| !work.complete)
+            .filter(|(_, work)| {
+                !work.complete
+                    || self.fresh.contains(&work.id)
+                    || work.download == DownloadState::UpdateAvailable
+            })
             .collect::<Vec<_>>();
+        wips.sort_by_key(|(_, work)| !self.fresh.contains(&work.id));
         let mut screen = ScreenBuilder::new("fs-updates")
             .top_bar("Updates")
             .top_bar_action("update-all", "Update all")
@@ -1109,7 +1011,7 @@ impl Fanshelf {
                     let state = if work.download == DownloadState::UpdateAvailable {
                         "Update waiting to download"
                     } else if self.fresh.contains(&work.id) {
-                        "New chapters, not opened yet"
+                        "Ready to read · new chapters"
                     } else if work.download == DownloadState::Removed {
                         REMOVED
                     } else if work.last_checked == 0 {
@@ -1188,13 +1090,55 @@ impl Fanshelf {
         }
     }
 
-    fn begin_lookup(&mut self, context: &mut Context, id: String, adult: bool) {
+    fn open_saved(&mut self, context: &mut Context, index: usize) {
+        self.preview = None;
+        self.lookup = None;
+        self.from_feed = self.view == View::Feed;
+        self.from_updates = self.view == View::Updates;
         self.view = View::Work;
+        self.open = Some(index);
+        self.message = None;
+        context.store().load(self.works[index].detail_key());
+    }
+
+    fn begin_lookup(&mut self, context: &mut Context, id: String, adult: bool) {
+        if let Some(index) = self.works.iter().position(|w| w.id == id) {
+            self.open_saved(context, index);
+            return;
+        }
+        self.from_updates = false;
+        self.view = View::Work;
+        self.open = None;
+        self.preview = None;
         self.lookup = Some((id.clone(), adult));
         self.lookup_failed = None;
         self.message = Some("Looking up metadata…".into());
-        self.open = self.works.iter().position(|work| work.id == id);
         self.enqueue(context, Request::Lookup { id, adult });
+    }
+
+    // A single catalogue must fit the store even when all 96 works have
+    // long summaries. Load each extended description only when opened.
+    fn save_details(context: &mut Context, work: &Work) {
+        if let Some(bytes) = work.detail_bytes() {
+            context.store().save(work.detail_key(), bytes);
+        } else {
+            context.store().forget(work.detail_key());
+        }
+    }
+
+    fn save_preview(&mut self, context: &mut Context) {
+        if self.works.len() >= MAX_WORKS {
+            self.message = Some(format!("The shelf is full at {MAX_WORKS} works."));
+            return;
+        }
+        if let Some(work) = self.preview.take() {
+            Self::save_details(context, &work);
+            self.open = Some(self.works.len());
+            self.works.push(work);
+            self.save_works(context);
+            self.lookup = None;
+            self.message = None;
+        }
     }
 
     /// Whether nothing is fetching, waiting, downloading, saving or opening.
@@ -1222,6 +1166,15 @@ impl Fanshelf {
             context.shelf().list();
         }
         context.store().forget(place_key(&work.id));
+        context.store().forget(work.detail_key());
+        if self
+            .last_read
+            .as_ref()
+            .is_some_and(|(id, _)| id == &work.id)
+        {
+            self.last_read = None;
+            context.store().forget(LAST_KEY);
+        }
         if self.reading.remove(&work.id) {
             context
                 .store()
@@ -1231,12 +1184,16 @@ impl Fanshelf {
             context.store().save(FRESH_KEY, encode_reading(&self.fresh));
         }
         self.save_works(context);
-        if self
-            .filter
-            .as_ref()
-            .is_some_and(|fandom| !self.works.iter().any(|work| work.fandom == *fandom))
-        {
+        if self.filter.as_ref().is_some_and(|fandom| {
+            !self
+                .works
+                .iter()
+                .any(|work| work.fandoms().any(|name| name == fandom))
+        }) {
             self.filter = None;
+        }
+        if self.works.is_empty() {
+            self.status = None;
         }
         self.open = None;
         self.shelf_page = 0;
@@ -1361,6 +1318,9 @@ impl Fanshelf {
             format!("Checked {}. ", plural(sweep.checked))
         };
         said.push_str(&match (sweep.found.len(), sweep.saved) {
+            (0, _) if !self.fresh.is_empty() => {
+                "No further chapters. Unopened updates are still ready to read.".to_owned()
+            }
             (0, _) => "No new chapters.".to_owned(),
             (found, saved) if saved == found => {
                 format!("New chapters downloaded for {}.", plural(found))
@@ -1394,25 +1354,22 @@ impl Fanshelf {
         self.settle_sweep();
     }
 
-    fn finish_lookup(&mut self, context: &mut Context, id: String, adult: bool, body: &[u8]) {
+    fn finish_lookup(&mut self, id: String, adult: bool, body: &[u8]) {
+        if self.view != View::Work
+            || !self
+                .lookup
+                .as_ref()
+                .is_some_and(|(pending, consent)| pending == &id && *consent == adult)
+        {
+            return;
+        }
         let text = String::from_utf8_lossy(body);
         match parse_work_page(&id, &text) {
             ParsedWork::Work(mut incoming) => {
                 incoming.adult = adult;
                 incoming.last_checked = now_seconds();
-                if let Some(index) = self.works.iter().position(|work| work.id == id) {
-                    incoming.download = self.works[index].download;
-                    self.works[index] = *incoming;
-                    self.open = Some(index);
-                } else if self.works.len() < MAX_WORKS {
-                    self.works.push(*incoming);
-                    self.open = Some(self.works.len() - 1);
-                } else {
-                    self.message = Some("The shelf is full at 96 works.".into());
-                    return;
-                }
+                self.preview = Some(*incoming);
                 self.message = None;
-                self.save_works(context);
             }
             ParsedWork::AdultInterstitial => {
                 self.adult = Some(AdultPurpose::Lookup(id));
@@ -1445,6 +1402,7 @@ impl Fanshelf {
                     existing.download
                 };
                 let downloaded = existing.downloaded();
+                Self::save_details(context, &incoming);
                 self.works[index] = *incoming;
                 self.message = Some(if changed && downloaded {
                     "New chapters found. Downloading them now.".into()
@@ -1620,9 +1578,11 @@ impl Fanshelf {
         let Some(item) = self.works.get(work) else {
             return;
         };
-        if self.fresh.remove(&item.id) {
-            context.store().save(FRESH_KEY, encode_reading(&self.fresh));
+        if self.open != Some(work) {
+            context.store().load(item.detail_key());
         }
+        self.open = Some(work);
+        self.preview = None;
         context.store().load(place_key(&item.id));
         self.place = None;
         let mut loading = ShelfDownload::new(shelf_name(&item.id)).at_most(MAX_EPUB);
@@ -1643,6 +1603,9 @@ impl Fanshelf {
             self.place.take().unwrap_or_default(),
         ) {
             Ok(()) => {
+                if self.fresh.remove(&item.id) {
+                    context.store().save(FRESH_KEY, encode_reading(&self.fresh));
+                }
                 self.open = Some(work);
                 self.view = View::Reading;
                 self.message = None;
@@ -1656,8 +1619,16 @@ impl Fanshelf {
         let Some(memory) = self.book.memory() else {
             return;
         };
-        context.store().save(place_key(&item.id), memory.encode());
-        if self.reading.insert(item.id.clone()) {
+        let id = item.id.clone();
+        context.store().save(place_key(&id), memory.encode());
+        if let Some(reader) = self.book.reader() {
+            let page = reader.page_number();
+            self.last_read = Some((id.clone(), page));
+            context
+                .store()
+                .save(LAST_KEY, format!("{id} {page}").into_bytes());
+        }
+        if self.reading.insert(id) {
             context
                 .store()
                 .save(READING_KEY, encode_reading(&self.reading));
@@ -1683,6 +1654,7 @@ impl Fanshelf {
                 fandom: "Public Domain Fairy Tales".into(),
                 rating: "Teen And Up Audiences".into(),
                 warnings: "No Archive Warnings Apply".into(),
+                details: String::new(),
                 summary: "A synthetic demonstration work.".into(),
                 chapters: 13,
                 total_chapters: None,
@@ -1700,6 +1672,7 @@ impl Fanshelf {
                 fandom: "Synthetic Library Stories".into(),
                 rating: "General Audiences".into(),
                 warnings: "No Archive Warnings Apply".into(),
+                details: String::new(),
                 summary: String::new(),
                 chapters: 1,
                 total_chapters: Some(1),
@@ -1717,6 +1690,7 @@ impl Fanshelf {
                 fandom: "Synthetic Library Stories".into(),
                 rating: "General Audiences".into(),
                 warnings: "No Archive Warnings Apply".into(),
+                details: String::new(),
                 summary: "A synthetic work in progress.".into(),
                 chapters: 4,
                 total_chapters: None,
@@ -1733,6 +1707,7 @@ impl Fanshelf {
             parse_tag("Synthetic Library Stories").unwrap(),
         ];
         self.reading = ["9002".to_owned()].into_iter().collect();
+        self.last_read = Some(("9002".to_owned(), 3));
         self.seed_demo_feed();
         self.weigh_demo();
     }
@@ -1742,7 +1717,7 @@ impl Fanshelf {
         if self.demo {
             self.feed = vec![
                 FeedWork {
-                    id: "9003".into(),
+                    id: "9005".into(),
                     title: "A Map Made of Starlight".into(),
                     author: "Juniper Vale".into(),
                     updated: "2026-09-02".into(),
@@ -1759,10 +1734,15 @@ impl Fanshelf {
 }
 
 impl KoboApp for Fanshelf {
+    fn accent(&self) -> Option<kobo_sdk::Accent> {
+        Some(kobo_sdk::Accent::Red)
+    }
+
     fn on_start(&mut self, context: &mut Context) {
         context.store().load(WORKS_KEY);
         context.store().load(TAGS_KEY);
         context.store().load(READING_KEY);
+        context.store().load(LAST_KEY);
         context.store().load(FRESH_KEY);
         context.shelf().list();
         self.show(context);
@@ -1786,8 +1766,19 @@ impl KoboApp for Fanshelf {
                     self.save_works(context);
                 }
                 self.works_loaded = true;
+            } else if let Some(id) = key.strip_prefix("details.") {
+                if let (Some(work), Some(bytes)) =
+                    (self.works.iter_mut().find(|w| w.id == id), value)
+                {
+                    work.restore_details(bytes);
+                }
             } else if key == FRESH_KEY {
                 self.fresh = value.as_deref().map_or_else(BTreeSet::new, decode_reading);
+            } else if key == LAST_KEY {
+                self.last_read = value.as_deref().and_then(|bytes| {
+                    let (id, page) = std::str::from_utf8(bytes).ok()?.split_once(' ')?;
+                    Some((id.to_owned(), page.parse().ok()?))
+                });
             } else if key == READING_KEY {
                 self.reading = value
                     .as_deref()
@@ -1919,6 +1910,10 @@ impl KoboApp for Fanshelf {
         }
         self.work_menu = false;
         self.feed_menu = false;
+        if self.shelf_action(context, action) {
+            self.show(context);
+            return;
+        }
         if action == action_id("remove-work") {
             self.confirming = Some(Confirming::Work);
             self.message = None;
@@ -1945,57 +1940,6 @@ impl KoboApp for Fanshelf {
         } else if action == action_id("summary-next") {
             let last = self.summary_pages(context).len().saturating_sub(1);
             self.summary_page = self.summary_page.saturating_add(1).min(last);
-        } else if action == action_id("add") {
-            self.from_feed = false;
-            self.work_entry.open();
-            self.view = View::Add;
-            self.message = None;
-        } else if action == action_id("filter") {
-            self.fandom_page = 0;
-            self.view = View::Fandoms;
-            self.message = None;
-        } else if action == action_id("all") {
-            self.filter = None;
-            self.shelf_page = 0;
-            self.message = None;
-        } else if let Some(fandom) = (0..self.fandoms().len())
-            .find(|index| action == action_id(&format!("fandom-{index}")))
-            .and_then(|index| self.fandoms().get(index).map(|(fandom, _)| fandom.clone()))
-        {
-            self.filter = Some(fandom);
-            self.shelf_page = 0;
-            self.view = View::Shelf;
-            self.message = None;
-        } else if action == action_id("manage") {
-            self.confirm_remove = false;
-            self.view = View::Manage;
-            self.message = None;
-        } else if action == action_id("manage-remove") {
-            self.confirm_remove = true;
-            self.message = None;
-        } else if action == action_id("manage-cancel") {
-            self.confirm_remove = false;
-            self.message = None;
-        } else if action == action_id("remove-copies") {
-            let mut removed = 0;
-            for work in &mut self.works {
-                if matches!(
-                    work.download,
-                    DownloadState::Downloaded | DownloadState::UpdateAvailable
-                ) {
-                    context.shelf().remove(shelf_name(&work.id));
-                    work.download = DownloadState::NotDownloaded;
-                    removed += 1;
-                }
-            }
-            self.confirm_remove = false;
-            if removed > 0 {
-                self.save_works(context);
-                context.shelf().list();
-            }
-            self.message = Some(format!(
-                "Removed {removed} copies. Works stay on the shelf."
-            ));
         } else if action == action_id("follow") {
             self.view = View::Follow;
             self.tag_page = 0;
@@ -2006,7 +1950,8 @@ impl KoboApp for Fanshelf {
             self.message = None;
         } else if action == action_id("shelf") {
             self.view = View::Shelf;
-            self.shelf_page = 0;
+            self.preview = None;
+            self.confirm_remove = false;
             self.message = None;
         } else if action == action_id("add-tag") {
             self.tag_entry.open();
@@ -2024,15 +1969,16 @@ impl KoboApp for Fanshelf {
             }
         } else if action == action_id("adult-cancel") {
             self.adult = None;
-            self.view = View::Shelf;
+            self.view = if self.from_feed && self.open_tag.is_some() {
+                View::Feed
+            } else {
+                View::Shelf
+            };
             self.message = Some("Adult view was not requested.".into());
         } else if let Some(index) =
             (0..self.works.len()).find(|index| action == action_id(&format!("work-{index}")))
         {
-            self.open = Some(index);
-            self.view = View::Work;
-            self.from_feed = false;
-            self.message = None;
+            self.open_saved(context, index);
         } else if let Some(index) =
             (0..self.tags.len()).find(|index| action == action_id(&format!("tag-{index}")))
         {
@@ -2064,11 +2010,7 @@ impl KoboApp for Fanshelf {
         } else if let Some(index) =
             (0..self.works.len()).find(|index| action == action_id(&format!("update-{index}")))
         {
-            self.open = Some(index);
-            self.view = View::Work;
-            self.from_feed = false;
-            let adult = self.works[index].adult;
-            self.enqueue(context, Request::Update { work: index, adult });
+            self.open_saved(context, index);
         } else if action == action_id("update-all") {
             self.update_all(context);
         } else if action == action_id("page-prev") || action == action_id("page-next") {
@@ -2093,9 +2035,23 @@ impl KoboApp for Fanshelf {
                 View::Fandoms => self.fandom_page = next,
                 View::Feed => self.feed_page = next,
                 View::Updates => self.updates_page = next,
+                View::Manage => self.manage_page = next,
                 _ => {}
             }
+        } else if action == action_id("save") && self.preview.is_some() {
+            self.save_preview(context);
+            if self.open.is_some() {
+                self.view = if self.from_feed {
+                    View::Feed
+                } else {
+                    View::Shelf
+                };
+                self.message = Some("Saved for later.".into());
+            }
         } else if action == action_id("download") {
+            if self.preview.is_some() {
+                self.save_preview(context);
+            }
             if let Some(work) = self.open {
                 self.begin_download(context, work, true);
             }
@@ -2114,8 +2070,14 @@ impl KoboApp for Fanshelf {
                 self.enqueue(context, Request::Update { work, adult });
             }
         } else if action == ActionId::BACK {
+            if self.view == View::Work {
+                self.preview = None;
+                self.lookup = None;
+            }
             match self.view {
-                View::Work if self.from_feed && self.open_tag.is_some() => {
+                View::Manage if self.confirm_remove => self.confirm_remove = false,
+                View::Work if self.from_updates => self.view = View::Updates,
+                View::Work | View::Adult if self.from_feed && self.open_tag.is_some() => {
                     self.view = View::Feed;
                 }
                 View::Work
@@ -2158,7 +2120,7 @@ impl KoboApp for Fanshelf {
                     self.rate_attempt = 0;
                     match request {
                         Request::Lookup { id, adult } => {
-                            self.finish_lookup(context, id, adult, &body);
+                            self.finish_lookup(id, adult, &body);
                         }
                         Request::Update { work, adult } => {
                             self.finish_update(context, work, adult, &body);
@@ -2286,6 +2248,7 @@ mod tests {
             fandom: "Public Domain Tales".into(),
             rating: "Mature".into(),
             warnings: "Graphic Depictions Of Violence".into(),
+            details: String::new(),
             summary: String::new(),
             chapters: 40,
             total_chapters: None,
@@ -2444,15 +2407,15 @@ mod tests {
             ..Fanshelf::default()
         };
         assert_eq!(app.updates_waiting(), 0);
-        assert_eq!(app.downloaded_count(), 0);
+        assert_eq!(app.removable().count(), 0);
         app.works[0].download = DownloadState::UpdateAvailable;
         assert_eq!(app.updates_waiting(), 1);
-        assert_eq!(app.downloaded_count(), 1);
+        assert_eq!(app.removable().count(), 1);
         app.works[0].download = DownloadState::Downloaded;
         assert_eq!(app.updates_waiting(), 0);
-        assert_eq!(app.downloaded_count(), 1);
+        assert_eq!(app.removable().count(), 1);
         app.works[0].download = DownloadState::Removed;
-        assert_eq!(app.downloaded_count(), 0);
+        assert_eq!(app.removable().count(), 0);
     }
 
     #[test]
@@ -2544,6 +2507,167 @@ mod tests {
     fn answer(runner: &mut AppRunner<Fanshelf>, body: Vec<u8>) -> Vec<Command> {
         let task = runner.app().task.as_ref().unwrap().0;
         runner.task_outcome(task, TaskOutcome::Completed(body))
+    }
+
+    #[test]
+    fn preview_is_discardable_and_saving_does_not_fetch_again() {
+        let mut runner = AppRunner::new(Fanshelf {
+            view: View::Feed,
+            open_tag: Some(0),
+            feed: vec![FeedWork {
+                id: "42".into(),
+                ..FeedWork::default()
+            }],
+            ..Fanshelf::default()
+        });
+        for save in [false, true] {
+            runner.action(action_id("feed-0"));
+            run_until(
+                &mut runner,
+                &Request::Lookup {
+                    id: "42".into(),
+                    adult: false,
+                },
+            );
+            let commands = answer(&mut runner, page(2));
+            assert!(runner.app().works.is_empty());
+            assert!(runner.app().preview.is_some());
+            assert!(!commands
+                .iter()
+                .any(|c| matches!(c, Command::Store(StoreRequest::Save { .. }))));
+            if save {
+                let commands = runner.action(action_id("save"));
+                assert!(commands.iter().any(
+                    |c| matches!(c,Command::Store(StoreRequest::Save{key,..}) if key==WORKS_KEY)
+                ));
+            } else {
+                runner.action(ActionId::BACK);
+                assert!(runner.app().works.is_empty());
+            }
+            assert_eq!(runner.app().view, View::Feed);
+            assert!(runner.app().preview.is_none());
+        }
+        let commands = runner.action(action_id("feed-0"));
+        assert!(spawned(&commands).is_none());
+        assert_eq!(runner.app().open, Some(0));
+        assert_eq!(runner.app().works.len(), 1);
+        runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, View::Feed);
+    }
+
+    #[test]
+    fn backing_out_before_the_archive_answers_leaves_the_shelf_unchanged() {
+        let mut runner = AppRunner::new(Fanshelf {
+            view: View::Feed,
+            open_tag: Some(0),
+            feed: vec![FeedWork {
+                id: "42".into(),
+                ..FeedWork::default()
+            }],
+            ..Fanshelf::default()
+        });
+        runner.action(action_id("feed-0"));
+        runner.action(ActionId::BACK);
+        answer(&mut runner, page(2));
+        assert!(runner.app().preview.is_none());
+        assert!(runner.app().works.is_empty());
+        assert_eq!(runner.app().view, View::Feed);
+    }
+
+    #[test]
+    fn a_saved_update_opens_locally_and_back_returns_to_updates() {
+        let mut runner = AppRunner::new(Fanshelf {
+            works: vec![work()],
+            view: View::Updates,
+            ..Fanshelf::default()
+        });
+        let commands = runner.action(action_id("update-0"));
+        assert_eq!(runner.app().view, View::Work);
+        assert!(spawned(&commands).is_none());
+        runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, View::Updates);
+    }
+
+    #[test]
+    fn crossovers_filters_and_selected_copies_respect_the_visible_shelf() {
+        let mut app = collection_tests::collection_app();
+        app.works.truncate(4);
+        app.works[0].fandom = "Two, Together\nStar Stories\nStar Stories".into();
+        app.works[1].fandom = "Star Stories".into();
+        app.works[2].fandom = "Star Stories".into();
+        app.works[2].download = DownloadState::Removed;
+        app.works[3].fandom = "Another series".into();
+        app.works[3].complete = true;
+        app.reading.insert("9000".into());
+        app.fresh.insert("9000".into());
+        assert_eq!(
+            app.fandoms(),
+            [
+                ("Another series".into(), 1),
+                ("Star Stories".into(), 3),
+                ("Two, Together".into(), 1)
+            ]
+        );
+        let mut runner = AppRunner::new(app);
+        for (filter, visible) in [
+            ("complete", vec![3]),
+            ("ongoing", vec![0, 1, 2]),
+            ("unread", vec![1, 2, 3]),
+            ("offline", vec![0, 1, 2, 3]),
+            ("fandom-1", vec![0, 1, 2]),
+        ] {
+            runner.action(action_id("filter"));
+            runner.action(action_id(filter));
+            assert_eq!(runner.app().visible(), visible);
+        }
+        runner.action(action_id("manage"));
+        assert!(runner.app().selected.is_empty());
+        runner.action(action_id("select-all"));
+        assert_eq!(runner.app().selected.len(), 2);
+        runner.action(action_id("copy-9001"));
+        runner.action(action_id("manage-remove"));
+        runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, View::Manage);
+        assert!(!runner.app().confirm_remove);
+        runner.action(action_id("manage-remove"));
+        let commands = runner.action(action_id("remove-copies"));
+        let removed = commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::Store(StoreRequest::ShelfRemove { name }) => Some(name.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(removed, [shelf_name("9000")]);
+        let app = runner.app();
+        assert_eq!(app.works.len(), 4);
+        assert!(!app.works[0].downloaded());
+        assert!(app.works[1..].iter().all(Work::downloaded));
+        assert!(app.reading.contains("9000"));
+        assert!(!app.fresh.contains("9000"));
+    }
+
+    #[test]
+    fn resume_loads_the_last_book_and_its_place_only_while_visible_and_downloaded() {
+        let mut app = collection_tests::collection_app();
+        app.works.truncate(2);
+        let mut runner = AppRunner::new(app);
+        runner.start();
+        runner.store_result(StoreResult::Loaded {
+            key: LAST_KEY.into(),
+            value: Some(b"9001 3".to_vec()),
+        });
+        assert!(offers(&runner.app().screen(&runner.context()), "resume"));
+        let commands = runner.action(action_id("resume"));
+        assert!(commands.iter().any(
+            |cmd| matches!(cmd,Command::Store(StoreRequest::Load{key}) if *key==place_key("9001"))
+        ));
+        assert_eq!(runner.app().open, Some(1));
+        runner.app_mut().filter = Some(runner.app().works[0].fandom.clone());
+        assert!(!offers(&runner.app().screen(&runner.context()), "resume"));
+        runner.app_mut().filter = None;
+        runner.app_mut().works[1].download = DownloadState::NotDownloaded;
+        assert!(!offers(&runner.app().screen(&runner.context()), "resume"));
     }
 
     #[test]

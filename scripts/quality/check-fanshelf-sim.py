@@ -113,14 +113,15 @@ def main():
                 drive("expect-missing The Clockwork Garden")
                 drive("tap All", "wait-for The Clockwork Garden")
                 # Manage: bulk counts and the removal confirmation.
-                drive("tap Manage", "wait-for Remove downloaded copies",
+                drive("tap Manage", "wait-for 0 selected", "tap Select all",
+                      "wait-for Remove selected",
                       "wait-for 2 on the reader, 840 KB",
                       "expect-missing Download all updates")
                 drive("clean", "shot fanshelf-manage")
-                drive("tap Remove downloaded copies", "wait-for Remove 2 downloaded copies?",
+                drive("tap Remove selected", "wait-for Remove 2 downloaded copies?",
                       "wait-for Reading places are kept")
                 drive("clean", "shot fanshelf-manage-confirm")
-                drive("tap Go back", "wait-for Remove downloaded copies", "tap Shelf",
+                drive("tap Go back", "wait-for Remove selected", "tap Shelf",
                       "wait-for reading")
                 # A mistyped work stays where it was typed, with the reason,
                 # and Back leaves the screen it used to trap.
@@ -128,9 +129,9 @@ def main():
                       "tap Open work", "wait-for That is not an AO3 work address",
                       "expect nonsense")
                 drive("clean", "shot fanshelf-add-mistyped")
-                drive("tap back", "wait-for Followed tags", "wait-for Ready offline")
+                drive("tap back", "wait-for Tags", "wait-for Ready offline")
                 # Followed tags are described in words, not as a feed file.
-                drive("tap Followed tags", "wait-for Newest works in this tag",
+                drive("tap-id follow", "wait-for Newest works in this tag",
                       "expect-missing feeds.atom", "tap Public Domain Fairy Tales",
                       "wait-for Newest works in this tag on AO3",
                       "expect-missing Atom")

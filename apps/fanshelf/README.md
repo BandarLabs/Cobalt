@@ -20,21 +20,23 @@ read them offline.
 
 ## Features
 
-- Add a work by pasting its link. The author's summary, rating and archive
-  warnings are shown before you download. Where a large text size leaves no
-  room for the whole summary, **Whole summary** in the work's menu shows it
-  all.
-- Download works as EPUB and read them offline. Your place, highlights and
-  notes survive a re-download.
-- Up to 96 works. The shelf marks works you have started and says how many are
-  ready offline and how much room they take.
-- **Filter** narrows the shelf by fandom.
-- **Check for new chapters** in a work's menu, or **Update all** on the
-  Updates screen, looks for new chapters and downloads them straight away for
-  works you have downloaded. Works with new chapters you have not opened yet are
-  marked on the shelf.
-- **Manage** removes downloaded copies while keeping the works and your place.
-- Follow up to 24 AO3 tags through their public feeds.
+- Enter a public work number or link to preview the rating, archive warnings
+  and summary. Choose **Save for later** to keep a local entry, or
+  **Download & read** to open the EPUB. Back leaves a preview unsaved.
+- Open **Summary & tags** for longer summaries, word counts, relationships
+  and other tags when available. Fanshelf keeps up to 16 KiB of summary text.
+- **Continue reading** opens the last book you read at the saved place. Reading
+  places, highlights and notes survive a new download.
+- **Filter** shows offline, unread, complete or ongoing works. Crossovers
+  appear under each fandom. Check an older work for updates to refresh its
+  fandoms and summary.
+- Tap a title in **Updates** to open its details. **Update all** checks works
+  in progress and downloads new chapters for works you keep offline. An
+  unopened update stays marked until you open the book.
+- **Manage** lists downloads in the current view. Select copies to remove,
+  then confirm. Saved works and reading places stay on the shelf.
+- Store up to 96 works and follow up to 24 public AO3 tags. The tag feed
+  shows which works you have already saved.
 - Adult content needs an explicit confirmation. Works restricted to logged-in
   users cannot be downloaded, and the app says so.
 
