@@ -127,7 +127,7 @@ running that command:
 | Install, update or remove Cobalt on a plugged-in reader | `kobo setup`, `kobo setup --undo` |
 | Find the reader on Wi-Fi after installing | `kobo pair` |
 | List, rename or forget a saved reader | `kobo readers`, `kobo readers rename NAME NEW_NAME`, `kobo readers forget NAME` |
-| Find saved readers on this Wi-Fi after an address change, with each one's battery level | `kobo readers find` |
+| Find saved readers on this Wi-Fi or on the cable, with each one's battery level | `kobo readers find` |
 | Eject the reader | `kobo readers eject` |
 | See, install, update and remove apps, over the cable or on Wi-Fi | `kobo apps installed`, `available`, `install APP...`, `remove APP`, each with `--reader NAME` on Wi-Fi |
 | Read an app's page and setup steps | `kobo apps search WORD`, `kobo apps setup APP` |
@@ -139,7 +139,7 @@ running that command:
 | Remove a waiting book or article | `kobo queue remove NUMBER` |
 | Keep sending when Cobalt is closed | `kobo queue background on`, `off`, `status` |
 | Keep Sync on the reader answered while Cobalt is open: the helper running, and the reader paired again when this computer's address changes | `kobo sidekick keep` |
-| List, add and remove a plugged-in reader's dictionaries (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` |
+| List, add and remove a reader's dictionaries: a plugged-in reader's in Reader, a saved Kobo's in its settings (Mac app) | `kobo dict list`, `install FILE`, `remove NAME`, each with `--volume PATH` for a plugged-in reader or `--reader NAME` for a saved one |
 | Connect an app's account, such as Home Panel's (Mac app) | `kobo connect APP` |
 | Update Cobalt on this computer (Mac app) | `kobo update` |
 | Check that a saved reader answers over Wi-Fi (Mac app) | `kobo wait --reader NAME --timeout 20` |
@@ -156,7 +156,7 @@ running that command:
 | Reader settings: sleep (Mac app) | `kobo sleep status`, `kobo sleep stay on`, `kobo sleep after MINUTES` |
 | Reader settings: sleep wallpaper (Mac app) | `kobo wallpaper ls`, `choose NAME`, `add FILE`, `rm NAME`, `border on`, `logo top`, `get NAME --out FILE` |
 | Reader settings: backup (Mac app) | `kobo backup last`, `kobo backup`, `kobo restore --yes`, `kobo repair --yes` |
-| Reader settings: updates (Mac app) | `kobo updates status`, `kobo updates notes`, `kobo updates cobalt off`, `apps on`, `channel beta` |
+| Reader settings: updates (Mac app) | `kobo updates status`, `kobo updates notes`, `kobo updates now`, `kobo updates cobalt off`, `apps on`, `channel beta` |
 | Reader settings: time zone (Mac app) | `kobo timezone list`, `status`, `set ZONE`, `clear` |
 
 The ones marked Mac app are in the Mac app's menus, its Reader place, its
@@ -217,6 +217,42 @@ one that was set up from another computer. With no reader saved, a command
 says so and names `kobo setup`. When the saved reader does not answer, the
 command asks you to wake it (press power) and check Wi-Fi in Cobalt Settings,
 and keeps looking for a minute.
+
+## A reader on the cable
+
+A saved reader that is running Cobalt and is plugged into this computer is
+reached down the cable whenever it does not answer on Wi-Fi. Nothing is set
+up and nothing is switched on: the commands and the window work as they do on
+Wi-Fi, with the reader's Wi-Fi off or on another network. `kobo readers find`
+says `on the cable` in place of an address, and the window says the same
+under the reader's name.
+
+Wi-Fi is used when the reader answers there. An update that restarts Cobalt
+takes the cable link down for a few seconds, and Wi-Fi stays up through it.
+
+The cable link is the reader's own SSH server on a serial line, with the same
+key and the same check of which reader answered as on Wi-Fi. A reader offers
+it only once a computer has left its key there, which `kobo setup` does. It is
+there on macOS and Linux. On Linux the account has to be allowed to open
+serial ports, which on most systems means being in the `dialout` group.
+
+Two things still go over the network when the reader is on the cable,
+because in both the reader connects to the computer and not the other way
+round: a Paperterm session and Sidekick.
+
+## Commands in a row
+
+Signing in costs a reader about two seconds, and a command signs in twice:
+once to see which reader answers at the address and once to do the work. So
+the commands for a saved reader share one connection, on Wi-Fi as on the
+cable. The first command makes it, the ones after it take a fraction of a
+second each, and it closes by itself two minutes after the last of them.
+
+Nothing is set up for this and nothing is left to tidy. The shared connection
+is held to the reader's saved key, it ends itself within seconds of the
+reader going to sleep or off the network, and a command that finds it gone
+signs in afresh. It is not used on Windows, where every command signs in for
+itself.
 
 ## Which address the reader has for this computer
 

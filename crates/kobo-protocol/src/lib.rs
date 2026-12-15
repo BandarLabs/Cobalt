@@ -400,6 +400,7 @@ pub mod durability;
 mod keys;
 mod notices;
 mod pencil;
+pub mod printed;
 
 pub use keys::{Key, KeyModifiers, KeyPress};
 

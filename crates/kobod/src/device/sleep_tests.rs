@@ -3,7 +3,7 @@ use kobo_hal::touch::TouchEvent;
 use kobo_protocol::{Frame, Message, UpdateChannel};
 use std::io::Read;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn told_to_prepare() -> Frame {
     Frame {
@@ -64,6 +64,7 @@ fn looking_for_input_spends_touches_and_keeps_everything_else_for_the_loop() {
                 channel: UpdateChannel::Stable,
                 apps: vec!["later".to_owned()],
                 platform: None,
+                asked: false,
             },
             updated: Some("notes".to_owned()),
         })
@@ -110,4 +111,28 @@ fn a_quick_answer_waits_behind_a_slow_one_and_they_go_out_in_the_order_asked() {
     );
     // And the next answer goes straight out again.
     assert_eq!(held.now(6, quick()), Some(quick()));
+}
+
+#[test]
+fn a_check_that_is_asked_for_is_made_at_once_and_one_that_is_not_waits_until_it_is_due() {
+    // Asked on the third look: the wait ends there, long before it is due.
+    let mut looks = 0;
+    let started = Instant::now();
+    let asked = super::wait_for_a_check(
+        started + Duration::from_secs(3600),
+        Duration::from_millis(2),
+        || {
+            looks += 1;
+            looks == 3
+        },
+    );
+    assert!(asked);
+    assert_eq!(looks, 3);
+    assert!(started.elapsed() < Duration::from_secs(30));
+
+    // Never asked: the wait ends when the check is due, and says so.
+    let due = Instant::now() + Duration::from_millis(30);
+    let asked = super::wait_for_a_check(due, Duration::from_millis(2), || false);
+    assert!(!asked);
+    assert!(Instant::now() >= due);
 }

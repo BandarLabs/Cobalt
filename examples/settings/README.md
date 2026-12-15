@@ -19,7 +19,12 @@ Cobalt updates, on one page.
   95%, discharging**, so you can check at a glance.
 - **Wi-Fi**: turn the radio on or off with its switch, scan, join and
   disconnect. Disconnecting ends any session that reaches the reader over
-  Wi-Fi.
+  Wi-Fi. **Print to Kobo**, off until turned on, shows the reader as a printer on
+  the Wi-Fi it has joined: pages printed to it from a phone or a computer
+  arrive in Books, after the reader has asked once whether to allow that
+  sender. The paper is the reader's screen, so a document made for A4 or
+  Letter needs fitting to it: from a Mac's command line, print with
+  `lp -o fit-to-page`, or the page arrives cropped.
 - **Bluetooth**: turn it on or off with its switch, scan for devices and
   connect to them by name. When Bluetooth is off, the screen says so rather
   than showing an empty list.

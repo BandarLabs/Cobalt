@@ -1414,6 +1414,21 @@ impl Status {
         }
         self
     }
+
+    /// Adds the developer mark while the reader can be driven from a
+    /// computer.
+    ///
+    /// Inside every other mark, for the reason the tailnet mark is inside
+    /// the radio: it says something only its owner switched on. It is on
+    /// every screen while that is so, because a reader that will take taps
+    /// from somewhere else should never look like one that will not.
+    #[must_use]
+    pub fn with_developer(mut self, on: bool) -> Self {
+        if on {
+            self.marks.push(StatusMark::Developer);
+        }
+        self
+    }
 }
 
 /// One mark in the status band.
@@ -1444,6 +1459,10 @@ pub enum StatusMark {
     /// app wears on the launcher, so the mark and the switch that put it
     /// there are recognisably the same thing.
     Tailnet,
+    /// Developer mode is on, so a computer signed in to the reader can tap
+    /// it and read its screen. Drawn as the prompt the terminal wears on
+    /// the launcher, which is where such a computer is sitting.
+    Developer,
 }
 
 impl StatusMark {
@@ -1459,7 +1478,7 @@ impl StatusMark {
                     + metrics.space(Space::Tight)
                     + figures_width("100%", FontSize::Caption, Face::Text)
             }
-            Self::Signal(_) | Self::Bluetooth | Self::Tailnet => mark,
+            Self::Signal(_) | Self::Bluetooth | Self::Tailnet | Self::Developer => mark,
         }
     }
 }
@@ -20970,6 +20989,15 @@ fn draw_status_mark(
         }
         StatusMark::Tailnet => {
             blit_vector_crisp(surface, &vector::shapes(Glyph::Globe), size, square, clip);
+        }
+        StatusMark::Developer => {
+            blit_vector_crisp(
+                surface,
+                &vector::shapes(Glyph::Terminal),
+                size,
+                square,
+                clip,
+            );
         }
         // Nothing at all when it could not be read; the room stays reserved.
         StatusMark::Battery {
