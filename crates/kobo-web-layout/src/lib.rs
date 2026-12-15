@@ -254,14 +254,14 @@ pub fn page_screen_with_address(
         builder = builder.top_bar_action("reader", if reading { "Whole page" } else { "Reader" });
     }
     builder = builder.top_bar_action("navigate", "Navigate");
+    // The bottom band is the application's transport row, not this screen's:
+    // the browser pins its own bar with the same three verbs on it, and a bar
+    // set here is dropped on the floor when that one arrives (the builder
+    // reports the loss as a truncated bottom bar, which a checked screen
+    // refuses).
     builder = builder
         .reading(true)
-        .page_turns("previous-page", "next-page")
-        .action_bar([
-            ("back", "Back"),
-            ("forward", "Forward"),
-            ("reload", "Reload"),
-        ]);
+        .page_turns("previous-page", "next-page");
     if let Some(of) = of {
         builder = builder.page_position(
             u16::try_from(page.saturating_add(1)).unwrap_or(u16::MAX),
