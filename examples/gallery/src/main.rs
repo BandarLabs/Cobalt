@@ -525,7 +525,7 @@ impl Gallery {
                 },
                 Part {
                     draw: Gallery::linked_text_page,
-                    calls: "rich_text, text_linking, rich_text_linking, hold",
+                    calls: "rich_text, text_linking, rich_text_linking, text_with_web_links, hold",
                 },
             ],
             (Tab::Text, _) => &[
@@ -1110,7 +1110,7 @@ impl Gallery {
                 "Plain text can carry a link to somewhere else in the same document.",
                 [("link-target", 31, 40)],
             )
-            .spacer(Space::Small)
+            .text_with_web_links("Open https://example.org in Browse.")
             // A hold is not drawn; it is the gesture that opens the marking
             // list in the reader, and it is named here so the route can use it.
             .hold("hold-here")
