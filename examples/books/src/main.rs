@@ -107,6 +107,17 @@ const HELD_COVERS: usize = 48;
 /// answer ranges; see [`Ranges`].
 const LARGEST_WHOLE: u32 = 4 * 1024 * 1024;
 
+/// From this size, a book asked for whole says it is opening.
+///
+/// The wait for a book is not its arrival, which is one round trip for any
+/// book up to [`LARGEST_WHOLE`]. It is setting every page of it before the
+/// first can be shown, on a reader with one slow core: a book of under a
+/// megabyte that ran to 1,872 pages kept the shelf on the panel, unchanged,
+/// long enough for its owner to tap it three times and conclude the tap had
+/// been lost. Below this size the first page is up about as soon as a screen
+/// saying so would be, and that screen would only be a flash before it.
+const OPENING_SHOWN_FROM: u32 = 256 * 1024;
+
 /// The largest book Books opens, read from the runtime a range at a time.
 ///
 /// What this bounds is memory at the one moment a book costs the most. A
@@ -616,7 +627,7 @@ impl Books {
                     .build()
             }
             View::Shelf(pile) => self.shelf(context, pile),
-            View::Opening(index) if self.opening_in_ranges() => self.arriving(context, index),
+            View::Opening(index) if self.opening_is_shown(index) => self.arriving(context, index),
             View::Opening(_) => match self.came_from {
                 View::Shelf(pile) => self.shelf(context, pile),
                 _ => self.home(context),
@@ -640,13 +651,29 @@ impl Books {
         self.fetching.as_ref().is_some_and(|fetch| fetch.opening)
     }
 
-    /// A large book on its way in: which book, how much of it has arrived,
-    /// and a way to give up.
+    /// Whether the book being opened has a screen of its own while it opens,
+    /// in place of the shelf it was tapped on: one arriving in ranges, and
+    /// one that arrives whole but takes long enough to set that the shelf
+    /// would look as if it had ignored the tap. See [`OPENING_SHOWN_FROM`].
+    fn opening_is_shown(&self, index: usize) -> bool {
+        self.opening_in_ranges()
+            || self.documents.get(index).is_some_and(|document| {
+                document.body.is_none() && document.bytes >= OPENING_SHOWN_FROM
+            })
+    }
+
+    /// A book on its way in: which book, how much of it has arrived, and a
+    /// way to give up.
     ///
-    /// A book that arrives whole is on the panel before a screen saying so
-    /// could be drawn, so it keeps the shelf under it. One that takes a
-    /// hundred round trips would leave the owner looking at a shelf that had
-    /// ignored their tap.
+    /// A small book is on the panel before a screen saying so could be
+    /// drawn, so it keeps the shelf under it. One that takes a hundred round
+    /// trips, or arrives in one and then takes seconds to set, would leave
+    /// the owner looking at a shelf that had ignored their tap.
+    ///
+    /// A book arriving whole has no amount to count and nothing to cancel:
+    /// its bytes land in one answer and Books is then busy setting them until
+    /// the first page is up, so a Cancel there would be a button that did
+    /// nothing when pressed. It says it is opening and no more.
     fn arriving(&mut self, context: &mut Context, index: usize) -> Screen {
         type Build = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
         let picture = self.cover(context, HERO_HANDLE, index);
@@ -685,11 +712,15 @@ impl Books {
             }
             None => about(screen),
         };
-        screen
-            .spacer(Space::Medium)
-            .transfer("Opening", u64::from(received), total.map(u64::from))
-            .cancellable(CANCEL_OPEN, "Cancel")
-            .build()
+        let screen = screen.spacer(Space::Medium);
+        if self.opening_in_ranges() {
+            screen
+                .transfer("Opening", u64::from(received), total.map(u64::from))
+                .cancellable(CANCEL_OPEN, "Cancel")
+                .build()
+        } else {
+            screen.transfer("Opening", 0, None).build()
+        }
     }
 
     /// The splash for a library that could not be listed or is empty.
@@ -2000,6 +2031,12 @@ impl Books {
         let Some(document) = self.documents.get(index).cloned() else {
             return;
         };
+        // A second tap on a book that is already opening asked the runtime
+        // for the whole of it again, and a third again, each one more file
+        // to read before the first page.
+        if self.view == View::Opening(index) {
+            return;
+        }
         if matches!(self.view, View::Home | View::Shelf(_)) {
             self.came_from = self.view;
         }
@@ -2848,7 +2885,9 @@ impl KoboApp for Books {
         }
         // Giving up on a large book returns to where it was tapped, as Back
         // from the book itself would have.
-        let giving_up = self.opening_in_ranges()
+        let opening_shown =
+            matches!(self.view, View::Opening(index) if self.opening_is_shown(index));
+        let giving_up = opening_shown
             && (action == action_id(CANCEL_OPEN)
                 || action == action_id(BACK)
                 || action == ActionId::BACK);
@@ -4384,6 +4423,92 @@ mod tests {
             assert!(ranges_asked(&late).is_empty(), "asked on after giving up");
             assert!(runner.app().fetching.is_none());
         }
+    }
+
+    /// A library of one plain text book the listing says is `listed` bytes.
+    fn started_with_a_letter_of(listed: u32) -> AppRunner<Books> {
+        let mut runner = AppRunner::new(Books::empty());
+        runner.start();
+        answer_start(&mut runner, None, None, None);
+        runner.device_result(DeviceResult::Library {
+            entries: vec![entry("0/letter.txt", "A Letter Home", 4, listed, true)],
+            truncated: false,
+        });
+        runner.action(action_id("shelf-library"));
+        runner
+    }
+
+    fn whole_reads(commands: &[Command]) -> usize {
+        requests(commands)
+            .iter()
+            .filter(|request| matches!(request, DeviceRequest::ReadLibrary { .. }))
+            .count()
+    }
+
+    fn the_letter() -> DeviceResult {
+        DeviceResult::LibraryDocument {
+            id: "0/letter.txt".to_owned(),
+            bytes: b"Dear M,\n\nThe hill behind the house is still green.".to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_book_that_takes_a_while_to_set_says_it_is_opening_and_a_small_one_keeps_its_shelf() {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        let opening = runner.action(action_id("book-0"));
+        assert_eq!(whole_reads(&opening), 1);
+        let screen = shown(opening);
+        let text = words(&screen);
+        assert!(text.contains("A Letter Home"), "{text}");
+        assert!(text.contains("Opening"), "{text}");
+        // Its bytes come in one answer and Books is then busy setting them:
+        // there is no amount to count, and a Cancel would do nothing.
+        assert!(!text.contains("Cancel"), "{text}");
+        assert!(!text.contains(" of "), "{text}");
+        assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
+        let opened = shown(runner.device_result(the_letter()));
+        assert_eq!(runner.app().view, View::Reading);
+        assert!(words(&opened).contains("The hill behind the house"));
+
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM - 1);
+        let opening = runner.action(action_id("book-0"));
+        assert_eq!(whole_reads(&opening), 1);
+        // The shelf stays as it was: nothing new is drawn over it.
+        for command in opening {
+            if let Command::SetScreen(screen) = command {
+                let text = words(&screen);
+                assert!(!text.contains("Opening"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_tap_on_a_book_that_is_opening_does_not_ask_for_it_again() {
+        // On the shelf, where the tile is still under the finger.
+        let mut runner = started_with_a_letter_of(4_000);
+        let first = runner.action(action_id("book-0"));
+        assert_eq!(whole_reads(&first), 1);
+        for _ in 0..2 {
+            let again = runner.action(action_id("book-0"));
+            assert_eq!(whole_reads(&again), 0, "asked for the book again");
+        }
+        runner.device_result(the_letter());
+        assert_eq!(runner.app().view, View::Reading);
+    }
+
+    #[test]
+    fn back_from_a_book_that_is_opening_whole_returns_to_its_shelf_and_its_late_answer_opens_nothing(
+    ) {
+        let mut runner = started_with_a_letter_of(super::OPENING_SHOWN_FROM);
+        runner.action(action_id("book-0"));
+        let left = runner.action(ActionId::BACK);
+        assert_eq!(runner.app().view, View::Shelf(Shelf::Library));
+        assert!(words(&shown(left)).contains("A Letter Home"));
+        runner.device_result(the_letter());
+        assert_eq!(runner.app().view, View::Shelf(Shelf::Library));
+        // And it can be opened again from there.
+        let again = runner.action(action_id("book-0"));
+        assert_eq!(whole_reads(&again), 1);
     }
 
     #[test]
