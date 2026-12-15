@@ -123,7 +123,7 @@ enum Questions {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.message = "Choose a file to send to the reader."
+        panel.message = "Choose a file to send to your Kobo."
         panel.prompt = "Send"
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         panel.beginSheetModal(for: window) { response in
@@ -197,7 +197,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 await store?.refresh()
-                if store?.link == .connected, store?.place == .send { await store?.loadSend() }
+                if store?.link == .connected, store?.place == .send || store?.send.info?.waiting.isEmpty == false {
+                    await store?.loadSend()
+                }
             }
         })
         polling.append(Task { [store] in
@@ -412,8 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             switch store.place {
             case .reader: break
             case .apps:
-                await store.loadStore()
-                await store.loadApps()
+                await store.reloadStoreAndReader()
             case .send:
                 await store.loadSend()
                 await store.loadBrowsers()
@@ -501,8 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func addAnotherReader(_ sender: Any?) {
-        store.place = .reader
-        desk.addingReader = true
+        desk.startAdding(store)
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -551,18 +551,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 let panel = NSSavePanel()
                 panel.nameFieldStringValue = "cobalt-report.txt"
                 panel.allowedContentTypes = [.plainText]
-                panel.message = "Versions, counts and kinds. No file contents, keys, full serial numbers or paths."
+                panel.message = "Includes version numbers, item counts and file types. Excludes file contents, keys, full serial numbers and paths."
                 panel.prompt = "Save"
                 panel.beginSheetModal(for: window) { [weak self] response in
                     guard response == .OK, let url = panel.url else { return }
                     do {
                         try text.write(to: url, atomically: true, encoding: .utf8)
                     } catch {
-                        self?.say("The report could not be saved.", error.localizedDescription)
+                        self?.say("Couldn’t save the report.", error.localizedDescription)
                     }
                 }
             case .failure(let failure):
-                say("The report could not be made.", failure.sentence)
+                say("Couldn’t create the report.", failure.sentence)
             }
         }
     }
@@ -576,6 +576,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         alert.beginSheetModal(for: window)
     }
 
+    @objc func showCommands(_ sender: Any?) {
+        window.makeKeyAndOrderFront(nil)
+        desk.showCommands = true
+    }
+
     @objc func openHelp(_ sender: Any?) {
         if let url = URL(string: "https://bandarlabs.github.io/Cobalt/") { NSWorkspace.shared.open(url) }
     }
@@ -584,7 +589,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let store else { return false }
         let working = store.link == .connected && store.versionTrouble?.blocks != true
         let reader = store.chosen.reader
-        let readerBusy = store.running.contains { $0.kind == .reader } || store.reader.plan != nil
+        let readerBusy = desk.addingReader || store.running.contains { $0.kind == .reader } || store.reader.plan != nil
         let advice = reader.map { Advice.standing(of: $0, on: store.computer) }
         // The reader whose apps can be changed now, on the cable or on
         // Wi-Fi: writable, with nothing else being written to it.
@@ -593,7 +598,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(showPlace(_:)):
             item.state = store.shownPanel == nil && (item.representedObject as? String) == store.place.rawValue ? .on : .off
             return true
-        case #selector(sendFile(_:)), #selector(sendWebAddress(_:)):
+        case #selector(sendFile(_:)):
+            return working && store.send.job?.running != true && store.send.info?.readers.isEmpty != true
+        case #selector(sendWebAddress(_:)):
             return working && store.send.job?.running != true
         case #selector(findApp(_:)):
             // The store can be searched with no reader plugged in.
@@ -631,7 +638,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return working && appsTarget != nil && !store.storefront.updates.isEmpty
         case #selector(getOpenApp(_:)):
             let offer = openApp.map { StoreWords.offer(for: $0, target: store.storeTarget, hasCatalog: store.apps.catalog != nil) }
-            item.title = offer == .update ? "Update" : "Get"
+            item.title = offer == .update ? "Update" : "Install"
             return working && appsTarget != nil && (offer == .get || offer == .update)
         case #selector(removeOpenApp(_:)):
             return working && appsTarget != nil && openApp?.isInstalled == true
@@ -644,7 +651,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(addDictionary(_:)):
             return working && reader?.writable == true && reader?.cobalt != nil && store.dictionary.job?.running != true
         case #selector(addAnotherReader(_:)):
-            return working && !readerBusy && !desk.addingReader
+            return working && !readerBusy && store.reader.job == nil && store.reader.repair == nil
+                && !store.reader.planning && store.errand.open == nil && !store.awaitingReader
         case #selector(lookForReaders(_:)):
             return working && !readerBusy && store.canLookForReaders
         default:
@@ -663,7 +671,7 @@ enum Menus {
 
         let app = menu("Cobalt", in: bar)
         app.addItem(withTitle: "About Cobalt", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        app.addItem(item("Update This Computer…", #selector(AppDelegate.updateComputer(_:)), "", target: delegate))
+        app.addItem(item("Update Cobalt on This Mac…", #selector(AppDelegate.updateComputer(_:)), "", target: delegate))
         app.addItem(.separator())
         app.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ",", target: delegate))
         app.addItem(.separator())
@@ -737,7 +745,7 @@ enum Menus {
         apps.addItem(.separator())
         apps.addItem(item("Update All", #selector(AppDelegate.updateAllApps(_:)), "", target: delegate))
         apps.addItem(.separator())
-        apps.addItem(item("Get", #selector(AppDelegate.getOpenApp(_:)), "", target: delegate))
+        apps.addItem(item("Install", #selector(AppDelegate.getOpenApp(_:)), "", target: delegate))
         apps.addItem(item("Remove…", #selector(AppDelegate.removeOpenApp(_:)), "", target: delegate))
 
         let window = menu("Window", in: bar)
@@ -748,6 +756,7 @@ enum Menus {
         NSApp.windowsMenu = window
 
         let help = menu("Help", in: bar)
+        help.addItem(item("Command Reference…", #selector(AppDelegate.showCommands(_:)), "", target: delegate))
         help.addItem(item("Cobalt on the Web", #selector(AppDelegate.openHelp(_:)), "", target: delegate))
         help.addItem(item("Save a Report…", #selector(AppDelegate.saveReport(_:)), "", target: delegate))
         NSApp.helpMenu = help

@@ -131,8 +131,8 @@ pub fn not_answering(name: Option<&str>, waited: bool) -> String {
         (None, false) => "No reader is answering.".to_owned(),
     };
     crate::console::target(format!(
-        "{silence} Wake it (press power) and check Wi-Fi in Cobalt Settings, or plug it into \
-         this computer, and run this again."
+        "{silence} Wake your Kobo. In Cobalt Settings, check that it’s on the same Wi-Fi network as this computer, \
+         or connect a USB data cable and try again."
     ))
 }
 
@@ -612,6 +612,7 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
         &["ls", "add", "choose", "border", "logo", "rm"],
     ),
     ReaderCommand::receives("wallpaper", &["get"]),
+    ReaderCommand::sends("appearance", &["status", "light", "dark", "auto"]),
     ReaderCommand::sends("sleep", &["status", "stay", "after"]),
     ReaderCommand::sends(
         "updates",
@@ -641,7 +642,10 @@ const ACTS_ON_A_READER: &[ReaderCommand] = &[
     // reader itself, because only it looks for one on the cable first.
     ReaderCommand {
         defaults: false,
-        ..ReaderCommand::receives("apps", &["installed", "available", "install", "remove"])
+        ..ReaderCommand::receives(
+            "apps",
+            &["installed", "available", "install", "update-all", "remove"],
+        )
     },
     ReaderCommand::receives("export", &[]).help_when_bare(),
     ReaderCommand {
@@ -1216,7 +1220,7 @@ mod tests {
         let error = not_answering(Some("study"), true);
         assert_eq!(console::category_of(&error), console::EXIT_TARGET);
         assert!(error.contains("did not answer within 60 s"), "{error}");
-        assert!(error.contains("Wake it (press power)"), "{error}");
+        assert!(error.contains("Wake your Kobo"), "{error}");
         assert!(!error.contains("router"), "{error}");
         let quick = not_answering(Some("study"), false);
         assert!(quick.contains("\"study\" is not answering."), "{quick}");

@@ -41,7 +41,7 @@ struct DictionariesSection: View {
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Reading the reader’s dictionaries.").foregroundStyle(.secondary)
+                    Text("Loading dictionaries…").foregroundStyle(.secondary)
                 }
             }
             work
@@ -78,7 +78,7 @@ struct DictionariesSection: View {
         }
     }
 
-    static let installedWhileRunning = "The dictionary is installed. Cobalt uses it after it next starts."
+    static let installedWhileRunning = "Dictionary installed. Restart Cobalt on your Kobo to use it."
 
     /// A dictionary on its way in: handed over, being converted and
     /// written, and how that ended.
@@ -87,25 +87,20 @@ struct DictionariesSection: View {
         if let name = desk.adding, desk.job == nil {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Handing over \(name).")
+                Text("Preparing \(name)…")
             }
         } else if let job = desk.job {
             if job.running {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(plugged == nil ? "Installing a dictionary." : "Installing a dictionary. Leave the reader plugged in.")
+                    Text("Installing the dictionary. Keep your Kobo connected.")
                 }
             } else if job.failed {
                 Notice(job.whyFailed, kind: .caution) {
                     Button("Dismiss") { store.dismissDictionaryJob() }
                 }
             } else {
-                // Cobalt reads its dictionaries when it starts. A reader on
-                // the cable starts it afresh once it is unplugged, so there
-                // is nothing to do on the reader but that. One that is
-                // running Cobalt goes on with the dictionaries it started
-                // with, so that is what the owner is told.
-                Notice(plugged == nil ? Self.installedWhileRunning : "The dictionary is installed. Eject the reader before you unplug it.", kind: .done) {
+                Notice(plugged == nil ? Self.installedWhileRunning : "Dictionary installed. Eject your Kobo before unplugging it.", kind: .done) {
                     Button("Dismiss") { store.dismissDictionaryJob() }
                 }
             }
@@ -117,7 +112,7 @@ extension Questions {
     static func removal(ofDictionary name: String) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = "Remove “\(name)” from this reader?"
-        alert.informativeText = "Words are no longer looked up in it."
+        alert.informativeText = "Your Kobo will stop using this dictionary for lookups."
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
         alert.buttons.first?.hasDestructiveAction = true

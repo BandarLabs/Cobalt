@@ -87,6 +87,7 @@ launcher="$root/docs/media/site/apps/launcher.png"
     exit 1
 }
 cp "$launcher" "$app/Contents/Resources/launcher.png"
+cp "$root/assets/wallpapers/great-wave.jpg" "$app/Contents/Resources/great-wave.jpg"
 
 # Signed ad hoc, and only once the bundle is whole. Apple silicon refuses to
 # run code with no signature at all. Signing the assembled bundle rather
@@ -100,8 +101,8 @@ codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
 # The bundle is an executable, a list, an icon, the reader's book face, the
-# launcher's picture and the signature over them. Anything else in it arrived by accident and would
-# ship.
+# launcher and sleep pictures and the signature over them. Anything else
+# in it arrived by accident and would ship.
 extra=$(cd "$app" && find . ! -type d \
     ! -path ./Contents/MacOS/Cobalt \
     ! -path ./Contents/Info.plist \
@@ -110,6 +111,7 @@ extra=$(cd "$app" && find . ! -type d \
     ! -path ./Contents/Resources/Fonts/Literata-SemiBold.ttf \
     ! -path ./Contents/Resources/Fonts/Literata-Italic.ttf \
     ! -path ./Contents/Resources/Fonts/LICENSE-Literata.txt \
+    ! -path ./Contents/Resources/great-wave.jpg \
     ! -path ./Contents/Resources/launcher.png \
     ! -path ./Contents/_CodeSignature/CodeResources)
 [ -z "$extra" ] || {

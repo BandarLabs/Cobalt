@@ -98,7 +98,7 @@ final class Listener: ObservableObject {
             switch source {
             case .microphone:
                 guard await Self.microphoneAllowed() else {
-                    problem = "Cobalt may not use the microphone. Allow it in System Settings, Privacy & Security, Microphone."
+                    problem = "Allow Cobalt to record in System Settings → Privacy & Security → Microphone."
                     return
                 }
                 try startMicrophone(writing: file)
@@ -135,7 +135,7 @@ final class Listener: ObservableObject {
             clip = file
             seconds = length
         } else {
-            problem = "Nothing was heard. Record for a little longer, or check that the sound is playing."
+            problem = "No audio detected. Check the sound and record a longer clip."
         }
     }
 
@@ -197,8 +197,8 @@ enum ListeningError: Error {
         switch self {
         case .noMicrophone: return "This Mac has no microphone to record from."
         case .tooOld: return "Recording this Mac's sound needs macOS 14.2 or later."
-        case .refused: return "This Mac's sound could not be recorded. Allow Cobalt in System Settings, Privacy & Security, Screen & System Audio Recording, then try again."
-        case .noFormat: return "This Mac's sound could not be read."
+        case .refused: return "Allow Cobalt in System Settings → Privacy & Security → Screen & System Audio Recording, then try again."
+        case .noFormat: return "Couldn’t capture audio from this Mac."
         }
     }
 }
