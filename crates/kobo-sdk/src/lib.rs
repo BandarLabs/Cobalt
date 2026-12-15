@@ -4291,8 +4291,24 @@ mod tests {
             ..TextPresentation::default()
         };
         let screen = ScreenBuilder::new("coloured")
-            .coloured_heading_at_level(2, "Contents", vec![RichTextSpan { start: 0, end: 4, presentation: style }])
-            .coloured_quote(1, "and the answer was no", vec![RichTextSpan { start: 4, end: 10, presentation: style }])
+            .coloured_heading_at_level(
+                2,
+                "Contents",
+                vec![RichTextSpan {
+                    start: 0,
+                    end: 4,
+                    presentation: style,
+                }],
+            )
+            .coloured_quote(
+                1,
+                "and the answer was no",
+                vec![RichTextSpan {
+                    start: 4,
+                    end: 10,
+                    presentation: style,
+                }],
+            )
             .heading("Plain")
             .quote(1, "no runs here")
             .build();
@@ -4323,7 +4339,9 @@ mod tests {
             "a node built with runs has to have them recorded against its id"
         );
         assert!(
-            screen.runs.values().all(|runs| runs.iter().any(|run| run.presentation.foreground == Some(red))),
+            screen.runs.values().all(|runs| runs
+                .iter()
+                .any(|run| run.presentation.foreground == Some(red))),
             "the ink the caller asked for is the ink the map carries"
         );
         // And a heading or quote built without runs records nothing, so it

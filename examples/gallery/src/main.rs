@@ -517,7 +517,7 @@ impl Gallery {
             (Tab::Text, 2) => &[
                 Part {
                     draw: Gallery::marks_page,
-                    calls: "heading_at_level, byline, folding_byline",
+                    calls: "heading_at_level, coloured_heading_at_level, coloured_quote, folding_byline",
                 },
                 Part {
                     draw: Gallery::quoted_page,
@@ -1013,8 +1013,20 @@ impl Gallery {
     /// The marks a document makes: heading levels, bylines, quoted roles, a
     /// table and text that carries links.
     fn marks_page(&self, screen: ScreenBuilder) -> ScreenBuilder {
+        let ink = TextPresentation {
+            foreground: Some([32, 80, 152]),
+            ..TextPresentation::default()
+        };
         let screen = screen
-            .heading_at_level(2, "A second-level heading")
+            .coloured_heading_at_level(
+                2,
+                "A second-level heading",
+                vec![RichTextSpan {
+                    start: 2,
+                    end: "A second-level".len(),
+                    presentation: ink,
+                }],
+            )
             .heading_at_level(3, "and a third under it")
             .byline(0, "Set by the byline, which is who said this and when")
             .folding_byline(
@@ -1030,7 +1042,15 @@ impl Gallery {
             );
         if self.replies_open {
             screen
-                .quote(1, "The first reply.")
+                .coloured_quote(
+                    1,
+                    "The first reply.",
+                    vec![RichTextSpan {
+                        start: 4,
+                        end: "The first".len(),
+                        presentation: ink,
+                    }],
+                )
                 .quote(1, "The second.")
                 .quote(
                     1,

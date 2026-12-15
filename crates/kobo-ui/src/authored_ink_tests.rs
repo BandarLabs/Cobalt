@@ -169,10 +169,7 @@ fn a_wash_is_laid_under_the_glyphs_rather_than_over_them() {
         .chroma
         .as_ref()
         .expect("a wash has to reach the colour plane");
-    let tinted = chroma
-        .chunks(3)
-        .filter(|pixel| pixel[2] < pixel[0])
-        .count();
+    let tinted = chroma.chunks(3).filter(|pixel| pixel[2] < pixel[0]).count();
     assert!(tinted > 0, "the wash never reached the page");
     // The glyphs are drawn after the wash, so the darkest pixel in the run is
     // darker than the wash itself: a wash painted over the words would leave
@@ -236,9 +233,7 @@ fn a_row_without_runs_draws_as_one_plain_cell_per_column() {
     ]));
     let cells: Vec<&Vec<String>> = nodes
         .iter()
-        .filter(|(kind, _)| {
-            matches!(kind, LayoutKind::TableCell | LayoutKind::TableHeaderCell)
-        })
+        .filter(|(kind, _)| matches!(kind, LayoutKind::TableCell | LayoutKind::TableHeaderCell))
         .map(|(_, lines)| lines)
         .collect();
     assert_eq!(
@@ -257,6 +252,16 @@ fn a_row_without_runs_draws_as_one_plain_cell_per_column() {
             .any(|(kind, _)| matches!(kind, LayoutKind::RichText(_))),
         "a table with no runs must not turn its cells into rich text"
     );
+}
+
+#[test]
+fn a_cell_span_inside_a_utf8_character_keeps_the_text_intact() {
+    let nodes = table_nodes(&table(vec![TableRow {
+        header: false,
+        cells: vec!["éclair".into(), "other".into()],
+        spans: vec![vec![span(0, 1, TextPresentation::default())]],
+    }]));
+    assert!(nodes.iter().any(|(_, lines)| lines == &["éclair"]));
 }
 
 #[test]
@@ -392,7 +397,11 @@ fn a_heading_with_runs_draws_them_at_its_own_level() {
         .iter()
         .filter(|node| matches!(node.kind, LayoutKind::ColouredHeading(1, _)))
         .collect();
-    assert_eq!(coloured.len(), 2, "one run for the coloured word, one for the rest");
+    assert_eq!(
+        coloured.len(),
+        2,
+        "one run for the coloured word, one for the rest"
+    );
     match coloured[0].kind {
         LayoutKind::ColouredHeading(_, presentation) => {
             assert_eq!(presentation.foreground, Some(red));
@@ -406,7 +415,9 @@ fn a_heading_with_runs_draws_them_at_its_own_level() {
 fn a_quote_without_runs_draws_as_one_quote() {
     let nodes = kinds(&quote_screen());
     assert!(
-        nodes.iter().any(|kind| matches!(kind, LayoutKind::Quote(1, QuoteRole::Body))),
+        nodes
+            .iter()
+            .any(|kind| matches!(kind, LayoutKind::Quote(1, QuoteRole::Body))),
         "a quote with no runs is still the quote it always was"
     );
     assert!(

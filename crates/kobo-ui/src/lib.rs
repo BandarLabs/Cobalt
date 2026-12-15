@@ -8011,7 +8011,6 @@ fn rich_text_spacing(presentation: ParagraphPresentation, prose: Face) -> (i32, 
     (line_height, before, after, indent)
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Lays a block's authored runs out as one node per styled run per line.
 ///
 /// The block's own node keeps its geometry and gives up its text, which is
@@ -8034,8 +8033,11 @@ fn push_coloured_runs(
 ) {
     let line = size.line_height_in(face).max(1);
     for (index, (start, end)) in wrap_ranges(text, width, size, face).into_iter().enumerate() {
-        let line_y =
-            y.saturating_add(i32::try_from(index).unwrap_or(i32::MAX).saturating_mul(line));
+        let line_y = y.saturating_add(
+            i32::try_from(index)
+                .unwrap_or(i32::MAX)
+                .saturating_mul(line),
+        );
         let mut cursor = start;
         while cursor < end {
             if layout.nodes.len() >= MAX_LAYOUT_NODES {
@@ -8121,7 +8123,7 @@ fn layout_table_cell(
                 return max(line, ranges.len() as i32 * line);
             }
             let (mut run_end, styled) = rich_run_at(cursor, *end, spans);
-            if run_end <= cursor || run_end > *end {
+            if run_end <= cursor || run_end > *end || !text.is_char_boundary(run_end) {
                 run_end = *end;
             }
             let run = &text[cursor..run_end];
@@ -8132,7 +8134,9 @@ fn layout_table_cell(
                 rect: Rect {
                     x: run_x,
                     y: rect.y.saturating_add(
-                        i32::try_from(index).unwrap_or(i32::MAX).saturating_mul(line),
+                        i32::try_from(index)
+                            .unwrap_or(i32::MAX)
+                            .saturating_mul(line),
                     ),
                     width,
                     height: line,
@@ -8147,6 +8151,7 @@ fn layout_table_cell(
     max(line, ranges.len() as i32 * line)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layout_flow_node(
     node: &Node,
     x: i32,
@@ -9629,10 +9634,7 @@ fn layout_node(
                 for (column, width) in widths.iter().enumerate() {
                     let cell = row.cells.get(column).map_or("", String::as_str);
                     if !cell.is_empty() && layout.nodes.len() < MAX_LAYOUT_NODES {
-                        let runs = row
-                            .spans
-                            .get(column)
-                            .map_or(&[][..], Vec::as_slice);
+                        let runs = row.spans.get(column).map_or(&[][..], Vec::as_slice);
                         let height = layout_table_cell(
                             layout,
                             *id,
@@ -19441,11 +19443,7 @@ fn paint_layout(
                         text,
                         node.rect,
                         FontSize::Body,
-                        if presentation.code {
-                            Face::Mono
-                        } else {
-                            prose
-                        },
+                        if presentation.code { Face::Mono } else { prose },
                         presentation,
                         if presentation.muted {
                             tone::MUTED
@@ -22713,6 +22711,7 @@ fn emphasis_skew(line: i32, down: i32) -> i32 {
     (line / 2 - down.clamp(0, line)) / 7
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_rich_text(
     surface: &mut Surface,
     text: &str,
@@ -22773,18 +22772,27 @@ fn draw_rich_text(
     })
     .is_none()
     {
-        draw_fallback_text(surface, text, rect.x, y, size, tone, presentation.foreground, clip);
-        if presentation.strong {
-            draw_fallback_text(
+        draw_fallback_text(
             surface,
             text,
-            rect.x + 1,
+            rect.x,
             y,
             size,
             tone,
             presentation.foreground,
             clip,
         );
+        if presentation.strong {
+            draw_fallback_text(
+                surface,
+                text,
+                rect.x + 1,
+                y,
+                size,
+                tone,
+                presentation.foreground,
+                clip,
+            );
         }
     }
     if presentation.underline {
@@ -22813,6 +22821,7 @@ fn draw_rich_text(
 /// a page drawn without fonts must still be the page that was asked for, and a
 /// coloured run that turns black only when the fonts are missing is a bug that
 /// shows up on exactly the device nobody can debug.
+#[allow(clippy::too_many_arguments)]
 fn draw_fallback_text(
     surface: &mut Surface,
     text: &str,

@@ -83,6 +83,7 @@ impl ScreenBuilder {
         self
     }
 
+    #[must_use]
     pub fn text(mut self, text: impl Into<String>) -> Self {
         let id = self.next_id();
         self.nodes.push(Node::Text {
@@ -742,8 +743,6 @@ impl ScreenBuilder {
         )
     }
 
-    /// A paragraph of a thread, saying what it is for.
-    #[must_use]
     /// A quote whose words are not all one style.
     ///
     /// Recorded against the quote's id in the same call that adds the node, so
@@ -769,6 +768,8 @@ impl ScreenBuilder {
         self
     }
 
+    /// A paragraph of a thread, saying what it is for.
+    #[must_use]
     pub fn quote_as(self, depth: u8, role: QuoteRole, text: impl Into<String>) -> Self {
         self.quote_full(depth, role, text, None)
     }
