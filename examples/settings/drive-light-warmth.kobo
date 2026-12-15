@@ -6,12 +6,12 @@
 # leaves the warmth where it was. A warmth moved while Settings was away is
 # read when it comes back, and a refused step is said over both controls.
 wait-for Settings
-tap-paged Light
+tap-paged Display & light
 wait-for Warmth
 expect Brightness
 expect 20%
 expect 5 of 10
-expect Both last until Cobalt closes. The Kobo reader keeps its own brightness and warmth.
+expect Brightness and warmth reset when you close Cobalt.
 expect-missing Lasts until Cobalt closes. The Kobo reader keeps its own level.
 expect-missing This version of Cobalt cannot set the warmth on this reader.
 expect-state /device#/warmthPercent 50

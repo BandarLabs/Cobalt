@@ -813,7 +813,8 @@ impl Reader {
         // the page rather than above it. A page that keeps its bar keeps a
         // line at its foot for the place as well, and the room for that line
         // comes off the page here, before a word of the book is set.
-        let mut area = metrics.prose_area_in(!self.memory.full_page, false, Face::Reading);
+        // The bar follows the interface size even when the book has its own size.
+        let mut area = panel.prose_area_in(!self.memory.full_page, false, Face::Reading);
         self.foot = self.foot_room(panel, area);
         self.foot_width = area.width;
         area.height = area.height.saturating_sub(self.foot).max(1);
@@ -2170,7 +2171,7 @@ impl Reader {
                 type Slot = Box<dyn FnOnce(ScreenBuilder) -> ScreenBuilder>;
                 let place: Slot =
                     Box::new(move |slot| slot.secondary(format!("Page {page} of {total}")));
-                let go: Slot = Box::new(|slot| slot.button(action::GO_TO, "Go to"));
+                let go: Slot = Box::new(|slot| slot.inline_action(action::GO_TO, "Go to"));
                 panel.band(
                     kobo_ui::BandAlign::Middle,
                     [
@@ -2187,12 +2188,12 @@ impl Reader {
         // leads to where they were, and this panel is where they look to find
         // out where they are.
         let panel = match self.way_back() {
-            Some(page) => panel.button(action::RETURN, format!("Back to page {page}")),
+            Some(page) => panel.inline_action(action::RETURN, format!("Back to page {page}")),
             None => panel,
         };
         let mut panel = panel
             .stepper(
-                format!("{}%", scale.percent()),
+                format!("Text size  {}%", scale.percent()),
                 format!("{}{}", action::SIZE, smaller.wire_value()),
                 Glyph::Minus,
                 format!("{}{}", action::SIZE, larger.wire_value()),
@@ -2254,13 +2255,9 @@ impl Reader {
             },
             Glyph::Reader,
         ));
-        // Four across at most: a fifth control on this panel would be narrower
-        // than a fingertip, and the row wraps rather than shrinking. When it
-        // wraps, the rows are made as even as they can be: five controls set
-        // four and one leave the last of them alone under the others, where
-        // it reads as an afterthought.
-        let lines = row.len().div_ceil(4).max(1);
-        let columns = u8::try_from(row.len().div_ceil(lines)).unwrap_or(4);
+        // Use a single line across the reading shelf when the panel allows.
+        // The grid wraps cells at the runtime's minimum target width.
+        let columns = u8::try_from(row.len()).unwrap_or(5);
         // The ribbon is drawn filled on a bookmarked page. Its label changes
         // too, but the cell shows the picture alone.
         panel
@@ -4456,13 +4453,12 @@ fn paginate(
                     .saturating_add(rich.style.margin_after_em),
             )) / 100
         });
-        if let Some(rich) = rich_layout {
-            let indent = kobo_ui::measure_text_in("M", kobo_ui::FontSize::Body, area.face)
+        let first_indent = rich_layout.map_or(0, |rich| {
+            kobo_ui::measure_text_in("M", kobo_ui::FontSize::Body, area.face)
                 .0
                 .saturating_mul(i32::from(rich.style.first_line_indent_em))
-                / 100;
-            width = width.saturating_sub(indent.max(0)).max(1);
-        }
+                / 100
+        });
 
         // Furniture takes a line's worth of room and carries no words, so it
         // is placed rather than wrapped -- and never left alone at the top of
@@ -4844,11 +4840,14 @@ fn paginate(
         // narrower than the same words upright.
         let lines =
             match rich_layout.map(|rich| (block_formulae(rich, pictures), block_emphasis(rich))) {
-                Some((formulae, emphasis)) if !formulae.is_empty() || !emphasis.is_empty() => {
-                    kobo_ui::wrap_rich_text(
+                Some((formulae, emphasis))
+                    if first_indent > 0 || !formulae.is_empty() || !emphasis.is_empty() =>
+                {
+                    kobo_ui::wrap_indented_text(
                         text,
                         &emphasis,
                         width,
+                        first_indent,
                         size,
                         area.face,
                         &formulae,
@@ -6738,6 +6737,16 @@ mod tests {
         let screen = reader.screen("Pride and Prejudice");
         let overlay = screen.overlay.as_ref().expect("a panel over the page");
         let layout = screen.layout_with(&panel(), &kobo_ui::Chrome::with_back(true));
+        let shelf = layout
+            .nodes
+            .iter()
+            .find(|n| matches!(n.kind, kobo_ui::LayoutKind::Overlay))
+            .unwrap()
+            .rect;
+        assert_eq!(
+            (shelf.x, shelf.width, shelf.y + shelf.height),
+            (0, panel().width, panel().height)
+        );
         for name in [action::BOOKMARK, action::HIGHLIGHTS, action::MARKING] {
             let action = kobo_sdk::action_id(name);
             assert!(
@@ -6832,7 +6841,7 @@ mod tests {
             .expect("a type size stepper");
         assert_eq!(
             stepper.0,
-            format!("{}%", TextScale::Medium.percent()),
+            format!("Text size  {}%", TextScale::Medium.percent()),
             "the panel did not say the size in force"
         );
         // The ends name the neighbouring sizes rather than a verb, so a tap is

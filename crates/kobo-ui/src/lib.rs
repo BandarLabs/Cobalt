@@ -14,8 +14,10 @@
 mod board;
 mod loading;
 mod notice;
+mod restart;
 pub use loading::{draw_loading, draw_loading_version, LOADING_DOTS};
 pub use notice::notice_rect;
+pub use restart::draw_restart;
 pub use wallpaper::{
     draw_chosen, draw_chosen_noted, draw_sleeping, draw_sleeping_noted, ChosenPicture, LogoPlace,
     SleepMoment, SleepScene, SLEEPING,
@@ -304,6 +306,10 @@ pub enum Emphasis {
     /// Filled. At most one per screen, and the layout does not enforce that,
     /// an author who fills everything is back where this started.
     Primary,
+    /// An underlined text action, aligned with the start of the column.
+    Inline,
+    /// A filled primary action sized to its words.
+    CompactPrimary,
 }
 
 /// The deepest a [`Node::Quote`] is drawn.
@@ -870,16 +876,17 @@ impl DisplayMetrics {
 
     /// The height of the fixed bar that carries the title and the way back.
     ///
-    /// Eleven millimetres to start with, which was a millimetre more than the
-    /// comfortable control default for no reason beyond looking settled, and
-    /// on a 122 millimetre panel that is nine per cent of everything the
-    /// reader has. Eight and a half is a quarter off and still one and a half
-    /// millimetres above [`Self::touch_target_minimum`], which matters because
-    /// this bar carries Back, the one control that is guaranteed to work, and
-    /// so the one that must never be the size of a guess.
+    /// The running head stays above the seven millimetre touch minimum.
+    /// Keep the extra room for large accessibility settings.
     #[must_use]
     pub const fn top_bar_height(&self) -> i32 {
-        self.tenth_mm(85)
+        self.tenth_mm(
+            if self.text_scale.percent() > 100 || self.pixels_per_inch < 250 {
+                85
+            } else {
+                75
+            },
+        )
     }
 
     #[must_use]
@@ -889,14 +896,18 @@ impl DisplayMetrics {
 
     /// The strip carrying the clock, the radio and the battery.
     ///
-    /// Five millimetres: tall enough for caption type with air around it, and
+    /// Tall enough for caption type with air around it, and
     /// small enough that giving up four per cent of a 122 millimetre panel to
     /// something nobody reads on purpose is defensible. Nothing in it is
     /// tappable, so it is deliberately below [`Self::touch_target_minimum`], a
     /// strip the size of a control invites a finger that has nowhere to go.
     #[must_use]
     pub const fn status_band_height(&self) -> i32 {
-        self.tenth_mm(50)
+        self.tenth_mm(if self.text_scale.percent() > 100 {
+            50
+        } else {
+            45
+        })
     }
 
     /// How many columns this panel can carry without the text becoming
@@ -2862,6 +2873,7 @@ impl Screen {
                 metrics,
                 prose,
                 (content_top, content_bottom),
+                self.page_turns.and_then(|turns| turns.menu),
                 &mut layout,
             );
             // A popover cannot also be a page turn: the zones are whatever is
@@ -2896,8 +2908,13 @@ fn layout_overlay(
     metrics: &DisplayMetrics,
     prose: Face,
     content: (i32, i32),
+    reading_menu: Option<ActionId>,
     layout: &mut Layout,
 ) {
+    // The page-turn menu is a shelf over the bottom of the page. Keeping it
+    // out of the flow preserves the current line breaks and page number.
+    let docked =
+        matches!(overlay.kind, OverlayKind::Popover {anchor} if Some(anchor)==reading_menu);
     let margin = metrics.screen_margin();
     let padding = metrics.space(Space::Small);
     let gap = metrics.space(Space::Tight);
@@ -2925,6 +2942,7 @@ fn layout_overlay(
     // like a mark was pressed. Bounded below so a one word menu is still a
     // comfortable target and still has room for its caret.
     let width = match overlay.kind {
+        OverlayKind::Popover { .. } if docked => metrics.width,
         // From Fine, the width of the page's own column of words, centred as
         // it is, so the dialogue's edges are the column's edges. Narrower,
         // it left the ends of the lines behind it showing at its sides, three
@@ -3055,6 +3073,7 @@ fn layout_overlay(
 
     let caret = metrics.space(Space::Small);
     let (x, y, side) = match overlay.kind {
+        OverlayKind::Popover { .. } if docked => (0, metrics.height - height, None),
         OverlayKind::Modal | OverlayKind::Dialog { .. } => {
             let x = (metrics.width - width) / 2;
             let y = if typography() >= Typography::Fine {
@@ -3084,6 +3103,7 @@ fn layout_overlay(
                     metrics,
                     prose,
                     content,
+                    None,
                     layout,
                 );
             };
@@ -3521,6 +3541,16 @@ fn layout_status_band(status: &Status, metrics: &DisplayMetrics, layout: &mut La
 /// the heading under it still leads the page.
 const BAR_TITLE: FontSize = FontSize::Title;
 
+/// The launcher has no Back target. Give its wordmark one quieter step
+/// without shrinking destination labels or overriding a chosen text size.
+fn with_bar_title<T>(chrome: &Chrome, body: impl FnOnce() -> T) -> T {
+    if !chrome.back && chrome.status.is_some() && text_scale() == TextScale::Default {
+        with_text_scale(TextScale::Smaller, body)
+    } else {
+        body()
+    }
+}
+
 /// How thick the line under the top bar is when it carries an accent, in
 /// tenths of a millimetre.
 ///
@@ -3587,7 +3617,7 @@ fn layout_top_bar(
     });
 
     // Never taller than the bar it sits in. The comfortable control default is
-    // ten millimetres and the bar is eight and a half, so taken literally this
+    // ten millimetres and the bar is shorter, so taken literally this
     // put a control that overhangs its own bar at a negative offset, the back
     // chevron was drawn larger than the bar, sticking out above it. Clamped
     // here rather than at each control, because every one of them is centred
@@ -3680,26 +3710,27 @@ fn layout_top_bar(
         title_width = title_width.saturating_sub(taken);
     }
 
-    layout.nodes.push(LayoutNode {
-        id: top_bar.id,
-        rect: Rect {
-            x: title_x,
-            y: top + (height - BAR_TITLE.line_height()) / 2,
-            width: max(0, title_width),
-            height: BAR_TITLE.line_height(),
-        },
-        kind: LayoutKind::TopBarTitle,
-        // One line only. A title that wraps is a title that is too long, and
-        // growing the bar to fit it would move every screen's content.
-        //
-        // Ellipsised rather than simply cut. Keeping the first wrapped line
-        // and dropping the rest silently reads as the whole title: a Hacker
-        // News thread titled "US citizen charged after GrapheneOS phone wipes
-        // during airport search" appeared on the panel as "US citizen charged
-        // after", which is a different and much worse sentence.
-        text_lines: vec![one_line(&top_bar.title, title_width, BAR_TITLE)],
+    with_bar_title(chrome, || {
+        layout.nodes.push(LayoutNode {
+            id: top_bar.id,
+            rect: Rect {
+                x: title_x,
+                y: top + (height - BAR_TITLE.line_height()) / 2,
+                width: max(0, title_width),
+                height: BAR_TITLE.line_height(),
+            },
+            kind: LayoutKind::TopBarTitle,
+            // One line only. A title that wraps is a title that is too long, and
+            // growing the bar to fit it would move every screen's content.
+            //
+            // Ellipsised rather than simply cut. Keeping the first wrapped line
+            // and dropping the rest silently reads as the whole title: a Hacker
+            // News thread titled "US citizen charged after GrapheneOS phone wipes
+            // during airport search" appeared on the panel as "US citizen charged
+            // after", which is a different and much worse sentence.
+            text_lines: vec![one_line(&top_bar.title, title_width, BAR_TITLE)],
+        });
     });
-
     layout.nodes.push(LayoutNode {
         id: top_bar.id,
         rect: Rect {
@@ -6228,6 +6259,8 @@ pub enum LayoutKind {
     Heading(u8),
     Text,
     RichText(TextPresentation),
+    /// Extra pixels distributed across ordinary word spaces, never glyphs.
+    JustifiedText(TextPresentation, i32),
     /// A paragraph's first letter set down into its opening lines, its
     /// capitals `cap` pixels tall and standing on a baseline `baseline`
     /// pixels below the top of the node. Relative, so a paragraph moved after
@@ -7664,12 +7697,37 @@ fn measure_rich_range(
 
 /// One run of a line of rich text as it was placed on the panel.
 struct PlacedRun {
+    extra: i32,
     start: usize,
     end: usize,
     x: i32,
     width: i32,
     /// The run's style, or `None` for a formula drawn as a picture.
     styled: Option<TextPresentation>,
+}
+
+/// Stretch only ordinary inter-word spaces, within a modest limit. Short
+/// lines and deliberate line breaks keep their natural spacing.
+fn justification(line: &str, spare: i32, face: Face) -> i32 {
+    if spare <= 0 || line.contains("  ") || line.contains('\t') {
+        return 0;
+    }
+    let gaps = line.matches(' ').count() as i32;
+    let gap_width = measure_text_in(" ", FontSize::Body, face).0;
+    if gaps >= 3 && spare <= gaps.saturating_mul(gap_width) {
+        spare
+    } else {
+        0
+    }
+}
+
+fn word_shift(line: &str, offset: usize, extra: i32) -> i32 {
+    if extra == 0 {
+        return 0;
+    }
+    let gaps = line.matches(' ').count().max(1) as i32;
+    let before = line[..offset].matches(' ').count() as i32;
+    (extra.saturating_mul(before) + gaps / 2) / gaps
 }
 
 /// Where `offset` falls on a line whose runs were placed as `placed`.
@@ -7688,14 +7746,19 @@ fn placed_x(text: &str, placed: &[PlacedRun], line_x: i32, offset: usize, face: 
         return run.x;
     }
     match run.styled {
-        Some(styled) if text.is_char_boundary(run.start) && text.is_char_boundary(offset) => {
-            run.x.saturating_add(measure_run_in(
+        Some(styled) if text.is_char_boundary(run.start) && text.is_char_boundary(offset) => run
+            .x
+            .saturating_add(word_shift(
+                &text[run.start..run.end],
+                offset - run.start,
+                run.extra,
+            ))
+            .saturating_add(measure_run_in(
                 &text[run.start..offset],
                 FontSize::Body,
                 face,
                 styled,
-            ))
-        }
+            )),
         _ => run.x,
     }
 }
@@ -7809,12 +7872,10 @@ fn rich_text_lines(
             formulae,
             line_height,
         ),
-        None => wrap_ranges_with(
+        None => wrap_indented_ranges(
             text,
-            width
-                .saturating_sub(block)
-                .saturating_sub(indent.max(0))
-                .max(1),
+            width.saturating_sub(block).max(1),
+            indent,
             FontSize::Body,
             prose,
             spans,
@@ -8316,6 +8377,7 @@ fn layout_node(
                                 text_lines: Vec::new(),
                             });
                             placed.push(PlacedRun {
+                                extra: 0,
                                 start: cursor,
                                 end,
                                 x: run_x,
@@ -8357,7 +8419,22 @@ fn layout_node(
                         styled = TextPresentation::default();
                     }
                     let run = &text[cursor..end];
-                    let run_width = measure_run_in(run, FontSize::Body, prose, styled);
+                    // Keep mixed runs and formulae in their natural positions.
+                    // A justified line is still one node regardless of word count.
+                    let extra = if presentation.alignment == ParagraphAlignment::Justify
+                        && cursor == from
+                        && end == to
+                        && line_index + 1 < ranges.len()
+                        && !text[to..ranges[line_index + 1].0]
+                            .chars()
+                            .any(is_line_separator)
+                    {
+                        justification(run, available.saturating_sub(line_width), prose)
+                    } else {
+                        0
+                    };
+                    let run_width =
+                        measure_run_in(run, FontSize::Body, prose, styled).saturating_add(extra);
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
@@ -8366,10 +8443,15 @@ fn layout_node(
                             width: run_width,
                             height: line_height,
                         },
-                        kind: LayoutKind::RichText(styled),
+                        kind: if extra == 0 {
+                            LayoutKind::RichText(styled)
+                        } else {
+                            LayoutKind::JustifiedText(styled, extra)
+                        },
                         text_lines: vec![run.to_owned()],
                     });
                     placed.push(PlacedRun {
+                        extra,
                         start: cursor,
                         end,
                         x: run_x,
@@ -8693,20 +8775,25 @@ fn layout_node(
             } else {
                 metrics.tenth_mm(BUTTON_HORIZONTAL_PADDING_TENTH_MM)
             };
-            // Every button takes the width of the column, as a primary and a
-            // pair in a band already did. A button the width of its label was
-            // centred under a full-width one, the one control on the screen
-            // not set from the margin, and a lone one between two pairs (Start
-            // section again, between Needles' pairs) read as a mistake. The
-            // emphasis is the fill, not the width. Wider only ever wraps the
-            // label onto fewer lines, so nothing measured narrow is drawn
-            // taller.
-            let button_width = width;
+            // Inline actions take only the width of their label, with the
+            // same minimum touch dimensions as a boxed control.
+            let inline = *emphasis == Emphasis::Inline;
+            let button_width = if *emphasis == Emphasis::CompactPrimary {
+                measure_text(label, FontSize::Body)
+                    .0
+                    .saturating_add(padding.saturating_mul(2))
+                    .max(finger)
+                    .min(width)
+            } else if inline {
+                measure_text(label, FontSize::Body).0.max(finger).min(width)
+            } else {
+                width
+            };
             let button_x = x;
             let lines = wrap_text(
                 label,
-                if legacy {
-                    button_width - 32
+                if inline {
+                    button_width
                 } else {
                     button_width.saturating_sub(padding.saturating_mul(2))
                 },
@@ -10676,7 +10763,14 @@ fn layout_node(
                 // stretched. A stretched face is worse than a smaller one.
                 let (mark, mark_width, mark_height) = if let Some(picture) = tile.picture {
                     let (width, height) = fit_within(picture.source, cell, body);
-                    (LayoutKind::FramedPicture(picture.handle), width, height)
+                    // A square destination is a composition on the page. Its
+                    // individual covers already have their own paper edges.
+                    let kind = if *shape == TileShape::Square {
+                        LayoutKind::Picture(picture.handle)
+                    } else {
+                        LayoutKind::FramedPicture(picture.handle)
+                    };
+                    (kind, width, height)
                 } else {
                     let size = if legacy_typography() {
                         metrics.tenth_mm(110)
@@ -13222,12 +13316,16 @@ impl DisplayMetrics {
     /// One millimetre until protocol 17, the same gap as between any two
     /// blocks, which is what made content look jammed under the bar: a
     /// heading's ascenders sat closer to the rule than to the line under
-    /// them. Three millimetres now, except on a page of a book, where every
+    /// them. Two millimetres now, except on a page of a book, where every
     /// line the bar takes from the page is a line the reader turns for.
     #[must_use]
     pub fn below_top_bar(&self, face: Face) -> i32 {
         if typography() >= Typography::Quiet && face != Face::Reading && !bar_room_given_up() {
-            self.tenth_mm(30)
+            self.tenth_mm(if self.text_scale.percent() > 100 {
+                30
+            } else {
+                20
+            })
         } else {
             self.space(Space::Tight)
         }
@@ -14790,6 +14888,68 @@ pub fn wrap_rich_text(
         .collect()
 }
 
+/// Wrap an indented paragraph with the same measure used to paint it.
+/// After the opening line the entire column belongs to the text.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn wrap_indented_text(
+    text: &str,
+    spans: &[RichTextSpan],
+    width: i32,
+    indent: i32,
+    size: FontSize,
+    face: Face,
+    formulae: &[InlineFormula],
+    line_height: i32,
+) -> Vec<String> {
+    let ranges = wrap_indented_ranges(
+        text,
+        width,
+        indent,
+        size,
+        face,
+        spans,
+        formulae,
+        line_height,
+    );
+    if ranges.is_empty() {
+        return vec![String::new()];
+    }
+    ranges
+        .into_iter()
+        .map(|(from, to)| text[from..to].to_owned())
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wrap_indented_ranges(
+    text: &str,
+    width: i32,
+    indent: i32,
+    size: FontSize,
+    face: Face,
+    spans: &[RichTextSpan],
+    formulae: &[InlineFormula],
+    line_height: i32,
+) -> Vec<(usize, usize)> {
+    wrap_ranges_from(
+        text,
+        0,
+        &|line| {
+            if line == 0 {
+                width.saturating_sub(indent.max(0)).max(1)
+            } else {
+                width
+            }
+        },
+        size,
+        face,
+        spans,
+        formulae,
+        line_height,
+    )
+}
+
 /// The same wrapping, as byte offsets into `text` rather than copies of it.
 ///
 /// What lets a run inside a paragraph be found on the page: a link is a range
@@ -15920,7 +16080,7 @@ fn diagnose_screen_with_selected_font(
 ) -> LayoutDiagnostics {
     let layout = screen.layout_with_selected_font(metrics, chrome);
     in_room(layout.room_given_up, || {
-        diagnose_layout(screen, layout, metrics, pictures)
+        diagnose_layout(screen, layout, metrics, chrome, pictures)
     })
 }
 
@@ -15928,6 +16088,7 @@ fn diagnose_layout(
     screen: &Screen,
     layout: Layout,
     metrics: &DisplayMetrics,
+    chrome: &Chrome,
     pictures: Option<&dyn Pictures>,
 ) -> LayoutDiagnostics {
     let mut issues = Vec::new();
@@ -15977,7 +16138,7 @@ fn diagnose_layout(
     }
 
     validate_content_bounds(&nodes, &layout, metrics, &mut issues);
-    validate_layout_nodes(&layout, metrics, &mut issues);
+    validate_layout_nodes(&layout, metrics, chrome, &mut issues);
     validate_composition(screen, &nodes, &layout, &mut issues);
     // A reading screen's words are a book's, and a letter no installed face
     // carries is the author's choice, not the application's mistake. It is
@@ -16010,7 +16171,7 @@ fn validate_composition(
         match node {
             Node::Button {
                 id,
-                emphasis: Emphasis::Primary,
+                emphasis: Emphasis::Primary | Emphasis::CompactPrimary,
                 ..
             } => primaries.push(*id),
             Node::Activity {
@@ -16194,7 +16355,11 @@ fn tones_used(layout: &Layout) -> usize {
             LayoutKind::Banner(BannerLevel::Attention)
             | LayoutKind::NavDestinationSelected(..)
             | LayoutKind::Chip(_, true)
-            | LayoutKind::Button(_, ControlState::Enabled, Emphasis::Primary) => inverted = true,
+            | LayoutKind::Button(
+                _,
+                ControlState::Enabled,
+                Emphasis::Primary | Emphasis::CompactPrimary,
+            ) => inverted = true,
             // Spacers and the scrim draw nothing at all, so they spend no ink.
             // Nor does a tile's own cell: its mark, name and outline are
             // counted as what they are. Counted as a surface, every launcher
@@ -16924,7 +17089,12 @@ const fn interaction_uses_panel_bounds(kind: LayoutKind) -> bool {
     )
 }
 
-fn validate_layout_nodes(layout: &Layout, metrics: &DisplayMetrics, issues: &mut Vec<LayoutIssue>) {
+fn validate_layout_nodes(
+    layout: &Layout,
+    metrics: &DisplayMetrics,
+    chrome: &Chrome,
+    issues: &mut Vec<LayoutIssue>,
+) {
     let minimum = metrics.touch_target_minimum();
     for node in &layout.nodes {
         if is_tappable(node.kind) && (node.rect.width < minimum || node.rect.height < minimum) {
@@ -16967,6 +17137,8 @@ fn validate_layout_nodes(layout: &Layout, metrics: &DisplayMetrics, issues: &mut
             LayoutKind::CellLabel(true) | LayoutKind::ToneLabel(_, true)
         ) {
             board_label_style(node).1
+        } else if node.kind == LayoutKind::TopBarTitle {
+            with_bar_title(chrome, text_scale)
         } else if node.kind == LayoutKind::FieldCount {
             field_count_style(node).1
         } else if matches!(
@@ -18123,6 +18295,18 @@ fn paint_layout(
             // clears it too and the panel keeps no grey residue.
             // The notice is the same sheet as a dialogue, so it reads as the
             // runtime speaking rather than as part of the page.
+            LayoutKind::Overlay if node.rect.width == metrics.width => {
+                fill_clipped(surface, node.rect, tone::PAPER, clip);
+                fill_clipped(
+                    surface,
+                    Rect {
+                        height: metrics.rule_thickness(),
+                        ..node.rect
+                    },
+                    tone::INK,
+                    clip,
+                );
+            }
             LayoutKind::Overlay | LayoutKind::Notice => {
                 draw_sheet(surface, node.rect, metrics, clip);
             }
@@ -18229,10 +18413,35 @@ fn paint_layout(
                     clip,
                 );
             }
+            LayoutKind::Button(_, ControlState::Enabled, Emphasis::Inline) => {
+                let size = FontSize::Body;
+                let h = size.line_height();
+                let mut y = node.rect.y + (node.rect.height - h * node.text_lines.len() as i32) / 2;
+                for text in &node.text_lines {
+                    draw_text(surface, text, node.rect.x, y, size, tone::INK, clip);
+                    y += h;
+                    let thickness = metrics.rule_thickness();
+                    fill_clipped(
+                        surface,
+                        Rect {
+                            x: node.rect.x,
+                            y: y - thickness,
+                            width: measure_text(text, size).0.min(node.rect.width),
+                            height: thickness,
+                        },
+                        tone::INK,
+                        clip,
+                    );
+                }
+            }
             // The one filled control on the screen, if there is one. A fill is
             // the loudest thing this panel can draw and the slowest to clear,
             // so it is spent on the action the screen exists for.
-            LayoutKind::Button(_, ControlState::Enabled, Emphasis::Primary) => {
+            LayoutKind::Button(
+                _,
+                ControlState::Enabled,
+                Emphasis::Primary | Emphasis::CompactPrimary,
+            ) => {
                 fill_rounded_clipped(
                     surface,
                     node.rect,
@@ -19120,6 +19329,41 @@ fn paint_layout(
                     });
                 }
             }
+            LayoutKind::JustifiedText(style, extra) => {
+                if let Some(text) = node.text_lines.first() {
+                    if style.highlighted {
+                        fill_clipped(surface, node.rect, tone::SURFACE, clip);
+                    }
+                    let mut start = 0;
+                    for word in text.split(' ') {
+                        let x = node
+                            .rect
+                            .x
+                            .saturating_add(measure_run_in(
+                                &text[..start],
+                                FontSize::Body,
+                                prose,
+                                style,
+                            ))
+                            .saturating_add(word_shift(text, start, extra));
+                        let width = measure_run_in(word, FontSize::Body, prose, style);
+                        draw_rich_text(
+                            surface,
+                            word,
+                            Rect {
+                                x,
+                                width,
+                                ..node.rect
+                            },
+                            prose,
+                            style,
+                            if style.muted { tone::MUTED } else { tone::INK },
+                            clip,
+                        );
+                        start += word.len() + 1;
+                    }
+                }
+            }
             LayoutKind::RichText(presentation) => {
                 if let Some(text) = node.text_lines.first() {
                     if presentation.highlighted {
@@ -19186,15 +19430,17 @@ fn paint_layout(
             LayoutKind::StatusMark(mark) => {
                 draw_status_mark(surface, mark, node.rect, metrics, palette, clip);
             }
-            LayoutKind::TopBarTitle => draw_lines(
-                surface,
-                &node.text_lines,
-                node.rect.x,
-                node.rect.y,
-                BAR_TITLE,
-                tone::INK,
-                clip,
-            ),
+            LayoutKind::TopBarTitle => with_bar_title(chrome, || {
+                draw_lines(
+                    surface,
+                    &node.text_lines,
+                    node.rect.x,
+                    node.rect.y,
+                    BAR_TITLE,
+                    tone::INK,
+                    clip,
+                );
+            }),
             LayoutKind::Back => draw_back_arrow(surface, node.rect, clip),
             // A picture in the bar, drawn from the same geometry as every other
             // icon so it cannot arrive as a low-contrast bitmap that vanishes

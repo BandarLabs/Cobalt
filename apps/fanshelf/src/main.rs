@@ -622,11 +622,19 @@ impl Fanshelf {
         } else {
             screen.top_bar_action("filter", "Filter")
         };
-        let compact = screen.clone().buttons([
+        let actions = [
             ("follow", "Followed tags"),
             ("updates", "Updates"),
             ("manage", "Manage"),
-        ]);
+        ];
+        let compact = screen.clone().band(
+            kobo_sdk::BandAlign::Middle,
+            actions.map(|(key, label)| {
+                (kobo_sdk::SlotWidth::Fill, move |slot: ScreenBuilder| {
+                    slot.inline_action(key, label)
+                })
+            }),
+        );
         screen = if compact
             .clone()
             .build()

@@ -2,7 +2,7 @@
 # again on its banner, and Read again brings the page back once allowed.
 wait-for Settings
 scenario permission-denied
-tap-paged Power & Battery
+tap-paged Battery & sleep
 wait-for Cobalt did not allow Settings to do that.
 expect Read again
 expect 72%
@@ -17,7 +17,7 @@ tap-id 4294967295
 wait-for Settings
 expect-missing Cobalt did not allow Settings to do that.
 scenario permission-denied
-tap-paged Model and versions
+tap-paged About
 wait-for Cobalt did not allow Settings to do that.
 expect Read again
 shot settings-about-refused

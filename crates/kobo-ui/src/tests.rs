@@ -109,7 +109,7 @@ fn reading_quotes_validate_in_their_reading_face_and_scale() {
     let _environment = environment::TextEnvironment::enter(&screen, &metrics);
     let layout = screen.layout_with(&metrics, &Chrome::default());
     let mut issues = Vec::new();
-    validate_layout_nodes(&layout, &metrics, &mut issues);
+    validate_layout_nodes(&layout, &metrics, &Chrome::default(), &mut issues);
     assert!(issues.is_empty(), "{issues:?}");
 }
 
@@ -1577,4 +1577,26 @@ fn a_paragraph_made_of_links_is_drawn_as_words_and_still_answers_every_tap() {
         .nodes
         .iter()
         .any(|node| node.kind == LayoutKind::InlineLink(crate_word.action)));
+}
+
+#[test]
+fn short_actions_keep_a_finger_target_without_spanning_the_panel() {
+    for emphasis in [Emphasis::Inline, Emphasis::CompactPrimary] {
+        let screen = Screen::new(
+            1,
+            vec![Node::Button {
+                id: NodeId(1),
+                action: ActionId(2),
+                label: "Go".into(),
+                state: ControlState::Enabled,
+                emphasis,
+            }],
+        );
+        let rect = screen.layout().nodes[0].rect;
+        let minimum = CLARA_BW_METRICS.touch_target_minimum();
+        assert!(rect.width >= minimum && rect.height >= minimum);
+        assert!(rect.width < CLARA_BW_METRICS.width / 2);
+        assert_eq!(screen.hit_test(rect.x + 1, rect.y + 1), Some(ActionId(2)));
+        assert_eq!(screen.hit_test(rect.x + rect.width + 1, rect.y + 1), None);
+    }
 }

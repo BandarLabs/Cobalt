@@ -212,19 +212,38 @@ impl Launcher {
 
     /// The entries on each page, for the panel this is actually running on.
     ///
-    /// Asked of the runtime rather than assumed. Six fit a Clara and more fit
-    /// a Sage, and an application that picked a number would be wrong on every
-    /// panel but one.
+    /// App icons need less height than a square illustration. Use a generous
+    /// 20 mm pitch, including the caption, with the pager and both bars reserved.
+    /// Keep the regular grid at larger text sizes and in landscape.
     fn pages(&self, context: &Context) -> Vec<Vec<usize>> {
         let tiles = self.tiles();
-        let pages = context.paginate_tiles(tiles.len(), TileShape::Square, true);
+        let metrics = context.metrics();
+        let pages = if metrics.height > metrics.width && metrics.text_scale.percent() <= 100 {
+            let height = metrics.prose_area(true, true).height
+                - metrics.status_band_height()
+                - metrics.page_position_band();
+            let rows = usize::try_from(height / metrics.tenth_mm(200).max(1))
+                .unwrap_or(1)
+                .max(1);
+            let columns =
+                metrics.grid_columns_for_width(TileShape::Square, metrics.content_width());
+            let count = (columns * rows).clamp(1, kobo_sdk::MAX_ROWS);
+            tiles
+                .chunks(count)
+                .map(<[usize]>::to_vec)
+                .collect::<Vec<_>>()
+        } else {
+            context
+                .paginate_tiles(tiles.len(), TileShape::Square, true)
+                .into_iter()
+                .map(|page| page.into_iter().map(|place| tiles[place]).collect())
+                .collect()
+        };
         if pages.is_empty() {
-            return vec![Vec::new()];
+            vec![Vec::new()]
+        } else {
+            pages
         }
-        pages
-            .into_iter()
-            .map(|page| page.into_iter().map(|place| tiles[place]).collect())
-            .collect()
     }
 
     /// The entries that get a tile, in the order they are drawn.
@@ -1546,6 +1565,29 @@ mod tests {
                     installed_version: Some("1.0.0".to_owned()),
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn default_grid_uses_the_extra_height_of_a_larger_panel() {
+        let names: Vec<_> = (1..=20).map(|i| format!("App {i}")).collect();
+        let apps: Vec<_> = names.iter().map(String::as_str).collect();
+        for (width, height, expected) in [(1072, 1448, 12), (1264, 1680, 15)] {
+            let metrics = DisplayMetrics::for_panel(width, height, 300, TextScale::Default);
+            let mut runner = AppRunner::with_metrics(Launcher::default(), metrics);
+            runner.start();
+            let screen = painted(runner.device_result(installed(&apps)));
+            let result = screen.diagnostics(&metrics, &Chrome::measuring(false));
+            assert!(!result.has_errors(), "{:?}", result.issues);
+            assert_eq!(
+                result
+                    .layout
+                    .nodes
+                    .iter()
+                    .filter(|node| matches!(node.kind, LayoutKind::Tile(..)))
+                    .count(),
+                expected
+            );
         }
     }
 

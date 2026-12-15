@@ -2104,3 +2104,24 @@ fn a_notice_without_a_title_or_with_a_runaway_one_is_refused_at_both_ends() {
         assert!(encode(&frame).is_err());
     }
 }
+
+#[test]
+fn compact_actions_keep_their_emphasis_on_the_wire() {
+    for emphasis in [kobo_ui::Emphasis::Inline, kobo_ui::Emphasis::CompactPrimary] {
+        let frame = Frame {
+            version: VERSION,
+            request_id: 42,
+            message: Message::SetScreen(Screen::new(
+                7,
+                vec![Node::Button {
+                    id: NodeId(1),
+                    action: kobo_ui::ActionId(2),
+                    label: "Check".into(),
+                    state: kobo_ui::ControlState::Enabled,
+                    emphasis,
+                }],
+            )),
+        };
+        assert_eq!(decode(&encode(&frame).unwrap()).unwrap(), frame);
+    }
+}

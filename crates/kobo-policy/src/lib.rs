@@ -16,6 +16,7 @@ pub mod library;
 mod persistence;
 pub mod services;
 pub mod shelf;
+pub mod storage;
 pub mod store;
 pub mod sun;
 pub mod tasks;
