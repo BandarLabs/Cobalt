@@ -3047,7 +3047,7 @@ fn native_pre_computed_font_treatments_preserve_raw_utf8_whitespace() {
 #[test]
 fn painted_links_open_by_touch_at_every_zoom() {
     for colour in [false, true] {
-        for zoom in [75, 100, 150, 200] {
+        for zoom in [75, 100, 125, 150, 175, 200] {
             let mut runner = runner(TextScale::Default);
             runner.app_mut().pictures.set_colour(colour);
             runner.app_mut().zoom = zoom;

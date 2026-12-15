@@ -379,88 +379,31 @@ impl PageMode {
         keyboard: Option<&Keyboard>,
     ) -> bool {
         let (width, _) = self.viewport;
-        let (source_width, source_height) = self.view.screen_device_px();
-        // Never ask the raster for rows it does not have. The room is a whole
-        // number of device pixels and the page slice is a whole number of CSS
-        // pixels, so at some zooms the slice is a row short of the room; the
-        // picture is then drawn a row short, and what it does draw is a
-        // byte-for-byte copy rather than a resampled one.
-        let height = self.visible_height(keyboard).min(source_height);
-        let colour = colour
-            && u64::from(width) * u64::from(height) * 3 <= kobo_sdk::MAX_PICTURE_BYTES as u64;
-        let source = if self.scroll_top.is_some() {
-            self.view.raster_window_rgb(self.top(), self.bottom())
+        // Raster glyphs once at their final size. Cropping for the keyboard
+        // must preserve the same baselines and link coordinates.
+        let height = self.visible_height(keyboard);
+        let bottom = if self.scroll_top.is_some() {
+            self.bottom()
         } else {
-            self.view.raster_page_rgb(self.page)
+            self.view.page_bottom(self.page)
         };
-        if self.top() == 0 && keyboard.is_none() && !has_page_detail(&source, source_width) {
+        let mut source = self.view.raster_at(self.top(), bottom, self.viewport);
+        if self.top() == 0 && keyboard.is_none() && !has_page_detail(&source, width) {
             return false;
         }
-        // Exact-width transfer is what happens at 100% zoom, and it is a
-        // copy: the raster already has the pixel grid the panel wants, and
-        // resampling it would only blur the text. A picture shorter than the
-        // raster (the keyboard takes rows off the bottom) is the top of it,
-        // cropped, for the same reason -- a squeezed page is unreadable text,
-        // not a smaller one.
-        if source_width == width {
-            let end = (width as usize) * (height as usize) * 3;
-            let Some(rows) = source.get(..end) else {
-                return false;
-            };
-            return if colour {
-                context
-                    .put_colour_picture(HANDLE, width, height, rows.to_vec())
-                    .is_some()
-            } else {
-                context
-                    .put_picture(
-                        HANDLE,
-                        width,
-                        height,
-                        rows.chunks_exact(3)
-                            .map(|p| {
-                                ((u32::from(p[0]) * 77
-                                    + u32::from(p[1]) * 150
-                                    + u32::from(p[2]) * 29
-                                    + 128)
-                                    >> 8) as u8
-                            })
-                            .collect(),
-                    )
-                    .is_some()
-            };
-        }
-        let mut pixels =
-            Vec::with_capacity(width as usize * height as usize * if colour { 3 } else { 1 });
-        for y in 0..height {
-            for x in 0..width {
-                let rgb = sample_rgb(
-                    &source,
-                    source_width,
-                    source_height,
-                    x,
-                    y,
-                    width,
-                    self.viewport.1,
-                );
-                if colour {
-                    pixels.extend_from_slice(&rgb);
-                } else {
-                    pixels.push(
-                        ((u32::from(rgb[0]) * 77
-                            + u32::from(rgb[1]) * 150
-                            + u32::from(rgb[2]) * 29
-                            + 128)
-                            >> 8) as u8,
-                    );
-                }
-            }
-        }
-        if colour {
+        source.truncate(width as usize * height as usize * 3);
+        if colour && source.len() <= kobo_sdk::MAX_PICTURE_BYTES {
             context
-                .put_colour_picture(HANDLE, width, height, pixels)
+                .put_colour_picture(HANDLE, width, height, source)
                 .is_some()
         } else {
+            let pixels = source
+                .chunks_exact(3)
+                .map(|p| {
+                    ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29 + 128)
+                        >> 8) as u8
+                })
+                .collect();
             context.put_picture(HANDLE, width, height, pixels).is_some()
         }
     }
@@ -493,47 +436,6 @@ fn reading_a_large_or_truncated_document_never_retains_a_second_layout() {
     assert!(retain_source(&vec![0; 512 * 1024 + 1], &doc).is_none());
     doc.warnings.push(kobo_web_document::Warning::TooManyLinks);
     assert!(retain_source(b"clipped", &doc).is_none());
-}
-
-/// Pixel-centred bilinear reconstruction. Identity sampling remains byte exact.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "interpolation is a weighted average of bytes"
-)]
-fn sample_rgb(source: &[u8], sw: u32, sh: u32, x: u32, y: u32, dw: u32, dh: u32) -> [u8; 3] {
-    fn axis(at: u32, source: u32, dest: u32) -> (usize, usize, u64) {
-        let position = ((u64::from(at) * 2 + 1) * u64::from(source) * 256 / u64::from(dest))
-            .saturating_sub(256);
-        let left = (position / 512).min(u64::from(source - 1));
-        (
-            usize::try_from(left).expect("bounded by source"),
-            usize::try_from((left + 1).min(u64::from(source - 1))).expect("bounded by source"),
-            position % 512,
-        )
-    }
-    let (x0, x1, fx) = axis(x, sw, dw);
-    let (y0, y1, fy) = axis(y, sh, dh);
-    let pixel = |x: usize, y: usize, c: usize| u64::from(source[(y * sw as usize + x) * 3 + c]);
-    let mut result = [0; 3];
-    for (c, out) in result.iter_mut().enumerate() {
-        let top = pixel(x0, y0, c) * (512 - fx) + pixel(x1, y0, c) * fx;
-        let bottom = pixel(x0, y1, c) * (512 - fx) + pixel(x1, y1, c) * fx;
-        *out = ((top * (512 - fy) + bottom * fy + 131_072) / 262_144) as u8;
-    }
-    result
-}
-
-#[cfg(test)]
-mod sampling_tests {
-    use super::sample_rgb;
-    #[test]
-    fn zoom_sampling_interpolates_without_changing_identity() {
-        let pixels = [0, 0, 0, 255, 255, 255];
-        assert_eq!(sample_rgb(&pixels, 2, 1, 0, 0, 2, 1), [0; 3]);
-        assert_eq!(sample_rgb(&pixels, 2, 1, 1, 0, 2, 1), [255; 3]);
-        assert_eq!(sample_rgb(&pixels, 2, 1, 1, 0, 4, 1), [64; 3]);
-        assert_eq!(sample_rgb(&pixels, 2, 1, 2, 0, 4, 1), [191; 3]);
-    }
 }
 
 #[cfg(test)]
@@ -685,5 +587,27 @@ mod sheet_supply_plumbing_tests {
         );
         // The host owes exactly census.links.len() bodies; a wrong count is refused by the engine, never a panic.
         let _ = PageView::paint_with_sheets(PAGE, &[tall], 400, 100, 2, &face, &face, &face);
+    }
+}
+
+#[test]
+fn zoom_publishes_the_whole_panel_without_stretching_a_shorter_picture() {
+    let metrics = kobo_ui::CLARA_BW_METRICS;
+    kobo_text::install(metrics).unwrap();
+    let html = b"<h1>Reading</h1><p>Text with a <a href='/next'>link</a>.</p>";
+    let runner = kobo_sdk::AppRunner::with_metrics(crate::Browser::default(), metrics);
+    for zoom in [75, 100, 125, 150, 175, 200] {
+        let mode = PageMode::build_zoom(html, "Zoom", &metrics, zoom).unwrap();
+        let mut context = runner.context();
+        assert!(mode.publish(&mut context, false, None));
+        let commands = context.take_commands();
+        let (width, height) = mode.viewport;
+        assert!(
+            commands.iter().any(|command| matches!(command,
+                kobo_sdk::Command::PutPicture { handle: HANDLE, width: w, height: h, pixels, .. }
+                if (*w, *h) == (width, height) && pixels.len() == width as usize * height as usize
+            )),
+            "incomplete raster at {zoom}%"
+        );
     }
 }

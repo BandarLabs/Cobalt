@@ -151,27 +151,57 @@ pub fn composite(
     spec: &Spec,
     bitmap: &Bitmap,
 ) {
+    if scale == 0 {
+        return;
+    }
+    let axis = |n: i64| n.saturating_mul(i64::from(scale));
+    composite_mapped(
+        out,
+        stride,
+        bytes_per_pixel,
+        clip,
+        axis,
+        axis,
+        area,
+        spec,
+        bitmap,
+    );
+}
+
+/// Composite on a panel whose CSS viewport covers a fractional number
+/// of device pixels per CSS pixel. Map edges before clipping the tile.
+#[allow(clippy::too_many_arguments)]
+pub fn composite_mapped(
+    out: &mut [u8],
+    stride: u32,
+    bytes_per_pixel: usize,
+    clip: (i64, i64, i64, i64),
+    x_px: impl Fn(i64) -> i64,
+    y_px: impl Fn(i64) -> i64,
+    area: (i64, i64, u32, u32),
+    spec: &Spec,
+    bitmap: &Bitmap,
+) {
     let bytes_per_pixel = match bytes_per_pixel {
         3 => 3_i64,
         4 => 4_i64,
         _ => return,
     };
-    if !bitmap.is_valid() || scale == 0 {
+    if !bitmap.is_valid() {
         return;
     }
     let Some(tile) = tile_size(spec.size, (area.2, area.3), (bitmap.width, bitmap.height)) else {
         return;
     };
-    let s = i64::from(scale);
     let (rel_x, rel_y) = tile_origin(spec, (area.2, area.3), tile);
-    let origin_x = (area.0 + rel_x) * s;
-    let origin_y = (area.1 + rel_y) * s;
-    let tile_w = i64::from(tile.0) * s;
-    let tile_h = i64::from(tile.1) * s;
-    let x0 = (area.0 * s).max(clip.0);
-    let y0 = (area.1 * s).max(clip.1);
-    let x1 = ((area.0 + i64::from(area.2)) * s).min(clip.2);
-    let y1 = ((area.1 + i64::from(area.3)) * s).min(clip.3);
+    let origin_x = x_px(area.0 + rel_x);
+    let origin_y = y_px(area.1 + rel_y);
+    let tile_w = (x_px(area.0 + rel_x + i64::from(tile.0)) - origin_x).max(1);
+    let tile_h = (y_px(area.1 + rel_y + i64::from(tile.1)) - origin_y).max(1);
+    let x0 = x_px(area.0).max(clip.0);
+    let y0 = y_px(area.1).max(clip.1);
+    let x1 = x_px(area.0 + i64::from(area.2)).min(clip.2);
+    let y1 = y_px(area.1 + i64::from(area.3)).min(clip.3);
     let (bw, bh) = (i64::from(bitmap.width), i64::from(bitmap.height));
     for y in y0..y1 {
         let mut ty = y - origin_y;
@@ -329,6 +359,32 @@ mod tests {
         );
         assert_eq!(px(&out, 2, 0, 0), [127, 127, 127]);
         assert_eq!(px(&out, 2, 1, 0), [255, 255, 255]);
+    }
+
+    #[test]
+    fn fractional_zoom_maps_both_tile_edges_before_clipping() {
+        let mut out = surface(8, 8);
+        let spec = Spec {
+            repeat_x: false,
+            repeat_y: false,
+            ..Spec::INITIAL
+        };
+        // At 2.5x the CSS interval [1, 2) spans device pixels 2, 3 and 4.
+        composite_mapped(
+            &mut out,
+            8,
+            3,
+            (3, 0, 8, 8),
+            |x| x * 5 / 2,
+            |y| y * 5 / 2,
+            (1, 1, 2, 2),
+            &spec,
+            &solid(1, 1, [0, 255, 0, 255]),
+        );
+        assert_eq!(px(&out, 8, 2, 3), [255; 3]);
+        assert_eq!(px(&out, 8, 3, 2), [0, 255, 0]);
+        assert_eq!(px(&out, 8, 4, 4), [0, 255, 0]);
+        assert_eq!(px(&out, 8, 5, 4), [255; 3]);
     }
 
     #[test]

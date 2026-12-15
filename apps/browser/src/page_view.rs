@@ -553,7 +553,7 @@ impl PageView {
             .copied()
             .unwrap_or(0)
     }
-    fn page_bottom(&self, page: usize) -> u32 {
+    pub(crate) fn page_bottom(&self, page: usize) -> u32 {
         self.cuts
             .get(page + 1)
             .copied()
@@ -610,12 +610,20 @@ impl PageView {
             .partition_point(|cut| *cut <= top)
             .saturating_sub(1)
     }
+    pub(crate) fn raster_window_rgb(&self, top: u32, bottom: u32) -> Vec<u8> {
+        self.raster_at(top, bottom, self.screen_device_px())
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "all display commands share one clip stack"
     )]
-    pub(crate) fn raster_window_rgb(&self, top: u32, bottom: u32) -> Vec<u8> {
-        let (width, height) = self.screen_device_px();
+    pub(crate) fn raster_at(&self, top: u32, bottom: u32, panel: (u32, u32)) -> Vec<u8> {
+        let (width, height) = panel;
+        let grid = Grid {
+            panel,
+            css: (self.css_width, self.page_height_css),
+        };
         let mut buffer = vec![255u8; width as usize * height as usize * 3];
         let mut clips: Vec<Rect> = vec![Rect {
             x: 0,
@@ -643,7 +651,7 @@ impl PageView {
                                 width,
                                 height,
                                 &rect,
-                                self.scale,
+                                grid,
                                 Rgb(255, 255, 255),
                                 &clips,
                             );
@@ -654,7 +662,7 @@ impl PageView {
                                     height,
                                     &image_rect,
                                     top,
-                                    self.scale,
+                                    grid,
                                     image,
                                     &clips,
                                 );
@@ -666,15 +674,7 @@ impl PageView {
                             continue;
                         }
                     }
-                    fill_rect(
-                        &mut buffer,
-                        width,
-                        height,
-                        &rect,
-                        self.scale,
-                        *color,
-                        &clips,
-                    );
+                    fill_rect(&mut buffer, width, height, &rect, grid, *color, &clips);
                 }
                 Command::GlyphRun {
                     bounds,
@@ -704,7 +704,7 @@ impl PageView {
                             height,
                             &bounds,
                             run,
-                            self.scale,
+                            grid,
                             *color,
                             &clips,
                             face,
@@ -718,7 +718,7 @@ impl PageView {
                         height,
                         &bounds,
                         coverage,
-                        self.scale,
+                        grid,
                         *color,
                         &clips,
                     );
@@ -731,13 +731,14 @@ impl PageView {
                     let Some(shifted) = shift(area, top, bottom) else {
                         continue;
                     };
-                    if let Some(clip) = clip_bounds(&clips, self.scale, width, height) {
-                        kobo_web_document::bg_image::composite(
+                    if let Some(clip) = clip_bounds(&clips, grid, width, height) {
+                        kobo_web_document::bg_image::composite_mapped(
                             &mut buffer,
                             width,
                             3,
                             clip,
-                            self.scale,
+                            |n| grid.x(n),
+                            |n| grid.y(n),
                             (
                                 i64::from(shifted.x),
                                 i64::from(shifted.y),
@@ -1061,20 +1062,38 @@ fn blend(pixel: &mut [u8], color: Rgb, coverage: u8) {
     }
 }
 
+/// Map CSS edges to the final picture, including fractional zoom and
+/// the remainder when the viewport is not a whole number of CSS pixels.
+#[derive(Clone, Copy)]
+struct Grid {
+    panel: (u32, u32),
+    css: (u32, u32),
+}
+
+impl Grid {
+    fn x(self, n: i64) -> i64 {
+        n.saturating_mul(i64::from(self.panel.0))
+            .div_euclid(i64::from(self.css.0))
+    }
+    fn y(self, n: i64) -> i64 {
+        n.saturating_mul(i64::from(self.panel.1))
+            .div_euclid(i64::from(self.css.1))
+    }
+}
+
 /// The clip stack intersected with the screen, in device px.
 fn clip_bounds(
     clips: &[Rect],
-    scale: u32,
+    grid: Grid,
     width: u32,
     height: u32,
 ) -> Option<(i64, i64, i64, i64)> {
     let mut bounds = (0i64, 0i64, i64::from(width), i64::from(height));
     for clip in clips {
-        let s = i64::from(scale);
-        let (x0, y0) = (i64::from(clip.x) * s, i64::from(clip.y) * s);
+        let (x0, y0) = (grid.x(i64::from(clip.x)), grid.y(i64::from(clip.y)));
         let (x1, y1) = (
-            x0 + i64::from(clip.width) * s,
-            y0 + i64::from(clip.height) * s,
+            grid.x(i64::from(clip.x) + i64::from(clip.width)),
+            grid.y(i64::from(clip.y) + i64::from(clip.height)),
         );
         bounds.0 = bounds.0.max(x0);
         bounds.1 = bounds.1.max(y0);
@@ -1089,20 +1108,23 @@ fn fill_rect(
     width: u32,
     height: u32,
     rect: &Rect,
-    scale: u32,
+    grid: Grid,
     color: Rgb,
     clips: &[Rect],
 ) {
     let Some((clip_left, clip_top, clip_right, clip_bottom)) =
-        clip_bounds(clips, scale, width, height)
+        clip_bounds(clips, grid, width, height)
     else {
         return;
     };
-    let s = i64::from(scale);
-    let x0 = (i64::from(rect.x) * s).max(clip_left);
-    let y0 = (i64::from(rect.y) * s).max(clip_top);
-    let x1 = (i64::from(rect.x) * s + i64::from(rect.width) * s).min(clip_right);
-    let y1 = (i64::from(rect.y) * s + i64::from(rect.height) * s).min(clip_bottom);
+    let x0 = grid.x(i64::from(rect.x)).max(clip_left);
+    let y0 = grid.y(i64::from(rect.y)).max(clip_top);
+    let x1 = grid
+        .x(i64::from(rect.x) + i64::from(rect.width))
+        .min(clip_right);
+    let y1 = grid
+        .y(i64::from(rect.y) + i64::from(rect.height))
+        .min(clip_bottom);
     // clip_bounds keeps these within the screen, so the conversions hold on
     // 32-bit targets too.
     let (x0, x1) = (
@@ -1131,22 +1153,21 @@ fn paint_image(
     height: u32,
     rect: &Rect,
     top: u32,
-    scale: u32,
+    grid: Grid,
     image: &kobo_image::Picture,
     clips: &[Rect],
 ) {
-    let Some((left, ct, right, cb)) = clip_bounds(clips, scale, width, height) else {
+    let Some((left, ct, right, cb)) = clip_bounds(clips, grid, width, height) else {
         return;
     };
-    let s = i64::from(scale);
-    let ox = i64::from(rect.x) * s;
-    let oy = (i64::from(rect.y) - i64::from(top)) * s;
+    let ox = grid.x(i64::from(rect.x));
+    let oy = grid.y(i64::from(rect.y) - i64::from(top));
     let available_w = rect.width.min(image.width());
     let available_h = rect.height;
     let (fit_w, fit_h) =
         kobo_image::fitted_size((image.width(), image.height()), available_w, available_h);
-    let rw = i64::from(fit_w) * s;
-    let rh = i64::from(fit_h) * s;
+    let rw = grid.x(i64::from(rect.x) + i64::from(fit_w)) - ox;
+    let rh = grid.y(i64::from(rect.y) - i64::from(top) + i64::from(fit_h)) - oy;
     if rw == 0 || rh == 0 {
         return;
     }
@@ -1181,15 +1202,18 @@ fn paint_device_text(
     height: u32,
     bounds: &Rect,
     run: &kobo_web_document::display_list::TextRun,
-    scale: u32,
+    grid: Grid,
     color: Rgb,
     clips: &[Rect],
     face: &PageFontAdapter,
 ) -> bool {
-    let Some((left, top, right, bottom)) = clip_bounds(clips, scale, width, height) else {
+    let Some((left, top, right, bottom)) = clip_bounds(clips, grid, width, height) else {
         return true;
     };
-    let Some(size) = run.size.checked_mul(scale) else {
+    let Ok(size) = u32::try_from(
+        (u64::from(run.size) * u64::from(grid.panel.0) + u64::from(grid.css.0) / 2)
+            / u64::from(grid.css.0),
+    ) else {
         return false;
     };
     let Some(clusters) = face.session.shape(&run.text, size, run.bold, run.italic) else {
@@ -1208,11 +1232,10 @@ fn paint_device_text(
     {
         return false;
     }
-    let step = i64::from(scale);
-    let baseline = (i64::from(bounds.y) + i64::from(run.baseline)) * step;
+    let baseline = grid.y(i64::from(bounds.y) + i64::from(run.baseline));
     for cluster in clusters {
         let glyph = cluster.glyph;
-        let x = (i64::from(bounds.x) + i64::from(pen(cluster.start).unwrap_or_default())) * step
+        let x = grid.x(i64::from(bounds.x) + i64::from(pen(cluster.start).unwrap_or_default()))
             + i64::from(glyph.left);
         let y = baseline + i64::from(glyph.top);
         for row in top.max(y)..bottom.min(y + i64::from(glyph.height)) {
@@ -1233,34 +1256,35 @@ fn paint_glyphs(
     height: u32,
     bounds: &Rect,
     coverage: &[u8],
-    scale: u32,
+    grid: Grid,
     color: Rgb,
     clips: &[Rect],
 ) {
     let Some((clip_left, clip_top, clip_right, clip_bottom)) =
-        clip_bounds(clips, scale, width, height)
+        clip_bounds(clips, grid, width, height)
     else {
         return;
     };
-    let s = i64::from(scale);
     let mask_w = i64::from(bounds.width);
     let mask_h = i64::from(bounds.height);
     if mask_w <= 0 || mask_h <= 0 || i64::try_from(coverage.len()).ok() != Some(mask_w * mask_h) {
         return;
     }
-    let base_x = i64::from(bounds.x) * s;
-    let base_y = i64::from(bounds.y) * s;
+    let base_x = grid.x(i64::from(bounds.x));
+    let base_y = grid.y(i64::from(bounds.y));
+    let w = grid.x(i64::from(bounds.x) + mask_w) - base_x;
+    let h = grid.y(i64::from(bounds.y) + mask_h) - base_y;
     let x0 = base_x.max(clip_left);
     let y0 = base_y.max(clip_top);
-    let x1 = (base_x + mask_w * s).min(clip_right);
-    let y1 = (base_y + mask_h * s).min(clip_bottom);
+    let x1 = (base_x + w).min(clip_right);
+    let y1 = (base_y + h).min(clip_bottom);
     for y in y0..y1 {
-        let mask_y = (y - base_y) * 256 / s - (256 - 256 / s) / 2;
+        let mask_y = ((y - base_y) * 256 + 128) * mask_h / h - 128;
         let Ok(row) = usize::try_from(y) else {
             continue;
         };
         for x in x0..x1 {
-            let mask_x = (x - base_x) * 256 / s - (256 - 256 / s) / 2;
+            let mask_x = ((x - base_x) * 256 + 128) * mask_w / w - 128;
             let Ok(col) = usize::try_from(x) else {
                 continue;
             };
@@ -1722,7 +1746,10 @@ mod tests {
             4,
             &rect,
             50,
-            2,
+            super::Grid {
+                panel: (4, 4),
+                css: (2, 2),
+            },
             &image,
             &[Rect {
                 x: 0,
@@ -2229,5 +2256,58 @@ mod light_scheme_regression {
                 ..
             }
         )));
+    }
+}
+
+#[cfg(test)]
+mod panel_text_tests {
+    use super::*;
+
+    #[test]
+    fn fractional_zoom_uses_the_fonts_final_pixel_mask() {
+        let face = PageFontAdapter::bundled().unwrap();
+        let bounds = Rect {
+            x: 10,
+            y: 5,
+            width: 20,
+            height: 20,
+        };
+        let run = kobo_web_document::display_list::TextRun {
+            text: "R".into(),
+            pens: vec![(0, 0)],
+            baseline: 15,
+            size: 16,
+            bold: false,
+            italic: false,
+            monospace: false,
+        };
+        let grid = Grid {
+            panel: (100, 100),
+            css: (40, 40),
+        };
+        let mut rgb = vec![255; 100 * 100 * 3];
+        assert!(paint_device_text(
+            &mut rgb,
+            100,
+            100,
+            &bounds,
+            &run,
+            grid,
+            Rgb(0, 0, 0),
+            &[],
+            &face
+        ));
+        let glyph = face
+            .session
+            .shape("R", 40, false, false)
+            .unwrap()
+            .remove(0)
+            .glyph;
+        assert!(glyph.coverage.contains(&255));
+        for (index, alpha) in glyph.coverage.iter().enumerate() {
+            let x = usize::try_from(25 + glyph.left).unwrap() + index % glyph.width as usize;
+            let y = usize::try_from(50 + glyph.top).unwrap() + index / glyph.width as usize;
+            assert_eq!(rgb[(y * 100 + x) * 3], 255 - alpha);
+        }
     }
 }
