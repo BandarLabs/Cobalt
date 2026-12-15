@@ -8370,8 +8370,17 @@ fn layout_node(
                         end = to;
                         styled = TextPresentation::default();
                     }
+                    // A paragraph set in the fixed-advance face resolves to a
+                    // code run here, once, so measurement and painting read the
+                    // same request instead of each deciding again what the
+                    // paragraph meant. A run marked as code inside an ordinary
+                    // paragraph arrives already marked.
+                    if presentation.monospaced {
+                        styled.code = true;
+                    }
+                    let run_face = if styled.code { Face::Mono } else { prose };
                     let run = &text[cursor..end];
-                    let run_width = measure_run_in(run, FontSize::Body, prose, styled);
+                    let run_width = measure_run_in(run, FontSize::Body, run_face, styled);
                     layout.nodes.push(LayoutNode {
                         id: *id,
                         rect: Rect {
@@ -19139,11 +19148,23 @@ fn paint_layout(
                     if presentation.highlighted {
                         fill_clipped(surface, node.rect, tone::SURFACE, clip);
                     }
+                    // The wash goes down before the glyphs, so an authored
+                    // background sits behind the words rather than over them,
+                    // and a run that carries both a wash and the reader's
+                    // highlight keeps the authored one on top: it is what the
+                    // page asked for, the highlight is what the reader did.
+                    if let Some(wash) = presentation.background {
+                        fill_colour_clipped(surface, node.rect, wash, clip);
+                    }
                     draw_rich_text(
                         surface,
                         text,
                         node.rect,
-                        prose,
+                        if presentation.code {
+                            Face::Mono
+                        } else {
+                            prose
+                        },
                         presentation,
                         if presentation.muted {
                             tone::MUTED
@@ -21329,6 +21350,39 @@ fn row_is_paper(surface: &Surface, y: i32, clip: Rect) -> bool {
         })
 }
 
+/// One glyph pixel, in the run's own ink when it carries one.
+///
+/// A coloured run still passes through the grey plane: `blend_colour` leaves
+/// the pixel's grey at the blended luminance, so on a panel with no colour at
+/// all the run is the tone its ink would have looked like rather than a hole
+/// or a black square. A run with no authored ink takes the tone it was given,
+/// which is the only path that existed before authored ink could be carried.
+fn blend_run_ink(
+    surface: &mut Surface,
+    x: i32,
+    y: i32,
+    tone: u8,
+    ink: Option<[u8; 3]>,
+    coverage: u8,
+) {
+    match ink {
+        Some(colour) => surface.blend_colour(x, y, colour, coverage),
+        None => surface.blend(x, y, tone, coverage),
+    }
+}
+
+/// [`fill_clipped`] in an authored colour, for a wash laid under a run.
+fn fill_colour_clipped(surface: &mut Surface, rect: Rect, colour: [u8; 3], clip: Rect) {
+    let Some(rect) = rect.intersection(clip) else {
+        return;
+    };
+    for y in rect.y..rect.y.saturating_add(rect.height) {
+        for x in rect.x..rect.x.saturating_add(rect.width) {
+            surface.blend_colour(x, y, colour, 255);
+        }
+    }
+}
+
 fn fill_clipped(surface: &mut Surface, rect: Rect, paint: impl Into<Paint>, clip: Rect) {
     if let Some(rect) = rect.intersection(clip) {
         surface.fill_rect_paint(rect, paint.into());
@@ -22331,7 +22385,7 @@ fn draw_text_paint(surface: &mut Surface, text: &str, x: i32, y: i32, paint: Pai
             })
             .is_none()
             {
-                draw_fallback_text(surface, text, x, y, TERMINAL_SIZE, luma(rgb), clip);
+                draw_fallback_text(surface, text, x, y, TERMINAL_SIZE, luma(rgb), None, clip);
             }
         }
     }
@@ -22360,7 +22414,7 @@ fn draw_text_in(
     {
         return;
     }
-    draw_fallback_text(surface, text, x, y, size, tone, clip);
+    draw_fallback_text(surface, text, x, y, size, tone, None, clip);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -22416,9 +22470,16 @@ fn draw_rich_text(
             };
             let x = pixel_x.saturating_add(skew);
             if coverage > 0 && clip.contains(x, pixel_y) {
-                surface.blend(x, pixel_y, tone, coverage);
+                blend_run_ink(surface, x, pixel_y, tone, presentation.foreground, coverage);
                 if presentation.strong && clip.contains(x + 1, pixel_y) {
-                    surface.blend(x + 1, pixel_y, tone, coverage);
+                    blend_run_ink(
+                        surface,
+                        x + 1,
+                        pixel_y,
+                        tone,
+                        presentation.foreground,
+                        coverage,
+                    );
                 }
             }
         };
@@ -22430,9 +22491,18 @@ fn draw_rich_text(
     })
     .is_none()
     {
-        draw_fallback_text(surface, text, rect.x, y, size, tone, clip);
+        draw_fallback_text(surface, text, rect.x, y, size, tone, presentation.foreground, clip);
         if presentation.strong {
-            draw_fallback_text(surface, text, rect.x + 1, y, size, tone, clip);
+            draw_fallback_text(
+            surface,
+            text,
+            rect.x + 1,
+            y,
+            size,
+            tone,
+            presentation.foreground,
+            clip,
+        );
         }
     }
     if presentation.underline {
@@ -22455,6 +22525,12 @@ fn draw_rich_text(
 /// This is uppercase-only and coarse on purpose: it exists so that a host test
 /// or a bare simulator still produces a deterministic image, not because it is
 /// fit to put in front of a reader.
+/// The last-resort face, for a panel whose typesetter could not be built.
+///
+/// It takes the run's authored ink for the same reason the typeset path does:
+/// a page drawn without fonts must still be the page that was asked for, and a
+/// coloured run that turns black only when the fonts are missing is a bug that
+/// shows up on exactly the device nobody can debug.
 fn draw_fallback_text(
     surface: &mut Surface,
     text: &str,
@@ -22462,6 +22538,7 @@ fn draw_fallback_text(
     y: i32,
     size: FontSize,
     tone: u8,
+    ink: Option<[u8; 3]>,
     clip: Rect,
 ) {
     let scale = size.scale();
@@ -22479,7 +22556,11 @@ fn draw_fallback_text(
                         height: scale,
                     };
                     if let Some(pixel) = pixel.intersection(clip) {
-                        surface.fill_rect(pixel, tone);
+                        for pixel_y in pixel.y..pixel.y.saturating_add(pixel.height) {
+                            for pixel_x in pixel.x..pixel.x.saturating_add(pixel.width) {
+                                blend_run_ink(surface, pixel_x, pixel_y, tone, ink, 255);
+                            }
+                        }
                     }
                 }
             }
@@ -22619,6 +22700,8 @@ mod chrome_tests;
 #[cfg(test)]
 mod row_tests;
 
+#[cfg(test)]
+mod authored_ink_tests;
 #[cfg(test)]
 mod controls_tests;
 
