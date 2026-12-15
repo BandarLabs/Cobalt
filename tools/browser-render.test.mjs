@@ -1,0 +1,34 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { connect } from "node:net";
+import renderer from "../crates/kobo-sidekickd/src/render.cjs";
+
+test("Chromium cannot dial a reader, another tailnet peer or a local service", async () => {
+  for (const ip of ["0.0.0.0", "127.0.0.1", "192.168.1.3", "10.0.0.2", "172.31.1.2",
+    "169.254.169.254", "100.100.100.100", "224.0.0.1", "255.255.255.255"]) {
+    assert.ok(renderer.blocked.check(ip), ip);
+  }
+  assert.equal(renderer.blocked.check("8.8.8.8"), false);
+  const proxy = renderer.proxyServer().listen(0, "127.0.0.1");
+  try {
+    await once(proxy, "listening");
+    for (const authority of ["localhost:443", "127.0.0.1:443", "[::1]:443", "example.org:80"]) {
+      const socket = connect(proxy.address().port, "127.0.0.1");
+      await once(socket, "connect");
+      socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+      let reply = "";
+      socket.on("data", bytes => { reply += bytes; });
+      await once(socket, "close");
+      assert.equal(reply, "");
+    }
+  } finally {
+    proxy.close();
+  }
+});
+
+test("rendering rejects unsupported URLs before launching a browser", async () => {
+  for (const url of ["file:///tmp/page", "http://example.org/", "https://example.org:9443", "https://user@example.org/"]) {
+    await assert.rejects(renderer.render(new URL(url)));
+  }
+});
