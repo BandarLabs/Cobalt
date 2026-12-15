@@ -288,9 +288,10 @@ fn a_sender_the_owner_has_not_answered_about_is_told_to_try_again_and_the_owner_
     assert!(bench.pile().documents().is_empty());
     let question = bench.desk.asking(Instant::now()).expect("a question");
     assert_eq!(question.title, "Allow printing?");
+    // Named by its address: the login it sent is not the device's name.
     assert_eq!(
         question.body,
-        "asha wants to print to this Kobo. \
+        "10.203.0.114 wants to print to this Kobo. \
          Your answer is remembered for this sender."
     );
 
@@ -696,12 +697,12 @@ fn a_new_sender_is_asked_about_by_the_name_it_gives_itself_on_the_network() {
 }
 
 #[test]
-fn a_sender_that_gives_no_fit_name_on_the_network_is_named_by_what_it_sent() {
+fn a_sender_that_gives_no_fit_name_on_the_network_is_named_by_its_address_not_its_login() {
     let bench = Bench::naming("unnamed", Box::new(|_| Some("<b>me</b>".to_owned())));
     let _busy = bench.ask(STRANGER, print("Leaflet", 1));
     let question = bench.desk.asking(Instant::now()).expect("a question");
     assert!(
-        question.body.starts_with("asha wants to print"),
+        question.body.starts_with("10.203.0.114 wants to print"),
         "{}",
         question.body
     );

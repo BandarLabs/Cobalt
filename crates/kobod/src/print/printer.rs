@@ -239,8 +239,7 @@ impl Printer {
 
     /// The same printer, asking `names` what a new sender is called before
     /// the owner is asked about it. Without this the question names a sender
-    /// only by what it sent with the job, which for a computer is the login
-    /// name and for a phone often nothing.
+    /// by its address.
     #[must_use]
     pub fn naming(mut self, names: Box<dyn Fn(IpAddr) -> Option<String> + Send + Sync>) -> Self {
         self.names = names;
@@ -370,7 +369,11 @@ impl Printer {
     }
 
     /// `caller` under the name it gives itself on the network, when it gives
-    /// one that is fit to draw, and as it came otherwise.
+    /// one that is fit to draw, and by its address otherwise.
+    ///
+    /// What a sender puts in the job is not used for this. A computer sends
+    /// the login name and a phone a fixed word, and the owner found either
+    /// worse than the address: neither is the name they gave the device.
     fn named(&self, caller: &Caller) -> Caller {
         let key = caller.key();
         let found = self
@@ -397,9 +400,7 @@ impl Printer {
             name
         });
         let mut named = caller.clone();
-        if let Some(name) = name {
-            named.name = name;
-        }
+        named.name = name.unwrap_or_default();
         named
     }
 
