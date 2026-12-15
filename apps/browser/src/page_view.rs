@@ -1625,9 +1625,18 @@ mod tests {
         let uri = format!("data:image/jpeg;base64,{}", test_base64(progressive));
         let html = format!("<!doctype html><img src='{uri}' width=20 height=20 alt='Progressive fallback'>");
         let view = PageView::paint(html.as_bytes(), 100, 80, 1, &face, &face, &face).unwrap();
-        assert_eq!(view.stats.skips.get("native-image-unavailable"), Some(&1));
-        assert!(view.images.values().all(|(_, image)| image.is_none()));
-        assert!(view.stats.text_blocks_painted > 0);
+        // This used to be the unavailable case, with the alt text standing in.
+        // The decoder reads progressive files now, so the picture arrives, and
+        // what bounds it is the header check every JPEG goes through: source
+        // bytes and claimed pixels, both refused before a pixel is allocated.
+        assert!(view.stats.skips.is_empty(), "{:?}", view.stats.skips);
+        assert_eq!(
+            view.images
+                .values()
+                .filter(|(_, image)| image.is_some())
+                .count(),
+            1
+        );
         let html = br#"<!doctype html><img src='data:image/jpeg;base64,AQID' width=20 height=20 alt='Fallback'>"#;
         let view = PageView::paint(html, 100, 80, 1, &face, &face, &face).unwrap();
         assert_eq!(view.stats.skips.get("native-image-unavailable"), Some(&1));

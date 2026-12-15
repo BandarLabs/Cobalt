@@ -348,9 +348,12 @@ fn a_fetched_png_replaces_the_alt_text_and_a_refused_body_keeps_it() {
         include_bytes!("../tests-fixtures/progressive.jpg").to_vec(),
     );
     let (_, rgb_progressive) = paint(PAGE, &progressive);
-    assert_eq!(
+    // Progressive used to arrive undecoded and leave the alt text in place. The
+    // decoder reads it now, so the picture replaces the alt text like any other
+    // JPEG, under the same byte and pixel bounds the header is checked against.
+    assert_ne!(
         rgb_progressive, rgb_without,
-        "a fetched progressive JPEG must retain the exact readable fallback"
+        "a fetched progressive JPEG draws the picture now, not the fallback"
     );
 }
 

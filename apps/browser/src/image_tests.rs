@@ -33,8 +33,11 @@ const GOOD: [(&str, u32, u32); 12] = [
 ];
 
 /// Pictures that must be refused, leaving the description in their place.
-const BAD: [&str; 6] = [
-    "progressive.jpg",
+// A progressive JPEG is not here any more: the decoder in use reads it, and
+// the same header check bounds it as bounds a baseline file (source bytes and
+// claimed pixels, both refused before anything is allocated), so a progressive
+// file that expands enormously is refused for the same reason any other is.
+const BAD: [&str; 5] = [
     "truncated.png",
     "error-page.jpg",
     "not-supported.gif",
