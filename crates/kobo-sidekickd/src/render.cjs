@@ -231,6 +231,10 @@ async function page(child, url) {
 
 async function render(url) {
   if (url.protocol !== "https:" || url.username || url.password || url.port || url.search || url.hash) throw Error();
+  return withBrowser(child => page(child, url), 8000);
+}
+
+async function withBrowser(run, timeout) {
   const executable = process.env.KOBO_CHROMIUM || [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
@@ -253,7 +257,7 @@ async function render(url) {
     ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
     const closed = once(child, "close");
     try {
-      return await Promise.race([page(child, url), pause(8000).then(() => { throw Error(); }), closed.then(() => { throw Error(); })]);
+      return await Promise.race([run(child), pause(timeout, null, { ref: false }).then(() => { throw Error(); }), closed.then(() => { throw Error(); })]);
     } finally {
       child.kill();
       await closed;
@@ -264,9 +268,9 @@ async function render(url) {
   }
 }
 
-if (require.main === module || process.env.KOBO_SNAPSHOT_STDIN === "1") {
+if (!process.env.KOBO_LIVE && (require.main === module || process.env.KOBO_SNAPSHOT_STDIN === "1")) {
   render(new URL(fs.readFileSync(0, "utf8"))).then(html => {
     process.stdout.write(html, () => process.exit(0));
   }).catch(() => process.exit(1));
 }
-module.exports = { render, blocked, proxyServer, stillLoading };
+module.exports = { render, blocked, proxyServer, stillLoading, withBrowser, protocol, eink };

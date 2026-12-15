@@ -50,7 +50,7 @@ const DELIVERY_PATIENCE: Duration = Duration::from_secs(60);
 const DEVICE_TRUST: &str = "/mnt/onboard/.adds/cobalt/trust";
 const DEVICE_STATE: &str = "/mnt/onboard/.adds/cobalt/state";
 
-const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --no-browser]\n\
+const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]\n\
                      \x20      kobo sidekick setup [AGENT] | run [--foreground] | status | stop | sample | test\n\
                      \x20      kobo sidekick keep [--once]\n\
                      \n\
@@ -81,7 +81,7 @@ const USAGE: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader
 
 /// What `kobo sidekick init --help` prints: the usage, and what each way of
 /// choosing this computer's address means for where the pairing works.
-const INIT_HELP: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --no-browser]
+const INIT_HELP: &str = "usage: kobo sidekick init [--sim | --device HOST | --reader NAME] [--host ADDRESS ...] [--tailnet] [--browser | --browser-live | --no-browser]
 
 Pairs Sidekick, Deck, Books and Paperterm on the reader with this computer.
 Each is given where to reach this computer:
@@ -92,6 +92,8 @@ Each is given where to reach this computer:
                   tries the one that last answered first, then the other.
   --browser       Pair Browse for Chromium rendering. Public page URLs go to this
                   computer over TLS. Requires Node.js and Chrome or Chromium.
+  --browser-live  Also enable interactive tabs, including automatic Google Maps.
+                  Taps and text sent in these tabs go through this computer.
   --no-browser    Remove this reader’s Browse pairing.
   --tailnet       This computer's Tailscale name only.
   --host ADDRESS  The address or name you give, only. Repeat it to name more in
@@ -154,8 +156,8 @@ fn init(arguments: &[String]) -> Result<(), String> {
     let mut hosts_only = Vec::new();
     for word in rest {
         match word.as_str() {
-            "--browser" | "--no-browser" if browser.is_none() => {
-                browser = Some(word == "--browser");
+            "--browser" | "--browser-live" | "--no-browser" if browser.is_none() => {
+                browser = Some((word != "--no-browser", word == "--browser-live"));
             }
             _ => hosts_only.push(word),
         }
@@ -175,13 +177,13 @@ fn init(arguments: &[String]) -> Result<(), String> {
         helper_is_stale,
     } = mint(&helper, &hosts, prefer_tailnet, simulator)?;
     let mut pairing = Pairing::gather(&computers)?;
-    if let Some(enable) = browser {
+    if let Some((enable, live)) = browser {
         if destination.is_none() {
             return Err("Choose a saved reader, --device or --sim to pair Browse.".into());
         }
         pairing
             .apps
-            .push(browser_pairing(enable, &computers, simulator)?);
+            .push(browser_pairing(enable, live, &computers, simulator)?);
     }
     let Some(destination) = destination else {
         println!(
@@ -228,10 +230,12 @@ fn init(arguments: &[String]) -> Result<(), String> {
             changed
         }
     };
-    if let Some(enable) = browser {
+    if let Some((enable, live)) = browser {
         println!(
             "{}",
-            if enable {
+            if live {
+                "Interactive browsing enabled. This computer receives taps and text in live tabs, including Google Maps."
+            } else if enable {
                 "Browse will request public pages through Chromium on this computer."
             } else {
                 "Removed the Browse pairing."
@@ -450,6 +454,7 @@ pub(crate) struct AppPairing {
 // A separate random credential keeps the browser out of Sidekick's other routes.
 fn browser_pairing(
     enable: bool,
+    live: bool,
     computers: &[String],
     simulator: bool,
 ) -> Result<AppPairing, String> {
@@ -495,6 +500,9 @@ fn browser_pairing(
                 .take(2)
                 .map(|host| host_port(host, READER_PORT)),
         );
+    }
+    if live {
+        lines.push("live".to_owned());
     }
     pairing.value = Some(lines.join("\n"));
     Ok(pairing)

@@ -1,6 +1,6 @@
 //! Browse: a reader's web browser for Cobalt.
 //!
-//! Read pages locally or request a static snapshot from a paired computer.
+//! Read locally, load a snapshot or interact with a tab on a paired computer.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -36,6 +36,7 @@ mod forms;
 mod hn_tests;
 mod image_supply;
 mod inline_field;
+mod live;
 mod native_font_adapter;
 mod page_images;
 mod page_mode;
@@ -48,6 +49,7 @@ mod s0_native;
 mod saved;
 mod sheet_supply;
 mod svg_image;
+mod wikipedia;
 use css_stage::CssStage;
 use inline_field::InlineField;
 use pictures::Pictures;
@@ -235,6 +237,7 @@ struct Browser {
     previous_index: Option<IndexSnapshot>,
     downloads: downloads::Downloads,
     companion: renderer::Companion,
+    live: Option<live::Session>,
     optional_font: Option<kobo_sdk::ShelfDownload>,
     library: Library,
     library_loaded: bool,
@@ -299,6 +302,7 @@ impl Default for Browser {
             previous_index: None,
             downloads: downloads::Downloads::default(),
             companion: renderer::Companion::default(),
+            live: None,
             optional_font: None,
             library: Library::default(),
             library_loaded: false,
@@ -488,7 +492,12 @@ impl Browser {
         self.images.clear(context);
         self.image_owner = None;
         self.sheet_owner = None;
-        let task = if archive::Page::for_url(url).is_some() {
+        // Load an independent local document while Chrome opens a map.
+        // It is the only copy that can enter history or the page cache.
+        if self.companion.automatic(url) {
+            self.start_live(context, url);
+        }
+        let task = if self.live.is_some() || archive::Page::for_url(url).is_some() {
             Self::direct(context, url)
         } else {
             self.companion
@@ -560,7 +569,8 @@ impl Browser {
 
     fn arrived(&mut self, context: &mut Context, pending: &Pending, body: &[u8]) {
         let adapted = archive::Page::for_url(&pending.url).and_then(|page| page.render(body));
-        let body = adapted.as_deref().unwrap_or(body);
+        let article = wikipedia::article(&pending.url, body);
+        let body = adapted.as_deref().or(article.as_deref()).unwrap_or(body);
         if self.display(
             context,
             pending.url.clone(),
@@ -1890,7 +1900,44 @@ impl Browser {
         true
     }
 
+    fn live_result(&mut self, context: &mut Context, task: TaskId, outcome: &TaskOutcome) -> bool {
+        let Some(live) = self.live.as_mut().filter(|s| s.handles(task)) else {
+            return false;
+        };
+        if live.reply(context, task, outcome).is_none() {
+            self.end_live(context, true);
+        }
+        true
+    }
+
+    fn start_live(&mut self, context: &mut Context, url: &Url) {
+        if let Some(mut tab) = self.companion.interact(url, &context.metrics()) {
+            if tab.start(context).is_some() {
+                self.live = Some(tab);
+            }
+        }
+    }
+
+    fn end_live(&mut self, context: &mut Context, fallback: bool) {
+        if let Some(session) = self.live.take() {
+            session.close(context);
+            if fallback {
+                self.companion.backoff();
+            }
+            if matches!(self.view, View::Navigate | View::Page) && self.loaded.is_some() {
+                self.view = View::Page;
+                if fallback {
+                    self.page_mode_action(context, action_id("native-reader"));
+                }
+            }
+        }
+    }
+
     fn show(&mut self, context: &mut Context) {
+        if let Some(live) = &self.live {
+            live.show(context);
+            return;
+        }
         if let Some(screen) = self.downloads.screen() {
             context.set_screen(screen);
             return;
@@ -2374,6 +2421,11 @@ impl Browser {
             .as_ref()
             .is_some_and(|l| self.library.contains(&l.url.without_fragment()));
         let mode = self.companion.local_only();
+        let live = self
+            .loaded
+            .as_ref()
+            .filter(|p| self.companion.can_interact(&p.url))
+            .map(|_| ("open-live", "Live browsing"));
         let switch = mode.map(|local| {
             (
                 "toggle-companion",
@@ -2389,6 +2441,8 @@ impl Browser {
             .top_bar_action("return", "Done")
             .text(if mode == Some(true) {
                 "Kobo only for this session. Reload to fetch this page locally."
+            } else if live.is_some() {
+                "Interactive tabs share taps and text with your paired computer."
             } else if mode == Some(false) {
                 "Public pages can use computer snapshots. Forms stay on Kobo."
             } else if self.loaded.as_ref().is_some_and(|l| l.styling_limited) {
@@ -2413,7 +2467,8 @@ impl Browser {
                     ("downloads", "Downloads"),
                 ]
                 .into_iter()
-                .chain(switch),
+                .chain(switch)
+                .chain(live),
             )
     }
 
@@ -2897,6 +2952,7 @@ impl KoboApp for Browser {
     }
 
     fn on_open_url(&mut self, context: &mut Context, target: &str) {
+        self.end_live(context, false);
         if let Ok(url) = Url::parse(target) {
             let url = url.upgraded();
             if self.downloads.enqueue(&url) {
@@ -2928,6 +2984,34 @@ impl KoboApp for Browser {
         reason = "keep related view transitions together"
     )]
     fn on_action(&mut self, context: &mut Context, action: ActionId) {
+        if let Some(live) = &mut self.live {
+            if action == action_id("edit-address")
+                || action == action_id("browser-close")
+                || action == action_id("cancel-load")
+            {
+                self.end_live(context, false);
+                self.on_action(context, action);
+                self.show(context);
+                return;
+            }
+            if action == action_id("leave-live") || action == ActionId::BACK && live.cancel_back() {
+                self.end_live(context, false);
+            } else if live.action(context, action).is_none() {
+                self.end_live(context, true);
+            }
+            self.show(context);
+            return;
+        }
+        if action == action_id("open-live")
+            && matches!(self.view, View::Navigate)
+            && self.pending.is_none()
+        {
+            if let Some(url) = self.loaded.as_ref().map(|page| page.url.clone()) {
+                self.start_live(context, &url);
+            }
+            self.show(context);
+            return;
+        }
         if action == action_id("downloads") {
             self.downloads.list(context);
             self.show(context);
@@ -3159,7 +3243,8 @@ impl KoboApp for Browser {
     }
 
     fn on_task(&mut self, context: &mut Context, task: TaskId, outcome: TaskOutcome) {
-        if self.downloads.task(context, task, &outcome) {
+        if self.live_result(context, task, &outcome) || self.downloads.task(context, task, &outcome)
+        {
             self.show(context);
             return;
         }
@@ -3328,7 +3413,11 @@ impl KoboApp for Browser {
         }
     }
 
-    fn on_background(&mut self, _context: &mut Context) {
+    fn on_background(&mut self, context: &mut Context) {
+        if self.live.is_some() {
+            self.end_live(context, false);
+            self.show(context);
+        }
         // Leaving the foreground ends the moment a frame was measured for,
         // just as suspend and exit do; re-admission needs a fresh arrival.
         self.css.clear();
@@ -3340,11 +3429,19 @@ impl KoboApp for Browser {
         self.on_background(context);
     }
 
-    fn on_exit(&mut self, _context: &mut Context) {
+    fn on_exit(&mut self, context: &mut Context) {
+        self.end_live(context, false);
         self.css.clear();
     }
 
     fn on_page_turn(&mut self, context: &mut Context, forward: bool) {
+        if self.live.is_some() {
+            self.on_action(
+                context,
+                action_id(if forward { "live-down" } else { "live-up" }),
+            );
+            return;
+        }
         if self.downloads.visible {
             self.on_action(
                 context,

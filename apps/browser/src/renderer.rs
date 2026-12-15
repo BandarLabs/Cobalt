@@ -7,6 +7,7 @@ use kobo_web_document::Url;
 #[derive(Default)]
 pub struct Companion {
     renderer: Option<Renderer>,
+    interactive: bool,
     active: Option<Attempt>,
     monochrome: bool,
     local_only: bool,
@@ -29,11 +30,56 @@ pub enum Reply {
 
 impl Companion {
     pub fn configure(&mut self, record: Option<&[u8]>) {
-        self.renderer = record.and_then(Renderer::paired);
+        let enabled = record.and_then(|r| r.strip_suffix(b"\nlive"));
+        self.interactive = enabled.is_some();
+        self.renderer = enabled.or(record).and_then(Renderer::paired);
     }
 
     pub fn local_only(&self) -> Option<bool> {
         self.renderer.as_ref().map(|_| self.local_only)
+    }
+
+    pub fn can_interact(&self, url: &Url) -> bool {
+        self.interactive
+            && !self.local_only
+            && url.fragment().is_none()
+            && self
+                .renderer
+                .as_ref()
+                .and_then(|r| r.request(url, 0))
+                .is_some()
+    }
+
+    pub fn automatic(&self, url: &Url) -> bool {
+        self.can_interact(url)
+            && url.host() == "www.google.com"
+            && (url.path() == "/maps" || url.path().starts_with("/maps/"))
+            && self
+                .retry_after
+                .is_none_or(|when| std::time::Instant::now() >= when)
+    }
+
+    pub fn interact(
+        &self,
+        url: &Url,
+        metrics: &kobo_sdk::DisplayMetrics,
+    ) -> Option<crate::live::Session> {
+        if !self.can_interact(url) {
+            return None;
+        }
+        let renderer = self.renderer.as_ref()?;
+        let (_, token, _) = renderer.request(url, 0)?;
+        let routes = (0..2)
+            .filter_map(|i| {
+                let (endpoint, _, _) = renderer.request(url, i)?;
+                Some(format!("{}/live", endpoint.strip_suffix("/render")?))
+            })
+            .collect();
+        crate::live::Session::new(url, routes, token.to_owned(), metrics)
+    }
+
+    pub fn backoff(&mut self) {
+        self.retry_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
     }
 
     pub fn toggle_local(&mut self) {
@@ -146,7 +192,7 @@ impl Companion {
                 renderer.prefer(attempt.index + 1);
             }
         }
-        self.retry_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        self.backoff();
         Reply::Native
     }
 }

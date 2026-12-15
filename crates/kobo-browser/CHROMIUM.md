@@ -1,7 +1,7 @@
 # Optional JavaScript rendering for Browse
 
 The reader can ask a paired computer to open a public page in an installed
-Chrome or Chromium. JavaScript runs only on the computer. Browse receives
+Chrome or Chromium. JavaScript runs only on the computer. By default Browse receives
 a snapshot, then the computer closes the tab. Ordinary links, page turns,
 history and supported native forms work on the reader. A map, media player
 or calculator in a snapshot cannot respond to JavaScript events.
@@ -12,7 +12,9 @@ or Chromium. Cobalt bundles neither. If automatic detection misses them,
 set KOBO_NODE and KOBO_CHROMIUM to the executable paths before starting the
 helper.
 
-1. Run `kobo sidekick init --browser` with the reader connected. The usual
+1. Run `kobo sidekick init --browser` for snapshots or
+   `kobo sidekick init --browser-live` to also allow interactive tabs.
+   Interactive tabs share taps and entered text with the computer. The usual
    Sidekick setup also pairs the other companion apps. Add `--tailnet` to
    use only the Tailscale name or `--sim` to pair the simulator.
 2. Follow any certificate restart instructions, then run `kobo sidekick run`.
@@ -35,7 +37,37 @@ origin falls back to direct browsing. The helper never receives the
 reader's cookies, credentials or POST bodies. Like native pages, a returned
 snapshot may be cached by the reader.
 
-## What the reader displays
+## Interactive tabs
+
+With live pairing, opening `https://www.google.com/maps` starts a temporary
+tab automatically. Public paths under `/maps/` on the same host qualify too.
+For other eligible pages, choose More → Page tools → Live browsing.
+Existing snapshot pairings stay read-only. Use matching builds of Browse,
+the Cobalt runtime (which reports the tap position), and Sidekick.
+
+Tap a control on the page to operate it. Edit a text field with the Kobo
+keyboard. Set replaces the value, Enter also presses Enter, and Search
+submits a search. Cancel discards the edit. More offers scrolling, zoom,
+and Pan to point. Choose a point on the map to move it towards the centre.
+Reload updates the frame without repeating the last click or submission.
+
+Sidekick uses Chrome's debugging pipe and a fresh profile. It does not use
+your normal browser session. The visible address and browsing session stay
+on the original origin. A new origin, a disconnected helper or an invalid
+reply ends the tab. Live frames use 16 shades of grey, including on colour
+devices. They update after actions, so animation, video and continuous
+dragging are unsuitable. The tab expires after two minutes idle or fifteen
+minutes total. Downloads in Chrome are disabled. Use native Browse to save
+supported files. Avoid private information in interactive tabs. Password
+fields and controls marked for card data or one-time codes do not offer
+the remote keyboard.
+
+Browse keeps the original document for local reading. It never retries an
+input action or saves a live frame to history. A disconnected tab cannot
+preserve JavaScript state. Google Maps itself requires JavaScript, so the
+local page cannot draw a map.
+
+## What the reader displays in snapshot mode
 
 For monochrome screens Browse requests the measured content area in panel
 pixels. The helper can send HTML plus 16-level grayscale screens and a map

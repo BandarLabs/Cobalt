@@ -5739,3 +5739,137 @@ fn local_only_does_not_share_a_reload_or_repeat_the_last_navigation() {
         );
     }
 }
+
+#[test]
+fn live_timeout_keeps_the_original_document() {
+    let mut r = runner(TextScale::Default);
+    open_web_page(&mut r, "<html><title>Article</title><p>Hello</p></html>");
+    r.store_result(StoreResult::Loaded {
+        key: "chromium".into(),
+        value: Some(format!("{}\n192.168.1.9:9331\nlive", "x".repeat(44)).into_bytes()),
+    });
+    r.action(action_id("navigate"));
+    let start = r.action(action_id("open-live"));
+    assert!(r.app().live.is_some());
+
+    let timer = start
+        .iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::Spawn {
+                task,
+                work: Task::Sleep { .. },
+            } => Some(*task),
+            _ => None,
+        })
+        .unwrap();
+    let job = start
+        .iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::Spawn {
+                task,
+                work: Task::Post { url, .. },
+            } if url.ends_with("/browser/live") => Some(*task),
+            _ => None,
+        })
+        .unwrap();
+    r.task_outcome(timer, TaskOutcome::Completed(Vec::new()));
+    r.task_outcome(job, TaskOutcome::Completed(b"late".to_vec()));
+    assert!(r.app().live.is_none());
+    assert!(matches!(r.app().view, View::Page));
+    assert_eq!(title(&r), "Article");
+    assert!(r.app().loaded.as_ref().unwrap().painted.is_none());
+}
+
+fn live_post(commands: &[kobo_sdk::Command]) -> Option<(TaskId, kobo_json::Value)> {
+    commands.iter().find_map(|c| match c {
+        kobo_sdk::Command::Spawn {
+            task,
+            work: Task::Post { url, body, .. },
+        } if url.ends_with("/browser/live") => Some((*task, kobo_json::parse(body).unwrap())),
+        _ => None,
+    })
+}
+
+#[test]
+fn only_interactive_pairing_opens_maps_and_never_replays_input() {
+    let mut r = runner(TextScale::Default);
+    let pairing = format!("{}\n192.168.1.9:9331\nmac.tail.ts.net:9331", "x".repeat(44));
+    let url = "https://www.google.com/maps";
+    let maps = Url::parse(url).unwrap();
+    r.app_mut().companion.configure(Some(pairing.as_bytes()));
+    assert!(!r.app().companion.automatic(&maps));
+    r.app_mut()
+        .companion
+        .configure(Some(format!("{pairing}\nlive").as_bytes()));
+    for other in [
+        "https://www.google.com/maps?q=test",
+        "https://www.google.com/maps#private",
+        "https://www.google.com/mapsfake",
+        "https://example.org/maps",
+    ] {
+        assert!(!r.app().companion.automatic(&Url::parse(other).unwrap()));
+    }
+    let start = r.open_url(url);
+    let (job, request) = live_post(&start).unwrap();
+    let w = request.get("width").unwrap().as_i64().unwrap();
+    let h = request.get("height").unwrap().as_i64().unwrap();
+    let frame = |rev, value: &str| {
+        let meta = format!(
+            r#"{{"origin":"https://www.google.com","session":"0123456789abcdef0123456789abcdef","revision":{rev},"width":{w},"height":{h},"value":{value},"search":true}}"#
+        );
+        let packed = vec![0x0f; usize::try_from(w * h / 2).unwrap()];
+        let mut bytes = u32::try_from(meta.len()).unwrap().to_le_bytes().to_vec();
+        bytes.extend(meta.as_bytes());
+        bytes.extend(miniz_oxide::deflate::compress_to_vec_zlib(&packed, 1));
+        TaskOutcome::Completed(bytes)
+    };
+    // The runtime acknowledges cancelled timers before the next tap.
+    let acknowledge = |r: &mut AppRunner<Browser>, commands: &[kobo_sdk::Command]| {
+        for command in commands {
+            if let kobo_sdk::Command::Cancel(task) = command {
+                r.task_outcome(*task, TaskOutcome::Cancelled);
+            }
+        }
+    };
+    let document = pending_task(&r);
+    r.task_outcome(
+        document,
+        TaskOutcome::Completed(b"<html><title>Local map</title><p>Local</p></html>".to_vec()),
+    );
+    let displayed = r.task_outcome(job, frame(1, "null"));
+    acknowledge(&mut r, &displayed);
+    let layout = displayed
+        .iter()
+        .find_map(|c| match c {
+            kobo_sdk::Command::SetScreen(s) => {
+                Some(s.layout_with(&kobo_ui::CLARA_BW_METRICS, &Chrome::measuring(true)))
+            }
+            _ => None,
+        })
+        .unwrap();
+    let point = layout.rect_of_action(ActionId::PICTURE_POINT).unwrap();
+    let tap = layout.hit_test(318, point.y + 48).unwrap();
+    let (click, body) = live_post(&r.action(tap)).unwrap();
+    assert_eq!(body.get("x").unwrap().as_i64(), Some(318));
+    assert_eq!(body.get("y").unwrap().as_i64(), Some(48));
+    assert!(live_post(&r.action(tap)).is_none());
+    let edit = r.task_outcome(click, frame(2, "\"\""));
+    acknowledge(&mut r, &edit);
+    assert!(
+        edit.iter()
+            .any(|c| matches!(c, kobo_sdk::Command::SetScreen(_))),
+        "keyboard missing"
+    );
+    assert!(live_post(&r.action(action_id("kb.r0c0"))).is_none());
+    let (submit, body) = live_post(&r.action(action_id("kb.enter"))).unwrap();
+    assert_eq!(body.get("op").unwrap().as_str(), Some("submit"));
+    assert_eq!(body.get("text").unwrap().as_str(), Some("q"));
+    let failed = r.task_outcome(submit, TaskOutcome::Failed(TaskError::Unreachable));
+    assert_eq!(
+        live_post(&failed).unwrap().1.get("op").unwrap().as_str(),
+        Some("close")
+    );
+    assert!(r.app().live.is_none());
+    assert_eq!(title(&r), "Local map");
+    assert!(!r.app().companion.automatic(&maps));
+}

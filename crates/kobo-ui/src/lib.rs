@@ -1162,6 +1162,19 @@ impl ActionId {
         Self(hash.max(1))
     }
 
+    /// Opt in on a full-size picture link to receive the release position
+    /// relative to its drawn rectangle. Both coordinates fit in 12 bits.
+    pub const PICTURE_POINT: Self = Self(0x6dff_ffff);
+
+    #[must_use]
+    pub const fn picture_point(self) -> Option<(u32, u32)> {
+        if self.0 >> 24 == 0x6d && self.0 != Self::PICTURE_POINT.0 {
+            Some(((self.0 >> 12) & 4095, self.0 & 4095))
+        } else {
+            None
+        }
+    }
+
     /// The reserved identifier for going back.
     ///
     /// Back is owned by the runtime's navigation stack rather than by the
@@ -7367,6 +7380,13 @@ impl Layout {
                 continue;
             }
             let action = match node.kind {
+                LayoutKind::QuietLink(ActionId::PICTURE_POINT) => {
+                    let dx = u32::try_from(x.checked_sub(node.rect.x)?).ok()?;
+                    let dy = u32::try_from(y.checked_sub(node.rect.y)?).ok()?;
+                    return (dx < 4095 && dy < 4095)
+                        .then_some(ActionId(0x6d00_0000 | (dx << 12) | dy));
+                }
+
                 // A control that is drawn as unavailable is not one, whatever
                 // action it still names.
                 LayoutKind::Button(_, ControlState::Disabled, _) => continue,

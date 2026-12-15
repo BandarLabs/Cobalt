@@ -1,5 +1,6 @@
-//! Optional Chromium snapshots. Only the reader paired for Browse has this
+//! Optional Chromium snapshots and live tabs. Only the reader paired for Browse has this
 //! capability. In particular the short code used by Deck cannot invoke it.
+pub mod live;
 use crate::http::{respond_json, Request};
 use command_group::CommandGroup;
 use std::io::{Read, Write};
