@@ -1,8 +1,8 @@
 # Fanshelf 0.3.18 simulator comparisons
 
-Compare [the beta base](https://github.com/BandarLabs/Cobalt/commit/75458499c8755b9bd8ef517f8951e204bf07a9af) with [the PR](https://github.com/BandarLabs/Cobalt/commit/e63cd822db342518d377e05f84307d6cd6be288b). All stories and names are synthetic. The archive runs locally over TLS and serves the repository’s test EPUB.
+Compare [the beta base](https://github.com/BandarLabs/Cobalt/commit/75458499c8755b9bd8ef517f8951e204bf07a9af) with [the PR](https://github.com/BandarLabs/Cobalt/commit/217f5f14cc3cdc877d9c301aadb3a0253c65f769). All stories and names are synthetic. The archive runs locally over TLS and serves the repository’s test EPUB.
 
-Both profiles use the same clock, stories and default interface size at 1072 × 1448. Clara Colour uses the simulator’s RGB renderer with an uncalibrated panel appearance. Clara BW uses its grayscale renderer. The PNGs are original simulator captures.
+Both profiles use the same clock, stories and default interface size at 1072 × 1448. Clara Colour shows the Cobalt blue accent in the simulator’s RGB renderer. Physical panel colours may differ. Clara BW uses its grayscale renderer. The PNGs are original simulator captures.
 
 The first run enters work 4242, downloads the book and turns two pages. The second work, 5000, has a long summary, two fandoms and archive tags. The new version explicitly saves that preview. The older app adds it on lookup. The final checks compare the reading page across a restart and reopen the saved summary and tags.
 
