@@ -71,6 +71,22 @@ struct Running {
     handle: Option<thread::JoinHandle<()>>,
     stream: Option<RunningStream>,
     manual_deadline: Option<u64>,
+    /// Refused before anything ran: the result is already queued, and the
+    /// entry only keeps the identifier and the slot until it is drained.
+    settled: bool,
+}
+
+impl Running {
+    /// Work that is under way, with nothing but its cancel flag yet.
+    fn new(cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            cancel,
+            handle: None,
+            stream: None,
+            manual_deadline: None,
+            settled: false,
+        }
+    }
 }
 
 struct RunningStream {
@@ -589,10 +605,8 @@ impl TaskRunner {
             self.running.insert(
                 task,
                 Running {
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    handle: None,
-                    stream: None,
                     manual_deadline: Some(deadline),
+                    ..Running::new(Arc::new(AtomicBool::new(false)))
                 },
             );
             return Ok(());
@@ -652,10 +666,9 @@ impl TaskRunner {
         self.running.insert(
             task,
             Running {
-                cancel,
                 handle: Some(handle),
                 stream,
-                manual_deadline: None,
+                ..Running::new(cancel)
             },
         );
         Ok(())
@@ -667,10 +680,8 @@ impl TaskRunner {
         self.running.insert(
             task,
             Running {
-                cancel: Arc::new(AtomicBool::new(false)),
-                handle: None,
-                stream: None,
-                manual_deadline: None,
+                settled: true,
+                ..Running::new(Arc::new(AtomicBool::new(false)))
             },
         );
         let _ = self.sender.send(Finished { task, outcome });
@@ -715,9 +726,18 @@ impl TaskRunner {
         self.paused = false;
     }
 
+    /// Whether the runner is paused with nothing left that could still do
+    /// anything, which is what a reader waits for before it sleeps.
+    ///
+    /// Work refused while paused does not count. It never ran and its result
+    /// is already queued; the entry only keeps its identifier until the next
+    /// drain. An application that starts a timer again each time its last one
+    /// is cancelled, as a screen that scans on a clock does, would otherwise
+    /// always have one such entry waiting, and the reader never slept: the
+    /// power button seemed to do nothing for as long as that screen was up.
     #[must_use]
     pub fn is_quiescent(&self) -> bool {
-        self.paused && self.running.is_empty()
+        self.paused && self.running.values().all(|running| running.settled)
     }
 
     /// Collects any tasks that have finished, without blocking.
@@ -1572,7 +1592,8 @@ mod tests {
         runner
             .submit(TaskId(2), Task::Sleep { seconds: 300 })
             .unwrap();
-        assert!(!runner.is_quiescent());
+        // Refused at once, so it never ran and holds nothing up.
+        assert!(runner.is_quiescent());
         assert_eq!(
             runner.submit(TaskId(2), Task::Sleep { seconds: 0 }),
             Err(RejectReason::DuplicateId)
@@ -1589,6 +1610,56 @@ mod tests {
             runner.drain()[0].outcome,
             TaskOutcome::Completed(Vec::new())
         );
+    }
+
+    #[test]
+    fn an_application_that_restarts_its_timer_on_every_cancellation_still_lets_the_reader_sleep() {
+        let clock = Arc::new(
+            crate::clock::ManualClock::new(crate::clock::Snapshot {
+                unix_millis: 0,
+                monotonic_millis: 0,
+                utc_offset_minutes: 0,
+            })
+            .unwrap(),
+        );
+        let mut runner = TaskRunner::simulated(".").with_manual_clock(clock);
+        runner
+            .submit(TaskId(1), Task::Sleep { seconds: 5 })
+            .unwrap();
+        runner.pause();
+        // Each round the application hears its timer was cancelled and
+        // starts another before the runtime looks again, so a refused timer
+        // is waiting every time the reader asks whether it may sleep.
+        for next in 2..20 {
+            for finished in runner.drain() {
+                assert_eq!(finished.outcome, TaskOutcome::Cancelled);
+            }
+            runner
+                .submit(TaskId(next), Task::Sleep { seconds: 5 })
+                .unwrap();
+            assert_eq!(runner.in_flight(), 1, "the refused timer keeps its slot");
+            assert!(runner.is_quiescent(), "round {next}");
+        }
+    }
+
+    #[test]
+    fn work_that_was_running_when_the_runner_paused_holds_sleep_until_it_reports() {
+        let clock = Arc::new(
+            crate::clock::ManualClock::new(crate::clock::Snapshot {
+                unix_millis: 0,
+                monotonic_millis: 0,
+                utc_offset_minutes: 0,
+            })
+            .unwrap(),
+        );
+        let mut runner = TaskRunner::simulated(".").with_manual_clock(clock);
+        runner
+            .submit(TaskId(1), Task::Sleep { seconds: 300 })
+            .unwrap();
+        runner.pause();
+        assert!(!runner.is_quiescent());
+        assert_eq!(runner.drain()[0].outcome, TaskOutcome::Cancelled);
+        assert!(runner.is_quiescent());
     }
 
     #[test]
