@@ -1061,34 +1061,9 @@ impl Browser {
         let Some(loaded) = self.loaded.as_mut() else {
             return;
         };
-        let title = loaded.title.clone();
+        let address = loaded.url.to_string();
         let mut fits = |pieces: &[Piece]| {
-            let builder = page_screen_with_address(
-                &title,
-                pieces,
-                998,
-                Some(999),
-                Some(false),
-                &metrics,
-                Some(&loaded.url.to_string()),
-            );
-            let screen = browser_chrome::toolbar(builder, self.zoom, false).build();
-            browser_chrome::page_fits(&screen, pieces, &metrics, |piece| {
-                browser_chrome::toolbar(
-                    page_screen_with_address(
-                        &title,
-                        std::slice::from_ref(piece),
-                        998,
-                        Some(999),
-                        Some(false),
-                        &metrics,
-                        Some(&loaded.url.to_string()),
-                    ),
-                    self.zoom,
-                    false,
-                )
-                .build()
-            })
+            browser_chrome::reader_page_fits(&loaded.title, &address, pieces, &metrics, self.zoom)
         };
         while loaded.paginator.pages().len() <= page.saturating_add(1)
             && loaded.paginator.next_page(&mut fits)

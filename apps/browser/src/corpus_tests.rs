@@ -15,7 +15,7 @@
 use kobo_sdk::DisplayMetrics;
 use kobo_ui::TextScale;
 use kobo_web_document::{parse_document, Limits, Url};
-use kobo_web_layout::paginate_for;
+use kobo_web_layout::paginate;
 use std::fmt::Write as _;
 
 /// The saved pages and the address each was fetched from.
@@ -171,7 +171,9 @@ fn corpus_page_counts_on_every_reader_and_text_size() {
         let (document, title) = read(name, address);
         let mut counts = String::new();
         for (panel, metrics) in panels() {
-            let layout = paginate_for(&document, &title, &metrics);
+            let layout = paginate(&document, |pieces| {
+                crate::browser_chrome::reader_page_fits(&title, address, pieces, &metrics, 100)
+            });
             assert!(!layout.pages.is_empty(), "{name} on {panel}: no pages");
             assert!(
                 layout.pages.iter().all(|page| !page.is_empty()),

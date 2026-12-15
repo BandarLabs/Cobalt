@@ -38,6 +38,36 @@ pub(crate) fn fits(
         && kobo_web_layout::fits(&screen, metrics)
 }
 
+/// Measure the address slot, position indicator and transport controls
+/// together so the paginator reserves exactly the space used on screen.
+pub(crate) fn reader_page_fits(
+    title: &str,
+    address: &str,
+    pieces: &[kobo_web_layout::Piece],
+    metrics: &kobo_sdk::DisplayMetrics,
+    zoom: u16,
+) -> bool {
+    let frame = |content: &[kobo_web_layout::Piece]| {
+        toolbar(
+            kobo_web_layout::page_screen_with_address(
+                title,
+                content,
+                998,
+                Some(999),
+                Some(false),
+                metrics,
+                Some(address),
+            ),
+            zoom,
+            false,
+        )
+        .build()
+    };
+    page_fits(&frame(pieces), pieces, metrics, |piece| {
+        frame(std::slice::from_ref(piece))
+    })
+}
+
 /// Fit the final browser frame, including picture-alone size guarantees.
 pub(crate) fn page_fits(
     screen: &kobo_sdk::Screen,
