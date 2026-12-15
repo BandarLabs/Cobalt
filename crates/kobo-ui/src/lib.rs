@@ -2028,6 +2028,13 @@ pub enum BarStyle {
     /// is a place you can be. Free to change from screen to screen, which
     /// destinations are not.
     Actions,
+    /// The transport row of a browser: back, forward, reload, zoom, more.
+    ///
+    /// Each destination is drawn as its mark in an equal slot rather than as a
+    /// word, because five words do not fit a panel at reading size and a
+    /// browser's controls are learned as shapes. Nothing is marked: none of
+    /// them is a place you are.
+    BrowserCompact,
 }
 
 /// The fixed bar at the bottom of a screen, equivalent to the reader's own.
@@ -3908,7 +3915,25 @@ fn layout_nav_bar(nav_bar: &NavBar, metrics: &DisplayMetrics, layout: &mut Layou
         text_lines: Vec::new(),
     });
 
-    let widths = nav_slot_widths(visible, metrics);
+    // A browser's transport row takes equal slots and draws each one as its
+    // mark. Words are measured elsewhere because a bar of verbs is read; this
+    // one is recognised, and five labels do not fit at reading size.
+    let widths = if nav_bar.style == BarStyle::BrowserCompact {
+        let count = visible.len().max(1) as i32;
+        let slot = metrics.width / count;
+        (0..visible.len())
+            .map(|index| {
+                let x = slot * index as i32;
+                if index + 1 == visible.len() {
+                    metrics.width - x
+                } else {
+                    slot
+                }
+            })
+            .collect()
+    } else {
+        nav_slot_widths(visible, metrics)
+    };
     let mut x: i32 = 0;
     for (index, destination) in visible.iter().enumerate() {
         let width = widths[index];
@@ -3949,6 +3974,10 @@ fn layout_nav_bar(nav_bar: &NavBar, metrics: &DisplayMetrics, layout: &mut Layou
                 BarStyle::Actions => {
                     LayoutKind::ActionBarEntry(destination.action, destination.glyph)
                 }
+                BarStyle::BrowserCompact => LayoutKind::BarGlyph(
+                    destination.action,
+                    destination.glyph.unwrap_or(Glyph::More),
+                ),
             },
             text_lines: vec![destination.label.clone()],
         });
