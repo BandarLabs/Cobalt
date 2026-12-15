@@ -20,7 +20,7 @@ fn destination(request: &Request, token: &str) -> Option<String> {
     }
     let url = json.get("url")?.as_str()?;
     let address = kobo_net::parse(url).ok()?;
-    (address.port == 443 && url.len() <= 4096 && !url.contains('#')).then(|| url.to_owned())
+    (address.port == 443 && url.len() <= 4096 && !url.contains(['#', '?'])).then(|| url.to_owned())
 }
 
 pub fn route(request: &Request, stream: &mut impl Write) {
@@ -95,6 +95,7 @@ mod tests {
             "https://example.org:8443",
             "file:///tmp/page",
             "https://example.org/#secret",
+            "https://example.org/?private=1",
         ] {
             assert!(destination(&request(url), &token).is_none());
         }

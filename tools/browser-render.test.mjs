@@ -28,7 +28,7 @@ test("Chromium cannot dial a reader, another tailnet peer or a local service", a
 });
 
 test("rendering rejects unsupported URLs before launching a browser", async () => {
-  for (const url of ["file:///tmp/page", "http://example.org/", "https://example.org:9443", "https://user@example.org/"]) {
+  for (const url of ["file:///tmp/page", "http://example.org/", "https://example.org:9443", "https://user@example.org/", "https://example.org/?private", "https://example.org/#private"]) {
     await assert.rejects(renderer.render(new URL(url)));
   }
 });

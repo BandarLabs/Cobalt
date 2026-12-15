@@ -22,10 +22,14 @@ helper.
    for that reader and reopen Browse.
 
 The reader sends the HTTPS page URL over paired TLS. Paths can include
-private information. Queries, fragments, local names, IP literals and
-nonstandard ports are excluded. The helper uses a separate random token,
-one temporary browser profile per request, a public IPv4 HTTPS proxy,
+private information. Pages with queries, local names, IP literals or
+nonstandard ports stay on the reader. Fragments are stripped before sharing.
+The helper uses a separate random token, one temporary browser profile per request,
+a public IPv4 HTTPS proxy,
 one render at a time and a 512 KiB snapshot limit. A redirect to another
 origin falls back to direct browsing. The helper never receives the
 reader's cookies, credentials or POST bodies. Like native pages, a returned
 snapshot may be cached by the reader.
+
+See the [100-page benchmark](../../tools/browser-benchmark/README.md) for
+repeatable checks with and without the helper.

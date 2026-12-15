@@ -78,12 +78,16 @@ function protocol(child, event) {
 // The reader consumes normal HTML, preserving headings, links and forms.
 function snapshot() {
   if (document.readyState === "loading" || !document.body ||
-      document.contentType !== "text/html" || !document.body.innerText.trim()) return;
+      document.contentType !== "text/html") return;
+  const text = document.body.innerText.trim();
+  if (!text || (text.length < 256 && /^(loading|please wait)[. …]*$/im.test(text))) return;
   const root = document.documentElement.cloneNode(true);
-  root.querySelectorAll("script,noscript,style,link,iframe,object,embed,template,svg,video,audio,[hidden]").forEach(n => n.remove());
+  // Keep the same style inputs that the native renderer sees. Removing
+  // stylesheets flattens a rendered news table back into unrelated cells.
+  root.querySelectorAll("script,noscript,link:not([rel~=stylesheet]),iframe,object,embed,template,svg,video,audio,[hidden]").forEach(n => n.remove());
   for (const el of root.querySelectorAll("*")) {
     for (const attr of [...el.attributes]) {
-      if (/^(on|data-|style$|srcset$)/i.test(attr.name) || attr.value.length > 4096)
+      if (/^(on|data-|srcset$)/i.test(attr.name) || attr.value.length > 4096)
         el.removeAttribute(attr.name);
     }
   }
@@ -123,7 +127,7 @@ async function page(child, url) {
 }
 
 async function render(url) {
-  if (url.protocol !== "https:" || url.username || url.password || url.port) throw Error();
+  if (url.protocol !== "https:" || url.username || url.password || url.port || url.search || url.hash) throw Error();
   const executable = process.env.KOBO_CHROMIUM || [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
