@@ -454,6 +454,12 @@ impl Desk {
         self.answered.notify_all();
     }
 
+    /// Whether `service` is switched off as far as its callers go.
+    #[must_use]
+    pub fn is_shut(&self, service: &str) -> bool {
+        self.state().shut.iter().any(|shut| shut == service)
+    }
+
     /// The service was switched on, and its callers may be asked about.
     pub fn opened(&self, service: &str) {
         self.state().shut.retain(|shut| shut != service);

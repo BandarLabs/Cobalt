@@ -189,6 +189,8 @@ fn anyone_on_the_network_is_told_what_the_printer_is_without_the_owner_being_ask
     assert_eq!(answer.texts("media-ready"), ["custom_screen_90.77x122.6mm"]);
     assert_eq!(answer.integer("printer-state"), Some(3));
     assert_eq!(answer.boolean("color-supported"), Some(false));
+    // It does not claim a profile whose required operations it lacks.
+    assert_eq!(answer.texts("ipp-features-supported"), ["none"]);
     // What a sender that needs no driver looks for before it will list a
     // printer at all.
     for needed in [
@@ -562,5 +564,61 @@ fn a_sender_is_asked_about_by_the_name_it_gives_only_when_the_name_is_plain() {
         super::super::question(&unnamed),
         "10.203.0.113 wants to print to this Kobo. \
          Your answer is remembered for this sender."
+    );
+}
+
+#[test]
+fn a_document_that_ends_before_the_pages_it_promised_is_not_kept() {
+    let bench = Bench::new("promised-more");
+    let mut body = request(operation::PRINT_JOB, |r| {
+        r.set("document-format", &[Value::Mime("image/urf".to_owned())]);
+    });
+    body.extend_from_slice(b"UNIRAST\0");
+    body.extend_from_slice(&2_u32.to_be_bytes());
+    let mut header = [0_u8; 32];
+    header[0] = 8;
+    header[12..16].copy_from_slice(&1_u32.to_be_bytes());
+    header[16..20].copy_from_slice(&1_u32.to_be_bytes());
+    body.extend_from_slice(&header);
+    body.extend_from_slice(&[0, 0, 42]);
+    let reply = bench.ask(SENDER, body);
+    assert_ne!(
+        reply.operation,
+        status::OK,
+        "kept {:?} and reported {:?}",
+        bench.pile().documents(),
+        reply.text("job-state-reasons")
+    );
+    assert!(bench.arrived.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_cancel_that_comes_while_the_last_page_is_read_keeps_the_document_out_of_books() {
+    // The print request has delivered a page but not yet the end of the stream.
+    struct End<F: FnOnce()>(Option<F>);
+    impl<F: FnOnce()> std::io::Read for End<F> {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(f) = self.0.take() {
+                f();
+            }
+            Ok(0)
+        }
+    }
+    let bench = Bench::new("cancel-at-the-end");
+    let made = bench.ask(SENDER, request(operation::CREATE_JOB, |_| {}));
+    let id = id_of(&made);
+    let job = |op| request(op, |r| r.set("job-id", &[Value::Integer(id)]));
+    let mut body = job(operation::SEND_DOCUMENT);
+    body.extend(document(1));
+    let mut stream = body.as_slice().chain(End(Some(|| {
+        let reply = bench.ask(SENDER, job(operation::CANCEL_JOB));
+        assert_eq!(reply.operation, status::OK);
+    })));
+    let response = bench.printer.answer(SENDER, HOST, &mut stream);
+    let reply = Request::read(&mut response.as_slice()).unwrap();
+    assert!(
+        bench.pile().documents().is_empty(),
+        "cancel accepted but reported {:?}",
+        reply.text("job-state-reasons")
     );
 }

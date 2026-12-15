@@ -185,3 +185,38 @@ fn every_word_the_printer_puts_on_the_panel_is_one_the_panel_can_hold() {
     assert!(ARRIVED.len() <= kobo_protocol::MAX_NOTICE_HEADING_LEN);
     assert_eq!(printed::plain_title(UNTITLED).as_deref(), Some(UNTITLED));
 }
+
+#[test]
+fn switching_off_while_off_the_network_still_forgets_the_senders_turned_away() {
+    use crate::callers::{Answer, Verdict};
+    let root = scratch("off-while-offline");
+    let mut service = Service::new(reader(&root));
+    let switch = root.join(SWITCH_FILE);
+    fs::create_dir_all(switch.parent().unwrap()).unwrap();
+    fs::write(&switch, "on").unwrap();
+    service.desk().opened(SERVICE);
+    let caller = Caller {
+        address: "192.168.1.20".parse().unwrap(),
+        hardware: None,
+        name: String::new(),
+    };
+    let admit = || {
+        service
+            .desk()
+            .admit(SERVICE, &caller, QUESTION_TITLE, "b", Duration::ZERO)
+    };
+    assert_eq!(admit(), Verdict::Unanswered);
+    let question = service.desk().asking(Instant::now()).unwrap();
+    service.desk().answer(question.id, Answer::Refused);
+    assert_eq!(admit(), Verdict::Refused);
+    // The listener is already down because Wi-Fi disconnected.
+    fs::write(&switch, "off").unwrap();
+    service.tend(false);
+    fs::write(&switch, "on").unwrap();
+    service.desk().opened(SERVICE);
+    let verdict = service
+        .desk()
+        .admit(SERVICE, &caller, QUESTION_TITLE, "b", Duration::ZERO);
+    let _ = fs::remove_dir_all(root);
+    assert_eq!(verdict, Verdict::Unanswered);
+}

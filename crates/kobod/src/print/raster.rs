@@ -156,6 +156,16 @@ impl<R: Read> Pages<R> {
         };
         let mut header = vec![0_u8; length];
         if !read_whole_or_nothing(&mut self.stream, &mut header)? {
+            // A sender that said how many pages it would send and stopped
+            // short has lost the rest somewhere, and the pages that came are
+            // not the document. Only one that did not say ends where its
+            // stream does.
+            if self.left.is_some() {
+                return Err(Fault::Stream(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the document ended before the pages it said it had",
+                )));
+            }
             return Ok(None);
         }
         let shape = match self.format {

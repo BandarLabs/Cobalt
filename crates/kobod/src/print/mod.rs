@@ -152,9 +152,16 @@ impl Service {
             return;
         }
         self.looked = Some(now);
-        let address = (online && switched_on(&self.reader.root))
-            .then(local_address)
-            .flatten();
+        let on = switched_on(&self.reader.root);
+        // Switching off forgets the senders the owner turned away, and that
+        // has to happen whether or not a printer was running to stop. One
+        // switched off while the reader was off the network would otherwise
+        // keep its refusals, and a sender turned away before would still be
+        // turned away, unasked, once it was switched back on.
+        if !on && !self.desk.is_shut(SERVICE) {
+            self.desk.closed(SERVICE);
+        }
+        let address = (online && on).then(local_address).flatten();
         match (&self.running, address) {
             (Some(running), Some(address)) if running.address == address => {}
             (None, None) => {}
@@ -163,9 +170,6 @@ impl Service {
                 // no longer true. Stopped now, started again next look.
                 self.running = None;
                 self.failed = None;
-                if !switched_on(&self.reader.root) {
-                    self.desk.closed(SERVICE);
-                }
                 println!("print: stopped");
             }
             (None, Some(address)) => {

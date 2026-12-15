@@ -156,6 +156,9 @@ struct Job {
     made: Instant,
     began: Option<Instant>,
     ended: Option<Instant>,
+    /// Its document is being put in Books, past the point where a cancel
+    /// can still keep it out.
+    publishing: bool,
 }
 
 #[derive(Debug)]
@@ -300,11 +303,8 @@ impl Printer {
             operation::CANCEL_JOB => {
                 let outcome = match self.job_of(&request, &caller) {
                     None => status::NOT_FOUND,
-                    Some(job) if job.stage.over() => status::NOT_POSSIBLE,
-                    Some(job) => {
-                        self.cancel(job.id);
-                        status::OK
-                    }
+                    Some(job) if self.cancel(job.id) => status::OK,
+                    Some(_) => status::NOT_POSSIBLE,
                 };
                 reply(&request, outcome).finish()
             }
@@ -317,7 +317,7 @@ impl Printer {
                     .map(|job| job.id)
                     .collect();
                 for id in mine {
-                    self.cancel(id);
+                    let _ = self.cancel(id);
                 }
                 reply(&request, status::OK).finish()
             }
@@ -380,6 +380,7 @@ impl Printer {
             made: now,
             began: None,
             ended: None,
+            publishing: false,
         });
         Ok(id)
     }
@@ -407,14 +408,21 @@ impl Printer {
         }
     }
 
-    fn cancel(&self, id: i32) {
+    /// Cancels job `id`, and says whether it was. A job that has ended, or
+    /// whose document is already going into Books, is not: the sender is
+    /// told it is too late rather than that a document it will find in
+    /// Books was stopped.
+    fn cancel(&self, id: i32) -> bool {
+        let mut canceled = false;
         self.change(id, |job| {
-            if !job.stage.over() {
+            if !job.stage.over() && !job.publishing {
                 job.stage = Stage::Canceled;
                 job.reason = "job-canceled-by-user";
                 job.ended = Some(Instant::now());
+                canceled = true;
             }
         });
+        canceled
     }
 
     fn send_document(
@@ -515,6 +523,19 @@ impl Printer {
         }
         if writing.pages() == 0 {
             return Err(Lost::Empty);
+        }
+        // A cancel can come while the last page is read, after the check
+        // that follows it. Whether the document is kept or the cancel is is
+        // settled here, under the same lock a cancel takes, so the sender is
+        // never told a job was canceled and then finds it in Books. A cancel
+        // that wins drops the pages written so far with `writing`.
+        let mut canceled = false;
+        self.change(id, |job| {
+            canceled = job.stage == Stage::Canceled;
+            job.publishing = !canceled;
+        });
+        if canceled {
+            return Err(Lost::Canceled);
         }
         let document = writing.finish(title).map_err(Lost::Card)?;
         (self.arrived)(&document);
@@ -681,7 +702,10 @@ impl Printer {
                 vec![Value::Integer(self.seconds_since_start(Instant::now()))],
             ),
             ("ipp-versions-supported", keywords(&["1.1", "2.0"])),
-            ("ipp-features-supported", keywords(&["ipp-everywhere"])),
+            // Not "ipp-everywhere": that profile asks for operations and
+            // attributes this printer does not have, and a sender that took
+            // the claim at its word would ask for them.
+            ("ipp-features-supported", keywords(&["none"])),
             (
                 "operations-supported",
                 operations
