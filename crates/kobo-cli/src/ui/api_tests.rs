@@ -2300,6 +2300,7 @@ fn the_catalog_and_a_removal_over_wifi_are_the_kobo_commands_answers() {
 }
 
 /// What `kobo dict list --json` prints for a reader with these dictionaries.
+#[cfg(unix)]
 fn dictionaries_said(names: &[&str]) -> String {
     json!({
         "dictionaries": names
