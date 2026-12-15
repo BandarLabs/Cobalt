@@ -1929,6 +1929,7 @@ version = "0.3.73"
 dependencies = [
  "fontdue",
  "kobo-ui",
+ "rustybuzz",
  "unicode-linebreak",
  "unicode-segmentation",
 ]
