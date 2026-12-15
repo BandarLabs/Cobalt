@@ -189,7 +189,17 @@ pub struct Printer {
     arrived: Box<dyn Fn(&Document) + Send + Sync>,
     /// How long a request waits for the owner's answer.
     wait: Duration,
+    /// Finds out what a sender calls itself on the network. See
+    /// [`Printer::naming`].
+    names: Box<dyn Fn(IpAddr) -> Option<String> + Send + Sync>,
+    /// What each sender asked about so far turned out to be called, by the
+    /// key its answer is kept under, so a sender that tries again while the
+    /// question is up is not looked up again.
+    found_names: Mutex<Vec<(String, Option<String>)>>,
 }
+
+/// How many senders' names are remembered at once.
+const MAX_FOUND_NAMES: usize = 32;
 
 impl std::fmt::Debug for Printer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -222,7 +232,19 @@ impl Printer {
             press: Mutex::new(()),
             arrived,
             wait: ADMIT_WAIT,
+            names: Box::new(|_| None),
+            found_names: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The same printer, asking `names` what a new sender is called before
+    /// the owner is asked about it. Without this the question names a sender
+    /// only by what it sent with the job, which for a computer is the login
+    /// name and for a phone often nothing.
+    #[must_use]
+    pub fn naming(mut self, names: Box<dyn Fn(IpAddr) -> Option<String> + Send + Sync>) -> Self {
+        self.names = names;
+        self
     }
 
     /// The same printer, waiting `wait` for the owner in place of
@@ -329,7 +351,11 @@ impl Printer {
     /// Whether `caller` may send pages, asking the owner if they have not
     /// said. The refusal is the status the sender is answered with.
     fn admit(&self, caller: &Caller) -> Result<(), u16> {
-        let body = super::question(caller);
+        let body = if self.desk.decided(super::SERVICE, caller) {
+            String::new()
+        } else {
+            super::question(&self.named(caller))
+        };
         match self.desk.admit(
             super::SERVICE,
             caller,
@@ -341,6 +367,40 @@ impl Printer {
             Verdict::Refused => Err(status::FORBIDDEN),
             Verdict::Unanswered => Err(status::BUSY),
         }
+    }
+
+    /// `caller` under the name it gives itself on the network, when it gives
+    /// one that is fit to draw, and as it came otherwise.
+    fn named(&self, caller: &Caller) -> Caller {
+        let key = caller.key();
+        let found = self
+            .found_names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(seen, _)| *seen == key)
+            .map(|(_, name)| name.clone());
+        let name = found.unwrap_or_else(|| {
+            // Looked up without the list held: a sender that does not
+            // answer must not keep another's question waiting.
+            let name = (self.names)(caller.address)
+                .map(|name| crate::callers::plain_name(&name))
+                .filter(|name| !name.is_empty());
+            let mut found = self
+                .found_names
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if found.len() >= MAX_FOUND_NAMES {
+                found.remove(0);
+            }
+            found.push((key, name.clone()));
+            name
+        });
+        let mut named = caller.clone();
+        if let Some(name) = name {
+            named.name = name;
+        }
+        named
     }
 
     /// Makes a job for `caller`, waiting for its document.
@@ -364,11 +424,7 @@ impl Printer {
         }
         let id = jobs.next;
         jobs.next = jobs.next.checked_add(1).unwrap_or(1);
-        let name = request
-            .text("job-name")
-            .or_else(|| request.text("document-name"))
-            .and_then(|name| printed::plain_title(&name))
-            .unwrap_or_else(|| super::UNTITLED.to_owned());
+        let name = document_name(request).unwrap_or_else(|| super::UNTITLED.to_owned());
         jobs.kept.push(Job {
             id,
             owner: caller.key(),
@@ -445,6 +501,14 @@ impl Printer {
                 job.ended = Some(Instant::now());
             });
             return reply(request, refusal).finish();
+        }
+        // A sender that makes the job first may name the document only now,
+        // with its pages, and that name is the file's.
+        if let Some(name) = request
+            .text("document-name")
+            .and_then(|name| printed::plain_title(&name))
+        {
+            self.change(job.id, |job| job.name = name);
         }
         let outcome = self.take(job.id, body);
         self.describe_job(request, outcome, job.id, host)
@@ -860,6 +924,20 @@ fn wanted(asked: &[String], name: &str) -> bool {
         || asked
             .iter()
             .any(|asked| asked == name || GROUPS.contains(&asked.as_str()))
+}
+
+/// What a document is called in Books: the name of the file it was printed
+/// from when the sender says, which is what the owner knows it by, and the
+/// job's name otherwise, which some senders set to a word of their own.
+fn document_name(request: &Request) -> Option<String> {
+    request
+        .text("document-name")
+        .and_then(|name| printed::plain_title(&name))
+        .or_else(|| {
+            request
+                .text("job-name")
+                .and_then(|name| printed::plain_title(&name))
+        })
 }
 
 #[cfg(test)]

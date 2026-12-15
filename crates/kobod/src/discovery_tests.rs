@@ -403,3 +403,115 @@ fn the_waiting_thread_answers_the_asker_directly_and_only_those_it_is_told_to() 
         "an asker that should be ignored was answered"
     );
 }
+
+/// An answer carrying `pointers`, as owner and target, the way a device
+/// sends one.
+fn answer_with(pointers: &[(&str, &str)]) -> Vec<u8> {
+    let mut packet = Vec::new();
+    packet.extend_from_slice(&0_u16.to_be_bytes());
+    packet.extend_from_slice(&0x8400_u16.to_be_bytes());
+    packet.extend_from_slice(&0_u16.to_be_bytes());
+    packet.extend_from_slice(&u16::try_from(pointers.len()).expect("a few").to_be_bytes());
+    packet.extend_from_slice(&[0; 4]);
+    for (owner, target) in pointers {
+        packet.extend(encode_name(&labels(owner)));
+        packet.extend_from_slice(&TYPE_PTR.to_be_bytes());
+        packet.extend_from_slice(&CLASS_INTERNET.to_be_bytes());
+        packet.extend_from_slice(&10_u32.to_be_bytes());
+        let target = encode_name(&labels(target));
+        packet.extend_from_slice(&u16::try_from(target.len()).expect("short").to_be_bytes());
+        packet.extend(target);
+    }
+    packet
+}
+
+#[test]
+fn the_name_most_services_share_is_the_devices_and_a_prefix_before_an_at_is_dropped() {
+    let instances: Vec<Vec<String>> = [
+        "Asha\u{2019}s laptop._screens._tcp.local",
+        "3EE8A1054320@Asha\u{2019}s laptop._speakers._tcp.local",
+        "Kitchen._printer._tcp.local",
+    ]
+    .iter()
+    .map(|name| labels(name))
+    .collect();
+    assert_eq!(
+        instance_name(&instances).as_deref(),
+        Some("Asha\u{2019}s laptop")
+    );
+    assert_eq!(instance_name(&[]), None);
+}
+
+#[test]
+fn only_pointers_in_an_answer_are_read_and_a_question_is_not_an_answer() {
+    let answer = answer_with(&[(SERVICE_KINDS, "_screens._tcp.local")]);
+    assert_eq!(
+        pointers(&answer),
+        [(labels(SERVICE_KINDS), labels("_screens._tcp.local"))]
+    );
+    assert!(pointers(&pointer_query(&[labels(SERVICE_KINDS)])).is_empty());
+    assert!(pointers(&answer[..answer.len() - 3]).is_empty());
+}
+
+#[test]
+fn a_device_asked_directly_says_its_kinds_of_service_and_then_its_name() {
+    let device = UdpSocket::bind("127.0.0.1:0").expect("a device");
+    let address = device.local_addr().expect("its address");
+    let answering = std::thread::spawn(move || {
+        let mut packet = [0_u8; 1500];
+        let mut asked = Vec::new();
+        for _ in 0..2 {
+            let (length, from) = device.recv_from(&mut packet).expect("a question");
+            let query = parse_query(&packet[..length]).expect("a question that reads");
+            let names: Vec<String> = query.questions.iter().map(|q| q.name.join(".")).collect();
+            let answer = if names == [SERVICE_KINDS] {
+                answer_with(&[
+                    (SERVICE_KINDS, "_screens._tcp.local"),
+                    (SERVICE_KINDS, "_speakers._tcp.local"),
+                ])
+            } else {
+                answer_with(&[
+                    (
+                        "_screens._tcp.local",
+                        "Asha\u{2019}s laptop._screens._tcp.local",
+                    ),
+                    (
+                        "_speakers._tcp.local",
+                        "Asha\u{2019}s laptop._speakers._tcp.local",
+                    ),
+                ])
+            };
+            asked.push(names);
+            device.send_to(&answer, from).expect("answered");
+        }
+        asked
+    });
+    assert_eq!(
+        name_at(address, Duration::from_secs(2)).as_deref(),
+        Some("Asha\u{2019}s laptop")
+    );
+    assert_eq!(
+        answering.join().expect("the device"),
+        [
+            vec![SERVICE_KINDS.to_owned()],
+            vec![
+                "_screens._tcp.local".to_owned(),
+                "_speakers._tcp.local".to_owned()
+            ]
+        ]
+    );
+}
+
+#[test]
+fn a_device_that_does_not_answer_has_no_name_once_the_wait_is_over() {
+    let silent = UdpSocket::bind("127.0.0.1:0").expect("a silent device");
+    let started = Instant::now();
+    assert_eq!(
+        name_at(
+            silent.local_addr().expect("its address"),
+            Duration::from_millis(200)
+        ),
+        None
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+}

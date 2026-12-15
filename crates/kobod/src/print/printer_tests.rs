@@ -41,6 +41,11 @@ struct Bench {
 impl Bench {
     /// A printer whose owner has already said yes to [`SENDER`].
     fn new(name: &str) -> Self {
+        Self::naming(name, Box::new(|_| None))
+    }
+
+    /// The same, finding out what senders call themselves from `names`.
+    fn naming(name: &str, names: Box<dyn Fn(IpAddr) -> Option<String> + Send + Sync>) -> Self {
         let folder = scratch(name);
         let senders = folder.join("senders");
         Ledger::open(&senders)
@@ -55,7 +60,8 @@ impl Bench {
             Arc::clone(&desk),
             Box::new(move |document| told.lock().expect("the list").push(document.clone())),
         )
-        .waiting(Duration::from_millis(30));
+        .waiting(Duration::from_millis(30))
+        .naming(names);
         Self {
             folder,
             printer,
@@ -284,7 +290,7 @@ fn a_sender_the_owner_has_not_answered_about_is_told_to_try_again_and_the_owner_
     assert_eq!(question.title, "Allow printing?");
     assert_eq!(
         question.body,
-        "asha at 10.203.0.114 wants to print to this Kobo. \
+        "asha wants to print to this Kobo. \
          Your answer is remembered for this sender."
     );
 
@@ -553,7 +559,7 @@ fn a_sender_is_asked_about_by_the_name_it_gives_only_when_the_name_is_plain() {
     };
     assert_eq!(
         super::super::question(&named),
-        "asha at 10.203.0.113 wants to print to this Kobo. \
+        "asha wants to print to this Kobo. \
          Your answer is remembered for this sender."
     );
     let unnamed = Caller {
@@ -621,4 +627,97 @@ fn a_cancel_that_comes_while_the_last_page_is_read_keeps_the_document_out_of_boo
         "cancel accepted but reported {:?}",
         reply.text("job-state-reasons")
     );
+}
+
+#[test]
+fn a_document_is_named_after_the_file_it_was_printed_from_when_the_sender_says() {
+    let bench = Bench::new("file-name");
+    let mut bytes = request(operation::PRINT_JOB, |request| {
+        request.set("job-name", &[Value::Name("Photo".to_owned())]);
+        request.set(
+            "document-name",
+            &[Value::Name("Lisbon tram.jpg".to_owned())],
+        );
+        request.set(
+            "document-format",
+            &[Value::Mime("image/pwg-raster".to_owned())],
+        );
+    });
+    bytes.extend(document(1));
+    assert_eq!(bench.ask(SENDER, bytes).operation, status::OK);
+    assert_eq!(bench.pile().documents()[0].title, "Lisbon tram.jpg");
+}
+
+#[test]
+fn a_job_made_first_takes_the_file_name_its_pages_arrive_with() {
+    let bench = Bench::new("file-name-later");
+    let made = bench.ask(
+        SENDER,
+        request(operation::CREATE_JOB, |request| {
+            request.set("job-name", &[Value::Name("Untitled".to_owned())]);
+        }),
+    );
+    let id = id_of(&made);
+    let mut send = request(operation::SEND_DOCUMENT, |request| {
+        request.set("job-id", &[Value::Integer(id)]);
+        request.set("last-document", &[Value::Boolean(true)]);
+        request.set("document-name", &[Value::Name("Payslip.pdf".to_owned())]);
+    });
+    send.extend(document(1));
+    assert_eq!(bench.ask(SENDER, send).operation, status::OK);
+    assert_eq!(bench.pile().documents()[0].title, "Payslip.pdf");
+}
+
+#[test]
+fn a_new_sender_is_asked_about_by_the_name_it_gives_itself_on_the_network() {
+    let looked_up = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&looked_up);
+    let bench = Bench::naming(
+        "named",
+        Box::new(move |address| {
+            seen.lock().expect("the list").push(address);
+            Some("Asha\u{2019}s laptop".to_owned())
+        }),
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            bench.ask(STRANGER, print("Leaflet", 1)).operation,
+            status::BUSY
+        );
+    }
+    let question = bench.desk.asking(Instant::now()).expect("a question");
+    assert_eq!(
+        question.body,
+        "Asha\u{2019}s laptop wants to print to this Kobo. \
+         Your answer is remembered for this sender."
+    );
+    // Asked once, however often the sender tries again while it waits.
+    assert_eq!(*looked_up.lock().expect("the list"), [STRANGER]);
+}
+
+#[test]
+fn a_sender_that_gives_no_fit_name_on_the_network_is_named_by_what_it_sent() {
+    let bench = Bench::naming("unnamed", Box::new(|_| Some("<b>me</b>".to_owned())));
+    let _busy = bench.ask(STRANGER, print("Leaflet", 1));
+    let question = bench.desk.asking(Instant::now()).expect("a question");
+    assert!(
+        question.body.starts_with("asha wants to print"),
+        "{}",
+        question.body
+    );
+}
+
+#[test]
+fn a_sender_already_answered_for_is_not_looked_up() {
+    let looked_up = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&looked_up);
+    let bench = Bench::naming(
+        "known",
+        Box::new(move |_| {
+            *count.lock().expect("the count") += 1;
+            None
+        }),
+    );
+    assert_eq!(bench.ask(SENDER, print("Leaflet", 1)).operation, status::OK);
+    assert_eq!(*looked_up.lock().expect("the count"), 0);
 }

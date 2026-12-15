@@ -109,29 +109,39 @@ impl Caller {
             .unwrap_or_else(|| self.address.to_string())
     }
 
-    /// How the caller is named to the owner: what it calls itself and where
-    /// it is, or only where it is.
+    /// How the caller is named to the owner: what it calls itself, which is
+    /// the name the owner gave the phone or computer, or where it is when it
+    /// gave none. An address beside a name told the owner nothing the name
+    /// had not, and pushed the question onto another line.
     #[must_use]
     pub fn shown(&self) -> String {
         if self.name.is_empty() {
             self.address.to_string()
         } else {
-            format!("{} at {}", self.name, self.address)
+            self.name.clone()
         }
     }
 }
 
 /// A caller's name made fit to draw: letters, digits, spaces and a few marks
-/// a login name carries, and not long. Anything else is no name at all,
-/// since a cleaned-up half of a name is a different name.
+/// a login name or a device's name carries, and not long. Anything else is no
+/// name at all, since a cleaned-up half of a name is a different name.
+///
+/// The typographic apostrophe is one of the marks because phones put it in
+/// the names they give themselves ("Asha’s phone"), and without it every such
+/// phone was asked about by its address alone.
 #[must_use]
 pub fn plain_name(name: &str) -> String {
     let name = name.trim();
     let plain = !name.is_empty()
         && name.chars().count() <= MAX_NAME_CHARS
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '@' | '\''));
+        && name.chars().all(|c| {
+            c.is_alphanumeric()
+                || matches!(
+                    c,
+                    ' ' | '-' | '_' | '.' | '@' | '\'' | '\u{2018}' | '\u{2019}'
+                )
+        });
     if plain {
         name.to_owned()
     } else {
@@ -452,6 +462,16 @@ impl Desk {
         }
         drop(state);
         self.answered.notify_all();
+    }
+
+    /// Whether the owner has already answered for `caller` at `service`, so
+    /// that asking would put no question on the panel.
+    #[must_use]
+    pub fn decided(&self, service: &str, caller: &Caller) -> bool {
+        self.state()
+            .ledger
+            .answer_for(service, &caller.key())
+            .is_some()
     }
 
     /// Whether `service` is switched off as far as its callers go.

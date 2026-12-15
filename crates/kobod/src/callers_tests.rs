@@ -45,10 +45,7 @@ fn only_a_home_or_office_address_is_on_the_local_network() {
 #[test]
 fn a_name_is_shown_only_when_it_is_plain() {
     assert_eq!(plain_name("  asha  "), "asha");
-    assert_eq!(
-        plain_name("Asha's-MacBook_Pro.local"),
-        "Asha's-MacBook_Pro.local"
-    );
+    assert_eq!(plain_name("Asha's-laptop_2.local"), "Asha's-laptop_2.local");
     assert_eq!(plain_name(""), "");
     assert_eq!(plain_name("asha\nAllow this sender"), "");
     assert_eq!(plain_name("<b>asha</b>"), "");
@@ -56,11 +53,17 @@ fn a_name_is_shown_only_when_it_is_plain() {
 }
 
 #[test]
-fn a_caller_is_named_by_what_it_calls_itself_and_where_it_is() {
+fn a_phone_that_names_itself_with_a_typographic_apostrophe_keeps_its_name() {
+    assert_eq!(plain_name("Asha\u{2019}s phone"), "Asha\u{2019}s phone");
+    assert_eq!(plain_name("\u{2018}Asha\u{2019}"), "\u{2018}Asha\u{2019}");
+}
+
+#[test]
+fn a_caller_is_named_by_what_it_calls_itself_and_by_its_address_only_when_it_gave_no_name() {
     let mut caller = caller(20);
     assert_eq!(caller.shown(), "192.168.1.20");
-    caller.name = "asha".to_owned();
-    assert_eq!(caller.shown(), "asha at 192.168.1.20");
+    caller.name = "Asha\u{2019}s phone".to_owned();
+    assert_eq!(caller.shown(), "Asha\u{2019}s phone");
 }
 
 #[test]

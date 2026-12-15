@@ -34,7 +34,7 @@ use kobo_protocol::printed::{self, Document};
 use printer::{Identity, Printer};
 use server::{Gate, Listener};
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -202,16 +202,24 @@ impl Service {
             panel: self.reader.panel,
         };
         let inbox = self.reader.inbox.clone();
-        let printer = Arc::new(Printer::new(
-            identity.clone(),
-            store::Pile::new(&self.reader.folder),
-            Arc::clone(&self.desk),
-            Box::new(move |document| {
-                if let Err(error) = announce(&inbox, document) {
-                    eprintln!("print: the notice could not be left: {error}");
+        let printer = Arc::new(
+            Printer::new(
+                identity.clone(),
+                store::Pile::new(&self.reader.folder),
+                Arc::clone(&self.desk),
+                Box::new(move |document| {
+                    if let Err(error) = announce(&inbox, document) {
+                        eprintln!("print: the notice could not be left: {error}");
+                    }
+                }),
+            )
+            .naming(Box::new(|address| match address {
+                IpAddr::V4(address) => {
+                    crate::discovery::published_name(address, crate::discovery::NAME_WAIT)
                 }
-            }),
-        ));
+                IpAddr::V6(_) => None,
+            })),
+        );
         let listener = Listener::start(PORT, printer, Gate::local_network())?;
         self.desk.opened(SERVICE);
         // A printer nobody can find still prints for a sender given its

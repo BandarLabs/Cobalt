@@ -86,6 +86,32 @@ impl Pile {
         true
     }
 
+    /// `title`, or `title (1)`, `title (2)` and on when a document kept
+    /// already goes by it, so two prints of the same file can be told apart
+    /// in Books. A title too long for its number gives up its end, not the
+    /// number.
+    fn unused_title(&self, title: &str) -> String {
+        let taken: Vec<String> = self
+            .documents()
+            .into_iter()
+            .map(|kept| kept.title)
+            .collect();
+        if !taken.iter().any(|kept| kept == title) {
+            return title.to_owned();
+        }
+        (1..=printed::MAX_DOCUMENTS)
+            .map(|again| {
+                let number = format!(" ({again})");
+                let mut base = title.to_owned();
+                while base.len() + number.len() > printed::MAX_TITLE_LEN {
+                    base.pop();
+                }
+                format!("{}{number}", base.trim_end())
+            })
+            .find(|numbered| !taken.contains(numbered))
+            .unwrap_or_else(|| title.to_owned())
+    }
+
     /// Starts a document that arrived at `printed_at`, in milliseconds
     /// since 1970.
     ///
@@ -246,7 +272,9 @@ impl Writing {
         fs::rename(&self.partial, self.pile.folder.join(&self.name))?;
         let document = Document {
             file: self.name.clone(),
-            title: printed::plain_title(title).unwrap_or_else(|| super::UNTITLED.to_owned()),
+            title: self.pile.unused_title(
+                &printed::plain_title(title).unwrap_or_else(|| super::UNTITLED.to_owned()),
+            ),
             pages,
             printed_at: self.printed_at,
         };

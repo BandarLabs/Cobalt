@@ -188,3 +188,34 @@ fn the_sum_beside_each_page_is_the_one_archives_use() {
     assert_eq!(checksum(b""), 0);
     assert_eq!(checksum(b"123456789"), 0xcbf4_3926);
 }
+
+#[test]
+fn a_file_printed_again_is_numbered_so_both_can_be_told_apart() {
+    let folder = scratch("numbered");
+    let pile = Pile::new(&folder);
+    let mut titles = Vec::new();
+    for at in 1..=3 {
+        let mut writing = pile.begin(at).expect("a document");
+        writing.add(&page(4, 4, 1)).expect("a page");
+        titles.push(writing.finish("Recipe.pdf").expect("finished").title);
+    }
+    assert_eq!(titles, ["Recipe.pdf", "Recipe.pdf (1)", "Recipe.pdf (2)"]);
+    let _ignored = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_title_too_long_for_its_number_gives_up_its_end_and_keeps_the_number() {
+    let folder = scratch("numbered-long");
+    let pile = Pile::new(&folder);
+    let long = "a".repeat(printed::MAX_TITLE_LEN);
+    let mut titles = Vec::new();
+    for at in 1..=2 {
+        let mut writing = pile.begin(at).expect("a document");
+        writing.add(&page(4, 4, 1)).expect("a page");
+        titles.push(writing.finish(&long).expect("finished").title);
+    }
+    assert_eq!(titles[0], long);
+    assert!(titles[1].ends_with(" (1)"), "{}", titles[1]);
+    assert_eq!(titles[1].len(), printed::MAX_TITLE_LEN);
+    let _ignored = fs::remove_dir_all(&folder);
+}

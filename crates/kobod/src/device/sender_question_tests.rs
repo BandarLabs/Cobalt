@@ -90,7 +90,7 @@ fn the_question_says_who_is_asking_and_offers_the_two_answers() {
     let drawn = format!("{:?}", visible(&app));
     assert!(drawn.contains("Allow printing?"));
     assert!(drawn.contains(
-        "asha at 192.168.1.20 wants to print to this Kobo. \
+        "asha wants to print to this Kobo. \
          Your answer is remembered for this sender."
     ));
     assert!(drawn.contains("\"Refuse\"") && drawn.contains("\"Allow\""));

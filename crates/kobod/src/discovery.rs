@@ -462,6 +462,181 @@ pub fn parse_query(packet: &[u8]) -> Option<Query> {
     Some(query)
 }
 
+/// How long a device that asks to print is given to say what it is called.
+pub const NAME_WAIT: Duration = Duration::from_millis(1500);
+
+/// The question every responder answers with the kinds of service it offers.
+const SERVICE_KINDS: &str = "_services._dns-sd._udp.local";
+
+/// How many of a device's kinds of service are asked about for its name.
+const MAX_KINDS_ASKED: usize = 8;
+
+/// The name the device at `address` gives itself, asked of that device and no
+/// other. `None` when it does not answer within `wait`, or offers nothing.
+///
+/// A phone or a computer does not say its name when it prints, only the name
+/// of whoever is signed in, if that. What it does do is offer services to the
+/// network under the name the owner gave it, the name they know it by. So it
+/// is asked, straight at its address, which kinds of service it offers, and
+/// then what those are called, and the name most of them share is its own.
+/// Asking the one device rather than the group keeps the rest of the network
+/// out of it, and costs a busy network nothing.
+#[must_use]
+pub fn published_name(address: Ipv4Addr, wait: Duration) -> Option<String> {
+    name_at(SocketAddr::V4(SocketAddrV4::new(address, PORT)), wait)
+}
+
+fn name_at(device: SocketAddr, wait: Duration) -> Option<String> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    let deadline = Instant::now() + wait;
+    let halfway = Instant::now() + wait / 2;
+    let kinds: Vec<Vec<String>> = ask_device(
+        &socket,
+        device,
+        &pointer_query(&[labels(SERVICE_KINDS)]),
+        halfway,
+    )
+    .into_iter()
+    .map(|(_, kind)| kind)
+    .filter(|kind| !same_name(kind, &labels(SERVICE_KINDS)))
+    .take(MAX_KINDS_ASKED)
+    .collect();
+    if kinds.is_empty() {
+        return None;
+    }
+    let instances: Vec<Vec<String>> = ask_device(&socket, device, &pointer_query(&kinds), deadline)
+        .into_iter()
+        .map(|(_, instance)| instance)
+        .collect();
+    instance_name(&instances)
+}
+
+/// Sends `query` to `device` and gathers the pointers it answers with until
+/// `until`, or a moment after its first answer, whichever is sooner. Anything
+/// from another address is passed over.
+fn ask_device(
+    socket: &UdpSocket,
+    device: SocketAddr,
+    query: &[u8],
+    until: Instant,
+) -> Vec<(Vec<String>, Vec<String>)> {
+    let mut found = Vec::new();
+    if socket.send_to(query, device).is_err() {
+        return found;
+    }
+    let mut until = until;
+    let mut packet = [0_u8; 9000];
+    loop {
+        let Some(left) = until
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+        else {
+            return found;
+        };
+        if socket.set_read_timeout(Some(left)).is_err() {
+            return found;
+        }
+        let Ok((length, from)) = socket.recv_from(&mut packet) else {
+            return found;
+        };
+        if from.ip() != device.ip() {
+            continue;
+        }
+        if found.is_empty() {
+            // A device answers a question in one packet, or a few sent
+            // together; waiting out the whole time for more only delays
+            // the question on the reader.
+            until = until.min(Instant::now() + Duration::from_millis(150));
+        }
+        found.extend(pointers(&packet[..length]));
+    }
+}
+
+/// A question for the pointers of each of `names`, answered to the asker.
+fn pointer_query(names: &[Vec<String>]) -> Vec<u8> {
+    let mut packet = Vec::new();
+    packet.extend_from_slice(&0_u16.to_be_bytes());
+    packet.extend_from_slice(&0_u16.to_be_bytes());
+    packet.extend_from_slice(&u16::try_from(names.len()).unwrap_or(0).to_be_bytes());
+    packet.extend_from_slice(&[0; 6]);
+    for name in names {
+        packet.extend(encode_name(name));
+        packet.extend_from_slice(&TYPE_PTR.to_be_bytes());
+        packet.extend_from_slice(&CLASS_INTERNET.to_be_bytes());
+    }
+    packet
+}
+
+/// The pointers in an answer, as owner and target. Empty for anything that
+/// is not an answer or cannot be read.
+fn pointers(packet: &[u8]) -> Vec<(Vec<String>, Vec<String>)> {
+    let word = |at: usize| -> Option<u16> {
+        Some(u16::from_be_bytes([*packet.get(at)?, *packet.get(at + 1)?]))
+    };
+    let mut found = Vec::new();
+    let (Some(flags), Some(questions)) = (word(2), word(4)) else {
+        return found;
+    };
+    if flags & TOP_BIT == 0 {
+        return found;
+    }
+    let records = [word(6), word(8), word(10)]
+        .into_iter()
+        .map(|count| usize::from(count.unwrap_or(0)))
+        .sum::<usize>();
+    let mut at = 12;
+    for _ in 0..usize::from(questions).min(MAX_ENTRIES) {
+        let Some((_, next)) = decode_name(packet, at) else {
+            return found;
+        };
+        at = next + 4;
+    }
+    for _ in 0..records.min(MAX_ENTRIES * 4) {
+        let Some((owner, next)) = decode_name(packet, at) else {
+            return found;
+        };
+        let (Some(kind), Some(length)) = (word(next), word(next + 8)) else {
+            return found;
+        };
+        let data = next + 10;
+        at = data + usize::from(length);
+        if at > packet.len() {
+            return found;
+        }
+        if kind == TYPE_PTR {
+            if let Some((target, _)) = decode_name(packet, data) {
+                found.push((owner, target));
+            }
+        }
+    }
+    found
+}
+
+/// The name most of a device's services go by: the first label of each,
+/// with anything up to an `@` taken off, since some services put an
+/// identifier in front of the device's name. The earliest wins a tie.
+fn instance_name(instances: &[Vec<String>]) -> Option<String> {
+    let names: Vec<&str> = instances
+        .iter()
+        .filter_map(|instance| instance.first())
+        .map(|label| {
+            label
+                .rsplit_once('@')
+                .map_or(label.as_str(), |(_, name)| name)
+        })
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    let mut best: Option<(&str, usize)> = None;
+    for name in &names {
+        let count = names.iter().filter(|other| *other == name).count();
+        if best.is_none_or(|(_, most)| count > most) {
+            best = Some((name, count));
+        }
+    }
+    best.map(|(name, _)| name.to_owned())
+}
+
 /// The labels of a dotted name.
 fn labels(name: &str) -> Vec<String> {
     name.split('.')
