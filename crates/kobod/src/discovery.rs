@@ -670,7 +670,8 @@ fn pointers(packet: &[u8]) -> Vec<(Vec<String>, Vec<String>)> {
 
 /// The name most of a device's services go by: the first label of each,
 /// with anything up to an `@` taken off, since some services put an
-/// identifier in front of the device's name. The earliest wins a tie.
+/// identifier in front of the device's name. Identifiers and labels that are
+/// not plain names are passed over. The earliest wins a tie.
 fn instance_name(instances: &[Vec<String>]) -> Option<String> {
     let names: Vec<&str> = instances
         .iter()
@@ -681,7 +682,10 @@ fn instance_name(instances: &[Vec<String>]) -> Option<String> {
                 .map_or(label.as_str(), |(_, name)| name)
         })
         .map(str::trim)
-        .filter(|name| !name.is_empty() && !is_identifier(name))
+        // Only a name the question could show counts: one a device puts
+        // together from addresses and flags is no name, and taking it would
+        // stop the reader asking for the host name, which is.
+        .filter(|name| !is_identifier(name) && crate::callers::plain_name(name) == *name)
         .collect();
     let mut best: Option<(&str, usize)> = None;
     for name in &names {

@@ -528,12 +528,23 @@ fn a_phone_that_offers_its_services_under_an_identifier_is_named_by_its_host_nam
             let query = parse_query(&packet[..length]).expect("a question that reads");
             let asked = query.questions[0].name.join(".");
             let answer = if asked == SERVICE_KINDS {
-                answer_with(&[(SERVICE_KINDS, "_pairing._tcp.local")])
+                answer_with(&[
+                    (SERVICE_KINDS, "_pairing._tcp.local"),
+                    (SERVICE_KINDS, "_device._tcp.local"),
+                ])
             } else if asked == "_pairing._tcp.local" {
-                answer_with(&[(
-                    "_pairing._tcp.local",
-                    "8064880F-89D8-4DB7-A5AD-A49BBDFF7846._pairing._tcp.local",
-                )])
+                // The phone seen on a reader answered just so: one service
+                // under an identifier, another under its addresses and flags.
+                answer_with(&[
+                    (
+                        "_pairing._tcp.local",
+                        "8064880F-89D8-4DB7-A5AD-A49BBDFF7846._pairing._tcp.local",
+                    ),
+                    (
+                        "_device._tcp.local",
+                        "74:42:18:06:8b:f1@fe80::7642:18ff:fe06:8bf1-supportsRP-26._device._tcp.local",
+                    ),
+                ])
             } else {
                 assert_eq!(asked, "1.0.0.127.in-addr.arpa");
                 answer_with(&[("1.0.0.127.in-addr.arpa", "Ashas-phone.local")])
