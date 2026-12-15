@@ -43,6 +43,14 @@ const SLEEP_IN_PLACE: &str = "sleep-in-place";
 /// of reader, `off` where it is not. Settings cannot tell the kinds apart
 /// itself, and the switch has to show what the reader will really do.
 const SLEEP_IN_PLACE_DEFAULT: &str = "sleep-in-place-default";
+/// The developer mode switch on the About page, and the key its choice is
+/// kept under in Settings' own saved state. The runtime reads that key for
+/// every command a computer sends, so the switch needs no request of its
+/// own and turning it off counts at once.
+const DEVELOPER_MODE: &str = "developer-mode";
+/// The two answers to the question turning developer mode on asks first.
+const CONFIRM_DEVELOPER: &str = "confirm-developer";
+const CANCEL_DEVELOPER: &str = "cancel-developer";
 /// How many minutes an untouched reader waits before it sleeps in place,
 /// kept beside the sleep switch. The runtime reads it again every few
 /// seconds, so a choice counts in the session it was made in.
@@ -184,6 +192,14 @@ const fn auto_update_summaries(cobalt: bool, apps: bool) -> (&'static str, &'sta
 
 /// The line under the sleep switch: what happens now with it as it is, as
 /// the automatic-update switches say.
+/// The switch that shows the reader as a printer on the network. Kept in
+/// this application's saved state, where the runtime reads it.
+const PRINTER: &str = kobo_sdk::printed::SWITCH;
+/// The printer switch's name, the one the owner gave the feature.
+const PRINTER_LABEL: &str = "Print to Kobo";
+/// What the printer switch says under its name.
+const PRINTER_SUMMARY: &str = "Shows this Kobo as a printer on your Wi-Fi. Pages arrive in Books.";
+
 const fn sleep_summary(on: bool) -> &'static str {
     if on {
         "Wakes on the same screen"
@@ -274,6 +290,20 @@ enum SleepChoice {
 enum SleepSave {
     #[default]
     Settled,
+    /// Its save has not been answered. Further taps wait for it, so a
+    /// refusal can only ever undo one tap.
+    Saving,
+    /// The save was refused and the switch went back.
+    Refused,
+}
+
+/// Where the developer mode switch stands between taps.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum DeveloperStep {
+    #[default]
+    Settled,
+    /// The question that turning it on asks is up, and nothing is kept yet.
+    Asking,
     /// Its save has not been answered. Further taps wait for it, so a
     /// refusal can only ever undo one tap.
     Saving,
@@ -656,6 +686,8 @@ fn is_standing_choice(request: &DeviceRequest) -> bool {
 enum AboutPart {
     Facts(&'static str, Vec<(String, String)>),
     Text(&'static str, &'static str),
+    /// The developer mode switch: its summary and whether it is on.
+    DeveloperMode(&'static str, bool),
 }
 
 #[derive(Default)]
@@ -713,6 +745,10 @@ struct Settings {
     /// what every reader did before there was a note.
     sleep_default: Option<bool>,
     sleep_save: SleepSave,
+    /// Whether the reader is offered to the network as a printer, once the
+    /// kept choice has been read. No switch is drawn before that.
+    printer: Option<bool>,
+    printer_save: SleepSave,
     /// How long an untouched reader waits before it sleeps in place, in
     /// minutes. `None` until the saved state has answered, for the same
     /// reason as the switch.
@@ -747,6 +783,12 @@ struct Settings {
     light_page: usize,
     identity: Option<DeviceIdentity>,
     about_page: usize,
+    /// Whether developer mode is on. `None` until the saved state has
+    /// answered, so the switch is drawn from what is kept, as the sleep
+    /// switch is.
+    developer_mode: Option<bool>,
+    /// Where the last tap on the developer mode switch stands.
+    developer_step: DeveloperStep,
     /// This reader's address on the local network, when the runtime said.
     address: Option<String>,
     update: UpdateFlow,
@@ -1695,7 +1737,35 @@ impl Settings {
                 },
             );
         }
+        // Under the Wi-Fi switch because it is the network the printer is
+        // on, and above the list so it does not move as networks come and
+        // go. It keeps its place with Wi-Fi off: the choice stands, and the
+        // printer is back when the network is.
+        if let Some(on) = self.printer {
+            let summary = if self.printer_save == SleepSave::Refused {
+                "Could not be saved"
+            } else {
+                PRINTER_SUMMARY
+            };
+            screen = screen.toggle(PRINTER, PRINTER_LABEL, summary, on);
+        }
         screen
+    }
+
+    /// Turns the printer switch and keeps the new choice, the way the sleep
+    /// switch does: it moves on the tap and goes back if the save is
+    /// refused.
+    fn flip_printer(&mut self, context: &mut Context) {
+        let Some(on) = self.printer else {
+            return;
+        };
+        if self.printer_save == SleepSave::Saving {
+            return;
+        }
+        self.printer = Some(!on);
+        self.printer_save = SleepSave::Saving;
+        context.store().save(PRINTER, if on { "off" } else { "on" });
+        self.show(context);
     }
 
     /// Whether the reader is on `ssid` now. Read from the radio's own
@@ -2507,11 +2577,24 @@ impl Settings {
         } else {
             "Run kobo setup once with the reader plugged in over USB. Then kobo commands find it on Wi-Fi."
         };
-        vec![
+        let mut parts = vec![
             AboutPart::Facts("This reader", facts),
             AboutPart::Text("From your computer", computer),
             AboutPart::Facts("For support", support),
-        ]
+        ];
+        // Last, under everything an owner comes to this page to read: it is
+        // a switch almost nobody turns.
+        if let Some(on) = self.developer_mode {
+            let summary = if self.developer_step == DeveloperStep::Refused {
+                "Could not be saved"
+            } else if on {
+                "On. A computer signed in over SSH can tap and read this screen."
+            } else {
+                "Lets a computer drive this reader over SSH."
+            };
+            parts.push(AboutPart::DeveloperMode(summary, on));
+        }
+        parts
     }
 
     /// Which parts go on which page. One page wherever the whole of About
@@ -2552,10 +2635,27 @@ impl Settings {
     fn about_for(&self, context: &Context) -> Screen {
         let pages = self.about_pages(context);
         let page = self.about_page.min(pages.len().saturating_sub(1));
-        self.about_page_screen(&pages[page], page, pages.len())
+        let screen = self.about_page_builder(&pages[page], page, pages.len());
+        // Asked over the page the switch is on, whichever that is, so
+        // Cancel leaves the owner where they were.
+        if self.developer_step == DeveloperStep::Asking {
+            return screen
+                .confirm(
+                    "Turn on developer mode?",
+                    "A computer signed in to this reader over SSH will be able to tap, type and read what is on the screen.",
+                    (CONFIRM_DEVELOPER, "Turn on"),
+                    (CANCEL_DEVELOPER, "Cancel"),
+                )
+                .build();
+        }
+        screen.build()
     }
 
     fn about_page_screen(&self, parts: &[usize], page: usize, pages: usize) -> Screen {
+        self.about_page_builder(parts, page, pages).build()
+    }
+
+    fn about_page_builder(&self, parts: &[usize], page: usize, pages: usize) -> ScreenBuilder {
         // No refresh mark: nothing on this page changes while it is open.
         // A failed read carries Read again on its banner.
         let mut screen = ScreenBuilder::new("settings-about")
@@ -2569,9 +2669,9 @@ impl Settings {
         }
         if self.identity.is_none() {
             if trouble.is_some() {
-                return screen.build();
+                return screen;
             }
-            return screen.text("Reading this reader's details.").build();
+            return screen.text("Reading this reader's details.");
         }
 
         let all = self.about_parts();
@@ -2579,9 +2679,53 @@ impl Settings {
             screen = match part {
                 AboutPart::Facts(title, facts) => screen.section(*title).facts(facts.clone()),
                 AboutPart::Text(title, text) => screen.section(*title).text(*text),
+                AboutPart::DeveloperMode(summary, on) => {
+                    screen.toggle(DEVELOPER_MODE, "Developer mode", *summary, *on)
+                }
             };
         }
-        page_controls(screen, page, pages).build()
+        page_controls(screen, page, pages)
+    }
+
+    /// Takes a tap on the developer mode switch. Turning it off is done on
+    /// the tap, as the sleep switch is. Turning it on asks first, because
+    /// it lets something other than the owner's hand work the reader.
+    fn tap_developer_mode(&mut self, context: &mut Context) {
+        let Some(on) = self.developer_mode else {
+            return;
+        };
+        if self.developer_step == DeveloperStep::Saving {
+            return;
+        }
+        if on {
+            self.keep_developer_mode(context, false);
+        } else {
+            self.developer_step = DeveloperStep::Asking;
+            self.show(context);
+        }
+    }
+
+    /// Answers the question about turning developer mode on. Only its own
+    /// yes turns the mode on. Cancel and the way back put the question away
+    /// and leave the switch off, and nothing else is heard while it is up.
+    fn answer_developer_question(&mut self, context: &mut Context, action: ActionId) {
+        if action == action_id(CONFIRM_DEVELOPER) {
+            self.keep_developer_mode(context, true);
+        } else if action == action_id(CANCEL_DEVELOPER) || action == ActionId::BACK {
+            self.developer_step = DeveloperStep::Settled;
+            self.show(context);
+        }
+    }
+
+    /// Moves the developer mode switch and keeps the new choice. The switch
+    /// goes back if the save is refused.
+    fn keep_developer_mode(&mut self, context: &mut Context, on: bool) {
+        self.developer_mode = Some(on);
+        self.developer_step = DeveloperStep::Saving;
+        context
+            .store()
+            .save(DEVELOPER_MODE, if on { "on" } else { "off" });
+        self.show(context);
     }
 
     fn refresh(context: &mut Context) {
@@ -3146,6 +3290,10 @@ impl KoboApp for Settings {
             self.password_action(context, action);
             return;
         }
+        if self.view == View::About && self.developer_step == DeveloperStep::Asking {
+            self.answer_developer_question(context, action);
+            return;
+        }
         if self.update_channel_action(context, action) {
             return;
         }
@@ -3169,6 +3317,7 @@ impl KoboApp for Settings {
             self.view = View::Wifi;
             self.wifi_back = View::Home;
             context.device().read_wifi();
+            context.store().load(PRINTER);
             self.show(context);
         } else if action == action_id(BATTERY) {
             self.view = View::Battery;
@@ -3205,6 +3354,7 @@ impl KoboApp for Settings {
             self.view = View::About;
             self.about_page = 0;
             context.device().read_identity();
+            context.store().load(DEVELOPER_MODE);
             self.show(context);
         } else if action == action_id(UPDATE) {
             self.view = View::Update;
@@ -3218,6 +3368,7 @@ impl KoboApp for Settings {
             self.view = View::Wifi;
             self.wifi_back = View::Update;
             context.device().read_wifi();
+            context.store().load(PRINTER);
             self.show(context);
         } else if action == action_id(CHECK) {
             self.check_for_update(context);
@@ -3230,6 +3381,10 @@ impl KoboApp for Settings {
             self.flip_auto_update(context, AUTO_APPS);
         } else if action == action_id(SLEEP_IN_PLACE) && self.view == View::Battery {
             self.flip_sleep_in_place(context);
+        } else if action == action_id(DEVELOPER_MODE) && self.view == View::About {
+            self.tap_developer_mode(context);
+        } else if action == action_id(PRINTER) && self.view == View::Wifi {
+            self.flip_printer(context);
         } else if let Some(minutes) = SLEEP_AFTER_CHOICES
             .iter()
             .find(|(name, _, _)| action == action_id(name))
@@ -3486,6 +3641,25 @@ impl KoboApp for Settings {
             return;
         }
         match (key, result) {
+            (PRINTER, result) => {
+                // Off unless the kept word is the one the runtime takes for
+                // on. A read that was refused draws no switch: the runtime
+                // reads the same file, and a switch here that could not say
+                // what it reads would be a guess.
+                self.printer = match result {
+                    StoreResult::Loaded { value, .. } => Some(
+                        value.is_some_and(|word| String::from_utf8_lossy(&word).trim() == "on"),
+                    ),
+                    _ => None,
+                };
+                if self.printer_save == SleepSave::Refused {
+                    self.printer_save = SleepSave::Settled;
+                }
+                if self.view == View::Wifi {
+                    self.show(context);
+                }
+                return;
+            }
             (APPEARANCE, result) => {
                 // A refused read, nothing kept, and a word nobody offered
                 // are all a reader that is light, as the runtime reads them.
@@ -3519,6 +3693,20 @@ impl KoboApp for Settings {
                     self.sleep_after_save = SleepSave::Settled;
                 }
                 if self.sleep_in_place.is_some() {
+                    self.show(context);
+                }
+                return;
+            }
+            // Only the word the runtime takes for on is on, and a choice
+            // that could not be read draws no switch, so the switch never
+            // says anything the reader would not do.
+            (DEVELOPER_MODE, StoreResult::Loaded { value, .. }) => {
+                self.developer_mode =
+                    Some(value.is_some_and(|kept| String::from_utf8_lossy(&kept).trim() == "on"));
+                if self.developer_step == DeveloperStep::Refused {
+                    self.developer_step = DeveloperStep::Settled;
+                }
+                if self.view == View::About {
                     self.show(context);
                 }
                 return;
@@ -3583,6 +3771,26 @@ impl KoboApp for Settings {
             } else {
                 self.sleep_after = self.sleep_after_kept;
                 self.sleep_after_save = SleepSave::Refused;
+            }
+            self.show(context);
+            return;
+        }
+        if key == DEVELOPER_MODE {
+            if matches!(result, StoreResult::Saved { .. }) {
+                self.developer_step = DeveloperStep::Settled;
+            } else {
+                self.developer_mode = self.developer_mode.map(|on| !on);
+                self.developer_step = DeveloperStep::Refused;
+            }
+            self.show(context);
+            return;
+        }
+        if key == PRINTER {
+            if matches!(result, StoreResult::Saved { .. }) {
+                self.printer_save = SleepSave::Settled;
+            } else {
+                self.printer = self.printer.map(|on| !on);
+                self.printer_save = SleepSave::Refused;
             }
             self.show(context);
             return;
@@ -5723,17 +5931,25 @@ mod tests {
             });
             runner.app_mut().address = Some("192.168.1.23".to_owned());
             runner.action(action_id(super::ABOUT));
+            // On, which is the longer of the switch's two summaries.
+            runner.app_mut().developer_mode = Some(true);
             let pages = runner.app().about_pages(&runner.context()).len();
             if metrics.text_scale.larger().is_some() && metrics.height > metrics.width {
                 assert_eq!(pages, 1, "About is one page where it fits");
             }
             let mut seen = String::new();
             let mut rescans = 0;
+            let mut switches = 0;
             for page in 0..pages {
                 let screen = runner.app().about_for(&runner.context());
                 fits(&screen, metrics, &format!("About page {page}"));
                 let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
                 rescans += usize::from(layout.rect_of_action(action_id(RESCAN)).is_some());
+                switches += usize::from(
+                    layout
+                        .rect_of_action(action_id(super::DEVELOPER_MODE))
+                        .is_some(),
+                );
                 seen.push_str(&facts_of(&screen));
                 seen.push_str(&text_of(&screen));
                 if page + 1 < pages {
@@ -5742,6 +5958,10 @@ mod tests {
                 }
             }
             assert_eq!(rescans, 0, "{metrics:?}: no refresh mark on About");
+            assert_eq!(
+                switches, 1,
+                "{metrics:?}: the developer mode switch is on one page, whole"
+            );
             for fact in [
                 "Kobo Clara BW",
                 "0.3.0",
@@ -5757,6 +5977,315 @@ mod tests {
             runner.action(kobo_sdk::ActionId::BACK);
             runner.action(action_id(super::ABOUT));
             assert_eq!(runner.app().about_page, 0, "About opens on its first page");
+        }
+    }
+
+    /// About with the reader known and the developer mode choice read as
+    /// `kept`, the way opening the page leaves it.
+    fn about_with_developer_mode(kept: Option<&str>) -> (Settings, kobo_sdk::Context) {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings {
+            identity: Some(DeviceIdentity {
+                profile_id: "CLARA_BW_391".to_owned(),
+                model: "Kobo Clara BW".to_owned(),
+                device_code: 391,
+                firmware: "4.41.23145".to_owned(),
+                kernel: "5.10.117".to_owned(),
+                runtime_version: "0.3.0".to_owned(),
+                panel_width: 1072,
+                panel_height: 1448,
+            }),
+            ..Settings::default()
+        };
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::ABOUT));
+        let loads = context
+            .take_commands()
+            .into_iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Load { key })
+                        if key == super::DEVELOPER_MODE
+                )
+            })
+            .count();
+        assert_eq!(loads, 1, "opening About reads the kept choice once");
+        settings.on_load(
+            &mut context,
+            super::DEVELOPER_MODE,
+            kobo_sdk::StoreResult::Loaded {
+                key: super::DEVELOPER_MODE.to_owned(),
+                value: kept.map(|word| word.as_bytes().to_vec()),
+            },
+        );
+        let _ = context.take_commands();
+        (settings, context)
+    }
+
+    /// The developer mode switch as a screen draws it: its label, its
+    /// summary and whether it is on.
+    fn developer_switch(screen: &kobo_sdk::Screen) -> Option<(String, String, bool)> {
+        screen.nodes.iter().find_map(|node| match node {
+            Node::Toggle {
+                action,
+                label,
+                summary,
+                on,
+                ..
+            } if *action == action_id(super::DEVELOPER_MODE) => {
+                Some((label.clone(), summary.clone(), *on))
+            }
+            _ => None,
+        })
+    }
+
+    /// The question turning developer mode on asks, as its title and
+    /// everything written in it, or `None` when it is not up.
+    fn developer_question(screen: &kobo_sdk::Screen) -> Option<(String, String)> {
+        let overlay = screen.overlay.as_ref()?;
+        let words = overlay
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some((overlay.title.clone(), words))
+    }
+
+    fn developer_saved() -> kobo_sdk::StoreResult {
+        kobo_sdk::StoreResult::Saved {
+            key: super::DEVELOPER_MODE.to_owned(),
+        }
+    }
+
+    #[test]
+    fn developer_mode_is_off_until_the_kept_choice_says_on_and_is_not_drawn_before_it_is_read() {
+        use kobo_sdk::KoboApp;
+        let mut unread = Settings {
+            identity: about_with_developer_mode(None).0.identity,
+            view: View::About,
+            ..Settings::default()
+        };
+        let mut context = kobo_sdk::Context::default();
+        assert_eq!(developer_switch(&unread.about()), None);
+        // A tap that reached a switch not yet drawn asks nothing and keeps
+        // nothing.
+        unread.on_action(&mut context, action_id(super::DEVELOPER_MODE));
+        assert_eq!(developer_question(&unread.about()), None);
+        assert!(saved(&mut context).is_empty());
+        // Nor does a choice that could not be read draw one.
+        unread.on_load(
+            &mut context,
+            super::DEVELOPER_MODE,
+            kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
+        );
+        assert_eq!(developer_switch(&unread.about()), None);
+
+        for (kept, on) in [
+            (None, false),
+            (Some("off"), false),
+            (Some(""), false),
+            (Some("ON"), false),
+            (Some("yes"), false),
+            (Some("on"), true),
+            (Some("on\n"), true),
+        ] {
+            let (settings, _context) = about_with_developer_mode(kept);
+            let summary = if on {
+                "On. A computer signed in over SSH can tap and read this screen."
+            } else {
+                "Lets a computer drive this reader over SSH."
+            };
+            assert_eq!(
+                developer_switch(&settings.about()),
+                Some(("Developer mode".to_owned(), summary.to_owned(), on)),
+                "{kept:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_developer_mode_switch_is_the_last_thing_on_about() {
+        let (settings, _context) = about_with_developer_mode(None);
+        let screen = settings.about();
+        assert!(matches!(
+            screen.nodes.last(),
+            Some(Node::Toggle { action, .. }) if *action == action_id(super::DEVELOPER_MODE)
+        ));
+        assert!(screen.validate(&CLARA_BW_METRICS).is_empty());
+    }
+
+    #[test]
+    fn turning_developer_mode_on_asks_first_and_keeps_nothing_until_the_owner_says_yes() {
+        use kobo_sdk::KoboApp;
+        let (mut settings, mut context) = about_with_developer_mode(None);
+        assert_eq!(developer_question(&settings.about()), None);
+        settings.on_action(&mut context, action_id(super::DEVELOPER_MODE));
+        assert!(
+            saved(&mut context).is_empty(),
+            "the tap alone kept a choice"
+        );
+        let asked = settings.about();
+        assert_eq!(
+            developer_question(&asked),
+            Some((
+                "Turn on developer mode?".to_owned(),
+                "A computer signed in to this reader over SSH will be able to tap, type and read what is on the screen.".to_owned()
+            ))
+        );
+        // The switch under the question has not moved.
+        assert_eq!(developer_switch(&asked).map(|switch| switch.2), Some(false));
+        // Its two answers, the way out first, as every question sets them.
+        let answers = asked
+            .overlay
+            .iter()
+            .flat_map(|overlay| &overlay.nodes)
+            .flat_map(|node| match node {
+                Node::Band { slots, .. } => slots.iter().flat_map(|slot| &slot.nodes).collect(),
+                other => vec![other],
+            })
+            .filter_map(|node| match node {
+                Node::Button { action, label, .. } => Some((*action, label.as_str())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            answers,
+            [
+                (action_id(super::CANCEL_DEVELOPER), "Cancel"),
+                (action_id(super::CONFIRM_DEVELOPER), "Turn on"),
+            ]
+        );
+
+        settings.on_action(&mut context, action_id(super::CONFIRM_DEVELOPER));
+        assert_eq!(
+            saved(&mut context),
+            [("developer-mode".to_owned(), "on".to_owned())]
+        );
+        settings.on_save(&mut context, super::DEVELOPER_MODE, developer_saved());
+        let on = settings.about();
+        assert_eq!(developer_question(&on), None);
+        assert_eq!(
+            developer_switch(&on).map(|switch| (switch.1, switch.2)),
+            Some((
+                "On. A computer signed in over SSH can tap and read this screen.".to_owned(),
+                true
+            ))
+        );
+    }
+
+    #[test]
+    fn cancel_and_the_way_back_put_the_developer_question_away_and_leave_the_mode_off() {
+        use kobo_sdk::KoboApp;
+        for way_out in [action_id(super::CANCEL_DEVELOPER), kobo_sdk::ActionId::BACK] {
+            let (mut settings, mut context) = about_with_developer_mode(Some("off"));
+            settings.on_action(&mut context, action_id(super::DEVELOPER_MODE));
+            assert!(developer_question(&settings.about()).is_some());
+            // Nothing else is heard while the question is up: not a second
+            // tap on the switch under it, and not a turn of the page.
+            settings.on_action(&mut context, action_id(super::DEVELOPER_MODE));
+            settings.on_action(&mut context, action_id(MORE));
+            assert!(developer_question(&settings.about()).is_some());
+            settings.on_action(&mut context, way_out);
+            assert_eq!(settings.view, View::About, "the owner is still on About");
+            assert_eq!(developer_question(&settings.about()), None);
+            assert_eq!(
+                developer_switch(&settings.about()).map(|switch| switch.2),
+                Some(false)
+            );
+            assert!(saved(&mut context).is_empty(), "something was kept");
+        }
+    }
+
+    #[test]
+    fn turning_developer_mode_off_asks_nothing_and_is_kept_on_the_tap() {
+        use kobo_sdk::KoboApp;
+        let (mut settings, mut context) = about_with_developer_mode(Some("on"));
+        settings.on_action(&mut context, action_id(super::DEVELOPER_MODE));
+        assert_eq!(developer_question(&settings.about()), None);
+        assert_eq!(
+            saved(&mut context),
+            [("developer-mode".to_owned(), "off".to_owned())]
+        );
+        // A second tap waits for the first one's save, so a refusal can
+        // only ever undo one tap.
+        settings.on_action(&mut context, action_id(super::DEVELOPER_MODE));
+        assert_eq!(developer_question(&settings.about()), None);
+        assert!(saved(&mut context).is_empty());
+        settings.on_save(&mut context, super::DEVELOPER_MODE, developer_saved());
+        assert_eq!(
+            developer_switch(&settings.about()).map(|switch| (switch.1, switch.2)),
+            Some((
+                "Lets a computer drive this reader over SSH.".to_owned(),
+                false
+            ))
+        );
+    }
+
+    #[test]
+    fn a_developer_mode_save_that_is_refused_puts_the_switch_back_and_says_so() {
+        use kobo_sdk::KoboApp;
+        let refused = || kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable);
+        let (mut settings, mut context) = about_with_developer_mode(None);
+        settings.on_action(&mut context, action_id(super::DEVELOPER_MODE));
+        settings.on_action(&mut context, action_id(super::CONFIRM_DEVELOPER));
+        settings.on_save(&mut context, super::DEVELOPER_MODE, refused());
+        assert_eq!(
+            developer_switch(&settings.about()).map(|switch| (switch.1, switch.2)),
+            Some(("Could not be saved".to_owned(), false))
+        );
+        // And the other way: a reader that could not be turned off still
+        // shows on, because on is what it is.
+        let (mut settings, mut context) = about_with_developer_mode(Some("on"));
+        settings.on_action(&mut context, action_id(super::DEVELOPER_MODE));
+        settings.on_save(&mut context, super::DEVELOPER_MODE, refused());
+        assert_eq!(
+            developer_switch(&settings.about()).map(|switch| (switch.1, switch.2)),
+            Some(("Could not be saved".to_owned(), true))
+        );
+        // Reading the choice again clears the complaint.
+        settings.on_load(
+            &mut context,
+            super::DEVELOPER_MODE,
+            kobo_sdk::StoreResult::Loaded {
+                key: super::DEVELOPER_MODE.to_owned(),
+                value: Some(b"on".to_vec()),
+            },
+        );
+        assert_eq!(
+            developer_switch(&settings.about()).map(|switch| switch.1),
+            Some("On. A computer signed in over SSH can tap and read this screen.".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_developer_question_fits_the_panel_at_every_size_held_either_way() {
+        for metrics in every_size_and_pose() {
+            let mut runner = kobo_sdk::AppRunner::with_metrics(Settings::default(), metrics);
+            runner.start();
+            runner.app_mut().identity = about_with_developer_mode(None).0.identity;
+            runner.action(action_id(super::ABOUT));
+            runner.app_mut().developer_mode = Some(false);
+            // Asked from whichever page the switch landed on.
+            let pages = runner.app().about_pages(&runner.context()).len();
+            for _ in 1..pages {
+                runner.action(action_id(MORE));
+            }
+            runner.action(action_id(super::DEVELOPER_MODE));
+            let screen = runner.app().about_for(&runner.context());
+            assert!(developer_question(&screen).is_some(), "{metrics:?}");
+            fits(&screen, metrics, "The developer mode question");
+            let layout = screen.layout_with(&metrics, &Chrome::measuring(true));
+            for answer in [super::CONFIRM_DEVELOPER, super::CANCEL_DEVELOPER] {
+                assert!(
+                    layout.rect_of_action(action_id(answer)).is_some(),
+                    "{metrics:?}: {answer} cannot be reached"
+                );
+            }
         }
     }
 
@@ -8594,6 +9123,154 @@ mod tests {
             sleep_after_filled(&settings.battery()).as_deref(),
             Some("15 min")
         );
+    }
+
+    /// The printer switch's label, line and position, or nothing where the
+    /// page draws no switch.
+    fn printer_switch(screen: &kobo_sdk::Screen) -> Option<(String, String, bool)> {
+        screen.nodes.iter().find_map(|node| match node {
+            Node::Toggle {
+                action,
+                label,
+                summary,
+                on,
+                ..
+            } if *action == action_id(super::PRINTER) => {
+                Some((label.clone(), summary.clone(), *on))
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_printer_switch_is_off_until_turned_on_and_is_kept_where_the_runtime_reads_it() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::WIFI));
+        // Asked for as the page opens, and no switch until it is answered.
+        assert!(context.take_commands().iter().any(|command| matches!(
+            command,
+            kobo_sdk::Command::Store(kobo_sdk::StoreRequest::Load { key }) if key == "printer"
+        )));
+        assert_eq!(printer_switch(&settings.wifi()), None);
+
+        load_sleep(&mut settings, &mut context, super::PRINTER, None);
+        assert_eq!(
+            printer_switch(&settings.wifi()),
+            Some((
+                "Print to Kobo".to_owned(),
+                "Shows this Kobo as a printer on your Wi-Fi. Pages arrive in Books.".to_owned(),
+                false
+            ))
+        );
+        let _ = context.take_commands();
+
+        settings.on_action(&mut context, action_id(super::PRINTER));
+        assert_eq!(
+            saved(&mut context),
+            [("printer".to_owned(), "on".to_owned())]
+        );
+        assert_eq!(
+            printer_switch(&settings.wifi()).map(|switch| switch.2),
+            Some(true)
+        );
+        // A second tap before the save is answered waits for it.
+        settings.on_action(&mut context, action_id(super::PRINTER));
+        assert!(saved(&mut context).is_empty());
+        settings.on_save(
+            &mut context,
+            super::PRINTER,
+            kobo_sdk::StoreResult::Saved {
+                key: super::PRINTER.to_owned(),
+            },
+        );
+
+        settings.on_action(&mut context, action_id(super::PRINTER));
+        assert_eq!(
+            saved(&mut context),
+            [("printer".to_owned(), "off".to_owned())]
+        );
+        assert_eq!(
+            printer_switch(&settings.wifi()).map(|switch| switch.2),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn the_printer_switch_reads_what_is_kept_the_way_the_runtime_does() {
+        for (kept, on) in [
+            (Some("on"), true),
+            (Some("on\n"), true),
+            (Some("off"), false),
+            (Some("ON"), false),
+            (Some(""), false),
+            (None, false),
+        ] {
+            let mut settings = Settings::default();
+            let mut context = kobo_sdk::Context::default();
+            load_sleep(&mut settings, &mut context, super::PRINTER, kept);
+            assert_eq!(
+                printer_switch(&settings.wifi()).map(|switch| switch.2),
+                Some(on),
+                "{kept:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_printer_choice_that_cannot_be_saved_goes_back_and_says_so() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        settings.on_action(&mut context, action_id(super::WIFI));
+        load_sleep(&mut settings, &mut context, super::PRINTER, Some("off"));
+        settings.on_action(&mut context, action_id(super::PRINTER));
+        settings.on_save(
+            &mut context,
+            super::PRINTER,
+            kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
+        );
+        assert_eq!(
+            printer_switch(&settings.wifi()),
+            Some((
+                "Print to Kobo".to_owned(),
+                "Could not be saved".to_owned(),
+                false
+            ))
+        );
+        // And a choice that cannot be read draws no switch at all.
+        settings.on_load(
+            &mut context,
+            super::PRINTER,
+            kobo_sdk::StoreResult::Denied(kobo_sdk::StoreError::Unwritable),
+        );
+        assert_eq!(printer_switch(&settings.wifi()), None);
+    }
+
+    #[test]
+    fn the_printer_switch_is_only_on_the_wi_fi_page_and_fits_it_on_every_panel() {
+        use kobo_sdk::KoboApp;
+        let mut settings = Settings::default();
+        let mut context = kobo_sdk::Context::default();
+        load_sleep(&mut settings, &mut context, super::PRINTER, Some("on"));
+        // A tap on its action from anywhere else turns nothing.
+        settings.on_action(&mut context, action_id(super::PRINTER));
+        assert!(saved(&mut context).is_empty());
+        assert_eq!(printer_switch(&settings.home()), None);
+
+        settings.on_action(&mut context, action_id(super::WIFI));
+        for metrics in this_panel_at_every_size() {
+            let screen = settings.wifi();
+            assert!(printer_switch(&screen).is_some());
+            assert!(
+                !screen
+                    .diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
+                    .has_errors(),
+                "the Wi-Fi page with the printer switch does not fit {metrics:?}: {:?}",
+                screen.diagnostics(&metrics, &kobo_sdk::Chrome::measuring(true))
+            );
+        }
     }
 
     #[test]

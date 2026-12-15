@@ -1842,6 +1842,39 @@ fn dev_session_parsing_is_exact_and_host_checked() {
 }
 
 #[test]
+fn dev_help_explains_the_verbs_that_drive_a_reader_wherever_it_is_asked_for() {
+    for line in [
+        &["dev", "--help"][..],
+        &["dev", "tap", "--help"][..],
+        &["dev", "-h"][..],
+        &["sim", "--help"][..],
+    ] {
+        let line: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        let help = super::unanswered_help(&line).expect("dev answers --help from its usage");
+        assert_eq!(help, super::developer::USAGE, "{line:?}");
+    }
+    let asked = |line: &[&str]| {
+        let line: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+        super::help_asked_for(&line)
+    };
+    assert_eq!(
+        asked(&["help", "dev"]).as_deref(),
+        Some(super::developer::USAGE)
+    );
+    // Help alone, or about nothing this runs, is still the whole list, and
+    // a line that asks for no help is run.
+    assert_eq!(asked(&["help"]), None);
+    assert_eq!(asked(&["help", "help"]), None);
+    assert_eq!(asked(&["help", "nothing-by-this-name"]), None);
+    assert_eq!(asked(&["dev", "tap", "536,724"]), None);
+    assert_eq!(super::reference_usage("dev"), super::developer::USAGE);
+    // And the list of every command says the verbs exist.
+    assert!(super::COMMAND_REFERENCE
+        .contains("dev tap X,Y | swipe X1,Y1 X2,Y2 | key KEY... | screen | awake SECONDS"));
+    assert!(super::COMMAND_REFERENCE.contains("Drive a reader that has developer mode on"));
+}
+
+#[test]
 fn session_help_lists_and_explains_the_wifi_and_sleep_settings() {
     let help = super::unanswered_help(&["session".to_owned(), "--help".to_owned()])
         .expect("session answers --help from its own usage");
