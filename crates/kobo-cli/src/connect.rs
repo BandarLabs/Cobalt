@@ -232,6 +232,12 @@ fn answers(address: Ipv4Addr, timeout: Duration) -> bool {
 #[must_use]
 pub fn knock(host: &str, timeout: Duration) -> bool {
     use std::net::ToSocketAddrs as _;
+    // A reader on the cable has no port to knock on. Being plugged in is
+    // the same answer, and costs less.
+    if crate::cable::is_host(host) {
+        return crate::cable::serial_of(host)
+            .is_some_and(|serial| crate::cable::line_of(&serial).is_some());
+    }
     let Ok(mut addresses) = (host, SSH_PORT).to_socket_addrs() else {
         return false;
     };
@@ -251,6 +257,38 @@ pub fn knock(host: &str, timeout: Duration) -> bool {
             Err(_) => false,
         }
     })
+}
+
+/// Which of `hosts` accept a connection on [`SSH_PORT`] at the first asking,
+/// all asked at once and none asked twice.
+///
+/// For a caller with somewhere else to go. [`knock`] looks a second time at
+/// silence, because for most callers a dozing radio is still the only way
+/// to the reader and is worth three seconds. With a cable in, it is not.
+#[must_use]
+pub fn answering_at_once(hosts: &[String], timeout: Duration) -> Vec<String> {
+    use std::net::ToSocketAddrs as _;
+    let workers: Vec<_> = hosts
+        .iter()
+        .cloned()
+        .map(|host| {
+            thread::spawn(move || {
+                let open =
+                    (host.as_str(), SSH_PORT)
+                        .to_socket_addrs()
+                        .is_ok_and(|mut addresses| {
+                            addresses.any(|address| {
+                                TcpStream::connect_timeout(&address, timeout).is_ok()
+                            })
+                        });
+                open.then_some(host)
+            })
+        })
+        .collect();
+    workers
+        .into_iter()
+        .filter_map(|worker| worker.join().ok().flatten())
+        .collect()
 }
 
 /// One connection attempt on [`SSH_PORT`], dropped as soon as it completes.

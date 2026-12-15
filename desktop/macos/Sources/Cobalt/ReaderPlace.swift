@@ -123,14 +123,16 @@ private struct NoReader: View {
     @ViewBuilder
     private var absent: some View {
         let near = onWifi
-        let title = near.map { "\($0) is on Wi-Fi." } ?? "No reader is connected."
-        let message = near == nil
-            ? "Plug in your Kobo with a cable that carries data and tap Connect on its screen."
-            : "Send and Cobalt updates reach it over Wi-Fi. Only a first install of Cobalt needs a cable that carries data."
+        let title = near.map { $0.cable ? "\($0.name) is on the cable." : "\($0.name) is on Wi-Fi." } ?? "No reader is connected."
+        let message = switch near?.cable {
+        case nil: "Plug in your Kobo with a cable that carries data and tap Connect on its screen."
+        case true?: "Send and apps reach it over the cable while it is plugged in."
+        case false?: "Send and Cobalt updates reach it over Wi-Fi. Only a first install of Cobalt needs a cable that carries data."
+        }
         if store.saved.isEmpty {
             Centred {
                 Masthead(title, message: message) {
-                    shell(near: near)
+                    shell(near: near?.name)
                 }
                 if !store.reader.notice.isEmpty {
                     Notice(store.reader.notice, kind: .done)
@@ -141,7 +143,7 @@ private struct NoReader: View {
         } else {
             Page {
                 Masthead(title, message: message) {
-                    shell(near: near)
+                    shell(near: near?.name)
                 }
                 .padding(.top, 28)
                 .padding(.bottom, 4)
@@ -174,12 +176,13 @@ private struct NoReader: View {
         }
     }
 
-    /// The first saved reader found on Wi-Fi, by name.
-    private var onWifi: String? {
-        store.saved.first { link in
-            if case .at = store.reader.onWifi[link.name] { return true }
-            return false
-        }?.name
+    /// The first saved reader that answered, by name, and whether it
+    /// answered down its cable.
+    private var onWifi: (name: String, cable: Bool)? {
+        for link in store.saved {
+            if case .at(_, _, let cable) = store.reader.onWifi[link.name] { return (link.name, cable) }
+        }
+        return nil
     }
 }
 
@@ -252,7 +255,7 @@ private struct OneReader: View {
                     }
                 }
                 if reader.cobalt != nil, !store.dictionary.unknownToServer {
-                    DictionariesSection(reader: reader)
+                    DictionariesSection(target: .cable(reader))
                 }
                 SavedReaders()
             }
@@ -489,7 +492,7 @@ struct SavedReaders: View {
     /// A reader plugged in is described by its cable, and its reading from
     /// Wi-Fi is not shown, because it is from before the cable.
     private func battery(of link: SavedLink) -> Battery? {
-        guard link.volume == nil, case .at(_, let battery) = store.reader.onWifi[link.name] else { return nil }
+        guard link.volume == nil, case .at(_, let battery, _) = store.reader.onWifi[link.name] else { return nil }
         return battery
     }
 
@@ -497,7 +500,8 @@ struct SavedReaders: View {
         if link.volume != nil { return "Connected" }
         switch store.reader.onWifi[link.name] {
         case .looking: return "Scanning Wi-Fi…"
-        case .at(let address, _): return "On Wi-Fi at \(address)"
+        case .at(_, _, true): return "On the cable"
+        case .at(let address, _, false): return "On Wi-Fi at \(address)"
         case .missing: return "Not found on this Wi-Fi"
         case nil: return nil
         }

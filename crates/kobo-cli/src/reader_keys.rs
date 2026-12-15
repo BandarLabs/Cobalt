@@ -324,6 +324,14 @@ pub fn pin_in(config: &Path, serial: &str, key: Option<&str>) -> Result<bool, St
     Ok(replaced)
 }
 
+/// The key kept for the reader with `serial`, when one is.
+#[must_use]
+pub fn kept(serial: &str) -> Option<String> {
+    Keys::load(&path_in(&crate::clip_delivery::config_root()))
+        .of(serial)
+        .map(str::to_owned)
+}
+
 /// Forgets the key of a reader that is no longer saved.
 pub fn unpin_in(config: &Path, serial: &str) {
     let path = path_in(config);
@@ -338,6 +346,13 @@ pub fn unpin_in(config: &Path, serial: &str) {
 /// must be: proven at it in this process, or else the saved reader with a
 /// kept key that answered there most recently.
 fn expected_at(config: &Path, host: &str, keys: &Keys) -> Option<String> {
+    // A cable host is spelt for one saved reader, and the line it leads to
+    // is found by that reader's serial, so there is no lease here that could
+    // have changed hands.
+    if crate::cable::is_host(host) {
+        let store = crate::readers::Store::load(&config.join("readers")).unwrap_or_default();
+        return crate::cable::serial_in(&store, host);
+    }
     let proven = PROVEN.lock().ok().and_then(|proven| {
         proven
             .iter()
@@ -363,6 +378,35 @@ fn expected_at(config: &Path, host: &str, keys: &Keys) -> Option<String> {
         .map(|(_, serial)| serial)
 }
 
+/// The serial of the saved reader a connection to `host` is held to, when
+/// there is one and its key is kept: the reader [`options_for`] names.
+#[must_use]
+pub fn pinned_at(host: &str) -> Option<String> {
+    pinned_in(&crate::clip_delivery::config_root(), host)
+}
+
+/// [`pinned_at`] against the companion folder `config`.
+#[must_use]
+pub fn pinned_in(config: &Path, host: &str) -> Option<String> {
+    pinned_key_in(config, host).map(|(serial, _)| serial)
+}
+
+/// [`pinned_at`] with the key kept for that reader, for something that has
+/// to change when the key does.
+#[must_use]
+pub fn pinned_key_at(host: &str) -> Option<(String, String)> {
+    pinned_key_in(&crate::clip_delivery::config_root(), host)
+}
+
+/// [`pinned_key_at`] against the companion folder `config`.
+#[must_use]
+pub fn pinned_key_in(config: &Path, host: &str) -> Option<(String, String)> {
+    let keys = Keys::load(&path_in(config));
+    let serial = expected_at(config, host, &keys)?;
+    let key = keys.of(&serial)?.to_owned();
+    Some((serial, key))
+}
+
 /// The ssh options that hold a connection to `host` to its saved reader's
 /// key, or `None` when no saved reader is known to be there.
 ///
@@ -378,9 +422,7 @@ pub fn options_for(host: &str) -> Option<Vec<String>> {
 #[must_use]
 pub fn options_in(config: &Path, host: &str) -> Option<Vec<String>> {
     let path = path_in(config);
-    let keys = Keys::load(&path);
-    let serial = expected_at(config, host, &keys)?;
-    keys.of(&serial)?;
+    let serial = pinned_in(config, host)?;
     Some(vec![
         "-o".to_owned(),
         format!("UserKnownHostsFile={}", option_path(&path)),
