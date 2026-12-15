@@ -100,10 +100,22 @@ const SKIPPED: &[&str] = &[
 /// Windows hides. It is also a `.txt` at the top of the first root, so every
 /// owner's shelf carried a document called "kobod" that opened as a page of
 /// touch coordinates. The script cannot move it: readers in the field refuse
-/// an update whose script differs from the one they hold. So the walk leaves
-/// it out, by this name and only at the top of a root, where the script
-/// writes it. A file an owner named the same and filed in a folder is theirs.
+/// an update whose script differs from the one they hold. So the listing
+/// leaves it out, by this name and only at the top of the card, where the
+/// script writes it. A file an owner named the same and filed in a folder,
+/// or kept on a memory card or in a synced folder, is theirs.
 const RUNTIME_LOG: &str = "kobod.txt";
+
+/// Whether `path` is the runtime's own log, given the first of the roots
+/// listed, which is the card's top.
+///
+/// Both ways a title reaches the shelf ask this: the walk of the card, and
+/// the stock reader's library, which lists the same file once its own scan
+/// has seen it. Asked in only one of them, the other put it back.
+fn is_runtime_log(path: &Path, card: &Path) -> bool {
+    path.parent() == Some(card)
+        && path.file_name().and_then(|name| name.to_str()) == Some(RUNTIME_LOG)
+}
 
 /// How deep below a root the walk will go.
 pub const MAX_DEPTH: usize = 6;
@@ -510,7 +522,7 @@ fn walk(
             }
             continue;
         }
-        if !kind.is_file() || hidden(name) || (depth == 0 && name == RUNTIME_LOG) {
+        if !kind.is_file() || hidden(name) || (root_index == 0 && is_runtime_log(&path, root)) {
             continue;
         }
         let named = Kind::from_name(name);
@@ -865,6 +877,11 @@ mod nickel {
             if named.as_deref().is_some_and(skipped_internal) {
                 continue;
             }
+            if let (Some(path), Some(card)) = (named.as_deref(), roots.first()) {
+                if super::is_runtime_log(path, card) {
+                    continue;
+                }
+            }
             let path = named.as_deref().filter(|path| path.is_file());
             if let Some(listed) = path.and_then(|path| already_listed(listing, path, roots)) {
                 // The walk named it after its file. The stock reader read the
@@ -1002,6 +1019,39 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("the scratch root");
         root
+    }
+
+    #[test]
+    fn the_stock_readers_library_does_not_put_the_runtimes_log_back_on_the_shelf() {
+        let card = scratch("runtime-log-stock");
+        fs::write(card.join("kobod.txt"), "touch up").unwrap();
+        fs::create_dir_all(card.join(".kobo")).unwrap();
+        let db = rusqlite::Connection::open(card.join(".kobo/KoboReader.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE content (ContentID TEXT, Title TEXT, MimeType TEXT,
+                IsDownloaded TEXT, ___FileSize INTEGER, ContentType TEXT);
+             INSERT INTO content VALUES ('file:///mnt/onboard/kobod.txt', 'kobod',
+                'text/plain', 'true', 8, '6');",
+        )
+        .unwrap();
+        drop(db);
+        let roots = [card.clone()];
+        assert!(list_in(&roots).entries.is_empty());
+        let got = super::list_with_stock_in(&roots);
+        let _ = fs::remove_dir_all(card);
+        assert!(got.entries.is_empty(), "{:?}", got.entries);
+    }
+
+    #[test]
+    fn a_file_of_the_same_name_in_another_root_is_the_owners_and_stays_a_book() {
+        let card = scratch("runtime-log-card");
+        let sync = scratch("runtime-log-books");
+        fs::write(card.join("kobod.txt"), "touch up").unwrap();
+        fs::write(sync.join("kobod.txt"), "my own notes").unwrap();
+        let got = list_in(&[card.clone(), sync.clone()]);
+        let _ = fs::remove_dir_all(card);
+        let _ = fs::remove_dir_all(sync);
+        assert!(got.entries.iter().any(|e| e.id == "1/kobod.txt"));
     }
 
     #[test]
