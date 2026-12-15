@@ -1930,14 +1930,21 @@ impl Browser {
         )
     }
 
-    fn start_screen() -> ScreenBuilder {
-        browser_chrome::toolbar(
-            ScreenBuilder::new("browser-start")
+    fn start_screen(metrics: &DisplayMetrics) -> ScreenBuilder {
+        let mut screen = ScreenBuilder::new("browser-start")
             .top_bar("Browse")
             .top_bar_glyph("browser-close", "Close browser", Glyph::Close)
             .field("address", "", "Search or enter address")
-            .heading("Search the web")
-            .secondary("Your bookmarks and recent pages, one tap away.")
+            .heading("Search the web");
+        // At the two largest text sizes the panel cannot hold the heading, the
+        // hint and the rows that lead anywhere, and one of them has to go. The
+        // hint goes: the field's own placeholder already says what to do, and
+        // the rows are the only way to the pages.
+        if metrics.text_scale.step() < kobo_ui::TextScale::Huge.step() {
+            screen = screen.secondary("Your bookmarks and recent pages, one tap away.");
+        }
+        browser_chrome::toolbar(
+            screen
             .divider()
             .rows([
                 ("bookmarks", "Bookmarks", "Saved for later", Glyph::Bookmark),
@@ -2087,7 +2094,7 @@ impl Browser {
                     )
                     .secondary("Search the web or enter a website address")
             }
-            (View::Start, _) => Self::start_screen(),
+            (View::Start, _) => Self::start_screen(metrics),
             (View::Loading(url), _) => ScreenBuilder::new("browser-loading")
                 .top_bar(url.host())
                 .field(
