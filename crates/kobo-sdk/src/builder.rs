@@ -31,6 +31,7 @@ impl ScreenBuilder {
             reading_font: None,
             accent: ScreenAccent::Inherit,
             actions: Vec::new(),
+            runs: std::collections::BTreeMap::new(),
             warnings: Vec::new(),
         }
     }
@@ -59,6 +60,30 @@ impl ScreenBuilder {
     }
 
     #[must_use]
+    /// A heading whose words are not all one style: a coloured title.
+    ///
+    /// The node stays a heading -- the level still decides the size, and
+    /// nothing that reads a heading had to learn about runs -- and the runs
+    /// are recorded against its id in the same call that adds it.
+    #[must_use]
+    pub fn coloured_heading_at_level(
+        mut self,
+        level: u8,
+        text: impl Into<String>,
+        spans: Vec<RichTextSpan>,
+    ) -> Self {
+        let id = self.next_id();
+        self.nodes.push(Node::Heading {
+            id,
+            text: text.into(),
+            level: level.max(1),
+        });
+        if !spans.is_empty() {
+            self.runs.insert(id, spans);
+        }
+        self
+    }
+
     pub fn text(mut self, text: impl Into<String>) -> Self {
         let id = self.next_id();
         self.nodes.push(Node::Text {
@@ -720,6 +745,31 @@ impl ScreenBuilder {
 
     /// A paragraph of a thread, saying what it is for.
     #[must_use]
+    /// A quote whose words are not all one style.
+    ///
+    /// Recorded against the quote's id in the same call that adds the node, so
+    /// the runs and the quote cannot be built apart.
+    #[must_use]
+    pub fn coloured_quote(
+        mut self,
+        depth: u8,
+        text: impl Into<String>,
+        spans: Vec<RichTextSpan>,
+    ) -> Self {
+        let id = self.next_id();
+        self.nodes.push(Node::Quote {
+            id,
+            depth: depth.min(MAX_QUOTE_DEPTH),
+            role: QuoteRole::Body,
+            text: text.into(),
+            fold: None,
+        });
+        if !spans.is_empty() {
+            self.runs.insert(id, spans);
+        }
+        self
+    }
+
     pub fn quote_as(self, depth: u8, role: QuoteRole, text: impl Into<String>) -> Self {
         self.quote_full(depth, role, text, None)
     }
@@ -3207,6 +3257,7 @@ impl ScreenBuilder {
             typography: kobo_ui::Typography::CURRENT,
             reading_font: self.reading_font,
             accent: self.accent,
+            runs: self.runs,
         }
     }
 

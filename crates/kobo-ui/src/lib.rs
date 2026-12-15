@@ -2112,6 +2112,16 @@ pub struct Screen {
     /// even when the application that drew it has stopped answering.
     pub auto_hide_top_bar: bool,
     pub nodes: Vec<Node>,
+    /// Authored runs for nodes that carry them beside their text rather than
+    /// inside it: a heading or a quote whose words are not all one style.
+    ///
+    /// The nodes keep their shape -- `Node::Heading` is still a level and a
+    /// string, `Node::Quote` is still a role and a string -- so nothing that
+    /// builds, matches or measures them had to learn about runs. A node whose
+    /// id is absent here renders exactly as it did before this map existed,
+    /// and the map is written by the same pass that writes the nodes, so a
+    /// node cannot exist with its runs recorded somewhere else.
+    pub runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
     /// Optional fixed bottom bar, pinned to the panel rather than the flow.
     pub nav_bar: Option<NavBar>,
     /// A single control pinned to the bottom band, in place of a bar.
@@ -2347,6 +2357,7 @@ impl Screen {
             top_bar: None,
             auto_hide_top_bar: false,
             nodes,
+            runs: BTreeMap::new(),
             nav_bar: None,
             bottom_action: None,
             page_turns: None,
@@ -2359,6 +2370,16 @@ impl Screen {
             overlay: None,
             accent: ScreenAccent::Plain,
         }
+    }
+
+    /// Carries the authored runs that belong to this screen's nodes.
+    ///
+    /// Called by whatever built the nodes, with the map from that same build,
+    /// so the two cannot drift apart. See [`Self::runs`].
+    #[must_use]
+    pub fn with_runs(mut self, runs: BTreeMap<NodeId, Vec<RichTextSpan>>) -> Self {
+        self.runs = runs;
+        self
     }
 
     /// Decides this screen's colour: an accent of its own, or none at all.
@@ -2563,6 +2584,7 @@ impl Screen {
         };
         let mut layout = Layout {
             prose_face: prose,
+            runs: self.runs.clone(),
             ..Layout::default()
         };
 
@@ -6240,6 +6262,10 @@ pub enum LayoutKind {
     /// A heading, carrying the level it sits at so it is drawn at the size it
     /// was measured at.
     Heading(u8),
+    /// A heading with authored runs: a coloured title, most often. The level
+    /// travels with the run so the heading is still set at the size it was
+    /// measured at, and the run keeps its own ink.
+    ColouredHeading(u8, TextPresentation),
     Text,
     RichText(TextPresentation),
     /// A paragraph's first letter set down into its opening lines, its
@@ -6273,6 +6299,10 @@ pub enum LayoutKind {
     /// paragraph is for, so the renderer can draw the gutter rules and pick a
     /// size without consulting the tree.
     Quote(u8, QuoteRole),
+    /// A quote with authored runs. The role travels with the run so the line
+    /// keeps the size and face its role gives it. These are laid over the
+    /// quote node, which keeps its depth rules and gives up its text.
+    ColouredQuoteText(QuoteRole, TextPresentation),
     Button(ActionId, ControlState, Emphasis),
     /// A checker stack on a backgammon point. `from_top` pins its base to the
     /// matching board edge so a five-checker point reads as one familiar pile.
@@ -6636,6 +6666,9 @@ pub struct LayoutNode {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Layout {
     pub nodes: Vec<LayoutNode>,
+    /// The screen's authored runs, by node id. Empty for a screen that
+    /// carries none, which is every screen built before the map existed.
+    pub runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
     /// The band between the bars, which is what the page-turn zones cover.
     pub content: Rect,
     /// Height consumed by flow nodes, including their internal spacing but
@@ -7963,6 +7996,57 @@ fn rich_text_spacing(presentation: ParagraphPresentation, prose: Face) -> (i32, 
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Lays a block's authored runs out as one node per styled run per line.
+///
+/// The block's own node keeps its geometry and gives up its text, which is
+/// what keeps a coloured heading the same height as a plain one and a
+/// coloured quote's depth rules where they were. `kind` names the variant the
+/// runs are drawn as, so a heading and a quote share this arithmetic without
+/// sharing a type.
+#[allow(clippy::too_many_arguments)]
+fn push_coloured_runs(
+    layout: &mut Layout,
+    id: NodeId,
+    text: &str,
+    runs: &[RichTextSpan],
+    x: i32,
+    y: i32,
+    width: i32,
+    size: FontSize,
+    face: Face,
+    kind: impl Fn(TextPresentation) -> LayoutKind,
+) {
+    let line = size.line_height_in(face).max(1);
+    for (index, (start, end)) in wrap_ranges(text, width, size, face).into_iter().enumerate() {
+        let line_y =
+            y.saturating_add(i32::try_from(index).unwrap_or(i32::MAX).saturating_mul(line));
+        let mut cursor = start;
+        while cursor < end {
+            if layout.nodes.len() >= MAX_LAYOUT_NODES {
+                return;
+            }
+            let (mut run_end, styled) = rich_run_at(cursor, end, runs);
+            if run_end <= cursor || run_end > end || !text.is_char_boundary(run_end) {
+                run_end = end;
+            }
+            let before = measure_text_in(&text[start..cursor], size, face).0;
+            let through = measure_text_in(&text[start..run_end], size, face).0;
+            layout.nodes.push(LayoutNode {
+                id,
+                rect: Rect {
+                    x: x.saturating_add(before),
+                    y: line_y,
+                    width: through.saturating_sub(before),
+                    height: line,
+                },
+                kind: kind(styled),
+                text_lines: vec![text[cursor..run_end].to_owned()],
+            });
+            cursor = run_end;
+        }
+    }
+}
+
 /// One table cell, drawn with its authored runs when it carries any.
 ///
 /// A cell with no runs is one node of plain text, which is what every table on
@@ -8131,6 +8215,7 @@ fn layout_node(
             let size = FontSize::for_heading_level(*level);
             let lines = wrap_text(text, width, size);
             let height = max(36, lines.len() as i32 * size.line_height());
+            let runs = layout.runs.get(id).cloned().unwrap_or_default();
             layout.nodes.push(LayoutNode {
                 id: *id,
                 rect: Rect {
@@ -8140,8 +8225,24 @@ fn layout_node(
                     height,
                 },
                 kind: LayoutKind::Heading(*level),
-                text_lines: lines,
+                // A heading with runs keeps its node for the space it takes
+                // and its level, and hands its words to the runs.
+                text_lines: if runs.is_empty() { lines } else { Vec::new() },
             });
+            if !runs.is_empty() {
+                push_coloured_runs(
+                    layout,
+                    *id,
+                    text,
+                    &runs,
+                    x,
+                    y,
+                    width,
+                    size,
+                    Face::Text,
+                    |style| LayoutKind::ColouredHeading(*level, style),
+                );
+            }
             y.saturating_add(height)
         }
         Node::Text { id, text, links } => {
@@ -8736,6 +8837,7 @@ fn layout_node(
                 QuoteRole::Byline => byline_height(measured, metrics),
                 QuoteRole::Command => command_height(measured, metrics),
             };
+            let runs = layout.runs.get(id).cloned().unwrap_or_default();
             layout.nodes.push(LayoutNode {
                 id: *id,
                 rect: Rect {
@@ -8751,8 +8853,28 @@ fn layout_node(
                     height,
                 },
                 kind: LayoutKind::Quote(depth, *role),
-                text_lines: lines,
+                // A quote with runs keeps its node for its depth rules and
+                // gives up its words, which the runs draw over it.
+                text_lines: if runs.is_empty() { lines } else { Vec::new() },
             });
+            if !runs.is_empty() {
+                let top = match role {
+                    QuoteRole::Byline => metrics.space(Space::Tight),
+                    QuoteRole::Body | QuoteRole::Command => 0,
+                };
+                push_coloured_runs(
+                    layout,
+                    *id,
+                    text,
+                    &runs,
+                    text_x.saturating_add(inset),
+                    y.saturating_add(top),
+                    text_width,
+                    size,
+                    face,
+                    |style| LayoutKind::ColouredQuoteText(*role, style),
+                );
+            }
             if let Some(fold) = fold {
                 // The whole strip, not just the mark. A ten-point plus sign is
                 // not something a finger can be asked to find on a panel this
@@ -19017,6 +19139,23 @@ fn paint_layout(
                 );
             }
 
+            LayoutKind::ColouredHeading(level, presentation) => {
+                if let Some(wash) = presentation.background {
+                    fill_colour_clipped(surface, node.rect, wash, clip);
+                }
+                for text in &node.text_lines {
+                    draw_rich_text(
+                        surface,
+                        text,
+                        node.rect,
+                        FontSize::for_heading_level(level),
+                        Face::Text,
+                        presentation,
+                        tone::INK,
+                        clip,
+                    );
+                }
+            }
             LayoutKind::Heading(level) => draw_lines(
                 surface,
                 &node.text_lines,
@@ -19026,6 +19165,23 @@ fn paint_layout(
                 tone::INK,
                 clip,
             ),
+            LayoutKind::ColouredQuoteText(role, presentation) => {
+                if let Some(wash) = presentation.background {
+                    fill_colour_clipped(surface, node.rect, wash, clip);
+                }
+                for text in &node.text_lines {
+                    draw_rich_text(
+                        surface,
+                        text,
+                        node.rect,
+                        role.size(),
+                        role.face(prose),
+                        presentation,
+                        role.tone(),
+                        clip,
+                    );
+                }
+            }
             LayoutKind::Quote(depth, role) => {
                 // One rule for every level, not one for the innermost. The
                 // indent step is two millimetres, so between a reply and a
@@ -19249,6 +19405,7 @@ fn paint_layout(
                         surface,
                         text,
                         node.rect,
+                        FontSize::Body,
                         if presentation.code {
                             Face::Mono
                         } else {
@@ -22525,19 +22682,20 @@ fn draw_rich_text(
     surface: &mut Surface,
     text: &str,
     rect: Rect,
+    size: FontSize,
     face: Face,
     presentation: TextPresentation,
     tone: u8,
     clip: Rect,
 ) {
-    let line = FontSize::Body.line_height_in(face).max(1);
+    let line = size.line_height_in(face).max(1);
     // A raised or lowered run is set small, inside the line it belongs to.
     // It used to be drawn at the size of the text and moved a quarter of a
     // line, which put the top of a note's number into the line above and
     // made a paragraph with a citation in every sentence look as though its
     // lines had been set at two different leadings. The layout places the
     // run by the width it has at this size, so what follows it stands close.
-    let size = run_size(FontSize::Body, presentation);
+    let size = run_size(size, presentation);
     let vertical = if presentation.superscript {
         -line / 16
     } else if presentation.subscript {

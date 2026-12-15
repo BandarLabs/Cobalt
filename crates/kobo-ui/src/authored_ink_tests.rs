@@ -304,3 +304,192 @@ fn a_cell_with_runs_draws_them_as_runs_that_keep_their_ink() {
         "the cell with no runs of its own must still be drawn as a plain cell"
     );
 }
+
+fn with_runs(screen: Screen, runs: Vec<(NodeId, Vec<RichTextSpan>)>) -> Screen {
+    screen.with_runs(runs.into_iter().collect())
+}
+
+fn kinds(screen: &Screen) -> Vec<LayoutKind> {
+    screen
+        .layout_for(&metrics())
+        .nodes
+        .iter()
+        .map(|node| node.kind)
+        .collect()
+}
+
+const HEADING_ID: NodeId = NodeId(7);
+const QUOTE_ID: NodeId = NodeId(8);
+
+fn heading_screen() -> Screen {
+    Screen::new(
+        1,
+        vec![Node::Heading {
+            id: HEADING_ID,
+            text: "Contents".to_owned(),
+            level: 1,
+        }],
+    )
+}
+
+fn quote_screen() -> Screen {
+    Screen::new(
+        1,
+        vec![Node::Quote {
+            id: QUOTE_ID,
+            depth: 1,
+            role: QuoteRole::Body,
+            text: "and the answer was no".to_owned(),
+            fold: None,
+        }],
+    )
+}
+
+#[test]
+fn a_heading_without_runs_draws_as_one_heading() {
+    let nodes = kinds(&heading_screen());
+    assert!(
+        nodes.iter().any(|kind| *kind == LayoutKind::Heading(1)),
+        "a heading with no runs is still the heading it always was"
+    );
+    assert!(
+        !nodes
+            .iter()
+            .any(|kind| matches!(kind, LayoutKind::ColouredHeading(..))),
+        "a heading with no runs must not sprout coloured runs"
+    );
+}
+
+#[test]
+fn a_heading_with_runs_draws_them_at_its_own_level() {
+    let red = [200, 30, 30];
+    let screen = with_runs(
+        heading_screen(),
+        vec![(
+            HEADING_ID,
+            vec![span(
+                0,
+                4,
+                TextPresentation {
+                    foreground: Some(red),
+                    ..TextPresentation::default()
+                },
+            )],
+        )],
+    );
+    let layout = screen.layout_for(&metrics());
+    let heading = layout
+        .nodes
+        .iter()
+        .find(|node| node.kind == LayoutKind::Heading(1))
+        .expect("the heading node stays for the space it takes and its level");
+    assert!(
+        heading.text_lines.is_empty(),
+        "the words move to the runs, or the heading is drawn twice"
+    );
+    let coloured: Vec<&LayoutNode> = layout
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, LayoutKind::ColouredHeading(1, _)))
+        .collect();
+    assert_eq!(coloured.len(), 2, "one run for the coloured word, one for the rest");
+    match coloured[0].kind {
+        LayoutKind::ColouredHeading(_, presentation) => {
+            assert_eq!(presentation.foreground, Some(red));
+        }
+        _ => panic!("the first run has to carry the heading's ink"),
+    }
+    assert_eq!(coloured[0].text_lines, vec!["Cont".to_owned()]);
+}
+
+#[test]
+fn a_quote_without_runs_draws_as_one_quote() {
+    let nodes = kinds(&quote_screen());
+    assert!(
+        nodes.iter().any(|kind| matches!(kind, LayoutKind::Quote(1, QuoteRole::Body))),
+        "a quote with no runs is still the quote it always was"
+    );
+    assert!(
+        !nodes
+            .iter()
+            .any(|kind| matches!(kind, LayoutKind::ColouredQuoteText(..))),
+        "a quote with no runs must not sprout coloured runs"
+    );
+}
+
+#[test]
+fn a_quote_with_runs_keeps_its_rules_and_hands_over_its_words() {
+    let blue = [30, 60, 200];
+    let screen = with_runs(
+        quote_screen(),
+        vec![(
+            QUOTE_ID,
+            vec![span(
+                4,
+                10,
+                TextPresentation {
+                    foreground: Some(blue),
+                    ..TextPresentation::default()
+                },
+            )],
+        )],
+    );
+    let layout = screen.layout_for(&metrics());
+    let quote = layout
+        .nodes
+        .iter()
+        .find(|node| matches!(node.kind, LayoutKind::Quote(1, QuoteRole::Body)))
+        .expect("the quote node stays, because its depth rule is drawn from it");
+    assert!(
+        quote.text_lines.is_empty(),
+        "the words move to the runs, or the quote is drawn twice"
+    );
+    let coloured: Vec<&LayoutNode> = layout
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, LayoutKind::ColouredQuoteText(QuoteRole::Body, _)))
+        .collect();
+    assert!(!coloured.is_empty(), "the runs have to reach the layout");
+    assert!(
+        coloured
+            .iter()
+            .any(|node| matches!(node.kind, LayoutKind::ColouredQuoteText(_, p) if p.foreground == Some(blue))),
+        "one run has to carry the authored ink"
+    );
+}
+
+#[test]
+fn the_map_and_the_node_tree_cannot_disagree() {
+    // A map that names a node the screen does not have, and a screen whose
+    // heading is absent from the map: the first must colour nothing, and the
+    // second must draw exactly as it does with no map at all.
+    let stranger = NodeId(99);
+    let red = [200, 30, 30];
+    let stray = with_runs(
+        heading_screen(),
+        vec![(
+            stranger,
+            vec![span(
+                0,
+                4,
+                TextPresentation {
+                    foreground: Some(red),
+                    ..TextPresentation::default()
+                },
+            )],
+        )],
+    );
+    assert!(
+        !kinds(&stray)
+            .iter()
+            .any(|kind| matches!(kind, LayoutKind::ColouredHeading(..))),
+        "runs recorded against a node that is not on the screen must colour nothing"
+    );
+
+    let bare = kinds(&heading_screen());
+    let empty_map = kinds(&with_runs(heading_screen(), Vec::new()));
+    assert_eq!(
+        bare, empty_map,
+        "an empty map has to lay the screen out exactly as no map does"
+    );
+}

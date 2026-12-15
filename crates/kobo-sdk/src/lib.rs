@@ -513,6 +513,11 @@ pub struct ScreenBuilder {
     /// [`ScreenBuilder::accent`] and [`ScreenBuilder::without_accent`].
     accent: ScreenAccent,
     actions: Vec<(String, ActionId)>,
+    /// Runs that belong to a node rather than to its text: a coloured heading
+    /// or quote. Written only by the calls that add those nodes, in the same
+    /// pass, so a node cannot be added without its runs having had the chance
+    /// to be recorded.
+    runs: BTreeMap<NodeId, Vec<RichTextSpan>>,
     warnings: Vec<LayoutIssue>,
 }
 
@@ -4277,6 +4282,55 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runs_recorded_by_the_builder_belong_to_nodes_the_builder_made() {
+        use super::*;
+        let red = [200, 30, 30];
+        let style = TextPresentation {
+            foreground: Some(red),
+            ..TextPresentation::default()
+        };
+        let screen = ScreenBuilder::new("coloured")
+            .coloured_heading_at_level(2, "Contents", vec![RichTextSpan { start: 0, end: 4, presentation: style }])
+            .coloured_quote(1, "and the answer was no", vec![RichTextSpan { start: 4, end: 10, presentation: style }])
+            .heading("Plain")
+            .quote(1, "no runs here")
+            .build();
+        // Every id the map names is a heading or a quote on the screen, and
+        // every heading or quote that was given runs is in the map. The two
+        // cannot disagree because the same call writes both.
+        for id in screen.runs.keys() {
+            assert!(
+                screen.nodes.iter().any(|node| match node {
+                    Node::Heading { id: other, .. } | Node::Quote { id: other, .. } => other == id,
+                    _ => false,
+                }),
+                "the map names a node the screen does not have"
+            );
+        }
+        let coloured: Vec<&NodeId> = screen
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Heading { id, text, .. } if text == "Contents" => Some(id),
+                Node::Quote { id, text, .. } if text == "and the answer was no" => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(coloured.len(), 2);
+        assert!(
+            coloured.iter().all(|id| screen.runs.contains_key(id)),
+            "a node built with runs has to have them recorded against its id"
+        );
+        assert!(
+            screen.runs.values().all(|runs| runs.iter().any(|run| run.presentation.foreground == Some(red))),
+            "the ink the caller asked for is the ink the map carries"
+        );
+        // And a heading or quote built without runs records nothing, so it
+        // renders exactly as it did before the map existed.
+        assert_eq!(screen.runs.len(), 2);
+    }
+
     #[test]
     fn save_failures_keep_the_requested_key_without_copying_payloads() {
         #[derive(Default)]
